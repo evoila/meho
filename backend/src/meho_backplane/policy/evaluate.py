@@ -24,8 +24,9 @@ The schema is fixed. There is no rule language. The order is fixed too:
 5. **The fixed rule**, only with ``CUSTOM_POLICY`` on
    (:func:`~meho_backplane.policy.floors.fixed_rule_floor`): a call that
    would run at once waits, and a call that waits names the rule. A deny
-   stays a deny. An Admin's own change of rights in the web console and a
-   sandbox delete grant still run, as at the call gate.
+   stays a deny. A sandbox delete grant still runs a service login's call,
+   as at the call gate. An Admin's own change of rights in the web console
+   gets no fixed rule (``fixed_rule_for``).
 
 Some steps stay in the dispatcher and are not here: the children of an
 approved run, the wait of a secret reveal, the announce gate (it never
@@ -48,7 +49,7 @@ from uuid import UUID
 
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.operations.role_floors import role_floor_for
-from meho_backplane.policy.fixed_rules import DELETE_WAITS, HELD_IN_SANDBOX, FixedRuleId
+from meho_backplane.policy.fixed_rules import HELD_IN_SANDBOX, FixedRuleId
 from meho_backplane.policy.floors import (
     KNOWN_NON_SAFE,
     FloorHit,
@@ -488,9 +489,7 @@ def _hosted_run(asker: Asker, asked: Asked, found: Lookups) -> _Steps:
 
 
 def _fixed_rule_still_runs(asker: Asker, asked: Asked, rule: RuleRef, found: Lookups) -> bool:
-    """The two cases that run at once with a fixed rule, as at the call gate."""
-    if rule.rule_id == "rights_change.console":
-        return asked.fixed_rule == DELETE_WAITS
+    """A call a sandbox delete grant covers runs at once with a fixed rule, as at the call gate."""
     return (
         asker.kind == "service"
         and found.sandbox

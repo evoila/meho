@@ -249,13 +249,19 @@ def fixed_rule_for(descriptor: EndpointDescriptor, caller: Operator) -> FixedRul
     credential, an address the caller gives, ``destructive`` (on the row or
     in the code), a delete. Every kind of caller gets the
     same rule, except a person's own click in the web console on a change
-    of rights or of the policy (:func:`_rights_rule`).
+    of rights or of the policy: no rule is named for that click. The console
+    check (:mod:`meho_backplane.operations.rights_change_console`) decides it,
+    also when the operation has a delete sign or ``changes_rights``.
 
     The answer never makes a call wait by itself. It says that no grant, no
     run approval and no later policy rule may let the call run where
     today's checks make it wait. ``agent_never_approves`` and
     ``root_shell_waits`` are never the answer here (see the module text).
     """
+    from meho_backplane.operations.grant_approval import is_rights_change_op
+
+    if is_rights_change_op(descriptor.op_id) and _own_console_click(caller):
+        return None
     rights = _rights_rule(descriptor.op_id, caller)
     if rights is not None:
         return rights

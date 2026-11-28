@@ -19,11 +19,12 @@ A fixed rule makes a call stricter, never looser:
 * a step or child call of a run that a person already approved keeps the
   step rule of :mod:`~meho_backplane.operations.run_step_rules`: it names
   the fixed rule in the reason it stores for the wait;
-* two cases still run at once, as the sentences say: an Admin's own change
-  of rights in the web console after a fresh sign-in (the console check of
-  :mod:`~meho_backplane.operations.rights_change_console`), and in sandbox
-  mode a service login's call that a grant covers, for a rule the grant
-  lookup decides in sandbox mode (the sandbox delete grant,
+* two cases still run at once, as the sentences say. An Admin's own change
+  of rights in the web console after a fresh sign-in: ``fixed_rule_for``
+  names no rule for that click, and the console check of
+  :mod:`~meho_backplane.operations.rights_change_console` decides it. And in
+  sandbox mode a service login's call that a grant covers, for a rule the
+  grant lookup decides in sandbox mode (the sandbox delete grant,
   ``docs/decisions/sandbox-mode.md``).
 
 A step of a multi-step operation is checked with an in-memory row that
@@ -46,10 +47,8 @@ import structlog
 
 from meho_backplane.auth.operator import PrincipalKind
 from meho_backplane.db.models import PermissionVerdict
-from meho_backplane.operations.rights_change_console import CONSOLE_RUN_REASON
 from meho_backplane.operations.run_step_rules import step_rule_rows
 from meho_backplane.policy.fixed_rules import (
-    DELETE_WAITS,
     FIXED_RULES,
     HELD_IN_SANDBOX,
     FixedRuleId,
@@ -112,11 +111,7 @@ async def gate_fixed_rule(descriptor: EndpointDescriptor, operator: Operator) ->
 
 
 def _still_runs(operator: Operator, rule: FixedRuleId, reason: str | None) -> bool:
-    """True for the two cases the sentences name: they run at once with the rule."""
-    if reason == CONSOLE_RUN_REASON:
-        # The console check ran: an Admin's own change of rights, not
-        # destructive, with no credential. Only the delete rule names it.
-        return rule == DELETE_WAITS
+    """True for a call the sandbox delete grant covers: it runs at once with the rule."""
     return (
         operator.principal_kind is PrincipalKind.SERVICE
         and sandbox_mode_active()

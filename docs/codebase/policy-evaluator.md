@@ -139,11 +139,10 @@ The order is fixed.
    `_apply_fixed_rule` in `policy/evaluate.py`). Only with `CUSTOM_POLICY`
    on, and only when a fixed rule covers the call (`Asked.fixed_rule`).
    A call that would run at once waits, and a call that waits names the
-   fixed rule. A deny stays a deny. Two cases still run, as at the call
-   gate: an Admin's own change of rights in the web console (only the rule
-   `delete_waits` names that exception), and a service login's call that a
-   sandbox delete grant covers in sandbox mode. See "The fixed rules at the
-   call gate" below.
+   fixed rule. A deny stays a deny. A service login's call that a sandbox
+   delete grant covers in sandbox mode still runs, as at the call gate. An
+   Admin's own change of rights in the web console gets no fixed rule. See
+   "The fixed rules at the call gate" below.
 
 A floor names itself when it gives the same verdict as a later step, so
 the rule of a floor-held answer is always the floor. Among the floors, the
@@ -177,8 +176,8 @@ the code (`code_safety_level`), and so does the delete sign
 admin's edit lowers its level. With the switch `CUSTOM_POLICY` on, it also
 names `target_rights_waits` for an operation with `changes_rights`. Every
 kind of caller gets the same rule, except a person's own click in the web
-console on a change of rights or of the policy: there the console check
-decides (`rights_change_console.py`).
+console on a change of rights or of the policy: no rule is named for that
+click, and the console check decides (`rights_change_console.py`).
 
 With the switch off, the answer does not make a call wait by itself;
 today's checks decide. It says that nothing after them may let the call
@@ -232,11 +231,15 @@ and a service login (`operations/fixed_rule_gate.py`).
    request is `floor:<id>`. The approvals console shows it in the request
    details.
 
-Two cases still run at once: an Admin's own change of rights in the web
-console after a fresh sign-in (the console check, only under the rule
-`delete_waits`), and a service login's call that a grant covers in
-sandbox mode, for a rule the grant lookup decides there (the sandbox
-delete grant, `docs/decisions/sandbox-mode.md`).
+Two cases still run at once:
+
+- An Admin's own change of rights or of the policy in the web console,
+  after a fresh sign-in. `fixed_rule_for` names no rule for that click,
+  also when the operation has a delete sign or `changes_rights`; the
+  console check (`rights_change_console.py`) decides it.
+- A service login's call that a grant covers in sandbox mode, for a rule
+  the grant lookup decides there (the sandbox delete grant,
+  `docs/decisions/sandbox-mode.md`).
 
 A step of a multi-step operation gets the same rule as a direct call of
 its operation. The step gate builds an in-memory row with only what the

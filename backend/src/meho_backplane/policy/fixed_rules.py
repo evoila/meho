@@ -164,7 +164,9 @@ HELD_IN_SANDBOX: Final[frozenset[FixedRuleId]] = frozenset(
 )
 
 #: The operations that change the policy. They are changes of rights too.
-POLICY_CHANGE_OPS: Final[frozenset[str]] = frozenset({"policy.apply", "policy.classify"})
+POLICY_CHANGE_OPS: Final[frozenset[str]] = frozenset(
+    {"policy.apply", "policy.classify", "policy.op_edit", "policy.op_remove_override"}
+)
 
 
 def _own_console_click(caller: Operator) -> bool:

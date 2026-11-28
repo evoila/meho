@@ -3632,6 +3632,15 @@ call arrives:</p>
   needs the <strong>tenant_admin</strong> role (registering a target, changing the
   topology), that person needs the <strong>tenant_admin</strong> role too.</li>
 </ul>
+<p><strong>With the switch <code>CUSTOM_POLICY</code> on</strong>, the risk level decides, not the
+plain mark. A <code>safe</code> or <code>caution</code> operation marked <code>requires_approval</code>,
+with no other reason to wait, counts as <code>dangerous</code>. So it still waits for
+every caller as before, and search, the call contract and the preview show
+<code>dangerous</code>. Only an Admin approves another person's request for it. When
+a platform admin turned approval off for the operation, it keeps its
+level. An operation that waits for a reason (it reads or writes a
+credential, changes rights, connects to an address you give, or deletes)
+keeps its level and its wait.</p>
 <p>Which kind of caller you are, and its name, is on
 <a href="../who-is-calling/">Who is calling</a>.</p>
 <p>Who may approve depends on the person's login group (see

@@ -700,7 +700,7 @@ async def _register_in_session(
                 version=coords.version,
                 impl_id=coords.impl_id,
                 op_id=proto.op_id,
-                spec_source=coords.spec_source,
+                spec_source=spec_source_for_log(coords.spec_source),
             )
             continue
         counts[action] += 1

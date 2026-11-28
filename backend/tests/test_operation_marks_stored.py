@@ -470,8 +470,11 @@ def _mark_named(name: str, value: Any) -> str | None:
     """The mark that a local name keeps: a name with ``undo`` or ``rights`` in it.
 
     The value must fit the mark: a text or ``None`` for ``hard_to_undo``, a
-    bool for ``changes_rights``.
+    bool for ``changes_rights``. A local with the exact name of the mark also
+    keeps it when its value is truthy, such as ``changes_rights = 1``.
     """
+    if name in _MARK_FIELDS and value:
+        return name
     lowered = name.lower()
     mark = next((mark for mark in _MARK_FIELDS if mark.rpartition("_")[2] in lowered), None)
     if mark == "changes_rights" and isinstance(value, bool):
@@ -1546,6 +1549,37 @@ async def register():
     assert len(problems) == 1, problems
     assert problems[0].startswith("zz.form: its register function register "), problems
     assert f"{keeps}, but its register call (line {call_line}) {passes}" in problems[0], problems
+
+
+#: ``value -> (the keyword of the call, the line the test gives, or None for no line)``.
+_TRUTHY_MARKS = {
+    "1, dropped": ("1", "", "keeps changes_rights=1 in the local 'changes_rights'"),
+    "1, passed": ("1", ", changes_rights=changes_rights", None),
+    "None, dropped": ("None", "", None),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_TRUTHY_MARKS))
+def test_a_local_named_as_the_mark_with_a_truthy_value_keeps_the_mark(
+    case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``changes_rights = 1`` is a mark: the database stores 1 as true. ``None`` is no mark."""
+    value, keyword, keeps = _TRUTHY_MARKS[case]
+    call = f'    await register_typed_operation(op_id="zz.form", handler=_handler{keyword})'
+    source = f"""
+async def register():
+    changes_rights = {value}
+{call}
+"""
+    problems = _case_problems(f"zz_truthy_{len(case)}_{value}", source, tmp_path, monkeypatch)
+    if keeps is None:
+        assert problems == []
+        return
+    call_line = (_FORMS_HEADER + source).splitlines().index(call) + 1
+    assert len(problems) == 1, problems
+    assert problems[0].startswith("zz.form: its register function register "), problems
+    expected = f"{keeps}, but its register call (line {call_line}) passes changes_rights=False"
+    assert expected in problems[0], problems
 
 
 #: Forms where a local goes to a register call under another keyword, and no mark is dropped.

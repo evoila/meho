@@ -32,6 +32,7 @@ fake exercises the real credential loader. Mirrors
 from __future__ import annotations
 
 import datetime as dt
+import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -457,6 +458,15 @@ def test_read_only_gate_accepts_read_verbs(sql: str, keyword: str) -> None:
 def test_first_keyword_skips_nested_block_comments_like_the_server(sql: str, keyword: str) -> None:
     """Block comments nest: the first word is the one PostgreSQL runs."""
     assert first_significant_keyword(sql) == keyword
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r"])
+def test_first_keyword_reads_many_line_comments_in_one_pass(line_end: str) -> None:
+    """Many leading line comments are read in time that grows with the text length."""
+    sql = f"-- x{line_end}" * 300_000 + "SELECT 1"
+    started = time.perf_counter()
+    assert first_significant_keyword(sql) == "SELECT"
+    assert time.perf_counter() - started < 2.0
 
 
 @pytest.mark.parametrize(

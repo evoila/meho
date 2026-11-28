@@ -808,9 +808,10 @@ def _store_token(session_id: uuid.UUID, keys: Any, role: TenantRole) -> None:
     ],
     ids=["admin-becomes-operator", "operator-becomes-admin"],
 )
-def test_after_a_role_change_the_page_follows_at_once_and_the_menu_after_the_check_time(
+def test_after_a_role_change_the_page_follows_at_once_and_the_menu_on_the_next_page(
     monkeypatch: pytest.MonkeyPatch, before: TenantRole, after: TenantRole
 ) -> None:
+    """The page checks the new token; the next page checks it too, as the stored token changed."""
     _tenants()
     now = [1_000.0]
     monkeypatch.setattr(revalidation, "time", SimpleNamespace(monotonic=lambda: now[0]))
@@ -833,7 +834,7 @@ def test_after_a_role_change_the_page_follows_at_once_and_the_menu_after_the_che
     assert page.status_code == (200 if after is TenantRole.TENANT_ADMIN else 403), page.text
     was_admin = before is TenantRole.TENANT_ADMIN
     assert (_PAGE in start.text) is was_admin
-    assert (_PAGE in early.text) is was_admin
+    assert (_PAGE in early.text) is (not was_admin)
     assert (_PAGE in late.text) is (not was_admin)
 
 

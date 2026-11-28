@@ -78,6 +78,7 @@ References
 
 from __future__ import annotations
 
+import hashlib
 import heapq
 import time
 import uuid
@@ -136,13 +137,15 @@ _client_blocks: dict[uuid.UUID, dict[str, Any]] = {}
 #: the anchor.
 _tenant_admins: dict[uuid.UUID, tuple[uuid.UUID, bool]] = {}
 
-#: session id -> (tenant id, whether the last token check of the session in
-#: this process showed a platform admin who works in that tenant without a
-#: role group there). The console session dependency binds the audit role
-#: note from it (:func:`session_role_from_platform_admin`). Written and
-#: dropped together with :data:`_tenant_admins`, so a switch to another
-#: tenant gets a fresh token check before the next answer.
-_platform_admin_roles: dict[uuid.UUID, tuple[uuid.UUID, bool]] = {}
+#: session id -> (tenant id, SHA-256 of the access token that was checked,
+#: whether the last token check of the session in this process showed a
+#: platform admin who works in that tenant without a role group there). The
+#: console session dependency binds the audit role note from it
+#: (:func:`session_role_from_platform_admin`). When the session's stored
+#: token or tenant is not the one of the entry (another route refreshed the
+#: token, or the person switched tenant), the next request checks the token
+#: again before the answer is used.
+_platform_admin_roles: dict[uuid.UUID, tuple[uuid.UUID, bytes, bool]] = {}
 
 
 def reset_read_revalidation_cache_for_testing() -> None:
@@ -165,7 +168,12 @@ def session_role_from_platform_admin(session_id: uuid.UUID, tenant_id: uuid.UUID
     ``False`` when unknown, or when the check ran in another tenant.
     """
     known = _platform_admin_roles.get(session_id)
-    return known is not None and known[0] == tenant_id and known[1]
+    return known is not None and known[0] == tenant_id and known[2]
+
+
+def _token_digest(access_token: str) -> bytes:
+    """Tell one stored access token from another, without keeping the token."""
+    return hashlib.sha256(access_token.encode()).digest()
 
 
 def is_menu_admin(operator: Operator) -> bool:
@@ -187,6 +195,7 @@ def mark_session_validated(
     *,
     tenant_id: uuid.UUID | None = None,
     tenant_admin: bool | None = None,
+    access_token: str | None = None,
 ) -> None:
     """Record that this process just proved the session's token valid.
 
@@ -197,12 +206,14 @@ def mark_session_validated(
     *tenant_admin* is the role the login token showed in *tenant_id*. Without them the menu
     hides the admin entries until the next token check.
     A login never works in a tenant through the platform admin group (that
-    needs a tenant named in the request), so the role note starts off.
+    needs a tenant named in the request), so the role note of the login
+    token *access_token* starts off.
     """
     _mark_validated(session_id, time.monotonic())
     if tenant_admin is not None and tenant_id is not None:
         _tenant_admins[session_id] = (tenant_id, tenant_admin)
-        _platform_admin_roles[session_id] = (tenant_id, False)
+    if access_token is not None and tenant_id is not None:
+        _platform_admin_roles[session_id] = (tenant_id, _token_digest(access_token), False)
 
 
 def _mark_validated(session_id: uuid.UUID, now_mono: float) -> None:
@@ -273,7 +284,15 @@ async def revalidate_read_session(
     # After a switch to another tenant the role of the old tenant is stale: check once.
     role_known = _tenant_admins.get(decrypted.id)
     has_role = role_known is None or role_known[0] == decrypted.tenant_id
-    if anchor is not None and now_mono - anchor < threshold and has_block and has_role:
+    # The role note belongs to one token: after another route refreshed the
+    # stored token, check the new one once.
+    note_known = _platform_admin_roles.get(decrypted.id)
+    has_note = note_known is None or (
+        note_known[0] == decrypted.tenant_id
+        and note_known[1] == _token_digest(decrypted.access_token)
+    )
+    fresh = anchor is not None and now_mono - anchor < threshold
+    if fresh and has_block and has_role and has_note:
         return decrypted
 
     log = structlog.get_logger(__name__)
@@ -299,7 +318,11 @@ async def revalidate_read_session(
     # The tenant the check ran in: a refresh reads the row again, and
     # another tab may have switched its tenant in the meantime.
     _tenant_admins[decrypted.id] = (refreshed.tenant_id, is_menu_admin(operator))
-    _platform_admin_roles[decrypted.id] = (refreshed.tenant_id, operator.role_from_platform_admin)
+    _platform_admin_roles[decrypted.id] = (
+        refreshed.tenant_id,
+        _token_digest(refreshed.access_token),
+        operator.role_from_platform_admin,
+    )
     if keep_client:
         _client_blocks[decrypted.id] = build_client_block(operator)
     return refreshed

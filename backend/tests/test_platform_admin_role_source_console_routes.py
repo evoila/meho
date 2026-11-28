@@ -21,12 +21,18 @@ person uses the console:
 The same person in tenant A, and a person who is not a platform admin, get
 no note. One more test starts in tenant C with no kept token check (the
 first request after a restart).
+
+The last test runs two requests in a row. A route that checks the role
+refreshes the aged-out token, and the sign-in server now gives the person
+another role group in tenant C. The next route that checks no role names the
+source of the new token, not the one the session kept for the old token.
 """
 
 from __future__ import annotations
 
 import base64
 import os
+import time
 import uuid
 import warnings
 from collections.abc import Callable, Iterator
@@ -34,6 +40,7 @@ from datetime import timedelta
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 import respx
 from cryptography.fernet import Fernet
@@ -44,7 +51,8 @@ from fastapi.testclient import TestClient
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, Tenant
 from meho_backplane.main import app
-from meho_backplane.ui.auth import SESSION_COOKIE_NAME
+from meho_backplane.ui.auth import SESSION_COOKIE_NAME, revalidation
+from meho_backplane.ui.auth import flow as oauth_flow
 from meho_backplane.ui.auth.revalidation import reset_read_revalidation_cache_for_testing
 from meho_backplane.ui.auth.session_ref import session_ref
 from meho_backplane.ui.auth.session_store import create_session
@@ -57,10 +65,13 @@ from tests._oidc_jwt_helpers import (
     AUDIENCE,
     ISSUER,
     make_rsa_keypair,
+    mint_token,
     mock_discovery_and_jwks,
     public_jwks,
 )
 from tests.test_platform_admin_role_source_audit import (
+    _ENTRY_A_ADMINS,
+    _SUB,
     _TENANT_A,
     _TENANT_C,
     INSIDE,
@@ -305,3 +316,106 @@ def test_first_request_after_a_restart_checks_the_token_once_and_has_the_note(
     console = Console(key, OUTSIDE, after_restart=True)
     rows = _route_rows(console, "sessions-revoke-others")
     _assert_rows(rows, OUTSIDE, route="sessions-revoke-others", retired=False)
+
+
+_ENTRY_C_ADMINS = f"{_TENANT_C}:team-c:Admins"
+
+
+def _admin_token(key: Any, entries: list[str], *, expired: bool = False) -> str:
+    """A token of the platform admin with the role groups *entries*."""
+    claims: dict[str, Any] = {"meho_tenants": entries}
+    if expired:
+        now = int(time.time())
+        # Past the 30 s leeway of the token check.
+        claims.update({"iat": now - 3720, "nbf": now - 3720, "exp": now - 120})
+    return mint_token(key, sub=_SUB, platform_admin=True, extra_claims=claims)
+
+
+def _refresh_gives(monkeypatch: pytest.MonkeyPatch, access_token: str) -> None:
+    """The sign-in server answers a token refresh with *access_token*."""
+
+    async def _handle(request: httpx2.Request) -> httpx2.Response:
+        assert str(request.url) == _TOKEN_URL
+        assert b"grant_type=refresh_token" in request.content
+        return httpx2.Response(
+            200,
+            json={
+                "access_token": access_token,
+                "refresh_token": "refresh-token-2",
+                "expires_in": 3600,
+                "token_type": "Bearer",
+            },
+        )
+
+    class _Client(oauth_flow.AsyncOAuth2Client):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            kwargs["transport"] = httpx2.MockTransport(_handle)
+            super().__init__(*args, **kwargs)
+
+    async def _endpoints() -> oauth_flow.OIDCEndpoints:
+        return oauth_flow.OIDCEndpoints(
+            issuer=ISSUER,
+            authorization_endpoint=f"{ISSUER}/protocol/openid-connect/auth",
+            token_endpoint=_TOKEN_URL,
+            end_session_endpoint=None,
+        )
+
+    monkeypatch.setattr(oauth_flow, "AsyncOAuth2Client", _Client)
+    monkeypatch.setattr(oauth_flow, "resolve_oidc_endpoints", _endpoints)
+
+
+@pytest.mark.parametrize("retired", [False, True], ids=["wrapper-rows", "wrapper-rows-retired"])
+@pytest.mark.parametrize(
+    ("old_entries", "new_entries"),
+    [
+        ([_ENTRY_A_ADMINS], [_ENTRY_A_ADMINS, _ENTRY_C_ADMINS]),
+        ([_ENTRY_A_ADMINS, _ENTRY_C_ADMINS], [_ENTRY_A_ADMINS]),
+    ],
+    ids=["gains-role-group", "loses-role-group"],
+)
+def test_after_a_route_refreshes_the_token_the_next_route_uses_the_new_token(
+    monkeypatch: pytest.MonkeyPatch,
+    key: Any,
+    old_entries: list[str],
+    new_entries: list[str],
+    retired: bool,
+) -> None:
+    _audit_mode(monkeypatch, retired=retired)
+    _seed_tenants()
+    old_note = _ENTRY_C_ADMINS not in old_entries
+    new_note = _ENTRY_C_ADMINS not in new_entries
+    # The session works in tenant C. Its stored token has aged out since the
+    # last request checked it, and that check kept the old token's answer.
+    stale = _admin_token(key, old_entries, expired=True)
+    session_id = _seed_session(stale, _SUB, _TENANT_C, signed_in=True)
+    revalidation._platform_admin_roles[session_id] = (
+        _TENANT_C,
+        revalidation._token_digest(stale),
+        old_note,
+    )
+    _refresh_gives(monkeypatch, _admin_token(key, new_entries))
+    client = TestClient(app, follow_redirects=False)
+    client.cookies.set(SESSION_COOKIE_NAME, str(session_id))
+    csrf = mint_csrf_token(str(session_id))
+    client.cookies.set(CSRF_COOKIE_NAME, csrf)
+    headers = {"X-CSRF-Token": csrf, "HX-Request": "true"}
+
+    # A route that checks the role refreshes the token.
+    before = {row.id for row in _all_rows()}
+    page = client.get("/ui/settings", headers=headers)
+    assert page.status_code == 200, (page.status_code, page.text)
+    page_rows = [row for row in _all_rows() if row.id not in before]
+    assert all(_noted(row) is new_note for row in page_rows), [r.payload for r in page_rows]
+
+    # Right after, routes that check no role name the source of the new token.
+    for path, data in (
+        ("/ui/account/sessions/revoke-others", {}),
+        ("/ui/account/tools/sign-out", {"tool": "claude-desktop"}),
+    ):
+        before = {row.id for row in _all_rows()}
+        response = client.post(path, data=data, headers=headers)
+        assert response.status_code == 200, (path, response.status_code, response.text)
+        rows = [row for row in _all_rows() if row.id not in before]
+        assert rows, path
+        assert all(row.tenant_id == _TENANT_C for row in rows), path
+        assert all(_noted(row) is new_note for row in rows), (path, [r.payload for r in rows])

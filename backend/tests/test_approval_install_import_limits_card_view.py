@@ -9,7 +9,7 @@ diff and ``planned_with_custom_policy: true``. Read with the switch off,
 no view shows them: REST get and list, ``meho_approvals_get`` and
 ``meho_approvals_list``, and the console detail page, bell panel and list.
 Read with the switch on again, every view shows the card as stored. A click
-with the switch off stores nothing, and the stored request stays as it is.
+with the switch off writes no policy, and the stored card stays as it is.
 A card asked with the switch off reads as stored in every view, with the
 switch off and on.
 """
@@ -195,7 +195,7 @@ async def test_read_with_the_switch_on_again_every_view_shows_the_stored_card(
 
 
 @pytest.mark.asyncio
-async def test_a_click_with_the_switch_off_stores_nothing_and_the_request_stays(
+async def test_a_click_with_the_switch_off_writes_no_policy_and_keeps_the_card(
     client: TestClient,
     embedding: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,

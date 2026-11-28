@@ -617,7 +617,8 @@ it.
   outer limit part of an install import), `agents`, `runs_at_once`,
   `agents_above_limit` and its warnings, `planned_with_custom_policy` and
   `planned_with_install_limits`. A click on such a card with the switch
-  off stores nothing (the switch is not the same as on the card). A card
+  off writes no policy, and the stored card stays as it is (the switch is
+  not the same as on the card). A card
   asked with the switch off has none of these parts, so it reads as
   stored with the switch off and on. With it on, every view shows the
   parts of the stored card, with two exceptions: no reader gets

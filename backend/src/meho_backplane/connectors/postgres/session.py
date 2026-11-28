@@ -142,8 +142,8 @@ def first_significant_keyword(sql: str) -> str:
             i += 1
             continue
         if sql.startswith("--", i):
-            newline = sql.find("\n", i)
-            i = n if newline == -1 else newline + 1
+            ends = [p for p in (sql.find("\n", i), sql.find("\r", i)) if p != -1]
+            i = min(ends) + 1 if ends else n
             continue
         if sql.startswith("/*", i):
             i = _skip_block_comment(sql, i)

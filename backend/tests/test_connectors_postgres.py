@@ -448,6 +448,10 @@ def test_read_only_gate_accepts_read_verbs(sql: str, keyword: str) -> None:
         ("/**/ /*/ x */ TABLE t", "TABLE"),
         ("/* a /* b */ SELECT 1", ""),
         ("/* a /* b /* c */ d */ SELECT 1", ""),
+        ("-- x\rSELECT 1", "SELECT"),
+        ("-- x\rZAP a = 'x' /*\nSELECT */", "ZAP"),
+        ("-- x\rZAP $$BEGIN PERFORM 1; END$$ /*\nSELECT */", "ZAP"),
+        ("-- x\rZAP FROM t /*\nSELECT */", "ZAP"),
     ],
 )
 def test_first_keyword_skips_nested_block_comments_like_the_server(sql: str, keyword: str) -> None:
@@ -462,6 +466,9 @@ def test_first_keyword_skips_nested_block_comments_like_the_server(sql: str, key
         "/* a /* b */ SELECT */ SET work_mem = '1GB'",
         "/* a /* b */ SELECT */ COPY t TO PROGRAM 'cat'",
         "/* a /* b */ SELECT 1",
+        "-- x\rZAP a = 'x' /*\nSELECT */",
+        "-- x\rZAP $$BEGIN PERFORM 1; END$$ /*\nSELECT */",
+        "-- x\rZAP FROM t /*\nSELECT */",
     ],
 )
 @pytest.mark.asyncio
@@ -488,7 +495,7 @@ async def test_query_op_after_nested_comment_is_refused_before_connecting(
 
 @pytest.mark.parametrize(
     "sql",
-    ["/* audit */ SELECT 1", "/* a /* b */ c */ SELECT 1"],
+    ["/* audit */ SELECT 1", "/* a /* b */ c */ SELECT 1", "-- x\rSELECT 1"],
 )
 @pytest.mark.asyncio
 async def test_query_op_after_closed_comments_reaches_the_connection(

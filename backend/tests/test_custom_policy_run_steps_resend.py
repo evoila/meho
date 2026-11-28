@@ -9,12 +9,13 @@ a person, a second person approves it, and the run goes on
 before the wait is sent again then.
 
 * Case 1: the read's policy let it run at once before the wait. It is sent
-  again with no new wait, and the run ends ``ok``.
+  again with no new wait, and the run ends ``ok``. With ``CUSTOM_POLICY`` on
+  the read waits for a person, so this case runs with the switch off.
 * Case 2: the read's own policy made it wait, and a person approved it. A
   later step waits. The answer is the refusal
   ``composite_resume_read_not_sent``, as with ``CUSTOM_POLICY`` off.
 
-Each case runs with ``CUSTOM_POLICY`` on and off; the answer is the same.
+Case 2 runs with ``CUSTOM_POLICY`` on and off; the answer is the same.
 All names and values are made up.
 """
 
@@ -166,7 +167,10 @@ async def _start_and_resume(op_id: str) -> Any:
     )
 
 
-@_BOTH_STATES
+#: With ``CUSTOM_POLICY`` on, a person's credential read waits for a person too
+#: (the fixed rule ``credential_waits``), so the read of case 1 never runs at
+#: once before the wait; ``test_fixed_rules_every_caller.py`` covers that.
+@pytest.mark.parametrize("on", [False], ids=["switch-off"])
 async def test_a_read_sent_at_once_before_the_wait_is_sent_again_and_the_run_ends(
     monkeypatch: pytest.MonkeyPatch,
     stub_embedding_service: AsyncMock,

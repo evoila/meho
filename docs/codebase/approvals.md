@@ -946,6 +946,13 @@ service login or a runner tries to approve, the refusal names the rule
 and its sentence:
 [policy-evaluator.md](policy-evaluator.md#the-fixed-rules).
 
+With the switch `CUSTOM_POLICY` on, a call that a fixed rule covers waits
+for a person, for every kind of caller: also a person's `caution` call in
+the web console with a delete name, and a `safe` call with a delete name.
+The approval request names the rule, for example `floor:delete_waits`, and
+the request details in the approvals console show it. See
+[policy-evaluator.md](policy-evaluator.md#the-fixed-rules-at-the-call-gate-switch-custom_policy-on).
+
 ### Steps of an approved multi-step operation, with `CUSTOM_POLICY` on
 
 When a person approves a whole multi-step operation, its other steps go

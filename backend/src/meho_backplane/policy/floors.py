@@ -39,6 +39,11 @@ Pure functions; no database and no settings. One exception: with
 fixed rules, so a fixed rule names a wait that both make (the rule on the
 audit row, see ``docs/codebase/policy-evaluator.md``). With the switch off
 the order is as before. The verdict is the same in both orders.
+
+With ``CUSTOM_POLICY`` on, :func:`fixed_rule_floor` is the last step of the
+evaluator: a call that a fixed rule covers (:attr:`Asked.fixed_rule`)
+waits for a person, for every kind of caller, as at the call gate
+(:mod:`meho_backplane.operations.fixed_rule_gate`).
 """
 
 from __future__ import annotations
@@ -52,7 +57,7 @@ from meho_backplane.operations.role_floors import (
     reader_change_refusal,
     role_floor_denial,
 )
-from meho_backplane.policy.fixed_rules import CREDENTIAL_WAITS, DESTRUCTIVE_WAITS
+from meho_backplane.policy.fixed_rules import CREDENTIAL_WAITS, DESTRUCTIVE_WAITS, FIXED_RULES
 from meho_backplane.policy.switches import custom_policy_on_in_environment
 
 if TYPE_CHECKING:
@@ -65,6 +70,7 @@ __all__ = [
     "NO_GRANT_MARKS",
     "FloorHit",
     "call_floors",
+    "fixed_rule_floor",
     "grant_may_clear",
     "reader_change_floor",
     "run_approval_may_clear",
@@ -172,6 +178,17 @@ def _fixed_rule_floors(asker: Asker, asked: Asked) -> list[FloorHit]:
             )
         )
     return hits
+
+
+def fixed_rule_floor(asked: Asked) -> FloorHit | None:
+    """The wait of the fixed rule of *asked* (:attr:`Asked.fixed_rule`), or ``None``.
+
+    The rule is set only with ``CUSTOM_POLICY`` on. Its text is the
+    sentence of :data:`~meho_backplane.policy.fixed_rules.FIXED_RULES`.
+    """
+    if asked.fixed_rule is None:
+        return None
+    return FloorHit("wait", asked.fixed_rule, FIXED_RULES[asked.fixed_rule])
 
 
 def _token_floor(asker: Asker, asked: Asked) -> list[FloorHit]:

@@ -736,6 +736,7 @@
   "tests/test_feed_stream_ends_with_login.py": 11.48,
   "tests/test_first_start.py": 4.06,
   "tests/test_first_start_install_key.py": 0.35,
+  "tests/test_fixed_rules_every_caller.py": 200.0,
   "tests/test_flight_recorder_agent_read.py": 1.36,
   "tests/test_flight_recorder_agent_read_dispatch.py": 0.96,
   "tests/test_flight_recorder_capture.py": 0.9,

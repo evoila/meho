@@ -21,6 +21,11 @@ The schema is fixed. There is no rule language. The order is fixed too:
    agent run (the stricter of the caller and the agent), the read scope
    of a service login, a standing grant or a run approval that clears a
    service login's wait (never a floor, except a sandbox delete grant).
+5. **The fixed rule**, only with ``CUSTOM_POLICY`` on
+   (:func:`~meho_backplane.policy.floors.fixed_rule_floor`): a call that
+   would run at once waits, and a call that waits names the rule. A deny
+   stays a deny. An Admin's own change of rights in the web console and a
+   sandbox delete grant still run, as at the call gate.
 
 Some steps stay in the dispatcher and are not here: the children of an
 approved run, the wait of a secret reveal, the announce gate (it never
@@ -43,10 +48,12 @@ from uuid import UUID
 
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.operations.role_floors import role_floor_for
+from meho_backplane.policy.fixed_rules import DELETE_WAITS, HELD_IN_SANDBOX, FixedRuleId
 from meho_backplane.policy.floors import (
     KNOWN_NON_SAFE,
     FloorHit,
     call_floors,
+    fixed_rule_floor,
     grant_may_clear,
     reader_change_floor,
     run_approval_may_clear,
@@ -150,7 +157,10 @@ class Asked:
     ``sandbox_delete_grant`` (in sandbox mode a delete grant may still clear
     the call), ``rights_change`` (the operation is a change of rights) and
     ``asks_for_change`` (the call would not run at once as a plain read).
-    ``target`` is the target id, or ``None``.
+    ``target`` is the target id, or ``None``. ``fixed_rule`` is the fixed
+    rule that covers the call
+    (:func:`~meho_backplane.operations.fixed_rule_gate.gate_fixed_rule`);
+    it is set only with ``CUSTOM_POLICY`` on.
     """
 
     connector_id: str | None
@@ -164,6 +174,7 @@ class Asked:
     category: str | None = None
     labels: Mapping[str, str] = field(default_factory=dict)
     target: str | None = None
+    fixed_rule: FixedRuleId | None = None
 
 
 @dataclass(frozen=True)
@@ -476,9 +487,32 @@ def _hosted_run(asker: Asker, asked: Asked, found: Lookups) -> _Steps:
     return caller if caller.verdict.rank >= agent.verdict.rank else agent
 
 
+def _fixed_rule_still_runs(asker: Asker, asked: Asked, rule: RuleRef, found: Lookups) -> bool:
+    """The two cases that run at once with a fixed rule, as at the call gate."""
+    if rule.rule_id == "rights_change.console":
+        return asked.fixed_rule == DELETE_WAITS
+    return (
+        asker.kind == "service"
+        and found.sandbox
+        and rule.source == "standing_grant"
+        and asked.fixed_rule not in HELD_IN_SANDBOX
+    )
+
+
+def _apply_fixed_rule(steps: _Steps, asker: Asker, asked: Asked, found: Lookups) -> None:
+    """The last step: the fixed rule of *asked* makes a run or a wait its own wait."""
+    hit = fixed_rule_floor(asked)
+    if hit is None or steps.verdict is Verdict.DENY:
+        return
+    if steps.verdict is Verdict.RUN and _fixed_rule_still_runs(asker, asked, steps.rule, found):
+        return
+    steps.tighten(Verdict.WAIT, _floor_rule(hit), on_tie=True)
+
+
 def _waits_because(asker: Asker, asked: Asked, verdict: Verdict) -> str | None:
     token_wait = (
         verdict is Verdict.WAIT
+        and asked.fixed_rule is None
         and asker.kind == "person"
         and asker.via == "token"
         and asker.acting_agent is None
@@ -500,6 +534,7 @@ def evaluate(asker: Asker, asked: Asked, found: Lookups) -> Decision:
         steps = _hosted_run(asker, asked, found)
     else:
         steps = _for_caller(asker, asked, found, found.agent_grant)
+    _apply_fixed_rule(steps, asker, asked, found)
     waiting = steps.verdict is Verdict.WAIT
     return Decision(
         verdict=steps.verdict,

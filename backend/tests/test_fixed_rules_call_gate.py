@@ -34,7 +34,11 @@ from meho_backplane.db.models import ServicePrincipalGrant, Target
 from meho_backplane.op_classes import _ROOT_SHELL, declare_root_shell
 from meho_backplane.operations import dispatch
 from meho_backplane.operations import op_policy as op_policy_module
-from meho_backplane.policy.fixed_rules import FIXED_RULES, root_shell_rule
+from meho_backplane.policy.fixed_rules import (
+    FIXED_RULES,
+    SANDBOX_DELETE_GRANT_EXCEPTION,
+    root_shell_rule,
+)
 from tests._fixed_rules_helpers import (
     CONNECTOR,
     PRODUCT,
@@ -156,9 +160,12 @@ async def test_a_lowered_destructive_call_waits_and_no_grant_covers_it(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("on", [True, False], ids=["switch_on", "switch_off"])
 async def test_in_sandbox_mode_a_delete_grant_still_covers_a_lowered_destructive_call(
-    monkeypatch: pytest.MonkeyPatch, client: tuple[httpx.AsyncClient, Any]
+    monkeypatch: pytest.MonkeyPatch, client: tuple[httpx.AsyncClient, Any], on: bool
 ) -> None:
+    """The sandbox delete grant stays, also when the fixed rules decide waits (switch on)."""
+    custom_policy(monkeypatch, on=on)
     turn_sandbox_mode_on(monkeypatch)
     await _seed_lowered(monkeypatch)
     ordinary_id = await _grant(_LOWERED)
@@ -176,6 +183,7 @@ async def test_in_sandbox_mode_a_delete_grant_still_covers_a_lowered_destructive
     assert RUNS == ["ran"]
     assert len(await grant_use_rows(delete_grant_id)) == 1
     assert await grant_use_rows(ordinary_id) == []
+    assert SANDBOX_DELETE_GRANT_EXCEPTION in FIXED_RULES["destructive_waits"]
 
 
 @pytest.mark.asyncio

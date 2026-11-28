@@ -59,6 +59,7 @@ from meho_backplane.operations.op_policy import (
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
 from meho_backplane.policy.classification import DEFAULT_RULE_REF, Classification
 from meho_backplane.policy.evaluate import Verdict
+from meho_backplane.policy.fixed_rules import fixed_rule_for
 from meho_backplane.policy.shadow import evaluate_call
 from meho_backplane.policy.store import connector_id_of
 from meho_backplane.settings import get_settings
@@ -263,6 +264,20 @@ async def _seed_grants(rows: list[Any]) -> None:
 _Key = tuple[str, str, str]
 
 
+def _fixed_rule_keys(rows: list[Any]) -> set[_Key]:
+    """The calls a fixed rule covers (``fixed_rule_for``), for each caller and row."""
+    keys = set()
+    for caller in _callers():
+        delegation = actor_delegation(caller.acting_agent) if caller.acting_agent else nullcontext()
+        with delegation:
+            keys |= {
+                (caller.name, *_key(row))
+                for row in rows
+                if fixed_rule_for(row, caller.operator) is not None
+            }
+    return keys
+
+
 async def _verdicts(
     rows: list[Any], *, evaluator: bool = False
 ) -> tuple[dict[_Key, PermissionVerdict], dict[_Key, Verdict]]:
@@ -305,8 +320,12 @@ async def test_no_call_waits_less_and_only_hard_to_undo_waits_more(
     looser = [k for k in off if _RANK[on[k]] < _RANK[off[k]]]
     stricter = [k for k in off if _RANK[on[k]] > _RANK[off[k]]]
     assert looser == [], f"{len(looser)} call(s) wait less with the switch on: {looser[:20]}"
-    other = [k for k in stricter if k[1:] not in hard_to_undo | changes_rights]
-    assert other == [], f"stricter without hard_to_undo or changes_rights: {other[:20]}"
+    # With the switch on, a call that a fixed rule covers waits for every kind of caller.
+    fixed = _fixed_rule_keys(on_rows)
+    other = [k for k in stricter if k[1:] not in hard_to_undo | changes_rights and k not in fixed]
+    assert other == [], (
+        f"stricter without hard_to_undo, changes_rights or a fixed rule: {other[:20]}"
+    )
     relevelled = {_key(r) for r in on_rows if r.safety_level == "dangerous"} - {
         _key(r) for r in off_rows if r.safety_level == "dangerous"
     }

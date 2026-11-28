@@ -430,10 +430,10 @@ async def test_in_sandbox_mode_a_delete_grant_may_still_cover_a_delete(
     from meho_backplane.operations import _validate
 
     monkeypatch.setattr(_validate, "sandbox_mode_active", lambda: True)
-    assert not _validate._fixed_rule_blocks_grants(_operator("service"), _OPS["delete"])
+    assert not await _validate._fixed_rule_blocks_grants(_operator("service"), _OPS["delete"])
     monkeypatch.setattr(_validate, "sandbox_mode_active", lambda: False)
-    assert _validate._fixed_rule_blocks_grants(_operator("service"), _OPS["delete"])
-    assert not _validate._fixed_rule_blocks_grants(_operator("service"), _OPS["plain_write"])
+    assert await _validate._fixed_rule_blocks_grants(_operator("service"), _OPS["delete"])
+    assert not await _validate._fixed_rule_blocks_grants(_operator("service"), _OPS["plain_write"])
 
 
 def test_the_policy_change_ops_are_the_policy_operations() -> None:

@@ -48,6 +48,11 @@ from meho_backplane.op_classes import is_root_shell
 from meho_backplane.operations._errors import _sanitize_free_text
 from meho_backplane.operations._param_errors import describe_violation
 from meho_backplane.operations.caller_address import has_caller_address
+from meho_backplane.operations.fixed_rule_gate import (
+    call_fixed_rule,
+    floored_verdict,
+    gate_fixed_rule,
+)
 from meho_backplane.operations.rights_change_console import (
     CONSOLE_RUN_REASON,
     console_check,
@@ -60,13 +65,9 @@ from meho_backplane.operations.role_floors import (
     requester_check_denial,
     role_floor_denial,
 )
-from meho_backplane.policy.fixed_rules import (
-    POLICY_CHANGE_WAITS,
-    RIGHTS_CHANGE_WAITS,
-    TARGET_RIGHTS_WAITS,
-    fixed_rule_for,
-)
+from meho_backplane.policy.fixed_rules import HELD_IN_SANDBOX, fixed_rule_for
 from meho_backplane.policy.stamp import forget_rule
+from meho_backplane.policy.switches import custom_policy_on
 from meho_backplane.sandbox_mode import sandbox_mode_active
 from meho_backplane.settings import get_settings
 
@@ -696,7 +697,7 @@ async def _service_grant_verdict(
             refused = f"{refused}; {CREDENTIAL_WAIT_NOTE}"
         return None, f"{gate_reason}; {refused}" if gate_reason else refused
 
-    if not _fixed_rule_blocks_grants(operator, descriptor):
+    if not await _fixed_rule_blocks_grants(operator, descriptor):
         cleared = await _grant_or_run_approval(
             operator=operator,
             descriptor=descriptor,
@@ -733,17 +734,18 @@ async def _service_grant_verdict(
     return None, gate_reason
 
 
-def _fixed_rule_blocks_grants(operator: Operator, descriptor: EndpointDescriptor) -> bool:
+async def _fixed_rule_blocks_grants(operator: Operator, descriptor: EndpointDescriptor) -> bool:
     """True when a fixed rule holds, so no standing grant and no run approval is looked up.
 
-    The gate asks :func:`~meho_backplane.policy.fixed_rules.fixed_rule_for`
-    before it reads a grant. In sandbox mode the grant lookup decides the
-    other rules, so a delete grant may still cover a delete
-    (``docs/decisions/sandbox-mode.md``); a change of rights or of the
-    policy is held here in sandbox mode too.
+    The gate asks :func:`~meho_backplane.operations.fixed_rule_gate.call_fixed_rule`
+    before it reads a grant. With ``CUSTOM_POLICY`` on, a step of a
+    multi-step operation gets the rule of its stored rows there. In sandbox
+    mode the grant lookup decides the other rules, so a delete grant may
+    still cover a delete (``docs/decisions/sandbox-mode.md``); a change of
+    rights or of the policy is held here in sandbox mode too.
     """
-    rule = fixed_rule_for(descriptor, operator)
-    if rule is None or (sandbox_mode_active() and rule not in _HELD_IN_SANDBOX):
+    rule = await call_fixed_rule(descriptor, operator)
+    if rule is None or (sandbox_mode_active() and rule not in HELD_IN_SANDBOX):
         return False
     _log.info(
         "policy_gate_fixed_rule_no_grant",
@@ -753,13 +755,6 @@ def _fixed_rule_blocks_grants(operator: Operator, descriptor: EndpointDescriptor
         fixed_rule=rule,
     )
     return True
-
-
-#: The fixed rules that the gate holds also in sandbox mode: no standing
-#: grant and no run approval covers a change of rights or of the policy.
-_HELD_IN_SANDBOX: Final[frozenset[str]] = frozenset(
-    {RIGHTS_CHANGE_WAITS, POLICY_CHANGE_WAITS, TARGET_RIGHTS_WAITS}
-)
 
 
 async def _grant_or_run_approval(
@@ -827,7 +822,11 @@ def waits_only_for_token_call(operator: Operator, descriptor: EndpointDescriptor
     a person (not an agent, not a service) outside the web interface, and not
     as part of a hosted agent run. In the web interface the same call would
     run at once. The park stamps :data:`TOKEN_CALL_WAIT` on such a request.
+    With ``CUSTOM_POLICY`` on, a call that a fixed rule covers is not such a
+    call: it waits in the web interface too.
     """
+    if custom_policy_on(get_settings()) and fixed_rule_for(descriptor, operator) is not None:
+        return False
     return (
         is_human_principal(operator)
         and not operator.web_session
@@ -1318,10 +1317,19 @@ async def _verdict_with_shadow(
     params: dict[str, Any] | None,
     decide_only: bool,
 ) -> tuple[PermissionVerdict, str | None]:
-    """Today's verdict; then the shadow compares the policy evaluator with it."""
+    """Today's verdict after the fixed rule; then the shadow compares the policy evaluator with it.
+
+    With ``CUSTOM_POLICY`` on, a call that a fixed rule covers waits for a
+    person, for every kind of caller, when the role and level rules would
+    let it run at once; a refusal stays a refusal
+    (:mod:`~meho_backplane.operations.fixed_rule_gate`). The three refusals
+    of :func:`policy_gate` come before it.
+    """
     from meho_backplane.policy.shadow import shadow_call
 
-    today = await _today_verdict(
+    fixed_rule = await gate_fixed_rule(descriptor, operator)
+
+    verdict, reason = await _today_verdict(
         operator=operator,
         descriptor=descriptor,
         target=target,
@@ -1329,6 +1337,9 @@ async def _verdict_with_shadow(
         preview_hash=preview_hash,
         params=params,
         decide_only=decide_only,
+    )
+    today = floored_verdict(
+        operator=operator, descriptor=descriptor, rule=fixed_rule, verdict=verdict, reason=reason
     )
     await shadow_call(
         operator=operator,

@@ -8,11 +8,19 @@ rule (``docs/decisions/2026-11-25-custom-policy-model.md``, decision 5).
 Each rule has a short id and one plain sentence (:data:`FIXED_RULES`).
 
 :func:`fixed_rule_for` names the fixed rule that holds for one call. It
-does not decide the call by itself: today's checks still decide whether
-the call runs, waits or is refused. It says that nothing after those
-checks (a standing grant, a run approval, a later policy rule) may let the
-call run where those checks make it wait. A later step can make a call
-stricter, never looser.
+says that nothing after today's checks (a standing grant, a run approval,
+a later policy rule) may let the call run where those checks make it
+wait. A later step can make a call stricter, never looser.
+
+With the switch ``CUSTOM_POLICY`` off, the rule does not decide the call
+by itself: today's checks decide whether the call runs, waits or is
+refused. With the switch on, the call gate makes a call that a fixed rule
+covers wait for a person when today's checks would let it run at once,
+for every kind of caller (``policy_gate`` in
+:mod:`meho_backplane.operations._validate`). A refusal stays a refusal.
+Two cases still run at once: an Admin's own change of rights in the web
+console (the exception in the sentence of ``delete_waits``), and the
+sandbox delete grant (:data:`SANDBOX_DELETE_GRANT_EXCEPTION`).
 
 The function wraps today's checks and does not copy them:
 
@@ -71,10 +79,12 @@ __all__ = [
     "DELETE_WAITS",
     "DESTRUCTIVE_WAITS",
     "FIXED_RULES",
+    "HELD_IN_SANDBOX",
     "POLICY_CHANGE_OPS",
     "POLICY_CHANGE_WAITS",
     "RIGHTS_CHANGE_WAITS",
     "ROOT_SHELL_WAITS",
+    "SANDBOX_DELETE_GRANT_EXCEPTION",
     "TARGET_RIGHTS_WAITS",
     "FixedRuleId",
     "fixed_rule_for",
@@ -104,6 +114,11 @@ CALLER_ADDRESS_WAITS: Final = "caller_address_waits"
 ROOT_SHELL_WAITS: Final = "root_shell_waits"
 TARGET_RIGHTS_WAITS: Final = "target_rights_waits"
 
+#: The one exception that sandbox mode keeps (``docs/decisions/sandbox-mode.md``),
+#: in the same words in the sentences of ``destructive_waits`` and
+#: ``delete_waits`` and on the Policy page.
+SANDBOX_DELETE_GRANT_EXCEPTION: Final = "in sandbox mode a delete grant may cover a delete"
+
 #: Each fixed rule, with one plain sentence.
 FIXED_RULES: Final[Mapping[FixedRuleId, str]] = MappingProxyType(
     {
@@ -118,12 +133,14 @@ FIXED_RULES: Final[Mapping[FixedRuleId, str]] = MappingProxyType(
             "web console after a fresh sign-in."
         ),
         AGENT_NEVER_APPROVES: "An agent, a service login and a runner never approve.",
-        DESTRUCTIVE_WAITS: "A destructive operation always waits for approval.",
+        DESTRUCTIVE_WAITS: (
+            "A destructive operation always waits for approval, except: "
+            f"{SANDBOX_DELETE_GRANT_EXCEPTION}, when the call sends the hash of its preview."
+        ),
         DELETE_WAITS: (
             "A delete waits for approval, except an Admin's own change of rights in the web "
             "console that is not destructive, after a fresh sign-in (a tenant Admin outside "
-            "MEHO's own login realm, or a platform admin); in sandbox mode a delete grant may "
-            "cover a delete."
+            f"MEHO's own login realm, or a platform admin); {SANDBOX_DELETE_GRANT_EXCEPTION}."
         ),
         CALLER_ADDRESS_WAITS: (
             "A call to an address that the caller gives always waits for approval."
@@ -137,6 +154,13 @@ FIXED_RULES: Final[Mapping[FixedRuleId, str]] = MappingProxyType(
             "waits for approval, and no standing grant and no run approval covers it."
         ),
     }
+)
+
+#: The fixed rules that hold also in sandbox mode: no grant covers a change of
+#: rights or of the policy there. The grant lookup decides the other rules in
+#: sandbox mode, so a delete grant may still cover a delete.
+HELD_IN_SANDBOX: Final[frozenset[FixedRuleId]] = frozenset(
+    {RIGHTS_CHANGE_WAITS, POLICY_CHANGE_WAITS, TARGET_RIGHTS_WAITS}
 )
 
 #: The operations that change the policy. They are changes of rights too.

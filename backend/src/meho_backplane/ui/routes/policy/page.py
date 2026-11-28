@@ -90,6 +90,7 @@ async def _policy_page(
                 (f"floor:{rule_id}", sentence)
                 for rule_id, sentence in fixed_rules.FIXED_RULES.items()
             ],
+            "sandbox_exception": fixed_rules.SANDBOX_DELETE_GRANT_EXCEPTION,
             "rows": [row.model_dump() for row in rows],
         },
     )

@@ -145,6 +145,24 @@ def test_page_lists_every_fixed_rule_with_the_switch_on(monkeypatch: pytest.Monk
     assert text.count("data-policy-fixed-rule=") == len(fixed_rules.FIXED_RULES)
 
 
+def test_the_lead_line_names_the_sandbox_delete_grant_in_the_words_of_the_rules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lead line of the fixed rules says no more than the rules: it names the one exception."""
+    _switch_on(monkeypatch)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    status, text = _get_as(monkeypatch, TenantRole.TENANT_ADMIN, "/ui/policy")
+    assert status == 200, text
+    assert isinstance(text, str)
+    words = fixed_rules.SANDBOX_DELETE_GRANT_EXCEPTION
+    start = text.index("data-policy-fixed-rules")
+    section = text[start : text.index("<ul", start)]
+    lead = re.sub(r"\s+", " ", section)
+    assert f"The one exception: {words}." in lead
+    assert words in fixed_rules.FIXED_RULES[fixed_rules.DELETE_WAITS]
+    assert words in fixed_rules.FIXED_RULES[fixed_rules.DESTRUCTIVE_WAITS]
+
+
 def test_fixed_rules_come_from_the_module_not_a_copy(monkeypatch: pytest.MonkeyPatch) -> None:
     """The page reads ``FIXED_RULES`` when it renders: a changed module shows on the page."""
     _switch_on(monkeypatch)

@@ -30,6 +30,7 @@ names the deciding rule instead (:func:`~meho_backplane.policy.stamp.row_rule`).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import structlog
@@ -251,11 +252,15 @@ async def evaluate_call(
     params: dict[str, Any] | None = None,
 ) -> Decision:
     """Do the lookups for one call and return the evaluator's decision. Writes nothing."""
+    from meho_backplane.operations.fixed_rule_gate import gate_fixed_rule
     from meho_backplane.sandbox_mode import sandbox_mode_active
 
     actor_sub = resolve_actor_sub()
     asker = asker_of(operator, acting_agent=actor_sub)
-    asked = asked_of(descriptor, connector_id=connector_id, target=target, params=params)
+    asked = replace(
+        asked_of(descriptor, connector_id=connector_id, target=target, params=params),
+        fixed_rule=await gate_fixed_rule(descriptor, operator),
+    )
     found: dict[str, Any] = {
         "sandbox": sandbox_mode_active(),
         "agent_grant_required": get_settings().agent_grant_required,

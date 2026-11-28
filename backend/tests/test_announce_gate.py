@@ -492,13 +492,15 @@ async def test_dispatch_rejected_when_gate_enabled_and_no_claim(
     gate keys on announce-state, not on the surface, so both are rejected
     identically -- the shared-dispatch parity the acceptance criteria
     require. With ``CUSTOM_POLICY`` on, the row names ``gate:deny`` and
-    keeps the evaluator's rule, which let the call run, as its shadow.
+    keeps the evaluator's rule, which let the call run, as its shadow. The
+    operation has no delete name: with the switch on a delete waits for a
+    person (a fixed rule), so the announce check would not be reached.
     """
     monkeypatch.setenv("CUSTOM_POLICY", "true" if custom_policy else "false")
     monkeypatch.setenv("POLICY_ENGINE_SHADOW", "true")
     get_settings.cache_clear()
     await _seed_tenant(enabled=True)
-    await _register_op("vault.kv.delete", stub_embedding_service)
+    await _register_op("vault.things.update", stub_embedding_service)
     with (
         patch(
             "meho_backplane.broadcast.announce_gate.caller_has_active_announce_claim",
@@ -510,7 +512,7 @@ async def test_dispatch_rejected_when_gate_enabled_and_no_claim(
         result = await dispatch(
             operator=_operator(),
             connector_id="vault-1.x",
-            op_id="vault.kv.delete",
+            op_id="vault.things.update",
             target=_FakeTarget(),
             params={},
         )
@@ -520,7 +522,7 @@ async def test_dispatch_rejected_when_gate_enabled_and_no_claim(
     # #4669: the refused call answers with the id of its own denied row.
     async with get_sessionmaker()() as fresh:
         rows = (
-            (await fresh.execute(select(AuditLog).where(AuditLog.path == "vault.kv.delete")))
+            (await fresh.execute(select(AuditLog).where(AuditLog.path == "vault.things.update")))
             .scalars()
             .all()
         )

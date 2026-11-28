@@ -135,6 +135,15 @@ The order is fixed.
    - a service login's read scope can deny a call that would run;
    - a standing grant, then a run approval, can clear a service login's
      wait, never a floor.
+5. **The fixed rule** (`fixed_rule_floor` in `policy/floors.py`, applied by
+   `_apply_fixed_rule` in `policy/evaluate.py`). Only with `CUSTOM_POLICY`
+   on, and only when a fixed rule covers the call (`Asked.fixed_rule`).
+   A call that would run at once waits, and a call that waits names the
+   fixed rule. A deny stays a deny. Two cases still run, as at the call
+   gate: an Admin's own change of rights in the web console (only the rule
+   `delete_waits` names that exception), and a service login's call that a
+   sandbox delete grant covers in sandbox mode. See "The fixed rules at the
+   call gate" below.
 
 A floor names itself when it gives the same verdict as a later step, so
 the rule of a floor-held answer is always the floor. Among the floors, the
@@ -153,7 +162,7 @@ id and one sentence (`FIXED_RULES`):
 | `rights_change_waits` | A change of rights waits for a person, except an Admin's own change in the web console after a fresh sign-in (a tenant Admin outside MEHO's own login realm, or a platform admin) that is not destructive and writes no credential. |
 | `policy_change_waits` | A change of the policy (`policy.apply`, `policy.classify`) waits for a person, except an Admin's own change in the web console after a fresh sign-in. |
 | `agent_never_approves` | An agent, a service login and a runner never approve. |
-| `destructive_waits` | A `destructive` operation always waits for approval. |
+| `destructive_waits` | A `destructive` operation always waits for approval, except: in sandbox mode a delete grant may cover a delete, when the call sends the hash of its preview. |
 | `delete_waits` | A delete waits for approval, except an Admin's own change of rights in the web console that is not destructive, after a fresh sign-in (a tenant Admin outside MEHO's own login realm, or a platform admin); in sandbox mode a delete grant may cover a delete. |
 | `caller_address_waits` | A call to an address that the caller gives always waits for approval. |
 | `root_shell_waits` | A command that runs as root on a host always waits for approval. No run approval covers it; a standing grant made for the operation may. |
@@ -171,12 +180,16 @@ kind of caller gets the same rule, except a person's own click in the web
 console on a change of rights or of the policy: there the console check
 decides (`rights_change_console.py`).
 
-The answer does not make a call wait by itself; today's checks still
-decide. It says that nothing after them may let the call run where they
-make it wait. The call gate asks it before it reads a standing grant or a
-run approval (`_validate._fixed_rule_blocks_grants`). In sandbox mode the
-grant lookup decides the other rules, so a delete grant may still cover a
-delete; a change of rights or of the policy is held by the gate there too.
+With the switch off, the answer does not make a call wait by itself;
+today's checks decide. It says that nothing after them may let the call
+run where they make it wait. The call gate asks it before it reads a
+standing grant or a run approval (`_validate._fixed_rule_blocks_grants`).
+In sandbox mode the grant lookup decides the other rules, so a delete grant
+may still cover a delete; a change of rights or of the policy is held by
+the gate there too (`HELD_IN_SANDBOX`). The words of the sandbox exception
+are one constant, `SANDBOX_DELETE_GRANT_EXCEPTION`: the sentences of
+`destructive_waits` and `delete_waits` and the lead line of the Policy page
+(`/ui/policy`) use it.
 The floors `destructive_waits` and `credential_waits` take their ids from
 the module. Per-call approval, "always wait" and the role floor are not
 fixed rules; they stay as they are.
@@ -198,6 +211,49 @@ check asks it (`run_approval_gate._never_covered`).
   "approval off" is refused only where it was before: a `destructive`
   operation, an address the caller gives, and a change of rights.
 - An operation with `changes_rights` waits for approval (`_with_floors`).
+
+### The fixed rules at the call gate (switch `CUSTOM_POLICY` on)
+
+With the switch on, each sentence of `FIXED_RULES` is true for every kind
+of caller: a person in the web console, a person's token, an agent login
+and a service login (`operations/fixed_rule_gate.py`).
+
+1. `policy_gate` runs the three refusals first (a revoked agent, the
+   asker checks, the MCP profile).
+2. It asks `gate_fixed_rule(descriptor, caller)`.
+3. Today's checks run: the role and level rules, the grants and the run
+   approvals (`_caller_verdict`, `_direct_run_verdict`).
+4. `floored_verdict` then makes a call that a fixed rule covers wait, when
+   today's checks would let it run at once. The reason ends with
+   `fixed rule floor:<id>: <sentence>`. A refusal stays a refusal, and a
+   wait keeps its reason.
+5. The shadow compares the evaluator with this answer. The evaluator ends
+   with the same step, so the rule on the audit row and on the approval
+   request is `floor:<id>`. The approvals console shows it in the request
+   details.
+
+Two cases still run at once: an Admin's own change of rights in the web
+console after a fresh sign-in (the console check, only under the rule
+`delete_waits`), and a service login's call that a grant covers in
+sandbox mode, for a rule the grant lookup decides there (the sandbox
+delete grant, `docs/decisions/sandbox-mode.md`).
+
+A step of a multi-step operation gets the same rule as a direct call of
+its operation. The step gate builds an in-memory row with only what the
+step declares. For such a row (`source_kind="composite"` and no id),
+`call_fixed_rule` reads the stored rows of the operation
+(`run_step_rules.step_rule_rows`), with their `hard_to_undo` value and
+HTTP verb. The grant check of a step (`_fixed_rule_blocks_grants`) reads
+the same rule, so a standing grant of the step, also one made with the
+switch off, and a run approval that lists it do not cover it.
+
+A step or child call of a run that a person already approved keeps its
+own rule (`run_step_rules`): `gate_fixed_rule` gives `None` there, and the
+step rule stores the reason for the wait. A person's `caution` call that a
+fixed rule covers is not a "token only" wait (`waits_only_for_token_call`,
+`Decision.waits_because`): it waits in the web console too.
+
+With the switch off, `gate_fixed_rule` gives `None` and nothing changes.
 
 Steps that stay in the dispatcher and are not in the evaluator: the
 children of an approved run, the wait of a secret reveal, the announce
@@ -320,15 +376,17 @@ them.
 | `floor:rights_change_waits` | A change of rights waits for a person. |
 | `floor:policy_change_waits` | A change of the policy waits for a person. |
 | `floor:agent_never_approves` | An agent, a service login and a runner never approve. |
-| `floor:destructive_waits` | A `destructive` operation always waits for approval. |
+| `floor:destructive_waits` | A `destructive` operation always waits for approval, except the sandbox delete grant. |
 | `floor:delete_waits` | A delete waits for approval. |
 | `floor:caller_address_waits` | A call to an address that the caller gives always waits for approval. |
-| `floor:<id>` (#6958, second part) | A root command on a host always waits. |
-| `floor:<id>` (#6958, second part) | A change of rights in a target system waits. |
+| `floor:root_shell_waits` | A root command on a host always waits. |
+| `floor:target_rights_waits` | A change of rights in a target system waits. |
 
-Today the evaluator names `credential_waits` and `destructive_waits` on a
-call row. The other fixed rules reach the row with the second part of
-#6961.
+With the switch off, the evaluator names `credential_waits` and
+`destructive_waits` on a call row. With `CUSTOM_POLICY` on, every rule of
+`fixed_rule_for` names the call row and the approval request of a call it
+covers (the last step of the evaluator, see "The fixed rules at the call
+gate").
 
 **Other floors.** Rules in the code that are not fixed rules.
 

@@ -8,6 +8,8 @@
   Context contract:
     * ``fixed_rules`` -- list[(id, sentence)]: each fixed rule, with its
                   id ``floor:<id>``, from ``policy/fixed_rules.py``.
+    * ``sandbox_exception`` -- str: the one exception, in the words of the
+                  rule sentences (``SANDBOX_DELETE_GRANT_EXCEPTION``).
     * ``rows`` -- list[dict]: the risk-level edits, the rows of the
                   override report ({connector_id, op_id, scope, tenant_id,
                   safety_level, requires_approval, reason, set_by_sub,
@@ -34,7 +36,7 @@
       A fixed rule is one of MEHO's own checks. These checks decide whether a
       call runs or waits for a person. Nothing after them lets a call run
       where they make it wait: no standing grant, no run approval and no
-      policy rule.
+      policy rule. The one exception: {{ sandbox_exception }}.
     </p>
     <ul class="space-y-2">
       {% for rule_id, sentence in fixed_rules %}

@@ -902,7 +902,9 @@ costs about as much as reading the text, also for a small text that
 writes out very large. A text over the limit is refused with "document N
 takes the manifest over 3145728 characters when its YAML aliases are
 written out", where N is the document at which the sum goes over the
-limit. The check runs as the params check of `k8s.apply`
+limit. A document with a list tagged other than `!!seq` or a mapping
+tagged other than `!!map` is refused with "document N has a list or a
+mapping with a tag other than !!seq or !!map". The check runs as the params check of `k8s.apply`
 (`_apply_size_check` in
 `ops_write_preview.py`): on every call and every preview, before the
 policy gate, with `invalid_params`. So nothing waits, nothing is stored

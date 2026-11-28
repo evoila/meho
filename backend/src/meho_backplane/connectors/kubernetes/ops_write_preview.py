@@ -878,7 +878,7 @@ async def _apply_park_check(ctx: PreviewContext) -> str | None:
 def _apply_size_check(params: dict[str, Any]) -> dict[str, Any] | None:
     """Params check of ``k8s.apply``: refuse a manifest over the written-out size limit.
 
-    It also refuses a document with a list or a mapping with a text tag.
+    It also refuses a document with a list or a mapping with a tag other than its own.
 
     Runs on every call and every preview, before the policy gate, so the
     call never waits and nothing is sent or stored. Reads only the YAML
@@ -896,7 +896,8 @@ def _apply_size_check(params: dict[str, Any]) -> dict[str, Any] | None:
     return params_problem(
         "manifest",
         f"all documents together at most {WRITTEN_OUT_LIMIT} characters as JSON "
-        "with their YAML aliases written out, and no list or mapping with a text tag",
+        "with their YAML aliases written out, and no list or mapping with a tag "
+        "other than !!seq or !!map",
         problem.text(),
     )
 

@@ -53,6 +53,7 @@ from meho_backplane.db.models import ApprovalRequest, PermissionVerdict
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._preview import _text_entries
 from meho_backplane.operations._request_preview import preview_dispatch
+from meho_backplane.operations._validate import params_check_errors
 from meho_backplane.settings import get_settings
 from tests.test_connectors_k8s_finalizer_remove import _StubTarget
 
@@ -393,8 +394,8 @@ def test_twenty_normal_documents_pass() -> None:
     assert len(_parse_manifest(manifest)) == 20
 
 
-#: Lists and mappings with a text tag; each document is refused.
-_TEXT_TAGGED: dict[str, str] = {
+#: Lists and mappings with a tag other than their own, in each place; each document is refused.
+_TAGGED: dict[str, str] = {
     "mapping-as-value": "  serial: !!str {=: " + "0" * 1000 + "}\n",
     "mapping-behind-an-alias": (
         "  s0: &s !!str {=: " + "0" * 1000 + "}\n  uses: [" + ", ".join(["*s"] * 100) + "]\n"
@@ -404,11 +405,42 @@ _TEXT_TAGGED: dict[str, str] = {
     "mapping-that-leads-back-to-itself": "  loop: &s !!str {=: *s}\n",
     "mapping-that-leads-back-through-another": "  a: &a !!str {=: &b !!str {=: *a}}\n",
     "list": "  v: !!str [a]\n",
+    "number-tagged-mapping-behind-an-alias": (
+        "  n: &a !!int {=: " + "9" * 1000 + "}\n  uses: [" + ", ".join(["*a"] * 100) + "]\n"
+    ),
 }
 
-_TEXT_TAG_REFUSAL = (
-    "The manifest cannot be applied: document 1 has a list or a mapping with a text tag (!!str)"
+_TAG_REFUSAL = (
+    "The manifest cannot be applied: document 1 has a list or a mapping "
+    "with a tag other than !!seq or !!map"
 )
+
+#: Tags that are not the tag of a list or a mapping, from YAML and from no schema.
+_OTHER_TAGS = [
+    "!!int",
+    "!!float",
+    "!!timestamp",
+    "!!bool",
+    "!!null",
+    "!!binary",
+    "!!str",
+    "!!set",
+    "!!omap",
+    "!!pairs",
+    "!!foo",
+    "!foo",
+]
+
+#: The places of a tagged node; ``{T}`` is the tag.
+_PLACES: dict[str, str] = {
+    "mapping-as-value": "  n: {T} {{=: 9}}\n",
+    "mapping-behind-an-alias": "  n: &a {T} {{=: 9}}\n  uses: [*a, *a, *a]\n",
+    "mapping-as-key": "  ? {T} {{=: 9}}\n  : v\n",
+    "mapping-as-merge-source": "  m: {{<<: {T} {{=: 9}}, b: c}}\n",
+    "list-as-value": "  n: {T} [9]\n",
+    "list-behind-an-alias": "  n: &a {T} [9]\n  uses: [*a, *a, *a]\n",
+    "list-as-key": "  ? {T} [9]\n  : v\n",
+}
 
 #: The most reads of the entries of lists and mappings one measure may do.
 _STEP_LIMIT = 10_000
@@ -462,29 +494,27 @@ def step_limit(monkeypatch: pytest.MonkeyPatch) -> None:
 def _assert_tag_refused(errors: list[dict[str, Any]]) -> None:
     assert [e["path"] for e in errors] == ["manifest"]
     assert errors[0]["validator"] == "params_check"
-    assert errors[0]["remediation"] == _TEXT_TAG_REFUSAL
+    assert errors[0]["remediation"] == _TAG_REFUSAL
 
 
 @pytest.mark.usefixtures("step_limit")
-@pytest.mark.parametrize("name", list(_TEXT_TAGGED))
-def test_a_list_or_mapping_with_a_text_tag_is_refused(name: str) -> None:
-    manifest = _HEAD + _TEXT_TAGGED[name]
+@pytest.mark.parametrize("name", list(_TAGGED))
+def test_each_form_of_a_tagged_list_or_mapping_is_refused(name: str) -> None:
+    manifest = _HEAD + _TAGGED[name]
 
     problem = manifest_size_problem(manifest)
     with pytest.raises(ApplyManifestError) as raised:
         _parse_manifest(manifest)
 
     assert problem is not None
-    assert problem.text() == _TEXT_TAG_REFUSAL
-    assert str(raised.value) == _TEXT_TAG_REFUSAL
+    assert problem.text() == _TAG_REFUSAL
+    assert str(raised.value) == _TAG_REFUSAL
 
 
 @pytest.mark.usefixtures("step_limit")
-@pytest.mark.parametrize("name", list(_TEXT_TAGGED))
-async def test_the_preview_refuses_a_text_tagged_list_or_mapping(
-    name: str, cluster: AsyncMock
-) -> None:
-    preview = await _preview({"manifest": _HEAD + _TEXT_TAGGED[name]})
+@pytest.mark.parametrize("name", list(_TAGGED))
+async def test_the_preview_refuses_a_tagged_list_or_mapping(name: str, cluster: AsyncMock) -> None:
+    preview = await _preview({"manifest": _HEAD + _TAGGED[name]})
 
     assert preview["status"] == "error", preview
     assert preview["extras"]["error_code"] == "invalid_params"
@@ -494,11 +524,11 @@ async def test_the_preview_refuses_a_text_tagged_list_or_mapping(
 
 
 @pytest.mark.usefixtures("step_limit")
-@pytest.mark.parametrize("name", list(_TEXT_TAGGED))
-async def test_a_call_that_would_wait_refuses_a_text_tagged_list_or_mapping(
+@pytest.mark.parametrize("name", list(_TAGGED))
+async def test_a_call_that_would_wait_refuses_a_tagged_list_or_mapping(
     name: str, cluster: AsyncMock
 ) -> None:
-    result = await _call({"manifest": _HEAD + _TEXT_TAGGED[name]})
+    result = await _call({"manifest": _HEAD + _TAGGED[name]})
 
     assert result.extras["error_code"] == "invalid_params", result
     _assert_tag_refused(result.extras["validation_errors"])
@@ -507,19 +537,44 @@ async def test_a_call_that_would_wait_refuses_a_text_tagged_list_or_mapping(
 
 
 @pytest.mark.usefixtures("step_limit")
-@pytest.mark.parametrize("name", list(_TEXT_TAGGED))
-async def test_a_call_that_runs_at_once_refuses_a_text_tagged_list_or_mapping(
+@pytest.mark.parametrize("name", list(_TAGGED))
+async def test_a_call_that_runs_at_once_refuses_a_tagged_list_or_mapping(
     name: str, cluster: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _runs_at_once(monkeypatch)
     for dry_run in ("server", "none"):
-        params = {"manifest": _HEAD + _TEXT_TAGGED[name], "dry_run": dry_run}
+        params = {"manifest": _HEAD + _TAGGED[name], "dry_run": dry_run}
         result = await _call(params)
 
         assert result.extras["error_code"] == "invalid_params", result
         _assert_tag_refused(result.extras["validation_errors"])
     assert await _approval_requests() == 0
     cluster.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("step_limit")
+@pytest.mark.parametrize("place", list(_PLACES))
+@pytest.mark.parametrize("tag", _OTHER_TAGS)
+def test_a_list_or_mapping_with_another_tag_is_refused(tag: str, place: str) -> None:
+    manifest = _HEAD + _PLACES[place].format(T=tag)
+
+    with pytest.raises(ApplyManifestError) as raised:
+        _parse_manifest(manifest)
+
+    assert str(raised.value) == _TAG_REFUSAL
+    _assert_tag_refused(params_check_errors(_OP, {"manifest": manifest}))
+
+
+@pytest.mark.parametrize(
+    ("tagged", "plain"),
+    [("  n: !!map {a: b}\n", "  n: {a: b}\n"), ("  n: !!seq [a]\n", "  n: [a]\n")],
+)
+def test_a_mapping_with_its_own_tag_and_a_list_with_its_own_tag_pass(
+    tagged: str, plain: str
+) -> None:
+    assert manifest_size_problem(_HEAD + tagged) is None
+    assert _parse_manifest(_HEAD + tagged) == _parse_manifest(_HEAD + plain)
+    assert _measure(_HEAD + tagged) == _measure(_HEAD + plain)
 
 
 def test_the_step_limit_stops_a_measure_that_does_not_end() -> None:

@@ -56,10 +56,16 @@ from meho_backplane.operations.rights_change_console import (
 )
 from meho_backplane.operations.role_floors import (
     reader_change_denial,
+    requester_change_denial,
     requester_check_denial,
     role_floor_denial,
 )
-from meho_backplane.policy.fixed_rules import fixed_rule_for
+from meho_backplane.policy.fixed_rules import (
+    POLICY_CHANGE_WAITS,
+    RIGHTS_CHANGE_WAITS,
+    TARGET_RIGHTS_WAITS,
+    fixed_rule_for,
+)
 from meho_backplane.policy.stamp import forget_rule
 from meho_backplane.sandbox_mode import sandbox_mode_active
 from meho_backplane.settings import get_settings
@@ -731,13 +737,13 @@ def _fixed_rule_blocks_grants(operator: Operator, descriptor: EndpointDescriptor
     """True when a fixed rule holds, so no standing grant and no run approval is looked up.
 
     The gate asks :func:`~meho_backplane.policy.fixed_rules.fixed_rule_for`
-    before it reads a grant. In sandbox mode the grant lookup decides, so
-    a delete grant may still cover a delete (``docs/decisions/sandbox-mode.md``).
+    before it reads a grant. In sandbox mode the grant lookup decides the
+    other rules, so a delete grant may still cover a delete
+    (``docs/decisions/sandbox-mode.md``); a change of rights or of the
+    policy is held here in sandbox mode too.
     """
-    if sandbox_mode_active():
-        return False
     rule = fixed_rule_for(descriptor, operator)
-    if rule is None:
+    if rule is None or (sandbox_mode_active() and rule not in _HELD_IN_SANDBOX):
         return False
     _log.info(
         "policy_gate_fixed_rule_no_grant",
@@ -747,6 +753,13 @@ def _fixed_rule_blocks_grants(operator: Operator, descriptor: EndpointDescriptor
         fixed_rule=rule,
     )
     return True
+
+
+#: The fixed rules that the gate holds also in sandbox mode: no standing
+#: grant and no run approval covers a change of rights or of the policy.
+_HELD_IN_SANDBOX: Final[frozenset[str]] = frozenset(
+    {RIGHTS_CHANGE_WAITS, POLICY_CHANGE_WAITS, TARGET_RIGHTS_WAITS}
+)
 
 
 async def _grant_or_run_approval(
@@ -870,7 +883,11 @@ def _non_agent_park_reason(
       grant can pre-clear it either: ``consult_and_record_grant`` refuses
       the destructive tier (decision ``governed-delete-operations.md``
       requirement 1).
-    * ``requires_approval`` (G11.7-T1): the approval queue.
+    * ``requires_approval`` (G11.7-T1): the approval queue. This is the
+      effective flag. With ``CUSTOM_POLICY`` on it no longer holds the
+      code's plain mark: such an operation is ``dangerous`` instead
+      (:func:`~meho_backplane.operations.op_policy.plain_mark_counts_as_level`),
+      and its level makes the call wait.
     * Service principals: :func:`_service_safety_gate_reason` (#3152). They
       keep their standing-grant rule and are not under the token rule.
     * Everyone else: :func:`_person_park_reason` (#3980).
@@ -1074,9 +1091,14 @@ def _reader_change_denial(
 
     See :func:`~meho_backplane.operations.role_floors.reader_change_denial`.
     It holds for every kind of login, so the call is ``DENY`` before an
-    approval request or its preview is built.
+    approval request or its preview is built. In a run after an approval,
+    a step that asks for a change is also refused when the Reader's agent
+    asked for the run
+    (:func:`~meho_backplane.operations.role_floors.requester_change_denial`).
     """
-    denial = reader_change_denial(operator, descriptor, params)
+    denial = reader_change_denial(operator, descriptor, params) or requester_change_denial(
+        descriptor, params
+    )
     if denial is not None:
         _log.info(
             "policy_gate_reader_change_denied",
@@ -1451,6 +1473,11 @@ async def _agent_verdict(
     :func:`~meho_backplane.auth.permissions.resolve_verdict`, because only
     the row here carries the class a connector's floor stored on an
     ingested operation.
+
+    ``descriptor.requires_approval`` is the effective flag. With
+    ``CUSTOM_POLICY`` on it no longer holds the code's plain mark; the
+    level ``dangerous`` that replaces it waits through the risk-level
+    ceiling of :func:`~meho_backplane.auth.permissions.resolve_verdict`.
     """
     from meho_backplane.operations.service_grants import descriptor_credential_waits
 

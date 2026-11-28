@@ -134,6 +134,7 @@ production traffic cannot reach that branch.
 | `bearer_token` | Bare `Bearer <opaque>` outside an Authorization header |
 | `jwt` | `ey<base64url>.<base64url>.<base64url>` three-segment tokens |
 | `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match |
+| `vendor_token` | A vendor access token with a clear prefix (in the default policy and in the flight recorder policy), alone or inside a sentence, with no label needed: GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, and `github_pat_` + 22 letters or digits + `_` + 59 letters or digits), cloud access key ids (`AKIA` / `ASIA` and 16 capitals or digits), chat tokens (`xox` + one letter + `-`, then a number, up to three more numbers and a last part of 20 to 255 letters or digits, all joined by `-`; the same after `xoxe.`; and the cookie `xoxd-` + 40 to 1000 letters, digits or `%` codes; every repeat has an upper bound) and payment secret keys (`sk_live_`, `rk_live_`). A text with no clear prefix (a long hex text, plain base64, three random parts with two dots) is hidden only after a secret-like label or under a secret-named key: a long hex text is also a commit id or a checksum, and results show those whole. Runs after `api_key` in the default policy, so a `token=ghp_...` pair keeps the `api_key` label |
 | `pem_private_key` | A PEM private key block, from the `BEGIN ... PRIVATE KEY` line to the matching `END` line (or to the end of the text when the `END` line is missing). Public keys and certificates do not match. Runs before `api_key` in the default policy, so a `private_key=-----BEGIN ...` pair loses the whole block |
 | `kubeconfig` | YAML kubeconfig blobs (`apiVersion: v1` + `kind: Config`) |
 | `password_hash` | A crypt(3) password hash as in `/etc/shadow`: `$1$`, `$2a$`/`$2b$`/`$2x$`/`$2y$`, `$5$`, `$6$`, `$7$`, `$y$`, `$gy$`, `$sha1$`, `$argon2id$`/`$argon2i$`/`$argon2d$`. The match stops at `:`, so the other `/etc/shadow` columns stay readable |
@@ -202,6 +203,39 @@ cannot survive truncation as an unmatchable cleartext fragment.
 Since #5031 the same sanitizer first replaces the value of each quoted
 secret-named pair in the text (see "Errors, diagnostics and saved test
 captures" below).
+
+## One list of secret shapes
+
+The named patterns above, in the order of the default policy, are MEHO's
+one list of secret shapes. Three places use it:
+
+* the stored result of a call and the parameters on an approval card, through
+  the default policy;
+* the free-text check `contains_secret`, through `secret_shape` in
+  `redaction/secret_shapes.py`. The settings file import, the settings file
+  export and the reason of a policy edit use it.
+
+Each shape has two answers: is it hidden, and is it refused. The approval
+card and the stored result hide every shape of the list. The free-text check
+refuses only a shape that is surely a secret:
+
+* a vendor access token (`vendor_token`);
+* a link that holds a password (`url_secret`, only the `user:password@`
+  part of a link);
+* a full key block: a `BEGIN ... PRIVATE KEY` line and a later `END` line;
+* a JWT whose first part decodes to JSON with an `alg` field;
+* base64 that decodes to a key: a raw key of a usual size, a DER private
+  key, or a text that holds a full key block or such a JWT.
+
+Every other shape of the list is hidden only: it needs a label or a key
+name to be a secret, and normal text can look like it. `REFUSED_PATTERNS`
+in `secret_shapes.py` names the patterns of the list that are refused.
+
+A new shape is a named pattern here, a rule in `policies/default.yaml`, and
+one row of `tests/test_secret_shapes_table.py`. That test checks every shape
+in every place (hidden, and refused or not): alone, inside a sentence, and
+after a secret-like label. It also checks that every rule of the default
+policy has a row.
 
 ## Errors, diagnostics and saved test captures (#5031)
 
@@ -471,7 +505,8 @@ falls through to the packaged **default-safe** policy
 The default-safe policy is the load-bearing guarantee: a connector
 landing without a registered override **still gets credentials
 stripped** (`authorization_header`, `bearer_token`, `jwt`, `api_key`,
-`pem_private_key`, `kubeconfig`, `password_hash`, `ceph_key`, `bind_key_secret`, `url_secret`). Identifier patterns (`uuid` / `ipv4` / `ipv6` / `fqdn`)
+`vendor_token`, `pem_private_key`, `kubeconfig`, `password_hash`, `ceph_key`,
+`bind_key_secret`, `url_secret`). Identifier patterns (`uuid` / `ipv4` / `ipv6` / `fqdn`)
 are deliberately not in the default — most connector responses are
 mostly identifiers, and a global default that redacts them would
 blank operator-facing summaries. Operators wanting them at the global
@@ -1056,10 +1091,12 @@ before a reviewer reads the pull request.
 - **The CI job** "Secret hiding compared with the base branch" makes a
   second checkout of the base commit and builds the base records there,
   with the base's own code and input set. It builds the pull request
-  records with the pull request's own code and input set in a container
-  with no mounted folder: the files go in on stdin and the records come
-  out on stdout. So the pull request's code can write only its own
-  records. Both files stay in the job's temporary folder. Then it runs
+  records in a container with no mounted folder: the files go in on stdin
+  and the records come out on stdout. The input holds `backend/tests/`
+  from the base commit and every other file of `backend/` from the pull
+  request (so its `backend/src/` is the code that is compared). The
+  pull request's code can write only its own records. Both files stay in
+  the job's temporary folder. Then it runs
   the rule of `scripts/ci/redaction_compare.py --judge` on the two record
   files. It fails when a part that the base hides is now shown, when a
   plain part that the base shows is now hidden, when the answer changed in
@@ -1081,9 +1118,9 @@ before a reviewer reads the pull request.
   input, step and part again, add a new entry (for example with a new
   reason).
 - **The rules come from the base branch.** The job reads the rule script
-  of the base commit with `git show` and runs the judge with
-  `python3 -I`, so a pull request cannot weaken the check that judges it.
-  The job also lists, with `git diff --name-only --no-renames -z`, each
+  and the base's approved file of the base commit with `git show` and runs
+  the judge with `python3 -I`. The job definition itself is the pull
+  request's `ci.yml`. The job also lists, with `git diff --name-only --no-renames -z`, each
   file that the pull request changes under `backend/tests/redaction_compare/`
   (the input set and the code that reads the answers) and the file
   `backend/tests/__init__.py` (it runs when the package is imported), and
@@ -1106,17 +1143,23 @@ before a reviewer reads the pull request.
   job: the lookup, the second checkout, either environment sync, either
   record build, or the judge.
 - **The job log shows no names and no numbers, on purpose.** The log of
-  a public repo is public, so the job runs the judge with
-  `--summary-only`. Then the judge prints no input id, no step, no part id
-  and no number: only one closing line, either "no difference is left that
+  a public repo is public, so the judge prints only its summary by
+  default: no input id, no step, no part id and no number, only one
+  closing line, either "no difference is left that
   is not approved" or "differences are left that are not approved". A
   stale approved entry is still printed, because it is in the committed
-  approved file already. The exit code is the same as without the flag.
-  The error output of the pull request's container goes to a file in the
-  job's temporary folder that the job never prints. When the record build
-  fails, the job prints one fixed line that says so and points to the local
-  run below, and the job fails.
-- **See the differences locally.** Without `--summary-only` the judge
+  approved file already. The exit code is the same with or without
+  `--full-list`. The judge refuses `--full-list` with one fixed message
+  when the variable `GITHUB_ACTIONS` is `true` (GitHub sets it on every
+  Actions runner, also on our own runner pool), and its option parser takes
+  only full option names. The job still passes `--summary-only`, which the
+  judge accepts and which changes nothing, because the job runs the judge
+  of the base commit. The test `test_ci_redaction_compare_summary_only.py`
+  checks the workflow text as a second guard. The error output of both
+  record builds goes to a file in the job's temporary folder that the job
+  never prints. When a record build fails, the job prints one fixed line
+  that says so and points to the local run below, and the job fails.
+- **See the differences locally.** With `--full-list` the judge
   prints each difference that is not approved (input id, step, kind) and
   the counts. From the repo root, with the pull request branch checked out
   and its changes committed, run the block below. It compares the same two
@@ -1124,7 +1167,11 @@ before a reviewer reads the pull request.
   the newest `origin/main`, so merge it first. Like CI, it passes the
   changed files of the compare package with `--changed` only when the
   judge of `main` knows that option, so a change there needs its approved
-  entry here too. It works in a new private folder from `mktemp -d`,
+  entry here too. It passes `--full-list` only when the judge of `main`
+  knows that option. Like the job, it builds the pull request records from
+  `backend/tests/` of `origin/main` and every other file of `backend/` from
+  the branch. Like the job, it stops when `backend` or `backend/tests` of
+  the branch is a link and not a folder. It works in a new private folder from `mktemp -d`,
   stops when a step fails (also either record build), and removes the
   folder and the second checkout when it ends, so no record file is left
   behind or read again by a later run.
@@ -1143,7 +1190,16 @@ before a reviewer reads the pull request.
     rules="$tmp/base/scripts/ci/redaction_compare.py"
     (cd "$tmp/base/backend" && uv sync --frozen \
       && uv run python "$rules" --records "$tmp/base.jsonl")
-    (cd backend && uv run python "$rules" --records "$tmp/head.jsonl")
+    mkdir "$tmp/head"
+    git archive HEAD backend | tar -x -C "$tmp/head"
+    if [ -L "$tmp/head/backend" ] || [ ! -d "$tmp/head/backend" ] || [ -L "$tmp/head/backend/tests" ]; then
+      echo "backend or backend/tests of this branch is a link, not a folder: the compare stops" >&2
+      exit 1
+    fi
+    rm -rf "$tmp/head/backend/tests"
+    git archive origin/main backend/tests | tar -x -C "$tmp/head"
+    (cd "$tmp/head/backend" && uv sync --frozen \
+      && uv run python "$rules" --records "$tmp/head.jsonl")
     git show origin/main:backend/tests/snapshots/redaction_compare_approved.yaml \
       > "$tmp/base-approved.yaml"
     changed_args=()
@@ -1151,9 +1207,14 @@ before a reviewer reads the pull request.
       git diff --name-only --no-renames -z origin/main HEAD -- backend/tests/__init__.py backend/tests/redaction_compare > "$tmp/changed.txt"
       changed_args=(--changed "$tmp/changed.txt")
     fi
+    full_args=()
+    if grep -q -e '--full-list' "$rules"; then
+      full_args=(--full-list)
+    fi
     python3 -I "$rules" \
       --judge "$tmp/base.jsonl" "$tmp/head.jsonl" \
       ${changed_args[@]+"${changed_args[@]}"} \
+      ${full_args[@]+"${full_args[@]}"} \
       --approved backend/tests/snapshots/redaction_compare_approved.yaml \
       --base-approved "$tmp/base-approved.yaml"
   )

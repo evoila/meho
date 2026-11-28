@@ -938,9 +938,12 @@ genuine handler fault still records `500`.
 Some approval rules are fixed: no policy and no admin can lower them. They
 are in one list, `policy/fixed_rules.py` (`credential_waits`,
 `rights_change_waits`, `policy_change_waits`, `agent_never_approves`,
-`destructive_waits`, `delete_waits`, `caller_address_waits`). The call
-gate asks this list before it reads a standing grant or a run approval.
-Each rule and its sentence:
+`destructive_waits`, `delete_waits`, `caller_address_waits`,
+`root_shell_waits`, `target_rights_waits`). The call gate asks this list
+before it reads a standing grant or a run approval. When an agent, a
+service login or a runner tries to approve, the refusal names the rule
+`floor:agent_never_approves`, on REST and in the service layer. Each rule
+and its sentence:
 [policy-evaluator.md](policy-evaluator.md#the-fixed-rules).
 
 ### Steps of an approved multi-step operation, with `CUSTOM_POLICY` on
@@ -1044,7 +1047,11 @@ plain sentence next to the code `insufficient_role`. MEHO stores nothing and
 runs nothing. The same check covers a new call and a re-run by the
 requester (`POST /api/v1/approvals/{id}/rerun`), checked with the role in
 the caller's token at the re-run: a requester whose role is now Reader is
-refused, and the operation does not run. A preview is not a change. The rule, the sentence and the places MEHO checks it:
+refused, and the operation does not run. A multi-step operation that
+registers a step list is a change, so a Reader's agent login or hosted run
+is refused before the call waits, and in a run after an approval a change
+step of a Reader's agent is refused and not sent. A
+preview is not a change. The rule, the sentence and the places MEHO checks it:
 [agent-permission-model.md](agent-permission-model.md#a-reader-cannot-ask-for-a-change-operationsrole_floorspy).
 
 ## A credential call always waits for a person
@@ -1683,6 +1690,16 @@ sentence:
 The REST detail is `rights_change_required: <that sentence>`, and
 `may_approve_reason` is `rights_change`.
 
+**Only a platform admin, when the card says so.** An operation can
+register a check of its approval card with
+`register_platform_admin_approves`. When the check gives a reason,
+`check_rights_change_approval` refuses every approver who is not a
+platform admin, with that reason. `policy.op_edit` and
+`policy.op_remove_override` use it: a request that ends approval
+(`ends_approval` on the card) or changes the whole install needs a
+platform admin ("This edit turns approval off or changes the whole
+install. Only a platform admin may approve it.").
+
 Run approvals (`RunApprovalService.approve`): a list with a rights-change
 operation is refused for everyone (`rights_change_required`): a run
 approval list never covers a change of rights. A list knows the operation
@@ -1725,7 +1742,8 @@ as every other change of rights does, when:
   realm the block must name the one login or group of the change; in the
   login realm the block's realm facts are enough. Only an operation
   registered with `register_no_login_realm_op` (`policy.apply`,
-  `policy.classify`) needs no such block.
+  `policy.classify`, `policy.op_edit`, `policy.op_remove_override`) needs
+  no such block.
 
 Then `may_make_alone` runs the check of who may make the change on that
 card, the same rule as `check_grant_approval` on approve. When the admin
@@ -4106,6 +4124,52 @@ the same operation cannot slip past the check together: edits and
 removals of one operation run one at a time, across all scopes, under
 a per-operation lock (see `spec-ingestion.md`, "Edits of one operation
 run one at a time").
+
+## The plain approval mark counts as `dangerous` (switch `CUSTOM_POLICY`)
+
+The plain mark is `requires_approval` from the code or the import with no
+reason behind it: no credential call, no caller address, no change of
+rights, no "approve each call" and no delete sign (with the switch on,
+`hard_to_undo` is a delete sign too). `op_policy.has_plain_mark` says if
+an operation has it.
+
+With the switch `CUSTOM_POLICY` on, the mark no longer decides by itself.
+The level does:
+
+- A `safe` or `caution` operation with the plain mark counts as
+  `dangerous`. The effective `requires_approval` no longer holds the mark.
+- A `dangerous` or `destructive` operation with the plain mark keeps its
+  level.
+- When a platform admin turned approval off for the operation, it keeps
+  its level and does not wait.
+- An override that turns approval on is not the plain mark. It still makes
+  the operation wait, at the level it has.
+- "Approve each call", "wait when set", a credential call, a change of
+  rights, a caller address and a delete keep their mark and their level.
+
+The one rule is `_level_for_plain_mark` in `operations/op_policy.py`.
+`effective_policy`, `apply_step_policy` and `policy_in_force` apply it, so
+the gate, a step of a multi-step operation, `meho policy explain`, the
+shadow check, search hits, the call contract, `preview_operation` and the
+approval card all see the same level.
+`backend/tests/test_custom_policy_no_plain_mark.py` builds the list of
+re-levelled operations from the registered operations.
+
+What waits stays the same for a direct call: a `dangerous` call waits for
+a person in the web console, for a token and for an agent, and a service
+login waits unless a standing grant covers it, as it does for the mark. Two
+things change:
+
+- **Who may approve.** Another person's `dangerous` request needs an
+  Admin; an Operator no longer approves it. `APPROVAL_ALLOW_SELF_APPROVAL`
+  never covers `dangerous`, so an install with one Operator and no Admin
+  can no longer approve its own requests for these operations.
+- **Steps of an approved multi-step run.** A step whose operation had only
+  the plain mark no longer waits for its own approval inside a run that a
+  person approved (`_covered_by_approved_run`); it runs under the approval
+  of the whole run. A step with a reason to wait keeps its own approval.
+
+With the switch off, every operation keeps its level and its mark.
 
 ## The passkey touch level in Keycloak (#6213)
 

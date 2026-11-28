@@ -2402,6 +2402,13 @@ logger of every module-level structlog logger in `meho_backplane` before and
 after each test. Without it, a test that captures log lines can miss a logger
 that an earlier test in the same process used under another setup.
 
+The autouse fixture `_clear_structlog_contextvars` empties the log context
+(the structlog context variables) before and after each test. A sync test
+that binds keys would otherwise leave them for the next test on the same
+worker. Test apps that write audit rows add `RequestContextMiddleware` just
+outside `AuditMiddleware`, as `main.py` does, so each request starts with an
+empty log context.
+
 ### Sharded integration lane (#5384)
 
 The integration tests ran as one serial job. By October 2026 its pytest

@@ -34,6 +34,7 @@ from meho_backplane.auth.principal_block import (
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, PrincipalBlock
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware, revalidation
 from meho_backplane.ui.auth.flow import TokenExchangeResult
@@ -72,6 +73,7 @@ def _build_app() -> FastAPI:
     """The console routes behind the production middleware, audit innermost."""
     app = FastAPI()
     app.add_middleware(AuditMiddleware)
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.include_router(build_ui_router())

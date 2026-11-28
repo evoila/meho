@@ -1353,16 +1353,18 @@ async def _gate_subop(
         params=params,
     )
     step_rule = take_rule()
-    # The rows the step rule reads: with CUSTOM_POLICY on, a copy for each
-    # stored row of the step's operation; with it off, the step's row.
+    # The rows the step rule reads: with CUSTOM_POLICY on, the step's record
+    # for each stored row of its operation (``step_facts``); with it off, the
+    # step's row.
     rule_rows = await step_rule_rows(descriptor, operator.tenant_id)
     # With CUSTOM_POLICY on, the reason MEHO stores when the step rule makes
     # the step wait; ``None`` for every other wait, as with the switch off.
     wait_reason: str | None = None
     if verdict is PermissionVerdict.AUTO_EXECUTE:
         # A step marked for a sandbox delete grant is cleared here only by
-        # that grant: no other grant covers it.
-        if credential_step_waits_after_approval(op_id) or (
+        # that grant: no other grant covers it. The class is read off the
+        # step's records, so with CUSTOM_POLICY on a stored class counts.
+        if any(credential_step_waits_after_approval(op_id, row.op_class) for row in rule_rows) or (
             descriptor.credential_call
             and not _sandbox_delete_exception(op_id, None, descriptor, params)
         ):

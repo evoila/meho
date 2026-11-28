@@ -981,15 +981,31 @@ With the switch on, a step keeps its own approval when one of these holds:
   level: the code's own level, or a level an override row or a
   classification entry set.
 
-The step gate asks these rules with the stored facts of the step's
-operation, when a row is stored (`step_rule_rows`): its parameter schema,
-HTTP verb, tags, class and risk level. A copy's risk level is the higher of
-the step's declared level and the stored one. So a stored `destructive`
-level makes the step keep its own approval. Such a step cannot wait without
-a preview hash, so it gets the refusal a `destructive` child call gets.
-The copies also carry the stored `hard_to_undo`. With the switch on it is
-a delete sign, so a step whose stored row has `hard_to_undo` keeps its own
-approval, as a child call of the same operation does.
+The step gate asks these rules with the step's record, one for each stored
+row of the step's operation (`step_rule_rows`). One function builds the
+record: `step_facts` in `operations/run_step_rules.py`. The record has:
+
+- every policy fact of the stored row (`ROW_FACTS`): the parameter schema,
+  the HTTP verb and path, the tags, the class, `hard_to_undo` and
+  `changes_rights`;
+- every fact of the call (`CALL_FACTS`): "always wait", the credential
+  params check, the delete reason of the call's params, and the
+  classification;
+- the higher of the step's declared risk level and the stored one, and the
+  approval flag when either row has it. The code's own level and flag are
+  merged the same way. A level MEHO does not know counts as `destructive`.
+
+The step gate, `_covered_by_approved_run` and the fixed rules read these
+records, so a step waits where a direct call or a child call of the same
+operation waits. A stored `destructive` level makes the step keep its own
+approval. Such a step cannot wait without a preview hash, so it gets the
+refusal a `destructive` child call gets. With the switch on, a stored
+`hard_to_undo` is a delete sign. A test (`tests/test_run_step_facts_guard.py`)
+lists every column and every attribute of an operation's row and fails when
+the record does not carry one of them. A table test
+(`tests/test_custom_policy_run_steps_same_answer.py`) runs each fixed rule
+and each mark as a direct call, a runbook step, a step and a child call,
+and checks that all four give the same answer.
 When both a built-in row and a row of the caller's tenant are stored, the
 rules are asked once for each row, so a fact counts when either row holds
 it. The facts go only into copies of the step's row. The gate uses the

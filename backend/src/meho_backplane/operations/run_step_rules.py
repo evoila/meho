@@ -39,16 +39,20 @@ With the switch on:
   (:func:`_level_past_the_approver`). This holds for every step's level:
   the code's own level, or a level an override row or a classification
   entry set. Otherwise the step waits for its own approval.
-* The step gate asks these rules with the stored facts of the step's
-  operation (:func:`step_rule_rows`): its parameter schema, HTTP verb, tags,
-  class and risk level. The risk level of such a copy is the higher of the
-  step's declared level and the stored one, so a stored ``destructive``
-  level makes the step keep its own approval. When both a built-in row and
-  a row of the caller's tenant are stored, a fact counts when either row
-  holds it.
-  The copies also carry the stored ``hard_to_undo``. With the switch on
-  it is a delete sign, so a step whose stored row has it keeps its own
-  approval, as a child call of the same operation does. The re-check of a
+* The step gate asks these rules with the step's record for each stored
+  row of its operation (:func:`step_rule_rows`, built by the one function
+  :func:`step_facts`). The record has every policy fact of the stored row
+  (:data:`ROW_FACTS`: parameter schema, HTTP verb and path, tags, class,
+  ``hard_to_undo`` and ``changes_rights``) and every fact of the call
+  (:data:`CALL_FACTS`: "always wait", the credential params check, the
+  delete reason of the call's params, the classification). Its risk level
+  is the higher of the step's declared level and the stored one, and it
+  asks for approval when either row does. A level MEHO does not know counts
+  as ``destructive``. When both a built-in row and a row of the caller's
+  tenant are stored, a fact counts when either row holds it. The step gate,
+  :func:`~meho_backplane.operations.composite._covered_by_approved_run` and
+  the fixed rules all read these records, so a step waits where a direct
+  call or a child call of the same operation waits. The re-check of a
   step's own approval reads the stored levels too
   (:func:`~meho_backplane.operations.approved_run_rights.approved_step_refusal_now`).
 * In a run that goes on after a person's approval, these rules hold also
@@ -82,8 +86,11 @@ if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
 
 __all__ = [
+    "CALL_FACTS",
+    "ROW_FACTS",
     "WAIT_REASON_PREFIX",
     "highest_level",
+    "step_facts",
     "step_keeps_own_approval",
     "step_rule_rows",
     "step_wait_reason_after_approval",
@@ -182,48 +189,88 @@ async def step_rule_rows(
     """The rows of a step-gate step that the step rule reads.
 
     With ``CUSTOM_POLICY`` off this is ``[step]``, and nothing is read. With
-    the switch on it holds one copy of *step* for each stored row of the
-    step's operation (the built-in row and the row of the caller's tenant),
-    with the stored facts of that row: the parameter schema, the HTTP verb,
-    the tags and the class. Its risk level is the higher of the step's
-    declared level and the stored one. A fact counts when either row holds
-    it: the step keeps its own approval when the rule holds for one copy.
-    The copies also carry the stored ``hard_to_undo``: with the switch on it
-    is a delete sign, so a step whose stored row has it keeps its own approval.
-    With no stored row it is ``[step]``. *step* keeps its declared values:
-    the gate, the card and the approval request use it.
+    the switch on it holds the step's record (:func:`step_facts`) for each
+    stored row of the step's operation (the built-in row and the row of the
+    caller's tenant). A fact counts when either row holds it: the step keeps
+    its own approval when the rule holds for one record. With no stored row
+    it is ``[step]``. *step* keeps its declared values: the gate, the card
+    and the approval request use it.
     """
     if not custom_policy_on(get_settings()):
         return [step]
     stored = await _stored_step_rows(step, tenant_id)
-    return [_with_stored_facts(step, row) for row in stored] or [step]
+    return [step_facts(step, row) for row in stored] or [step]
 
 
-def _with_stored_facts(step: EndpointDescriptor, stored: EndpointDescriptor) -> EndpointDescriptor:
-    """A copy of *step* with the stored facts of *stored*, at the higher of the two levels."""
+#: The policy facts of an operation's stored row that the step's record takes
+#: from that row (:func:`step_facts`). The risk level and the approval flag
+#: are facts too: the record has the higher level and either flag.
+ROW_FACTS: Final[tuple[str, ...]] = (
+    "parameter_schema",
+    "method",
+    "path",
+    "tags",
+    "op_class",
+    "hard_to_undo",
+    "changes_rights",
+)
+#: The facts of one call that the step gate set on the step's row (from the
+#: classification, the override rows and the call's params). They are not
+#: columns. The step's record takes each from the step.
+CALL_FACTS: Final[tuple[str, ...]] = (
+    "policy_always_wait",
+    "credential_call",
+    "delete_call_reason",
+    "policy_category",
+    "policy_install_category",
+    "policy_labels",
+    "policy_rule_ref",
+    "parameter_check_schema",
+)
+
+
+def step_facts(step: EndpointDescriptor, stored: EndpointDescriptor) -> EndpointDescriptor:
+    """The record of *step* that the step rule reads, for one stored row of its operation.
+
+    The one place that gives a step its policy facts. The record has:
+
+    * each fact of :data:`ROW_FACTS` from *stored*;
+    * each fact of :data:`CALL_FACTS` from *step*;
+    * the higher risk level of the two, and the approval flag when either
+      row has it; the code's own level and flag the same way, so the plain
+      "always ask" mark of the stored row counts as on a child call;
+    * the stored parameter schema as the code's own schema.
+
+    A risk level MEHO does not know counts as ``destructive``.
+    """
     row = EndpointDescriptor(
         product=step.product,
         version=step.version,
         impl_id=step.impl_id,
         op_id=step.op_id,
         source_kind=step.source_kind,
-        safety_level=max(step.safety_level, stored.safety_level, key=_level_rank),
-        requires_approval=step.requires_approval,
-        parameter_schema=stored.parameter_schema,
-        method=stored.method,
-        path=stored.path,
-        tags=stored.tags,
-        op_class=stored.op_class,
-        hard_to_undo=stored.hard_to_undo,
-        changes_rights=stored.changes_rights,
+        safety_level=_strictest_level(step.safety_level, stored.safety_level),
+        requires_approval=bool(step.requires_approval or stored.requires_approval),
+        **{name: getattr(stored, name) for name in ROW_FACTS},
     )
-    row.policy_always_wait = step.policy_always_wait
-    row.credential_call = step.credential_call
-    row.delete_call_reason = step.delete_call_reason
-    row.code_safety_level = step.code_safety_level
-    row.code_requires_approval = step.code_requires_approval
+    for name in CALL_FACTS:
+        setattr(row, name, getattr(step, name))
+    row.code_safety_level = _strictest_level(
+        step.code_safety_level or step.safety_level, stored.safety_level
+    )
+    step_code_approval = step.code_requires_approval
+    if step_code_approval is None:
+        step_code_approval = step.requires_approval
+    row.code_requires_approval = bool(step_code_approval or stored.requires_approval)
     row.code_parameter_schema = stored.parameter_schema
     return row
+
+
+def _strictest_level(*levels: str) -> str:
+    """The highest of *levels*; a level MEHO does not know counts as ``destructive``."""
+    if any(level not in _LEVEL_RANK for level in levels):
+        return "destructive"
+    return max(levels, key=_level_rank)
 
 
 def highest_level(rows: Sequence[EndpointDescriptor]) -> str:

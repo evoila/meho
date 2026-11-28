@@ -393,37 +393,150 @@ def test_twenty_normal_documents_pass() -> None:
     assert len(_parse_manifest(manifest)) == 20
 
 
-#: Nodes with a text tag in the forms YAML accepts, each built as one text.
+#: Lists and mappings with a text tag; each document is refused.
 _TEXT_TAGGED: dict[str, str] = {
     "mapping-as-value": "  serial: !!str {=: " + "0" * 1000 + "}\n",
-    "mapping-as-key": "  ? !!str {=: " + "0" * 1000 + "}\n  : v\n",
     "mapping-behind-an-alias": (
         "  s0: &s !!str {=: " + "0" * 1000 + "}\n  uses: [" + ", ".join(["*s"] * 100) + "]\n"
     ),
-    "scalar": "  serial: !!str 123\n",
+    "mapping-as-key": "  ? !!str {=: " + "0" * 1000 + "}\n  : v\n",
+    "mapping-as-merge-source": "  m: {<<: !!str {=: v, owner: " + "o" * 1000 + "}, b: c}\n",
+    "mapping-that-leads-back-to-itself": "  loop: &s !!str {=: *s}\n",
+    "mapping-that-leads-back-through-another": "  a: &a !!str {=: &b !!str {=: *a}}\n",
+    "list": "  v: !!str [a]\n",
 }
 
+_TEXT_TAG_REFUSAL = (
+    "The manifest cannot be applied: document 1 has a list or a mapping with a text tag (!!str)"
+)
 
+#: The most reads of the entries of lists and mappings one measure may do.
+_STEP_LIMIT = 10_000
+
+
+class _TooManyStepsError(Exception):
+    pass
+
+
+class _CountedEntries(list[Any]):
+    """The entries of a list or a mapping node; each read counts one step."""
+
+    def __init__(self, entries: list[Any], steps: list[int]) -> None:
+        super().__init__(entries)
+        self._steps = steps
+
+    def __iter__(self) -> Iterator[Any]:
+        self._steps[0] += 1
+        if self._steps[0] > _STEP_LIMIT:
+            raise _TooManyStepsError
+        return super().__iter__()
+
+
+def _count_steps(root: yaml.Node) -> None:
+    """Put a step counter on the entries of each list and mapping node under *root*."""
+    steps = [0]
+    seen: set[int] = set()
+    todo = [root]
+    while todo:
+        node = todo.pop()
+        if id(node) in seen or isinstance(node, yaml.ScalarNode):
+            continue
+        seen.add(id(node))
+        entries = list(node.value)
+        todo += entries if isinstance(node, yaml.SequenceNode) else [p for e in entries for p in e]
+        node.value = _CountedEntries(entries, steps)
+
+
+@pytest.fixture
+def step_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each measure stops with an error, and does not hang, after :data:`_STEP_LIMIT` steps."""
+    measure = apply_manifest._written_out_size
+
+    def counted(root: yaml.Node, limit: int = WRITTEN_OUT_LIMIT) -> int:
+        _count_steps(root)
+        return measure(root, limit)
+
+    monkeypatch.setattr(apply_manifest, "_written_out_size", counted)
+
+
+def _assert_tag_refused(errors: list[dict[str, Any]]) -> None:
+    assert [e["path"] for e in errors] == ["manifest"]
+    assert errors[0]["validator"] == "params_check"
+    assert errors[0]["remediation"] == _TEXT_TAG_REFUSAL
+
+
+@pytest.mark.usefixtures("step_limit")
 @pytest.mark.parametrize("name", list(_TEXT_TAGGED))
-def test_a_node_with_a_text_tag_counts_as_its_text(name: str) -> None:
+def test_a_list_or_mapping_with_a_text_tag_is_refused(name: str) -> None:
     manifest = _HEAD + _TEXT_TAGGED[name]
 
-    assert _measure(manifest) >= _json_size(manifest)
+    problem = manifest_size_problem(manifest)
+    with pytest.raises(ApplyManifestError) as raised:
+        _parse_manifest(manifest)
+
+    assert problem is not None
+    assert problem.text() == _TEXT_TAG_REFUSAL
+    assert str(raised.value) == _TEXT_TAG_REFUSAL
 
 
-async def test_a_text_tagged_node_over_the_limit_as_json_is_refused(cluster: AsyncMock) -> None:
-    manifest = (
-        _HEAD + "  s0: &s !!str {=: " + "0" * 10000 + "}\n"
-        "  uses: [" + ", ".join(["*s"] * 400) + "]\n"
-    )
-    assert _json_size(manifest) > WRITTEN_OUT_LIMIT
+@pytest.mark.usefixtures("step_limit")
+@pytest.mark.parametrize("name", list(_TEXT_TAGGED))
+async def test_the_preview_refuses_a_text_tagged_list_or_mapping(
+    name: str, cluster: AsyncMock
+) -> None:
+    preview = await _preview({"manifest": _HEAD + _TEXT_TAGGED[name]})
 
-    result = await _call({"manifest": manifest})
-
-    assert result.extras["error_code"] == "invalid_params", result
-    _assert_refused(result.extras["validation_errors"])
+    assert preview["status"] == "error", preview
+    assert preview["extras"]["error_code"] == "invalid_params"
+    _assert_tag_refused(preview["extras"]["validation_errors"])
     assert await _approval_requests() == 0
     cluster.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("step_limit")
+@pytest.mark.parametrize("name", list(_TEXT_TAGGED))
+async def test_a_call_that_would_wait_refuses_a_text_tagged_list_or_mapping(
+    name: str, cluster: AsyncMock
+) -> None:
+    result = await _call({"manifest": _HEAD + _TEXT_TAGGED[name]})
+
+    assert result.extras["error_code"] == "invalid_params", result
+    _assert_tag_refused(result.extras["validation_errors"])
+    assert await _approval_requests() == 0
+    cluster.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("step_limit")
+@pytest.mark.parametrize("name", list(_TEXT_TAGGED))
+async def test_a_call_that_runs_at_once_refuses_a_text_tagged_list_or_mapping(
+    name: str, cluster: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _runs_at_once(monkeypatch)
+    for dry_run in ("server", "none"):
+        params = {"manifest": _HEAD + _TEXT_TAGGED[name], "dry_run": dry_run}
+        result = await _call(params)
+
+        assert result.extras["error_code"] == "invalid_params", result
+        _assert_tag_refused(result.extras["validation_errors"])
+    assert await _approval_requests() == 0
+    cluster.assert_not_awaited()
+
+
+def test_the_step_limit_stops_a_measure_that_does_not_end() -> None:
+    root = yaml.compose(_HEAD + "  loop: &s [*s]\n", Loader=yaml.SafeLoader)
+    _count_steps(root)
+
+    with pytest.raises(_TooManyStepsError):
+        while True:
+            list(root.value)
+
+
+def test_a_scalar_with_a_text_tag_passes_and_counts_as_its_text() -> None:
+    manifest = _HEAD + "  serial: !!str 123\n"
+
+    assert manifest_size_problem(manifest) is None
+    assert _parse_manifest(manifest)[0]["data"]["serial"] == "123"
+    assert _measure(manifest) >= _json_size(manifest)
 
 
 def _key_named_many_times(key: str, uses: int) -> str:

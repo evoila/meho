@@ -45,7 +45,7 @@ _TOO_LARGE = (
 )
 
 _STR_TAG = "tag:yaml.org,2002:str"
-_VALUE_TAG = "tag:yaml.org,2002:value"
+_TEXT_TAGGED = "has a list or a mapping with a text tag (!!str)"
 _SCALARS = yaml.constructor.SafeConstructor()
 
 #: The last manifest text parsed in this task and its documents, so the
@@ -237,20 +237,6 @@ def _scalar_size(node: yaml.ScalarNode, *, key: bool = False) -> int:
     return len(text)
 
 
-def _built_text(node: yaml.Node) -> str | None:
-    """The text YAML builds from a mapping with a text tag, or ``None``.
-
-    YAML builds such a mapping as the text of its ``=`` key's value, as
-    written, whatever type that value would have on its own.
-    """
-    if node.tag != _STR_TAG:
-        return None
-    built: yaml.Node | None = node
-    while isinstance(built, yaml.MappingNode):
-        built = next((v for k, v in built.value if k.tag == _VALUE_TAG), None)
-    return built.value if isinstance(built, yaml.ScalarNode) else None
-
-
 def _written_out_size(root: yaml.Node, limit: int = WRITTEN_OUT_LIMIT) -> int:
     """The JSON size of *root* with each alias and merge key written out, capped above *limit*.
 
@@ -261,9 +247,9 @@ def _written_out_size(root: yaml.Node, limit: int = WRITTEN_OUT_LIMIT) -> int:
     aliases name many times is measured once and its size is reused, so
     the cost follows the number of nodes in the text, not the written-out
     size. A key is kept in the same way, so it is measured once and counts
-    at each use. A mapping with a text tag counts as the text YAML builds
-    from it (:func:`_built_text`). A merge list counts each mapping it
-    names, as often as it names it. A node that holds itself has no end,
+    at each use. A list or a mapping with a text tag raises
+    :class:`ApplyManifestError` before its entries are read. A merge list
+    counts each mapping it names, as often as it names it. A node that holds itself has no end,
     so it counts as over the limit. Returns at most ``limit + 1``.
     """
     over = limit + 1
@@ -279,8 +265,8 @@ def _written_out_size(root: yaml.Node, limit: int = WRITTEN_OUT_LIMIT) -> int:
             return over
         if isinstance(node, yaml.ScalarNode):
             total = _scalar_size(node, key=as_key)
-        elif (text := _built_text(node)) is not None:
-            total = len(json.dumps(text))
+        elif node.tag == _STR_TAG:
+            raise ApplyManifestError(_TEXT_TAGGED)
         else:
             open_nodes.add(id(node))
             total = 2 + 2 * max(len(node.value) - 1, 0)
@@ -304,8 +290,14 @@ def _written_out_size(root: yaml.Node, limit: int = WRITTEN_OUT_LIMIT) -> int:
 
 
 def _check_size(number: int, node: yaml.Node, used: int) -> int:
-    """The size of the text up to and with document *number*; refuse it over the limit."""
-    total = used + _written_out_size(node, WRITTEN_OUT_LIMIT - used)
+    """The size of the text up to and with document *number*; refuse it over the limit.
+
+    Also refuses document *number* when it has a list or a mapping with a text tag.
+    """
+    try:
+        total = used + _written_out_size(node, WRITTEN_OUT_LIMIT - used)
+    except ApplyManifestError as exc:
+        raise ApplyManifestError(exc.problem, number=number) from None
     if total > WRITTEN_OUT_LIMIT:
         raise ApplyManifestError(_TOO_LARGE, number=number)
     return total
@@ -316,7 +308,8 @@ def manifest_size_problem(manifest: str) -> ApplyManifestError | None:
 
     Adds up the sizes of all documents of the text. Reads the YAML
     structure only: no document is built, so no alias or merge key is
-    written out. Returns ``None`` when the whole text fits, and also at a
+    written out. Also refuses a document with a list or a mapping with a
+    text tag. Returns ``None`` when the whole text fits, and also at a
     YAML error, which :func:`_parse_manifest` names.
     """
     try:
@@ -375,7 +368,9 @@ def _parse_manifest(manifest: str, *, shared: bool = True) -> list[dict[str, Any
     :data:`WRITTEN_OUT_LIMIT` characters as JSON, with their YAML aliases
     and merge keys written out, is refused with "document N takes the
     manifest over ... characters when its YAML aliases are written out",
-    before YAML builds document N (:func:`_written_out_size`).
+    before YAML builds document N (:func:`_written_out_size`). A document
+    with a list or a mapping with a text tag (``!!str``) is refused with
+    "document N has a list or a mapping with a text tag (!!str)".
 
     The documents of the last text parsed in this task are kept, so a
     second call with the same text does not parse it again. The caller

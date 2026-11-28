@@ -7,6 +7,10 @@
 typed connectors of this repository register: the operation id, the
 connector id, the op class, the risk level (``safety_level``), whether the
 call needs approval, and why no grant can cover it (the kind, or ``null``).
+Each row also shows six facts the operation declares in its code:
+``effect``, ``deletes``, ``credential``, ``changes_rights``,
+``caller_address`` and ``hard_to_undo``. They come only from declared
+sources: the stored columns, the parameter schema, and the op class.
 ``tests/test_approval_table_snapshot.py`` fails when the code and the file
 differ. The CI job "Secret hiding compared with the base branch" also judges
 the file against the base branch (``scripts/ci/approval_table_judge.py``).
@@ -33,6 +37,9 @@ from sqlalchemy import select
 from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
+from meho_backplane.operations.caller_address import has_caller_address
+from meho_backplane.operations.credential_read import has_credential_read_floor
 from meho_backplane.operations.service_grants import never_covered_reason
 from meho_backplane.operations.typed_register import run_typed_op_registrars
 from meho_backplane.policy.store import connector_id_of
@@ -59,6 +66,21 @@ async def register_all_descriptors() -> list[EndpointDescriptor]:
     return rows
 
 
+def _credential(descriptor: EndpointDescriptor, op_class: str) -> str | None:
+    """``read``, ``mint``, ``write`` or ``use`` for a credential class, else ``None``.
+
+    A ``credential_read`` op shows ``read`` only when its answer can hold a
+    secret value, also when a call must ask to see the values.
+    """
+    if op_class not in CREDENTIAL_OP_CLASSES:
+        return None
+    if op_class == "credential_read" and not has_credential_read_floor(
+        descriptor.op_id, reveal_secret=True, stored_op_class=descriptor.op_class
+    ):
+        return None
+    return op_class.removeprefix("credential_")
+
+
 def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
     """One row for each built-in descriptor, sorted by operation id, then connector id."""
     rows: list[Row] = []
@@ -66,14 +88,21 @@ def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
         if descriptor.tenant_id is not None:
             continue
         never = never_covered_reason(descriptor)
+        op_class = resolve_op_class(descriptor.op_id, descriptor.op_class)
         rows.append(
             {
                 "op_id": descriptor.op_id,
                 "connector_id": connector_id_of(descriptor),
-                "class": resolve_op_class(descriptor.op_id, descriptor.op_class),
+                "class": op_class,
                 "risk_level": descriptor.safety_level,
                 "needs_approval": bool(descriptor.requires_approval),
                 "never_covered": never[0] if never else None,
+                "effect": descriptor.effect,
+                "deletes": descriptor.deletes,
+                "credential": _credential(descriptor, op_class),
+                "changes_rights": bool(descriptor.changes_rights),
+                "caller_address": has_caller_address(descriptor.parameter_schema),
+                "hard_to_undo": descriptor.hard_to_undo,
             }
         )
     return sorted(rows, key=lambda row: (row["op_id"], row["connector_id"]))
@@ -90,16 +119,22 @@ def _key(row: Row) -> tuple[str, str]:
 
 
 def describe_difference(expected: list[Row], actual: list[Row]) -> list[str]:
-    """Plain lines that name the rows that were added, removed or changed."""
+    """Plain lines that name the rows that were added, removed or changed.
+
+    A changed row names each changed value, and each key that is new or gone.
+    """
     before = {_key(row): row for row in expected}
     after = {_key(row): row for row in actual}
     lines = [f"new row: {key[1]} ({key[0]})" for key in sorted(after.keys() - before.keys())]
     lines += [f"removed row: {key[1]} ({key[0]})" for key in sorted(before.keys() - after.keys())]
     for key in sorted(before.keys() & after.keys()):
-        changes = [
-            f"{field} {before[key][field]!r} -> {after[key][field]!r}"
-            for field in before[key]
-            if before[key][field] != after[key].get(field)
+        old, new = before[key], after[key]
+        changes = [f"new key {field} = {new[field]!r}" for field in new if field not in old]
+        changes += [f"key {field} gone (was {old[field]!r})" for field in old if field not in new]
+        changes += [
+            f"{field} {old[field]!r} -> {new[field]!r}"
+            for field in old
+            if field in new and old[field] != new[field]
         ]
         if changes:
             lines.append(f"changed row: {key[1]} ({key[0]}): " + ", ".join(changes))

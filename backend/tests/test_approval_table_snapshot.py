@@ -59,7 +59,20 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
 
 
-_FIELDS = {"op_id", "connector_id", "class", "risk_level", "needs_approval", "never_covered"}
+_FIELDS = {
+    "op_id",
+    "connector_id",
+    "class",
+    "risk_level",
+    "needs_approval",
+    "never_covered",
+    "effect",
+    "deletes",
+    "credential",
+    "changes_rights",
+    "caller_address",
+    "hard_to_undo",
+}
 
 
 @pytest.mark.asyncio
@@ -100,3 +113,12 @@ def test_the_checked_in_table_is_sorted_and_whole() -> None:
     assert keys == sorted(keys)
     assert len(set(keys)) == len(keys)
     assert _TABLE.read_text(encoding="utf-8") == render(rows)
+
+
+def test_the_difference_names_a_key_that_is_new_or_gone() -> None:
+    before = [{"op_id": "a.b", "connector_id": "c", "class": "read", "effect": None}]
+    after = [{"op_id": "a.b", "connector_id": "c", "class": "write", "deletes": True}]
+    assert describe_difference(before, after) == [
+        "changed row: a.b (c): new key deletes = True, key effect gone (was None), "
+        "class 'read' -> 'write'"
+    ]

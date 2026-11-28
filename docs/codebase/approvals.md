@@ -6529,8 +6529,22 @@ Details: [`service-principal-grants.md`](service-principal-grants.md#sandbox-mod
 
 The table holds, for every operation of the core: its class, its risk
 level, whether it needs approval, and why no grant can cover it (the kind
-from `never_covered_reason`, or `null`). A change of one of these shows in
-the diff of this file. The file is
+from `never_covered_reason`, or `null`). It also holds six facts that the
+operation declares in its code (see "What a call does" in
+[policy-classification.md](policy-classification.md)):
+
+- `effect`: `read`, `change` or `null` (not declared).
+- `deletes`: `true`, `false` or `null` (not declared).
+- `credential`: `read`, `mint`, `write`, `use` or `null`. It comes from the
+  operation's class. A `credential_read` operation shows `read` only when
+  its answer can hold a secret value (`has_credential_read_floor` with
+  `reveal_secret=True`), so `vault.kv.list` shows `null`.
+- `changes_rights`: `true` or `false`.
+- `caller_address`: `true` when a parameter is a host or web address that
+  MEHO or the target then connects to (`has_caller_address`).
+- `hard_to_undo`: `deletes`, `stops`, `overwrites` or `null`.
+
+A change of one of these shows in the diff of this file. The file is
 `backend/tests/snapshots/approval_table.json`. A row is one typed operation
 of one connector, with its operation id and connector id, sorted by
 operation id and then connector id. It is the built-in default only: no
@@ -6540,7 +6554,8 @@ repository, no operation made from an API file at run time.
 - **The test.** `backend/tests/test_approval_table_snapshot.py` registers all
   typed operations (as `test_credential_calls_always_wait.py` does), builds
   the table with `backend/tests/approval_table.py` and compares it with the
-  file. On a difference it names the new, removed and changed rows. It runs
+  file. On a difference it names the new, removed and changed rows, and in
+  a changed row each key that is new or gone. It runs
   a fresh registration pass with `POLICY_CLASSIFICATION` on, so the policy
   operations are in the table, and without a local
   `SERVICE_GRANT_DELETE_SHAPED_PATTERNS`, so local grant rules never reach

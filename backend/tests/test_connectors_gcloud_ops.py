@@ -989,6 +989,13 @@ _PATH_VALUE_CASES = [
     ("gcloud_iam_service_account_keys_list", "service_account_email", "a/b"),
     ("gcloud_iam_service_account_keys_list", "service_account_email", "a@b?x="),
     ("gcloud_iam_service_account_keys_list", "service_account_email", ""),
+    ("gcloud_compute_instances_list", "zone", "europe-west3-a\n"),
+    ("gcloud_compute_subnetworks_list", "region", "europe-west3\n"),
+    (
+        "gcloud_iam_service_account_keys_list",
+        "service_account_email",
+        "svc@my-proj.iam.gserviceaccount.com\n",
+    ),
 ]
 
 

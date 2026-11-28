@@ -38,7 +38,7 @@ from meho_backplane.connectors.gcloud import workload_identity as wif
 from meho_backplane.connectors.gcloud.session import gcp_impersonate_sa, gcp_project
 from meho_backplane.connectors.schemas import AuthModel
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, AuditLog
+from meho_backplane.db.models import ApprovalRequest, AuditLog, OperationPolicyOverride
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._handler_resolve import _CONNECTOR_INSTANCE_CACHE
@@ -322,6 +322,9 @@ _SA_KEYS = "gcloud.iam.service_account_keys.list"
         (_SUBNETS, "region", ".."),
         (_SA_KEYS, "service_account_email", f"a/{_SA}"),
         (_SA_KEYS, "service_account_email", f"{_SA}?x="),
+        (_INSTANCES, "zone", "europe-west3-a\n"),
+        (_SUBNETS, "region", "europe-west3\n"),
+        (_SA_KEYS, "service_account_email", f"{_SA}\n"),
     ],
 )
 async def test_gcloud_read_refuses_a_value_that_is_not_a_plain_name(
@@ -337,6 +340,56 @@ async def test_gcloud_read_refuses_a_value_that_is_not_a_plain_name(
     assert route.call_count == 0
     async with get_sessionmaker()() as s:
         assert (await s.execute(select(ApprovalRequest))).scalars().all() == []
+
+
+async def _require_approval(op_id: str) -> None:
+    """Set a stricter risk level for *op_id* for the whole install."""
+    async with get_sessionmaker()() as s:
+        s.add(
+            OperationPolicyOverride(
+                tenant_id=None,
+                product="gcloud",
+                version="1.0",
+                impl_id="gcloud-rest",
+                op_id=op_id,
+                safety_level="dangerous",
+                requires_approval=True,
+                reason="test: the read waits for approval",
+                set_by_sub="test-admin",
+            )
+        )
+        await s.commit()
+
+
+@pytest.mark.parametrize(
+    ("op_id", "key", "bad", "good"),
+    [
+        (_INSTANCES, "zone", "europe-west3-a\n", "europe-west3-a"),
+        (_SUBNETS, "region", "europe-west3\n", "europe-west3"),
+        (_SA_KEYS, "service_account_email", f"{_SA}\n", _SA),
+    ],
+)
+async def test_gcloud_read_with_approval_refuses_a_value_the_handler_refuses(
+    connector: GcloudConnector, op_id: str, key: str, bad: str, good: str
+) -> None:
+    """With a stricter risk level, a refused value stores no approval; a plain name waits."""
+    await _bootstrap()
+    await _require_approval(op_id)
+    requester = _make_operator(sub="op-requester")
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.route().respond(200, json={})
+        refused = await call_operation(requester, _args(op_id, {key: bad}))
+        assert refused["status"] == "error", refused
+        assert refused["extras"]["error_code"] == "invalid_params", refused
+        async with get_sessionmaker()() as s:
+            assert (await s.execute(select(ApprovalRequest))).scalars().all() == []
+
+        args = _args(op_id, {key: good})
+        preview = await preview_operation(requester, args)
+        assert preview["status"] == "ok", preview
+        waits = await call_operation(requester, {**args, "preview_hash": preview["preview_hash"]})
+        assert waits["status"] == "awaiting_approval", waits
+    assert route.call_count == 0
 
 
 @pytest.mark.parametrize(

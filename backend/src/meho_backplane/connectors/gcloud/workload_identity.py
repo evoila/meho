@@ -56,11 +56,12 @@ __all__ = [
 POOL_ID_PATTERN: Final[str] = r"^(?!gcp-)[a-z0-9-]{4,32}$"
 
 #: A zone or region name as Google writes it, for example europe-west3-a or europe-west3.
-LOCATION_PATTERN: Final[str] = r"^[a-z][a-z0-9-]{0,62}$"
+#: The "(?!\n)$" end means the same in Python and in a JSON schema reader: the text ends there.
+LOCATION_PATTERN: Final[str] = r"^[a-z][a-z0-9-]{0,62}(?!\n)$"
 
 #: A service account e-mail or its numeric unique ID.
 SERVICE_ACCOUNT_PATTERN: Final[str] = (
-    r"^([a-z0-9][a-z0-9._-]{0,99}@[a-z0-9][a-z0-9.-]{0,99}\.gserviceaccount\.com|[0-9]{1,32})$"
+    r"^([a-z0-9][a-z0-9._-]{0,99}@[a-z0-9][a-z0-9.-]{0,99}\.gserviceaccount\.com|[0-9]{1,32})(?!\n)$"
 )
 
 #: A predefined role (roles/...) or a custom role of a project or organization.

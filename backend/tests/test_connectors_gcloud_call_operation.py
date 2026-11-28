@@ -304,6 +304,76 @@ async def test_binding_add_runs_through_call_operation_with_approval(
 
 
 # ---------------------------------------------------------------------------
+# Zone, region and service account values that go into the Google path
+# ---------------------------------------------------------------------------
+
+_COMPUTE = f"https://compute.googleapis.com/compute/v1/projects/{_PROJECT}"
+_INSTANCES = "gcloud.compute.instances.list"
+_SUBNETS = "gcloud.compute.subnetworks.list"
+_SA_KEYS = "gcloud.iam.service_account_keys.list"
+
+
+@pytest.mark.parametrize(
+    ("op_id", "key", "value"),
+    [
+        (_INSTANCES, "zone", "a/b"),
+        (_INSTANCES, "zone", ".."),
+        (_SUBNETS, "region", "a/b"),
+        (_SUBNETS, "region", ".."),
+        (_SA_KEYS, "service_account_email", f"a/{_SA}"),
+        (_SA_KEYS, "service_account_email", f"{_SA}?x="),
+    ],
+)
+async def test_gcloud_read_refuses_a_value_that_is_not_a_plain_name(
+    connector: GcloudConnector, op_id: str, key: str, value: str
+) -> None:
+    """call_operation answers invalid_params and sends nothing to Google."""
+    await _bootstrap()
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.route().respond(200, json={})
+        result = await call_operation(_make_operator(sub="op-reader"), _args(op_id, {key: value}))
+    assert result["status"] == "error", result
+    assert result["extras"]["error_code"] == "invalid_params", result
+    assert route.call_count == 0
+    async with get_sessionmaker()() as s:
+        assert (await s.execute(select(ApprovalRequest))).scalars().all() == []
+
+
+@pytest.mark.parametrize(
+    ("op_id", "params", "url", "answer"),
+    [
+        (
+            _INSTANCES,
+            {"zone": "europe-west3-a"},
+            f"{_COMPUTE}/zones/europe-west3-a/instances",
+            {"items": []},
+        ),
+        (
+            _SUBNETS,
+            {"region": "europe-west3"},
+            f"{_COMPUTE}/regions/europe-west3/subnetworks",
+            {"items": []},
+        ),
+        (_SA_KEYS, {"service_account_email": _SA}, f"{_SA_URL}/keys", {"keys": []}),
+    ],
+)
+async def test_gcloud_read_with_a_plain_name_reaches_google(
+    connector: GcloudConnector,
+    op_id: str,
+    params: dict[str, Any],
+    url: str,
+    answer: dict[str, Any],
+) -> None:
+    """A normal zone, region or service account e-mail is sent in the expected path."""
+    await _bootstrap()
+    with respx.mock() as mock:
+        route = mock.get(url).respond(200, json=answer)
+        result = await call_operation(_make_operator(sub="op-reader"), _args(op_id, params))
+    assert result["status"] == "ok", result
+    assert route.call_count == 1
+
+
+# ---------------------------------------------------------------------------
 # The target settings
 # ---------------------------------------------------------------------------
 

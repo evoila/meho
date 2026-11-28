@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from meho_backplane.connectors.gcloud.connector import GcloudConnector
 
 __all__ = [
+    "LOCATION_PATTERN",
     "MEMBER_PATTERN",
     "POOL_ID_PATTERN",
     "ROLE_PATTERN",
@@ -53,6 +54,9 @@ __all__ = [
 
 #: A pool ID: 4 to 32 characters of a-z, 0-9 and '-'; Google keeps 'gcp-' for itself.
 POOL_ID_PATTERN: Final[str] = r"^(?!gcp-)[a-z0-9-]{4,32}$"
+
+#: A zone or region name as Google writes it, for example europe-west3-a or europe-west3.
+LOCATION_PATTERN: Final[str] = r"^[a-z][a-z0-9-]{0,62}$"
 
 #: A service account e-mail or its numeric unique ID.
 SERVICE_ACCOUNT_PATTERN: Final[str] = (

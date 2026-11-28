@@ -4005,6 +4005,14 @@ So you keep them in the file, next to the rest of the policy.</p>
   the part as <code>meho policy export</code> wrote it, or remove it." Nothing waits
   and nothing is stored.</li>
 <li>A file without the part leaves the edits as they are.</li>
+<li>The reason must be the stored text, every character. The export writes
+  a reason in double quotes when it holds a character that YAML would
+  read back changed.</li>
+<li><code>requires_approval</code> must be <code>true</code> or <code>false</code>. A number or a text is
+  refused.</li>
+<li>When the policy would make a file larger than 1024 KiB, the most the
+  import reads, the export writes no file and says so. Remove the edits
+  you no longer need, or shorten their reasons, then export again.</li>
 </ul>
 <div class="admonition note">
 <p class="admonition-title">Off by default</p>

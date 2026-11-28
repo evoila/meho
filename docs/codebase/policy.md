@@ -44,6 +44,16 @@ on, by its own switch or by `CUSTOM_POLICY`. `GET /version` lists
 `CUSTOM_POLICY` with the other switches that change what an agent sees.
 `backend/tests/test_custom_policy_switch.py` checks all of this.
 
+With `CUSTOM_POLICY` on, every removal of an override that ends an
+approval in force needs a platform admin, a reason and a fresh sign-in,
+in every scope: also a tenant's removal of its own "approval on", and an
+install-wide removal for a built-in operation that no tenant has a copy
+of ([approvals.md](approvals.md), "Operator overrides and the fresh sign-in check"). The old and
+the new state of an edit or a removal come from one function
+(`op_policy._in_force`, with the plain-mark rule), so the checks and the
+audit row see the values in force
+(`backend/tests/test_custom_policy_removal_ends_approval.py`).
+
 ## The file
 
 ```yaml

@@ -772,11 +772,10 @@ class _TenantScope:
     """One tenant that an install-wide override reaches, with that tenant's values."""
 
     tenant_id: UUID
-    code_safety: str
-    code_approval: bool
+    #: The row whose classification holds for the tenant: its own copy of
+    #: the operation, else the built-in row (``None`` when that is gone).
+    row: EndpointDescriptor | None
     own: list[OperationPolicyOverride]
-    #: The tenant's own copy of the operation; ``None`` when it has none.
-    copy_row: EndpointDescriptor | None = None
 
 
 def _key_clause(model: type[EndpointDescriptor] | type[OperationPolicyOverride], key: OpKey) -> Any:
@@ -789,13 +788,13 @@ def _key_clause(model: type[EndpointDescriptor] | type[OperationPolicyOverride],
 
 
 async def _tenant_scopes(
-    session: AsyncSession, key: OpKey, *, code_safety: str, code_approval: bool
+    session: AsyncSession, key: OpKey, built_in: EndpointDescriptor | None
 ) -> list[_TenantScope]:
     """Return every tenant an install-wide override of *key* reaches.
 
     A tenant with its own copy of the operation keeps that copy's
     classification. A tenant with only its own override keeps the
-    built-in one (*code_safety*, *code_approval*).
+    one of *built_in*.
     """
     copies: dict[UUID, EndpointDescriptor] = {}
     for row in (
@@ -818,19 +817,25 @@ async def _tenant_scopes(
     ).scalars():
         if override.tenant_id is not None:
             own.setdefault(override.tenant_id, []).append(override)
-    scopes: list[_TenantScope] = []
-    for tenant_id in sorted(copies.keys() | own.keys()):
-        copy = copies.get(tenant_id)
-        scopes.append(
-            _TenantScope(
-                tenant_id=tenant_id,
-                code_safety=copy.safety_level if copy is not None else code_safety,
-                code_approval=copy.requires_approval if copy is not None else code_approval,
-                own=own.get(tenant_id, []),
-                copy_row=copy,
-            )
-        )
-    return scopes
+    return [
+        _TenantScope(tenant_id=t, row=copies.get(t, built_in), own=own.get(t, []))
+        for t in sorted(copies.keys() | own.keys())
+    ]
+
+
+def _in_force(
+    row: EndpointDescriptor | None, overrides: Iterable[OperationPolicyOverride | None]
+) -> EffectivePolicy:
+    """The level and approval in force for *row* under *overrides*.
+
+    The one place that computes the old and the new state of an edit or a
+    removal, for the edited scope and for each tenant it reaches. It uses
+    the plain-mark rule (:func:`plain_mark_counts_as_level`), as dispatch
+    does, so the checks and the audit row see the values in force.
+    """
+    code_safety, code_approval = _classification_of(row)
+    plain = row is not None and plain_mark_counts_as_level(row)
+    return effective_policy(code_safety, code_approval, overrides, plain_mark=plain)
 
 
 def _tenants_losing_approval(
@@ -842,13 +847,8 @@ def _tenants_losing_approval(
     """The tenants in *scopes* where approval ends when *before* becomes *after*."""
     lost: list[UUID] = []
     for scope in scopes:
-        plain = scope.copy_row is not None and plain_mark_counts_as_level(scope.copy_row)
-        old = effective_policy(
-            scope.code_safety, scope.code_approval, [before, *scope.own], plain_mark=plain
-        )
-        new = effective_policy(
-            scope.code_safety, scope.code_approval, [after, *scope.own], plain_mark=plain
-        )
+        old = _in_force(scope.row, [before, *scope.own])
+        new = _in_force(scope.row, [after, *scope.own])
         if old.requires_approval and not new.requires_approval:
             lost.append(scope.tenant_id)
     return tuple(lost)
@@ -870,7 +870,7 @@ def _refuse_unless_may_end_approval(
     *lost*. A level of ``destructive`` always keeps approval, so when
     approval ends anywhere, *new* is not destructive. *row* is the
     operation's row, or ``None`` when it is gone. The fixed rules are also
-    asked for the own copy of each tenant in *lost* (from *tenants*).
+    asked for the row of each tenant in *lost* (from *tenants*).
     """
     if not (old.requires_approval and not new.requires_approval) and not lost:
         return
@@ -879,8 +879,8 @@ def _refuse_unless_may_end_approval(
     if row is not None:
         _refuse_for_fixed_rule(row)
     for scope in tenants:
-        if scope.tenant_id in lost and scope.copy_row is not None:
-            _refuse_for_fixed_rule(scope.copy_row)
+        if scope.tenant_id in lost and scope.row is not None:
+            _refuse_for_fixed_rule(scope.row)
     _check_may_turn_approval_off(op_id, new.safety_level, who)
 
 
@@ -957,15 +957,7 @@ def _new_approval_field(
     base = _approval(row.requires_approval, others)
     if requested:
         turned_off = any(o.requires_approval is False for o in others)
-        needed_by_a_tenant = any(
-            not effective_policy(
-                t.code_safety,
-                t.code_approval,
-                t.own,
-                plain_mark=t.copy_row is not None and plain_mark_counts_as_level(t.copy_row),
-            ).requires_approval
-            for t in tenants
-        )
+        needed_by_a_tenant = any(not _in_force(t.row, t.own).requires_approval for t in tenants)
         code_flag = row.requires_approval and not plain_mark_counts_as_level(row)
         return None if code_flag and not turned_off and not needed_by_a_tenant else True
     if who.tighten_only:
@@ -1083,22 +1075,18 @@ async def apply_policy_edit(
     await _lock_operation(session, key)
     overrides = (await load_overrides(session, tenant_id=scope_tenant_id, keys=[key])).get(key, [])
     mine, others = _split(overrides, scope_tenant_id)
-    old = effective_policy(row.safety_level, row.requires_approval, overrides)
+    old = _in_force(row, overrides)
     who = _Requester(operator, reason, person_present, tighten_only, max_age_seconds)
     tenants: list[_TenantScope] = []
     if scope_tenant_id is None:
-        tenants = await _tenant_scopes(
-            session, key, code_safety=row.safety_level, code_approval=row.requires_approval
-        )
+        tenants = await _tenant_scopes(session, key, row)
 
     safety_field = mine.safety_level if mine is not None else None
     if safety_level is not None:
         safety_field = _new_safety_field(
             row=row, old=old, requested=safety_level, tighten_only=tighten_only
         )
-    new_safety = effective_policy(
-        row.safety_level, row.requires_approval, [*others, _probe(safety_field)]
-    ).safety_level
+    new_safety = _in_force(row, [*others, _probe(safety_field)]).safety_level
     approval_field = mine.requires_approval if mine is not None else None
     if requires_approval is not None:
         approval_field = _new_approval_field(
@@ -1110,7 +1098,7 @@ async def apply_policy_edit(
             who=who,
         )
     candidate = OperationPolicyOverride(safety_level=safety_field, requires_approval=approval_field)
-    new = effective_policy(row.safety_level, row.requires_approval, [*others, candidate])
+    new = _in_force(row, [*others, candidate])
     # Every edit that ends approval passes the same checks, also one that
     # only removes an override or lowers a raised risk level, and one that
     # ends approval for a tenant's own copy of a built-in operation.
@@ -1186,14 +1174,11 @@ async def remove_override(
     if mine is None:
         raise OverrideNotFoundError(key.op_id, scope_tenant_id)
     descriptor = await _scope_descriptor(session, key, scope_tenant_id)
-    code_safety, code_approval = _classification_of(descriptor)
-    old = effective_policy(code_safety, code_approval, overrides)
-    new = effective_policy(code_safety, code_approval, others)
+    old = _in_force(descriptor, overrides)
+    new = _in_force(descriptor, others)
     tenants: list[_TenantScope] = []
     if scope_tenant_id is None:
-        tenants = await _tenant_scopes(
-            session, key, code_safety=code_safety, code_approval=code_approval
-        )
+        tenants = await _tenant_scopes(session, key, descriptor)
     lost = _tenants_losing_approval(tenants, before=mine, after=None)
     who = _Requester(operator, reason, person_present, False, max_age_seconds)
     _refuse_unless_may_end_approval(

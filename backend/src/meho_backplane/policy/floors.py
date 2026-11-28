@@ -29,7 +29,11 @@ fixed rules take their rule ids from :mod:`meho_backplane.policy.fixed_rules`
 * **No grant.** Some calls wait for a person every time: no standing grant
   and no run approval clears them. These are an operation that reads,
   writes or makes a credential, one that connects to an address the caller gives, one marked
-  for per-call approval, and one a classification makes always wait.
+  for per-call approval, and one a classification makes always wait. With
+  the switch ``CUSTOM_POLICY`` on, so is a change of rights in a target
+  system: the mark ``target_rights_waits``, set from
+  :func:`~meho_backplane.policy.fixed_rules.target_rights_rule`, where the
+  call gate reads the rule too.
   :func:`grant_may_clear` and :func:`run_approval_may_clear` say this. In
   sandbox mode a delete grant still clears an operation with the mark
   ``sandbox_delete_grant`` (today only ``k8s.delete``).
@@ -52,7 +56,11 @@ from meho_backplane.operations.role_floors import (
     reader_change_refusal,
     role_floor_denial,
 )
-from meho_backplane.policy.fixed_rules import CREDENTIAL_WAITS, DESTRUCTIVE_WAITS
+from meho_backplane.policy.fixed_rules import (
+    CREDENTIAL_WAITS,
+    DESTRUCTIVE_WAITS,
+    TARGET_RIGHTS_WAITS,
+)
 from meho_backplane.policy.switches import custom_policy_on_in_environment
 
 if TYPE_CHECKING:
@@ -76,7 +84,7 @@ KNOWN_NON_SAFE: Final[frozenset[str]] = frozenset({"caution", "dangerous", "dest
 
 #: Operation marks (:attr:`Asked.op_class`) that no grant and no run approval clears.
 NO_GRANT_MARKS: Final[frozenset[str]] = frozenset(
-    {"credential", "per_call_approval", "classified_always_wait"}
+    {"credential", "per_call_approval", "classified_always_wait", TARGET_RIGHTS_WAITS}
 )
 
 

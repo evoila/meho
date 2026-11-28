@@ -94,7 +94,8 @@ The op class marks of `Asked` come from the code: `root_shell`,
 `classified_always_wait` and `sandbox_delete_grant`. The last one is set
 in sandbox mode for an op marked with `declare_sandbox_delete_grant`
 (today only `k8s.delete`): a delete grant may still run its call, for a
-service login.
+service login. With `CUSTOM_POLICY` on, `target_rights_waits` is set for an
+operation with `changes_rights` (`fixed_rules.target_rights_rule`).
 
 ## Control flow
 
@@ -178,7 +179,11 @@ run approval (`_validate._fixed_rule_blocks_grants`). In sandbox mode the
 grant lookup decides the other rules, so a delete grant may still cover a
 delete; a change of rights or of the policy is held by the gate there too.
 The floors `destructive_waits` and `credential_waits` take their ids from
-the module. Per-call approval, "always wait" and the role floor are not
+the module. The evaluator and the gate read the fixed rules from one place,
+this module: with the switch on, `target_rights_rule(descriptor)` sets the
+mark `target_rights_waits` on the evaluator's call, so no standing grant and
+no run approval clears it (`NO_GRANT_MARKS`), and a wait names
+`floor:target_rights_waits`. Per-call approval, "always wait" and the role floor are not
 fixed rules; they stay as they are.
 
 Two rules are never the answer of `fixed_rule_for`:
@@ -324,10 +329,10 @@ them.
 | `floor:delete_waits` | A delete waits for approval. |
 | `floor:caller_address_waits` | A call to an address that the caller gives always waits for approval. |
 | `floor:<id>` (#6958, second part) | A root command on a host always waits. |
-| `floor:<id>` (#6958, second part) | A change of rights in a target system waits. |
+| `floor:target_rights_waits` | With `CUSTOM_POLICY` on, a change of rights in a target system waits, and no grant clears it. |
 
-Today the evaluator names `credential_waits` and `destructive_waits` on a
-call row. The other fixed rules reach the row with the second part of
+Today the evaluator names `credential_waits`, `destructive_waits` and (with
+`CUSTOM_POLICY` on) `target_rights_waits` on a call row. The other fixed rules reach the row with the second part of
 #6961.
 
 **Other floors.** Rules in the code that are not fixed rules.
@@ -665,10 +670,16 @@ runs in the normal unit test job, in about 90 seconds.
 - **Grants that never clear**: a table that calls `evaluate` directly
   with a standing grant and a run approval in `Lookups`, for an operation
   that shows a secret, connects to an address the caller gives, needs
-  approval for every call, or always waits. The call must still wait.
+  approval for every call, always waits, or changes rights in a target
+  system. The call must still wait.
   The lookups of a real call drop such a grant first, so only this table
   sees a change of `grant_may_clear`, `run_approval_may_clear` or
   `NO_GRANT_MARKS`.
+- **A change of rights in a target system**: a service login with a
+  standing grant or a run approval calls an operation with
+  `changes_rights`, in normal and in sandbox mode, with `CUSTOM_POLICY`
+  off and on. Off, the grant clears the call in both. On, both wait, and
+  the evaluator names `floor:target_rights_waits`.
 - **Approvals** (9,600 cases): 5 approver kinds x 6 logins x own change
   or not x 5 risk levels (also none) x token wait x role floor x pending
   or decided x change of rights x the break-glass switch. Today's side is

@@ -80,6 +80,7 @@ __all__ = [
     "fixed_rule_for",
     "fixed_rule_of_operation",
     "root_shell_rule",
+    "target_rights_rule",
 ]
 
 FixedRuleId = Literal[
@@ -172,18 +173,30 @@ def _operation_rule(descriptor: EndpointDescriptor) -> FixedRuleId | None:
         descriptor_credential_reason,
     )
 
-    settings = get_settings()
-    if custom_policy_on(settings) and getattr(descriptor, "changes_rights", None):
-        return TARGET_RIGHTS_WAITS
+    target_rights = target_rights_rule(descriptor)
+    if target_rights is not None:
+        return target_rights
     if descriptor_credential_reason(descriptor) is not None:
         return CREDENTIAL_WAITS
     if caller_address_grant_reason(descriptor) is not None:
         return CALLER_ADDRESS_WAITS
     if "destructive" in (descriptor.safety_level, getattr(descriptor, "code_safety_level", None)):
         return DESTRUCTIVE_WAITS
-    patterns = settings.service_grant_delete_shaped_patterns
+    patterns = get_settings().service_grant_delete_shaped_patterns
     if delete_grant_reason(descriptor.op_id, patterns, descriptor) is not None:
         return DELETE_WAITS
+    return None
+
+
+def target_rights_rule(descriptor: EndpointDescriptor) -> FixedRuleId | None:
+    """``target_rights_waits`` when *descriptor* changes rights in a target system, else ``None``.
+
+    Only with the switch ``CUSTOM_POLICY`` on. The call gate (through
+    :func:`fixed_rule_for`) and the policy evaluator (the mark of the same
+    name, set by :mod:`meho_backplane.policy.shadow`) both ask this.
+    """
+    if custom_policy_on(get_settings()) and getattr(descriptor, "changes_rights", None):
+        return TARGET_RIGHTS_WAITS
     return None
 
 

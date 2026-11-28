@@ -43,6 +43,7 @@ from uuid import UUID
 
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.operations.role_floors import role_floor_for
+from meho_backplane.policy.fixed_rules import FIXED_RULES, TARGET_RIGHTS_WAITS
 from meho_backplane.policy.floors import (
     KNOWN_NON_SAFE,
     FloorHit,
@@ -148,8 +149,10 @@ class Asked:
     credential), ``credential_waits`` (such a call waits for a person),
     ``per_call_approval``, ``delete_shaped``, ``classified_always_wait``,
     ``sandbox_delete_grant`` (in sandbox mode a delete grant may still clear
-    the call), ``rights_change`` (the operation is a change of rights) and
-    ``asks_for_change`` (the call would not run at once as a plain read).
+    the call), ``rights_change`` (the operation is a change of rights),
+    ``asks_for_change`` (the call would not run at once as a plain read) and
+    ``target_rights_waits`` (with ``CUSTOM_POLICY`` on, the operation
+    changes rights in a target system: the fixed rule of that name holds).
     ``target`` is the target id, or ``None``.
     """
 
@@ -488,6 +491,18 @@ def _waits_because(asker: Asker, asked: Asked, verdict: Verdict) -> str | None:
     return TOKEN_CALL_WAIT if token_wait else None
 
 
+def _name_fixed_rule(steps: _Steps, asked: Asked) -> None:
+    """A wait of a change of rights in a target system names its fixed rule, as the gate does.
+
+    No grant clears such a call (:data:`~meho_backplane.policy.floors.NO_GRANT_MARKS`).
+    """
+    if steps.verdict is Verdict.WAIT and TARGET_RIGHTS_WAITS in asked.op_class:
+        rule = RuleRef(
+            source="floor", rule_id=TARGET_RIGHTS_WAITS, text=FIXED_RULES[TARGET_RIGHTS_WAITS]
+        )
+        steps.tighten(Verdict.WAIT, rule, on_tie=True)
+
+
 def evaluate(asker: Asker, asked: Asked, found: Lookups) -> Decision:
     """Return run, wait or deny for *asker* calling *asked*, and the rule that decided.
 
@@ -500,6 +515,7 @@ def evaluate(asker: Asker, asked: Asked, found: Lookups) -> Decision:
         steps = _hosted_run(asker, asked, found)
     else:
         steps = _for_caller(asker, asked, found, found.agent_grant)
+    _name_fixed_rule(steps, asked)
     waiting = steps.verdict is Verdict.WAIT
     return Decision(
         verdict=steps.verdict,

@@ -19,6 +19,9 @@ difference. It prints each differing case with both answers.
   "waits only for its token" mark.
 * **Grants that never clear.** ``evaluate`` with a standing grant and a
   run approval in its lookups, for an operation no grant clears: it waits.
+* **A change of rights in a target system.** A service login with a grant
+  calls an operation marked ``changes_rights``, with ``CUSTOM_POLICY`` off
+  and on: the gate and the evaluator give the same answer.
 * **Approvals.** 5 approver kinds x 6 logins x own change or not x 5
   risk levels (also none) x token wait x role floor x pending or decided
   x rights change x the break-glass switch: 9,600 cases. Today's side is
@@ -81,6 +84,7 @@ from meho_backplane.policy.floors import call_floors
 from meho_backplane.policy.shadow import approval_ask_of, asker_of, evaluate_call
 from meho_backplane.settings import get_settings
 from tests._route_tree_helpers import iter_routes
+from tests._sandbox_mode_helpers import turn_sandbox_mode_on
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000006043")
 _CONNECTOR = "parity-rest-1.0"
@@ -474,6 +478,7 @@ _NO_GRANT_ASKS = {
     "connects to an address the caller gives": {"caller_address": True},
     "needs approval for every call": {"op_class": frozenset({"per_call_approval"})},
     "always waits": {"op_class": frozenset({"classified_always_wait"})},
+    "changes rights in a target system": {"op_class": frozenset({"target_rights_waits"})},
 }
 
 
@@ -502,6 +507,53 @@ def test_no_grant_clears_an_operation_that_always_waits(
     # Without the mark, the same lookups clear the wait: the table tests the mark.
     plain = replace(asked, op_class=frozenset(), caller_address=False)
     assert evaluate(asker, plain, found).verdict is Verdict.RUN
+
+
+#: A standing grant or a run approval of a service login, for the change of rights below.
+_RIGHTS_GRANTS = ("standing", "run_approval")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [False, True], ids=["switch-off", "switch-on"])
+@pytest.mark.parametrize("grant", _RIGHTS_GRANTS)
+@pytest.mark.parametrize("sandbox", [False, True], ids=["normal", "sandbox"])
+async def test_a_service_login_with_a_grant_on_a_change_of_rights_in_a_target(
+    monkeypatch: pytest.MonkeyPatch, on: bool, grant: str, sandbox: bool
+) -> None:
+    """A service login with a grant, on an operation marked ``changes_rights``.
+
+    With ``CUSTOM_POLICY`` on, the fixed rule ``target_rights_waits`` holds:
+    no grant clears the call, in the gate and in the evaluator, and the
+    evaluator names the rule. With the switch off, the grant clears it.
+    """
+    monkeypatch.setenv("CUSTOM_POLICY", "true" if on else "false")
+    get_settings.cache_clear()
+    if sandbox:
+        turn_sandbox_mode_on(monkeypatch)
+    call = _Call("service", "Operators", grant)
+    async with get_sessionmaker()() as session, session.begin():
+        session.add_all(_grant_rows(call, datetime.now(UTC)))
+    descriptor = _descriptor("caution", 2)  # a caution write
+    descriptor.changes_rights = True
+    operator = _operator(call.caller, call.login, call.sub)
+    work_ref = work_ref_var.set(_WORK_REF if grant == "run_approval" else None)
+    try:
+        verdict, reason = await policy_gate(
+            operator=operator, descriptor=descriptor, target=None, connector_id=_CONNECTOR
+        )
+        decision = await evaluate_call(
+            operator=operator, descriptor=descriptor, target=None, connector_id=_CONNECTOR
+        )
+    finally:
+        work_ref_var.reset(work_ref)
+
+    expected = Verdict.WAIT if on else Verdict.RUN
+    assert _FROM_TODAY[verdict] is expected, reason
+    assert decision.verdict is expected, decision.trace
+    if on:
+        assert (decision.rule.source, decision.rule.rule_id) == ("floor", "target_rights_waits")
+    else:
+        assert decision.rule.source == ("standing_grant" if grant == "standing" else grant)
 
 
 # ---------------------------------------------------------------------------

@@ -126,6 +126,7 @@ def _op_class(descriptor: EndpointDescriptor, params: dict[str, Any] | None) -> 
         descriptor_credential_reason,
         descriptor_credential_waits,
     )
+    from meho_backplane.policy.fixed_rules import TARGET_RIGHTS_WAITS, target_rights_rule
     from meho_backplane.policy.floors import ASKS_FOR_CHANGE
 
     op_id = descriptor.op_id
@@ -144,6 +145,7 @@ def _op_class(descriptor: EndpointDescriptor, params: dict[str, Any] | None) -> 
         ),
         "rights_change": is_rights_change_op(op_id),
         ASKS_FOR_CHANGE: asks_for_change(descriptor, params),
+        TARGET_RIGHTS_WAITS: target_rights_rule(descriptor) is not None,
     }
     return frozenset(name for name, on in marks.items() if on)
 

@@ -16,9 +16,10 @@ so the set is never a written list:
   ``dangerous`` too, a ``safe`` one as well;
 * the real gate (``policy_gate``) answers each kind of caller for each
   operation at least as strictly as with the switch off, and more strictly
-  only for an operation with ``hard_to_undo``; the switch makes no new
-  difference between the gate and the policy evaluator (``meho policy
-  explain``, the shadow check);
+  only for an operation with ``hard_to_undo``, or with ``changes_rights``
+  by the wait of the fixed rule ``target_rights_waits``; the switch makes
+  no new difference between the gate and the policy evaluator (``meho
+  policy explain``, the shadow check);
 * a step of a multi-step operation and the dry run of a policy edit
   (``policy_in_force``) use the same rule; a step with ``hard_to_undo``
   keeps its level and its mark.
@@ -58,7 +59,8 @@ from meho_backplane.operations.op_policy import (
 )
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
 from meho_backplane.policy.classification import DEFAULT_RULE_REF, Classification
-from meho_backplane.policy.evaluate import Verdict
+from meho_backplane.policy.evaluate import Decision, Verdict
+from meho_backplane.policy.fixed_rules import TARGET_RIGHTS_WAITS
 from meho_backplane.policy.shadow import evaluate_call
 from meho_backplane.policy.store import connector_id_of
 from meho_backplane.settings import get_settings
@@ -265,7 +267,7 @@ _Key = tuple[str, str, str]
 
 async def _verdicts(
     rows: list[Any], *, evaluator: bool = False
-) -> tuple[dict[_Key, PermissionVerdict], dict[_Key, Verdict]]:
+) -> tuple[dict[_Key, PermissionVerdict], dict[_Key, Decision]]:
     """The gate's answer for each caller and row, and the evaluator's with *evaluator*."""
     gate, evaluated = {}, {}
     for caller in _callers():
@@ -282,7 +284,7 @@ async def _verdicts(
                 key = (caller.name, *_key(row))
                 gate[key] = (await policy_gate(**ask))[0]
                 if evaluator:
-                    evaluated[key] = (await evaluate_call(**ask)).verdict
+                    evaluated[key] = await evaluate_call(**ask)
     return gate, evaluated
 
 
@@ -307,15 +309,24 @@ async def test_no_call_waits_less_and_only_hard_to_undo_waits_more(
     assert looser == [], f"{len(looser)} call(s) wait less with the switch on: {looser[:20]}"
     other = [k for k in stricter if k[1:] not in hard_to_undo | changes_rights]
     assert other == [], f"stricter without hard_to_undo or changes_rights: {other[:20]}"
+    # A change of rights in a target system is stricter only by its fixed rule.
+    not_fixed_rule = [
+        k
+        for k in stricter
+        if k[1:] in changes_rights - hard_to_undo
+        and (on[k], evaluated[k].rule.rule_id)
+        != (PermissionVerdict.NEEDS_APPROVAL, TARGET_RIGHTS_WAITS)
+    ]
+    assert not_fixed_rule == [], f"stricter not by target_rights_waits: {not_fixed_rule[:20]}"
+    assert any(k[1:] in changes_rights for k in stricter), "no change of rights waits more"
     relevelled = {_key(r) for r in on_rows if r.safety_level == "dangerous"} - {
         _key(r) for r in off_rows if r.safety_level == "dangerous"
     }
     assert relevelled, "no operation was re-levelled: the comparison checks nothing new"
-    # The evaluator gets the same rule: the switch adds no difference to the gate.
-    differ_off = {k for k in off if _TO_EVALUATOR[off[k]] is not off_evaluated[k]}
-    differ_on = {k for k in on if _TO_EVALUATOR[on[k]] is not evaluated[k]}
-    # The rule for changes_rights is a different rule from this one.
-    assert sorted(k for k in differ_on - differ_off if k[1:] not in changes_rights) == []
+    # The evaluator gets the same rules: the switch adds no difference to the gate.
+    differ_off = {k for k in off if _TO_EVALUATOR[off[k]] is not off_evaluated[k].verdict}
+    differ_on = {k for k in on if _TO_EVALUATOR[on[k]] is not evaluated[k].verdict}
+    assert sorted(differ_on - differ_off) == []
 
 
 # ---------------------------------------------------------------------------

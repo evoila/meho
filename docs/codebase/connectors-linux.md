@@ -389,14 +389,24 @@ and the bare `keyring` file of a monitor or OSD directory), DNSSEC
 user and vendor data (`*user-data*`, `*vendor-data*`, the combined
 `cloud-config.txt`, `obj.pkl` under `/var/lib/cloud`, and
 `instance-data-sensitive.json`), `wpa_supplicant` files, `htpasswd` files,
-`.netrc`, every backup of
+`.netrc`, everything under `/etc/openvpn` (configs, keys and password
+files), the nslcd LDAP client config `/etc/nslcd.conf` (bind password),
+the Vault config under `/etc/vault.d` and its data under `/var/lib/vault`,
+the MySQL maintenance login `/etc/mysql/debian.cnf`, the container
+`config.json` files under `/run/containerd/io.containerd.runtime.v2.task`
+and `/run/k3s/containerd` (container environment), the APT repository
+logins under `/etc/apt/auth.conf.d`, the systemd credentials under
+`/etc/credstore`, the RabbitMQ `/var/lib/rabbitmq/.erlang.cookie`, the
+kubelet registry logins `/var/lib/kubelet/config.json`, every backup of
 `shadow` and `gshadow` (`shadow-`, `shadow.bak`, `shadow~`), and every path
 that contains `secret` or `credential`. The match ignores upper and lower
 case. Public files next to them (`/etc/passwd`, `*.pub`, `/etc/ssl/certs`,
 `/etc/ceph/ceph.conf`, `/var/log/secure`, RKE2 agent logs, pod logs under
 `/var/log/pods`, Docker container logs) stay readable. A Ceph key inside a
 readable file (`/etc/ceph/ceph.conf`, a log) is hidden by the `ceph_key`
-redaction rule of the default policy (`redaction.md`).
+redaction rule of the default policy (`redaction.md`). A `bindpw` or
+`rootpw` line in a readable file (for example a copy of an LDAP client
+config) has its value hidden by the `api_key` rule.
 
 The check runs twice:
 

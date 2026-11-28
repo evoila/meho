@@ -62,7 +62,7 @@ _PLACEHOLDER_VALUE: Final[re.Pattern[str]] = re.compile(
 _LABEL_PREFIX: Final[dict[str, re.Pattern[str]]] = {
     "authorization_header": re.compile(r"Authorization\s*:\s*[A-Za-z]+\s+", re.IGNORECASE),
     "bearer_token": re.compile(r"Bearer\s+", re.IGNORECASE),
-    "api_key": re.compile(r"[A-Za-z0-9_-]+\s*[=:]\s*"),
+    "api_key": re.compile(r"[ \t]*(?i:bindpw|rootpw)[ \t]+|[A-Za-z0-9_-]+\s*[=:]\s*"),
     "ceph_key": re.compile(r"key['\"]?\s*[=:]\s*", re.IGNORECASE),
 }
 #: A key block cut off before its ``END`` line runs to the end of the

@@ -173,6 +173,26 @@ LINUX_READ_DENY: tuple[str, ...] = (
     "/var/lib/rancher/*/agent/*.kubeconfig",
     "/var/lib/rancher/*/agent/*.key",
     "/run/secrets/*",
+    # OpenVPN configs, keys and auth-user-pass password files.
+    "/etc/openvpn/*",
+    # nslcd LDAP client config: it holds the LDAP bind password (bindpw).
+    "/etc/nslcd.conf",
+    # Vault server config (seal and storage tokens) and its data store.
+    "/etc/vault.d/*",
+    "/var/lib/vault/*",
+    # MySQL maintenance login of Debian and Ubuntu.
+    "/etc/mysql/debian.cnf",
+    # Container runtime specs: they hold the environment of each container.
+    "/run/containerd/io.containerd.runtime.v2.task/*/config.json",
+    "/run/k3s/containerd/*/config.json",
+    # APT repository logins.
+    "/etc/apt/auth.conf.d/*",
+    # systemd service credentials.
+    "/etc/credstore/*",
+    # RabbitMQ cluster cookie: it lets a node join and control the cluster.
+    "/var/lib/rabbitmq/.erlang.cookie",
+    # Kubelet image registry logins.
+    "/var/lib/kubelet/config.json",
     # Key files by name, wherever they are.
     "*.key",
     "*.keytab",

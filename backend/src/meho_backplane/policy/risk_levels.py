@@ -160,6 +160,24 @@ def _part_node(text: str) -> tuple[yaml.Node, yaml.Node] | None:
     return None
 
 
+class _ValueLoader(yaml.SafeLoader):  # type: ignore[misc]  # yaml has no stubs here
+    """``SafeLoader`` that keeps a date-shaped value that is no real date as text.
+
+    The parser keeps such a value the same way and names its line, so the
+    risk-level check never fails on it.
+    """
+
+
+def _timestamp_or_text(loader: _ValueLoader, node: yaml.ScalarNode) -> Any:
+    try:
+        return loader.construct_yaml_timestamp(node)
+    except (ValueError, OverflowError):
+        return loader.construct_scalar(node)
+
+
+_ValueLoader.add_constructor("tag:yaml.org,2002:timestamp", _timestamp_or_text)
+
+
 def _line(node: yaml.Node) -> int:
     return int(node.start_mark.line) + 1
 
@@ -172,7 +190,7 @@ def _merge_key_line(text: str) -> int:
     root = yaml.compose(text, Loader=yaml.SafeLoader)
     pairs = root.value if isinstance(root, yaml.MappingNode) else []
     line = 1
-    loader = yaml.SafeLoader("")
+    loader = _ValueLoader("")
     try:
         for key_node, value_node in pairs:
             if key_node.tag != _MERGE_TAG:
@@ -199,7 +217,7 @@ def _same(left: Any, right: Any) -> bool:
 
 def _items(value_node: yaml.SequenceNode) -> list[tuple[int, Any]]:
     """Each item of the part with its line, built as the safe loader builds it."""
-    loader = yaml.SafeLoader("")
+    loader = _ValueLoader("")
     try:
         return [(_line(n), loader.construct_object(n, deep=True)) for n in value_node.value]
     finally:

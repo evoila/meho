@@ -26,6 +26,9 @@ then reads the stored rows.
   the part next to a mistake in another part (both named); a reason
   compared with the stored text exactly (U+0085); the line of the right
   merge key when a file has several.
+* A value that looks like a date but is no real date, in an item of the
+  part or next to a part that comes in through a merge key, is named with
+  its line, never a server error.
 * With the switch off, the export has no ``risk_levels`` part, and a file
   with the part is refused as before.
 
@@ -735,6 +738,86 @@ async def test_the_refusal_names_the_merge_key_that_brings_in_the_part(
         f"{RISK_LEVELS_NOT_IN_THIS_VERSION}",
     ]
     assert checked.json()["mistakes"] == expected, checked.text
+    assert preview.json()["mistakes"] == expected, preview.text
+    assert asked.status_code == 422, asked.text
+    assert asked.json()["mistakes"] == expected
+    assert await _stored_rows() == before
+
+
+_NOT_A_DATE = "the value looks like a date but is not a real date."
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+@pytest.mark.parametrize(
+    "value",
+    ["2026-02-30", "2026-13-01T00:00:00Z", "0000-01-01", "!!timestamp 2026-02-30"],
+    ids=["no-such-day", "month-13", "year-0", "timestamp-tag"],
+)
+async def test_a_date_that_is_no_real_date_in_an_item_is_named_with_its_line(
+    client: TestClient, embedding: AsyncMock, value: str
+) -> None:
+    await h.setup_ops(embedding)
+    await _store_tenant_policy()
+    await _edits()
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(_KEYPAIR))
+        bearer = _tenant_admin()
+        lines = _export(client, bearer).text.splitlines()
+        assert lines[-1].startswith("  set_at:"), "risk_levels is the last part"
+        content = "\n".join([*lines[:-1], f"  set_at: {value}"]) + "\n"
+        before = await _stored_rows()
+        checked, preview, asked = _ask_all(client, bearer, content, "tenant")
+    item_line = max(n for n, line in enumerate(lines, 1) if line.startswith("- rule: "))
+    index = sum(1 for line in lines if line.startswith("- rule: ")) - 1
+    expected = [
+        f"Line {len(lines)}: {_NOT_A_DATE}",
+        f"Line {item_line}: `risk_levels[{index}]` is not a stored risk-level edit. "
+        f"{RISK_LEVELS_NOT_IN_THIS_VERSION}",
+    ]
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["mistakes"] == expected, checked.text
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["mistakes"] == expected, preview.text
+    assert asked.status_code == 422, asked.text
+    assert asked.json()["mistakes"] == expected
+    assert await _stored_rows() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+@pytest.mark.parametrize(
+    ("merges", "bad", "named"),
+    [
+        (["<<: {description: 2026-02-30}", "<<: {risk_levels: []}"], 1, 2),
+        (["<<: {risk_levels: []}", "<<: {description: 2026-02-30}"], 2, 1),
+        (["<<: {risk_levels: [{set_at: 2026-02-30}]}"], 1, 1),
+        (["<<: [{description: 2026-02-30}, {risk_levels: []}]"], 1, 1),
+    ],
+    ids=["bad-date-first", "bad-date-second", "inside-the-part", "in-a-list"],
+)
+async def test_a_date_that_is_no_real_date_next_to_a_merged_part_is_named_with_its_line(
+    client: TestClient, embedding: AsyncMock, merges: list[str], bad: int, named: int
+) -> None:
+    await h.setup_ops(embedding)
+    await _store_tenant_policy()
+    await _edits()
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(_KEYPAIR))
+        bearer = _tenant_admin()
+        head = _export(client, bearer).text.split("risk_levels:\n")[0]
+        content = head + "".join(f"{merge}\n" for merge in merges)
+        before = await _stored_rows()
+        checked, preview, asked = _ask_all(client, bearer, content, "tenant")
+    start = len(head.splitlines())
+    expected = [
+        f"Line {start + bad}: {_NOT_A_DATE}",
+        f"Line {start + named}: `risk_levels` comes in through a merge key (`<<`). "
+        f"{RISK_LEVELS_NOT_IN_THIS_VERSION}",
+    ]
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["mistakes"] == expected, checked.text
+    assert preview.status_code == 200, preview.text
     assert preview.json()["mistakes"] == expected, preview.text
     assert asked.status_code == 422, asked.text
     assert asked.json()["mistakes"] == expected

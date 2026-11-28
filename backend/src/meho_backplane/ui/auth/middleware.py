@@ -233,10 +233,6 @@ class UISessionContext:
     #: the token had none. Pages show it for the signed-in person in
     #: place of :attr:`operator_sub`.
     display_name: str | None = None
-    #: ``True`` when the session's last token check showed a platform admin
-    #: who works in :attr:`tenant_id` without a role group there. The audit
-    #: rows of the request then carry ``tenant_role_source: platform_admin``.
-    role_from_platform_admin: bool = False
 
 
 def _select_path(scope: Scope) -> str:
@@ -526,9 +522,6 @@ async def _load_session_context(cookie_value: str | None, *, path: str) -> UISes
         can_switch_tenant=revalidated.can_switch_tenant,
         client=session_client_block(revalidated.id),
         display_name=revalidated.display_name,
-        role_from_platform_admin=session_role_from_platform_admin(
-            revalidated.id, revalidated.tenant_id
-        ),
     )
 
 
@@ -767,8 +760,12 @@ async def require_ui_session(request: Request) -> UISessionContext:
     bind_request_client_block(session_context.client)
     # The role note for every console request, also for a route that checks
     # no role. A route that checks the role checks the token again and binds
-    # the note from that check (``ui/auth/refresh.py``).
-    bind_role_from_platform_admin(session_context.role_from_platform_admin)
+    # the note from that check (``ui/auth/refresh.py``). The session
+    # middleware checked the stored token again when the kept answer came
+    # from another token or tenant, so the answer is the one of this token.
+    bind_role_from_platform_admin(
+        session_role_from_platform_admin(session_context.session_id, session_context.tenant_id)
+    )
     return session_context
 
 

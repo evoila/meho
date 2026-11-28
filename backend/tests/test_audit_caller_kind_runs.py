@@ -62,6 +62,7 @@ from tests.test_agent_grant_required import _reset_state, stub_embedding_service
 from tests.test_agent_invocation import _TENANT_A, _seed_definition, _seed_echo_op
 from tests.test_agent_tool_audit import _invoker, _scripted
 from tests.test_approved_run_rights import (
+    _ADMIN_SUB,
     _OP,
     _approve_on_route,
     _park,
@@ -108,7 +109,8 @@ async def test_an_approved_call_runs_under_the_kind_of_who_runs_it(
     requester = _requester("agent")
     request_id = await _park(requester)
 
-    response = await _approve_on_route(client, request_id)
+    # With CUSTOM_POLICY on, the plain "always ask" mark counts as dangerous: an Admin approves.
+    response = await _approve_on_route(client, request_id, _ADMIN_SUB)
     assert response.status_code == 200, response.text
     assert response.json()["dispatch_status"] == "ok", response.text
 
@@ -118,7 +120,7 @@ async def test_an_approved_call_runs_under_the_kind_of_who_runs_it(
     assert (asked.operator_sub, asked.caller_kind) == (requester.sub, "service_agent")
     # The run: the approver, who runs it with a person's token.
     (ran,) = [row for row in await _rows(path=_OP) if row.payload["result_status"] == "ok"]
-    assert ran.operator_sub == "reviewer-1"
+    assert ran.operator_sub == _ADMIN_SUB
     assert ran.caller_kind == "personal_agent"
 
 

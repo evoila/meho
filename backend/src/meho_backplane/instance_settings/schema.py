@@ -303,6 +303,25 @@ def format_validation_errors(
 # ---------------------------------------------------------------------------
 
 
+#: What PyYAML's constructors raise for a value they cannot build: ``KeyError``
+#: (``!!bool maybe``), ``AttributeError`` (``!!timestamp abc``), ``ValueError``
+#: (``!!int abc``), and the rest for the same kind of fault.
+_BUILD_ERRORS: Final[tuple[type[Exception], ...]] = (
+    ArithmeticError,
+    AttributeError,
+    LookupError,
+    TypeError,
+    ValueError,
+)
+
+
+def unbuilt_value_mistake(line: int, yaml_type: str) -> str:
+    """The sentence for a tagged value YAML cannot build; it never repeats the value."""
+    return (
+        f"Line {line}: the value cannot be read as `!!{yaml_type}`; fix the value or drop the tag."
+    )
+
+
 class _DuplicateKeyLoader(yaml.SafeLoader):  # type: ignore[misc]  # yaml has no stubs here
     """``SafeLoader`` that records repeated mapping keys instead of dropping them.
 
@@ -315,6 +334,20 @@ class _DuplicateKeyLoader(yaml.SafeLoader):  # type: ignore[misc]  # yaml has no
         self.duplicates: list[tuple[str, int]] = []
         self.unreadable: list[int] = []
         self.refused: list[tuple[int, str]] = []
+        self.unbuilt: list[tuple[int, str]] = []
+
+    def construct_object(self, node: yaml.Node, deep: bool = False) -> Any:
+        # A tagged value PyYAML cannot build (``!!bool maybe``, ``!!int abc``)
+        # raises a plain Python error from inside the library. Record the line
+        # and the tag and build nothing; the caller refuses the file.
+        old_deep: bool = self.deep_construct  # type: ignore[has-type]  # yaml has no stubs here
+        try:
+            return super().construct_object(node, deep=deep)
+        except _BUILD_ERRORS:
+            self.recursive_objects.pop(node, None)
+            self.deep_construct = old_deep
+            self.unbuilt.append((node.start_mark.line + 1, node.tag.rsplit(":", 1)[-1]))
+            return None
 
     def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node:
         # Refuse anchors (``&name``) and aliases (``*name``) before any node is
@@ -597,13 +630,14 @@ def parse_settings_file(content: bytes) -> ParsedSettings:
         f"Line {line}: the value looks like a date but is not a real date."
         for line in loader.unreadable
     )
-    if loader.refused:
+    if loader.refused or loader.unbuilt:
         # Stop like a secret does: the value was never decoded or checked.
         mistakes.extend(
             f"Line {line}: `!!{yaml_type}` values are not accepted; the settings file "
             f"holds only text, numbers, true/false, lists and mappings."
             for line, yaml_type in dict.fromkeys(loader.refused)
         )
+        mistakes.extend(unbuilt_value_mistake(*each) for each in dict.fromkeys(loader.unbuilt))
         return ParsedSettings(None, mistakes)
     if not isinstance(raw, dict):
         mistakes.append("The file must be a mapping with apiVersion, kind, metadata and spec.")

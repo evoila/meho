@@ -316,6 +316,13 @@ them at once.
 - `!!binary`, `!!pairs`, `!!omap` and `!!set` values are refused and never
   built: each would hide its contents from the secret check and reach JSON
   as readable text. Nothing else is checked, as with a secret.
+- A tagged value YAML cannot build (`!!bool maybe`, `!!timestamp abc`,
+  `!!int abc`) is a mistake with its line: "Line N: the value cannot be read
+  as `!!bool`; fix the value or drop the tag." The loader
+  (`_DuplicateKeyLoader.construct_object`) catches the plain Python errors
+  PyYAML's constructors raise for any tag, builds nothing and never shows
+  the value. Nothing else is checked, as with a refused type. The policy
+  file uses the same loader and the same sentence.
 - Stored data is checked too. When a tenant the file names already has a
   secret-shaped value stored (a target's `extras.password`, a JWT in
   `notes`, ...), the preview and the import stop with that path

@@ -686,6 +686,32 @@ def test_invalid_date_is_a_mistake_not_a_server_error(client: TestClient) -> Non
     assert applied.status_code == 422
 
 
+@pytest.mark.parametrize(
+    ("value", "yaml_type"),
+    [("!!bool maybe", "bool"), ("!!timestamp abc", "timestamp"), ("!!int abc", "int")],
+)
+def test_a_tagged_value_yaml_cannot_build_is_a_mistake_not_a_server_error(
+    client: TestClient, value: str, yaml_type: str
+) -> None:
+    content = (
+        "apiVersion: meho.evoila.com/v1\nkind: Settings\n"
+        f"metadata:\n  exportedAt: {value}\nspec:\n  tenants: []\n"
+    )
+    key = make_rsa_keypair("kid-bad-tag")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        preview = _import(client, _token(key), content, preview=True)
+        applied = _import(client, _token(key), content)
+    expected = [
+        f"Line 4: the value cannot be read as `!!{yaml_type}`; fix the value or drop the tag."
+    ]
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["mistakes"] == expected
+    assert applied.status_code == 422, applied.text
+    assert applied.json()["mistakes"] == expected
+    assert value.split()[-1] not in preview.text + applied.text
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("field", "value", "path"),

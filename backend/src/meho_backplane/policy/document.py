@@ -73,6 +73,7 @@ from meho_backplane.instance_settings.schema import (
     _load_yaml,
     format_validation_errors,
     render_path,
+    unbuilt_value_mistake,
 )
 from meho_backplane.policy.agent_rules import AGENTS_NEED_CUSTOM_POLICY, stored_agents
 from meho_backplane.policy.limits import PolicyLimits, not_read_mistake
@@ -414,7 +415,8 @@ def parse_policy_file(
         "only text, true/false, lists and mappings."
         for line, yaml_type in dict.fromkeys(loader.refused)
     )
-    if loader.refused:
+    mistakes.extend(unbuilt_value_mistake(*each) for each in dict.fromkeys(loader.unbuilt))
+    if loader.refused or loader.unbuilt:
         return ParsedPolicy(None, mistakes)
     if not isinstance(raw, dict):
         mistakes.append("The file must be a mapping that starts with `policy: v1`.")

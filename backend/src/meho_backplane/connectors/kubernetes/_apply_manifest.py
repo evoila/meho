@@ -260,27 +260,29 @@ def _written_out_size(root: yaml.Node, limit: int = WRITTEN_OUT_LIMIT) -> int:
     after it, and a scalar its size from :func:`_scalar_size`. A node that
     aliases name many times is measured once and its size is reused, so
     the cost follows the number of nodes in the text, not the written-out
-    size. A mapping with a text tag counts as the text YAML builds from it
-    (:func:`_built_text`). A merge list counts each mapping it names, as
-    often as it names it. A node that holds itself has no end, so it
-    counts as over the limit. Returns at most ``limit + 1``.
+    size. A key is kept in the same way, so it is measured once and counts
+    at each use. A mapping with a text tag counts as the text YAML builds
+    from it (:func:`_built_text`). A merge list counts each mapping it
+    names, as often as it names it. A node that holds itself has no end,
+    so it counts as over the limit. Returns at most ``limit + 1``.
     """
     over = limit + 1
-    sizes: dict[int, int] = {}
+    sizes: dict[tuple[int, bool], int] = {}
     open_nodes: set[int] = set()
 
-    def size(node: yaml.Node) -> int:
-        key = id(node)
+    def size(node: yaml.Node, as_key: bool = False) -> int:
+        as_key = as_key and isinstance(node, yaml.ScalarNode)
+        key = (id(node), as_key)
         if key in sizes:
             return sizes[key]
-        if key in open_nodes:
+        if id(node) in open_nodes:
             return over
         if isinstance(node, yaml.ScalarNode):
-            total = _scalar_size(node)
+            total = _scalar_size(node, key=as_key)
         elif (text := _built_text(node)) is not None:
             total = len(json.dumps(text))
         else:
-            open_nodes.add(key)
+            open_nodes.add(id(node))
             total = 2 + 2 * max(len(node.value) - 1, 0)
             pairs = (
                 [(None, child) for child in node.value]
@@ -289,17 +291,12 @@ def _written_out_size(root: yaml.Node, limit: int = WRITTEN_OUT_LIMIT) -> int:
             )
             for name, child in pairs:
                 if name is not None:
-                    total += 2
-                    total += (
-                        _scalar_size(name, key=True)
-                        if isinstance(name, yaml.ScalarNode)
-                        else size(name)
-                    )
+                    total += 2 + size(name, as_key=True)
                 total += size(child)
                 if total >= over:
                     total = over
                     break
-            open_nodes.discard(key)
+            open_nodes.discard(id(node))
         sizes[key] = min(total, over)
         return sizes[key]
 

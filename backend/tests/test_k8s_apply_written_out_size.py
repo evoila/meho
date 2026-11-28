@@ -424,3 +424,45 @@ async def test_a_text_tagged_node_over_the_limit_as_json_is_refused(cluster: Asy
     _assert_refused(result.extras["validation_errors"])
     assert await _approval_requests() == 0
     cluster.assert_not_awaited()
+
+
+def _key_named_many_times(key: str, uses: int) -> str:
+    """A document whose key *key* is named by an alias *uses* times."""
+    return _HEAD + f"  k0:\n    ? &k {key}\n    : a\n  uses: [{', '.join(['{*k : a}'] * uses)}]\n"
+
+
+def _node_count(root: yaml.Node) -> int:
+    seen: set[int] = set()
+    todo = [root]
+    while todo:
+        node = todo.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, yaml.SequenceNode):
+            todo += node.value
+        elif isinstance(node, yaml.MappingNode):
+            todo += [part for pair in node.value for part in pair]
+    return len(seen)
+
+
+@pytest.mark.parametrize("key", ["x" * 1000, "0." + "0" * 1000])
+def test_a_key_named_many_times_is_measured_once(key: str) -> None:
+    root = yaml.compose(_key_named_many_times(key, 100), Loader=yaml.SafeLoader)
+    with patch.object(
+        apply_manifest, "_scalar_size", wraps=apply_manifest._scalar_size
+    ) as scalar_size:
+        _written_out_size(root, 10**12)
+
+    assert scalar_size.call_count <= _node_count(root)
+    key_node = root.value[3][1].value[0][1].value[0][0]
+    assert key_node.value == key
+    assert [call.args[0] for call in scalar_size.call_args_list].count(key_node) == 1
+
+
+@pytest.mark.parametrize("key", ["x" * 1000, "0." + "0" * 1000])
+def test_a_key_named_many_times_counts_at_each_use(key: str) -> None:
+    manifest = _key_named_many_times(key, 100)
+
+    assert _measure(manifest) >= _json_size(manifest)
+    assert _measure(manifest) > _measure(_key_named_many_times(key, 99))

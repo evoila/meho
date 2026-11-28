@@ -403,24 +403,30 @@ async def build_remove_override_preview(ctx: PreviewContext) -> dict[str, Any]:
     return await check_override_removal(ctx.operator, ctx.params)
 
 
-async def _refusal_of(check: Any, ctx: PreviewContext) -> str | None:
+def _write_refusals() -> tuple[type[Exception], ...]:
+    """Every error by which the checks or the write of an edit or removal refuse it."""
     from meho_backplane.operations.ingest.exceptions import (
         BuiltinConnectorWriteForbiddenError,
         ConnectorNotFoundError,
         LegacyTenantConnectorCopyError,
     )
-    from meho_backplane.operations.op_policy import OverrideNotFoundError
+    from meho_backplane.operations.op_policy import OpPolicyEditError, OverrideNotFoundError
 
-    try:
-        await check(ctx.operator, ctx.params)
-    except (
+    return (
         PolicyEditAskRefused,
         ValueError,
+        OpPolicyEditError,
         OverrideNotFoundError,
         ConnectorNotFoundError,
         BuiltinConnectorWriteForbiddenError,
         LegacyTenantConnectorCopyError,
-    ) as exc:
+    )
+
+
+async def _refusal_of(check: Any, ctx: PreviewContext) -> str | None:
+    try:
+        await check(ctx.operator, ctx.params)
+    except _write_refusals() as exc:
         return str(exc)
     return None
 
@@ -525,11 +531,12 @@ async def policy_op_edit(operator: Operator, target: Any, params: dict[str, Any]
     clicked) as the one who changes it. After an approval the override
     goes where the card says, and the write compares its effect with the
     card in its own transaction: on a difference, or when the edit checks
-    now refuse it, it writes nothing and answers :data:`POLICY_CHANGED_REFUSAL`.
+    or the write now refuse it in any way (also a tenant copy of the
+    operation that is gone), it writes nothing and answers
+    :data:`POLICY_CHANGED_REFUSAL`.
     """
     del target
     from meho_backplane.operations.ingest.service import ReviewService
-    from meho_backplane.operations.op_policy import OpPolicyEditError
 
     card = _check_who_runs(operator, params, POLICY_OP_EDIT_OP_ID)
     approved = approved_requester_sub() is not None
@@ -551,8 +558,8 @@ async def policy_op_edit(operator: Operator, target: Any, params: dict[str, Any]
             **fields,
             **scope,
         )
-    except OpPolicyEditError:
-        # The checks passed at the ask; a refusal now means the policy changed.
+    except _write_refusals():
+        # The checks passed at the ask; any refusal now means the policy changed.
         if not approved:
             raise
         raise ValueError(POLICY_CHANGED_REFUSAL) from None
@@ -570,12 +577,11 @@ async def policy_op_remove_override(
 
     Op-id: ``policy.op_remove_override``. Targetless. Like
     :func:`policy_op_edit`; the scope is in *params*. After an approval, an
-    override that is gone, or a removal the checks now refuse, counts as a
-    changed policy.
+    override that is gone, or a removal the checks or the write now refuse
+    in any way, counts as a changed policy.
     """
     del target
     from meho_backplane.operations.ingest.service import ReviewService
-    from meho_backplane.operations.op_policy import OpPolicyEditError, OverrideNotFoundError
 
     card = _check_who_runs(operator, params, POLICY_OP_REMOVE_OVERRIDE_OP_ID)
     approved = approved_requester_sub() is not None
@@ -588,7 +594,7 @@ async def policy_op_remove_override(
             person_present=True,
             card_check=_card_check(card, _removal_card, params) if approved else None,
         )
-    except (OverrideNotFoundError, OpPolicyEditError):
+    except _write_refusals():
         if not approved:
             raise
         raise ValueError(POLICY_CHANGED_REFUSAL) from None

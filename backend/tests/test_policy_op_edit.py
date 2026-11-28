@@ -619,10 +619,19 @@ async def test_an_approval_off_kept_by_an_install_override_is_refused_when_it_go
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch_on")
+@pytest.mark.parametrize(
+    ("clicker", "platform_admin"),
+    [("platform-b", True), ("admin-b", False)],
+    ids=["platform-admin-clicks", "tenant-admin-clicks"],
+)
 async def test_an_edit_of_a_tenant_copy_is_refused_when_the_copy_goes(
-    client: TestClient, embedding: AsyncMock
+    client: TestClient, embedding: AsyncMock, clicker: str, platform_admin: bool
 ) -> None:
-    """The click does not turn off the install's row, which the card never named."""
+    """The click does not turn off the install's row, which the card never named.
+
+    A tenant Admin's write of the built-in row is refused before the card is
+    compared; the requester gets the same sentence.
+    """
     await _setup(embedding)
     await _tenant_copy(_RESTART)
     key = make_rsa_keypair("kid-opedit-copy-gone")
@@ -634,7 +643,7 @@ async def test_an_edit_of_a_tenant_copy_is_refused_when_the_copy_goes(
         card = request.proposed_effect["preview"]
         assert (card["scope"], card["row_tenant_id"]) == ("tenant", str(h.TENANT))
         await _drop_tenant_copy(_RESTART)
-        await h.console_approve(client, key, request_id, sub="platform-b")
+        await h.console_approve(client, key, request_id, sub=clicker, platform_admin=platform_admin)
     assert await _enabled_rows(_RESTART) == [(None, True)]
     assert await _overrides(_RESTART) == []
     (request,) = await h.requests()

@@ -1,0 +1,26 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The panel of a risk level or approval edit in the review drawer that
+  waits for approval (``CUSTOM_POLICY`` on): the console session has no
+  fresh sign-in, so ``policy.op_edit`` waits for an Admin's click on the
+  Approvals page. Nothing was written. Swapped in place of the op row.
+
+  Context contract:
+    * ``op_id``               -- str: the edited operation.
+    * ``approval_request_id`` -- str | None: the id of the waiting request.
+-#}
+<div role="status" class="alert alert-info m-2 items-start" data-op-edit-waits>
+  <div>
+    <h4 class="text-sm font-semibold">This change waits for an Admin's approval</h4>
+    <p class="text-xs [overflow-wrap:anywhere]">
+      The edit of <span class="font-mono">{{ op_id }}</span> is not stored yet.
+      An Admin approves it on the Approvals page.
+      {% if approval_request_id %}
+        Request:
+        <a class="link font-mono" href="/ui/approvals/{{ approval_request_id }}" data-approval-request-id="{{ approval_request_id }}">{{ approval_request_id }}</a>
+      {% endif %}
+    </p>
+  </div>
+</div>

@@ -45,8 +45,9 @@ All are frozen dataclasses.
 
 A rule is named `<source>:<rule id>` (`RuleStamp.label` in
 `policy/stamp.py`), for example `default:rights_change.admin_in_web_console`.
-An Admin's change of the policy in the web console would be
-`default:policy_change.admin_in_web_console`.
+An Admin's change of the policy in the web console (`policy.op_edit`,
+`policy.op_remove_override`) is `default:policy_change.admin_in_web_console`.
+The dispatcher writes it (`CONSOLE_RUN_POLICY_EDIT_RULE`).
 
 | Source | The rule comes from |
 |---|---|
@@ -357,7 +358,7 @@ names it. The verdict is the same.
 | `default:always_wait` | The operation always waits. |
 | `default:rights_change.console`, `default:rights_change.console_refused` | The evaluator's answer for an Admin's change of rights in the web console. |
 | `default:rights_change.admin_in_web_console` | An Admin's change of rights in the web console ran at once (the dispatcher writes it). |
-| `default:policy_change.admin_in_web_console` | An Admin's change of the policy in the web console ran at once. |
+| `default:policy_change.admin_in_web_console` | An Admin's change of the policy (`policy.op_edit`, `policy.op_remove_override`) in the web console ran at once (the dispatcher writes it). |
 
 **Grants and limits.**
 

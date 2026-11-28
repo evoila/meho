@@ -46,8 +46,12 @@ The audit row of such a run carries ``rights_change_run`` with the value
 :data:`CONSOLE_RUN_AUDIT_VALUE`: a change of rights that an admin ran at
 once in the web console. Its ``policy_rule`` column says the same
 (:data:`CONSOLE_RUN_POLICY_RULE`), so a reader of the main columns sees
-that no second person approved. It also carries ``approval_auth``, the sign-in
-proof of the run, in the form of the decision row of a console approve
+that no second person approved. A change of the policy that an admin
+ran this way (an operation registered with :func:`register_policy_edit_op`,
+``policy.op_edit`` and ``policy.op_remove_override``) names its own rule,
+:data:`CONSOLE_RUN_POLICY_EDIT_RULE` (:func:`console_run_policy_rule`).
+The audit row also carries ``approval_auth``, the sign-in proof of the
+run, in the form of the decision row of a console approve
 (:meth:`~meho_backplane.auth.approval_sign_in.ApprovalAuth.audit_payload`):
 among others the sign-in level (``acr``) and the sign-in time
 (``auth_time``).
@@ -77,14 +81,17 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CONSOLE_RUN_AUDIT_VALUE",
+    "CONSOLE_RUN_POLICY_EDIT_RULE",
     "CONSOLE_RUN_POLICY_RULE",
     "CONSOLE_RUN_REASON",
     "ConsoleCheck",
     "console_check",
+    "console_run_policy_rule",
     "keep_console_run_sign_in",
     "params_write_credential",
     "register_credential_params_check",
     "register_no_login_realm_op",
+    "register_policy_edit_op",
     "runs_at_once_in_console",
     "take_console_run_sign_in",
 ]
@@ -106,6 +113,31 @@ CONSOLE_RUN_POLICY_RULE: Final[RuleStamp] = RuleStamp(
     text=CONSOLE_RUN_REASON,
     decided=True,
 )
+
+#: The ``policy_rule`` column of such a run of a change of the policy (an edit of a risk level).
+CONSOLE_RUN_POLICY_EDIT_RULE: Final[RuleStamp] = RuleStamp(
+    source="default",
+    rule_id=f"policy_change.{CONSOLE_RUN_AUDIT_VALUE}",
+    text="a change of the policy that an admin made in the web console runs at once",
+    decided=True,
+)
+
+#: Operations whose console run names :data:`CONSOLE_RUN_POLICY_EDIT_RULE`.
+_POLICY_EDIT_OPS: set[str] = set()
+
+
+def register_policy_edit_op(op_id: str) -> None:
+    """Record that a console run of *op_id* is a change of the policy.
+
+    Its audit row then names :data:`CONSOLE_RUN_POLICY_EDIT_RULE`
+    (:func:`console_run_policy_rule`).
+    """
+    _POLICY_EDIT_OPS.add(op_id)
+
+
+def console_run_policy_rule(op_id: str) -> RuleStamp:
+    """The ``policy_rule`` of an admin's run of *op_id* at once in the web console."""
+    return CONSOLE_RUN_POLICY_EDIT_RULE if op_id in _POLICY_EDIT_OPS else CONSOLE_RUN_POLICY_RULE
 
 
 #: op_id -> a check of the call's params: True when they carry a credential.

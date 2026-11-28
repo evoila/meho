@@ -687,13 +687,26 @@ before.
   scope on the card. In that same transaction, under the lock of the
   operation, it builds the card of the effect with the same function as at
   the ask and compares it once with the stored card. When the two differ,
-  the edit checks now refuse the edit, or the override to remove is gone,
-  it rolls back, writes nothing and
+  or the edit checks or the write now refuse it in any way (also a tenant
+  copy of the operation that is gone), it rolls back, writes nothing and
   says "The policy changed since this request was made. Send the edit
   again." With the switch off at the click, it writes nothing.
 - An ask that names an override of another tenant is refused before
   anything waits (`403` on REST).
-- The web console keeps its own path in this part.
+- The web console's review drawer asks for `policy.op_edit` too
+  (`ui/routes/connectors/review_policy_edit.py`), with the person's web
+  session. The console check of a change of rights decides
+  (`operations/rights_change_console.py`): an Admin with a fresh sign-in
+  runs the edit at once, and its audit row names
+  `default:policy_change.admin_in_web_console`. With an older sign-in the
+  edit waits, and the row shows "This change waits for an Admin's
+  approval" with the request id. An edit of only `custom_description` or
+  `is_enabled` runs as before.
+- The row of the review drawer shows the approval in force and why a call
+  waits (its level, or approval is on). "Turn approval on" stores an
+  override: each call waits for its own approval, also as a step of an
+  approved run. Only a platform admin sees "Turn approval off", with a
+  reason; a tenant Admin reads that only a platform admin can do it.
 
 ## Versions: `policy_revision`
 

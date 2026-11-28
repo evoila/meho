@@ -308,6 +308,7 @@ from meho_backplane.settings import get_settings
 
 __all__ = [
     "apply_op_edit",
+    "ask_policy_edit",
     "get_llm_client_factory",
     "router",
     "set_llm_client_factory",
@@ -1612,13 +1613,22 @@ async def edit_op_endpoint(
 
 
 async def _ask_policy_edit(operator: Operator, op_id: str, params: dict[str, Any]) -> JSONResponse:
-    """Ask for a risk level / approval edit or removal that waits (``CUSTOM_POLICY``).
+    """Ask for a risk level / approval edit or removal that waits (``CUSTOM_POLICY``)."""
+    return policy_edit_answer(*await ask_policy_edit(operator, op_id, params))
 
-    The checks of the edit run first and map to the same HTTP errors as
-    an edit that runs at once. A caller who is not a person gets ``403``.
+
+async def ask_policy_edit(
+    operator: Operator, op_id: str, params: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Ask for a risk level / approval edit or removal; return the call result and the card.
+
+    With ``CUSTOM_POLICY`` on. Shared by the REST routes and the web
+    console. The checks of the edit run first and map to the same HTTP
+    errors as an edit that runs at once. A caller who is not a person gets
+    ``403``.
     """
     try:
-        result, card = await request_policy_edit(operator, op_id, params)
+        return await request_policy_edit(operator, op_id, params)
     except PolicyEditAskRefused as exc:
         raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except BuiltinConnectorWriteForbiddenError as exc:
@@ -1631,7 +1641,6 @@ async def _ask_policy_edit(operator: Operator, op_id: str, params: dict[str, Any
         raise _policy_edit_http_error(exc) from exc
     except ValueError as exc:
         raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    return policy_edit_answer(result, card)
 
 
 async def apply_op_edit(

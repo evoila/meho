@@ -72,6 +72,7 @@ from meho_backplane.api.v1.connectors_ingest import (
     apply_op_edit,
     get_review_endpoint,
 )
+from meho_backplane.api.v1.policy_op_edit import edit_waits
 from meho_backplane.auth.operator import Operator
 from meho_backplane.operations.ingest.api_schemas import EditOpBody
 from meho_backplane.operations.ingest.payload import (
@@ -82,6 +83,10 @@ from meho_backplane.operations.ingest.payload import (
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.reason import clean_reason
+from meho_backplane.ui.routes.connectors.review_policy_edit import (
+    row_policy_context,
+    run_console_policy_edit,
+)
 from meho_backplane.ui.templating import get_templates
 
 __all__ = [
@@ -173,6 +178,7 @@ def _op_context(op: ConnectorReviewOp) -> dict[str, Any]:
         "safety_level": op.safety_level,
         "requires_approval": op.requires_approval,
         "classified_safety_level": op.classified_safety_level or "safe",
+        "classified_requires_approval": bool(op.classified_requires_approval),
         "is_enabled": op.is_enabled,
         "tenant_enabled": op.tenant_enabled,
         "tags": op.tags,
@@ -371,6 +377,7 @@ async def render_group_body(
         "ops": [_op_context(op) for op in group.ops],
         "is_tenant_admin": is_tenant_admin,
         "csrf_token": csrf_token,
+        **row_policy_context(operator),
     }
     response = get_templates().TemplateResponse(
         request,
@@ -389,6 +396,7 @@ def render_op_row(
     is_tenant_admin: bool,
     csrf_token: str,
     warnings: list[dict[str, Any]] | None = None,
+    policy_row: dict[str, Any] | None = None,
 ) -> HTMLResponse:
     """Render a single op row (the ``hx-swap="outerHTML"`` unit).
 
@@ -407,6 +415,7 @@ def render_op_row(
             "is_tenant_admin": is_tenant_admin,
             "csrf_token": csrf_token,
             "warnings": warnings or [],
+            **(policy_row or {}),
         },
     )
     return response
@@ -453,7 +462,9 @@ async def submit_op_edit(
 
     The console counts as a person (#4711): it calls the shared edit with
     ``person_present=True``, so a platform admin can turn approval off here
-    with a reason, without a fresh sign-in.
+    with a reason, without a fresh sign-in. With ``CUSTOM_POLICY`` on, an
+    edit of ``safety_level`` or ``requires_approval`` asks for
+    ``policy.op_edit`` instead (:mod:`.review_policy_edit`).
 
     Builds an :class:`EditOpBody` from the submitted controls and calls
     :func:`apply_op_edit` in-process (TENANT_ADMIN -- the route gates
@@ -493,7 +504,16 @@ async def submit_op_edit(
         )
 
     try:
-        result = await apply_op_edit(connector_id, op_id, body, operator, person_present=True)
+        if edit_waits(body):
+            answer = await run_console_policy_edit(
+                request, connector_id=connector_id, op_id=op_id, body=body, operator=operator
+            )
+            if isinstance(answer, HTMLResponse):
+                return answer
+            warnings = answer
+        else:
+            result = await apply_op_edit(connector_id, op_id, body, operator, person_present=True)
+            warnings = [warning.model_dump() for warning in result.warnings]
     except HTTPException as exc:
         return _panel_from_http_exception(request, exc, connector_id=connector_id)
 
@@ -503,13 +523,13 @@ async def submit_op_edit(
         op_id=op_id,
         tenant_id=str(operator.tenant_id),
         operator_sub=operator.sub,
-        warning_count=len(result.warnings),
+        warning_count=len(warnings),
     )
     return await _render_edited_row(
         request,
         connector_id=connector_id,
         op_id=op_id,
-        warnings=[warning.model_dump() for warning in result.warnings],
+        warnings=warnings,
         session_ctx=session_ctx,
         operator=operator,
     )
@@ -579,6 +599,7 @@ async def _render_edited_row(
         is_tenant_admin=True,
         csrf_token=csrf_token,
         warnings=warnings,
+        policy_row=row_policy_context(operator),
     )
     _set_csrf_cookie(response, csrf_token)
     return response

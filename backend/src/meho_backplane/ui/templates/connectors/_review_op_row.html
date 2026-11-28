@@ -62,6 +62,11 @@
     * ``warnings``       -- list[dict]: {code, connector_class, message}
                             EditOpResponse advisories (empty on read /
                             clean edit).
+    * ``custom_policy``  -- bool, optional: ``CUSTOM_POLICY`` is on; the
+                            approval control is then
+                            ``_review_op_approval.html``.
+    * ``is_platform_admin`` -- bool, optional: the viewer is a platform
+                            admin (read only with ``custom_policy``).
 -#}
 
 {% from "_components.html" import badge %}
@@ -130,6 +135,11 @@
         </select>
       </form>
 
+      {#- With CUSTOM_POLICY on, the approval control says why a call waits
+          and what each button stores. -#}
+      {% if custom_policy | default(false) %}
+      {% include "connectors/_review_op_approval.html" %}
+      {% else %}
       {#- requires_approval toggle: removing approval loosens -> confirm;
           adding approval tightens -> direct. The hidden field submits the
           TARGET value (the flip of the current state). -#}
@@ -169,6 +179,8 @@
           {{ "approval: on" if op.requires_approval else "approval: off" }}
         </button>
       </form>
+
+      {% endif %}
 
       {#- is_enabled toggle: enable loosens -> confirm; disable tightens
           -> direct. The hidden field submits the TARGET value. -#}

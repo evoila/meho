@@ -1774,7 +1774,12 @@ returns it. The dispatcher
 marks the audit row of a call that runs at once with `rights_change_run: admin_in_web_console`
 (an `audit_*` context key), and sets its `policy_rule` column to
 `default:rights_change.admin_in_web_console` (`CONSOLE_RUN_POLICY_RULE`),
-so the main columns show that no second person approved. The policy evaluator has the same rule
+so the main columns show that no second person approved. For a change of
+the policy (`policy.op_edit`, `policy.op_remove_override`, registered with
+`register_policy_edit_op`) the column is
+`default:policy_change.admin_in_web_console` (`CONSOLE_RUN_POLICY_EDIT_RULE`,
+picked by `console_run_policy_rule`). `policy.apply` and `policy.classify`
+keep the rule of a change of rights. The policy evaluator has the same rule
 (`admin_console_rights_change`, mark `rights_change`, lookups
 `rights_change_refusal` and `rights_change_waits`).
 

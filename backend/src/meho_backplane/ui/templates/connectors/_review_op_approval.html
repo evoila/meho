@@ -1,0 +1,90 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The approval control of one op row in the review drawer, with
+  ``CUSTOM_POLICY`` on. Included by ``_review_op_row.html`` (same context).
+
+  * It shows the approval that is in force, and why a call waits: its level
+    (``dangerous`` or ``destructive``), or approval is on.
+  * Each button says what it stores. "Turn approval on" stores an override:
+    every call waits for its own approval, also as a step of an approved run.
+  * Only a platform admin turns approval off, in one step with a reason.
+    That is offered when approval is on, or when the code's plain approval
+    mark raised the level (the level in force is above the classification
+    and approval is off). A tenant admin sees why they cannot.
+  * A ``destructive`` operation always waits: nothing turns that off.
+-#}
+{%- set waits_by_level = op.safety_level in ["dangerous", "destructive"] -%}
+{%- set plain_raise = op.classified_requires_approval and not op.requires_approval
+    and op.safety_level != op.classified_safety_level -%}
+{%- set may_turn_off = (op.requires_approval or plain_raise) and op.safety_level != "destructive" -%}
+<div class="flex flex-wrap items-center gap-1" data-op-approval>
+  <span class="text-subtle" data-op-approval-state="{{ 'on' if op.requires_approval else 'off' }}">
+    approval: {{ "on" if op.requires_approval else "off" }}.
+  </span>
+  {% if waits_by_level %}
+    <span class="text-muted" data-op-waits-because="level">
+      A call waits for approval: its level is {{ op.safety_level }}.
+    </span>
+  {% elif op.requires_approval %}
+    <span class="text-muted" data-op-waits-because="approval">
+      A call waits for approval: approval is on.
+    </span>
+  {% endif %}
+
+  {% if not op.requires_approval %}
+    <form
+      class="flex items-center gap-1"
+      hx-patch="{{ patch_url }}"
+      hx-target="#{{ row_id }}"
+      hx-swap="outerHTML"
+      hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+      data-control-form="requires_approval"
+    >
+      <input type="hidden" name="requires_approval" value="true" />
+      <button
+        type="submit"
+        class="btn btn-xs btn-ghost"
+        data-control="requires_approval"
+        data-stores="true"
+        title="Stores an override: every call waits for its own approval, also as a step of an approved run."
+      >Turn approval on</button>
+    </form>
+  {% endif %}
+
+  {% if may_turn_off and is_platform_admin | default(false) %}
+    <form
+      class="flex items-center gap-1"
+      hx-patch="{{ patch_url }}"
+      hx-target="#{{ row_id }}"
+      hx-swap="outerHTML"
+      hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+      hx-confirm="Turn approval off for {{ op.op_id }}? Its calls then run without a person's decision."
+      data-control-form="approval_off"
+    >
+      <input type="hidden" name="requires_approval" value="false" />
+      <input
+        type="text"
+        name="reason"
+        class="input input-xs"
+        maxlength="1024"
+        required
+        placeholder="reason to turn approval off"
+        aria-label="Reason to turn approval off for {{ op.op_id }}"
+        data-control="approval_reason"
+        autocomplete="off"
+      />
+      <button
+        type="submit"
+        class="btn btn-xs btn-outline"
+        data-control="approval_off"
+        data-stores="false"
+      >Turn approval off</button>
+    </form>
+  {% elif may_turn_off %}
+    <span class="text-muted" data-op-approval-off-needs="platform_admin">
+      Only a platform admin can turn approval off.
+    </span>
+  {% endif %}
+</div>

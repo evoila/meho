@@ -76,7 +76,10 @@ from meho_backplane.operations.platform_admin_card import (
     register_card_view,
     register_platform_admin_card_filter,
 )
-from meho_backplane.operations.rights_change_console import register_no_login_realm_op
+from meho_backplane.operations.rights_change_console import (
+    register_no_login_realm_op,
+    register_policy_edit_op,
+)
 from meho_backplane.operations.role_floors import register_requester_check, register_role_floor
 from meho_backplane.operations.typed_register import register_typed_op_registrar
 
@@ -111,6 +114,7 @@ for _op_id, _card, _park_check in (
     register_role_floor(_op_id, TenantRole.TENANT_ADMIN)
     register_rights_change_op(_op_id)
     register_no_login_realm_op(_op_id)
+    register_policy_edit_op(_op_id)
     declare_per_call_approval([_op_id])
     register_requester_check(_op_id, op_edit_requester_refusal)
     register_preview_builder(_op_id, _card)

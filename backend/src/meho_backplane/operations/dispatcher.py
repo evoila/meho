@@ -543,8 +543,8 @@ from meho_backplane.operations.required_fields import (
 from meho_backplane.operations.result_document import json_text_bytes
 from meho_backplane.operations.rights_change_console import (
     CONSOLE_RUN_AUDIT_VALUE,
-    CONSOLE_RUN_POLICY_RULE,
     CONSOLE_RUN_REASON,
+    console_run_policy_rule,
     take_console_run_sign_in,
 )
 from meho_backplane.operations.role_floors import reader_change_denial, role_floor_denial
@@ -4747,7 +4747,7 @@ async def _dispatch_now(
             # With CUSTOM_POLICY on, the rule that decided this verdict.
             policy_rule_var.set(row_rule(kept_rule, verdict))
             if verdict is PermissionVerdict.AUTO_EXECUTE and gate_reason == CONSOLE_RUN_REASON:
-                policy_rule_var.set(CONSOLE_RUN_POLICY_RULE)
+                policy_rule_var.set(console_run_policy_rule(op_id))
                 structlog.contextvars.bind_contextvars(
                     audit_rights_change_run=CONSOLE_RUN_AUDIT_VALUE,
                     audit_approval_auth=(

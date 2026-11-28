@@ -366,6 +366,14 @@ group, turn a login off, delete) is not a change of rights. A few other
 operations are changes of rights too, for example a policy import and a
 change of an operation's category (see [the policy file guide](policy-file.md)).
 
+**With the switch `CUSTOM_POLICY` on**, a change of an operation's risk
+level or approval in the web console follows the same rule. An Admin who
+changes it there with a fresh sign-in sees it stored at once. With an
+older sign-in it waits, and the row says "This change waits for an
+Admin's approval" with the request id. The audit row of a change that ran
+at once has `policy_rule: default:policy_change.admin_in_web_console`.
+Only a platform admin turns approval off, with a reason.
+
 ### More rules for a change of one login or one group
 
 A change that adds a login to a group, gives a login a role, changes a

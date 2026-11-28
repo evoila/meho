@@ -436,6 +436,83 @@ def test_read_only_gate_accepts_read_verbs(sql: str, keyword: str) -> None:
     assert_read_only_sql(sql)  # returns None; raises on violation
 
 
+@pytest.mark.parametrize(
+    ("sql", "keyword"),
+    [
+        ("/* a /* b */ c */ SELECT 1", "SELECT"),
+        ("/* a /* b /* c */ d */ e */ SHOW all", "SHOW"),
+        ("/* a /* b */ SELECT */ DO $$ BEGIN END $$", "DO"),
+        ("/* a /* b /* c */ SELECT */ d */ SET x = 1", "SET"),
+        ("/* -- not a line comment\n */ SELECT 1", "SELECT"),
+        ("/* a -- b */ c */ VALUES (1)", "C"),
+        ("/**/ /*/ x */ TABLE t", "TABLE"),
+        ("/* a /* b */ SELECT 1", ""),
+        ("/* a /* b /* c */ d */ SELECT 1", ""),
+    ],
+)
+def test_first_keyword_skips_nested_block_comments_like_the_server(sql: str, keyword: str) -> None:
+    """Block comments nest: the first word is the one PostgreSQL runs."""
+    assert first_significant_keyword(sql) == keyword
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "/* a /* b */ SELECT */ DO $$ BEGIN PERFORM 1; END $$",
+        "/* a /* b */ SELECT */ SET work_mem = '1GB'",
+        "/* a /* b */ SELECT */ COPY t TO PROGRAM 'cat'",
+        "/* a /* b */ SELECT 1",
+    ],
+)
+@pytest.mark.asyncio
+async def test_query_op_after_nested_comment_is_refused_before_connecting(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    sql: str,
+) -> None:
+    """postgres.query reads the first word after nested comments and opens no connection."""
+    await PostgresConnector.register_operations()
+    mock = _patch_connection(monkeypatch, _FakeConn())
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id="postgres.query",
+        target=_PgTarget(secret_ref=None),
+        params={"sql": sql},
+    )
+    assert result.status == "error"
+    assert "read-only" in str(result.extras.get("exception_message", result.error))
+    assert mock.await_count == 0
+
+
+@pytest.mark.parametrize(
+    "sql",
+    ["/* audit */ SELECT 1", "/* a /* b */ c */ SELECT 1"],
+)
+@pytest.mark.asyncio
+async def test_query_op_after_closed_comments_reaches_the_connection(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    sql: str,
+) -> None:
+    """A read with a plain or nested comment in front runs on the connection."""
+    await PostgresConnector.register_operations()
+    conn = _FakeConn(cursor_records=[{"x": 1}], fetchval_result=False)
+    mock = _patch_connection(monkeypatch, conn)
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id="postgres.query",
+        target=_PgTarget(secret_ref=None),
+        params={"sql": sql},
+    )
+    assert result.status == "ok", result.error
+    assert mock.await_count == 1
+    assert conn.cursor_sql == sql
+
+
 @pytest.mark.asyncio
 async def test_run_query_rejects_write_without_opening_connection(
     monkeypatch: pytest.MonkeyPatch,

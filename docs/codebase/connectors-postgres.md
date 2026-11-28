@@ -99,7 +99,11 @@ are per-database); tables/indexes accept an optional `schema` filter.
    `{SELECT, SHOW, EXPLAIN, WITH, TABLE, VALUES}` **before a connection is
    opened**. `WITH`/`EXPLAIN` are admitted at the keyword level; a
    data-modifying CTE or `EXPLAIN ANALYZE <write>` that slips past is still
-   caught by the server-side backstop.
+   caught by the server-side backstop. Leading comments are skipped the way
+   PostgreSQL reads them: block comments nest, so a `/*` inside a block
+   comment opens one more level and the comment ends only when every level is
+   closed. A block comment that never closes leaves no first word, and the
+   statement is refused.
 
 The two defences are independent: the allowlist is a fast, transport-free
 filter; the session flag is the authoritative backstop for the whole session

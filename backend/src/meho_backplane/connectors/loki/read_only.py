@@ -20,6 +20,10 @@ gate over that passthrough:
   requests" read) is blocked. The blocklist is deliberately stricter than the
   method gate: it fails closed on the whole delete surface rather than trusting
   the verb alone.
+* **Dot-part rule** — any path segment that is ``.`` or ``..`` is refused,
+  after one percent-decode of the segment, so an encoded dot counts as a dot.
+  A segment that still holds an encoded dot after that one decode is refused
+  too. A dot inside a segment (``app.v1``) is fine.
 
 The gate is a pure function raising :class:`LokiReadOnlyError` — no I/O,
 no upstream call — so a rejected write never reaches the wire and the unit
@@ -27,6 +31,8 @@ tests can prove rejection without a mock server.
 """
 
 from __future__ import annotations
+
+from urllib.parse import unquote
 
 __all__ = [
     "LOKI_API_V1_PREFIX",
@@ -44,9 +50,10 @@ class LokiReadOnlyError(ValueError):
     """A requested method/path would mutate Loki state (or leaves the read surface).
 
     Raised by :func:`assert_loki_read_only` for a non-GET method, a path
-    outside ``/loki/api/v1``, or a path whose segments target the ``push``
-    ingest or ``delete`` surface. Subclasses :class:`ValueError` so the
-    dispatcher's ``connector_error`` branch renders the message verbatim.
+    outside ``/loki/api/v1``, a path whose segments target the ``push``
+    ingest or ``delete`` surface, or a path with a ``.`` or ``..`` segment.
+    Subclasses :class:`ValueError` so the dispatcher's ``connector_error``
+    branch renders the message verbatim.
     """
 
 
@@ -63,7 +70,8 @@ def assert_loki_read_only(method: str, path: str) -> None:
 
     A safe read is a ``GET`` whose path lives under ``/loki/api/v1`` and whose
     segments name neither the ``push`` ingest endpoint nor any ``delete*``
-    endpoint. Case-insensitive on both the method and the blocked segments.
+    endpoint, and that has no ``.`` or ``..`` segment (plain or encoded).
+    Case-insensitive on both the method and the blocked segments.
     """
     if method.upper() != "GET":
         raise LokiReadOnlyError(
@@ -81,6 +89,14 @@ def assert_loki_read_only(method: str, path: str) -> None:
     # 'push' or 'delete' as a substring is not caught, while the actual
     # ``/push`` and ``/delete*`` endpoints (any verb) are refused.
     for segment in normalized.split("/"):
+        # The HTTP client resolves '.' and '..' segments before it sends, and
+        # the server may decode '%2e', so both forms are refused here.
+        decoded = unquote(segment)
+        if decoded in {".", ".."} or "%2e" in decoded.lower():
+            raise LokiReadOnlyError(
+                f"path {path!r} has a '.' or '..' segment (segment {segment!r}); "
+                f"the path must name a read endpoint under {LOKI_API_V1_PREFIX} directly"
+            )
         lowered = segment.lower()
         if lowered == "push" or lowered.startswith("delete"):
             raise LokiReadOnlyError(

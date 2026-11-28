@@ -33,8 +33,10 @@ Source: `backend/src/meho_backplane/connectors/loki/`.
   registration helper requires.
 - **`assert_loki_read_only` / `LokiReadOnlyError`** (`read_only.py`) — the pure
   read-only gate (no I/O) and its violation type. Raised for a non-GET method,
-  a path outside `/loki/api/v1`, or a path whose segments name the `push`
-  ingest or any `delete*` endpoint.
+  a path outside `/loki/api/v1`, a path whose segments name the `push`
+  ingest or any `delete*` endpoint, or a path with a segment that is `.` or
+  `..` after one percent-decode (a segment that still holds `%2e` after that
+  decode is refused too; a dot inside a segment, such as `app.v1`, is fine).
 - **`LokiTenantRequiredError`** (`connector.py`) — raised when a query returns
   `401` and no `tenant` was supplied (Loki's `auth_enabled` "no org id" case),
   so the operator gets an actionable "pass a tenant" message rather than a bare

@@ -48,10 +48,11 @@ With `CUSTOM_POLICY` on, every removal of an override that ends an
 approval in force needs a platform admin, a reason and a fresh sign-in,
 in every scope: also a tenant's removal of its own "approval on", and an
 install-wide removal for a built-in operation that no tenant has a copy
-of ([approvals.md](approvals.md), "Operator overrides and the fresh sign-in check"). The old and
-the new state of an edit or a removal come from one function
-(`op_policy._in_force`, with the plain-mark rule), so the checks and the
-audit row see the values in force
+of ([approvals.md](approvals.md), "Operator overrides and the fresh
+sign-in check"). The old and the new state of an edit or a removal come
+from one function, `op_policy.values_in_force`, with the plain-mark
+rule, so the checks, the audit row and the approval card see the values
+in force
 (`backend/tests/test_custom_policy_removal_ends_approval.py`).
 
 ## The file
@@ -689,7 +690,7 @@ before.
   or changes the whole install.
 - The approval card holds the full effect: the connector, the operation,
   the scope and the tenant of the operation row, the old and new risk
-  level and approval (both, also when one stays the same), the other
+  level and approval in force (both, also when one stays the same), the other
   fields, the reason and `ends_approval`.
 - The approved run checks the card's record of who asked again, also when
   the person who asked clicks. Then it runs `apply_policy_edit` or

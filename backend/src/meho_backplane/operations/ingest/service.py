@@ -163,10 +163,10 @@ from meho_backplane.operations.op_policy import (
     PolicyEditResult,
     _scope_descriptor,
     apply_policy_edit,
-    effective_policy,
     effective_policy_map,
     load_overrides,
     remove_override,
+    values_in_force,
 )
 from meho_backplane.operations.tenant_operation_settings import load_tenant_settings
 from meho_backplane.settings import get_settings
@@ -2024,15 +2024,12 @@ async def _with_both_values(
     """*result* with the old and new risk level and approval, also the ones it leaves as they are.
 
     Reads the values in *scope_tenant_id* after the edit, in the same
-    session, the way :func:`~meho_backplane.operations.op_policy.apply_policy_edit`
-    works them out. With no row (the operation is gone) the lowest values apply.
+    session, with :func:`~meho_backplane.operations.op_policy.values_in_force`
+    as :func:`~meho_backplane.operations.op_policy.apply_policy_edit` does. With
+    no row (the operation is gone) the lowest values apply.
     """
     overrides = (await load_overrides(session, tenant_id=scope_tenant_id, keys=[key])).get(key, [])
-    now = effective_policy(
-        "safe" if row is None else row.safety_level,
-        False if row is None else row.requires_approval,
-        overrides,
-    )
+    now = values_in_force(row, overrides)
     changes: dict[str, dict[str, Any]] = {
         "safety_level": {"old": now.safety_level, "new": now.safety_level},
         "requires_approval": {"old": now.requires_approval, "new": now.requires_approval},

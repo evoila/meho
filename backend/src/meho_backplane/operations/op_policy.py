@@ -161,6 +161,7 @@ __all__ = [
     "policy_in_force",
     "register_policy_repair_op",
     "remove_override",
+    "values_in_force",
     "writes_a_credential",
 ]
 
@@ -823,7 +824,7 @@ async def _tenant_scopes(
     ]
 
 
-def _in_force(
+def values_in_force(
     row: EndpointDescriptor | None, overrides: Iterable[OperationPolicyOverride | None]
 ) -> EffectivePolicy:
     """The level and approval in force for *row* under *overrides*.
@@ -847,8 +848,8 @@ def _tenants_losing_approval(
     """The tenants in *scopes* where approval ends when *before* becomes *after*."""
     lost: list[UUID] = []
     for scope in scopes:
-        old = _in_force(scope.row, [before, *scope.own])
-        new = _in_force(scope.row, [after, *scope.own])
+        old = values_in_force(scope.row, [before, *scope.own])
+        new = values_in_force(scope.row, [after, *scope.own])
         if old.requires_approval and not new.requires_approval:
             lost.append(scope.tenant_id)
     return tuple(lost)
@@ -957,7 +958,9 @@ def _new_approval_field(
     base = _approval(row.requires_approval, others)
     if requested:
         turned_off = any(o.requires_approval is False for o in others)
-        needed_by_a_tenant = any(not _in_force(t.row, t.own).requires_approval for t in tenants)
+        needed_by_a_tenant = any(
+            not values_in_force(t.row, t.own).requires_approval for t in tenants
+        )
         code_flag = row.requires_approval and not plain_mark_counts_as_level(row)
         return None if code_flag and not turned_off and not needed_by_a_tenant else True
     if who.tighten_only:
@@ -1075,7 +1078,7 @@ async def apply_policy_edit(
     await _lock_operation(session, key)
     overrides = (await load_overrides(session, tenant_id=scope_tenant_id, keys=[key])).get(key, [])
     mine, others = _split(overrides, scope_tenant_id)
-    old = _in_force(row, overrides)
+    old = values_in_force(row, overrides)
     who = _Requester(operator, reason, person_present, tighten_only, max_age_seconds)
     tenants: list[_TenantScope] = []
     if scope_tenant_id is None:
@@ -1086,7 +1089,7 @@ async def apply_policy_edit(
         safety_field = _new_safety_field(
             row=row, old=old, requested=safety_level, tighten_only=tighten_only
         )
-    new_safety = _in_force(row, [*others, _probe(safety_field)]).safety_level
+    new_safety = values_in_force(row, [*others, _probe(safety_field)]).safety_level
     approval_field = mine.requires_approval if mine is not None else None
     if requires_approval is not None:
         approval_field = _new_approval_field(
@@ -1098,7 +1101,7 @@ async def apply_policy_edit(
             who=who,
         )
     candidate = OperationPolicyOverride(safety_level=safety_field, requires_approval=approval_field)
-    new = _in_force(row, [*others, candidate])
+    new = values_in_force(row, [*others, candidate])
     # Every edit that ends approval passes the same checks, also one that
     # only removes an override or lowers a raised risk level, and one that
     # ends approval for a tenant's own copy of a built-in operation.
@@ -1174,8 +1177,8 @@ async def remove_override(
     if mine is None:
         raise OverrideNotFoundError(key.op_id, scope_tenant_id)
     descriptor = await _scope_descriptor(session, key, scope_tenant_id)
-    old = _in_force(descriptor, overrides)
-    new = _in_force(descriptor, others)
+    old = values_in_force(descriptor, overrides)
+    new = values_in_force(descriptor, others)
     tenants: list[_TenantScope] = []
     if scope_tenant_id is None:
         tenants = await _tenant_scopes(session, key, descriptor)

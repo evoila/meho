@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
+from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -53,6 +54,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.tools.connector_admin import _edit_op_handler
+from meho_backplane.op_classes import declare_per_call_approval
 from meho_backplane.operations._preview import AGENT_REQUESTER_RECORD_KEY
 from meho_backplane.operations.approval_queue import UnauthorizedApprovalError
 from meho_backplane.operations.ingest import ReviewService
@@ -71,6 +73,7 @@ from ._install_limits_helpers import (
     switch_on_fixture,  # noqa: F401
 )
 from ._oidc_jwt_helpers import make_rsa_keypair, mock_discovery_and_jwks, public_jwks
+from ._op_class_state import kept_op_class_state
 from ._secret_reason import assert_no_trace, made_up_key
 from ._targets_helpers import (
     _empty_connector_registry,  # noqa: F401
@@ -87,6 +90,19 @@ _TENANT_B = uuid.UUID("00000000-0000-4000-8000-00000000000b")
 
 async def _handler(target: Any, params: dict[str, Any]) -> dict[str, Any]:
     return {"ran": True}
+
+
+@pytest.fixture
+def stop_approved_per_call() -> Iterator[None]:
+    """``_STOP`` waits call by call, so its approval holds with ``CUSTOM_POLICY`` on.
+
+    Without a reason, its approval in code is the plain mark, which with the
+    switch on no longer holds the approval flag: turning it off or removing
+    a raise then ends no approval.
+    """
+    with kept_op_class_state():
+        declare_per_call_approval([_STOP])
+        yield
 
 
 async def _setup(embedding: AsyncMock) -> None:
@@ -357,7 +373,7 @@ async def test_a_raise_from_the_mcp_tool_waits_and_a_looser_edit_is_refused(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch_on")
+@pytest.mark.usefixtures("switch_on", "stop_approved_per_call")
 async def test_a_platform_admins_approval_off_from_the_cli_waits_for_a_platform_admin(
     client: TestClient, embedding: AsyncMock
 ) -> None:
@@ -594,7 +610,7 @@ async def test_a_second_waiting_request_is_refused_after_the_first_is_approved(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch_on")
+@pytest.mark.usefixtures("switch_on", "stop_approved_per_call")
 async def test_an_approval_off_kept_by_an_install_override_is_refused_when_it_goes(
     client: TestClient, embedding: AsyncMock
 ) -> None:
@@ -804,7 +820,7 @@ async def test_the_person_who_asked_may_click_their_own_request(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch_on")
+@pytest.mark.usefixtures("switch_on", "stop_approved_per_call")
 async def test_a_waiting_patch_and_delete_answer_the_five_fields(
     client: TestClient, embedding: AsyncMock
 ) -> None:

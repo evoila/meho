@@ -25,8 +25,7 @@ func TestCheckReplacesKnownSecretsInText(t *testing.T) {
 		"jwt":                  "eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.c2lnbmF0dXJlMTIz",
 		"url_secret":           "https://alice:madeUpPass@example.com/x",
 		"api_key":              "DB_PASSWORD=madeUpPassword1",
-		"github_token":         "ghp_" + strings.Repeat("Ab12", 9),
-		"aws_access_key":       "AKIA" + "ABCDEFGHIJKLMNOP",
+		"vendor_token":         "ghp_" + strings.Repeat("Ab12", 9),
 		"pem_private_key":      keyBegin + "abc" + keyEnd,
 	}
 	for name, text := range cases {

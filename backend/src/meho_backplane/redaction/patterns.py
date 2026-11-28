@@ -59,6 +59,7 @@ __all__ = [
     "MASK_CHARS",
     "NAMED_PATTERNS",
     "PATTERN_NAMES",
+    "VENDOR_TOKEN_SHAPES",
     "SecretFinder",
     "get_pattern",
     "secret_spans",
@@ -217,42 +218,65 @@ _API_KEY = re.compile(
 
 # Vendor access tokens with a clear prefix. The prefix says what the text
 # is, so the token is hidden alone and inside a sentence, with no label in
-# front of it:
+# front of it. Each entry of :data:`VENDOR_TOKEN_SHAPES` is one vendor form:
 #
-#   GitHub tokens (``ghp_``, ``gho_``, ``ghu_``, ``ghs_``, ``ghr_``, and
-#   ``github_pat_`` + 22 letters or digits + ``_`` + 59 letters or digits),
-#   cloud access key ids (``AKIA`` / ``ASIA`` and 16 capitals or digits),
-#   chat tokens (``xox`` + one letter + ``-``, then a number, up to three
-#   more numbers and a last part of 20 to 255 letters or digits, all joined
-#   by ``-``; the same after ``xoxe.``; and the cookie ``xoxd-`` + 40 to
-#   1000 letters, digits or ``%`` codes) and payment secret keys
-#   (``sk_live_``, ``rk_live_``). Every repeat has an upper bound, so the
-#   scan time grows in step with the length of the text.
+#   * GitHub tokens: ``ghp_``, ``gho_``, ``ghu_``, ``ghs_``, ``ghr_`` and 20
+#     or more letters or digits, and ``github_pat_`` + 22 letters or digits +
+#     ``_`` + 59 letters or digits;
+#   * GitLab personal tokens: ``glpat-`` and 20 or more letters, digits,
+#     ``_`` or ``-``;
+#   * cloud access key ids: ``AKIA`` / ``ASIA`` and 16 capitals or digits;
+#   * chat tokens, by the vendor's number rules: ``xoxb-``, ``xoxp-``,
+#     ``xoxa-``, ``xoxc-``, ``xoxr-`` and ``xoxs-`` start with a team number
+#     of 10 to 20 digits, then up to three more numbers and a last part of
+#     20 or more letters or digits, all joined by ``-``; the refresh form
+#     ``xoxe-1-`` and the rotating form (``xoxe.xoxb-1-``, ``xoxe.xoxp-1-``)
+#     go on with 60 or more letters or digits; the cookie ``xoxd-`` holds
+#     letters, digits and at least one ``%`` code. So a name with a year or
+#     a short number after a chat prefix (``xoxb-1-releasenotes2026``) is not
+#     a token;
+#   * payment secret keys: ``sk_live_`` and ``rk_live_`` and 24 or more
+#     letters or digits.
+#
+# A letter, a digit or ``_`` right before the prefix makes it part of a
+# longer name (``x_ghp_...``, ``my_sk_live_...``), so it is not matched, and
+# neither is a token between two ``_``. Every repeat has an upper bound, so
+# the scan time grows in step with the length of the text. A text longer
+# than the bound is not matched; real tokens of these vendors are much
+# shorter.
 #
 # A text with no clear prefix stays visible unless a secret-like label
 # (``api_key``) or a secret-named key stands in front of it: a long hex
 # text, plain base64, three random parts with two dots. A long hex text is
 # also a commit id or a checksum, and a result shows those whole. A new
 # prefix of the same clear kind goes here, with its row in
-# ``tests/test_secret_shapes_table.py``.
+# ``tests/test_secret_shapes_table.py``. The command line client keeps the
+# same entries for its own upload check (``cli/internal/cmd/sessions/
+# secretcheck.go``); ``tests/test_secret_shapes_go_list.py`` checks that the
+# two lists are the same.
+VENDOR_TOKEN_SHAPES: Final[tuple[str, ...]] = (
+    r"gh[pousr]_[A-Za-z0-9]{20,255}",
+    r"github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}",
+    r"glpat-[A-Za-z0-9_-]{20,255}",
+    r"(?:AKIA|ASIA)[A-Z0-9]{16}",
+    r"xox[abcprs]-[0-9]{10,20}(?:-[0-9]{1,20}){0,3}-[A-Za-z0-9]{20,255}",
+    r"xoxe(?:\.xox[bp])?-1-[A-Za-z0-9]{60,255}",
+    r"xoxd-(?:[A-Za-z0-9]|%[0-9A-Fa-f]{2}){0,400}%[0-9A-Fa-f]{2}(?:[A-Za-z0-9]|%[0-9A-Fa-f]{2}){0,400}",
+    r"[rs]k_live_[A-Za-z0-9]{24,255}",
+)
+
 _VENDOR_TOKEN = re.compile(
-    r"(?<![A-Za-z0-9_])(?:"
-    r"gh[pousr]_[A-Za-z0-9]{36,255}"
-    r"|github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}"
-    r"|(?:AKIA|ASIA)[A-Z0-9]{16}"
-    r"|(?:xoxe\.)?xox[a-z]-[0-9]{1,20}(?:-[0-9]{1,20}){0,3}-[A-Za-z0-9]{20,255}"
-    r"|xoxd-(?:[A-Za-z0-9]|%[0-9A-Fa-f]{2}){40,1000}"
-    r"|[rs]k_live_[A-Za-z0-9]{24,255}"
-    r")(?![A-Za-z0-9_])",
+    r"(?<![A-Za-z0-9_])(?:" + "|".join(VENDOR_TOKEN_SHAPES) + r")(?![A-Za-z0-9_])",
 )
 
 # PEM private keys: the whole block from the ``BEGIN`` line to the
 # matching ``END`` line (``RSA PRIVATE KEY``, ``EC PRIVATE KEY``,
 # ``ENCRYPTED PRIVATE KEY``, ``OPENSSH PRIVATE KEY``, plain ``PRIVATE
-# KEY``). A block cut off before its ``END`` line is redacted to the end
-# of the text. Public keys and certificates do not match.
+# KEY``), also with more than one space in the label. A block cut off
+# before its ``END`` line is redacted to the end of the text. Public keys
+# and certificates do not match.
 _PEM_PRIVATE_KEY = re.compile(
-    r"-----BEGIN ((?:[A-Z0-9]+ )*)PRIVATE KEY-----"
+    r"-----BEGIN ((?:[A-Z0-9]+ +)*)PRIVATE KEY-----"
     r".*?(?:-----END \1PRIVATE KEY-----|\Z)",
     re.DOTALL,
 )
@@ -260,11 +284,12 @@ _PEM_PRIVATE_KEY = re.compile(
 # Kubeconfig: the giveaway is ``apiVersion: v1`` + ``kind: Config``
 # nearby in the same blob. We match the whole document by locking onto
 # the YAML preamble and then sweeping until the next blank line OR end
-# of string (whichever comes first). Operators paste these into ticket
+# of string (whichever comes first). ``Config`` must end the word, so a
+# manifest of ``kind: ConfigMap`` is not a kubeconfig. Operators paste these into ticket
 # bodies wholesale; redacting the file shell + leaving the structure is
 # pointless, so we redact the full match.
 _KUBECONFIG = re.compile(
-    r"apiVersion\s*:\s*v1\s*\n(?:.*\n){0,80}?kind\s*:\s*Config(?:\n(?:.*\n){0,200}?(?:\n|$))?",
+    r"apiVersion\s*:\s*v1\s*\n(?:.*\n){0,80}?kind\s*:\s*Config\b(?:\n(?:.*\n){0,200}?(?:\n|$))?",
     re.IGNORECASE,
 )
 

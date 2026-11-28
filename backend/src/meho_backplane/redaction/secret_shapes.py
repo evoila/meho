@@ -25,6 +25,26 @@ them or the engine's form is too wide:
 
 Each check reads the text a fixed number of times, so its time grows in
 step with the length of the text.
+
+Every other place that looks for secret shapes in a text reads the same
+list through :func:`listed_patterns`: the command preview of an approval
+card (:mod:`.command_line`), the check of a knowledge page from outside
+(:mod:`meho_backplane.kb.secret_check`) and the check of an uploaded
+session file (:mod:`meho_backplane.session_store.secret_check`). A place
+that leaves a shape out names it, with the reason, in its call.
+
+Some texts stay as they are, on purpose:
+
+* a key block with a lower-case label (``-----begin private key-----``):
+  key files use the upper-case labels of RFC 7468, and tools do not read a
+  lower-case block as a key;
+* base64 of a label and a value (``password=...``): a base64 text is
+  refused only when it decodes to a key, a key block or a signed token,
+  because a short base64 text is often a normal id;
+* base64 right after ``=`` or ``:``, inside ``[...]`` or before a full
+  stop: that is the form of a checksum (``sha256:...``), and a checksum
+  must stay readable. A label in front of the value (``api_key=``) hides
+  it.
 """
 
 from __future__ import annotations
@@ -33,13 +53,14 @@ import base64
 import binascii
 import json
 import re
+from collections.abc import Mapping
 from itertools import pairwise
 from typing import Final
 
 from meho_backplane.redaction.patterns import get_pattern, secret_spans
 from meho_backplane.redaction.resolver import get_default_policy
 
-__all__ = ["REFUSED_PATTERNS", "SHAPE_WORDS", "secret_shape"]
+__all__ = ["REFUSED_PATTERNS", "SHAPE_WORDS", "listed_patterns", "secret_shape"]
 
 #: How a sentence names each pattern of the default policy.
 SHAPE_WORDS: Final[dict[str, str]] = {
@@ -68,6 +89,20 @@ _JWT_PART_MIN: Final = 11
 _BASE64_RE: Final = re.compile(r"^[A-Za-z0-9+/_-]+={0,2}$")
 #: Raw symmetric-key sizes (AES-128/192/256, HMAC-384/512, Fernet = 32).
 _BINARY_KEY_LENGTHS: Final[frozenset[int]] = frozenset({16, 24, 32, 48, 64})
+
+
+def listed_patterns(leave_out: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """The pattern names of the one list of secret shapes, in its order.
+
+    *leave_out* maps each name a place does not use to the reason why. A
+    name that is not on the list is an error, so a reason never outlives
+    its shape.
+    """
+    names = tuple(rule.pattern for rule in get_default_policy().rules)
+    unknown = set(leave_out or {}) - set(names)
+    if unknown:
+        raise ValueError(f"not on the list of secret shapes: {', '.join(sorted(unknown))}")
+    return tuple(name for name in names if name not in (leave_out or {}))
 
 
 def secret_shape(text: str) -> str | None:
@@ -184,15 +219,16 @@ def _jwt_headers(text: str) -> list[str]:
     """Each header of a ``<header>.<payload>.<signature>`` shape in *text*.
 
     The text is split once into runs of base64url characters. A header run
-    is followed by a dot, then a payload run that starts with ``eyJ``, then
-    a dot.
+    is followed by a dot, then a payload run, then a dot. The payload need
+    not start with ``eyJ``: a payload of pretty-printed JSON starts with
+    ``ewog``. The header decides, in :func:`_jwt_shaped`.
     """
     runs = [m.span() for m in _B64URL_RUN_RE.finditer(text)]
     headers: list[str] = []
     for (start, end), (p_start, p_end) in pairwise(runs):
         if p_start != end + 1 or text[end] != "." or text[p_end : p_end + 1] != ".":
             continue
-        if p_end - p_start < _JWT_PART_MIN or not text.startswith("eyJ", p_start):
+        if p_end - p_start < _JWT_PART_MIN:
             continue
         header_start = _jwt_header_start(text, start, end)
         if header_start is not None:

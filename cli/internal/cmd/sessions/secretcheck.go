@@ -51,9 +51,9 @@ var (
 
 	knownSecretPatterns = []secretPattern{
 		{name: "pem_private_key", re: regexp.MustCompile(
-			`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)`)},
+			`(?s)-----BEGIN (?:[A-Z0-9]+ +)*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9]+ +)*PRIVATE KEY-----|\z)`)},
 		{name: "kubeconfig", re: regexp.MustCompile(
-			`(?i)apiVersion\s*:\s*v1\s*\n(?:.*\n){0,80}?kind\s*:\s*Config(?:\n(?:.*\n){0,200}?(?:\n|$))?`)},
+			`(?i)apiVersion\s*:\s*v1\s*\n(?:.*\n){0,80}?kind\s*:\s*Config\b(?:\n(?:.*\n){0,200}?(?:\n|$))?`)},
 		{name: "authorization_header", re: regexp.MustCompile(
 			`(?i)authorization\s*:\s*[A-Za-z]+\s+` + valueChars + `+`)},
 		{name: "bearer_token", re: regexp.MustCompile(`(?i)\bbearer\s+` + valueChars + `{8,}`)},
@@ -66,8 +66,7 @@ var (
 		{name: "ceph_key", re: regexp.MustCompile(
 			`(?i:key)['"]?\s*[=:]\s*['"]?AQ[A-Za-z0-9+/]{30,}={0,2}['"]?`)},
 		{name: "bind_key_secret", find: bindSecretSpans},
-		{name: "github_token", re: regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})`)},
-		{name: "aws_access_key", re: regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)},
+		{name: "vendor_token", find: vendorTokenSpans},
 		{name: "api_key", re: regexp.MustCompile(
 			`(?i)(?:^|[^A-Za-z0-9])(?P<s>(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token` +
 				`|session[_-]?token|secret(?:[_-]?(?:key|id))?|private[_-]?key|password|passwd|pwd` +
@@ -91,6 +90,50 @@ var (
 
 	keyMark = regexp.MustCompile(`-----(BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY-----`)
 )
+
+// vendorTokenShapes holds the vendor access token forms of the server,
+// entry for entry: VENDOR_TOKEN_SHAPES in
+// backend/src/meho_backplane/redaction/patterns.py, where each form is
+// explained. backend/tests/test_secret_shapes_go_list.py fails when the
+// two lists differ. Change both together.
+var vendorTokenShapes = []string{
+	`gh[pousr]_[A-Za-z0-9]{20,255}`,
+	`github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}`,
+	`glpat-[A-Za-z0-9_-]{20,255}`,
+	`(?:AKIA|ASIA)[A-Z0-9]{16}`,
+	`xox[abcprs]-[0-9]{10,20}(?:-[0-9]{1,20}){0,3}-[A-Za-z0-9]{20,255}`,
+	`xoxe(?:\.xox[bp])?-1-[A-Za-z0-9]{60,255}`,
+	`xoxd-(?:[A-Za-z0-9]|%[0-9A-Fa-f]{2}){0,400}%[0-9A-Fa-f]{2}(?:[A-Za-z0-9]|%[0-9A-Fa-f]{2}){0,400}`,
+	`[rs]k_live_[A-Za-z0-9]{24,255}`,
+}
+
+var vendorTokenRe = regexp.MustCompile(`(?:` + strings.Join(vendorTokenShapes, "|") + `)`)
+
+func isTokenChar(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
+}
+
+// vendorTokenSpans finds the vendor tokens in text. As on the server, a
+// letter, a digit or "_" right before or after a token makes it part of a
+// longer name, so it is not a token. Go regexps have no look-around, so
+// the check is here.
+func vendorTokenSpans(text string) [][2]int {
+	var spans [][2]int
+	for pos := 0; pos < len(text); {
+		loc := vendorTokenRe.FindStringIndex(text[pos:])
+		if loc == nil {
+			break
+		}
+		start, end := pos+loc[0], pos+loc[1]
+		if (start > 0 && isTokenChar(text[start-1])) || (end < len(text) && isTokenChar(text[end])) {
+			pos = start + 1
+			continue
+		}
+		spans = append(spans, [2]int{start, end})
+		pos = end
+	}
+	return spans
+}
 
 const keyMarker = "[REDACTED:pem_private_key]"
 

@@ -4,11 +4,11 @@
 """The generic secret check for knowledge pages that come in from outside.
 
 A page that holds a password, a token or a private key must not be
-stored. :func:`find_secret` looks for the common secret shapes of the
-redaction engine (:mod:`meho_backplane.redaction.patterns`): login
-headers, bearer tokens, JWTs, labelled keys and passwords, private key
-blocks, password hashes, Ceph keys, BIND key secrets and secrets in
-links.
+stored. :func:`find_secret` looks for the shapes of the one list of
+secret shapes (:func:`~meho_backplane.redaction.secret_shapes.listed_patterns`):
+login headers, bearer tokens, JWTs, labelled keys and passwords, vendor
+access tokens, private key blocks, password hashes, Ceph keys, BIND key
+secrets and secrets in links.
 
 The check is generic on purpose. It holds no list of customer names,
 host names or addresses. That list stays in the repo the pages come
@@ -31,23 +31,14 @@ import re
 from typing import Final
 
 from meho_backplane.redaction.patterns import get_pattern, secret_spans
+from meho_backplane.redaction.secret_shapes import listed_patterns
 
 __all__ = ["SECRET_PATTERNS", "find_secret"]
 
-#: The credential patterns the check runs, in this order. The identifier
-#: patterns (``uuid``, ``ipv4``, ``ipv6``, ``fqdn``) and ``kubeconfig``
-#: are left out: product pages name versions, example addresses and
-#: config shapes all the time.
-SECRET_PATTERNS: Final[tuple[str, ...]] = (
-    "pem_private_key",
-    "authorization_header",
-    "bearer_token",
-    "jwt",
-    "url_secret",
-    "api_key",
-    "password_hash",
-    "ceph_key",
-    "bind_key_secret",
+#: The patterns the check runs: the one list of secret shapes, in its order,
+#: without the shapes named here.
+SECRET_PATTERNS: Final[tuple[str, ...]] = listed_patterns(
+    {"kubeconfig": "product pages show config shapes all the time"}
 )
 
 #: A value that is one placeholder, with at most quotes around it and

@@ -30,6 +30,7 @@ from meho_backplane.redaction.engine import redact
 from meho_backplane.redaction.patterns import (
     NAMED_PATTERNS,
     PATTERN_NAMES,
+    VENDOR_TOKEN_SHAPES,
     get_pattern,
 )
 from meho_backplane.redaction.policy import RedactionPolicy, RedactionRule
@@ -914,13 +915,13 @@ def _top_level_branches(pattern: str) -> list[str]:
     return branches
 
 
-def test_the_chat_token_branches_read_a_bounded_text() -> None:
+def test_the_vendor_token_forms_read_a_bounded_text() -> None:
     pattern = get_pattern("vendor_token")
     assert isinstance(pattern, re.Pattern)
-    chat = [b for b in _top_level_branches(pattern.pattern) if "xox" in b]
-    assert len(chat) == 2
-    for branch in chat:
-        after_prefix = branch[branch.index("xox") :]
+    branches = _top_level_branches(pattern.pattern)
+    assert [b for b in branches if "xox" in b] == [s for s in VENDOR_TOKEN_SHAPES if "xox" in s]
+    assert len([b for b in branches if "xox" in b]) == 3
+    for after_prefix in VENDOR_TOKEN_SHAPES:
         assert "*" not in after_prefix
         assert "+" not in after_prefix
         assert re.search(r"\{\d*,\}", after_prefix) is None

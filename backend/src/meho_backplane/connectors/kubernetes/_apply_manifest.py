@@ -45,6 +45,7 @@ _TOO_LARGE = (
 )
 
 _STR_TAG = "tag:yaml.org,2002:str"
+_VALUE_TAG = "tag:yaml.org,2002:value"
 _SCALARS = yaml.constructor.SafeConstructor()
 
 #: The last manifest text parsed in this task and its documents, so the
@@ -236,6 +237,20 @@ def _scalar_size(node: yaml.ScalarNode, *, key: bool = False) -> int:
     return len(text)
 
 
+def _built_text(node: yaml.Node) -> str | None:
+    """The text YAML builds from a mapping with a text tag, or ``None``.
+
+    YAML builds such a mapping as the text of its ``=`` key's value, as
+    written, whatever type that value would have on its own.
+    """
+    if node.tag != _STR_TAG:
+        return None
+    built: yaml.Node | None = node
+    while isinstance(built, yaml.MappingNode):
+        built = next((v for k, v in built.value if k.tag == _VALUE_TAG), None)
+    return built.value if isinstance(built, yaml.ScalarNode) else None
+
+
 def _written_out_size(root: yaml.Node, limit: int = WRITTEN_OUT_LIMIT) -> int:
     """The JSON size of *root* with each alias and merge key written out, capped above *limit*.
 
@@ -245,9 +260,10 @@ def _written_out_size(root: yaml.Node, limit: int = WRITTEN_OUT_LIMIT) -> int:
     after it, and a scalar its size from :func:`_scalar_size`. A node that
     aliases name many times is measured once and its size is reused, so
     the cost follows the number of nodes in the text, not the written-out
-    size. A merge list counts each mapping it names, as often as it names
-    it. A node that holds itself has no end, so it counts as over the
-    limit. Returns at most ``limit + 1``.
+    size. A mapping with a text tag counts as the text YAML builds from it
+    (:func:`_built_text`). A merge list counts each mapping it names, as
+    often as it names it. A node that holds itself has no end, so it
+    counts as over the limit. Returns at most ``limit + 1``.
     """
     over = limit + 1
     sizes: dict[int, int] = {}
@@ -261,6 +277,8 @@ def _written_out_size(root: yaml.Node, limit: int = WRITTEN_OUT_LIMIT) -> int:
             return over
         if isinstance(node, yaml.ScalarNode):
             total = _scalar_size(node)
+        elif (text := _built_text(node)) is not None:
+            total = len(json.dumps(text))
         else:
             open_nodes.add(key)
             total = 2 + 2 * max(len(node.value) - 1, 0)

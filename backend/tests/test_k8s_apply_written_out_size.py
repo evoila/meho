@@ -391,3 +391,36 @@ def test_twenty_normal_documents_pass() -> None:
 
     assert manifest_size_problem(manifest) is None
     assert len(_parse_manifest(manifest)) == 20
+
+
+#: Nodes with a text tag in the forms YAML accepts, each built as one text.
+_TEXT_TAGGED: dict[str, str] = {
+    "mapping-as-value": "  serial: !!str {=: " + "0" * 1000 + "}\n",
+    "mapping-as-key": "  ? !!str {=: " + "0" * 1000 + "}\n  : v\n",
+    "mapping-behind-an-alias": (
+        "  s0: &s !!str {=: " + "0" * 1000 + "}\n  uses: [" + ", ".join(["*s"] * 100) + "]\n"
+    ),
+    "scalar": "  serial: !!str 123\n",
+}
+
+
+@pytest.mark.parametrize("name", list(_TEXT_TAGGED))
+def test_a_node_with_a_text_tag_counts_as_its_text(name: str) -> None:
+    manifest = _HEAD + _TEXT_TAGGED[name]
+
+    assert _measure(manifest) >= _json_size(manifest)
+
+
+async def test_a_text_tagged_node_over_the_limit_as_json_is_refused(cluster: AsyncMock) -> None:
+    manifest = (
+        _HEAD + "  s0: &s !!str {=: " + "0" * 10000 + "}\n"
+        "  uses: [" + ", ".join(["*s"] * 400) + "]\n"
+    )
+    assert _json_size(manifest) > WRITTEN_OUT_LIMIT
+
+    result = await _call({"manifest": manifest})
+
+    assert result.extras["error_code"] == "invalid_params", result
+    _assert_refused(result.extras["validation_errors"])
+    assert await _approval_requests() == 0
+    cluster.assert_not_awaited()

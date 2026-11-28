@@ -4350,6 +4350,11 @@ Rows of the next release are in this table at once.</p>
 <td>An approved change on SSH, Kubernetes, a database or Vault whose answer was lost (a timeout or a dropped connection after MEHO sent it) now shows "uncertain" in every approvals view, like an HTTP change. A failed multi-step operation with such a step shows "uncertain" too, with the state of each step. The re-run route refuses these requests. Check the target first, then make a new request.</td>
 <td>None.</td>
 </tr>
+<tr>
+<td><strong>v0.49.0</strong></td>
+<td>A Vault operation that puts a name or a mount into a Vault path (for example <code>vault.auth.userpass.read</code>, <code>vault.auth.approle.delete</code>, <code>vault.identity.group.delete</code>, <code>vault.sys.policy.write</code>) accepts only a plain value: a name has no <code>/</code>, is not <code>.</code> or <code>..</code>, and has no <code>?</code>, <code>#</code>, <code>%</code>, backslash or control character; a mount is such parts split by <code>/</code>. A call with another value is refused as <code>invalid_params</code> before it waits for approval. A mount that starts with a doubled slash (for example <code>//userpass</code>) is refused too. <code>vault.auth.userpass.update_password</code> has the risk level <code>dangerous</code>, the same as <code>vault.auth.userpass.write</code>, so only a tenant admin may approve it. See https://github.com/evoila/meho/blob/main/docs/codebase/connectors-vault.md.</td>
+<td>Check scripts and runbooks that call these operations with a name or mount holding one of these characters, and change them to the plain name. Make sure a tenant admin can approve the password changes of userpass logins.</td>
+</tr>
 </tbody>
 </table>
 <p>New rows come from one small file per row in

@@ -47,20 +47,21 @@ The test fails when:
   or a name of the module), a dict that is set once and unpacked with
   ``**``, and a field of an op record (``op.hard_to_undo``,
   ``spec["hard_to_undo"]``, ``spec.get("hard_to_undo")``, a ``**`` record
-  of a loop, a name that a spec loop sets). The record is a name that a
-  ``for`` loop of the function sets and that the function does not change.
-  A call that leaves a mark out writes no mark. So a local dict that the
-  function changes (for example with ``.pop``), a local dict read by key or
-  a loop record that the function changes fails here, with the file and
-  the line of the call;
+  of a loop, a name that a spec loop sets). A local dict literal is not a
+  record. A call that leaves a mark out writes no mark. So a local dict that
+  the function changes (for example with ``.pop``) or a local dict read by
+  key fails here, with the file and the line of the call;
 * a register function keeps a mark in a local variable or a local dict,
   and one of its register calls does not pass that value on. A local
   variable keeps a mark when its name holds ``undo`` (``hard_to_undo``) or
   ``rights`` (``changes_rights``), its value fits the mark (a text for
-  ``hard_to_undo``, a bool for ``changes_rights``), and no register call
-  passes it under another keyword. A local dict keeps its marks also when
-  the function changes it. The op ids in the message are the ones each
-  call registered during the start;
+  ``hard_to_undo``, a bool for ``changes_rights``), and, when its name is
+  not the name of the mark, no register call passes it under another
+  keyword. A call that passes the local only under another keyword drops
+  the mark, unless another call passes it on as the mark. A local dict
+  keeps its marks also when the function changes it. A local set to a name
+  of an enclosing function does not read the module name. The op ids in
+  the message are the ones each call registered during the start;
 * a spec dict has a key that its register call does not read;
 * a ``safe`` row has a mark.
 
@@ -78,6 +79,7 @@ the record it made.
 from __future__ import annotations
 
 import ast
+import asyncio
 import contextvars
 import functools
 import importlib
@@ -120,8 +122,6 @@ _NO_MARK: Mark = (None, False)
 _UNREAD: Any = type("_Unread", (), {"__repr__": lambda self: "<a value the test cannot read>"})()
 #: The dict methods that read a dict and do not change it.
 _READING_METHODS = frozenset({"get", "items", "keys", "values", "copy"})
-#: The methods that change a record.
-_CHANGING_METHODS = frozenset({"pop", "popitem", "update", "setdefault", "clear"})
 _MARK_FIELDS = ("hard_to_undo", "changes_rights")
 _CONNECTOR_FIELDS = ("product", "version", "impl_id")
 _HANDLER_FIELDS = ("handler", "handler_attr", "handler_name")
@@ -460,9 +460,10 @@ class _Scope:
     shadowed: set[str] = field(default_factory=set)
     #: ``(local name, mark field, value)``: the marks that the function itself keeps.
     marks: list[tuple[str, str, Any]] = field(default_factory=list)
-    #: The names that a ``for`` loop of the function sets, such as ``op`` or ``spec``,
-    #: and that the function does not change.
+    #: The names that a ``for`` loop of the function sets, such as ``op`` or ``spec``.
     loop_names: set[str] = field(default_factory=set)
+    #: The local names that are set to a dict literal.
+    local_dicts: set[str] = field(default_factory=set)
 
 
 def _mark_named(name: str, value: Any) -> str | None:
@@ -478,24 +479,6 @@ def _mark_named(name: str, value: Any) -> str | None:
     if mark == "hard_to_undo" and (value is None or isinstance(value, str)):
         return mark
     return None
-
-
-def _changed_records(function: ast.AST) -> set[str]:
-    """The names that *function* changes in place, such as ``spec.pop(...)`` or ``del spec[k]``."""
-    changed: set[str] = set()
-    for node in ast.walk(function):
-        target: ast.expr | None = None
-        if isinstance(node, (ast.Subscript, ast.Attribute)) and not isinstance(node.ctx, ast.Load):
-            target = node.value
-        elif (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr in _CHANGING_METHODS
-        ):
-            target = node.func.value
-        if isinstance(target, ast.Name):
-            changed.add(target.id)
-    return changed
 
 
 def _changed_names(function: ast.AST) -> set[str]:
@@ -537,8 +520,13 @@ def _module_scope(tree: ast.Module, module: ModuleType) -> _Scope:
     return scope
 
 
-def _function_scope(function: ast.FunctionDef | ast.AsyncFunctionDef, outer: _Scope) -> _Scope:
-    """The local names of *function* that are set once to a plain value or a dict literal."""
+def _function_scope(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, outer: _Scope, enclosing: set[str]
+) -> _Scope:
+    """The local names of *function* that are set once to a plain value or a dict literal.
+
+    *enclosing* holds the names that the functions around *function* set.
+    """
     simple: dict[int, ast.expr] = {}
     for node in ast.walk(function):
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
@@ -562,20 +550,21 @@ def _function_scope(function: ast.FunctionDef | ast.AsyncFunctionDef, outer: _Sc
         if isinstance(node, (ast.For, ast.AsyncFor))
         for name in ast.walk(node.target)
         if isinstance(name, ast.Name)
-    } - _changed_records(function)
+    }
     changed = _changed_names(function)
     literals: dict[str, dict[str, ast.expr]] = {}
     for name, values in bound.items():
         scope.dicts.pop(name, None)
         value = values[0] if len(values) == 1 else None
         literal = _text_dict(value) if value is not None else None
-        readable, plain = _local_value(value, bound, outer.module)
+        readable, plain = _local_value(value, {*bound, *enclosing}, outer.module)
         if readable:
             scope.constants[name] = plain
             mark = _mark_named(name, plain)
             if mark is not None:
                 scope.marks.append((name, mark, plain))
         elif literal is not None:
+            scope.local_dicts.add(name)
             literals[name] = literal
             if name in changed:
                 scope.shadowed.add(name)
@@ -594,13 +583,15 @@ def _function_scope(function: ast.FunctionDef | ast.AsyncFunctionDef, outer: _Sc
     return scope
 
 
-def _local_value(
-    value: ast.expr | None, bound: dict[str, list[ast.expr | None]], module: ModuleType
-) -> tuple[bool, Any]:
-    """``(True, value)`` for a local set to a plain value or to a plain name of the module."""
+def _local_value(value: ast.expr | None, hidden: set[str], module: ModuleType) -> tuple[bool, Any]:
+    """``(True, value)`` for a local set to a plain value or to a plain name of the module.
+
+    A name in *hidden* is set in the function or a function around it, so it
+    is no name of the module.
+    """
     if isinstance(value, ast.Constant):
         return True, value.value
-    if isinstance(value, ast.Name) and value.id not in bound:
+    if isinstance(value, ast.Name) and value.id not in hidden:
         found = getattr(module, value.id, _UNREAD)
         if found is None or isinstance(found, (str, bool)):
             return True, found
@@ -638,9 +629,8 @@ def _plain(node: ast.expr, scope: _Scope) -> tuple[bool, Any]:
 def _record_field(node: ast.expr, mark: str, scope: _Scope) -> bool:
     """Whether *node* reads *mark* from an op record: ``op.mark``, ``spec["mark"]``.
 
-    ``spec.get("mark")`` and a name that a spec loop sets count too. The
-    record is a name that a ``for`` loop of the function sets and that the
-    function does not change.
+    ``spec.get("mark")`` and a name that a spec loop sets count too. A local
+    dict literal is not a record.
     """
     if isinstance(node, ast.Name):
         return node.id == mark and node.id in scope.loop_names
@@ -657,7 +647,7 @@ def _record_field(node: ast.expr, mark: str, scope: _Scope) -> bool:
         return False
     return (
         isinstance(record, ast.Name)
-        and record.id in scope.loop_names
+        and record.id not in scope.local_dicts
         and isinstance(key, ast.Constant)
         and key.value == mark
     )
@@ -827,6 +817,16 @@ def _passes(call: _RegisterCall, name: str, mark: str, value: Any) -> bool:
     )
 
 
+def _passes_as_other(call: _RegisterCall, name: str, mark: str) -> bool:
+    """Whether a call passes the local *name* under a keyword that is not *mark*."""
+    return any(
+        isinstance(keyword.value, ast.Name)
+        and keyword.value.id == name
+        and keyword.arg not in (None, mark)
+        for keyword in call.node.keywords
+    )
+
+
 def _local_mark_lines(
     function: ast.FunctionDef | ast.AsyncFunctionDef,
     scope: _Scope,
@@ -834,19 +834,23 @@ def _local_mark_lines(
 ) -> Iterator[str]:
     """A line for each local mark of *function* that one of its register *calls* drops.
 
-    A local that a register call passes under another keyword is not a mark.
+    A local whose name is not the name of the mark, and that a register call
+    passes under another keyword, is not a mark. A call that passes the local
+    only under another keyword drops the mark, unless another call passes it
+    on as the mark.
     """
     for name, mark, value in scope.marks:
-        if name in scope.constants and any(
-            isinstance(keyword.value, ast.Name)
-            and keyword.value.id == name
-            and keyword.arg not in (None, mark)
-            for call in calls
-            for keyword in call.node.keywords
+        if (
+            name in scope.constants
+            and name != mark
+            and any(_passes_as_other(call, name, mark) for call in calls)
         ):
             continue
+        passed_on = any(_passes(call, name, mark, value) for call in calls)
         for call in calls:
-            if _passes(call, name, mark, value):
+            if _passes(call, name, mark, value) or (
+                passed_on and _passes_as_other(call, name, mark)
+            ):
                 continue
             readable, sent = call.passed[mark]
             shown = f"{mark}={sent!r}" if readable else f"{mark} as a value the test cannot read"
@@ -920,11 +924,22 @@ def _function_scopes(
     """The scope of each call (by node id), and each function with its scope."""
     scopes: dict[int, _Scope] = {}
     functions: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, _Scope]] = []
+    #: ``id(function) -> the names that the functions around it set``.
+    enclosing: dict[int, set[str]] = defaultdict(set)
     # ast.walk visits an outer function before the functions inside it, so
     # the innermost function sets the scope of its calls last.
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            scope = _function_scope(node, outer)
+            names = {arg.arg for arg in ast.walk(node.args) if isinstance(arg, ast.arg)}
+            names |= {
+                name.id
+                for name in ast.walk(node)
+                if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store)
+            }
+            for inner in ast.walk(node):
+                if inner is not node and isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    enclosing[id(inner)] |= names
+            scope = _function_scope(node, outer, enclosing[id(node)])
             functions.append((node, scope))
             for inner in ast.walk(node):
                 if isinstance(inner, ast.Call):
@@ -1497,34 +1512,248 @@ def test_a_form_that_passes_the_mark_on_is_not_a_problem(
     assert problems == []
 
 
-#: Forms where the mark comes from a place the test does not read.
-_UNREAD_FORMS = {
-    "a loop record that the loop changes": """
-SPECS = ({"op_id": "zz.form", "handler": _handler, "changes_rights": True},)
+#: ``local -> (its line, the keyword of the call, the line the test gives)``.
+_OTHER_KEYWORD_MARKS = {
+    "changes_rights": (
+        "changes_rights = True",
+        "requires_approval=changes_rights",
+        "keeps changes_rights=True in the local 'changes_rights'",
+        "passes changes_rights=False",
+    ),
+    "hard_to_undo": (
+        'hard_to_undo = "deletes"',
+        "summary=hard_to_undo",
+        "keeps hard_to_undo='deletes' in the local 'hard_to_undo'",
+        "passes hard_to_undo=None",
+    ),
+}
 
 
+@pytest.mark.parametrize("local", sorted(_OTHER_KEYWORD_MARKS))
+def test_a_mark_passed_only_under_another_keyword_is_dropped(
+    local: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A local with the name of the mark, passed only under another keyword, drops the mark."""
+    line, keyword, keeps, passes = _OTHER_KEYWORD_MARKS[local]
+    call = f'    await register_typed_operation(op_id="zz.form", handler=_handler, {keyword})'
+    source = f"""
 async def register():
-    for spec in SPECS:
-        spec.pop("changes_rights", None)
-        await register_typed_operation(**spec)
+    {line}
+{call}
+"""
+    problems = _case_problems(f"zz_other_{local}", source, tmp_path, monkeypatch)
+    call_line = (_FORMS_HEADER + source).splitlines().index(call) + 1
+    assert len(problems) == 1, problems
+    assert problems[0].startswith("zz.form: its register function register "), problems
+    assert f"{keeps}, but its register call (line {call_line}) {passes}" in problems[0], problems
+
+
+#: Forms where a local goes to a register call under another keyword, and no mark is dropped.
+_OTHER_KEYWORD_FORMS = {
+    "a local with rights in its name": """
+async def register():
+    rights = True
+    await register_typed_operation(op_id="zz.form", handler=_handler, requires_approval=rights)
 """,
-    "a field of a dict that is not a record": """
+    "a local that another call passes as the mark": """
 async def register():
-    flags = dict(changes_rights=True)
-    flags.pop("changes_rights")
+    changes_rights = True
     await register_typed_operation(
-        op_id="zz.form", handler=_handler, changes_rights=flags.get("changes_rights", False)
+        op_id="zz.first", handler=_handler, changes_rights=changes_rights
     )
+    await register_typed_operation(
+        op_id="zz.form", handler=_handler, requires_approval=changes_rights
+    )
+""",
+    "a local set to a name of an enclosing function": """
+reason = "deletes"
+
+
+def make_register(reason=None):
+    async def register():
+        undo = reason
+        await register_typed_operation(op_id="zz.form", handler=_handler)
+
+    return register
 """,
 }
 
 
-@pytest.mark.parametrize("form", sorted(_UNREAD_FORMS))
-def test_a_mark_from_a_changed_or_unknown_record_is_not_read(
+@pytest.mark.parametrize("form", sorted(_OTHER_KEYWORD_FORMS))
+def test_a_local_under_another_keyword_with_no_dropped_mark_is_not_a_problem(
     form: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The test does not trust a record the function changes, or a dict that is no record."""
-    problems = _case_problems(f"zz_unread_{len(form)}", _UNREAD_FORMS[form], tmp_path, monkeypatch)
-    assert any(
-        "passes changes_rights in a form the test does not read" in line for line in problems
-    ), problems
+    problems = _case_problems(
+        f"zz_other_form_{len(form)}", _OTHER_KEYWORD_FORMS[form], tmp_path, monkeypatch
+    )
+    assert problems == []
+
+
+_RECORDS_HEADER = """
+import asyncio
+import contextlib
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class _Op:
+    op_id: str
+    handler: object
+    changes_rights: bool = False
+
+
+async def _handler():
+    return None
+
+
+CALLS = []
+
+
+async def register_typed_operation(**kwargs):
+    CALLS.append((kwargs["op_id"], kwargs.get("hard_to_undo"), kwargs.get("changes_rights", False)))
+
+
+OPS = (_Op("zz.form", _handler, changes_rights=True),)
+SPECS = ({"op_id": "zz.form", "handler": _handler, "changes_rights": True, "summary": "s"},)
+"""
+
+#: ``form -> (the register function, the mark as the call passes it, or None)``.
+#: With ``None`` the call passes the whole record, so no form drops the mark.
+_RECORD_FORMS: dict[str, tuple[str, str | None]] = {
+    "a loop record": (
+        """
+async def register():
+    for op in OPS:
+        await register_typed_operation(op_id=op.op_id, handler=op.handler{passed})
+""",
+        "op.changes_rights",
+    ),
+    "a loop spec dict that the loop changes": (
+        """
+async def register():
+    for spec in SPECS:
+        spec.pop("summary", None)
+        await register_typed_operation(op_id=spec["op_id"], handler=spec["handler"]{passed})
+""",
+        'spec["changes_rights"]',
+    ),
+    "an unpacked loop spec dict that the loop pops a key of": (
+        """
+async def register():
+    for spec in SPECS:
+        spec.pop("summary", None)
+        await register_typed_operation(**spec)
+""",
+        None,
+    ),
+    "an unpacked loop spec dict that the loop sets a key of": (
+        """
+async def register():
+    for spec in SPECS:
+        spec["summary"] = "new"
+        await register_typed_operation(**spec)
+""",
+        None,
+    ),
+    "a record passed to a helper": (
+        """
+async def _one(op):
+    await register_typed_operation(op_id=op.op_id, handler=op.handler{passed})
+
+
+async def register():
+    for op in OPS:
+        await _one(op)
+""",
+        "op.changes_rights",
+    ),
+    "a record taken by index": (
+        """
+async def register():
+    op = OPS[0]
+    await register_typed_operation(op_id=op.op_id, handler=op.handler{passed})
+""",
+        "op.changes_rights",
+    ),
+    "a record of a with block": (
+        """
+async def register():
+    with contextlib.nullcontext(OPS[0]) as op:
+        await register_typed_operation(op_id=op.op_id, handler=op.handler{passed})
+""",
+        "op.changes_rights",
+    ),
+    "a record of a list comprehension": (
+        """
+async def register():
+    await asyncio.gather(
+        *[register_typed_operation(op_id=op.op_id, handler=op.handler{passed}) for op in OPS]
+    )
+""",
+        "op.changes_rights",
+    ),
+    "a module record": (
+        """
+OP = _Op("zz.form", _handler, changes_rights=True)
+
+
+async def register():
+    await register_typed_operation(op_id=OP.op_id, handler=OP.handler{passed})
+""",
+        "OP.changes_rights",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("form", "passes_the_mark"),
+    [
+        (form, passes)
+        for form in sorted(_RECORD_FORMS)
+        for passes in (False, True)
+        if passes or _RECORD_FORMS[form][1] is not None
+    ],
+)
+def test_a_mark_read_from_a_record_matches_the_stored_row(
+    form: str, passes_the_mark: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The start runs the made-up register function, and its row is compared with the code.
+
+    A call that passes the record's mark gives no problem. A call that drops
+    it stores no mark, so the row differs from the record.
+    """
+    function, mark = _RECORD_FORMS[form]
+    passed = f", changes_rights={mark}" if passes_the_mark and mark is not None else ""
+    name = f"zz_record_{len(form)}_{passes_the_mark}"
+    path = tmp_path / f"{name}.py"
+    path.write_text(_RECORDS_HEADER + function.format(passed=passed))
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, module)
+    spec.loader.exec_module(module)
+    asyncio.run(module.register())
+    tracked = _Tracked()
+    rows = []
+    for op_id, hard_to_undo, changes_rights in module.CALLS:
+        rows.append(
+            EndpointDescriptor(
+                op_id=op_id,
+                product="zz",
+                version="1",
+                impl_id="zz",
+                safety_level="caution",
+                hard_to_undo=hard_to_undo,
+                changes_rights=changes_rights,
+            )
+        )
+        tracked.owners[(("zz", "1", "zz"), op_id)].add("zz")
+    found = _Definitions()
+    _read_module("zz", module, tracked, found)
+    lines, _ = _row_lines(rows, tracked, found)
+
+    assert found.problems == []
+    if passes_the_mark:
+        assert lines == []
+    else:
+        assert lines == ["zz.form (zz/1/zz): code (None, True), stored (None, False)"]

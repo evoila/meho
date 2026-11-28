@@ -34,9 +34,11 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -49,6 +51,7 @@ from meho_backplane.connectors.bind9._atomic import (
     AtomicApplyError,
     AtomicApplyResult,
     _build_pipeline_script,
+    _compose_full_script,
     _parse_pipeline_output,
     atomic_apply,
 )
@@ -1246,21 +1249,12 @@ class TestPipelineScriptStageShape:
         assert "===FAILED_STEP===stage" in stage_branch
 
     def test_single_file_stage_redirects_stderr_to_stage_out_not_target(self) -> None:
-        """The single-file base64 pipe must dupe stderr to STAGE_OUT, not the target file.
+        """The decode diagnostic must land in ``STAGE_OUT``, not in the target file.
 
-        Regression for iter-1 M1 / T3 pre-existing bug: the prior
-        shape ``base64 -d > "$AUDIT_SLICE_PATH" 2>&1`` redirected
-        stdout to the target file FIRST, then duped stderr to the
-        same destination. Net effect: any decode diagnostic
-        (corrupt base64, ENOSPC, EACCES, read-only fs) landed
-        appended into the (already-truncated) audit-slice file and
-        ``FAILED_DETAIL`` arrived empty.
-
-        The fix order is ``2>&1 > "$AUDIT_SLICE_PATH"``: stderr is
-        duped to the command-substitution pipe (captured by
-        ``STAGE_OUT``) before stdout is swapped to the file. The
-        decoded bytes still land in the file; the diagnostic goes
-        to ``FAILED_DETAIL``.
+        The single-file branch runs ``stage_file 2>&1`` inside the
+        command substitution, so every stderr line of the stage goes to
+        ``STAGE_OUT``. Inside ``stage_file`` only stdout of ``base64 -d``
+        is sent to the file.
         """
         script = _build_pipeline_script(
             snapshot_path="/tmp/s",
@@ -1268,23 +1262,12 @@ class TestPipelineScriptStageShape:
             zone_name="x",
             bind_root="/etc/bind",
         )
-        # Locate the single-file branch (the second ``if ! STAGE_OUT``
-        # in the script -- the first is the multi-file tar branch).
-        first_idx = script.find("if ! STAGE_OUT=")
-        single_branch_start = script.find("if ! STAGE_OUT=", first_idx + 1)
-        single_branch_end = script.find("fi", single_branch_start)
-        single_branch = script[single_branch_start:single_branch_end]
-        # ``2>&1`` must precede the stdout-to-file redirect; otherwise
-        # the diagnostic ends up in the file. The two forms are
-        # easily confused, so pin the exact ordering tokens.
-        twoone_idx = single_branch.find("2>&1")
-        stdout_redirect_idx = single_branch.find('> "$AUDIT_SLICE_PATH"')
-        assert twoone_idx != -1, "single-file stage branch must dupe stderr"
-        assert stdout_redirect_idx != -1, "single-file stage branch must redirect stdout to file"
-        assert twoone_idx < stdout_redirect_idx, (
-            "stderr dup (2>&1) must precede the stdout-to-file redirect; "
-            "otherwise the decode diagnostic lands in the audit slice file"
-        )
+        assert "if ! STAGE_OUT=$(stage_file 2>&1); then" in script
+        body_start = script.index("stage_file() {")
+        body = script[body_start : script.index("\n}\n", body_start)]
+        assert 'base64 -d > "$AUDIT_SLICE_PATH"' in body
+        assert '2>&1 > "$AUDIT_SLICE_PATH"' not in body
+        assert '> "$AUDIT_SLICE_PATH" 2>' not in body
 
 
 class TestAtomicApplyStageFailureBranch:
@@ -2334,3 +2317,117 @@ async def _resolve_helper(
     )
 
     return await _resolve_zone_and_path(connector, target, fqdn=fqdn, explicit_zone=None)
+
+
+# ---------------------------------------------------------------------------
+# The stage step keeps the mode and owner of a file (real bash run)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(
+    shutil.which("flock") is None or shutil.which("stat") is None or os.uname().sysname != "Linux",
+    reason="needs Linux flock and GNU stat",
+)
+class TestStageKeepsFileMode:
+    """A write keeps the old mode and owner of a file; a new file gets 640 root:bind.
+
+    The pipeline runs for real under bash against a folder in *tmp_path*.
+    ``chown`` is a fake that records its arguments (the test does not run
+    as root); ``chmod`` is real, so the test reads the mode from disk.
+    """
+
+    @staticmethod
+    def _sandbox(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+        bind_root = tmp_path / "bind"
+        bind_root.mkdir()
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        log = tmp_path / "chown.log"
+        for name, body in (
+            ("rndc", "exit 0\n"),
+            ("chown", f'printf "%s\\n" "$*" >> {log}\nexit 0\n'),
+        ):
+            prog = bin_dir / name
+            prog.write_text("#!/bin/sh\n" + body)
+            prog.chmod(prog.stat().st_mode | stat.S_IXUSR)
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        return bind_root, log, env
+
+    @staticmethod
+    def _run(
+        tmp_path: Path,
+        bind_root: Path,
+        env: dict[str, str],
+        *,
+        audit_slice: Path,
+        staged_bytes: bytes | None = None,
+        staged_tar_bytes: bytes | None = None,
+    ) -> str:
+        pipeline = _build_pipeline_script(
+            snapshot_path=str(tmp_path / "snap.tar.gz"),
+            audit_slice_path=str(audit_slice),
+            zone_name="",
+            bind_root=str(bind_root),
+            lock_path=str(tmp_path / "apply.lock"),
+        )
+        script = _compose_full_script(
+            staged_bytes=staged_bytes,
+            staged_tar_bytes=staged_tar_bytes,
+            validate_command="true",
+            verify_command="true",
+            pipeline_script=pipeline,
+        )
+        proc = subprocess.run(
+            ["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60, check=False
+        )
+        assert "===SUCCESS===" in proc.stdout, proc.stdout + proc.stderr
+        return proc.stdout
+
+    @staticmethod
+    def _mode(path: Path) -> int:
+        return stat.S_IMODE(path.stat().st_mode)
+
+    @staticmethod
+    def _owner(path: Path) -> str:
+        st = path.stat()
+        return f"{st.st_uid}:{st.st_gid}"
+
+    def test_single_file_write_keeps_the_mode_and_owner_of_an_existing_file(
+        self, tmp_path: Path
+    ) -> None:
+        bind_root, log, env = self._sandbox(tmp_path)
+        key = bind_root / "named.conf.keys"
+        key.write_text("old\n")
+        key.chmod(0o600)
+        self._run(tmp_path, bind_root, env, audit_slice=key, staged_bytes=b"new\n")
+        assert key.read_text() == "new\n"
+        assert self._mode(key) == 0o600
+        assert log.read_text().splitlines() == [f"-- {self._owner(key)} {key}"]
+
+    def test_single_file_write_gives_a_new_file_640_and_root_bind(self, tmp_path: Path) -> None:
+        bind_root, log, env = self._sandbox(tmp_path)
+        new = bind_root / "named.conf.new"
+        self._run(tmp_path, bind_root, env, audit_slice=new, staged_bytes=b"new\n")
+        assert new.read_text() == "new\n"
+        assert self._mode(new) == 0o640
+        assert log.read_text().splitlines() == [f"root:bind -- {new}"]
+
+    def test_archive_write_keeps_old_modes_and_gives_new_files_640(self, tmp_path: Path) -> None:
+        from meho_backplane.connectors.bind9.ops_config import pack_views_tar
+
+        bind_root, log, env = self._sandbox(tmp_path)
+        old = bind_root / "named.conf.local"
+        old.write_text("old\n")
+        old.chmod(0o604)
+        tar_bytes = pack_views_tar(
+            {"named.conf.local": "new\n", "views/a b.conf": "a\n"}, bind_root=str(bind_root)
+        )
+        self._run(tmp_path, bind_root, env, audit_slice=old, staged_tar_bytes=tar_bytes)
+        new = bind_root / "views" / "a b.conf"
+        assert old.read_text() == "new\n"
+        assert new.read_text() == "a\n"
+        assert self._mode(old) == 0o604
+        assert self._mode(new) == 0o640
+        assert sorted(log.read_text().splitlines()) == sorted(
+            [f"-- {self._owner(old)} {old}", f"root:bind -- {new}"]
+        )

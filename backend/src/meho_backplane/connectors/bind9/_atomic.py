@@ -493,6 +493,52 @@ PYEOF
     fi
 }}
 
+# File mode and owner of the staged files. A file that already exists
+# keeps its mode and owner; a new file gets mode 640 and root:bind.
+# ``save_modes`` reads one path per line and prints "<mode> <owner>
+# <path>" ("- - <path>" for a new file); ``restore_modes`` sets them on
+# the written files.
+save_modes() {{
+    local path old
+    while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        if [ -e "$path" ]; then
+            old=$(stat -L -c '%a %u:%g' -- "$path") || return 1
+            printf '%s %s\\n' "$old" "$path"
+        else
+            printf -- '- - %s\\n' "$path"
+        fi
+    done
+}}
+restore_modes() {{
+    printf '%s\\n' "$1" | while read -r mode owner path; do
+        [ -n "$path" ] || continue
+        if [ "$mode" = "-" ]; then
+            chown root:bind -- "$path" 2>/dev/null || true
+            chmod 640 -- "$path" || return 1
+        else
+            chown -- "$owner" "$path" && chmod -- "$mode" "$path" || return 1
+        fi
+    done
+}}
+stage_tar() {{
+    local saved
+    saved=$(printf '%s' "$BIND9_STAGED_TAR_B64" | base64 -d | tar -tzf - \\
+        | sed 's|^|/|' | save_modes) || return 1
+    printf '%s' "$BIND9_STAGED_TAR_B64" | base64 -d \\
+        | tar -xzf - -C / --no-same-owner || return 1
+    restore_modes "$saved"
+}}
+stage_file() {{
+    local saved
+    saved=$(printf '%s\\n' "$AUDIT_SLICE_PATH" | save_modes) || return 1
+    # umask 027: a new file is never readable by every user, also not
+    # for the moment between the write and ``restore_modes``.
+    (umask 027 && printf '%s' "$BIND9_STAGED_B64" | base64 -d > "$AUDIT_SLICE_PATH") \\
+        || return 1
+    restore_modes "$saved"
+}}
+
 # Step 0: take the per-server write lock. Every apply on this server
 # waits here, so the steps below never overlap with another apply (the
 # snapshot of one apply cannot be restored over the change of another).
@@ -551,8 +597,8 @@ echo "===STATE_BEFORE_END==="
 #
 # * Single-file mode (T3 record writes / T4 ``config.apply_file``):
 #   ``BIND9_STAGED_B64`` carries the file content; the step writes
-#   it to ``$AUDIT_SLICE_PATH`` and preserves the ``root:bind`` mode
-#   bits the daemon expects on a zonefile.
+#   it to ``$AUDIT_SLICE_PATH``. A file that exists keeps its mode
+#   and owner; a new file gets mode 640 and ``root:bind``.
 # * Multi-file mode (T4 ``config.apply_views``):
 #   ``BIND9_STAGED_TAR_B64`` carries a tar.gz archive whose member
 #   paths are absolute (rooted at ``/``). The step extracts it with
@@ -569,18 +615,10 @@ echo "===STATE_BEFORE_END==="
 # snapshot-step fallback even though the snapshot succeeded.
 if [ -n "${{BIND9_STAGED_TAR_B64:-}}" ]; then
     # Multi-file mode: extract the staged tar over $BIND_ROOT.
-    # ``--no-same-owner`` lets us run inside the container fixture
-    # without honouring uid/gid baked into the archive (which would
-    # come from the orchestrator's tmpdir build); the daemon's
-    # ``chown root:bind`` is applied by the snapshot-restore path
-    # on rollback and by named's own file-create logic on success.
-    # Pipeline split across lines (bash command substitution
-    # accepts newlines inside ``$(...)``) so the rendered script
-    # stays under the linter's column cap.
-    if ! STAGE_OUT=$(
-        printf '%s' "$BIND9_STAGED_TAR_B64" | base64 -d \
-            | tar -xzf - -C / --no-same-owner 2>&1
-    ); then
+    # ``--no-same-owner`` keeps the uid/gid of the archive build off
+    # the host; ``stage_tar`` then sets the old mode and owner back on
+    # each file that existed, and 640 root:bind on each new file.
+    if ! STAGE_OUT=$(stage_tar 2>&1); then
         rollback
         echo "===FAILED_STEP===stage"
         echo "===FAILED_DETAIL_BEGIN==="
@@ -591,24 +629,12 @@ if [ -n "${{BIND9_STAGED_TAR_B64:-}}" ]; then
     fi
 else
     # Single-file mode: write the staged bytes to the audit slice.
-    # Redirection order matters: ``2>&1 > "$AUDIT_SLICE_PATH"`` dupes
-    # stderr to the still-current stdout (the command-substitution
-    # pipe captured by ``STAGE_OUT``) FIRST, then swaps stdout to the
-    # target file. Net effect: the decoded bytes land in the file
-    # (where they belong), and any decoder diagnostic (corrupt base64,
-    # ENOSPC, EACCES, read-only fs) lands in ``STAGE_OUT`` so the
-    # ``FAILED_DETAIL`` section carries the real reason. The earlier
-    # shape ``> "$AUDIT_SLICE_PATH" 2>&1`` is the inverse: stdout points
-    # at the file first, then stderr is duped to where stdout now
-    # points -- so a base64 error message would be appended into the
-    # (already-truncated) target file and ``FAILED_DETAIL`` would
-    # arrive empty. The pipeline splits across lines (bash command
-    # substitution accepts newlines inside ``$(...)``) so the rendered
-    # script stays under the linter's column cap.
-    if ! STAGE_OUT=$(
-        printf '%s' "$BIND9_STAGED_B64" | base64 -d \
-            2>&1 > "$AUDIT_SLICE_PATH"
-    ); then
+    # ``stage_file`` runs with stderr into ``STAGE_OUT``, so a decoder
+    # diagnostic (corrupt base64, ENOSPC, EACCES, read-only fs) lands
+    # in the ``FAILED_DETAIL`` section while the decoded bytes land in
+    # the file. The file keeps its old mode and owner; a new file gets
+    # 640 root:bind.
+    if ! STAGE_OUT=$(stage_file 2>&1); then
         rollback
         echo "===FAILED_STEP===stage"
         echo "===FAILED_DETAIL_BEGIN==="
@@ -617,9 +643,6 @@ else
         echo "===FAILED_DETAIL_END==="
         exit 9
     fi
-    # Preserve the bind:bind ownership the daemon expects on a zonefile.
-    chown root:bind "$AUDIT_SLICE_PATH" 2>/dev/null || true
-    chmod 644 "$AUDIT_SLICE_PATH" 2>/dev/null || true
 fi
 
 # Step 4: validate the staged tree. The validate command is
@@ -928,8 +951,9 @@ async def atomic_apply(
     *staged_tar_bytes* must be set:
 
     * **Single-file** (``staged_bytes``) -- the bytes are written to
-      ``audit_slice_path``; ``root:bind`` ownership + mode 644 are
-      applied. Used by record writes and ``config.apply_file``.
+      ``audit_slice_path``. A file that exists keeps its mode and
+      owner; a new file gets mode 640 and ``root:bind``. Used by
+      record writes and ``config.apply_file``.
     * **Multi-file** (``staged_tar_bytes``) -- a tar.gz archive whose
       members carry absolute paths rooted at ``/`` is extracted in
       place; the staged tree overlays the live bind root. Used by

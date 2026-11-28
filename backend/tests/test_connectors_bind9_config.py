@@ -41,6 +41,7 @@ returns ``/etc/bind`` deterministically.
 from __future__ import annotations
 
 import io
+import shlex
 import tarfile
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -149,6 +150,24 @@ def _fingerprint_debian_default() -> FingerprintResult:
     )
 
 
+async def _echo_realpath(
+    self: Bind9Connector, target: Any, cmd: str, *, operator: Any = None, timeout: float = 30.0
+) -> Any:
+    """A host whose ``realpath`` answers each path unchanged (no symlinks)."""
+    words = shlex.split(cmd)
+    if words[0] != "realpath":
+        raise AssertionError(f"unexpected command: {cmd!r}")
+    paths = words[words.index("--") + 1 :]
+    return _completed_process(stdout="".join(f"{p}\n" for p in paths))
+
+
+@pytest.fixture(autouse=True)
+def _realpath_host() -> Iterator[None]:
+    """The config writes ask the host for real paths; answer them with no symlinks."""
+    with patch.object(Bind9Connector, "_run_command", _echo_realpath):
+        yield
+
+
 # ---------------------------------------------------------------------------
 # pack_views_tar (pure)
 # ---------------------------------------------------------------------------
@@ -197,13 +216,13 @@ class TestPackViewsTar:
             pack_views_tar({"/etc/passwd": "evil"})
 
     def test_pinned_mode_bits(self) -> None:
-        """Every member's mode is pinned to 0o644 (no setuid/setgid smuggling)."""
+        """Every member has mode 0o640, the mode of a new file (no setuid or setgid)."""
         tar_bytes = pack_views_tar({"named.conf.local": "x\n"})
         with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as t:
             members = t.getmembers()
             for m in members:
-                # 0o644 = -rw-r--r--; no setuid (0o4000), no setgid (0o2000).
-                assert m.mode == 0o644
+                # 0o640 = -rw-r-----: not readable by every user.
+                assert m.mode == 0o640
 
     def test_utf8_content_round_trips(self) -> None:
         """Non-ASCII content (UTF-8) round-trips through encode + extract."""
@@ -571,6 +590,108 @@ class TestApplyViews:
         # The primitive never ran -- the failure surfaced pre-stage,
         # so there is no half-applied remote state to roll back.
         assert atomic_mock.await_count == 0
+
+
+# ---------------------------------------------------------------------------
+# apply_file / apply_views -- the real path of each file stays in the root
+# ---------------------------------------------------------------------------
+
+
+class TestWriteRealPath:
+    """A write is refused when the real path of a file leaves the bind root."""
+
+    @staticmethod
+    async def _write(
+        handler: Any, params: dict[str, Any], realpath_stdout: str, exit_status: int = 0
+    ) -> tuple[AsyncMock, AsyncMock, AsyncMock]:
+        connector = Bind9Connector()
+        run_mock = AsyncMock(
+            return_value=_completed_process(stdout=realpath_stdout, exit_status=exit_status)
+        )
+        bash_mock = AsyncMock()
+        atomic_mock = AsyncMock()
+        with (
+            patch.object(
+                connector, "fingerprint", AsyncMock(return_value=_fingerprint_debian_default())
+            ),
+            patch.object(connector, "_run_command", run_mock),
+            patch.object(connector, "_remote_bash_with_sudo", bash_mock),
+            patch("meho_backplane.connectors.bind9.ops_config.atomic_apply", atomic_mock),
+            pytest.raises(ConfigPathRejectedError),
+        ):
+            await handler(connector, _TARGET, params)
+        return run_mock, bash_mock, atomic_mock
+
+    @pytest.mark.parametrize(
+        "realpath_stdout",
+        [
+            "/etc/bind\n/etc/other/named.conf.local\n",
+            "/etc/bind\n/etc/bindx/named.conf.local\n",
+            # The root itself is a symlink: the file must be under its real path.
+            "/srv/bind\n/etc/bind/named.conf.local\n",
+        ],
+    )
+    async def test_apply_file_refuses_a_file_whose_real_path_leaves_the_root(
+        self, realpath_stdout: str
+    ) -> None:
+        run_mock, bash_mock, atomic_mock = await self._write(
+            bind9_config_apply_file,
+            {"path": "named.conf.local", "content": "// x\n"},
+            realpath_stdout,
+        )
+        assert [c.args[1] for c in run_mock.await_args_list] == [
+            "realpath -m -- /etc/bind /etc/bind/named.conf.local"
+        ]
+        assert bash_mock.await_count == 0
+        assert atomic_mock.await_count == 0
+
+    async def test_apply_views_refuses_when_one_file_leaves_the_root(self) -> None:
+        run_mock, bash_mock, atomic_mock = await self._write(
+            bind9_config_apply_views,
+            {"files": {"named.conf.local": "// x\n", "views/a.conf": "// a\n"}},
+            "/etc/bind\n/etc/bind/named.conf.local\n/etc/other/a.conf\n",
+        )
+        assert [c.args[1] for c in run_mock.await_args_list] == [
+            "realpath -m -- /etc/bind /etc/bind/named.conf.local /etc/bind/views/a.conf"
+        ]
+        assert bash_mock.await_count == 0
+        assert atomic_mock.await_count == 0
+
+    @pytest.mark.parametrize(
+        ("stdout", "exit_status"),
+        [("", 1), ("/etc/bind\n", 0)],
+    )
+    async def test_write_refused_when_realpath_gives_no_answer(
+        self, stdout: str, exit_status: int
+    ) -> None:
+        _, bash_mock, atomic_mock = await self._write(
+            bind9_config_apply_file,
+            {"path": "named.conf.local", "content": "// x\n"},
+            stdout,
+            exit_status,
+        )
+        assert bash_mock.await_count == 0
+        assert atomic_mock.await_count == 0
+
+    async def test_apply_views_writes_when_every_real_path_is_in_the_root(self) -> None:
+        connector = Bind9Connector()
+        atomic_mock = AsyncMock(
+            return_value=AtomicApplyResult(
+                state_before="", state_after="", audit_slice_path="/etc/bind/a.conf"
+            )
+        )
+        run_mock = AsyncMock(
+            return_value=_completed_process(stdout="/srv/bind\n/srv/bind/a.conf\n")
+        )
+        with (
+            patch.object(
+                connector, "fingerprint", AsyncMock(return_value=_fingerprint_debian_default())
+            ),
+            patch.object(connector, "_run_command", run_mock),
+            patch("meho_backplane.connectors.bind9.ops_config.atomic_apply", atomic_mock),
+        ):
+            await bind9_config_apply_views(connector, _TARGET, {"files": {"a.conf": "x\n"}})
+        assert atomic_mock.await_count == 1
 
 
 # ---------------------------------------------------------------------------

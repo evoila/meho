@@ -29,6 +29,7 @@ from meho_backplane.connectors.bind9.ops_config import (
 from tests.test_connectors_bind9_config import (  # noqa: F401
     _TARGET,
     _fingerprint_debian_default,
+    _realpath_host,
     _required_settings_env,
     _vault_secrets,
 )

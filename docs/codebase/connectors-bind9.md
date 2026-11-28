@@ -333,8 +333,14 @@ pipeline inside one `_remote_bash_with_sudo` invocation:
    path with sentinel framing so the Python side can split the
    slice content out of the script's progress output.
 3. **Stage.** Write the caller's `staged_bytes` to the audit-slice
-   path. Staged bytes arrive base64-encoded via env var so arbitrary
-   bytes (control characters, embedded NULs) round-trip unchanged.
+   path (or extract the tar of `config.apply_views`). Staged bytes
+   arrive base64-encoded via env var so arbitrary bytes (control
+   characters, embedded NULs) round-trip unchanged. A file that
+   exists keeps its mode and owner: the script reads them with
+   `stat` before the write (`save_modes`) and sets them back after
+   it (`restore_modes`). A new file gets mode 640 and owner
+   `root:bind`; the single-file write runs under `umask 027`, and the
+   tar members carry mode 640.
 4. **Validate.** Run the caller-supplied `BIND9_VALIDATE_CMD`. Record
    writes use the default, `named-checkzone <zone> <file>` against the
    staged file; the config apply ops pass `named-checkconf -p`.
@@ -581,9 +587,34 @@ without approval since #5132, so the read has two more checks:
   refused; the file is never read. If `realpath` fails, the read is
   refused too.
 
-`bind9.config.apply_file` and `bind9.config.apply_views` still use
-only the lexical check: they wait for approval, and they write files
-instead of reading them.
+`bind9.config.apply_file` and `bind9.config.apply_views` also check
+the real path, before anything is written:
+
+* **Real path of a write.** The handler runs
+  `realpath -m -- <root> <path> [<path> ...]` on the nameserver, with
+  every file it will write (`-m`, so a file or folder the write makes
+  still gets a real path). When the real path of a file is outside the
+  real root, the write is refused with `ConfigPathRejectedError`, and
+  no write command is sent. If `realpath` fails, the write is refused
+  too. The writes do not use the file-name rule of the read.
+
+## DNS name rule
+
+Every BIND9 parameter that goes on a `dig` command line as a DNS name
+(`fqdn` of `bind9.record.get`, `record.add`, `record.remove` and
+`record.delete`, and `verify_fqdn` of `bind9.config.apply_views`)
+follows one rule, in `_dns_name.py`: the name holds only letters,
+digits, `-`, `_`, `.` and `*`, and does not start with `-`. A trailing
+`.` is allowed. So `dig` reads the value as the name to look up, never
+as a server (`@...`) or an option (`-...`).
+
+* The rule is the `pattern` of the schema property
+  (`dns_name_property`), so the dispatcher refuses another value with
+  `invalid_params` before it sends a command or stores an approval
+  request.
+* The handlers check it again (`ensure_dns_name`, with
+  `re.fullmatch`), so a direct call is refused before the SSH command
+  is built.
 
 ## Registration
 
@@ -697,6 +728,10 @@ Tests: `tests/test_connectors_dns_topology.py`.
   "file changed since it was read" check, run on the real bash pipeline, and the
   record ops redoing a change after a conflict. The real-server test for two
   parallel adds is in `backend/tests/integration/test_connectors_bind9_container.py`.
+- `backend/tests/test_connectors_bind9_dns_name_rule.py` -- the DNS name
+  rule through the real dispatcher: a refused `fqdn` or `verify_fqdn` gives
+  `invalid_params`, sends no command and stores no approval request; plain
+  names (also with a trailing `.` or a `*`) still run `dig`.
 - `backend/tests/test_connectors_bind9_atomic.py` -- T3 unit suite.
   Covers (1) the longest-suffix `resolve_zone_for_fqdn` resolver
   including label-boundary, root-zone-excluded, ambiguous, and
@@ -716,7 +751,7 @@ Tests: `tests/test_connectors_dns_topology.py`.
   `llm_instructions`, `additionalProperties=False`).
 - `backend/tests/test_connectors_bind9_config.py` -- T4 unit suite.
   Covers (1) `pack_views_tar` pure builder (absolute member names,
-  traversal rejection, mode-bit pinning, UTF-8 round-trip); (2)
+  traversal rejection, member mode 640, UTF-8 round-trip); (2)
   `_parse_reload_output` sentinel parser; (3) `bind9_config_apply_file`
   and `bind9_config_apply_views` route through `atomic_apply` with
   the expected validate command + staging shape (asserted by mocking

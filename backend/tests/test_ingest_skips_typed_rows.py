@@ -12,22 +12,31 @@ of an import sets a group only on rows that an import made.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import inspect, select
 
+import meho_backplane.api.v1.connectors_ingest as rest_mod
+import meho_backplane.mcp.tools.connector_ingest as mcp_mod
+from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations.ingest import (
     parse_openapi,
     register_ingested_operations,
+    reset_job_registry_for_tests,
     run_llm_grouping,
 )
+from meho_backplane.operations.ingest.api_schemas import IngestRequest
+from meho_backplane.operations.ingest.llm_groups import GroupingResult
+from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
 from meho_backplane.operations.ingest.register_ingested import RefusedOp
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import get_settings
@@ -59,6 +68,27 @@ paths:
 """
 
 
+_REASON = (
+    "The operation GET:/widgets was not imported: a typed operation "
+    "of this connector already has this id."
+)
+
+_ONLY_GET_SPEC = """
+openapi: 3.0.3
+info:
+  title: Widgets
+  version: "1.0"
+paths:
+  /widgets:
+    get:
+      operationId: listWidgets
+      summary: List widgets from the spec
+      responses:
+        "200":
+          description: The widgets.
+"""
+
+
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
@@ -66,7 +96,9 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     get_settings.cache_clear()
     clear_registry()
+    reset_job_registry_for_tests()
     yield
+    reset_job_registry_for_tests()
     clear_registry()
     get_settings.cache_clear()
 
@@ -199,3 +231,113 @@ async def test_the_grouping_step_leaves_a_typed_rows_group_as_it_is(
     assert all(typed_id not in prompt for prompt in stub.prompts)
     assert grouping.operations_assigned == len(small_corpus.PROTOS) - 1
     assert await _row(typed_id) == before
+
+
+# --- The answer of every import path names the refused operation -----------
+
+_Ingest = Callable[[Operator, bool], Awaitable[dict[str, Any]]]
+
+
+def _admin() -> Operator:
+    return Operator(
+        sub=f"op-{uuid.uuid4()}",
+        raw_jwt="header.payload.signature",
+        tenant_id=uuid.uuid4(),
+        tenant_role=TenantRole.TENANT_ADMIN,
+        platform_admin=True,
+    )
+
+
+@pytest.fixture
+def _pipeline(monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock) -> None:
+    """Both entry points build a pipeline with a stub embedding and no LLM."""
+
+    def _factory(operator: Operator, **_kwargs: Any) -> IngestionPipelineService:
+        service = IngestionPipelineService(
+            operator, sessionmaker=get_sessionmaker(), embedding_service=embedding
+        )
+
+        async def _no_grouping(**_kwargs: Any) -> GroupingResult:
+            return GroupingResult(
+                connector_id="widgets-rest-1.0",
+                groups_created=0,
+                operations_assigned=0,
+                operations_unassigned=0,
+                llm_call_count=0,
+                llm_duration_ms=0.0,
+            )
+
+        monkeypatch.setattr(service, "_run_grouping_phase", _no_grouping)
+        return service
+
+    monkeypatch.setattr(rest_mod, "IngestionPipelineService", _factory)
+    monkeypatch.setattr(mcp_mod, "IngestionPipelineService", _factory)
+
+
+async def _until_done(poll: Callable[[], Awaitable[dict[str, Any]]]) -> dict[str, Any]:
+    for _ in range(200):
+        payload = await poll()
+        if payload["status"] != "running":
+            return payload
+        await asyncio.sleep(0.01)
+    raise AssertionError("the import job never ended")  # pragma: no cover
+
+
+async def _rest_ingest(operator: Operator, run_async: bool) -> dict[str, Any]:
+    body = IngestRequest.model_validate(
+        {
+            **_CONNECTOR,
+            "specs": [{"uri": _SPEC_SOURCE, "content": _ONLY_GET_SPEC}],
+            "tenant_id": None,
+            "async": run_async,
+        }
+    )
+    response = await rest_mod.ingest_endpoint(body, operator=operator)
+    answer: dict[str, Any] = json.loads(bytes(response.body))
+    if not run_async:
+        assert response.status_code == 200
+        return answer
+    assert response.status_code == 202
+    job_id = uuid.UUID(answer["job_id"])
+
+    async def _poll() -> dict[str, Any]:
+        status = await rest_mod.get_ingest_job_endpoint(job_id, operator=operator)
+        return status.model_dump(mode="json")
+
+    return await _until_done(_poll)
+
+
+async def _mcp_ingest(operator: Operator, run_async: bool) -> dict[str, Any]:
+    arguments = {
+        **_CONNECTOR,
+        "specs": [{"uri": _SPEC_SOURCE, "content": _ONLY_GET_SPEC}],
+        "async": run_async,
+    }
+    answer = await mcp_mod._ingest_handler(operator, arguments)
+    if not run_async:
+        return answer
+    job_id = answer["job_id"]
+    return await _until_done(lambda: mcp_mod._ingest_status_handler(operator, {"job_id": job_id}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_pipeline")
+@pytest.mark.parametrize(
+    ("ingest", "run_async"),
+    [
+        pytest.param(_rest_ingest, False, id="rest-inline"),
+        pytest.param(_rest_ingest, True, id="rest-background"),
+        pytest.param(_mcp_ingest, False, id="mcp-inline"),
+        pytest.param(_mcp_ingest, True, id="mcp-background"),
+    ],
+)
+async def test_the_answer_names_the_refused_operation_when_all_are_refused(
+    embedding: AsyncMock, ingest: _Ingest, run_async: bool
+) -> None:
+    await _register_typed("GET:/widgets", embedding)
+
+    answer = await ingest(_admin(), run_async)
+
+    assert answer["ingestion"]["inserted_count"] == 0
+    assert answer["ingestion"]["refused_ops"] == [{"op_id": "GET:/widgets", "reason": _REASON}]
+    assert await _imported_ids() == []

@@ -383,6 +383,12 @@ async def topology_bulk_import(
 _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": TOPOLOGY_ANNOTATE_OP_ID,
+        "effect": "change",
+        "deletes": False,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": topology_annotate,
         "summary": "Assert a curated graph_edge between two existing graph nodes.",
         "description": (
@@ -417,6 +423,12 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": TOPOLOGY_CREATE_NODE_OP_ID,
+        "effect": "change",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": topology_create_node,
         "summary": "Manually seed a graph_node row (bootstrap / inner-graph kinds).",
         "description": (
@@ -448,6 +460,12 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": TOPOLOGY_DELETE_NODE_OP_ID,
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": topology_delete_node,
         "summary": "Hard-delete a manually-seeded graph_node row by id.",
         "description": (
@@ -484,6 +502,12 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": TOPOLOGY_UNANNOTATE_OP_ID,
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": topology_unannotate,
         "summary": "Remove a curated graph_edge and clear its reciprocal §6 markers.",
         "description": (
@@ -513,6 +537,12 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": TOPOLOGY_BULK_IMPORT_OP_ID,
+        "effect": "change",
+        "deletes": False,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": topology_bulk_import,
         "summary": "Apply a batch of curated graph_edge assertions atomically.",
         "description": (

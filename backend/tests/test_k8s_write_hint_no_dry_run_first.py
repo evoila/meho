@@ -87,6 +87,7 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.delenv("K8S_APPLY_ONE_APPROVAL_HINT", raising=False)
+    monkeypatch.delenv("K8S_APPLY_PREVIEW_DRY_RUN", raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -174,10 +175,42 @@ async def test_the_switch_on_hint_says_what_the_preview_shows(
         "the documents split by '---'"
     ) in when_to_use
     assert when_to_use.endswith(
-        "Every call waits for a person, also with approval off; a standing grant does not cover it."
+        "A call with dry_run='server' waits for approval like the real call."
     )
+    assert "a standing grant does not cover it" not in when_to_use
+    assert "waits for approval too" not in when_to_use
+    assert "needs one approval" not in when_to_use
     assert stored["requires_approval"] is True
     assert stored["safety_level"] == "dangerous"
+
+
+_PREVIEW_OFF = (
+    "preview_operation needs no approval and does not contact the cluster: it shows the "
+    "manifest text that was sent, after the check of the parameter shape."
+)
+_PREVIEW_ON = (
+    "preview_operation needs no approval. It sends a dry run to the cluster and shows for "
+    "each document whether the apply creates it, changes it or is refused."
+)
+
+
+@pytest.mark.parametrize("preview_dry_run", [False, True])
+@pytest.mark.asyncio
+async def test_the_preview_sentence_follows_the_preview_dry_run_switch(
+    monkeypatch: pytest.MonkeyPatch, preview_dry_run: bool
+) -> None:
+    _switch_on(monkeypatch)
+    if preview_dry_run:
+        monkeypatch.setenv("K8S_APPLY_PREVIEW_DRY_RUN", "true")
+    stored = (await _stored_ops(monkeypatch))["k8s.apply"]
+    when_to_use = stored["llm_instructions"]["when_to_use"]
+    if preview_dry_run:
+        assert _PREVIEW_ON in when_to_use
+        assert _PREVIEW_OFF not in when_to_use
+        assert not [t for t in _agent_texts(stored) if "does not contact the cluster" in t]
+    else:
+        assert _PREVIEW_OFF in when_to_use
+        assert _PREVIEW_ON not in when_to_use
 
 
 @pytest.mark.parametrize("value", [None, "", "false", "0"])

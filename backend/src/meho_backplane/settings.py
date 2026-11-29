@@ -2845,15 +2845,22 @@ class Settings(BaseModel):
     #: The node list then also reads the pods of all namespaces. Off: the op
     #: is as before. Set via ``K8S_NODE_LIST_RESOURCES``.
     k8s_node_list_resources: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    #: The agent texts of ``k8s.apply`` (#6921), behind a switch that is off by
+    #: The agent texts of ``k8s.apply``, behind a switch that is off by
     #: default. When on, the summary line "Server-side apply one or more
-    #: manifests in order; needs one approval per call." shows in every
-    #: ``search_operations`` answer. The ``when_to_use`` text and the
-    #: ``dry_run`` hint reach the agent only in the ``guidance`` block of an
-    #: exact-op ``search_operations`` call, while ``OPERATION_CONTRACT_GUIDANCE``
-    #: is on too (off by default). They say that ``preview_operation`` needs no
-    #: approval and shows the manifest text that was sent, and to send all
-    #: manifests of one deploy in one call
+    #: manifests in order, in one call; one approval covers the whole call."
+    #: shows in every ``search_operations`` answer. The ``when_to_use`` text
+    #: and the ``dry_run`` hint reach the agent only in the ``guidance`` block
+    #: of an exact-op ``search_operations`` call, while
+    #: ``OPERATION_CONTRACT_GUIDANCE`` is on too (off by default). They say to
+    #: send all manifests of one deploy in one call, and that
+    #: ``preview_operation`` needs no approval. With
+    #: ``K8S_APPLY_PREVIEW_DRY_RUN`` off, they say that the preview does not
+    #: contact the cluster and shows the manifest text that was sent. With it
+    #: on, they say that the preview sends a dry run to the cluster and shows
+    #: for each document whether the apply creates it, changes it or is
+    #: refused. A measurement turns on three switches:
+    #: ``K8S_APPLY_ONE_APPROVAL_HINT``, ``OPERATION_CONTRACT_GUIDANCE`` and
+    #: ``K8S_APPLY_PREVIEW_DRY_RUN``
     #: (:mod:`meho_backplane.connectors.kubernetes._apply_hint`). Off:
     #: ``k8s.apply`` keeps the texts written in ``ops_write_meta.py``. Set via
     #: ``K8S_APPLY_ONE_APPROVAL_HINT``.

@@ -292,7 +292,8 @@ async def test_a_dry_run_call_waits_for_approval_too(cluster: _FakeCluster) -> N
 
 
 _SWITCH_ON_SUMMARY = (
-    "Server-side apply one or more manifests in order; needs one approval per call."
+    "Server-side apply one or more manifests in order, in one call; one approval covers the "
+    "whole call."
 )
 
 

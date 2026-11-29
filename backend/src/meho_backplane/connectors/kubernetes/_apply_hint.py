@@ -8,19 +8,30 @@ The switch is
 default. With it on, ``register_operations()`` stores ``k8s.apply`` with these
 texts:
 
-* the summary line "Server-side apply one or more manifests in order; needs
-  one approval per call." It shows in every ``search_operations`` answer;
+* the summary line "Server-side apply one or more manifests in order, in one
+  call; one approval covers the whole call." It shows in every
+  ``search_operations`` answer;
 * a ``when_to_use`` text, a ``dry_run`` parameter hint and an
   ``output_shape`` text. The agent reads them in the ``guidance`` block of an
   exact-op ``search_operations`` call. That block is there only while
   ``OPERATION_CONTRACT_GUIDANCE`` is on too (off by default).
 
-The ``when_to_use`` text says that ``preview_operation`` needs no approval and
-does not contact the cluster: it shows the manifest text that was sent, after
-the check of the parameter shape. It says to send all manifests of one deploy
-in one ``k8s.apply`` call, as one manifest text with the documents split by
-``---``. No text tells the agent to call ``k8s.apply`` with a dry run, or to
-read a dry-run answer, before the real call.
+The first sentence of the ``when_to_use`` text about ``preview_operation``
+follows the switch ``K8S_APPLY_PREVIEW_DRY_RUN`` (off by default):
+
+* off: ``preview_operation`` needs no approval and does not contact the
+  cluster: it shows the manifest text that was sent, after the check of the
+  parameter shape;
+* on: ``preview_operation`` needs no approval. It sends a dry run to the
+  cluster and shows for each document whether the apply creates it, changes
+  it or is refused.
+
+The text says to send all manifests of one deploy in one ``k8s.apply`` call,
+as one manifest text with the documents split by ``---``. No text tells the
+agent to call ``k8s.apply`` with a dry run, or to read a dry-run answer,
+before the real call. A measurement turns on three switches:
+``K8S_APPLY_ONE_APPROVAL_HINT``, ``OPERATION_CONTRACT_GUIDANCE`` and
+``K8S_APPLY_PREVIEW_DRY_RUN``.
 
 With the switch off, ``k8s.apply`` keeps the texts written in
 :mod:`~meho_backplane.connectors.kubernetes.ops_write_meta`. The switch changes
@@ -42,17 +53,22 @@ __all__ = ["APPLY_OP_ID", "apply_hint_on", "with_apply_hint", "with_switched_app
 
 APPLY_OP_ID = "k8s.apply"
 
+_PREVIEW_SENTENCE_OFF = (
+    "preview_operation needs no approval and does not contact the cluster: it shows the "
+    "manifest text that was sent, after the check of the parameter shape."
+)
+_PREVIEW_SENTENCE_ON = (
+    "preview_operation needs no approval. It sends a dry run to the cluster and shows for "
+    "each document whether the apply creates it, changes it or is refused."
+)
 _WHEN_TO_USE = (
-    "Apply one or more manifests (replaces 'kubectl apply -f'). preview_operation needs no "
-    "approval and does not contact the cluster: it shows the manifest text that was sent, "
-    "after the check of the parameter shape. Send all manifests of one deploy in one "
-    "k8s.apply call, as one manifest text with the documents split by '---', in the order "
-    "they must exist (for example namespace, deployment, service). The call applies them in "
-    "that order and needs one approval. A call with dry_run='server' waits for approval too. "
-    "The approval request shows the result of a server dry run. When the same call creates "
-    "the namespace, that check of the objects in it can fail, because the namespace does not "
-    "exist yet. Every call waits for a person, also with approval off; a standing grant does "
-    "not cover it."
+    "Apply one or more manifests (replaces 'kubectl apply -f'). {preview} Send all manifests "
+    "of one deploy in one k8s.apply call, as one manifest text with the documents split by "
+    "'---', in the order they must exist (for example namespace, deployment, service). The "
+    "call applies them in that order. The approval request shows the result of a server dry "
+    "run. When the same call creates the namespace, that check of the objects in it can fail, "
+    "because the namespace does not exist yet. A call with dry_run='server' waits for "
+    "approval like the real call."
 )
 _DRY_RUN_HINT = (
     "'server' checks the manifests on the cluster and changes nothing, but the call still "
@@ -66,7 +82,10 @@ _OUTPUT_SHAPE = (
     "warnings lists the API server's warnings for that document, such as a "
     "deprecated apiVersion."
 )
-_SUMMARY = "Server-side apply one or more manifests in order; needs one approval per call."
+_SUMMARY = (
+    "Server-side apply one or more manifests in order, in one call; one approval covers the "
+    "whole call."
+)
 
 
 def apply_hint_on() -> bool:
@@ -79,10 +98,16 @@ def apply_hint_on() -> bool:
     return parse_bool_env(os.environ.get("K8S_APPLY_ONE_APPROVAL_HINT"))
 
 
+def _preview_dry_run_on() -> bool:
+    """Return the state of ``K8S_APPLY_PREVIEW_DRY_RUN``, read like :func:`apply_hint_on`."""
+    return parse_bool_env(os.environ.get("K8S_APPLY_PREVIEW_DRY_RUN"))
+
+
 def with_apply_hint(op: KubernetesOp) -> KubernetesOp:
     """Return ``k8s.apply`` with the switch-on summary and ``llm_instructions`` texts."""
     instructions = dict(op.llm_instructions or {})
-    instructions["when_to_use"] = _WHEN_TO_USE
+    preview = _PREVIEW_SENTENCE_ON if _preview_dry_run_on() else _PREVIEW_SENTENCE_OFF
+    instructions["when_to_use"] = _WHEN_TO_USE.format(preview=preview)
     instructions["output_shape"] = _OUTPUT_SHAPE
     hints = dict(instructions.get("parameter_hints") or {})
     hints["dry_run"] = _DRY_RUN_HINT

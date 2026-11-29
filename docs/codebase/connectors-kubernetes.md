@@ -1025,8 +1025,9 @@ real call. With the switch on (`Settings.k8s_apply_one_approval_hint`, off
 by default), `register_operations()` stores the op with the texts of
 `with_apply_hint()` in `_apply_hint.py`:
 
-- The summary line "Server-side apply one or more manifests in order; needs
-  one approval per call." It shows in every `search_operations` answer.
+- The summary line "Server-side apply one or more manifests in order, in one
+  call; one approval covers the whole call." It shows in every
+  `search_operations` answer.
 - A `when_to_use` text, a `dry_run` hint and an `output_shape` text. The
   agent reads them in the `guidance` block of an exact-op
   `search_operations` call. That block is there only while
@@ -1034,15 +1035,24 @@ by default), `register_operations()` stores the op with the texts of
 
 It tells the agent:
 
-- `preview_operation` needs no approval and does not contact the cluster.
-  It shows the manifest text that was sent, after the check of the
-  parameter shape (`plan_shown` is false). It does not show what the apply
-  will change on the cluster.
+- `preview_operation` needs no approval. What the text says about the
+  preview follows the switch `K8S_APPLY_PREVIEW_DRY_RUN` (off by default):
+  - Off: the preview does not contact the cluster. It shows the manifest
+    text that was sent, after the check of the parameter shape
+    (`plan_shown` is false). It does not show what the apply will change on
+    the cluster.
+  - On: the preview sends a dry run to the cluster and shows for each
+    document whether the apply creates it, changes it or is refused. No text
+    of `k8s.apply` then says that the preview does not contact the cluster.
 - Send all manifests of one deploy in one `k8s.apply` call, as one manifest
   text with the documents split by `---`, in the order they must exist. The
-  call applies them in that order and needs one approval.
-- A call with `dry_run='server'` waits for approval too. The approval
-  request shows the result of a server dry run.
+  call applies them in that order.
+- The approval request shows the result of a server dry run. A call with
+  `dry_run='server'` waits for approval like the real call.
+
+A measurement of these texts turns on three switches:
+`K8S_APPLY_ONE_APPROVAL_HINT`, `OPERATION_CONTRACT_GUIDANCE` and
+`K8S_APPLY_PREVIEW_DRY_RUN`.
 
 This operation is at risk level `dangerous`. It waits for a person on every
 call, also when a platform admin has turned approval off for it.

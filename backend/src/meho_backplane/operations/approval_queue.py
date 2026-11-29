@@ -231,7 +231,7 @@ from meho_backplane.policy.routing import (
 from meho_backplane.policy.routing_floor import load_install_floor
 from meho_backplane.version import running_release_id
 from meho_backplane.work_ref import work_ref_filter_values
-from meho_backplane.yolo_mode import TEST_MODE_ROBOT_RULE, is_test_mode_robot
+from meho_backplane.yolo_mode import TEST_MODE_ROBOT_RULE, is_test_mode_robot, robot_skips_sign_in
 
 __all__ = [
     "EXPIRED_REASON_MESSAGES",
@@ -2668,15 +2668,26 @@ async def _check_sign_in_use(
     return destructive
 
 
-def _is_test_mode_robot_proof(approval_auth: ApprovalAuth, operator: Operator) -> bool:
+def _is_test_mode_robot_proof(
+    approval_auth: ApprovalAuth | None,
+    operator: Operator,
+    request: ApprovalRequest | None = None,
+) -> bool:
     """Whether *approval_auth* is a test mode robot proof that still holds.
 
     The console marks the proof of the robot login of test mode
     (``YOLO_MODE``). It counts only while test mode is on and *operator*
-    is that login; then the sign-in age and one-use checks are not asked.
-    Any other proof keeps them.
+    is that login. For an approve (*request* given) it does not count on
+    the robot's own change of rights
+    (:func:`~meho_backplane.yolo_mode.robot_skips_sign_in`). Where it
+    counts, the sign-in age and one-use checks are not asked. Any other
+    proof keeps them.
     """
-    return approval_auth.test_mode_robot and is_test_mode_robot(operator)
+    if approval_auth is None or not approval_auth.test_mode_robot:
+        return False
+    if request is None:
+        return is_test_mode_robot(operator)
+    return robot_skips_sign_in(operator, request)
 
 
 #: The longest ``User-Agent`` value stored on a decision row.
@@ -2832,7 +2843,7 @@ async def approve_request(
     delegation = parse_delegation(reason)
     _check_delegated_allowed(delegation, request=request, operator=operator, decision="approved")
     single_use = False
-    robot = approval_auth is not None and _is_test_mode_robot_proof(approval_auth, operator)
+    robot = _is_test_mode_robot_proof(approval_auth, operator, request)
     if approval_auth is not None and not robot:
         single_use = await _check_sign_in_use(session, request, operator, approval_auth)
 
@@ -2896,6 +2907,7 @@ async def approve_request(
     request._audit_id = approve_audit_id  # type: ignore[attr-defined]
     # Read by record_approval_step_event for the ``approval.approved`` event.
     request._approval_rule = rule  # type: ignore[attr-defined]
+    request._test_mode_robot = robot  # type: ignore[attr-defined]
     return request
 
 
@@ -2905,6 +2917,7 @@ async def reject_request(
     *,
     operator: Operator,
     reason: str = "",
+    approval_auth: ApprovalAuth | None = None,
 ) -> ApprovalRequest:
     """Reject a pending request — the original dispatch is not executed.
 
@@ -2919,6 +2932,11 @@ async def reject_request(
         operator: The authenticated reviewer.
         reason: Optional human-readable rejection reason (recorded in
             the audit payload).
+        approval_auth: The proof of the robot login of test mode, from the
+            web console (:func:`~meho_backplane.auth.approval_sign_in.test_mode_robot_auth`).
+            While it holds, the decision row records it with the rule
+            ``test_mode:robot_approval``. A reject needs no sign-in, so any
+            other value records nothing.
 
     Returns:
         The updated, flushed :class:`ApprovalRequest`.
@@ -2958,6 +2976,10 @@ async def reject_request(
     extra: dict[str, Any] = {"decision": "rejected", "reviewed_by": operator.sub}
     if reason:
         extra["reason"] = reason
+    robot = _is_test_mode_robot_proof(approval_auth, operator)
+    if robot and approval_auth is not None:
+        extra["approval_auth"] = approval_auth.audit_payload(operator.sub, single_use=False)
+        extra["rule"] = TEST_MODE_ROBOT_RULE
     _record_delegation(extra, delegation, request=request, operator=operator, decision="rejected")
 
     reject_audit_id = uuid.uuid4()
@@ -2982,6 +3004,7 @@ async def reject_request(
         reason=reason or None,
     )
     request._audit_id = reject_audit_id  # type: ignore[attr-defined]
+    request._test_mode_robot = robot  # type: ignore[attr-defined]
     return request
 
 
@@ -5333,7 +5356,9 @@ async def record_approval_step_event(
     An ``approved`` event also carries ``reviewed_by`` (who approved),
     ``self_approved`` and, when :func:`approve_request` set it,
     ``approval_rule`` (#3328) -- the same fields as the
-    ``approval.decision`` audit row.
+    ``approval.decision`` audit row. An ``approved`` or ``rejected`` event
+    of a decision by the robot login of test mode carries
+    ``test_mode_robot: true``.
 
     A ``pending`` event of a request that shares its ``work_ref`` with
     other pending requests also carries ``chain_step`` / ``chain_total``
@@ -5360,6 +5385,8 @@ async def record_approval_step_event(
         rule = getattr(request, "_approval_rule", None)
         if rule is not None:
             payload["approval_rule"] = str(rule)
+    if decision in ("approved", "rejected") and getattr(request, "_test_mode_robot", False):
+        payload["test_mode_robot"] = True
     if decision == "pending" and request.work_ref is not None:
         position = await _chain_position_fail_open(tenant_id, request)
         if position is not None:

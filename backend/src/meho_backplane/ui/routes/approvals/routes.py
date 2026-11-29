@@ -138,7 +138,10 @@ import structlog
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse
 
-from meho_backplane.auth.approval_sign_in import WEB_FRESH_SIGN_IN_REMEDIATION
+from meho_backplane.auth.approval_sign_in import (
+    WEB_FRESH_SIGN_IN_REMEDIATION,
+    test_mode_robot_auth,
+)
 from meho_backplane.auth.fresh_sign_in import fresh_sign_in_challenge
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.rbac import require_approvals_access
@@ -219,6 +222,7 @@ from meho_backplane.ui.routes.work_ref_form import (
 )
 from meho_backplane.ui.templating import get_templates
 from meho_backplane.work_ref import WorkRefError
+from meho_backplane.yolo_mode import is_test_mode_robot
 
 __all__ = ["build_approvals_router"]
 
@@ -1088,7 +1092,7 @@ async def _render_detail_modal(
     right = approve_right(operator, approval, floor=await current_install_floor())
     self_approval_blocked = not right.may_approve and right.reason == ApproveRightReason.OWN_CHANGE
     approve_needs_sign_in, sign_in_url = await approve_sign_in_state(
-        operator, session.session_id, _APPROVALS_PATH
+        operator, session.session_id, _APPROVALS_PATH, approval
     )
     csrf_token = mint_csrf_token(str(session.session_id))
     context: dict[str, object] = {
@@ -1228,7 +1232,8 @@ async def _commit_decision(
     (:func:`~meho_backplane.ui.routes.approvals.sign_in.web_approval_auth`,
     #6282): under ``required`` the console approval sign-in of the session
     *session_id* with the approval level, else a recent sign-in that asked
-    for the credentials. A reject needs no new sign-in. The
+    for the credentials. A reject needs no new sign-in; a reject by the
+    robot login of test mode carries its proof, so the row records it. The
     self-approval guard, role gate, tenant-isolation 404, already-decided
     409 and the sign-in age and one-use rules of the request's risk level
     all live in the service
@@ -1242,7 +1247,9 @@ async def _commit_decision(
     try:
         async with sessionmaker() as db_session:
             if decision == "approved":
-                approval_auth = await web_approval_auth(operator, session_id)
+                approval_auth = await web_approval_auth(
+                    operator, session_id, db_session=db_session, request_id=request_id
+                )
                 request = await approve_request(
                     db_session,
                     request_id,
@@ -1253,7 +1260,13 @@ async def _commit_decision(
                 )
             else:
                 request = await reject_request(
-                    db_session, request_id, operator=operator, reason=reason
+                    db_session,
+                    request_id,
+                    operator=operator,
+                    reason=reason,
+                    approval_auth=(
+                        test_mode_robot_auth(operator) if is_test_mode_robot(operator) else None
+                    ),
                 )
             await db_session.commit()
         await record_approval_step_event(

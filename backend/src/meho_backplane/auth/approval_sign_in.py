@@ -119,7 +119,7 @@ __all__ = [
 ]
 
 ApprovalChannel = Literal["rest", "web"]
-ApprovalMethod = Literal["fresh_sign_in", "one_time_code"]
+ApprovalMethod = Literal["fresh_sign_in", "one_time_code", "test_mode_robot_session"]
 
 #: The ``acr`` Keycloak gives a sign-in that did not ask for credentials.
 _NO_CREDENTIAL_ACR: Final[str] = "0"
@@ -375,15 +375,16 @@ def _approval_auth(
 
 
 def test_mode_robot_auth(operator: Operator) -> ApprovalAuth:
-    """The proof for a console approve by the robot login of test mode.
+    """The proof for a console decision by the robot login of test mode.
 
-    The session's own sign-in, marked ``test_mode_robot``. The caller
+    The session's own sign-in, not a fresh one: the method is
+    ``test_mode_robot_session`` and the proof is marked ``test_mode_robot``. The caller
     checks first that test mode is on and that *operator* is its robot
     login (:func:`~meho_backplane.yolo_mode.is_test_mode_robot`).
     """
     return ApprovalAuth(
         channel="web",
-        method="fresh_sign_in",
+        method="test_mode_robot_session",
         auth_time=operator.auth_time or 0,
         sid=operator.sid,
         acr=operator.acr,

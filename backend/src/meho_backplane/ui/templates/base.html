@@ -257,11 +257,7 @@
         </header>
 
         {# ---------- Test mode banner (YOLO_MODE) ---------- #}
-        {% if yolo_mode_active() %}
-        <div class="alert alert-error rounded-none" role="alert" data-yolo-banner>
-          <span><strong>{{ test_mode_banner }}</strong></span>
-        </div>
-        {% endif %}
+        {% include "_yolo_banner.html" %}
 
         {# ---------- Sandbox mode banner (#4622) ---------- #}
         {% if sandbox_mode_active() %}

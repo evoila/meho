@@ -11,25 +11,40 @@
   login still gets the challenge.
 * With test mode on, a robot login with the Reader role is refused, as a
   Reader is.
-* The red banner is on the console page only while test mode is on.
+* On its own change of rights the robot login gets the sign-in rule of
+  every other admin. Another person's change of rights it approves as any
+  other request.
+* A robot reject carries the same mark and rule. Another person's reject
+  carries neither. The step events of robot decisions carry the mark.
+* The red banner is on the console pages, also the standalone ones, only
+  while test mode is on. Drawing a page reads no settings.
 """
 
 from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import respx
-from sqlalchemy import select
+from sqlalchemy import select, update
 
-from meho_backplane.auth.operator import TenantRole
+from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequestStatus, AuditLog
+from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus, AuditLog
 from meho_backplane.settings import get_settings
-from meho_backplane.yolo_mode import TEST_MODE_BANNER, TEST_MODE_ROBOT_RULE
+from meho_backplane.ui.routes.approvals.sign_in import console_run_auth
+from meho_backplane.ui.routes.broadcast.feed import _feed_context
+from meho_backplane.ui.templating import get_jinja_env
+from meho_backplane.yolo_mode import (
+    TEST_MODE_BANNER,
+    TEST_MODE_ROBOT_RULE,
+    set_yolo_banner_on,
+)
 from tests.test_ui_approvals import (
     _REQUESTER_SUB,
     _REVIEWER_SUB,
@@ -55,9 +70,55 @@ _OLD_SIGN_IN = 10 * 24 * 3600
 
 
 def _turn_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test mode on, as the boot step leaves it: the settings and the banner flag."""
     monkeypatch.setenv("YOLO_MODE", "true")
     monkeypatch.setenv("YOLO_MODE_ROBOT_SUB", _ROBOT_SUB)
     get_settings.cache_clear()
+    set_yolo_banner_on(True)
+
+
+_STEP_EVENT = (
+    "meho_backplane.operations.addon_step_events.AddonStepEventService.record_if_owned_committed"
+)
+
+
+@contextmanager
+def _step_events() -> Iterator[list[dict[str, Any]]]:
+    """Catch the payloads of the approval step events recorded meanwhile."""
+    payloads: list[dict[str, Any]] = []
+
+    async def _record(_self: object, **kwargs: Any) -> None:
+        payloads.append(dict(kwargs["payload"]))
+
+    with patch(_STEP_EVENT, _record):
+        yield payloads
+
+
+def _robot_admin(sign_in_age: int = _OLD_SIGN_IN) -> Operator:
+    """The robot login with the admin role, in a console session."""
+    robot = _operator(tenant_id=_TENANT_A, sub=_ROBOT_SUB, sign_in_age=sign_in_age)
+    return robot.model_copy(update={"tenant_role": TenantRole.TENANT_ADMIN, "web_session": True})
+
+
+def _rights_change(principal_sub: str) -> uuid.UUID:
+    """A waiting change of rights asked by *principal_sub*."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    rid = _seed_request(
+        tenant_id=_TENANT_A,
+        principal_sub=principal_sub,
+        op_id="demo.change",
+        proposed_effect={"op_id": "demo.change", "safety_level": "caution"},
+    )
+
+    async def _mark() -> None:
+        async with get_sessionmaker()() as session:
+            await session.execute(
+                update(ApprovalRequest).where(ApprovalRequest.id == rid).values(rights_change=True)
+            )
+            await session.commit()
+
+    asyncio.run(_mark())
+    return rid
 
 
 def _decision_payload(request_id: uuid.UUID) -> dict[str, Any]:
@@ -111,6 +172,7 @@ def test_test_mode_on_robot_approves_without_the_approval_sign_in(
     resume_mock.assert_awaited_once()
     payload = _decision_payload(rid)
     assert payload["approval_auth"]["test_mode_robot"] is True
+    assert payload["approval_auth"]["method"] == "test_mode_robot_session"
     assert payload["approval_auth"]["channel"] == "web"
     assert payload["approval_auth"]["auth_time"] == robot.auth_time
     assert payload["rule"] == TEST_MODE_ROBOT_RULE
@@ -196,3 +258,142 @@ def test_banner_only_while_test_mode_is_on(monkeypatch: pytest.MonkeyPatch, on: 
         assert 'class="alert alert-error rounded-none" role="alert" data-yolo-banner' in (
             response.text
         )
+
+
+def test_step_event_of_a_robot_approve_carries_the_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+    _turn_on(monkeypatch)
+    robot_rid = _pending()
+    person_rid = _seed_request(tenant_id=_TENANT_A, principal_sub=_REQUESTER_SUB)
+    robot = _operator(tenant_id=_TENANT_A, sub=_ROBOT_SUB, sign_in_age=_OLD_SIGN_IN)
+    person = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB, sign_in_age=30)
+
+    with _step_events() as events:
+        assert _post_decision(robot, robot_rid).status_code == 200  # type: ignore[attr-defined]
+        assert _post_decision(person, person_rid).status_code == 200  # type: ignore[attr-defined]
+
+    by_request = {event["approval_request_id"]: event for event in events}
+    assert by_request[str(robot_rid)]["decision"] == "approved"
+    assert by_request[str(robot_rid)]["test_mode_robot"] is True
+    assert by_request[str(person_rid)]["decision"] == "approved"
+    assert "test_mode_robot" not in by_request[str(person_rid)]
+
+
+def test_robot_reject_records_the_mark_and_the_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    _turn_on(monkeypatch)
+    rid = _pending()
+    robot = _operator(tenant_id=_TENANT_A, sub=_ROBOT_SUB, sign_in_age=_OLD_SIGN_IN)
+
+    with _step_events() as events:
+        response = _post_decision(robot, rid, action="reject")
+
+    assert response.status_code == 200, response.text  # type: ignore[attr-defined]
+    assert _request_status(rid) == ApprovalRequestStatus.REJECTED.value
+    payload = _decision_payload(rid)
+    assert payload["decision"] == "rejected"
+    assert payload["approval_auth"]["test_mode_robot"] is True
+    assert payload["approval_auth"]["method"] == "test_mode_robot_session"
+    assert payload["rule"] == TEST_MODE_ROBOT_RULE
+    assert [event["test_mode_robot"] for event in events] == [True]
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_another_persons_reject_has_no_mark(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
+    if on:
+        _turn_on(monkeypatch)
+    rid = _pending()
+    person = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB, sign_in_age=_OLD_SIGN_IN)
+
+    with _step_events() as events:
+        response = _post_decision(person, rid, action="reject")
+
+    assert response.status_code == 200, response.text  # type: ignore[attr-defined]
+    assert _request_status(rid) == ApprovalRequestStatus.REJECTED.value
+    payload = _decision_payload(rid)
+    assert "approval_auth" not in payload
+    assert "rule" not in payload
+    assert all("test_mode_robot" not in event for event in events)
+
+
+def test_robot_own_change_of_rights_asks_for_a_fresh_sign_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The robot's own change of rights gets the sign-in rule of every other admin."""
+    _turn_on(monkeypatch)
+    rid = _rights_change(_ROBOT_SUB)
+    resume_mock = AsyncMock(return_value=_dispatch_result())
+
+    response = _post_decision(_robot_admin(), rid, resume_mock=resume_mock)
+
+    _assert_sign_in_asked(response, rid, resume_mock)
+
+    response = _post_decision(_robot_admin(sign_in_age=30), rid)
+
+    assert response.status_code == 200, response.text  # type: ignore[attr-defined]
+    assert _request_status(rid) == ApprovalRequestStatus.APPROVED.value
+    payload = _decision_payload(rid)
+    assert payload["approval_auth"]["method"] == "fresh_sign_in"
+    assert "test_mode_robot" not in payload["approval_auth"]
+    assert "rule" not in payload
+
+
+def test_robot_approves_another_persons_change_of_rights(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _turn_on(monkeypatch)
+    rid = _rights_change(_REQUESTER_SUB)
+
+    response = _post_decision(_robot_admin(), rid)
+
+    assert response.status_code == 200, response.text  # type: ignore[attr-defined]
+    assert _request_status(rid) == ApprovalRequestStatus.APPROVED.value
+    payload = _decision_payload(rid)
+    assert payload["approval_auth"]["test_mode_robot"] is True
+    assert payload["rule"] == TEST_MODE_ROBOT_RULE
+
+
+@pytest.mark.asyncio
+async def test_direct_console_run_asks_the_robot_for_a_fresh_sign_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _turn_on(monkeypatch)
+
+    assert await console_run_auth(_robot_admin()) is None
+    fresh = await console_run_auth(_robot_admin(sign_in_age=30))
+    assert fresh is not None
+    assert fresh.method == "fresh_sign_in"
+    assert fresh.test_mode_robot is False
+
+
+_STANDALONE_PAGES: dict[str, dict[str, Any]] = {
+    "auth/session_ended.html": {"sign_in_url": "/ui/auth/login"},
+    "tenant/choose.html": {
+        "choices": [],
+        "current_id": None,
+        "csrf_token": "csrf",
+        "dashboard_path": "/ui/",
+        "notice_text": None,
+        "switch_path": "/ui/tenant",
+    },
+    "tenant/refused.html": {"message": "refused", "picker_path": "/ui/tenant"},
+    "broadcast/wall.html": {
+        "page_title": "Broadcast",
+        "active_surface": "broadcast",
+        "operator_sub": _REVIEWER_SUB,
+        "tenant_id": str(_TENANT_A),
+        "csrf_token": "csrf",
+        "session_tenant": None,
+        **_feed_context(target_names=[], principal="", target="", page_tenant=str(_TENANT_A)),
+    },
+}
+
+
+@pytest.mark.parametrize("on", [False, True])
+@pytest.mark.parametrize("template", sorted(_STANDALONE_PAGES))
+def test_banner_on_the_standalone_pages(on: bool, template: str) -> None:
+    """The pages that do not use ``base.html`` show the banner too, from the boot flag only."""
+    set_yolo_banner_on(on)
+
+    html = get_jinja_env().get_template(template).render(**_STANDALONE_PAGES[template])
+
+    assert ("data-yolo-banner" in html) is on
+    assert (TEST_MODE_BANNER in html) is on

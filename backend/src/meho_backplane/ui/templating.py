@@ -75,7 +75,7 @@ from meho_backplane.settings import get_settings
 from meho_backplane.ui.maturity import surface_maturity
 from meho_backplane.ui.paths import templates_dir
 from meho_backplane.version import deployed_version_label
-from meho_backplane.yolo_mode import TEST_MODE_BANNER, yolo_mode_active
+from meho_backplane.yolo_mode import TEST_MODE_BANNER, yolo_banner_on
 
 # Cached environment singleton. Module-level cache rather than
 # functools.lru_cache so the type checker sees the concrete return
@@ -156,8 +156,9 @@ def get_jinja_env() -> Environment:
         # every page shows the banner when the mode is on and nothing when
         # it is off. No per-route context threading.
         _ENV.globals["sandbox_mode_active"] = sandbox_mode_active
-        # Test mode (YOLO_MODE): the red banner on every page.
-        _ENV.globals["yolo_mode_active"] = yolo_mode_active
+        # Test mode (YOLO_MODE): the red banner on every page. The flag is
+        # set once at boot, so drawing a page reads no settings.
+        _ENV.globals["yolo_banner_on"] = yolo_banner_on
         _ENV.globals["test_mode_banner"] = TEST_MODE_BANNER
         # Installed connector packages (#5036): the same list GET /version
         # shows, rendered next to the deployed version on the dashboard.

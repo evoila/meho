@@ -19,7 +19,8 @@ writes one ``test_mode.on`` audit row and one warning log line.
 
 Where test mode shows:
 
-* the web console shows a red banner on every page (:data:`TEST_MODE_BANNER`),
+* the web console shows a red banner on every page (:data:`TEST_MODE_BANNER`,
+  :func:`yolo_banner_on`),
 * ``/api/v1/health`` shows ``yolo_mode: "on"`` (:func:`yolo_mode_label`),
 * the MCP server instructions hold a ``<<TEST_MODE>>`` block,
 * ``meho status`` and ``meho login`` print a warning.
@@ -37,6 +38,7 @@ import structlog
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
+    from meho_backplane.db.models import ApprovalRequest
     from meho_backplane.settings import Settings
 
 __all__ = [
@@ -47,7 +49,10 @@ __all__ = [
     "YoloModeConfigError",
     "check_yolo_settings",
     "is_test_mode_robot",
+    "robot_skips_sign_in",
+    "set_yolo_banner_on",
     "start_yolo_mode",
+    "yolo_banner_on",
     "yolo_mode_active",
     "yolo_mode_label",
 ]
@@ -68,6 +73,21 @@ TEST_MODE_SYSTEM_SUB: Final[str] = "system:test-mode"
 
 #: The rule named on the decision audit row of a robot approve.
 TEST_MODE_ROBOT_RULE: Final[str] = "test_mode:robot_approval"
+
+
+#: Whether the console shows the red banner. Set once by the boot step.
+_banner_on: bool = False
+
+
+def yolo_banner_on() -> bool:
+    """Whether the console shows the test mode banner (set once at boot)."""
+    return _banner_on
+
+
+def set_yolo_banner_on(on: bool) -> None:
+    """Set the banner flag. Called by the boot step; also the test seam."""
+    global _banner_on
+    _banner_on = bool(on)
 
 
 class YoloModeConfigError(RuntimeError):
@@ -100,6 +120,21 @@ def is_test_mode_robot(operator: Operator, settings: Settings | None = None) -> 
         settings = get_settings()
     robot_sub = settings.yolo_mode_robot_sub.strip()
     return yolo_mode_active(settings) and bool(robot_sub) and operator.sub == robot_sub
+
+
+def robot_skips_sign_in(operator: Operator, request: ApprovalRequest) -> bool:
+    """Whether the robot login approves *request* without the approval sign-in.
+
+    True for the robot login of test mode (:func:`is_test_mode_robot`),
+    except on its own change of rights or of the policy: there it gets the
+    same sign-in rule as every other admin.
+    """
+    if not is_test_mode_robot(operator):
+        return False
+    from meho_backplane.operations.approval_queue import is_self_approval
+    from meho_backplane.operations.grant_approval import is_rights_change
+
+    return not (is_rights_change(request) and is_self_approval(operator.sub, request))
 
 
 def check_yolo_settings(settings: Settings) -> None:
@@ -162,6 +197,7 @@ async def start_yolo_mode(settings: Settings) -> None:
     audit row and one warning log line are written.
     """
     check_yolo_settings(settings)
+    set_yolo_banner_on(yolo_mode_active(settings))
     if not yolo_mode_active(settings):
         return
     host = _install_host(settings)

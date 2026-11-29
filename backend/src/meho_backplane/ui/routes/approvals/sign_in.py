@@ -18,8 +18,9 @@ console's approval client
 An empty console approval client setting makes ``auto`` record only.
 
 Test mode (``YOLO_MODE``): the one robot login it names approves without
-the approval sign-in (:func:`web_approval_auth`). Every other login, and
-every other step that needs a fresh sign-in, keeps its rule.
+the approval sign-in (:func:`web_approval_auth`), except its own change of
+rights or of the policy. Every other login, and every other step that
+needs a fresh sign-in, keeps its rule.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ import time
 import uuid
 
 from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.approval_sign_in import (
     ApprovalAuth,
@@ -40,11 +42,12 @@ from meho_backplane.auth.web_approval_sign_in import (
     check_web_approval_sign_in,
     web_approval_sign_in_ready,
 )
+from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.approval_sign_in_routes import approval_sign_in_location
 from meho_backplane.ui.auth.approval_token_store import approval_operator
 from meho_backplane.ui.auth.routes import login_location
-from meho_backplane.yolo_mode import is_test_mode_robot
+from meho_backplane.yolo_mode import is_test_mode_robot, robot_skips_sign_in
 
 __all__ = [
     "approve_sign_in_state",
@@ -72,15 +75,28 @@ def sign_in_url(return_to: str, level: SignInLevel) -> str:
     return login_location(return_to, fresh_sign_in=True)
 
 
-async def web_approval_auth(operator: Operator, session_id: uuid.UUID) -> ApprovalAuth:
+async def web_approval_auth(
+    operator: Operator,
+    session_id: uuid.UUID,
+    *,
+    db_session: AsyncSession,
+    request_id: uuid.UUID,
+) -> ApprovalAuth:
     """The proof for a console approve by *operator*, or the console's ``401``.
 
     With test mode on, the robot login it names gets the proof of its own
     session sign-in (:func:`~meho_backplane.auth.approval_sign_in.test_mode_robot_auth`)
-    and no approval sign-in is asked.
+    and no approval sign-in is asked. On its own change of rights or of
+    the policy the robot gets the sign-in rule of every other admin
+    (:func:`~meho_backplane.yolo_mode.robot_skips_sign_in`). Only then is
+    the request *request_id* read, in *db_session*.
     """
     if is_test_mode_robot(operator):
-        return test_mode_robot_auth(operator)
+        from meho_backplane.operations.approval_queue import get_request
+
+        request = await get_request(db_session, tenant_id=operator.tenant_id, request_id=request_id)
+        if robot_skips_sign_in(operator, request):
+            return test_mode_robot_auth(operator)
     level = await web_sign_in_level()
     return check_web_approval_sign_in(
         operator,
@@ -122,11 +138,11 @@ async def console_run_auth(operator: Operator) -> ApprovalAuth | None:
 
 
 async def approve_sign_in_state(
-    operator: Operator, session_id: uuid.UUID, return_to: str
+    operator: Operator, session_id: uuid.UUID, return_to: str, request: ApprovalRequest
 ) -> tuple[bool, str]:
-    """``(needs a sign-in, the sign-in link)`` for the Approve button of *operator*."""
+    """``(needs a sign-in, the sign-in link)`` for the Approve button of *operator* on *request*."""
     level = await web_sign_in_level()
-    if is_test_mode_robot(operator):
+    if robot_skips_sign_in(operator, request):
         return False, sign_in_url(return_to, level)
     ready = web_approval_sign_in_ready(
         operator,

@@ -885,7 +885,7 @@ def _force_import_connector_modules() -> None:
 
 @pytest.fixture(autouse=True)
 def _reset_sandbox_mode_flag() -> Iterator[None]:
-    """Start and end every test with sandbox mode off (#4622).
+    """Start and end every test with sandbox mode off (#4622), and no test mode banner.
 
     The flag is process state set once at boot
     (:func:`meho_backplane.sandbox_mode.set_sandbox_mode_active`). A test
@@ -894,10 +894,13 @@ def _reset_sandbox_mode_flag() -> Iterator[None]:
     stored mode of its own database, which is also reset here.
     """
     from meho_backplane.sandbox_mode import set_sandbox_mode_active
+    from meho_backplane.yolo_mode import set_yolo_banner_on
 
     set_sandbox_mode_active(False)
+    set_yolo_banner_on(False)
     yield
     set_sandbox_mode_active(False)
+    set_yolo_banner_on(False)
 
 
 @pytest.fixture(autouse=True)

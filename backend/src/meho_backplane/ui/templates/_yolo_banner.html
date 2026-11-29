@@ -1,0 +1,7 @@
+{#- Test mode (YOLO_MODE) banner: base.html and the standalone pages include it.
+    ``yolo_banner_on`` is set once at boot, so drawing a page reads no settings. #}
+{% if yolo_banner_on() %}
+<div class="alert alert-error rounded-none" role="alert" data-yolo-banner>
+  <span><strong>{{ test_mode_banner }}</strong></span>
+</div>
+{% endif %}

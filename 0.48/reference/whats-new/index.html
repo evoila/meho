@@ -2965,6 +2965,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#v0490-2026-11-29" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        v0.49.0 — 2026-11-29
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#v0480-2026-11-18" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3724,6 +3735,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#v0490-2026-11-29" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        v0.49.0 — 2026-11-29
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#v0480-2026-11-18" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4306,6 +4328,39 @@ which carries the full detail — every change, and the migration recipe
 for each breaking one.</p>
 <p>MEHO is under active development. Each release below links to its full
 notes.</p>
+<h2 id="v0490-2026-11-29"><a href="https://github.com/evoila/meho/releases/tag/v0.49.0">v0.49.0</a> — 2026-11-29<a class="headerlink" href="#v0490-2026-11-29" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>An interim release.</strong> It holds the changes since 0.48.0 (18
+  November): many fixes, new features behind switches that are off by
+  default, and the new fields with which an operation says what it does,
+  for example "deletes"
+  or "cannot be undone". The new policy model is not in this release: it
+  comes in release 0.50. Its first parts are here, behind the switch
+  <code>CUSTOM_POLICY</code>, off by default.</li>
+<li><strong>Some changes need no switch.</strong> More calls wait for a person, a Reader
+  is refused in more places, the four default roles arrive, and in sandbox
+  mode a service login's change of rights waits also with a standing
+  grant. Five changes need a step at the upgrade.</li>
+<li><strong>More calls wait for a person on every call.</strong> For example a credential
+  write, every <code>k8s.apply</code> and <code>k8s.exec</code>, Kubernetes labels, and a new
+  target made with a token or by an agent. No standing grant or run
+  approval covers them. Some cases still run at once, for example
+  <code>vault.kv.list</code>, a target that a person makes in the web console, and
+  <code>k8s.delete</code> under a delete grant in sandbox mode.</li>
+<li><strong>Four default roles.</strong> Reader, Operator, Admin and Platform Admin. MEHO
+  reads the old groups as the new roles. An admin can make a change of
+  rights alone in the web console, after a fresh sign-in, with limits that
+  the release notes name.</li>
+<li><strong>Block a person.</strong> A tenant admin blocks a person in their own tenant; a
+  platform admin can block a person in every tenant. Within about 5
+  seconds, MEHO refuses the person's requests in the tenant of the block.</li>
+<li><strong>More to use.</strong> An Azure Migrate import, a certificate sign-in for
+  Entra ID, <code>meho sensor run</code> to run a check once, a Settings file page in
+  the web console, and a key-pair login for runners.</li>
+<li><strong>Before the upgrade.</strong> Add the SSH login that MEHO uses for a BIND9
+  target to the group <code>bind</code>. Read the upgrade steps in the release notes:
+  20 database migrations, new head <code>0194</code>.</li>
+</ul>
 <h2 id="v0480-2026-11-18"><a href="https://github.com/evoila/meho/releases/tag/v0.48.0">v0.48.0</a> — 2026-11-18<a class="headerlink" href="#v0480-2026-11-18" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>MEHO says when a change of rights needs a second admin.</strong> When the

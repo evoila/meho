@@ -57,7 +57,9 @@ caller. It never puts the token into an answer or an error.
 
 `pyproject.toml` says which kit versions the package fits:
 `dependencies = ["meho-connector-kit>=1.0,<2"]`. The kit has its own
-version. It is not the MEHO release number.
+version. It is not the MEHO release number. A package that uses
+`effect` or `deletes` needs kit 1.9 or higher: set
+`meho-connector-kit>=1.9,<2` in `pyproject.toml`.
 
 - The first number goes up when a change can break a package: a name
   is removed, a function gets a new input that can be given by its place

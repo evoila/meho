@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""An operation from an imported API spec has no "hard to undo" and no "changes rights" mark.
+"""An operation from an imported API spec declares no facts of what a call does.
 
-Only the code of a typed operation sets ``hard_to_undo`` and
-``changes_rights``. An import of an API spec writes both as NULL: on a fresh
-import, on a re-import (also over a value stored on the row before) and on
-an import into one tenant. An import never changes a built-in typed row.
+Only the code of a typed operation sets ``hard_to_undo``,
+``changes_rights``, ``effect`` and ``deletes``. An import of an API spec
+writes all four as NULL: on a fresh import, on a re-import (also over a
+value stored on the row before) and on an import into one tenant. An import
+never changes a built-in typed row.
 
 The tests run the real import: :func:`parse_openapi` reads a small OpenAPI
 file and :func:`register_ingested_operations` writes the rows.
@@ -34,6 +35,9 @@ from tests.approval_table import register_all_descriptors
 
 #: ``(product, version, impl_id, op_id)``.
 RowKey = tuple[str, str, str, str]
+#: ``(hard_to_undo, changes_rights, effect, deletes)``.
+Marks = tuple[str | None, bool | None, str | None, bool | None]
+_NONE: Marks = (None, None, None, None)
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000007148")
 _SPEC_SOURCE = "widgets.yaml"
@@ -125,8 +129,12 @@ async def _rows(**where: Any) -> list[EndpointDescriptor]:
     return rows
 
 
-def _marks(rows: list[EndpointDescriptor]) -> dict[str, tuple[str | None, bool | None]]:
-    return {row.op_id: (row.hard_to_undo, row.changes_rights) for row in rows}
+def _row_marks(row: EndpointDescriptor) -> Marks:
+    return (row.hard_to_undo, row.changes_rights, row.effect, row.deletes)
+
+
+def _marks(rows: list[EndpointDescriptor]) -> dict[str, Marks]:
+    return {row.op_id: _row_marks(row) for row in rows}
 
 
 def _delete_signs(rows: list[EndpointDescriptor]) -> dict[str, str | None]:
@@ -149,7 +157,7 @@ async def test_an_import_and_a_re_import_write_no_mark(
         "GET:/widgets",
         "POST:/widgets",
     ]
-    assert set(_marks(fresh).values()) == {(None, None)}
+    assert set(_marks(fresh).values()) == {_NONE}
     fresh_signs = _delete_signs(fresh)
 
     # A value stored on the imported rows by hand.
@@ -157,12 +165,12 @@ async def test_an_import_and_a_re_import_write_no_mark(
         changed = await session.execute(
             update(EndpointDescriptor)
             .filter_by(**imported)
-            .values(hard_to_undo="overwrites", changes_rights=True)
+            .values(hard_to_undo="overwrites", changes_rights=True, effect="change", deletes=True)
         )
         await session.commit()
     assert changed.rowcount == 3
     marked = await _rows(**imported)
-    assert set(_marks(marked).values()) == {("overwrites", True)}
+    assert set(_marks(marked).values()) == {("overwrites", True, "change", True)}
     # With the switch on, the delete-sign check reads the stored value.
     assert _delete_signs(marked)["GET:/widgets"] is not None
     assert fresh_signs["GET:/widgets"] is None
@@ -170,13 +178,13 @@ async def test_an_import_and_a_re_import_write_no_mark(
     await _import(text, embedding, tenant_id=tenant_id, connector=_CONNECTOR)
     again = await _rows(**imported)
     assert [row.op_id for row in again] == [row.op_id for row in fresh]
-    assert set(_marks(again).values()) == {(None, None)}
+    assert set(_marks(again).values()) == {_NONE}
     assert _delete_signs(again) == fresh_signs
 
 
 @pytest.fixture
-def code_marks(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[RowKey, tuple[str | None, bool]]]:
-    """Run every registrar for real and note the two values each register call writes.
+def code_marks(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[RowKey, Marks]]:
+    """Run every registrar for real and note the four values each register call writes.
 
     The suite replays the rows of its first registration pass; that is off
     here, so each register call runs and passes the values of its
@@ -185,13 +193,18 @@ def code_marks(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[RowKey, tuple[s
     monkeypatch.delenv("MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS", raising=False)
     get_settings.cache_clear()
     clear_typed_op_snapshot()
-    noted: dict[RowKey, tuple[str | None, bool]] = {}
+    noted: dict[RowKey, Marks] = {}
     write = typed_register._register_in_session
 
     @functools.wraps(write)
     async def noted_write(*args: Any, **kwargs: Any) -> None:
         key = (kwargs["product"], kwargs["version"], kwargs["impl_id"], kwargs["op_id"])
-        noted[key] = (kwargs["hard_to_undo"], kwargs["changes_rights"])
+        noted[key] = (
+            kwargs["hard_to_undo"],
+            kwargs["changes_rights"],
+            kwargs["effect"],
+            kwargs["deletes"],
+        )
         await write(*args, **kwargs)
 
     monkeypatch.setattr(typed_register, "_register_in_session", noted_write)
@@ -210,7 +223,7 @@ def _all_fields(rows: list[EndpointDescriptor]) -> dict[RowKey, dict[str, Any]]:
 
 @pytest.mark.asyncio
 async def test_an_import_never_changes_a_built_in_row(
-    code_marks: dict[RowKey, tuple[str | None, bool]], embedding: AsyncMock
+    code_marks: dict[RowKey, Marks], embedding: AsyncMock
 ) -> None:
     built_in = [row for row in await register_all_descriptors() if row.source_kind != "ingested"]
     assert len(built_in) > 500
@@ -234,8 +247,8 @@ async def test_an_import_never_changes_a_built_in_row(
 
     imported = await _rows(source_kind="ingested")
     assert len(imported) == 12
-    assert set(_marks(imported).values()) == {(None, None)}
+    assert set(_marks(imported).values()) == {_NONE}
 
     after = [row for row in await _rows() if row.source_kind != "ingested"]
-    assert {_key(row): (row.hard_to_undo, row.changes_rights) for row in after} == code_marks
+    assert {_key(row): _row_marks(row) for row in after} == code_marks
     assert _all_fields(after) == before

@@ -66,7 +66,7 @@ Your package imports MEHO only through one module:
 import meho_connector_kit as kit
 ```
 
-The kit version this page describes: **1.8**.
+The kit version this page describes: **1.9**.
 
 The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
@@ -256,6 +256,18 @@ The inputs of `register_typed_operation`:
 
   MEHO stores both on the operation. Set them from what the call does,
   not from its name.
+- **Does a call read or change, and does it delete** (kit 1.9 or higher):
+  - `effect` is `"read"` or `"change"`. `read` means that with any
+    parameters the call changes nothing in the target system and nothing
+    in MEHO's stores. MEHO's own record of the call (audit row, stored
+    result, cache) does not count. Anything else is `change`. MEHO
+    refuses any other word.
+  - `deletes` is `True` when the call removes an object, an entry or a
+    membership, in the target system or in a MEHO store, and `False`
+    when it does not.
+
+  Both are optional: leave one out (`None`) and it is "not declared".
+  MEHO stores both on the operation. No rule of MEHO reads them yet.
 - **Texts for agents:** `summary`, `description`, `group_key`,
   `when_to_use` and `llm_instructions`. An agent picks your operation
   from these texts, so write them with care.

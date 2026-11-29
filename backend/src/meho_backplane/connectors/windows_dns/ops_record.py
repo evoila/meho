@@ -594,7 +594,7 @@ RECORD_OPS: tuple[WindowsDnsOp, ...] = (
         cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=False,
-        interrupts_service=False,
+        interrupts_service=True,
         hard_to_undo="deletes",
         llm_instructions=WINDOWS_DNS_RECORD_REMOVE_LLM_INSTRUCTIONS,
     ),

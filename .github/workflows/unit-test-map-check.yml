@@ -36,12 +36,11 @@ jobs:
     name: The nightly run made the unit test map
     # Only the nightly run makes the map: on its clock, or started by hand on
     # `main` (#7236). A pull request or merge queue run never does. A run
-    # started by hand on another branch is not checked: pull requests take
-    # only a map of a run on `main`.
+    # started by hand on another branch makes no map and is not checked. The
+    # step checks the branch, because `==` in an `if:` ignores case.
     if: >-
       github.event.workflow_run.event == 'schedule' ||
-      (github.event.workflow_run.event == 'workflow_dispatch' &&
-       github.event.workflow_run.head_branch == 'main')
+      github.event.workflow_run.event == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -52,8 +51,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -u -o pipefail
+          if [ "${RUN_EVENT}" != "schedule" ] && [ "${RUN_BRANCH}" != "main" ]; then
+            echo "Not a run on main (${RUN_BRANCH}): it makes no map, nothing to check."
+            exit 0
+          fi
           api="repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}"
           title="No unit test map"
           if ! count="$(gh api "${api}/artifacts?name=unit-test-map" --jq '[.artifacts[] | select(.expired == false)] | length')"; then

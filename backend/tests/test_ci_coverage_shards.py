@@ -424,7 +424,12 @@ def test_map_check_runs_after_every_nightly_ci_run() -> None:
 
 
 def _run_map_check(
-    tmp_path: Path, artifacts: list[dict[str, Any]] | None, jobs: list[dict[str, Any]]
+    tmp_path: Path,
+    artifacts: list[dict[str, Any]] | None,
+    jobs: list[dict[str, Any]],
+    *,
+    event: str = "schedule",
+    branch: str = "main",
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     """Run the real step of the alarm with a fake ``gh`` (None: the API call fails)."""
     bin_dir = tmp_path / "bin"
@@ -457,6 +462,8 @@ def _run_map_check(
         "GITHUB_STEP_SUMMARY": str(summary),
         "RUN_ID": "77",
         "RUN_URL": "https://github.com/example/repo/actions/runs/77",
+        "RUN_EVENT": event,
+        "RUN_BRANCH": branch,
     }
     run = subprocess.run(
         ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)],
@@ -477,24 +484,39 @@ _COVERAGE_JOBS_OF_A_RUN = [
 
 
 @pytest.mark.parametrize(
+    ("event", "started"),
+    [
+        ("schedule", True),
+        ("workflow_dispatch", True),
+        ("pull_request", False),
+        ("merge_group", False),
+    ],
+)
+def test_map_check_starts_after_the_nightly_run_and_a_run_by_hand(
+    event: str, started: bool
+) -> None:
+    condition = _load(_MAP_CHECK_YML)["jobs"]["check"]["if"]
+    context = {"github.event.workflow_run.event": event}
+    assert bool(_expression("${{ " + condition + " }}", context)) is started
+
+
+@needs_jq
+@pytest.mark.parametrize(
     ("event", "branch", "checked"),
     [
         ("schedule", "main", True),
         ("workflow_dispatch", "main", True),
+        ("workflow_dispatch", "Main", False),
         ("workflow_dispatch", "fix/x", False),
-        ("pull_request", "main", False),
-        ("merge_group", "gh-readonly-queue/main/pr-12-abc", False),
     ],
 )
-def test_map_check_checks_the_nightly_run_and_a_run_by_hand_on_main(
-    event: str, branch: str, checked: bool
+def test_map_check_checks_a_run_by_hand_only_on_main(
+    tmp_path: Path, event: str, branch: str, checked: bool
 ) -> None:
-    condition = _load(_MAP_CHECK_YML)["jobs"]["check"]["if"]
-    context = {
-        "github.event.workflow_run.event": event,
-        "github.event.workflow_run.head_branch": branch,
-    }
-    assert bool(_expression("${{ " + condition + " }}", context)) is checked
+    """The step compares the branch name exactly: `Main` is not `main`."""
+    run, _ = _run_map_check(tmp_path, [], _COVERAGE_JOBS_OF_A_RUN, event=event, branch=branch)
+    assert (run.returncode != 0) is checked, run.stdout + run.stderr
+    assert ("Not a run on main" in run.stdout) is not checked, run.stdout
 
 
 @needs_jq

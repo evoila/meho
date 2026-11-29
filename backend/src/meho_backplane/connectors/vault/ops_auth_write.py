@@ -376,7 +376,7 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": "vault.auth.userpass.write",
         "effect": "change",
-        "deletes": False,
+        "deletes": True,
         "cannot_be_undone": True,
         "runs_caller_code": False,
         "turns_off_safeguard": False,
@@ -464,10 +464,10 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": "vault.auth.approle.write",
         "effect": "change",
-        "deletes": False,
+        "deletes": True,
         "cannot_be_undone": True,
         "runs_caller_code": False,
-        "turns_off_safeguard": False,
+        "turns_off_safeguard": True,
         "interrupts_service": False,
         "handler": vault_auth_approle_write,
         "summary": "Create or update an AppRole's token/SecretID config.",

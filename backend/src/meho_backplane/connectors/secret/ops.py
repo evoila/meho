@@ -278,7 +278,7 @@ async def register_secret_broker_operations(
         impl_id="secret-broker",
         op_id="secret.move",
         effect="change",
-        deletes=False,
+        deletes=True,
         cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=False,

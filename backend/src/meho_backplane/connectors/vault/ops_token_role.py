@@ -208,10 +208,10 @@ TOKEN_ROLE_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": TOKEN_ROLE_OP_WRITE,
         "effect": "change",
-        "deletes": False,
+        "deletes": True,
         "cannot_be_undone": True,
         "runs_caller_code": False,
-        "turns_off_safeguard": False,
+        "turns_off_safeguard": True,
         "interrupts_service": False,
         "handler": vault_token_role_write,
         "group_key": "token",

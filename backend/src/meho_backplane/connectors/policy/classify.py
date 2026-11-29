@@ -376,7 +376,7 @@ async def register_policy_classify_operation(
         impl_id="policy-registry",
         op_id=POLICY_CLASSIFY_OP_ID,
         effect="change",
-        deletes=False,
+        deletes=True,
         cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=True,

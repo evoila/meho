@@ -425,7 +425,7 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
         "op_id": TOPOLOGY_CREATE_NODE_OP_ID,
         "effect": "change",
         "deletes": False,
-        "cannot_be_undone": False,
+        "cannot_be_undone": True,
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,

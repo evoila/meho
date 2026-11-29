@@ -1524,7 +1524,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": "vault.kv.put",
         "effect": "change",
-        "deletes": False,
+        "deletes": True,
         "cannot_be_undone": True,
         "runs_caller_code": False,
         "turns_off_safeguard": False,
@@ -1553,7 +1553,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": "vault.kv.patch",
         "effect": "change",
-        "deletes": False,
+        "deletes": True,
         "cannot_be_undone": True,
         "runs_caller_code": False,
         "turns_off_safeguard": False,

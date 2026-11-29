@@ -617,7 +617,7 @@ async def register_policy_op_edit_operations(
             # An edit replaces an earlier change of the same operation, and it
             # can take away the wait for approval.
             "change",
-            False,
+            True,
             True,
             False,
             True,

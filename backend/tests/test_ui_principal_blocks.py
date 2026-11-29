@@ -796,6 +796,29 @@ def test_block_form_from_another_origin_is_refused_and_writes_nothing(
         assert _block_rows() == [(_BLOCKED, str(_TENANT_A), "r")]
 
 
+def test_the_real_app_refuses_a_block_form_from_another_site_and_takes_it_from_its_own() -> None:
+    from meho_backplane.main import app
+
+    _tenants()
+    session, mock, csrf = _client()
+    form = _block_form(csrf, meho_tenant=str(_TENANT_A))
+    try:
+        client = TestClient(app, follow_redirects=False)
+        client.cookies.set(SESSION_COOKIE_NAME, str(session.session_id))
+        client.cookies.set(CSRF_COOKIE_NAME, csrf)
+        cross = client.post(_PAGE, data=form, headers={"Sec-Fetch-Site": "cross-site"})
+        rows_after = _block_rows()
+        own = client.post(_PAGE, data=form, headers={"Origin": "https://meho.test"})
+    finally:
+        mock.stop()
+    assert cross.status_code == 403, cross.text
+    assert cross.json() == {"detail": "csrf_token_invalid"}
+    assert cross.headers["x-csrf-rejection-reason"] == "other_origin"
+    assert rows_after == []
+    assert own.status_code == 303, own.text
+    assert _block_rows() == [(_BLOCKED, str(_TENANT_A), "r")]
+
+
 def test_unblock_form_from_another_origin_is_refused_and_removes_nothing() -> None:
     _tenants()
     _seed_blocks(("in-a", str(_TENANT_A), "reason a"))

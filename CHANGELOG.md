@@ -255,22 +255,20 @@ upgrade" first.
 - Plan a person to approve each call that always waits. No grant and no run
   approval needs to change. A grant with the verdict `deny` still refuses
   the call. An agent grant with the verdict `needs-approval` still lets the
-  agent ask for approval; with `AGENT_GRANT_REQUIRED` on, the agent needs
-  such a grant to ask at all. A standing grant of a service login, an agent
-  grant with the verdict `auto-execute` and a run approval do not let these
-  calls run at once: each one waits for a person. For a call of the same
-  operation that does not wait (for example `argocd.app.sync` without a
-  `revision`, a `linux.sysctl.write` of a plain key, a Kubernetes `/status`
-  or `/scale` write, or a read that does not wait), the grant or run
-  approval still covers the call. In sandbox mode a delete grant still
-  covers `k8s.delete`. To see what is affected, list the grants and run
-  approvals with `meho service-principals grants list --limit 500 --offset 0
-  --json`, `meho agent grant list --limit 500 --offset 0 --json`, `meho
-  approvals runs list --status approved --limit 500 --json` and `meho
-  approvals runs list --status pending --limit 500 --json`. Each list shows
-  100 rows by default. When a grant list holds 500 rows, run it again with
-  `--offset 500`, then `--offset 1000`, until a page holds fewer than 500
-  rows. For the run approvals, read the next page with `GET
+  agent ask for approval. With `AGENT_GRANT_REQUIRED` on, an agent needs a
+  matching grant to ask at all, so do not remove an agent's grants. A
+  standing grant of a service login, an agent grant with the verdict
+  `auto-execute` and a run approval do not let these calls run at once: each
+  one waits for a person. A grant still covers the calls of the same
+  operation that do not wait. In sandbox mode a delete grant still covers
+  `k8s.delete`. To see what is affected, list the grants and run approvals
+  with `meho service-principals grants list --limit 500 --offset 0 --json`,
+  `meho agent grant list --limit 500 --offset 0 --json`, `meho approvals
+  runs list --status approved --limit 500 --json` and `meho approvals runs
+  list --status pending --limit 500 --json`. Each list shows 100 rows by
+  default. When a grant list holds 500 rows, run it again with `--offset
+  500`, then `--offset 1000`, until a page holds fewer than 500 rows. For
+  the run approvals, read the next page with `GET
   /api/v1/service-principals/run-approvals?status=<status>&limit=500&offset=500`,
   and so on. A check that runs a call that must wait shows `unknown`. Remove
   such checks (#6648, #6656, #6741, #6752, #6756, #6757, #6779, #6780,
@@ -373,8 +371,10 @@ Five more new switches, also off by default, are named in other sections:
   approval_request_id)`: waiting, approved (with `extras.result_state`, or
   the stored result when it ran), or rejected, expired or withdrawn. The
   read runs nothing and writes one `approval.result` audit row. With
-  `MCP_REVEAL_FETCH` also on, the call for an approved secret reveal fetches
-  the value, not the state. A request of another login answers
+  `MCP_REVEAL_FETCH` also on, a call for an approved secret reveal fetches
+  the value, not the state: only the person who asked for the reveal gets
+  it, once, within the time limit of the fetch. An agent login gets
+  `reveal_agent_refused`. A request of another login answers
   `approval_request_not_found` (#6800).
 - With `KB_WIKI_INTERLEAVE` on, `search_knowledge` lists store hits and
   knowledge repo hits in turns: store 1, knowledge repo 1, store 2, and so
@@ -657,14 +657,16 @@ the start of this section.
   secret. The certificate probe of a pinned target dials only an address
   that passed the connect-time address check (#6690).
 - A write step of a multi-step operation uses the override rows of its
-  operation like a direct call, with the policy switches on or off. A step
-  that an override gives the approval flag waits for its own approval. The
+  operation like a direct call, with `POLICY_CLASSIFICATION` and
+  `POLICY_APPROVER_ROUTING` on or off. A step that an override gives the
+  approval flag waits for its own approval. With `CUSTOM_POLICY` on, the
   approval of the whole run covers a step that an override raised to
-  `dangerous` when the person who approved the run may approve `dangerous`;
-  otherwise the step waits for its own approval. A step that an override
-  raises to `destructive` is refused. An override that turns approval off
-  does not change a step. The step preview shows the same risk level and
-  approval flag as the run (#6700).
+  `dangerous` only when the person who approved the run may approve
+  `dangerous`; otherwise the step waits for its own approval. With the
+  switch off, the approval of the whole run covers such a step. A step that
+  an override raises to `destructive` is refused. An override that turns
+  approval off does not change a step. The step preview shows the same risk
+  level and approval flag as the run (#6700).
 - MEHO applies a settings file that turns on `run_approval_target_kinds` or
   turns off `announce_gate_enabled` only for a person in the web console. A
   call with a token gets 403 with a reason that names each such path, and

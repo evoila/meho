@@ -192,6 +192,10 @@ _PREVIEW_ON = (
     "preview_operation needs no approval. It sends a dry run to the cluster and shows for "
     "each document whether the apply creates it, changes it or is refused."
 )
+_NOT_CHECKED = (
+    "When the cluster gives no decision for a document, the preview marks it not_checked, "
+    "and that is not a decision about the manifest."
+)
 
 
 @pytest.mark.parametrize("preview_dry_run", [False, True])
@@ -205,12 +209,13 @@ async def test_the_preview_sentence_follows_the_preview_dry_run_switch(
     stored = (await _stored_ops(monkeypatch))["k8s.apply"]
     when_to_use = stored["llm_instructions"]["when_to_use"]
     if preview_dry_run:
-        assert _PREVIEW_ON in when_to_use
+        assert f"{_PREVIEW_ON} {_NOT_CHECKED}" in when_to_use
         assert _PREVIEW_OFF not in when_to_use
         assert not [t for t in _agent_texts(stored) if "does not contact the cluster" in t]
     else:
         assert _PREVIEW_OFF in when_to_use
         assert _PREVIEW_ON not in when_to_use
+        assert _NOT_CHECKED not in when_to_use
 
 
 @pytest.mark.parametrize("value", [None, "", "false", "0"])

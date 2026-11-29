@@ -24,7 +24,8 @@ follows the switch ``K8S_APPLY_PREVIEW_DRY_RUN`` (off by default):
   parameter shape;
 * on: ``preview_operation`` needs no approval. It sends a dry run to the
   cluster and shows for each document whether the apply creates it, changes
-  it or is refused.
+  it or is refused. A document with no decision of the cluster is marked
+  ``not_checked``.
 
 The text says to send all manifests of one deploy in one ``k8s.apply`` call,
 as one manifest text with the documents split by ``---``. No text tells the
@@ -59,7 +60,9 @@ _PREVIEW_SENTENCE_OFF = (
 )
 _PREVIEW_SENTENCE_ON = (
     "preview_operation needs no approval. It sends a dry run to the cluster and shows for "
-    "each document whether the apply creates it, changes it or is refused."
+    "each document whether the apply creates it, changes it or is refused. When the cluster "
+    "gives no decision for a document, the preview marks it not_checked, and that is not a "
+    "decision about the manifest."
 )
 _WHEN_TO_USE = (
     "Apply one or more manifests (replaces 'kubectl apply -f'). {preview} Send all manifests "

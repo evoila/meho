@@ -2858,7 +2858,8 @@ class Settings(BaseModel):
     #: contact the cluster and shows the manifest text that was sent. With it
     #: on, they say that the preview sends a dry run to the cluster and shows
     #: for each document whether the apply creates it, changes it or is
-    #: refused. A measurement turns on three switches:
+    #: refused, and that a document with no decision of the cluster is
+    #: ``not_checked``. A measurement turns on three switches:
     #: ``K8S_APPLY_ONE_APPROVAL_HINT``, ``OPERATION_CONTRACT_GUIDANCE`` and
     #: ``K8S_APPLY_PREVIEW_DRY_RUN``
     #: (:mod:`meho_backplane.connectors.kubernetes._apply_hint`). Off:

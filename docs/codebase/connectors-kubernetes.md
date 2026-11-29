@@ -1042,8 +1042,9 @@ It tells the agent:
     (`plan_shown` is false). It does not show what the apply will change on
     the cluster.
   - On: the preview sends a dry run to the cluster and shows for each
-    document whether the apply creates it, changes it or is refused. No text
-    of `k8s.apply` then says that the preview does not contact the cluster.
+    document whether the apply creates it, changes it or is refused. A
+    document with no decision of the cluster is marked `not_checked`; that is
+    not a decision about the manifest. No text of `k8s.apply` then says that the preview does not contact the cluster.
 - Send all manifests of one deploy in one `k8s.apply` call, as one manifest
   text with the documents split by `---`, in the order they must exist. The
   call applies them in that order.

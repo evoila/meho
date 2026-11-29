@@ -426,7 +426,7 @@ The older records keep their text. Each one should get one status line at the to
 - [governed-delete-operations.md](governed-delete-operations.md): a delete is `dangerous`; only a delete that cannot be undone is `destructive`. The `destructive` level keeps its preview and its approval by an Admin.
 - [2026-11-09-configurable-policy.md](2026-11-09-configurable-policy.md): its floors that read single facts give way to the floor of decision 3, and its switches go away.
 - [login-role-groups.md](login-role-groups.md): which login groups give which role (`JWT_ROLE_GROUPS`) becomes a platform setting and a dangerous setting (decision 11). The self-approval rule of MEHO-SA-Operators goes: an Operator approves their own request up to `dangerous`.
-- [2026-10-28-tenant-groups-stay-dangerous.md](2026-10-28-tenant-groups-stay-dangerous.md): the four group operations stay `dangerous`, now by their attributes. The self-approval switch is removed. Who approves follows the one approve rule and the role rules of decision 4.
+- [2026-10-28-tenant-groups-stay-dangerous.md](2026-10-28-tenant-groups-stay-dangerous.md): the four group operations get their level from their attributes: at least `dangerous`, because they change rights (decision 1). The self-approval switch is removed. Who approves follows the one approve rule and the role rules of decision 4.
 
 ## Not decided here
 

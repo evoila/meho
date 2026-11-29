@@ -110,11 +110,10 @@ def build_connector_scope_ambiguous_detail(
 ) -> dict[str, Any]:
     """Structured detail for :class:`AmbiguousConnectorScopeError` (G0.26-T1 #1801).
 
-    Emitted by the ``GET /api/v1/connectors/{id}/review`` and
-    ``POST /api/v1/connectors/{id}/enable-reads`` routes (and their MCP
-    siblings, via the shared service resolver) when a ``connector_id``
-    maps to **both** a tenant-curated row and a built-in row, so neither
-    the read nor the write path can pick one without guessing. Carried
+    Emitted by the ``GET /api/v1/connectors/{id}/review`` route (and the
+    MCP tool ``meho_connector_review``, via the shared service resolver)
+    when a ``connector_id`` maps to **both** a tenant-curated row and a
+    built-in row, so the review cannot pick one without guessing. Carried
     as a ``409 Conflict`` rather than a ``404`` (the label resolves —
     just to more than one row) or a silent pick.
 

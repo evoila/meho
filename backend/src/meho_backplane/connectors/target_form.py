@@ -25,6 +25,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+import structlog
+
 if TYPE_CHECKING:
     from meho_backplane.connectors.profile import AuthSpec
 
@@ -38,6 +40,8 @@ __all__ = [
     "check_connector_declaration",
     "credential_ways_from_auth",
 ]
+
+_log = structlog.get_logger(__name__)
 
 #: Same rule as the names in a secret field map: 1 to 200 characters.
 MAX_NAME_LENGTH = 200
@@ -165,19 +169,35 @@ def check_connector_declaration(cls: type) -> None:
 _PLAIN_FIELD_NAMES: frozenset[str] = frozenset({"username", "client_id"})
 
 
-def credential_ways_from_auth(auth: AuthSpec) -> tuple[CredentialWay, ...]:
+def credential_ways_from_auth(auth: AuthSpec) -> tuple[CredentialWay, ...] | None:
     """The one way to log in that a profile's auth block names.
 
-    The fields are exactly ``auth.secret_fields``, in the same order. The way
-    key is the name of the auth scheme. A profiled connector has no other way.
+    The fields are ``auth.secret_fields``, in the same order, each name once.
+    The way key is the name of the auth scheme. A profiled connector has no
+    other way. A ``static_header`` field is the token, so it is always hidden.
+    When a name is blank or too long, this logs one warning and gives
+    ``None`` ("not declared"), so a saved profile never stops the start.
     """
+    names = tuple(dict.fromkeys(auth.secret_fields))
+    if any(_bad_name(name) for name in names):
+        _log.warning(
+            "profile_credential_way_not_declared",
+            scheme=auth.scheme,
+            reason=f"a secret field name is blank or longer than {MAX_NAME_LENGTH} characters",
+        )
+        return None
+    always_hidden = auth.scheme == "static_header"
     return (
         CredentialWay(
             key=auth.scheme,
             label=f"Login ({auth.scheme})",
             fields=tuple(
-                CredentialField(name=name, label=name, hidden=name not in _PLAIN_FIELD_NAMES)
-                for name in auth.secret_fields
+                CredentialField(
+                    name=name,
+                    label=name,
+                    hidden=always_hidden or name not in _PLAIN_FIELD_NAMES,
+                )
+                for name in names
             ),
         ),
     )

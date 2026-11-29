@@ -141,7 +141,15 @@ A connector made from a profile (`ProfiledRestConnector`) has no class file. The
 class is made at start by `synthesise_profiled_class`, and it gets one way to log
 in from the profile: `credential_ways_from_auth` in `connectors/target_form.py`
 turns `auth.secret_fields` into the fields of that way, with the auth scheme as
-the way key. It declares no test read: the start check accepts only a read that a
+the way key. Two cases never stop the start:
+
+- A name listed twice in `auth.secret_fields` becomes one field (the first one).
+- A name that is blank or longer than 200 characters leaves the class "not
+  declared" (`credential_ways` is `None`), and the start logs one warning.
+
+The field of a `static_header` login is the token, so it is always hidden,
+whatever its name. For the other schemes, `username` and `client_id` are shown
+as plain text. It declares no test read: the start check accepts only a read that a
 registrar of the connector writes, and an imported API read is not one. A bare
 generic connector (`GenericRestConnector`) stays not declared.
 

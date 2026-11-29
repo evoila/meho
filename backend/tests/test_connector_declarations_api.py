@@ -27,12 +27,14 @@ import pytest
 import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from structlog.testing import capture_logs
 
 from meho_backplane.api.v1.connectors_target_form import router
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors import registry as connector_registry
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.profile import ExecutionProfile
+from meho_backplane.connectors.target_form import check_connector_declaration
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations import typed_register
 from meho_backplane.operations.connector_declaration_check import registered_connector_classes
@@ -263,6 +265,57 @@ def test_a_profiled_connector_with_other_fields_follows_its_profile() -> None:
     (way,) = cls.credential_ways or ()
     assert tuple(f.name for f in way.fields) == ("username", "password")
     assert [f.hidden for f in way.fields] == [False, True]
+
+
+def _profile_with_auth(auth: dict[str, Any]) -> ExecutionProfile:
+    return ExecutionProfile.model_validate(
+        {
+            "product": "demo",
+            "version": "1.0.0",
+            "auth": auth,
+            "fingerprint": {"path": "/version", "authenticated": False, "version_key": "v"},
+            "probe": "delegate",
+            "pagination": {"strategy": "none", "items_key": "items"},
+        }
+    )
+
+
+def test_a_saved_profile_with_a_repeated_or_bad_field_name_never_stops_the_start() -> None:
+    repeated = synthesise_profiled_class(
+        product="demo",
+        version="1.0.0",
+        impl_id="demo-rest",
+        profile=_profile_with_auth({"scheme": "basic", "secret_fields": ["token", "token"]}),
+    )
+    check_connector_declaration(repeated)
+    (way,) = repeated.credential_ways or ()
+    assert tuple(f.name for f in way.fields) == ("token",)
+
+    with capture_logs() as logs:
+        too_long = synthesise_profiled_class(
+            product="demo",
+            version="1.0.0",
+            impl_id="demo-rest",
+            profile=_profile_with_auth({"scheme": "basic", "secret_fields": ["x" * 201]}),
+        )
+    assert too_long.credential_ways is None
+    check_connector_declaration(too_long)
+    warnings = [e for e in logs if e["event"] == "profile_credential_way_not_declared"]
+    assert len(warnings) == 1
+    assert warnings[0]["scheme"] == "basic"
+
+
+def test_the_field_of_a_static_header_login_is_always_hidden() -> None:
+    cls = synthesise_profiled_class(
+        product="demo",
+        version="1.0.0",
+        impl_id="demo-rest",
+        profile=_profile_with_auth(
+            {"scheme": "static_header", "secret_fields": ["client_id"], "value_kind": "bearer"}
+        ),
+    )
+    (way,) = cls.credential_ways or ()
+    assert [(f.name, f.hidden) for f in way.fields] == [("client_id", True)]
 
 
 def test_a_bare_generic_connector_stays_not_declared() -> None:

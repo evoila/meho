@@ -2234,19 +2234,12 @@ type ApprovalSignInStatusState string
 // “rights_change_admins“ is the number of tenant admins and platform
 // admins of the caller's tenant together
 // (:mod:`meho_backplane.auth.tenant_admins`), or “None“ when MEHO cannot
-// count them. “rights_change_platform_admins“ is the number of platform
-// admins among them, or “None“ when MEHO cannot count them. Only a
-// platform admin approves a change of rights in MEHO's own login realm, and
-// never the person who asked with a token, so with fewer than two some
-// changes cannot be approved. “GET /api/v1/health“ reports it; the
-// “meho_status“ tool of an MCP session and of a hosted agent leaves it
-// out (:func:`agent_health_payload`).
+// count them.
 type ApprovalsStatus struct {
-	Custody                    string `json:"custody"`
-	DelegatedDecisionPosture   string `json:"delegated_decision_posture"`
-	EffectivePosture           string `json:"effective_posture"`
-	RightsChangeAdmins         *int   `json:"rights_change_admins"`
-	RightsChangePlatformAdmins *int   `json:"rights_change_platform_admins"`
+	Custody                  string `json:"custody"`
+	DelegatedDecisionPosture string `json:"delegated_decision_posture"`
+	EffectivePosture         string `json:"effective_posture"`
+	RightsChangeAdmins       *int   `json:"rights_change_admins"`
 
 	// SignIn The state of the approval sign-in flow and its binding (#6280).
 	SignIn             *ApprovalSignInStatus `json:"sign_in,omitempty"`
@@ -7375,13 +7368,7 @@ type HealthResponse struct {
 	// ``rights_change_admins`` is the number of tenant admins and platform
 	// admins of the caller's tenant together
 	// (:mod:`meho_backplane.auth.tenant_admins`), or ``None`` when MEHO cannot
-	// count them. ``rights_change_platform_admins`` is the number of platform
-	// admins among them, or ``None`` when MEHO cannot count them. Only a
-	// platform admin approves a change of rights in MEHO's own login realm, and
-	// never the person who asked with a token, so with fewer than two some
-	// changes cannot be approved. ``GET /api/v1/health`` reports it; the
-	// ``meho_status`` tool of an MCP session and of a hosted agent leaves it
-	// out (:func:`agent_health_payload`).
+	// count them.
 	Approvals         *ApprovalsStatus    `json:"approvals,omitempty"`
 	ConnectorPackages *[]ConnectorPackage `json:"connector_packages,omitempty"`
 

@@ -1884,19 +1884,13 @@ there.
   the parked hint. The web console shows it in the waiting answer of the
   Keycloak pages, the operation run window, and the classify page.
 - `/api/v1/health` and `meho_status` report the number of tenant admins and
-  platform admins together in `approvals.rights_change_admins`.
-  `/api/v1/health` also reports the platform admins on their own in
-  `approvals.rights_change_platform_admins`; `meho_status` leaves that field
-  out, in an MCP session and for a hosted agent (`agent_health_payload` in
-  `api/v1/health.py`). A group member with no id makes both numbers not
-  known. `meho doctor` shows the line "second admin" from the platform admin
-  number. For no platform admin or one it warns "This tenant has no platform
-  admin." or "This tenant has only one platform admin.", followed by "Some
-  changes of rights in MEHO's own login realm need a platform admin other
-  than the person who asked." Its fix says "add a platform admin other than
-  the person who asks (in MEHO-Platform-Admins)" with the guide link. Two or
-  more platform admins give an ok line. When the count is not known or the
-  backplane is older, there is no line.
+  platform admins together in `approvals.rights_change_admins`. `meho doctor`
+  shows the line "second admin". For one admin it warns "This tenant has only
+  one admin. Some changes of rights in MEHO's own login realm need a platform
+  admin other than the person who asked." Its fix says "add a second platform
+  admin in Keycloak (in MEHO-Platform-Admins)" with the guide link. Two or
+  more admins give an ok line. When the count is not known or the backplane
+  is older, there is no line.
 - The fix of the `meho doctor` line "approval sign-in" says who runs
   `keycloak.authflow.ensure_approval_flow`: a platform admin in the web
   console runs it at once; asked with a token, it waits and a second

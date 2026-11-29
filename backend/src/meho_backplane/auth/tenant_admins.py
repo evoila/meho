@@ -15,9 +15,9 @@ the tenant can approve it. In every other realm, the person who asked
 approves the change in the web console, so it needs no other admin.
 
 In MEHO's own login realm, in ``master`` and in the target's admin realm,
-only a platform admin approves a change of rights. So the note and the
-doctor line count the platform admins on their own
-(:func:`platform_admin_ids`), next to all admins (:func:`tenant_admin_ids`).
+only a platform admin approves a change of rights. So the note counts the
+platform admins on their own (:func:`platform_admin_ids`), next to all admins
+(:func:`tenant_admin_ids`).
 
 MEHO stores no list of people. :func:`tenant_admin_ids` reads them from
 MEHO's own sign-in realm with the backplane's Keycloak admin client
@@ -49,11 +49,9 @@ The answer is ``None`` ("not known") when MEHO cannot count:
   asked is the only admin shows only for a change in MEHO's own login
   realm, in ``master`` or in the target's admin realm, or where MEHO could
   not make sure that it is not;
-* the doctor line of ``meho doctor``
-  (``approvals.rights_change_platform_admins`` in ``/api/v1/health``), which
-  warns when the tenant has no platform admin or only one, because some
-  changes of rights in that realm need a platform admin other than the
-  person who asked.
+* the doctor line of ``meho doctor`` (``approvals.rights_change_admins`` in
+  ``/api/v1/health``), which warns that some changes of rights in that realm
+  need a platform admin other than the person who asked.
 
 An answer is kept for :data:`_KEEP_S` seconds per tenant (a failed read for
 :data:`_KEEP_FAILED_S` seconds), so the health answer, which is called

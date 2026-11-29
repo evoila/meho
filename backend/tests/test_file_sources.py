@@ -513,6 +513,23 @@ async def test_a_file_under_a_folder_the_client_encodes_is_fetched(
     assert seen == ["https://files.example.com/caf%C3%A9/report"]
 
 
+def test_a_setting_the_client_cannot_write_is_a_bad_source() -> None:
+    with pytest.raises(FileSourceError) as caught:
+        file_sources_from_map({"files": BASE, "other": "https://files.example.com/a\ud800"})
+    assert caught.value.rule == "bad_source"
+    assert caught.value.__cause__ is None
+
+
+def test_an_address_the_client_cannot_write_is_refused_by_name() -> None:
+    needle = "needle-value"
+    with pytest.raises(FileSourceError) as caught:
+        resolve_file_source(f"{BASE}/{needle}\ud800.iso", SOURCES)
+    assert caught.value.rule == "path_undecodable"
+    text = "".join(traceback.format_exception(caught.value))
+    assert needle not in text
+    assert "UnicodeEncodeError" not in text
+
+
 async def test_kit_transport_checks_each_request_before_it_connects() -> None:
     """The public transport refuses a request outside the source before any connection."""
     public = kit.file_sources_from_map({"a": "https://192.0.2.10/files"})[0]

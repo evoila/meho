@@ -196,6 +196,7 @@ def _parse_base(name: str, address: str, *, private_network_allowed: bool) -> Fi
             raise FileSourceError("bad_source")
         prefix = parts.path.rstrip("/")
         _check_path(prefix)
+        _client_spelling(prefix)
     except FileSourceError:
         raise FileSourceError("bad_source") from None
     if not isinstance(name, str) or not name:
@@ -308,7 +309,7 @@ def _client_spelling(path: str) -> str:
         return path
     try:
         return httpx.URL(f"https://host{path}").raw_path.decode("ascii")
-    except httpx.InvalidURL:
+    except (httpx.InvalidURL, UnicodeError):
         raise FileSourceError("path_undecodable") from None
 
 

@@ -369,6 +369,19 @@ The integration suite asserts byte-identical-tree rollback via
 `find /etc/bind -type f | xargs sha256sum | sha256sum` before / after
 each failure scenario (checkzone-fail + verify-fail both covered).
 
+### Reads as the SSH login, without sudo
+
+These reads run as the SSH login, without sudo:
+`bind9.config.show` (`realpath`, then `cat`); `bind9.zone.list`
+(`named-checkconf -p`); `bind9.zone.read` (`named-checkconf -p`, then
+`cat`); the zone lookup of `bind9.record.add`, `bind9.record.remove`
+and `bind9.record.delete` (`named-checkconf -p`); the preview of
+`bind9.record.delete` (`cat`); the topology read (`named-checkconf
+-p`, then `cat` of each zone file); and the health check
+(`named-checkconf -p`). A file that MEHO creates has mode 640 and owner
+`root:bind`, so these reads need the SSH login to be in the group
+`bind`.
+
 ### Two writes at the same time
 
 Zone writes on one server never overlap, and a write never lands on a
@@ -703,7 +716,8 @@ builder: `_shared/dns_topology.py`) puts the A, AAAA and CNAME records on
 the topology map. It runs the reads of `bind9.zone.list` and
 `bind9.zone.read` (`named-checkconf -p`, then `cat` of each zone file)
 with their parsers, not the operations, so no result limit shortens a
-zone. Only reads run; no sudo.
+zone. Only reads run; no sudo (see
+[Reads as the SSH login, without sudo](#reads-as-the-ssh-login-without-sudo)).
 
 - **Zones.** Type `master` / `primary` / `slave` / `secondary` with a
   `file`, not reverse (`in-addr.arpa`, `ip6.arpa`). Each view is read

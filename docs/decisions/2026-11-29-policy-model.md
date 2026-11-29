@@ -3,7 +3,7 @@
 **Status:** Proposed, waits for the owner's word. The project owner decided these points on 28 and 29 November 2026. This record becomes the decision when the owner merges its pull request.
 **Date:** 2026-11-29
 **Initiatives:** [#7283](https://github.com/evoila/meho/issues/7283) (operations declare their attributes), [#7321](https://github.com/evoila/meho/issues/7321) (one decision for every call), [#7322](https://github.com/evoila/meho/issues/7322) (prove that the build equals the plan).
-**Replaces:** [2026-11-25-custom-policy-model.md](2026-11-25-custom-policy-model.md) and [sandbox-mode.md](sandbox-mode.md). **Changes:** [approval-groups-and-self-approval.md](approval-groups-and-self-approval.md), [2026-11-18-four-default-roles.md](2026-11-18-four-default-roles.md) and three more records. See "This record replaces" below.
+**Replaces:** [2026-11-25-custom-policy-model.md](2026-11-25-custom-policy-model.md) and [sandbox-mode.md](sandbox-mode.md). **Changes:** [approval-groups-and-self-approval.md](approval-groups-and-self-approval.md), [2026-11-18-four-default-roles.md](2026-11-18-four-default-roles.md) and more records. See "This record replaces" below.
 
 Most of this record is not built yet. Where it says "MEHO will", the code does not do it today.
 
@@ -131,7 +131,7 @@ Two things decide a call: the risk level of the operation and who calls. Every i
 | `dangerous` | set by the admin; default: waits for a person | set by the admin; default: waits for a person | set by the admin; default: waits for a person |
 | `destructive` | waits | waits (fixed rule) | waits (fixed rule) |
 
-- A rule for one operation or one kind of operation comes first. An example is the rule for knowledge writes (decision 10). The grid is the default where no such rule applies.
+- The knowledge-write rule of decision 10 comes before the grid. For every other call, the grid decides.
 - What is `safe`, every caller may run. This includes agents.
 - Custom policy becomes the standard way of working. It ships with no switch.
 - Refusals come from the role, not from this grid. For example, a Reader may not run a change.
@@ -194,7 +194,7 @@ Role rules say who may decide: only an Admin for a change of rights inside MEHO,
 - The approval covers exactly the steps the person was shown. Nothing more.
 - Every way a call comes in goes through one decision and gets the same answer: a single call, a step of a multi-step run, a child call, a preview, and a run after approval.
 - The wait before a secret value is shown follows from the level alone.
-- When an approved call goes on after approval, MEHO checks the caller's rights again. An approval covers the call. It does not give back a right that the caller lost.
+- As in release 0.49, MEHO checks the caller's rights again when the call resumes. An approval covers the call. It does not give back a right that the caller lost.
 - Separate checks for a step and for a child call go away.
 
 ### 6. What an admin can change
@@ -305,7 +305,7 @@ MEHO reads 319 install variables today. A check of every one sorted them into 28
 
 - **Which login groups give which role** (`JWT_ROLE_GROUPS`) becomes a platform setting, in the release after the policy core. It is a dangerous setting: a platform admin changes it on the running system, with a fresh sign-in and an audit row.
 - **The most secrets one folder call may touch** (`VAULT_KV_FOLDER_MAX_KEYS`) becomes a platform setting. It is a dangerous setting.
-- **Four lists of what calls may reach** become platform settings: mail addresses (`MAIL_RECIPIENT_ALLOWLIST`), addresses for network checks (`MEHO_NETDIAG_PROBE_ALLOWLIST`), inside addresses of targets (`MEHO_TARGET_SSRF_ALLOWLIST`) and Linux folders (`LINUX_DIR_LIST_ROOTS`). All four are dangerous settings.
+- **Four lists of what calls may reach** become platform settings: mail addresses (`MAIL_RECIPIENT_ALLOWLIST`), addresses for network checks (`MEHO_NETDIAG_PROBE_ALLOWLIST`), the list of inside addresses that a target may have, and Linux folders (`LINUX_DIR_LIST_ROOTS`). All four are dangerous settings.
 - **Values for single tenants** move into each tenant's row on the running system. Those that let a tenant reach or read more are dangerous settings.
 - **How long data is kept** becomes one platform setting with three levels: short, normal (today's values) or long. It replaces 10 variables, and it also turns request counting on.
 - The knowledge clean-up on or off, how long the same alarm mail waits, and which agent looks into a red check become tenant settings.
@@ -420,7 +420,7 @@ The older records keep their text. Each one should get one status line at the to
   - "a call that reads, writes or makes a credential always waits". Now a credential gives `dangerous`, which an admin may let agents run at once.
   - "the emergency self-approval switch stays exactly as it is". Now the switch is removed.
 
-### Three more records that this record changes
+### More records that this record changes
 
 - [2026-11-02-github-ticket-writes-are-safe.md](2026-11-02-github-ticket-writes-are-safe.md): the GitHub ticket writes become `caution`, with the other "safe writes".
 - [governed-delete-operations.md](governed-delete-operations.md): a delete is `dangerous`; only a delete that cannot be undone is `destructive`. The `destructive` level keeps its preview and its approval by an Admin.

@@ -345,6 +345,12 @@ WORKLOAD_SET_OPS: tuple[KubernetesOp, ...] = (
         tags=("read-only", "workload", "inventory"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=K8S_WORKLOAD_LIST_LLM_INSTRUCTIONS,
     ),
 )

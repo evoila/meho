@@ -41,12 +41,14 @@ Each `AuditEntry` carries the forensic fields you filter and pivot on:
 | `op_id` / `op_class` | the operation and its sensitivity class |
 | `result_status` | `ok` / `error` / `denied`; `pending` when the run stopped to wait for approval (the row stays `pending` after the decision); or `withdrawn` when the sender took its approval request back (the operation never ran) |
 | `policy_decision` | the gate verdict: `auto-execute`, `needs-approval`, or `deny` |
+| `policy_rule` | the rule behind the verdict, as `<source>:<rule id>`, for example `floor:destructive_waits`. With `CUSTOM_POLICY` on, it names the rule that decided. When the policy evaluator gave another answer, it is `gate:<verdict>` (`run`, `wait` or `deny`), and `payload.policy_rule_shadow` holds the evaluator's rule. With `CUSTOM_POLICY` off, it is filled only while `POLICY_ENGINE_SHADOW` is on, and then ends with `(shadow)`: the evaluator matched the rule, but it did not decide. All rule ids: [`docs/codebase/policy-evaluator.md`](https://github.com/evoila/meho/blob/main/docs/codebase/policy-evaluator.md#the-rule-ids-on-the-audit-row) |
 | `agent_session_id` | the originating agent's MCP session id — the key for session tracing |
 | `parent_audit_id` | the id of the row that caused this one. An approval's decision row and run row point at the approval request row. |
 | `work_ref` | an external change-ticket reference, when one was stamped |
 | `event_class` | what kind of record it is: `operation_execution`, `policy_decision`, `approval_decision`, `security_event`, `config_change` (an operator changed the settings of an operation or group, for example turned it on or off for one tenant; it did not run), or `legacy_request` (every row from before this field existed) |
 | `sandbox_mode` | `true` when MEHO ran in sandbox mode when it wrote the row, else `false` |
 | `actor_sub` / `actor_name` | the agent that acted for the person in `principal_sub`, in an agent run the person started (`agent:<name>`, and the name alone); empty when nobody acted for another login |
+| `caller_kind` | the kind of caller, written only while `CUSTOM_POLICY` is on: `person` (the web console), `personal_agent` (a person's token: the command line, REST or MCP), `service_agent` (an agent or service login, and every hosted or scheduled agent run), `runner`, or `system` (MEHO's own work). A `personal_agent` row also has `payload.caller`: the login client (`azp`) and the `tool` name that an MCP client reports about itself (empty outside MCP). The row of a call that runs after an approval names the kind of who runs it, the same login as `principal_sub`. The answer has no `caller_kind` field for a row without a kind (an older row, or the switch was off) |
 | `method` / `path` / `status_code` / `duration_ms` / `payload` | the request particulars. A refused call keeps why under `payload.error`: a `reason_code` (for example `agent_grant_denied` or `role_insufficient`) and a short `reason` text |
 
 ## The filter surface
@@ -68,7 +70,7 @@ substrate.
 (part of the user id or of the name; case does not matter), `op_id`
 (glob, e.g. `vault.*`), `op_class` (`read` / `write` /
 `credential_read` / `credential_write` / `credential_mint` /
-`audit_query` / `approval` / `checks` / `other`), `result_status`,
+`credential_use` / `audit_query` / `approval` / `checks` / `other`), `result_status`,
 `since` / `until` (ISO-8601 **or** shorthand: `30m`, `24h`, `7d`, `2w`),
 `audit_id`, `parent_audit_id`, `agent_session_id`, `work_ref`, `limit` (default 100, max
 1000), and `cursor`. Calling it with **no** filters returns the most

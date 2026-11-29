@@ -121,6 +121,7 @@ const (
 	BroadcastAnnounceRequestPlannedOpClassAuditQuery      BroadcastAnnounceRequestPlannedOpClass = "audit_query"
 	BroadcastAnnounceRequestPlannedOpClassCredentialMint  BroadcastAnnounceRequestPlannedOpClass = "credential_mint"
 	BroadcastAnnounceRequestPlannedOpClassCredentialRead  BroadcastAnnounceRequestPlannedOpClass = "credential_read"
+	BroadcastAnnounceRequestPlannedOpClassCredentialUse   BroadcastAnnounceRequestPlannedOpClass = "credential_use"
 	BroadcastAnnounceRequestPlannedOpClassCredentialWrite BroadcastAnnounceRequestPlannedOpClass = "credential_write"
 	BroadcastAnnounceRequestPlannedOpClassOther           BroadcastAnnounceRequestPlannedOpClass = "other"
 	BroadcastAnnounceRequestPlannedOpClassRead            BroadcastAnnounceRequestPlannedOpClass = "read"
@@ -159,6 +160,24 @@ const (
 	CapabilityKindConsolePanel   CapabilityKind = "console_panel"
 	CapabilityKindEventKind      CapabilityKind = "event_kind"
 	CapabilityKindMetaToolFamily CapabilityKind = "meta_tool_family"
+)
+
+// Defines values for CarryOverDryRunScope.
+const (
+	CarryOverDryRunScopeInstall CarryOverDryRunScope = "install"
+	CarryOverDryRunScopeTenant  CarryOverDryRunScope = "tenant"
+)
+
+// Defines values for CarryOverSettingScope.
+const (
+	CarryOverSettingScopeInstall CarryOverSettingScope = "install"
+	CarryOverSettingScopeTenant  CarryOverSettingScope = "tenant"
+)
+
+// Defines values for CarryOverSettingSource.
+const (
+	CarryOverSettingSourceOverride   CarryOverSettingSource = "override"
+	CarryOverSettingSourcePolicyFile CarryOverSettingSource = "policy_file"
 )
 
 // Defines values for CheckSourceKind.
@@ -1081,6 +1100,12 @@ const (
 const (
 	ListKbApiV1KbGetParamsOrderNewest ListKbApiV1KbGetParamsOrder = "newest"
 	ListKbApiV1KbGetParamsOrderSlug   ListKbApiV1KbGetParamsOrder = "slug"
+)
+
+// Defines values for CarryOverApiV1PolicyCarryOverDryRunGetParamsScope.
+const (
+	CarryOverApiV1PolicyCarryOverDryRunGetParamsScopeInstall CarryOverApiV1PolicyCarryOverDryRunGetParamsScope = "install"
+	CarryOverApiV1PolicyCarryOverDryRunGetParamsScopeTenant  CarryOverApiV1PolicyCarryOverDryRunGetParamsScope = "tenant"
 )
 
 // Defines values for ExportApiV1PolicyExportGetParamsScope.
@@ -2420,6 +2445,8 @@ type AuditClassCountsRequest struct {
 //     “None“ when nobody acted for another login.
 //   - “actor_name“ — the agent's name, read from “actor_sub“
 //     (“agent:<name>“). “None“ when “actor_sub“ is not of that form.
+//   - “caller_kind“ ← “audit_log.caller_kind“ (the kind of caller,
+//     “CUSTOM_POLICY“). Left out of the answer when the row has none.
 //   - “broadcast_event_id“ — v0.2 placeholder, always None (FK direction
 //     is reversed: “BroadcastEvent.audit_id“ points at the audit row).
 type AuditEntry struct {
@@ -2427,6 +2454,7 @@ type AuditEntry struct {
 	ActorSub         *string                `json:"actor_sub"`
 	AgentSessionId   *openapi_types.UUID    `json:"agent_session_id"`
 	BroadcastEventId *openapi_types.UUID    `json:"broadcast_event_id"`
+	CallerKind       *string                `json:"caller_kind"`
 	DurationMs       *string                `json:"duration_ms"`
 	EventClass       string                 `json:"event_class"`
 	Id               openapi_types.UUID     `json:"id"`
@@ -2463,6 +2491,7 @@ type AuditEntryDetail struct {
 	ActorSub         *string                `json:"actor_sub"`
 	AgentSessionId   *openapi_types.UUID    `json:"agent_session_id"`
 	BroadcastEventId *openapi_types.UUID    `json:"broadcast_event_id"`
+	CallerKind       *string                `json:"caller_kind"`
 	DurationMs       *string                `json:"duration_ms"`
 	EventClass       string                 `json:"event_class"`
 	Id               openapi_types.UUID     `json:"id"`
@@ -2910,6 +2939,12 @@ type BodyApprovalsInOrderRunUiApprovalsInOrderPost struct {
 	Reason    *string   `json:"reason,omitempty"`
 	StepId    *[]string `json:"step_id,omitempty"`
 	WorkRef   string    `json:"work_ref"`
+}
+
+// BodyBlockPersonUiBlockedPeoplePost defines model for Body_block_person_ui_blocked_people_post.
+type BodyBlockPersonUiBlockedPeoplePost struct {
+	Reason *string `json:"reason,omitempty"`
+	Sub    *string `json:"sub,omitempty"`
 }
 
 // BodyBulkImportUiTopologyEdgesBulkPost defines model for Body_bulk_import_ui_topology_edges_bulk_post.
@@ -4105,6 +4140,13 @@ type BodyUiSchedulerValidateCronUiSchedulerValidateCronPost struct {
 	Timezone   *string           `json:"timezone,omitempty"`
 }
 
+// BodyUnblockPersonUiBlockedPeopleUnblockPost defines model for Body_unblock_person_ui_blocked_people_unblock_post.
+type BodyUnblockPersonUiBlockedPeopleUnblockPost struct {
+	Confirm *string `json:"confirm,omitempty"`
+	Shown   *string `json:"shown,omitempty"`
+	Sub     string  `json:"sub"`
+}
+
 // BodyUploadAgentSessionApiV1SessionsPost defines model for Body_upload_agent_session_api_v1_sessions_post.
 type BodyUploadAgentSessionApiV1SessionsPost struct {
 	App        string  `json:"app"`
@@ -4534,6 +4576,50 @@ type CapabilityRead struct {
 	Name string         `json:"name"`
 }
 
+// CarryOverDryRun The answer of the dry run: every saved "always wait" of “scope“. Nothing is changed.
+type CarryOverDryRun struct {
+	Message     *string              `json:"message,omitempty"`
+	SandboxMode bool                 `json:"sandbox_mode"`
+	Scope       CarryOverDryRunScope `json:"scope"`
+	Settings    []CarryOverSetting   `json:"settings"`
+}
+
+// CarryOverDryRunScope defines model for CarryOverDryRun.Scope.
+type CarryOverDryRunScope string
+
+// CarryOverOperation One operation a saved setting matches.
+//
+// “step_of“ lists every multi-step operation that runs it as a step,
+// at every level, each once. It is empty when none does, or when the
+// setting makes only the direct call wait, not the step.
+type CarryOverOperation struct {
+	ConnectorId string   `json:"connector_id"`
+	OpId        string   `json:"op_id"`
+	StepOf      []string `json:"step_of"`
+}
+
+// CarryOverSetting One saved "always wait" and what the carry-over to “destructive“ means for it.
+//
+// “source“ is “override“ (an admin's approval on one operation) or
+// “policy_file“ (an entry with “always_wait: true“). “ref“ names
+// the place: “<scope>:override“ or “<scope>:classifications[<index>]“.
+// “match“ is what the setting matches (“connector“, “group“,
+// “op“). “warnings“ say what changes if MEHO reads it as “destructive“.
+type CarryOverSetting struct {
+	Match      map[string]string      `json:"match"`
+	Operations []CarryOverOperation   `json:"operations"`
+	Ref        string                 `json:"ref"`
+	Scope      CarryOverSettingScope  `json:"scope"`
+	Source     CarryOverSettingSource `json:"source"`
+	Warnings   []string               `json:"warnings"`
+}
+
+// CarryOverSettingScope defines model for CarryOverSetting.Scope.
+type CarryOverSettingScope string
+
+// CarryOverSettingSource defines model for CarryOverSetting.Source.
+type CarryOverSettingSource string
+
 // CatalogListResponse Wire envelope for “GET /api/v1/connectors/catalog“.
 //
 // Wrapped in “catalog“ (not a bare list) so future paging fields can
@@ -4596,8 +4682,8 @@ type ClassificationInForce struct {
 
 // ClassificationListResponse The taxonomy and the stored entries of the caller's tenant and of the install.
 //
-// “enabled“ is “false“ while the “POLICY_CLASSIFICATION“ switch is
-// off; then nothing is read and “entries“ is empty.
+// “enabled“ is “false“ while the “CUSTOM_POLICY“ and
+// “POLICY_CLASSIFICATION“ switches are off; then nothing is read and “entries“ is empty.
 type ClassificationListResponse struct {
 	Enabled bool                     `json:"enabled"`
 	Entries []ClassificationEntryOut `json:"entries"`
@@ -5402,6 +5488,23 @@ type ConventionsDriftResponse struct {
 	Mistakes   []string                 `json:"mistakes"`
 	Ok         bool                     `json:"ok"`
 	OnlyInMeho []map[string]interface{} `json:"only_in_meho"`
+}
+
+// CredentialFieldModel One field of the secret.
+type CredentialFieldModel struct {
+	Help      string `json:"help"`
+	Hidden    bool   `json:"hidden"`
+	Label     string `json:"label"`
+	Multiline bool   `json:"multiline"`
+	Name      string `json:"name"`
+	Required  bool   `json:"required"`
+}
+
+// CredentialWayModel One way to log in.
+type CredentialWayModel struct {
+	Fields []CredentialFieldModel `json:"fields"`
+	Key    string                 `json:"key"`
+	Label  string                 `json:"label"`
 }
 
 // CurrentStepResponse Returned by “meho_runbook_start“ and the non-completion path of “meho_runbook_next“.
@@ -6846,6 +6949,32 @@ type ExplainEvaluator struct {
 // ExplainEvaluatorVerdict defines model for ExplainEvaluator.Verdict.
 type ExplainEvaluatorVerdict string
 
+// ExplainOwnApproval May the person who asked approve the request that the call makes?
+//
+// The answer of the approve step for that request, once for each way to
+// approve: a click in the web console (“web“), and the command line or
+// REST (“token“). Each reason is the text the approve step shows.
+//
+// For an agent login or a service login, “web“ and “token“ are
+// “false“ for every operation, with the text of the approve sign: only
+// a person approves. For a person, “web“ and “token“ are “null“
+// when the approve step reads facts that only the call has (its values,
+// or what MEHO reads from them or from the target). Then both reasons
+// say so.
+type ExplainOwnApproval struct {
+	// Token True when an approve on the command line or REST does. False for an agent or service login. Null for a person when it depends on the values of the call.
+	Token *bool `json:"token"`
+
+	// TokenReason Why, in the words of the approve step.
+	TokenReason string `json:"token_reason"`
+
+	// Web True when a click in the web console approves it. False for an agent or service login. Null for a person when it depends on the values of the call.
+	Web *bool `json:"web"`
+
+	// WebReason Why, in the words of the approve step.
+	WebReason string `json:"web_reason"`
+}
+
 // ExplainRule One rule. “path“ is its place in the policy, when the policy set it.
 type ExplainRule struct {
 	// Path Place in the policy, for example tenant:classifications[2].
@@ -7719,9 +7848,12 @@ type IngestionResultModel struct {
 	// LoginSetup What happened to the login setup of an ingest with a login type. registered: the scope's calls use it now. replaced: it replaced a different login setup of the same scope (audited with the old and the new login type). unchanged: the same login setup was already in place. served_by_connector_code / served_by_builtin_login_setup: hand-written connector code or a shipped or built-in login setup serves this connector for every tenant, so this login setup is saved but not used. A tenant's login setup applies only to that tenant's calls. Null for an ingest without a login type.
 	LoginSetup        *IngestionResultModelLoginSetup `json:"login_setup"`
 	OperationsGrouped bool                            `json:"operations_grouped"`
-	SafetyChanges     *[]SafetyChangeModel            `json:"safety_changes,omitempty"`
-	SkippedCount      int                             `json:"skipped_count"`
-	UpdatedCount      int                             `json:"updated_count"`
+
+	// RefusedOps Operations of the spec that were not written, because a typed operation of this connector already has the same id. The typed operation is left as it is. Empty in the common case.
+	RefusedOps    *[]RefusedOpModel    `json:"refused_ops,omitempty"`
+	SafetyChanges *[]SafetyChangeModel `json:"safety_changes,omitempty"`
+	SkippedCount  int                  `json:"skipped_count"`
+	UpdatedCount  int                  `json:"updated_count"`
 }
 
 // IngestionResultModelLoginSetup What happened to the login setup of an ingest with a login type. registered: the scope's calls use it now. replaced: it replaced a different login setup of the same scope (audited with the old and the new login type). unchanged: the same login setup was already in place. served_by_connector_code / served_by_builtin_login_setup: hand-written connector code or a shipped or built-in login setup serves this connector for every tenant, so this login setup is saved but not used. A tenant's login setup applies only to that tenant's calls. Null for an ingest without a login type.
@@ -9153,6 +9285,20 @@ type PolicyExplainResponse struct {
 	NotChecked *[]string `json:"not_checked"`
 	OpId       *string   `json:"op_id"`
 
+	// OwnApproval May the person who asked approve the request that the call makes?
+	//
+	// The answer of the approve step for that request, once for each way to
+	// approve: a click in the web console (``web``), and the command line or
+	// REST (``token``). Each reason is the text the approve step shows.
+	//
+	// For an agent login or a service login, ``web`` and ``token`` are
+	// ``false`` for every operation, with the text of the approve sign: only
+	// a person approves. For a person, ``web`` and ``token`` are ``null``
+	// when the approve step reads facts that only the call has (its values,
+	// or what MEHO reads from them or from the target). Then both reasons
+	// say so.
+	OwnApproval *ExplainOwnApproval `json:"own_approval,omitempty"`
+
 	// Request The rule stored on an approval request.
 	Request *ExplainStoredRequest       `json:"request,omitempty"`
 	Status  PolicyExplainResponseStatus `json:"status"`
@@ -9322,7 +9468,7 @@ type PreviewOperationBody_Target struct {
 // target-resolution or rate-limit envelope adds (“duration_ms“,
 // “retry_after_seconds“, ...) on the wire unchanged.
 type PreviewOperationResponse struct {
-	// Approvers Only with POLICY_ENGINE_SHADOW on: the login groups that may approve the call when policy_verdict is needs-approval; empty otherwise.
+	// Approvers Only with CUSTOM_POLICY or POLICY_ENGINE_SHADOW on: the login groups that may approve the call when policy_verdict is needs-approval; empty otherwise.
 	Approvers *[]string `json:"approvers"`
 
 	// ConnectorId The connector the preview resolved against. May differ from the requested id when a sibling catalog serves the target.
@@ -9349,7 +9495,7 @@ type PreviewOperationResponse struct {
 	// PolicyReason The policy gate's reason for the verdict; null when it gives none (a person's call that runs at once).
 	PolicyReason *string `json:"policy_reason"`
 
-	// PolicyRule Only with POLICY_ENGINE_SHADOW on: the rule the policy evaluator matched ({source, rule_id, text, decided}). decided is false: today's checks decide. Null when the evaluator failed.
+	// PolicyRule Only with CUSTOM_POLICY or POLICY_ENGINE_SHADOW on: the rule the policy evaluator matched ({source, rule_id, text, decided}). decided is false: today's checks decide. Null when the evaluator failed.
 	PolicyRule *map[string]interface{} `json:"policy_rule"`
 
 	// PolicyVerdict Three-state verdict returned by the permission resolver.
@@ -9625,6 +9771,16 @@ type RefreshResult struct {
 	UpdatedNodes      int                `json:"updated_nodes"`
 }
 
+// RefusedOpModel Pydantic projection of
+// :class:`~meho_backplane.operations.ingest.register_ingested.RefusedOp`.
+//
+// One imported operation that was not written, because a typed operation
+// of the connector already has its id.
+type RefusedOpModel struct {
+	OpId   string `json:"op_id"`
+	Reason string `json:"reason"`
+}
+
 // RefusedResult A result MEHO refused, named in the answer to a result batch.
 //
 // “reason“ is “future_time“: the runner time of the result is later
@@ -9717,6 +9873,7 @@ type ReplayNode struct {
 	ActorSub         *string                `json:"actor_sub"`
 	AgentSessionId   *openapi_types.UUID    `json:"agent_session_id"`
 	BroadcastEventId *openapi_types.UUID    `json:"broadcast_event_id"`
+	CallerKind       *string                `json:"caller_kind"`
 	Children         *[]ReplayNode          `json:"children,omitempty"`
 	Depth            int                    `json:"depth"`
 	DurationMs       *string                `json:"duration_ms"`
@@ -10382,6 +10539,8 @@ type RunnerPrincipalRead struct {
 	OwnerSub           string             `json:"owner_sub"`
 	PackageSetDigest   *string            `json:"package_set_digest"`
 	Revoked            bool               `json:"revoked"`
+	SetAsideCount      *int               `json:"set_aside_count,omitempty"`
+	SetAsideLastAt     *time.Time         `json:"set_aside_last_at,omitempty"`
 	TenantId           openapi_types.UUID `json:"tenant_id"`
 	UpdatedAt          time.Time          `json:"updated_at"`
 	WireVersion        *string            `json:"wire_version"`
@@ -10404,6 +10563,8 @@ type RunnerPrincipalRegistered struct {
 	OwnerSub                string             `json:"owner_sub"`
 	PackageSetDigest        *string            `json:"package_set_digest"`
 	Revoked                 bool               `json:"revoked"`
+	SetAsideCount           *int               `json:"set_aside_count,omitempty"`
+	SetAsideLastAt          *time.Time         `json:"set_aside_last_at,omitempty"`
 	TenantId                openapi_types.UUID `json:"tenant_id"`
 	UpdatedAt               time.Time          `json:"updated_at"`
 	WireVersion             *string            `json:"wire_version"`
@@ -10448,9 +10609,22 @@ type RunnerResult_Result struct {
 }
 
 // RunnerResultBatch A batch of results the runner reports (or spools) in one POST.
+//
+// “set_aside“ names the results of batches the runner set aside since its
+// last notice. “set_aside_total“ and “set_aside_last_at“ say how many
+// batches are in the runner's set-aside folder and when the newest one was
+// set aside. All three stay empty on a batch without a notice. MEHO reads at
+// most the first 1,000 entries of “set_aside“ and skips the rest before it
+// checks any entry. It keeps a “set_aside_total“ that is a whole number from
+// 0 to 2147483647 and a “set_aside_last_at“ that is a date-time text with a
+// time zone; it drops any other value of these two (also “true“ or a
+// number) and still takes the batch.
 type RunnerResultBatch struct {
-	Results  *[]RunnerResult `json:"results,omitempty"`
-	RunnerId string          `json:"runner_id"`
+	Results        *[]RunnerResult   `json:"results,omitempty"`
+	RunnerId       string            `json:"runner_id"`
+	SetAside       *[]SetAsideNotice `json:"set_aside,omitempty"`
+	SetAsideLastAt *time.Time        `json:"set_aside_last_at"`
+	SetAsideTotal  *int              `json:"set_aside_total"`
 }
 
 // RunnerWorkItem One centrally-authorized operation for the runner to execute.
@@ -11638,6 +11812,19 @@ type SessionUploadResultOutcome string
 // SessionUploadResultState defines model for SessionUploadResult.State.
 type SessionUploadResultState string
 
+// SetAsideNotice A result of a batch that MEHO refused every time, so the runner set it aside.
+//
+// The runner keeps the batch in its set-aside folder and sends only this
+// notice: which check, which result, the status and the code MEHO answered
+// with (never the free text of the answer), and the runner time of the result.
+type SetAsideNotice struct {
+	CheckRef   string     `json:"check_ref"`
+	Code       *string    `json:"code"`
+	ProducedAt *time.Time `json:"produced_at"`
+	ResultUid  string     `json:"result_uid"`
+	Status     int        `json:"status"`
+}
+
 // SettingsImportResponse The preview and the apply answer: plain JSON, the mistakes and the diff.
 //
 // “diff“ has one entry per section (“tenants“, “policies“,
@@ -12076,6 +12263,55 @@ type TargetCreate struct {
 // TargetCreateProduct Connector product slug. Must match the “product“ field of a registered connector class; see “GET /api/v1/connectors“ for the live list and “docs/codebase/error-message-shape.md“ for the 422 shape returned on miss.
 type TargetCreateProduct string
 
+// TargetFieldModel One extra setting of a target.
+type TargetFieldModel struct {
+	Choices  []string                  `json:"choices"`
+	Default  *TargetFieldModel_Default `json:"default"`
+	Help     string                    `json:"help"`
+	Key      string                    `json:"key"`
+	Kind     string                    `json:"kind"`
+	Label    string                    `json:"label"`
+	Required bool                      `json:"required"`
+}
+
+// TargetFieldModelDefault0 defines model for .
+type TargetFieldModelDefault0 = string
+
+// TargetFieldModelDefault1 defines model for .
+type TargetFieldModelDefault1 = int
+
+// TargetFieldModelDefault2 defines model for .
+type TargetFieldModelDefault2 = bool
+
+// TargetFieldModel_Default defines model for TargetFieldModel.Default.
+type TargetFieldModel_Default struct {
+	union json.RawMessage
+}
+
+// TargetFormClass What one connector class declares. “None“ means "not declared".
+//
+// “test_operation“ is also “None“ while the stored row of the test read
+// has a risk level other than “safe“ or is turned off, or while an
+// override of the install or of the caller's tenant raises its risk level
+// or makes it wait for approval. Otherwise it names the test read the
+// connector declares; whether the caller may run it is decided when it is
+// called.
+type TargetFormClass struct {
+	CredentialWays        *[]CredentialWayModel `json:"credential_ways"`
+	DefaultPort           *int                  `json:"default_port"`
+	ImplId                string                `json:"impl_id"`
+	SupportedVersionRange *string               `json:"supported_version_range"`
+	TargetFields          *[]TargetFieldModel   `json:"target_fields"`
+	TestOperation         *string               `json:"test_operation"`
+	Version               string                `json:"version"`
+}
+
+// TargetFormResponse The declarations of every connector class of one product.
+type TargetFormResponse struct {
+	Classes []TargetFormClass `json:"classes"`
+	Product string            `json:"product"`
+}
+
 // TargetListResponse Unified list envelope for “GET /api/v1/targets“.
 //
 // The `{items, next_cursor}` shape codified in
@@ -12190,6 +12426,7 @@ type TargetUpdate struct {
 	// AuthModel Per-target identity model per v0.1-spec L447-454.
 	AuthModel             *AuthModel              `json:"auth_model,omitempty"`
 	Extras                *map[string]interface{} `json:"extras"`
+	ExtrasChanges         *map[string]interface{} `json:"extras_changes"`
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
 	Host                  *string                 `json:"host"`
@@ -12919,6 +13156,7 @@ type TraceView struct {
 type UISessionContext struct {
 	CanSwitchTenant *bool                   `json:"can_switch_tenant,omitempty"`
 	Client          *map[string]interface{} `json:"client"`
+	DisplayName     *string                 `json:"display_name"`
 	OperatorSub     string                  `json:"operator_sub"`
 	SessionId       openapi_types.UUID      `json:"session_id"`
 	TenantChosen    *bool                   `json:"tenant_chosen,omitempty"`
@@ -13726,6 +13964,13 @@ type ListOperationOverridesApiV1ConnectorsOperationOverridesGetParams struct {
 	Authorization   *string `json:"authorization,omitempty"`
 }
 
+// GetTargetFormApiV1ConnectorsTargetFormGetParams defines parameters for GetTargetFormApiV1ConnectorsTargetFormGet.
+type GetTargetFormApiV1ConnectorsTargetFormGetParams struct {
+	// Product The product slug, for example `harbor` or `linux`.
+	Product       string  `form:"product" json:"product"`
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams defines parameters for DeleteEndpointApiV1ConnectorsConnectorIdDelete.
 type DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams struct {
 	Authorization *string `json:"authorization,omitempty"`
@@ -14139,6 +14384,15 @@ type GetSearchApiV1OperationsSearchGetParams struct {
 type GetDescriptorApiV1OperationsDescriptorIdGetParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
+
+// CarryOverApiV1PolicyCarryOverDryRunGetParams defines parameters for CarryOverApiV1PolicyCarryOverDryRunGet.
+type CarryOverApiV1PolicyCarryOverDryRunGetParams struct {
+	Scope         *CarryOverApiV1PolicyCarryOverDryRunGetParamsScope `form:"scope,omitempty" json:"scope,omitempty"`
+	Authorization *string                                            `json:"authorization,omitempty"`
+}
+
+// CarryOverApiV1PolicyCarryOverDryRunGetParamsScope defines parameters for CarryOverApiV1PolicyCarryOverDryRunGet.
+type CarryOverApiV1PolicyCarryOverDryRunGetParamsScope string
 
 // ListClassificationApiV1PolicyClassificationGetParams defines parameters for ListClassificationApiV1PolicyClassificationGet.
 type ListClassificationApiV1PolicyClassificationGetParams struct {
@@ -15114,6 +15368,27 @@ type UiSensorsListUiSensorsGetParams struct {
 	CadenceKind *string `form:"cadence_kind,omitempty" json:"cadence_kind,omitempty"`
 }
 
+// UiSettingsApplyUiSettingsApplyPostMultipartBody defines parameters for UiSettingsApplyUiSettingsApplyPost.
+type UiSettingsApplyUiSettingsApplyPostMultipartBody struct {
+	// File The meho-settings.yaml file (the upload form).
+	File *openapi_types.File `json:"file,omitempty"`
+
+	// FileB64 The same file bytes as base64 (the Apply form of the preview).
+	FileB64 *string `json:"file_b64,omitempty"`
+
+	// Reason Why you make the change. Needed when the file turns announce_gate_enabled off or run_approval_target_kinds on.
+	Reason *string `json:"reason,omitempty"`
+}
+
+// UiSettingsPreviewUiSettingsPreviewPostMultipartBody defines parameters for UiSettingsPreviewUiSettingsPreviewPost.
+type UiSettingsPreviewUiSettingsPreviewPostMultipartBody struct {
+	// File The meho-settings.yaml file (the upload form).
+	File *openapi_types.File `json:"file,omitempty"`
+
+	// FileB64 The same file bytes as base64 (the Apply form of the preview).
+	FileB64 *string `json:"file_b64,omitempty"`
+}
+
 // UiTenantPickerUiTenantGetParams defines parameters for UiTenantPickerUiTenantGet.
 type UiTenantPickerUiTenantGetParams struct {
 	Notice *string `form:"notice,omitempty" json:"notice,omitempty"`
@@ -15567,6 +15842,12 @@ type ApprovalOutcomeCheckUiApprovalsRequestIdOutcomeCheckPostFormdataRequestBody
 // ApprovalRejectUiApprovalsRequestIdRejectPostFormdataRequestBody defines body for ApprovalRejectUiApprovalsRequestIdRejectPost for application/x-www-form-urlencoded ContentType.
 type ApprovalRejectUiApprovalsRequestIdRejectPostFormdataRequestBody = BodyApprovalRejectUiApprovalsRequestIdRejectPost
 
+// BlockPersonUiBlockedPeoplePostFormdataRequestBody defines body for BlockPersonUiBlockedPeoplePost for application/x-www-form-urlencoded ContentType.
+type BlockPersonUiBlockedPeoplePostFormdataRequestBody = BodyBlockPersonUiBlockedPeoplePost
+
+// UnblockPersonUiBlockedPeopleUnblockPostFormdataRequestBody defines body for UnblockPersonUiBlockedPeopleUnblockPost for application/x-www-form-urlencoded ContentType.
+type UnblockPersonUiBlockedPeopleUnblockPostFormdataRequestBody = BodyUnblockPersonUiBlockedPeopleUnblockPost
+
 // UiBroadcastOverridesCreateUiBroadcastOverridesPostFormdataRequestBody defines body for UiBroadcastOverridesCreateUiBroadcastOverridesPost for application/x-www-form-urlencoded ContentType.
 type UiBroadcastOverridesCreateUiBroadcastOverridesPostFormdataRequestBody = BodyUiBroadcastOverridesCreateUiBroadcastOverridesPost
 
@@ -15857,6 +16138,12 @@ type UiSchedulerCancelModalUiSchedulerTriggerIdCancelGetJSONRequestBody = UISess
 
 // UiSchedulerCancelSubmitUiSchedulerTriggerIdCancelPostJSONRequestBody defines body for UiSchedulerCancelSubmitUiSchedulerTriggerIdCancelPost for application/json ContentType.
 type UiSchedulerCancelSubmitUiSchedulerTriggerIdCancelPostJSONRequestBody = UISessionContext
+
+// UiSettingsApplyUiSettingsApplyPostMultipartRequestBody defines body for UiSettingsApplyUiSettingsApplyPost for multipart/form-data ContentType.
+type UiSettingsApplyUiSettingsApplyPostMultipartRequestBody UiSettingsApplyUiSettingsApplyPostMultipartBody
+
+// UiSettingsPreviewUiSettingsPreviewPostMultipartRequestBody defines body for UiSettingsPreviewUiSettingsPreviewPost for multipart/form-data ContentType.
+type UiSettingsPreviewUiSettingsPreviewPostMultipartRequestBody UiSettingsPreviewUiSettingsPreviewPostMultipartBody
 
 // AnnotateUiTopologyEdgesPostFormdataRequestBody defines body for AnnotateUiTopologyEdgesPost for application/x-www-form-urlencoded ContentType.
 type AnnotateUiTopologyEdgesPostFormdataRequestBody = BodyAnnotateUiTopologyEdgesPost
@@ -17635,6 +17922,94 @@ func (t *ShowTemplateResponse_Steps_Item) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsTargetFieldModelDefault0 returns the union data inside the TargetFieldModel_Default as a TargetFieldModelDefault0
+func (t TargetFieldModel_Default) AsTargetFieldModelDefault0() (TargetFieldModelDefault0, error) {
+	var body TargetFieldModelDefault0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromTargetFieldModelDefault0 overwrites any union data inside the TargetFieldModel_Default as the provided TargetFieldModelDefault0
+func (t *TargetFieldModel_Default) FromTargetFieldModelDefault0(v TargetFieldModelDefault0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeTargetFieldModelDefault0 performs a merge with any union data inside the TargetFieldModel_Default, using the provided TargetFieldModelDefault0
+func (t *TargetFieldModel_Default) MergeTargetFieldModelDefault0(v TargetFieldModelDefault0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsTargetFieldModelDefault1 returns the union data inside the TargetFieldModel_Default as a TargetFieldModelDefault1
+func (t TargetFieldModel_Default) AsTargetFieldModelDefault1() (TargetFieldModelDefault1, error) {
+	var body TargetFieldModelDefault1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromTargetFieldModelDefault1 overwrites any union data inside the TargetFieldModel_Default as the provided TargetFieldModelDefault1
+func (t *TargetFieldModel_Default) FromTargetFieldModelDefault1(v TargetFieldModelDefault1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeTargetFieldModelDefault1 performs a merge with any union data inside the TargetFieldModel_Default, using the provided TargetFieldModelDefault1
+func (t *TargetFieldModel_Default) MergeTargetFieldModelDefault1(v TargetFieldModelDefault1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsTargetFieldModelDefault2 returns the union data inside the TargetFieldModel_Default as a TargetFieldModelDefault2
+func (t TargetFieldModel_Default) AsTargetFieldModelDefault2() (TargetFieldModelDefault2, error) {
+	var body TargetFieldModelDefault2
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromTargetFieldModelDefault2 overwrites any union data inside the TargetFieldModel_Default as the provided TargetFieldModelDefault2
+func (t *TargetFieldModel_Default) FromTargetFieldModelDefault2(v TargetFieldModelDefault2) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeTargetFieldModelDefault2 performs a merge with any union data inside the TargetFieldModel_Default, using the provided TargetFieldModelDefault2
+func (t *TargetFieldModel_Default) MergeTargetFieldModelDefault2(v TargetFieldModelDefault2) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t TargetFieldModel_Default) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *TargetFieldModel_Default) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // AsValidationErrorLoc0 returns the union data inside the ValidationError_Loc_Item as a ValidationErrorLoc0
 func (t ValidationError_Loc_Item) AsValidationErrorLoc0() (ValidationErrorLoc0, error) {
 	var body ValidationErrorLoc0
@@ -18052,6 +18427,9 @@ type ClientInterface interface {
 	// ListOperationOverridesApiV1ConnectorsOperationOverridesGet request
 	ListOperationOverridesApiV1ConnectorsOperationOverridesGet(ctx context.Context, params *ListOperationOverridesApiV1ConnectorsOperationOverridesGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetTargetFormApiV1ConnectorsTargetFormGet request
+	GetTargetFormApiV1ConnectorsTargetFormGet(ctx context.Context, params *GetTargetFormApiV1ConnectorsTargetFormGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// DeleteEndpointApiV1ConnectorsConnectorIdDelete request
 	DeleteEndpointApiV1ConnectorsConnectorIdDelete(ctx context.Context, connectorId string, params *DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -18273,6 +18651,9 @@ type ClientInterface interface {
 
 	// GetDescriptorApiV1OperationsDescriptorIdGet request
 	GetDescriptorApiV1OperationsDescriptorIdGet(ctx context.Context, descriptorId openapi_types.UUID, params *GetDescriptorApiV1OperationsDescriptorIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CarryOverApiV1PolicyCarryOverDryRunGet request
+	CarryOverApiV1PolicyCarryOverDryRunGet(ctx context.Context, params *CarryOverApiV1PolicyCarryOverDryRunGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListClassificationApiV1PolicyClassificationGet request
 	ListClassificationApiV1PolicyClassificationGet(ctx context.Context, params *ListClassificationApiV1PolicyClassificationGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -18912,6 +19293,19 @@ type ClientInterface interface {
 	// UiAutomationListUiAutomationGet request
 	UiAutomationListUiAutomationGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// BlockedPeoplePageUiBlockedPeopleGet request
+	BlockedPeoplePageUiBlockedPeopleGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// BlockPersonUiBlockedPeoplePostWithBody request with any body
+	BlockPersonUiBlockedPeoplePostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	BlockPersonUiBlockedPeoplePostWithFormdataBody(ctx context.Context, body BlockPersonUiBlockedPeoplePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UnblockPersonUiBlockedPeopleUnblockPostWithBody request with any body
+	UnblockPersonUiBlockedPeopleUnblockPostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UnblockPersonUiBlockedPeopleUnblockPostWithFormdataBody(ctx context.Context, body UnblockPersonUiBlockedPeopleUnblockPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// UiBroadcastFeedUiBroadcastGet request
 	UiBroadcastFeedUiBroadcastGet(ctx context.Context, params *UiBroadcastFeedUiBroadcastGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -19544,6 +19938,15 @@ type ClientInterface interface {
 
 	// UiSensorsListUiSensorsGet request
 	UiSensorsListUiSensorsGet(ctx context.Context, params *UiSensorsListUiSensorsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiSettingsUiSettingsGet request
+	UiSettingsUiSettingsGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiSettingsApplyUiSettingsApplyPostWithBody request with any body
+	UiSettingsApplyUiSettingsApplyPostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiSettingsPreviewUiSettingsPreviewPostWithBody request with any body
+	UiSettingsPreviewUiSettingsPreviewPostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiTenantPickerUiTenantGet request
 	UiTenantPickerUiTenantGet(ctx context.Context, params *UiTenantPickerUiTenantGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -20873,6 +21276,18 @@ func (c *Client) ListOperationOverridesApiV1ConnectorsOperationOverridesGet(ctx 
 	return c.Client.Do(req)
 }
 
+func (c *Client) GetTargetFormApiV1ConnectorsTargetFormGet(ctx context.Context, params *GetTargetFormApiV1ConnectorsTargetFormGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetTargetFormApiV1ConnectorsTargetFormGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) DeleteEndpointApiV1ConnectorsConnectorIdDelete(ctx context.Context, connectorId string, params *DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewDeleteEndpointApiV1ConnectorsConnectorIdDeleteRequest(c.Server, connectorId, params)
 	if err != nil {
@@ -21835,6 +22250,18 @@ func (c *Client) GetSearchApiV1OperationsSearchGet(ctx context.Context, params *
 
 func (c *Client) GetDescriptorApiV1OperationsDescriptorIdGet(ctx context.Context, descriptorId openapi_types.UUID, params *GetDescriptorApiV1OperationsDescriptorIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetDescriptorApiV1OperationsDescriptorIdGetRequest(c.Server, descriptorId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CarryOverApiV1PolicyCarryOverDryRunGet(ctx context.Context, params *CarryOverApiV1PolicyCarryOverDryRunGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCarryOverApiV1PolicyCarryOverDryRunGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -24679,6 +25106,66 @@ func (c *Client) UiAuthLogoutUiAuthLogoutGet(ctx context.Context, reqEditors ...
 
 func (c *Client) UiAutomationListUiAutomationGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiAutomationListUiAutomationGetRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) BlockedPeoplePageUiBlockedPeopleGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewBlockedPeoplePageUiBlockedPeopleGetRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) BlockPersonUiBlockedPeoplePostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewBlockPersonUiBlockedPeoplePostRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) BlockPersonUiBlockedPeoplePostWithFormdataBody(ctx context.Context, body BlockPersonUiBlockedPeoplePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewBlockPersonUiBlockedPeoplePostRequestWithFormdataBody(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UnblockPersonUiBlockedPeopleUnblockPostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUnblockPersonUiBlockedPeopleUnblockPostRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UnblockPersonUiBlockedPeopleUnblockPostWithFormdataBody(ctx context.Context, body UnblockPersonUiBlockedPeopleUnblockPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUnblockPersonUiBlockedPeopleUnblockPostRequestWithFormdataBody(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27583,6 +28070,42 @@ func (c *Client) UiSchedulerCancelSubmitUiSchedulerTriggerIdCancelPost(ctx conte
 
 func (c *Client) UiSensorsListUiSensorsGet(ctx context.Context, params *UiSensorsListUiSensorsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiSensorsListUiSensorsGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiSettingsUiSettingsGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiSettingsUiSettingsGetRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiSettingsApplyUiSettingsApplyPostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiSettingsApplyUiSettingsApplyPostRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiSettingsPreviewUiSettingsPreviewPostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiSettingsPreviewUiSettingsPreviewPostRequestWithBody(c.Server, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -32934,6 +33457,66 @@ func NewListOperationOverridesApiV1ConnectorsOperationOverridesGetRequest(server
 	return req, nil
 }
 
+// NewGetTargetFormApiV1ConnectorsTargetFormGetRequest generates requests for GetTargetFormApiV1ConnectorsTargetFormGet
+func NewGetTargetFormApiV1ConnectorsTargetFormGetRequest(server string, params *GetTargetFormApiV1ConnectorsTargetFormGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/connectors/target-form")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "product", runtime.ParamLocationQuery, params.Product); err != nil {
+			return nil, err
+		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+			return nil, err
+		} else {
+			for k, v := range parsed {
+				for _, v2 := range v {
+					queryValues.Add(k, v2)
+				}
+			}
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewDeleteEndpointApiV1ConnectorsConnectorIdDeleteRequest generates requests for DeleteEndpointApiV1ConnectorsConnectorIdDelete
 func NewDeleteEndpointApiV1ConnectorsConnectorIdDeleteRequest(server string, connectorId string, params *DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams) (*http.Request, error) {
 	var err error
@@ -36956,6 +37539,70 @@ func NewGetDescriptorApiV1OperationsDescriptorIdGetRequest(server string, descri
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewCarryOverApiV1PolicyCarryOverDryRunGetRequest generates requests for CarryOverApiV1PolicyCarryOverDryRunGet
+func NewCarryOverApiV1PolicyCarryOverDryRunGetRequest(server string, params *CarryOverApiV1PolicyCarryOverDryRunGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/policy/carry-over/dry-run")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Scope != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "scope", runtime.ParamLocationQuery, *params.Scope); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -47152,6 +47799,113 @@ func NewUiAutomationListUiAutomationGetRequest(server string) (*http.Request, er
 	return req, nil
 }
 
+// NewBlockedPeoplePageUiBlockedPeopleGetRequest generates requests for BlockedPeoplePageUiBlockedPeopleGet
+func NewBlockedPeoplePageUiBlockedPeopleGetRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/blocked-people")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewBlockPersonUiBlockedPeoplePostRequestWithFormdataBody calls the generic BlockPersonUiBlockedPeoplePost builder with application/x-www-form-urlencoded body
+func NewBlockPersonUiBlockedPeoplePostRequestWithFormdataBody(server string, body BlockPersonUiBlockedPeoplePostFormdataRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	bodyStr, err := runtime.MarshalForm(body, nil)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = strings.NewReader(bodyStr.Encode())
+	return NewBlockPersonUiBlockedPeoplePostRequestWithBody(server, "application/x-www-form-urlencoded", bodyReader)
+}
+
+// NewBlockPersonUiBlockedPeoplePostRequestWithBody generates requests for BlockPersonUiBlockedPeoplePost with any type of body
+func NewBlockPersonUiBlockedPeoplePostRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/blocked-people")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewUnblockPersonUiBlockedPeopleUnblockPostRequestWithFormdataBody calls the generic UnblockPersonUiBlockedPeopleUnblockPost builder with application/x-www-form-urlencoded body
+func NewUnblockPersonUiBlockedPeopleUnblockPostRequestWithFormdataBody(server string, body UnblockPersonUiBlockedPeopleUnblockPostFormdataRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	bodyStr, err := runtime.MarshalForm(body, nil)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = strings.NewReader(bodyStr.Encode())
+	return NewUnblockPersonUiBlockedPeopleUnblockPostRequestWithBody(server, "application/x-www-form-urlencoded", bodyReader)
+}
+
+// NewUnblockPersonUiBlockedPeopleUnblockPostRequestWithBody generates requests for UnblockPersonUiBlockedPeopleUnblockPost with any type of body
+func NewUnblockPersonUiBlockedPeopleUnblockPostRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/blocked-people/unblock")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewUiBroadcastFeedUiBroadcastGetRequest generates requests for UiBroadcastFeedUiBroadcastGet
 func NewUiBroadcastFeedUiBroadcastGetRequest(server string, params *UiBroadcastFeedUiBroadcastGetParams) (*http.Request, error) {
 	var err error
@@ -54104,6 +54858,91 @@ func NewUiSensorsListUiSensorsGetRequest(server string, params *UiSensorsListUiS
 	return req, nil
 }
 
+// NewUiSettingsUiSettingsGetRequest generates requests for UiSettingsUiSettingsGet
+func NewUiSettingsUiSettingsGetRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/settings")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUiSettingsApplyUiSettingsApplyPostRequestWithBody generates requests for UiSettingsApplyUiSettingsApplyPost with any type of body
+func NewUiSettingsApplyUiSettingsApplyPostRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/settings/apply")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewUiSettingsPreviewUiSettingsPreviewPostRequestWithBody generates requests for UiSettingsPreviewUiSettingsPreviewPost with any type of body
+func NewUiSettingsPreviewUiSettingsPreviewPostRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/settings/preview")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewUiTenantPickerUiTenantGetRequest generates requests for UiTenantPickerUiTenantGet
 func NewUiTenantPickerUiTenantGetRequest(server string, params *UiTenantPickerUiTenantGetParams) (*http.Request, error) {
 	var err error
@@ -55915,6 +56754,9 @@ type ClientWithResponsesInterface interface {
 	// ListOperationOverridesApiV1ConnectorsOperationOverridesGetWithResponse request
 	ListOperationOverridesApiV1ConnectorsOperationOverridesGetWithResponse(ctx context.Context, params *ListOperationOverridesApiV1ConnectorsOperationOverridesGetParams, reqEditors ...RequestEditorFn) (*ListOperationOverridesApiV1ConnectorsOperationOverridesGetResponse, error)
 
+	// GetTargetFormApiV1ConnectorsTargetFormGetWithResponse request
+	GetTargetFormApiV1ConnectorsTargetFormGetWithResponse(ctx context.Context, params *GetTargetFormApiV1ConnectorsTargetFormGetParams, reqEditors ...RequestEditorFn) (*GetTargetFormApiV1ConnectorsTargetFormGetResponse, error)
+
 	// DeleteEndpointApiV1ConnectorsConnectorIdDeleteWithResponse request
 	DeleteEndpointApiV1ConnectorsConnectorIdDeleteWithResponse(ctx context.Context, connectorId string, params *DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse, error)
 
@@ -56136,6 +56978,9 @@ type ClientWithResponsesInterface interface {
 
 	// GetDescriptorApiV1OperationsDescriptorIdGetWithResponse request
 	GetDescriptorApiV1OperationsDescriptorIdGetWithResponse(ctx context.Context, descriptorId openapi_types.UUID, params *GetDescriptorApiV1OperationsDescriptorIdGetParams, reqEditors ...RequestEditorFn) (*GetDescriptorApiV1OperationsDescriptorIdGetResponse, error)
+
+	// CarryOverApiV1PolicyCarryOverDryRunGetWithResponse request
+	CarryOverApiV1PolicyCarryOverDryRunGetWithResponse(ctx context.Context, params *CarryOverApiV1PolicyCarryOverDryRunGetParams, reqEditors ...RequestEditorFn) (*CarryOverApiV1PolicyCarryOverDryRunGetResponse, error)
 
 	// ListClassificationApiV1PolicyClassificationGetWithResponse request
 	ListClassificationApiV1PolicyClassificationGetWithResponse(ctx context.Context, params *ListClassificationApiV1PolicyClassificationGetParams, reqEditors ...RequestEditorFn) (*ListClassificationApiV1PolicyClassificationGetResponse, error)
@@ -56775,6 +57620,19 @@ type ClientWithResponsesInterface interface {
 	// UiAutomationListUiAutomationGetWithResponse request
 	UiAutomationListUiAutomationGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiAutomationListUiAutomationGetResponse, error)
 
+	// BlockedPeoplePageUiBlockedPeopleGetWithResponse request
+	BlockedPeoplePageUiBlockedPeopleGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*BlockedPeoplePageUiBlockedPeopleGetResponse, error)
+
+	// BlockPersonUiBlockedPeoplePostWithBodyWithResponse request with any body
+	BlockPersonUiBlockedPeoplePostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*BlockPersonUiBlockedPeoplePostResponse, error)
+
+	BlockPersonUiBlockedPeoplePostWithFormdataBodyWithResponse(ctx context.Context, body BlockPersonUiBlockedPeoplePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*BlockPersonUiBlockedPeoplePostResponse, error)
+
+	// UnblockPersonUiBlockedPeopleUnblockPostWithBodyWithResponse request with any body
+	UnblockPersonUiBlockedPeopleUnblockPostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UnblockPersonUiBlockedPeopleUnblockPostResponse, error)
+
+	UnblockPersonUiBlockedPeopleUnblockPostWithFormdataBodyWithResponse(ctx context.Context, body UnblockPersonUiBlockedPeopleUnblockPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UnblockPersonUiBlockedPeopleUnblockPostResponse, error)
+
 	// UiBroadcastFeedUiBroadcastGetWithResponse request
 	UiBroadcastFeedUiBroadcastGetWithResponse(ctx context.Context, params *UiBroadcastFeedUiBroadcastGetParams, reqEditors ...RequestEditorFn) (*UiBroadcastFeedUiBroadcastGetResponse, error)
 
@@ -57407,6 +58265,15 @@ type ClientWithResponsesInterface interface {
 
 	// UiSensorsListUiSensorsGetWithResponse request
 	UiSensorsListUiSensorsGetWithResponse(ctx context.Context, params *UiSensorsListUiSensorsGetParams, reqEditors ...RequestEditorFn) (*UiSensorsListUiSensorsGetResponse, error)
+
+	// UiSettingsUiSettingsGetWithResponse request
+	UiSettingsUiSettingsGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiSettingsUiSettingsGetResponse, error)
+
+	// UiSettingsApplyUiSettingsApplyPostWithBodyWithResponse request with any body
+	UiSettingsApplyUiSettingsApplyPostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiSettingsApplyUiSettingsApplyPostResponse, error)
+
+	// UiSettingsPreviewUiSettingsPreviewPostWithBodyWithResponse request with any body
+	UiSettingsPreviewUiSettingsPreviewPostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiSettingsPreviewUiSettingsPreviewPostResponse, error)
 
 	// UiTenantPickerUiTenantGetWithResponse request
 	UiTenantPickerUiTenantGetWithResponse(ctx context.Context, params *UiTenantPickerUiTenantGetParams, reqEditors ...RequestEditorFn) (*UiTenantPickerUiTenantGetResponse, error)
@@ -59244,6 +60111,29 @@ func (r ListOperationOverridesApiV1ConnectorsOperationOverridesGetResponse) Stat
 	return 0
 }
 
+type GetTargetFormApiV1ConnectorsTargetFormGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TargetFormResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetTargetFormApiV1ConnectorsTargetFormGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetTargetFormApiV1ConnectorsTargetFormGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type DeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -59382,6 +60272,7 @@ func (r EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchResponse) 
 type RemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOpIdDeleteResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	JSON202      *ClassificationRequestResponse
 	JSON422      *HTTPValidationError
 }
 
@@ -60610,6 +61501,29 @@ func (r GetDescriptorApiV1OperationsDescriptorIdGetResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r GetDescriptorApiV1OperationsDescriptorIdGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type CarryOverApiV1PolicyCarryOverDryRunGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *CarryOverDryRun
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r CarryOverApiV1PolicyCarryOverDryRunGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CarryOverApiV1PolicyCarryOverDryRunGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -64419,6 +65333,91 @@ func (r UiAutomationListUiAutomationGetResponse) StatusCode() int {
 	return 0
 }
 
+type BlockedPeoplePageUiBlockedPeopleGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON503      *struct {
+		Detail *string `json:"detail,omitempty"`
+	}
+}
+
+// Status returns HTTPResponse.Status
+func (r BlockedPeoplePageUiBlockedPeopleGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r BlockedPeoplePageUiBlockedPeopleGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type BlockPersonUiBlockedPeoplePostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON409      *struct {
+		Detail *string `json:"detail,omitempty"`
+	}
+	JSON503 *struct {
+		Detail *string `json:"detail,omitempty"`
+	}
+}
+
+// Status returns HTTPResponse.Status
+func (r BlockPersonUiBlockedPeoplePostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r BlockPersonUiBlockedPeoplePostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UnblockPersonUiBlockedPeopleUnblockPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON403      *struct {
+		Detail *string `json:"detail,omitempty"`
+	}
+	JSON404 *struct {
+		Detail *string `json:"detail,omitempty"`
+	}
+	JSON409 *struct {
+		Detail *string `json:"detail,omitempty"`
+	}
+	JSON422 *HTTPValidationError
+	JSON503 *struct {
+		Detail *string `json:"detail,omitempty"`
+	}
+}
+
+// Status returns HTTPResponse.Status
+func (r UnblockPersonUiBlockedPeopleUnblockPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UnblockPersonUiBlockedPeopleUnblockPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiBroadcastFeedUiBroadcastGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -67686,6 +68685,69 @@ func (r UiSensorsListUiSensorsGetResponse) StatusCode() int {
 	return 0
 }
 
+type UiSettingsUiSettingsGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+}
+
+// Status returns HTTPResponse.Status
+func (r UiSettingsUiSettingsGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiSettingsUiSettingsGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiSettingsApplyUiSettingsApplyPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+}
+
+// Status returns HTTPResponse.Status
+func (r UiSettingsApplyUiSettingsApplyPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiSettingsApplyUiSettingsApplyPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiSettingsPreviewUiSettingsPreviewPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+}
+
+// Status returns HTTPResponse.Status
+func (r UiSettingsPreviewUiSettingsPreviewPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiSettingsPreviewUiSettingsPreviewPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiTenantPickerUiTenantGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -69173,6 +70235,15 @@ func (c *ClientWithResponses) ListOperationOverridesApiV1ConnectorsOperationOver
 	return ParseListOperationOverridesApiV1ConnectorsOperationOverridesGetResponse(rsp)
 }
 
+// GetTargetFormApiV1ConnectorsTargetFormGetWithResponse request returning *GetTargetFormApiV1ConnectorsTargetFormGetResponse
+func (c *ClientWithResponses) GetTargetFormApiV1ConnectorsTargetFormGetWithResponse(ctx context.Context, params *GetTargetFormApiV1ConnectorsTargetFormGetParams, reqEditors ...RequestEditorFn) (*GetTargetFormApiV1ConnectorsTargetFormGetResponse, error) {
+	rsp, err := c.GetTargetFormApiV1ConnectorsTargetFormGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetTargetFormApiV1ConnectorsTargetFormGetResponse(rsp)
+}
+
 // DeleteEndpointApiV1ConnectorsConnectorIdDeleteWithResponse request returning *DeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse
 func (c *ClientWithResponses) DeleteEndpointApiV1ConnectorsConnectorIdDeleteWithResponse(ctx context.Context, connectorId string, params *DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse, error) {
 	rsp, err := c.DeleteEndpointApiV1ConnectorsConnectorIdDelete(ctx, connectorId, params, reqEditors...)
@@ -69879,6 +70950,15 @@ func (c *ClientWithResponses) GetDescriptorApiV1OperationsDescriptorIdGetWithRes
 		return nil, err
 	}
 	return ParseGetDescriptorApiV1OperationsDescriptorIdGetResponse(rsp)
+}
+
+// CarryOverApiV1PolicyCarryOverDryRunGetWithResponse request returning *CarryOverApiV1PolicyCarryOverDryRunGetResponse
+func (c *ClientWithResponses) CarryOverApiV1PolicyCarryOverDryRunGetWithResponse(ctx context.Context, params *CarryOverApiV1PolicyCarryOverDryRunGetParams, reqEditors ...RequestEditorFn) (*CarryOverApiV1PolicyCarryOverDryRunGetResponse, error) {
+	rsp, err := c.CarryOverApiV1PolicyCarryOverDryRunGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCarryOverApiV1PolicyCarryOverDryRunGetResponse(rsp)
 }
 
 // ListClassificationApiV1PolicyClassificationGetWithResponse request returning *ListClassificationApiV1PolicyClassificationGetResponse
@@ -71939,6 +73019,49 @@ func (c *ClientWithResponses) UiAutomationListUiAutomationGetWithResponse(ctx co
 		return nil, err
 	}
 	return ParseUiAutomationListUiAutomationGetResponse(rsp)
+}
+
+// BlockedPeoplePageUiBlockedPeopleGetWithResponse request returning *BlockedPeoplePageUiBlockedPeopleGetResponse
+func (c *ClientWithResponses) BlockedPeoplePageUiBlockedPeopleGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*BlockedPeoplePageUiBlockedPeopleGetResponse, error) {
+	rsp, err := c.BlockedPeoplePageUiBlockedPeopleGet(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseBlockedPeoplePageUiBlockedPeopleGetResponse(rsp)
+}
+
+// BlockPersonUiBlockedPeoplePostWithBodyWithResponse request with arbitrary body returning *BlockPersonUiBlockedPeoplePostResponse
+func (c *ClientWithResponses) BlockPersonUiBlockedPeoplePostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*BlockPersonUiBlockedPeoplePostResponse, error) {
+	rsp, err := c.BlockPersonUiBlockedPeoplePostWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseBlockPersonUiBlockedPeoplePostResponse(rsp)
+}
+
+func (c *ClientWithResponses) BlockPersonUiBlockedPeoplePostWithFormdataBodyWithResponse(ctx context.Context, body BlockPersonUiBlockedPeoplePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*BlockPersonUiBlockedPeoplePostResponse, error) {
+	rsp, err := c.BlockPersonUiBlockedPeoplePostWithFormdataBody(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseBlockPersonUiBlockedPeoplePostResponse(rsp)
+}
+
+// UnblockPersonUiBlockedPeopleUnblockPostWithBodyWithResponse request with arbitrary body returning *UnblockPersonUiBlockedPeopleUnblockPostResponse
+func (c *ClientWithResponses) UnblockPersonUiBlockedPeopleUnblockPostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UnblockPersonUiBlockedPeopleUnblockPostResponse, error) {
+	rsp, err := c.UnblockPersonUiBlockedPeopleUnblockPostWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUnblockPersonUiBlockedPeopleUnblockPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) UnblockPersonUiBlockedPeopleUnblockPostWithFormdataBodyWithResponse(ctx context.Context, body UnblockPersonUiBlockedPeopleUnblockPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UnblockPersonUiBlockedPeopleUnblockPostResponse, error) {
+	rsp, err := c.UnblockPersonUiBlockedPeopleUnblockPostWithFormdataBody(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUnblockPersonUiBlockedPeopleUnblockPostResponse(rsp)
 }
 
 // UiBroadcastFeedUiBroadcastGetWithResponse request returning *UiBroadcastFeedUiBroadcastGetResponse
@@ -74024,6 +75147,33 @@ func (c *ClientWithResponses) UiSensorsListUiSensorsGetWithResponse(ctx context.
 		return nil, err
 	}
 	return ParseUiSensorsListUiSensorsGetResponse(rsp)
+}
+
+// UiSettingsUiSettingsGetWithResponse request returning *UiSettingsUiSettingsGetResponse
+func (c *ClientWithResponses) UiSettingsUiSettingsGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiSettingsUiSettingsGetResponse, error) {
+	rsp, err := c.UiSettingsUiSettingsGet(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiSettingsUiSettingsGetResponse(rsp)
+}
+
+// UiSettingsApplyUiSettingsApplyPostWithBodyWithResponse request with arbitrary body returning *UiSettingsApplyUiSettingsApplyPostResponse
+func (c *ClientWithResponses) UiSettingsApplyUiSettingsApplyPostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiSettingsApplyUiSettingsApplyPostResponse, error) {
+	rsp, err := c.UiSettingsApplyUiSettingsApplyPostWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiSettingsApplyUiSettingsApplyPostResponse(rsp)
+}
+
+// UiSettingsPreviewUiSettingsPreviewPostWithBodyWithResponse request with arbitrary body returning *UiSettingsPreviewUiSettingsPreviewPostResponse
+func (c *ClientWithResponses) UiSettingsPreviewUiSettingsPreviewPostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiSettingsPreviewUiSettingsPreviewPostResponse, error) {
+	rsp, err := c.UiSettingsPreviewUiSettingsPreviewPostWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiSettingsPreviewUiSettingsPreviewPostResponse(rsp)
 }
 
 // UiTenantPickerUiTenantGetWithResponse request returning *UiTenantPickerUiTenantGetResponse
@@ -76777,6 +77927,39 @@ func ParseListOperationOverridesApiV1ConnectorsOperationOverridesGetResponse(rsp
 	return response, nil
 }
 
+// ParseGetTargetFormApiV1ConnectorsTargetFormGetResponse parses an HTTP response from a GetTargetFormApiV1ConnectorsTargetFormGetWithResponse call
+func ParseGetTargetFormApiV1ConnectorsTargetFormGetResponse(rsp *http.Response) (*GetTargetFormApiV1ConnectorsTargetFormGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetTargetFormApiV1ConnectorsTargetFormGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TargetFormResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseDeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse parses an HTTP response from a DeleteEndpointApiV1ConnectorsConnectorIdDeleteWithResponse call
 func ParseDeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse(rsp *http.Response) (*DeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -76968,6 +78151,13 @@ func ParseRemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOp
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest ClassificationRequestResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -78672,6 +79862,39 @@ func ParseGetDescriptorApiV1OperationsDescriptorIdGetResponse(rsp *http.Response
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest OperationDescriptor
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCarryOverApiV1PolicyCarryOverDryRunGetResponse parses an HTTP response from a CarryOverApiV1PolicyCarryOverDryRunGetWithResponse call
+func ParseCarryOverApiV1PolicyCarryOverDryRunGetResponse(rsp *http.Response) (*CarryOverApiV1PolicyCarryOverDryRunGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CarryOverApiV1PolicyCarryOverDryRunGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest CarryOverDryRun
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -83691,6 +84914,145 @@ func ParseUiAutomationListUiAutomationGetResponse(rsp *http.Response) (*UiAutoma
 	return response, nil
 }
 
+// ParseBlockedPeoplePageUiBlockedPeopleGetResponse parses an HTTP response from a BlockedPeoplePageUiBlockedPeopleGetWithResponse call
+func ParseBlockedPeoplePageUiBlockedPeopleGetResponse(rsp *http.Response) (*BlockedPeoplePageUiBlockedPeopleGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &BlockedPeoplePageUiBlockedPeopleGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest struct {
+			Detail *string `json:"detail,omitempty"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	case rsp.StatusCode == 503:
+		// Content-type (text/plain) unsupported
+
+	}
+
+	return response, nil
+}
+
+// ParseBlockPersonUiBlockedPeoplePostResponse parses an HTTP response from a BlockPersonUiBlockedPeoplePostWithResponse call
+func ParseBlockPersonUiBlockedPeoplePostResponse(rsp *http.Response) (*BlockPersonUiBlockedPeoplePostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &BlockPersonUiBlockedPeoplePostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest struct {
+			Detail *string `json:"detail,omitempty"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest struct {
+			Detail *string `json:"detail,omitempty"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	case rsp.StatusCode == 503:
+		// Content-type (text/plain) unsupported
+
+	}
+
+	return response, nil
+}
+
+// ParseUnblockPersonUiBlockedPeopleUnblockPostResponse parses an HTTP response from a UnblockPersonUiBlockedPeopleUnblockPostWithResponse call
+func ParseUnblockPersonUiBlockedPeopleUnblockPostResponse(rsp *http.Response) (*UnblockPersonUiBlockedPeopleUnblockPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UnblockPersonUiBlockedPeopleUnblockPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest struct {
+			Detail *string `json:"detail,omitempty"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest struct {
+			Detail *string `json:"detail,omitempty"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest struct {
+			Detail *string `json:"detail,omitempty"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest struct {
+			Detail *string `json:"detail,omitempty"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	case rsp.StatusCode == 403:
+	// Content-type (text/plain) unsupported
+
+	case rsp.StatusCode == 503:
+		// Content-type (text/plain) unsupported
+
+	}
+
+	return response, nil
+}
+
 // ParseUiBroadcastFeedUiBroadcastGetResponse parses an HTTP response from a UiBroadcastFeedUiBroadcastGetWithResponse call
 func ParseUiBroadcastFeedUiBroadcastGetResponse(rsp *http.Response) (*UiBroadcastFeedUiBroadcastGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -87441,6 +88803,54 @@ func ParseUiSensorsListUiSensorsGetResponse(rsp *http.Response) (*UiSensorsListU
 		}
 		response.JSON422 = &dest
 
+	}
+
+	return response, nil
+}
+
+// ParseUiSettingsUiSettingsGetResponse parses an HTTP response from a UiSettingsUiSettingsGetWithResponse call
+func ParseUiSettingsUiSettingsGetResponse(rsp *http.Response) (*UiSettingsUiSettingsGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiSettingsUiSettingsGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	return response, nil
+}
+
+// ParseUiSettingsApplyUiSettingsApplyPostResponse parses an HTTP response from a UiSettingsApplyUiSettingsApplyPostWithResponse call
+func ParseUiSettingsApplyUiSettingsApplyPostResponse(rsp *http.Response) (*UiSettingsApplyUiSettingsApplyPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiSettingsApplyUiSettingsApplyPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	return response, nil
+}
+
+// ParseUiSettingsPreviewUiSettingsPreviewPostResponse parses an HTTP response from a UiSettingsPreviewUiSettingsPreviewPostWithResponse call
+func ParseUiSettingsPreviewUiSettingsPreviewPostResponse(rsp *http.Response) (*UiSettingsPreviewUiSettingsPreviewPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiSettingsPreviewUiSettingsPreviewPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
 	}
 
 	return response, nil

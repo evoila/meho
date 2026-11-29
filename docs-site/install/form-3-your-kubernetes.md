@@ -293,8 +293,11 @@ meho login https://meho.example.com
     MEHO, later commands go to the new one. Run `meho status` after the
     login to see which backplane you talk to.
 
-The CLI prints a verification URL and a code. You approve it in a
-browser. The install made one Admin login with a temporary password
+The CLI prints an address and a short code. Open the address on any
+device with a browser and enter the code. No browser opens on the
+machine where the CLI runs, and nothing comes back to it.
+
+The install made one Admin login with a temporary password
 (`admin`, in `MEHO-Admins` and `MEHO-Platform-Admins`). It is in the
 Secret `meho-core-first-login`. Read the admin's login with:
 
@@ -325,6 +328,22 @@ Do not turn on the emergency switch for this.
 - A change of rights (who may do what in MEHO) runs only with a click in
   the web console.
 - `meho status` shows the rule for your own role on its `Approvals` line.
+- MEHO refuses a change that resets or sets the password of your own
+  login, before it waits. No approval allows it. Another person asks for it
+  and a platform admin approves it. So you need a second active platform
+  admin first: MEHO also refuses this reset for the last active platform
+  admin, when another person asks for it.
+- Some operations need the Admin role from the person who runs them and
+  from the person who approves them, for example registering or changing a
+  target, the topology writes, the space writes, the policy changes and
+  signing out a tool. A person with a lower role is refused when they run
+  one and when they approve one, also with break-glass on.
+- In MEHO's own login realm, a change that can change the sign-in MEHO asks
+  for before an approval never runs alone, also not for a platform admin
+  with a fresh sign-in. It waits, and a second platform admin approves it.
+  This holds for a change that MEHO lets wait. MEHO refuses some of these
+  changes at once, for example a change of the login flow of an approval
+  client.
 
 To add a second admin:
 

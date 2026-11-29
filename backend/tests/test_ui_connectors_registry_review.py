@@ -1502,3 +1502,35 @@ def test_refused_edit_panel_is_marked_for_the_row_swap() -> None:
     assert '"data-review-op-edit"' in source
     assert '"data-review-op-error"' in source
     assert "htmx:beforeSwap" in source
+
+
+def test_empty_error_slot_takes_no_room() -> None:
+    """The row's error slot hides itself while it is empty.
+
+    The row is a flex column with a gap, so an empty child would add one
+    more gap under every row. ``empty:hidden`` only matches when nothing,
+    not even white space, sits between the start tag and the end tag.
+    """
+    template = get_templates().env.get_template("connectors/_review_op_row.html")
+    body = template.render(
+        connector_id="vault-1.x",
+        op={
+            "op_id": "vault.kv.read",
+            "summary": "Read a secret",
+            "custom_description": None,
+            "safety_level": "caution",
+            "classified_safety_level": "safe",
+            "requires_approval": True,
+            "is_enabled": True,
+            "tenant_enabled": None,
+            "category": None,
+        },
+        is_tenant_admin=False,
+        csrf_token="token",
+    )
+
+    match = re.search(r"(<div\b[^>]*\bdata-review-op-error\b[^>]*>)(</div>)?", body)
+    assert match is not None
+    start_tag, end_tag = match.groups()
+    assert re.search(r'class="[^"]*\bempty:hidden\b', start_tag)
+    assert end_tag == "</div>"

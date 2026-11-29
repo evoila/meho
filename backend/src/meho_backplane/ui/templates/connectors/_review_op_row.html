@@ -264,7 +264,7 @@
       Empty until an edit is refused; ``review-op-edit-refused.js`` puts
       the "Edit rejected" panel here. The next successful edit re-renders
       the whole row, so the panel goes away. -#}
-  <div data-review-op-error aria-live="polite"></div>
+  <div class="empty:hidden" data-review-op-error aria-live="polite"></div>
 
   {#- ---- Enable-time advisory (warnings never block) ----
       ``warnings`` is unset when the row is rendered as part of a group

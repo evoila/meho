@@ -4066,15 +4066,18 @@ The rollback contract is the **cluster-level** half of the
 forward-compat assurance DoD bullet 3 promises; the
 **unit-level** half lives at
 [`backend/tests/migrations/test_migration_rollback.py`](../../backend/tests/migrations/test_migration_rollback.py)
-and runs on PRs that change a migration or backend source via the
+and runs on PRs from a branch of this repository that change, for
+example, a migration or backend source via the
 `python-migration-tests` job in
 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (relocated
 out of the every-PR unit lane by #2140; a broken chain still fails
-every PR via the unit lane's `alembic upgrade head` fixture, so only
-the deep per-migration assertions defer to migration PRs).
+every PR from a branch of this repository via the unit lane's `alembic upgrade head` fixture, so only
+the deep per-migration assertions wait for such a PR; for the full
+list of paths see
+[Migration test path rule](#migration-test-path-rule)).
 Together they assert "the N image runs cleanly against the N+1
-schema" at two layers: testcontainers in CI (fast, on migration-touching
-PRs) and real `helm rollback` against the lab (slow, Goal-closing milestone).
+schema" at two layers: testcontainers in CI (fast, on the PRs named
+above) and real `helm rollback` against the lab (slow, Goal-closing milestone).
 
 One more check in the same folder runs **before** an upgrade, not after
 it: [`scripts/acceptance/ssh-host-key-pins.sh`](../../scripts/acceptance/ssh-host-key-pins.sh).

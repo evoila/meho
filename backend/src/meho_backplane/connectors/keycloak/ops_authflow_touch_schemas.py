@@ -363,5 +363,11 @@ TOUCH_OPS: tuple[KeycloakOp, ...] = (
                 '{"authenticationFlowBindingOverrides": {"browser": ""}}.'
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
     ),
 )

@@ -224,6 +224,12 @@ LOGIN_CHECK_OPS: tuple[KeycloakOp, ...] = (
                 "access grants: pick another client_id."
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )
 

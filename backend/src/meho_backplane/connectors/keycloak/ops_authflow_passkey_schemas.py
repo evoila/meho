@@ -144,5 +144,11 @@ PASSKEY_CODE_SKIP_OPS: tuple[KeycloakOp, ...] = (
                 'keycloak.realm.update with {"browserFlow": "browser"}.'
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
     ),
 )

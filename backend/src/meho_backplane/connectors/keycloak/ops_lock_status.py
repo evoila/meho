@@ -292,6 +292,12 @@ LOCK_STATUS_OPS: tuple[KeycloakOp, ...] = (
                 "a lock and how long a lock lasts."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     KeycloakOp(
         op_id=_SETTINGS_OP,
@@ -325,5 +331,11 @@ LOCK_STATUS_OPS: tuple[KeycloakOp, ...] = (
             ),
             "next_step": "Call keycloak.user.lock_status for one user.",
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

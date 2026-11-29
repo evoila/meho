@@ -312,6 +312,12 @@ FLOW_READ_OPS: tuple[KeycloakOp, ...] = (
                 "right before its own steps, which have a higher level."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     KeycloakOp(
         op_id="keycloak.required_action.list",
@@ -345,6 +351,12 @@ FLOW_READ_OPS: tuple[KeycloakOp, ...] = (
                 "total}`` sorted by priority."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     KeycloakOp(
         op_id="keycloak.events.config.get",
@@ -376,5 +388,11 @@ FLOW_READ_OPS: tuple[KeycloakOp, ...] = (
                 "enabledEventTypes, adminEventsEnabled, adminEventsDetailsEnabled}``."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

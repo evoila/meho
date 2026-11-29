@@ -4087,6 +4087,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.49.0</strong></td>
+<td>The Google Cloud reads <code>gcloud.compute.instances.list</code>, <code>gcloud.compute.subnetworks.list</code> and <code>gcloud.iam.service_account_keys.list</code> accept only a plain name in <code>zone</code>, <code>region</code> and <code>service_account_email</code>. A zone or region holds only lower-case letters, digits and <code>-</code> and starts with a letter. A service account is a full <code>...gserviceaccount.com</code> e-mail or its numeric ID. MEHO answers <code>invalid_params</code> for any other value and sends nothing to Google.</td>
+<td>None for normal values. Make sure that scripts and agents pass a zone, a region or a service account e-mail exactly as Google shows it.</td>
+</tr>
+<tr>
+<td><strong>v0.49.0</strong></td>
 <td>Only a person can remove a <code>deny</code> grant or a <code>needs-approval</code> grant of an agent. A call that removes such a grant with a service, runner or agent login now gets 403 <code>human_principal_required</code>, and the grant stays. This holds for REST, MCP and the console. Over REST and MCP, any login that has the <code>tenant_admin</code> role can remove an <code>auto-execute</code> grant. On the unified console page, only a person can remove any grant.</td>
 <td>If a script removes <code>deny</code> or <code>needs-approval</code> grants, run it with a person's login. Scripts that only remove <code>auto-execute</code> grants need no change.</td>
 </tr>

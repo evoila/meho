@@ -28,8 +28,8 @@ This module ships:
 * :meth:`Rke2SshConnector.service_status` -- the read-only service-state
   probe (``rke2.node.service.status``, #2833 / #2852): live systemd state
   of the ``rke2-server`` / ``rke2-agent`` units via ``systemctl show``.
-* :meth:`Rke2SshConnector.etcd_snapshot_save` -- the safe, non-gated
-  ``rke2.etcd-snapshot.save`` op (T4 #2431): an on-demand managed-etcd
+* :meth:`Rke2SshConnector.etcd_snapshot_save` -- the
+  ``rke2.etcd-snapshot.save`` op, which waits for approval (T4 #2431): an on-demand managed-etcd
   snapshot on a server node, returning a snapshot name + path.
 * :meth:`Rke2SshConnector.etcd_snapshot_list` -- the safe, read-only
   ``rke2.etcd-snapshot.list`` op (#2853): enumerates the managed-etcd
@@ -48,9 +48,9 @@ the bind9 anti-shape.
 The approval-gated write ops (``rke2.token.rotate`` /
 ``rke2.node.service.restart`` / ``rke2.node.config.update``) land in
 :mod:`~meho_backplane.connectors.rke2.ops_write` (sibling Tasks
-#2429/#2430) and the safe, non-gated snapshot ops
-``rke2.etcd-snapshot.save`` (T4 #2431) + ``rke2.etcd-snapshot.list``
-(#2853) in :mod:`~meho_backplane.connectors.rke2.ops_snapshot`; all are
+#2429/#2430) and the snapshot ops ``rke2.etcd-snapshot.save``
+(T4 #2431, waits for approval) + ``rke2.etcd-snapshot.list`` (#2853,
+safe) in :mod:`~meho_backplane.connectors.rke2.ops_snapshot`; all are
 composed onto :data:`~meho_backplane.connectors.rke2.ops.RKE2_OPS` and
 their bound-method shims live here. The dispatcher shim does not change.
 """
@@ -453,8 +453,8 @@ class Rke2SshConnector(SshConnector):
         Delegates to
         :func:`~meho_backplane.connectors.rke2.ops_snapshot.rke2_etcd_snapshot_save`,
         which guards the embedded-etcd server precondition and triggers an
-        on-demand managed-etcd snapshot over the shared SSH adapter. Safe
-        tier, non-gated -- the result carries a snapshot name + path only.
+        on-demand managed-etcd snapshot over the shared SSH adapter. Caution
+        tier, waits for approval -- the result carries a snapshot name + path only.
         """
         from meho_backplane.connectors.rke2.ops_snapshot import (
             rke2_etcd_snapshot_save as _rke2_etcd_snapshot_save,
@@ -697,13 +697,16 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "root over SSH and returns the snapshot name + on-disk path (never "
         "etcd contents) -- capture one before a risky change as the "
         "recovery point, ahead of the approval-gated node-write ops (token "
-        "rotate / config update / service restart). "
+        "rotate / config update / service restart). The save waits for a "
+        "person to approve it, unless a standing grant of a service login "
+        "covers the call: it runs as root and writes a file with all "
+        "cluster data on the node. "
         "``rke2.etcd-snapshot.list`` runs ``rke2 etcd-snapshot list`` and "
         "returns the existing snapshots as ``{name, location, size_bytes, "
         "created_at}`` rows -- read-only, and the way to CONFIRM a fresh "
         "snapshot landed after a rotation (a snapshot taken before the "
-        "rotation was made with the retired token). Both refuse non-server "
-        "or external-datastore nodes with a structured error and are safe / "
-        "non-mutating to running cluster state. Transport: plain SSH."
+        "rotation was made with the retired token); the list is safe and "
+        "read-only. Both refuse non-server or external-datastore nodes "
+        "with a structured error. Transport: plain SSH."
     ),
 }

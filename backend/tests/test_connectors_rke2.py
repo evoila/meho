@@ -1140,6 +1140,23 @@ def test_rke2_snapshot_save_is_caution_and_waits_for_approval() -> None:
         assert op_id not in _WRITE_OP_IDS
 
 
+def test_snapshot_save_texts_name_the_wait_and_the_standing_grant() -> None:
+    """The texts of ``.save`` say it waits for approval unless a standing grant covers it."""
+    from meho_backplane.connectors.rke2.connector import _WHEN_TO_USE_BY_GROUP
+
+    op = {op.op_id: op for op in RKE2_OPS}["rke2.etcd-snapshot.save"]
+    for text in (op.description, op.llm_instructions["when_to_use"]):
+        flat = " ".join(text.split())
+        assert "waits for" in flat
+        assert "standing grant of a service login" in flat
+
+    group = " ".join(_WHEN_TO_USE_BY_GROUP["rke2-etcd-snapshot"].split())
+    assert "The save waits for a person to approve it" in group
+    assert "standing grant of a service login" in group
+    assert "Both refuse" in group
+    assert "are safe" not in group
+
+
 def test_rke2_snapshot_list_is_read_only_safe_no_approval() -> None:
     """AC: ``.list`` is safe-tier / no-approval / read-only (unlike ``.save``).
 

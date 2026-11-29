@@ -501,7 +501,8 @@ _RKE2_ETCD_SNAPSHOT_SAVE_OP = Rke2Op(
         "``datastore-endpoint`` -- snapshots do not apply there). The "
         "result carries the snapshot name + path only; the snapshot FILE "
         "holds etcd bootstrap data but the result does not. Caution tier, "
-        "waits for approval: it runs as root and writes a file with all "
+        "waits for approval unless a standing grant of a service login "
+        "covers the call: it runs as root and writes a file with all "
         "cluster data, Secrets too, on the node."
     ),
     parameter_schema={
@@ -540,7 +541,8 @@ _RKE2_ETCD_SNAPSHOT_SAVE_OP = Rke2Op(
             "rotation, an upgrade). Returns the snapshot name + on-disk "
             "path; it never returns etcd contents. Refuses non-server / "
             "external-datastore nodes with a structured error. The call waits "
-            "for a person to approve it: it runs as root and writes a file "
+            "for a person to approve it, unless a standing grant of a "
+            "service login covers it: it runs as root and writes a file "
             "with all cluster data on the node. " + SSH_TRANSPORT_NOTE
         ),
         "parameter_hints": {

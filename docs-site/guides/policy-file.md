@@ -332,22 +332,27 @@ bindings:
     the import of bindings, also need the setting `CUSTOM_POLICY` or
     `POLICY_CLASSIFICATION` (Helm `config.policy.classification`).
 
-## The outer limit for personal agents
+## The outer limit for agents
 
-The install's policy file can say how far a tenant's rule for personal
-agents may go, for the whole install. This is the outer limit:
+The install's policy file can say how far a tenant's rule for agents may
+go, for the whole install. This is the outer limit, one for each kind of
+agent:
 
 ```yaml
 policy: v1
 limits:
-  personal_agent_up_to: caution   # safe, caution or dangerous
+  personal_agent: caution   # safe, caution or dangerous
+  service_agent: safe       # safe, caution or dangerous
 ```
 
-- `personal_agent_up_to` is the highest risk level that a tenant's rule
-  for personal agents may let run at once. A `destructive` operation
-  always waits, so `destructive` is not a value.
-- Without a `limits` part, the limit is `safe`. An empty part
-  (`limits: {}`) means the same.
+- `personal_agent` is the highest risk level that a tenant's rule for
+  personal agents may let run at once, and `service_agent` the same for
+  service agents. A `destructive` operation always waits, so
+  `destructive` is not a value.
+- The old key `personal_agent_up_to` still works and means
+  `personal_agent`. A file with both keys is refused.
+- Without a key, the limit for that kind of agent is `safe`. An empty
+  part (`limits: {}`) means the same.
 - Only the install's file holds `limits`. A tenant's file with `limits`
   is refused: "`limits` belongs to the install's policy file. Only a
   platform admin sets the outer limit; a tenant's file stays inside it."
@@ -364,21 +369,14 @@ limits:
 - No call decision reads the limit: every call gets the same answer as
   without it.
 
-!!! note "Off by default"
+The `limits` part is accepted with the setting `CUSTOM_POLICY` on or off.
 
-    The outer limit needs the setting `CUSTOM_POLICY` (Helm
-    `config.policy.customPolicy`). While it is off, a file with `limits`
-    is refused: "`limits` needs CUSTOM_POLICY: the outer limit counts only
-    while the CUSTOM_POLICY setting is on. Remove the part, or ask the
-    person who runs MEHO to turn the setting on." A limit stored while the
-    setting was on is then ignored, and the export leaves it out.
+## Rules for agents
 
-## Rules for personal agents
-
-A tenant's policy file can hold rules for personal agents. A personal
-agent is your own login used by a tool: the command line, REST or MCP. A
-call from the web console is not a personal agent, and a hosted agent run
-is not one either.
+A tenant's policy file can hold rules for personal agents and for service
+agents. A personal agent is your own login used by a tool: the command
+line, REST or MCP. A call from the web console is not a personal agent. A
+service agent is an agent login, a service login or a hosted agent run.
 
 ```yaml
 policy: v1
@@ -393,15 +391,18 @@ agents:
 
 - `name` names the rule. Each rule has its own name. MEHO names the rule
   as `tenant_rule:<name>`.
-- `caller` is `personal_agent`. `person` and `service_agent` are refused:
-  they are not in this version of MEHO. Service agents keep their
-  standing grants.
+- `caller` is `personal_agent` or `service_agent`. `person` is refused: a
+  person in the web console has no rules.
 - `roles` says whose personal agents the rule is for. A platform admin
   counts as `Admin`.
 - `up_to` is the highest risk level the rule may let run at once. A
-  `destructive` operation always waits, so `destructive` is not a value.
-- `up_to` can never be above the outer limit of the install (see the
-  next part). Such a rule is refused, and the message names the rule.
+  `destructive` operation always waits for a person, so `up_to:
+  destructive` is refused: "`agents[0].up_to` is destructive. A
+  destructive operation always waits for a person, and no rule lets it
+  run; use caution or dangerous."
+- `up_to` can never be above the outer limit of the install for its kind
+  of agent (see the part before). Such a rule is refused, and the message
+  names the rule.
 - A personal agent never gets more than its person. A Reader's agent
   counts up to `safe`, an Operator's up to `caution`, an Admin's up to
   `dangerous`. What counts is the lowest of the rule, the outer limit and
@@ -413,8 +414,9 @@ agents:
   runs at once only under a rule with `connectors` and
   `rights_changes: allow`, and only for those connectors.
 - The part holds at most 200 rules. A file with more is refused.
-- The import plan (the preview and the approval card) shows, for each
-  role, the operations that would start to run at once (`runs_at_once`).
+- With the setting `CUSTOM_POLICY` on, the import plan (the preview and
+  the approval card) shows, for each role, the operations that a personal
+  agent would start to run at once (`runs_at_once`).
   The list holds each operation that waits under the tenant's stored
   policy and runs at once under the file. MEHO reads the stored rules with
   the stored classifications, and the file's rules with the file's
@@ -466,17 +468,45 @@ agents:
 - Every call gets the same answer with or without the rules. A personal
   agent runs only `safe` operations at once.
 
-!!! note "Off by default"
+The `agents` part is accepted, shown in the plan and exported with the
+setting `CUSTOM_POLICY` on or off. The list of what runs at once needs the
+setting on. A click on a request asked with the setting in the other
+state stores nothing: ask again.
 
-    The rules need the setting `CUSTOM_POLICY` (Helm
-    `config.policy.customPolicy`). While it is off, a file with `agents`
-    is refused: "`agents` needs CUSTOM_POLICY: personal agent rules count
-    only while the CUSTOM_POLICY setting is on. Remove the part, or ask the
-    person who runs MEHO to turn the setting on." The answer holds this
-    sentence also when the file has other mistakes. Rules stored while the
-    setting was on are then ignored, and the export leaves them out. An
-    approval card shows no rule part while the setting is off, and a click
-    on a request asked while it was on stores nothing.
+## Stricter approvals
+
+The install's file and a tenant's file can make approval stricter, by
+risk level or for one operation:
+
+```yaml
+policy: v1
+approvals:
+  levels:
+    dangerous: Admin            # a dangerous request needs an Admin
+  operations:
+    - op_id: kb.create          # this operation always waits
+      approver: Admin           # an Admin or a Platform Admin approves
+      preview: true             # the approval card must show a preview
+```
+
+- By default an Operator approves `safe`, `caution` and `dangerous`, and
+  an Admin or a Platform Admin approves every level. A Reader approves
+  nothing.
+- `levels` names, for a risk level, the lowest role that may approve it:
+  `Operator`, `Admin` or `Platform Admin`. A role lower than the default
+  is refused.
+- `operations` lists operations that always wait, for every caller. The
+  named role or a higher one approves. `op_id` is a registered operation
+  or one of MEHO's own named actions: `kb.create`, `kb.delete`,
+  `kb.ingest` and `kb.import` (the knowledge writes). Any other id is
+  refused, and the message names it.
+- A tenant's entry can only be stricter than the install's entry: a lower
+  role, or no preview where the install asks for one, is refused.
+- `meho policy diff` prints each entry the file adds, changes or removes,
+  and `meho policy export` writes the part.
+- The part is accepted with the setting `CUSTOM_POLICY` on or off.
+- No call decision reads the part yet: every call gets the same answer
+  with or without it.
 
 ## Risk-level edits in the file
 

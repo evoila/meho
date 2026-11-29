@@ -9,12 +9,14 @@
   ``baseline`` are refused with one sentence, whatever their value; the
   parser keeps ``agents`` for the checks (``test_policy_agent_rules.py``).
 * The checks: a tenant's file that holds the key ``limits`` is refused; the
-  install's file that holds it is refused while the switch is off.
-* The import with the switch on: an install file with a limit is stored,
+  install's file that holds it is accepted with any state of the switch.
+* The import: an install file with a limit is stored,
   exported and imported again with "No change."; the diff shows the limit.
 * The reader :func:`~meho_backplane.policy.limits.personal_agent_limit`:
   ``safe`` with the switch off, without a limit, or with a stored value
   that is not a mapping; the stored level with the switch on.
+* The reader :func:`~meho_backplane.policy.limits.agent_limit`: the limit
+  of each kind of agent, with any state of the switch.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ from meho_backplane.policy.document import (
     parse_policy_file,
 )
 from meho_backplane.policy.limits import (
-    LIMITS_NEED_CUSTOM_POLICY,
+    agent_limit,
     limits_diff,
     personal_agent_limit,
 )
@@ -92,6 +94,16 @@ def test_each_limit_level_parses(level: str) -> None:
             "policy: v1\nlimits: {service_agent_up_to: safe}\n",
             "`limits.service_agent_up_to` is not a known key.",
         ),
+        (
+            "policy: v1\nlimits: {service_agent: destructive}\n",
+            "`limits.service_agent` is not a level a limit can have; use safe, "
+            "caution or dangerous. A destructive operation always waits.",
+        ),
+        (
+            "policy: v1\nlimits: {personal_agent: safe, personal_agent_up_to: safe}\n",
+            "`limits`: holds both `personal_agent` and the old `personal_agent_up_to`; keep "
+            "only `personal_agent`.",
+        ),
     ],
 )
 def test_a_wrong_limit_is_one_sentence_with_the_path(text: str, sentence: str) -> None:
@@ -133,14 +145,12 @@ def test_the_stored_form_keeps_the_key_limits_without_a_value(form: str) -> None
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("custom_policy", [True, False])
-def test_a_tenant_file_with_limits_is_refused(custom_policy: bool) -> None:
+def test_a_tenant_file_with_limits_is_refused() -> None:
     mistakes = check_document(
         _document(_install_file("caution")),
         scope="tenant",
         install_document=builtin_install_document(),
         ops=[],
-        custom_policy=custom_policy,
     )
     assert mistakes == [
         "`limits` belongs to the install's policy file. Only a platform admin sets the "
@@ -148,14 +158,12 @@ def test_a_tenant_file_with_limits_is_refused(custom_policy: bool) -> None:
     ]
 
 
-def test_limits_need_the_switch() -> None:
-    document = _document(_install_file("caution"))
-    off = check_document(document, scope="install", install_document=document, ops=[])
-    on = check_document(
-        document, scope="install", install_document=document, ops=[], custom_policy=True
+def test_limits_are_accepted_with_any_state_of_the_switch() -> None:
+    document = _document(
+        "policy: v1\nlimits:\n  personal_agent: caution\n  service_agent: dangerous\n"
     )
-    assert off == [LIMITS_NEED_CUSTOM_POLICY]
-    assert on == []
+    assert check_document(document, scope="install", install_document=document, ops=[]) == []
+    assert document["limits"] == {"personal_agent": "caution", "service_agent": "dangerous"}
 
 
 # ---------------------------------------------------------------------------
@@ -178,6 +186,23 @@ def test_the_reader_says_safe_without_a_limit(document: Any, level: str) -> None
     assert personal_agent_limit(document, custom_policy=True) == level
 
 
+@pytest.mark.parametrize(
+    ("limits", "personal", "service"),
+    [
+        (None, "safe", "safe"),
+        ({"personal_agent": "caution"}, "caution", "safe"),
+        ({"personal_agent_up_to": "dangerous"}, "dangerous", "safe"),
+        ({"service_agent": "dangerous"}, "safe", "dangerous"),
+        ({"service_agent": "destructive"}, "safe", "safe"),
+        (["caution"], "safe", "safe"),
+    ],
+)
+def test_the_limit_of_each_kind_of_agent(limits: Any, personal: str, service: str) -> None:
+    document = {} if limits is None else {"limits": limits}
+    assert agent_limit(document, "personal_agent") == personal
+    assert agent_limit(document, "service_agent") == service
+
+
 def test_with_the_switch_off_the_reader_says_safe() -> None:
     document = {"limits": {"personal_agent_up_to": "dangerous"}}
     assert personal_agent_limit(document) == "safe"
@@ -190,21 +215,12 @@ def test_a_stored_document_that_is_not_a_mapping_is_no_limit(
     stored: Any, custom_policy: bool
 ) -> None:
     assert personal_agent_limit(stored, custom_policy=custom_policy) == "safe"
-    assert limits_diff(stored, {}, custom_policy=custom_policy) == {}
-
-
-def test_with_the_switch_off_the_diff_has_no_limits() -> None:
-    stored = {"limits": {"personal_agent_up_to": "dangerous"}}
     assert limits_diff(stored, {}) == {}
-    assert limits_diff(stored, {"limits": {"personal_agent_up_to": "safe"}}) == {}
 
 
 def test_a_stored_limit_that_is_not_a_map_is_no_limit_in_the_diff() -> None:
-    on = {"custom_policy": True}
-    assert limits_diff({"limits": ["caution"]}, {}, **on) == {}
-    assert limits_diff(
-        {"limits": ["caution"]}, {"limits": {"personal_agent_up_to": "safe"}}, **on
-    ) == {
+    assert limits_diff({"limits": ["caution"]}, {}) == {}
+    assert limits_diff({"limits": ["caution"]}, {"limits": {"personal_agent_up_to": "safe"}}) == {
         "limits": {
             "added": [{"key": "personal_agent_up_to", "value": "safe"}],
             "changed": [],
@@ -296,14 +312,15 @@ async def test_a_lower_limit_is_read_at_once() -> None:
 
 
 @pytest.mark.asyncio
-async def test_with_the_switch_off_the_import_refuses_limits() -> None:
+async def test_with_the_switch_off_the_import_stores_and_exports_limits() -> None:
+    answer = await _apply_install(_install_file("caution"), custom_policy=False)
+    assert answer["summary"]["limits_added"] == 1
+    stored = await _stored_install()
+    assert stored is not None
+    assert stored["limits"] == {"personal_agent_up_to": "caution"}
     async with get_sessionmaker()() as session:
-        plan = await build_plan(
-            session, scope="install", tenant_id=None, content=_install_file("caution").encode()
-        )
-    assert plan.mistakes == [LIMITS_NEED_CUSTOM_POLICY]
-    assert plan.diff is None
-    assert await _stored_install() is None
+        text = await export_policy(session, scope="install", tenant_id=None)
+    assert "limits:\n  personal_agent_up_to: caution\n" in text
 
 
 @pytest.mark.asyncio

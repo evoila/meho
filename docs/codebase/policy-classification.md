@@ -547,7 +547,6 @@ decision yet, so no answer and no risk level changes.
 |---|---|---|
 | `read` | `effect` is `read` | `safe` |
 | `change` | `effect` is `change` | `caution` |
-| `effect_not_declared` | `effect` is not declared (counts as a change) | `caution` |
 | `credential` | any credential: `read`, `mint`, `write`, `use` | `dangerous` |
 | `changes_rights` | changes rights | `dangerous` |
 | `caller_address` | address from the caller | `dangerous` |
@@ -557,11 +556,20 @@ decision yet, so no answer and no risk level changes.
 | `deletes` | deletes | `dangerous` |
 | `cannot_be_undone` | cannot be undone | `destructive` |
 
-A yes-or-no attribute that is not declared (`deletes`, `cannot_be_undone`,
-`runs_caller_code`, `turns_off_safeguard`, `interrupts_service`) counts as
-yes. Its rule then has the name with `_not_declared` at the end (for
-example `deletes_not_declared`), at the same level. In table order it comes
-right after its own rule.
+| `<attribute>_not_declared` | the attribute is not declared | `destructive` |
+
+A fact that is not declared counts as the strictest case. When at least one
+of `effect`, `changes_rights`, `caller_address`, `deletes`,
+`cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard` or
+`interrupts_service` is not declared, the level is `destructive`, and the
+rule has the name of the attribute with `_not_declared` at the end (for
+example `deletes_not_declared`). These rules come after the rules above, in
+the order of this list. An operation that declares every fact is not
+touched by them. The credential kind is always decided by its source (the
+op class), so it is never "not declared". `facts_of` still reads an empty
+"changes rights" as no, and "address from the caller" from the parameter
+schema, so for a stored row only the six newer attributes can be "not
+declared" today.
 
 `backend/tests/test_attribute_rules.py::test_print_the_review_list` prints
 the review list: the built-in operations whose level today is below or

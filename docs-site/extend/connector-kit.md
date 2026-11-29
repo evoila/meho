@@ -66,7 +66,7 @@ Your package imports MEHO only through one module:
 import meho_connector_kit as kit
 ```
 
-The kit version this page describes: **1.10**.
+The kit version this page describes: **1.11**.
 
 The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
@@ -96,6 +96,7 @@ part that starts with an underscore is private by its name too.
 | Answers | `AuthModel` | How a target logs in. |
 | Errors | `ConnectorUpstreamError` | The vendor answered with an error status. |
 | Errors | `ConnectorAuthError` | The vendor refused the credential. |
+| Errors | `AUTH_REASON_MISSING_RIGHT` | The `reason` of a `ConnectorAuthError` at sign-in when the vendor accepted the credential, but the account lacks a right. Needs kit 1.11 or higher. |
 | Errors | `ConnectorOwnMessage` | Mark an error type whose message the connector wrote itself, so MEHO shows it also for an operation that sends a secret. |
 | Errors | `CredentialsReadError` | MEHO could not read the target's secret. |
 | Errors | `VaultCredentialsReadError` | MEHO could not read the target's secret from Vault. |
@@ -150,7 +151,12 @@ operations you register, not `execute`.
   hold. Never write a secret into an answer, an error text or a log line.
 - **Errors.** Raise `kit.ConnectorUpstreamError` when the vendor answers
   with an error, and `kit.ConnectorAuthError` when it refuses the
-  credential. A failed read must never look like an empty answer.
+  credential. When the sign-in fails because the vendor accepted the
+  credential but the account lacks a right, pass
+  `reason=kit.AUTH_REASON_MISSING_RIGHT`. MEHO then tells the reader to
+  give the account the missing right, not that the credential was
+  refused. This needs kit 1.11 or higher: `meho-connector-kit>=1.11,<2`.
+  A failed read must never look like an empty answer.
   For an operation that sends a secret, MEHO hides every error text,
   because vendor text may hold the secret. When your error message is a
   fixed sentence you wrote yourself, add `kit.ConnectorOwnMessage` as a

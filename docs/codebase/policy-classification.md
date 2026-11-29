@@ -520,6 +520,48 @@ A create, enable or disable of a login counts too.
   - `tests/test_delivery_call_delete_sign.py` sends each call through
     `call_operation` and `preview_operation`, with the switch on and off.
 
+## The rule table (not used in decisions yet)
+
+`operations/attribute_rules.py` turns the nine attributes of an operation
+into the lowest risk level it may have. Nothing in MEHO calls it in a
+decision yet, so no answer and no risk level changes.
+
+- `lowest_level(facts)` is one pure function. It reads only the facts it
+  gets: no database, no setting, no switch, no op id, no name, no HTTP verb.
+  It returns the level and the name of the rule that decided.
+- Every rule that fits counts. The highest level wins. On a tie, the first
+  rule in table order names the result.
+- `facts_of(descriptor)` reads the nine attributes of a stored operation:
+  the columns, the address mark on the parameter schema, and the credential
+  class. An empty column stays "not declared". It never guesses from a
+  name, a pattern or a verb, and it does not read `hard_to_undo`.
+- The approval table reads its attribute columns through `facts_of`.
+
+| Rule | When it fits | Level |
+|---|---|---|
+| `read` | `effect` is `read` | `safe` |
+| `change` | `effect` is `change` | `caution` |
+| `effect_not_declared` | `effect` is not declared (counts as a change) | `caution` |
+| `credential` | any credential: `read`, `mint`, `write`, `use` | `dangerous` |
+| `changes_rights` | changes rights | `dangerous` |
+| `caller_address` | address from the caller | `dangerous` |
+| `runs_caller_code` | runs code the caller gives | `dangerous` |
+| `turns_off_safeguard` | turns off a safeguard | `dangerous` |
+| `interrupts_service` | interrupts service | `dangerous` |
+| `deletes` | deletes | `dangerous` |
+| `cannot_be_undone` | cannot be undone | `destructive` |
+
+A yes-or-no attribute that is not declared (`deletes`, `cannot_be_undone`,
+`runs_caller_code`, `turns_off_safeguard`, `interrupts_service`) counts as
+yes. Its rule then has the name with `_not_declared` at the end (for
+example `deletes_not_declared`), at the same level. In table order it comes
+right after its own rule.
+
+`backend/tests/test_attribute_rules.py::test_print_the_review_list` prints
+the review list: the built-in operations whose level today is below or
+above the table, and a count per rule of those not declared yet. Run it
+with `pytest -s` to see the list.
+
 ## Known limits
 
 - The policy file import (`policy.apply`, see [policy.md](policy.md))

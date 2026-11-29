@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""The rule table: the nine attributes of an operation give its lowest risk level.
+
+:func:`lowest_level` is pure. It reads only the facts it gets: no database,
+no setting, no switch, no op id, no name and no HTTP verb. Every rule that
+fits counts, and the highest level wins. On a tie, the first rule in table
+order names the result.
+
+:func:`facts_of` reads the nine attributes of a stored operation from its
+declared sources only: the stored columns, the parameter schema and the op
+class. An empty column stays "not declared". It never guesses from a name,
+a pattern or a verb.
+
+No decision of MEHO uses this module yet (docs/codebase/policy-classification.md,
+"The rule table (not used in decisions yet)").
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast
+
+from meho_backplane.broadcast.events import resolve_op_class
+from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
+from meho_backplane.operations.caller_address import has_caller_address
+from meho_backplane.operations.credential_read import has_credential_read_floor
+from meho_backplane.operations.ingest.schemas import SafetyLevel
+
+if TYPE_CHECKING:
+    from meho_backplane.db.models import EndpointDescriptor
+
+__all__ = ["RULES", "Decision", "OperationFacts", "Rule", "facts_of", "lowest_level"]
+
+Effect = Literal["read", "change"]
+Credential = Literal["read", "mint", "write", "use"]
+
+#: Lowest first.
+LEVELS: Final[tuple[SafetyLevel, ...]] = ("safe", "caution", "dangerous", "destructive")
+
+
+@dataclass(frozen=True)
+class OperationFacts:
+    """The nine attributes of one operation. ``None`` means "not declared"."""
+
+    effect: Effect | None
+    credential: Credential | None
+    changes_rights: bool
+    caller_address: bool
+    cannot_be_undone: bool | None
+    runs_caller_code: bool | None
+    turns_off_safeguard: bool | None
+    interrupts_service: bool | None
+    deletes: bool | None
+
+
+class Decision(NamedTuple):
+    """The lowest allowed risk level, and the name of the rule that decided it."""
+
+    level: SafetyLevel
+    rule: str
+
+
+@dataclass(frozen=True)
+class Rule:
+    name: str
+    level: SafetyLevel
+    fits: Callable[[OperationFacts], bool]
+
+
+#: The table, in order. A yes-or-no attribute that is not declared counts as
+#: yes: its ``_not_declared`` rule comes right after its own rule.
+RULES: Final[tuple[Rule, ...]] = (
+    Rule("read", "safe", lambda f: f.effect == "read"),
+    Rule("change", "caution", lambda f: f.effect == "change"),
+    Rule("effect_not_declared", "caution", lambda f: f.effect is None),
+    Rule("credential", "dangerous", lambda f: f.credential is not None),
+    Rule("changes_rights", "dangerous", lambda f: f.changes_rights),
+    Rule("caller_address", "dangerous", lambda f: f.caller_address),
+    Rule("runs_caller_code", "dangerous", lambda f: f.runs_caller_code is True),
+    Rule("runs_caller_code_not_declared", "dangerous", lambda f: f.runs_caller_code is None),
+    Rule("turns_off_safeguard", "dangerous", lambda f: f.turns_off_safeguard is True),
+    Rule("turns_off_safeguard_not_declared", "dangerous", lambda f: f.turns_off_safeguard is None),
+    Rule("interrupts_service", "dangerous", lambda f: f.interrupts_service is True),
+    Rule("interrupts_service_not_declared", "dangerous", lambda f: f.interrupts_service is None),
+    Rule("deletes", "dangerous", lambda f: f.deletes is True),
+    Rule("deletes_not_declared", "dangerous", lambda f: f.deletes is None),
+    Rule("cannot_be_undone", "destructive", lambda f: f.cannot_be_undone is True),
+    Rule("cannot_be_undone_not_declared", "destructive", lambda f: f.cannot_be_undone is None),
+)
+
+
+def lowest_level(facts: OperationFacts) -> Decision:
+    """Return the lowest allowed risk level for *facts*, with the rule that decided it."""
+    fitting = [rule for rule in RULES if rule.fits(facts)]
+    # max() keeps the first of equal items, so a tie names the first rule in table order.
+    winner = max(fitting, key=lambda rule: LEVELS.index(rule.level))
+    return Decision(winner.level, winner.name)
+
+
+def _effect(descriptor: EndpointDescriptor) -> Effect | None:
+    effect = descriptor.effect
+    if effect is not None and effect not in ("read", "change"):
+        raise ValueError(f"{descriptor.op_id}: unknown effect {effect!r}")
+    return cast("Effect | None", effect)
+
+
+def _credential(descriptor: EndpointDescriptor) -> Credential | None:
+    """``read``, ``mint``, ``write`` or ``use`` for a credential class, else ``None``.
+
+    A ``credential_read`` op counts only when its answer can hold a secret
+    value, also when a call must ask to see the values.
+    """
+    op_class = resolve_op_class(descriptor.op_id, descriptor.op_class)
+    if op_class not in CREDENTIAL_OP_CLASSES:
+        return None
+    if op_class == "credential_read" and not has_credential_read_floor(
+        descriptor.op_id, reveal_secret=True, stored_op_class=descriptor.op_class
+    ):
+        return None
+    return cast("Credential", op_class.removeprefix("credential_"))
+
+
+def facts_of(descriptor: EndpointDescriptor) -> OperationFacts:
+    """Return the nine attributes that *descriptor* declares."""
+    return OperationFacts(
+        effect=_effect(descriptor),
+        credential=_credential(descriptor),
+        changes_rights=bool(descriptor.changes_rights),
+        caller_address=has_caller_address(descriptor.parameter_schema),
+        cannot_be_undone=descriptor.cannot_be_undone,
+        runs_caller_code=descriptor.runs_caller_code,
+        turns_off_safeguard=descriptor.turns_off_safeguard,
+        interrupts_service=descriptor.interrupts_service,
+        deletes=descriptor.deletes,
+    )

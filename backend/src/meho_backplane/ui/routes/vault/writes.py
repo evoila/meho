@@ -99,7 +99,9 @@ never offering a value field. The default-on per-tenant scope guard
 (``connectors/vault/tenant_scope.py``) denies a write outside
 ``secret/tenants/{tenant_id}/`` as a ``status="error"`` envelope with
 ``extras.exception_class == "VaultTenantScopeError"`` -- rendered as a clear
-scope message, not a raw 403.
+scope message, not a raw 403. The put and delete POSTs run the same check on
+the form's mount and path before they dispatch, so a path outside the tenant
+folder shows that message at once and makes no approval request.
 
 RBAC (load-bearing -- OPERATOR tier, the gate is policy not role)
 -----------------------------------------------------------------
@@ -132,6 +134,7 @@ from fastapi import APIRouter, Depends, Form, Request, status
 from fastapi.responses import HTMLResponse
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors.vault.tenant_scope import VaultTenantScopeError, enforce_tenant_scope
 from meho_backplane.operations.ingest.list_connectors import list_ingested_connectors
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
@@ -494,6 +497,8 @@ async def _render_put_result(
     if cas_value is not None:
         params["cas"] = cas_value
 
+    if _outside_tenant_scope(operator, clean_mount, params["path"]):
+        return await _render_write_result(request, "put", _scope_error_envelope(_OP_PUT), operator)
     envelope = await _dispatch_write(operator, connector_id, _OP_PUT, target, params)
     return await _render_write_result(request, "put", envelope, operator)
 
@@ -528,6 +533,10 @@ async def _render_delete_result(
     if clean_mount:
         params["mount"] = clean_mount
 
+    if _outside_tenant_scope(operator, clean_mount, params["path"]):
+        return await _render_write_result(
+            request, "delete", _scope_error_envelope(_OP_DELETE), operator
+        )
     envelope = await _dispatch_write(operator, connector_id, _OP_DELETE, target, params)
     return await _render_write_result(request, "delete", envelope, operator)
 
@@ -569,6 +578,44 @@ async def _render_move_result(
 
     envelope = await _dispatch_write(operator, connector_id, _OP_MOVE, target="", params=params)
     return await _render_write_result(request, "move", envelope, operator)
+
+
+def _outside_tenant_scope(operator: Operator, mount: str, path: str) -> bool:
+    """Run the write-scope check of the KV handlers on the form's mount and path.
+
+    The same :func:`enforce_tenant_scope` call the ``vault.kv.put`` /
+    ``vault.kv.delete`` handlers make, here before the dispatch. So a path
+    outside the tenant folder gets the scope message at once and no approval
+    request is made. A blank mount is the handlers' default mount. The
+    handlers keep their own check.
+    """
+    try:
+        enforce_tenant_scope(operator, mount=mount or _DEFAULT_MOUNT, path=path, read_only=False)
+    except VaultTenantScopeError:
+        return True
+    return False
+
+
+def _scope_error_envelope(op_id: str) -> dict[str, Any]:
+    """The ``status="error"`` envelope the write-result fragment shows as the scope message.
+
+    The same shape the dispatcher returns when the handler's check refuses a
+    path (``extras.exception_class == "VaultTenantScopeError"``), so the page
+    shows the one "Outside your tenant scope" message for both. The op was not
+    dispatched, so the envelope carries no approval request id.
+    """
+    return {
+        "status": "error",
+        "op_id": op_id,
+        "result": None,
+        "error": "the path is outside your tenant's secret folder",
+        "duration_ms": None,
+        "handle": None,
+        "extras": {
+            "error_code": "connector_error",
+            "exception_class": VaultTenantScopeError.__name__,
+        },
+    }
 
 
 async def _dispatch_write(

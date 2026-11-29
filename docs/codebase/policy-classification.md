@@ -565,8 +565,13 @@ of `effect`, `changes_rights`, `caller_address`, `deletes`,
 rule has the name of the attribute with `_not_declared` at the end (for
 example `deletes_not_declared`). These rules come after the rules above, in
 the order of this list. An operation that declares every fact is not
-touched by them. The credential kind is always decided by its source (the
-op class), so it is never "not declared". `facts_of` still reads an empty
+touched by them. `facts_of` takes the credential kind from the op class
+(`resolve_op_class`): the class stored on the row, which a connector's
+safety floor sets on an imported row, and the class of the op id (a class
+the connector declares, the op id lists, or a rule on the op id's name or
+HTTP verb). A `credential_read` class counts only when the answer can hold
+a secret value. When the op class gives no credential, the kind is "no
+credential", so the rule table has no "not declared" case for it. `facts_of` still reads an empty
 "changes rights" as no, and "address from the caller" from the parameter
 schema, so for a stored row only the six newer attributes can be "not
 declared" today.

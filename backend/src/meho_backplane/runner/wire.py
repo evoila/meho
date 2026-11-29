@@ -379,7 +379,7 @@ def _time_or_none(value: object) -> datetime | None:
 
 
 def _date_time_text(value: object) -> object:
-    """*value* when it is left out or a ``datetime``; a text read as a date-time; else a ``ValueError``.
+    """*value* if left out or a ``datetime``; a text read as a date-time; else a ``ValueError``.
 
     A text is read once, without regard to upper or lower case, and that value
     is kept. A date alone means midnight of that day. A number is no time, so

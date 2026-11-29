@@ -82,6 +82,20 @@ approve:
   - {role: Platform Admin, level: dangerous, own: "yes", own_agent: "yes", any_agent: "yes", other_person: "yes", unknown_requester: "yes"}
   - {role: Platform Admin, level: destructive, own: "yes", own_agent: "yes", any_agent: "yes", other_person: "yes", unknown_requester: "yes"}
 
+# Role rules of "who approves": they name who may decide, next to the
+# approve table. Not exceptions to it.
+role_rules:
+  - id: change_of_rights_in_meho
+    applies_to: a change of rights inside MEHO (a role, a grant for an agent)
+    approved_by: [Admin, Platform Admin]
+    never: [Operator]
+    text: "**A change of rights inside MEHO** (a role, a grant for an agent): only an Admin approves it, never an Operator."
+  - id: keycloak_write_in_login_realm
+    applies_to: a Keycloak write in MEHO's own login realm, in `master` or in the target's admin realm
+    approved_by: [Platform Admin]
+    grant_covers: false
+    text: "A Keycloak write in MEHO's own login realm, in `master` or in the target's admin realm is approved only by a platform admin. A standing grant or a run approval never covers it."
+
 # 4. The rule table: the attributes of an operation give its lowest risk
 # level. Every rule that fits counts, and the highest level wins. On a tie,
 # the first rule in this order names the result. A yes-or-no attribute that

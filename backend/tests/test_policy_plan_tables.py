@@ -11,19 +11,25 @@ file fails here, with the table, the row, the cell and the command.
 from __future__ import annotations
 
 from collections import Counter
+from pathlib import Path
 from typing import Any
 
 import pytest
+from scripts import write_policy_plan_tables
 from scripts.write_policy_plan_tables import (
     COMMAND,
     DEFAULT_POLICY,
-    DOCS_FILE,
     WHO_APPROVES,
+    PlanTablesError,
     load_plan,
     read_block,
     render_blocks,
     replace_blocks,
 )
+
+_DOCS = Path(__file__).resolve().parents[2] / "docs" / "codebase"
+DOCS_FILE = _DOCS / "policy.md"
+assert DOCS_FILE == write_policy_plan_tables.DOCS_FILE
 
 _LEVELS = ["safe", "caution", "dangerous", "destructive"]
 _CALLERS = ["person", "personal_agent", "service_agent"]
@@ -59,6 +65,7 @@ _RULES = {
     "cannot_be_undone": "destructive",
     "cannot_be_undone_not_declared": "destructive",
 }
+_ROLE_RULES = ["change_of_rights_in_meho", "keycloak_write_in_login_realm"]
 #: The columns that name a row of each table.
 _KEY_COLUMNS = {DEFAULT_POLICY: 1, WHO_APPROVES: 2}
 
@@ -67,38 +74,47 @@ def _cells(line: str) -> list[str]:
     return [cell.strip() for cell in line.strip().strip("|").split("|")]
 
 
-def _table(block: str, key_columns: int) -> tuple[list[str], dict[str, list[str]], list[str]]:
-    """The header, the rows by key, and the lines of the block that are not in the table."""
+def _table(
+    block: str, key_columns: int
+) -> tuple[list[str], list[tuple[str, list[str]]], list[str]]:
+    """The header, the rows with their keys in docs order, and the lines that are not in the table.
+
+    A list, not a map by key, so a row that appears twice keeps both copies.
+    """
     table = [line for line in block.splitlines() if line.startswith("|")]
     other = [line for line in block.splitlines() if line.strip() and not line.startswith("|")]
     header = _cells(table[0]) if table else []
-    rows: dict[str, list[str]] = {}
-    for line in table[2:]:
-        cells = _cells(line)
-        rows[", ".join(cells[:key_columns])] = cells
+    rows = [(", ".join(cells[:key_columns]), cells) for cells in map(_cells, table[2:])]
     return header, rows, other
 
 
 def _differences(name: str, expected: str, actual: str) -> list[str]:
     keys = _KEY_COLUMNS[name]
-    want_header, want_rows, want_other = _table(expected, keys)
+    want_header, want_list, want_other = _table(expected, keys)
     have_header, have_rows, have_other = _table(actual, keys)
+    want_rows = dict(want_list)
+    have_counts = Counter(key for key, _cells in have_rows)
     found = []
     if want_header != have_header:
         found.append(f"table {name!r}: the header is {have_header}, the file gives {want_header}")
-    for key in want_rows.keys() - have_rows.keys():
+    for key, count in have_counts.items():
+        if count > 1:
+            found.append(f"table {name!r}, row {key!r}: appears twice in the docs")
+    for key in want_rows.keys() - have_counts.keys():
         found.append(f"table {name!r}, row {key!r}: missing in the docs")
-    for key in have_rows.keys() - want_rows.keys():
+    for key in have_counts.keys() - want_rows.keys():
         found.append(f"table {name!r}, row {key!r}: not in the plan file")
-    for key in sorted(want_rows.keys() & have_rows.keys()):
-        for index, (want, have) in enumerate(zip(want_rows[key], have_rows[key], strict=False)):
+    for key, have_cells in have_rows:
+        if key not in want_rows:
+            continue
+        for index, (want, have) in enumerate(zip(want_rows[key], have_cells, strict=False)):
             if want != have:
                 cell = want_header[index] if index < len(want_header) else str(index)
                 found.append(
                     f"table {name!r}, row {key!r}, cell {cell!r}: "
                     f"the docs say {have!r}, the plan file says {want!r}"
                 )
-        if len(want_rows[key]) != len(have_rows[key]):
+        if len(want_rows[key]) != len(have_cells):
             found.append(f"table {name!r}, row {key!r}: the number of cells differs")
     if want_other != have_other:
         found.append(f"table {name!r}: the text below the table is {have_other}, not {want_other}")
@@ -127,6 +143,39 @@ def test_a_changed_docs_cell_is_named() -> None:
         "table 'who-approves', row 'Operator, `dangerous`', cell 'Own request': "
         "the docs say 'no', the plan file says 'yes'"
     ]
+
+
+def test_a_doubled_docs_row_is_named() -> None:
+    docs = DOCS_FILE.read_text(encoding="utf-8")
+    row = "| Operator | `dangerous` | yes | yes | yes | yes | no |"
+    assert docs.count(row) == 1
+    doubled = docs.replace(row, f"| Operator | `dangerous` | no | yes | yes | yes | no |\n{row}")
+
+    assert _docs_differences(doubled) == [
+        "table 'who-approves', row 'Operator, `dangerous`': appears twice in the docs",
+        "table 'who-approves', row 'Operator, `dangerous`', cell 'Own request': "
+        "the docs say 'no', the plan file says 'yes'",
+    ]
+
+
+def test_a_repeated_key_in_the_plan_file_is_refused(tmp_path: Path) -> None:
+    plan_file = write_policy_plan_tables.PLAN_FILE
+    text = plan_file.read_text(encoding="utf-8")
+    row = "  - level: safe\n    person: {answer: run}\n"
+    assert text.count(row) == 1
+    copy = tmp_path / "plan_tables.yaml"
+    doubled = "  - level: safe\n    person: {answer: wait}\n    person: {answer: run}\n"
+    copy.write_text(text.replace(row, doubled), encoding="utf-8")
+
+    with pytest.raises(PlanTablesError, match="'person'"):
+        load_plan(copy)
+
+
+def test_the_attribute_table_has_marker_lines() -> None:
+    text = (_DOCS / "policy-classification.md").read_text(encoding="utf-8")
+    block = read_block(text, "attributes")
+    assert block.splitlines()[0] == "| Field | Values | Means |"
+    assert "| `interrupts_service` |" in block
 
 
 def test_writing_the_docs_again_fixes_a_changed_cell() -> None:
@@ -195,9 +244,27 @@ def _check_shape(plan: dict[str, Any]) -> None:
     _assert_once(numbers, list(range(1, 10)), "attribute rules")
     assert all(rule["text"].strip() for rule in plan["attribute_rules"])
 
+    role_rules = plan["role_rules"]
+    _assert_once([r["id"] for r in role_rules], _ROLE_RULES, "role rules")
+    for rule in role_rules:
+        assert set(rule["approved_by"]) | set(rule.get("never", [])) <= set(_ROLES), rule["id"]
+    (keycloak,) = [r for r in role_rules if r["id"] == "keycloak_write_in_login_realm"]
+    assert keycloak["grant_covers"] is False
+
 
 def test_policy_plan_tables_shape() -> None:
     _check_shape(load_plan())
+
+
+def test_the_role_rules_are_in_the_plan() -> None:
+    rules = {rule["id"]: rule for rule in load_plan()["role_rules"]}
+    assert list(rules) == _ROLE_RULES
+    rights = rules["change_of_rights_in_meho"]
+    assert rights["approved_by"] == ["Admin", "Platform Admin"]
+    assert rights["never"] == ["Operator"]
+    keycloak = rules["keycloak_write_in_login_realm"]
+    assert keycloak["approved_by"] == ["Platform Admin"]
+    assert keycloak["grant_covers"] is False
 
 
 def test_destructive_waits_for_every_caller_and_unknown_requester_counts_as_destructive() -> None:

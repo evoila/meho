@@ -42,8 +42,27 @@ class PlanTablesError(Exception):
     """The docs have no place for a table, or the plan file has a cell the docs cannot show."""
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):  # type: ignore[misc]  # yaml has no stubs here
+    """A safe loader that refuses a key listed twice in one map.
+
+    ``yaml.safe_load`` keeps only the last of two equal keys, so a second
+    answer for the same caller would replace the first one without a word.
+    """
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> Any:
+        seen: set[object] = set()
+        for key_node, _value in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if key in seen:
+                line = key_node.start_mark.line + 1
+                raise PlanTablesError(f"the key {key!r} appears twice in one map (line {line})")
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
 def load_plan(path: Path = PLAN_FILE) -> dict[str, Any]:
-    plan = yaml.safe_load(path.read_text(encoding="utf-8"))
+    # A SafeLoader subclass, so it makes no Python objects.
+    plan = yaml.load(path.read_text(encoding="utf-8"), Loader=_UniqueKeyLoader)
     if not isinstance(plan, dict):
         raise PlanTablesError(f"{path} does not hold a map")
     return plan

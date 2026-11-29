@@ -2100,6 +2100,7 @@ changed by a maintainer, never by a pull request.
 | `python-integration-shard` (`Python integration shard N/4`) | `backend/tests/integration/`, split 4 ways | `uv sync --locked --all-groups` -> `pytest -x -rs` over a file set split by measured time, against pgvector / valkey / k3d / vcsim / vault testcontainers via DinD. No xdist inside a shard. Non-required matrix (#5384). Runs only in the merge queue and in the nightly run, never on a pull request. |
 | `python-integration` (`Python (integration testcontainers)`) | fan-in | `needs: [changes, python-integration-shard]`; **required check (#698)** so the lane that exercises real connector dispatch can no longer ship red. Runs on every event, also on a fork PR. On a pull request it passes with the summary line "The integration tests run in the merge queue." In the merge queue and at night it fails when any shard failed, was cancelled or skipped, or the detector is not green. |
 | `python-timing-tests` (`Python timing tests (non-blocking)`) | test files with a `slow_runner_tolerant` test | Runs only the tests that compare real elapsed time with a wide fixed limit (`tests/_time_limits.py`). The required unit and integration shards set `MEHO_SKIP_TIME_LIMITS=1`: those tests still run there, but their time limit does not fail the job. Not a required check, and `continue-on-error`, so a busy runner cannot block a merge with a time limit (#6270). |
+| `python-migration-tests` (`Python (database migrations)`) | `backend/tests/migrations/` | `pytest` over the migration suite, with a pgvector testcontainer. **Required check.** Runs in the merge queue and in the nightly run. On a pull request it runs only when the `changes` job gives `migrations=true`, else it skips and reports success. See [Migration test path rule](#migration-test-path-rule). |
 | `go-lint-test` (`Go (golangci-lint + go test)`) | `cli/` | `golangci-lint` (v9 action, golangci-lint v2) -> `go build ./...` -> `go test -race -cover ./...` |
 | `helm-lint-template` (`Helm (lint + template + kubeconform)`) | `deploy/charts/meho/` | `helm lint` -> `helm template` -> `kubeconform --strict --kubernetes-version 1.28.0` |
 
@@ -2141,6 +2142,25 @@ stay on `meho-runners-ci-heavy`. The four
 nightly `python-coverage-combine` run on the dense `meho-runners-ci` pool
 (4-core): they pull their test images from the internal image mirror or
 read the private vendor spec shelf.
+
+**The nightly run uses at most 6 heavy runners at a time (#7304).** The
+nightly run starts at 02:17 UTC and shares `meho-runners-ci-heavy` with
+pull request runs. It has two heavy matrices: the 6 `python-unit-shard`
+legs and the 10 `python-coverage` shards. On 28 Nov 2026 it took every
+heavy runner, and between 02:00 and 04:00 UTC a pull request job waited a
+median of about 40 minutes for one. So:
+
+- On a `schedule` run, each of the two matrices runs at most 3 legs at a
+  time (`strategy.max-parallel`), 6 heavy runners in total. The other
+  legs wait for a free place in their own matrix. The run still runs
+  every job; it takes longer.
+- On every other event the value is 256 (the largest matrix GitHub
+  allows), so pull request and merge queue runs do not change.
+- The number is set once, on the YAML anchor `nightly-heavy-max-parallel`
+  in `python-unit-shard`; `python-coverage` reuses it.
+  `backend/tests/test_ci_nightly_heavy_cap.py` checks the total, that the
+  other events have no cap, and that no other heavy job runs at night
+  without it.
 
 Since #4626 (step 1), the six small jobs that need nothing from the
 internal network run on GitHub-hosted `ubuntu-latest` runners. The
@@ -2402,6 +2422,25 @@ logger of every module-level structlog logger in `meho_backplane` before and
 after each test. Without it, a test that captures log lines can miss a logger
 that an earlier test in the same process used under another setup.
 
+The autouse fixture `_clear_structlog_contextvars` empties the log context
+(the structlog context variables) before and after each test. A sync test
+that binds keys would otherwise leave them for the next test on the same
+worker. Test apps that store a row with a value from the log context (a row
+of `audit_log`, `approval_request`, `operation_search_record`,
+`operation_call_record` or `tenant_convention_history`) add
+`RequestContextMiddleware` outside any audit middleware, as `main.py` does, so
+each request starts with an empty log context.
+`tests/test_audited_test_apps_log_context.py` checks this for the shared app
+builders whose routes store such rows themselves. Two test apps have no such
+middleware on purpose:
+
+- `_drive_audit_middleware` in `tests/test_audit_work_ref_bind.py` binds
+  `operator_sub` and `tenant_id` itself and then calls `AuditMiddleware`
+  directly. A clear at the start of the request would remove the keys the
+  test checks.
+- `_app_with_middleware` in `tests/test_work_ref_rule.py` wraps a bare app for
+  the header refusal tests, and the file reads no audit row.
+
 ### Sharded integration lane (#5384)
 
 The integration tests ran as one serial job. By October 2026 its pytest
@@ -2499,6 +2538,43 @@ completes CI in minutes.
   same guard. The integration shards stay on the plain `needs:`+`if:`
   shape (no `always()`) to keep cancel-in-progress on the heavy legs; if
   the detector crashes they skip-cascade, and the fan-in fails closed.
+
+### Migration test path rule
+
+The job `Python (database migrations)` runs the tests in
+`backend/tests/migrations/`. In the merge queue and in the nightly run it
+always runs. On a pull request it runs only when the `changes` job sets
+`migrations=true`. That happens when the pull request changes one of
+these files:
+
+- a file under `backend/alembic/` (the migration files) or under
+  `backend/tests/migrations/`,
+- a file under `backend/src/meho_backplane/`, except the console
+  templates (`ui/templates/`) and `.md` files,
+- a shared test file that the migration tests use from outside their
+  folder: `backend/tests/conftest.py` (its fixture runs
+  `alembic upgrade head` for them), `backend/tests/__init__.py`,
+  `backend/tests/_hashed_tokens.py`, `backend/tests/_oidc_jwt_helpers.py`,
+  `backend/tests/_pgvector_image.py`, `backend/tests/fixtures/__init__.py`
+  and `backend/tests/fixtures/synthetic_n_plus_1.py`,
+- `scripts/ci/check_migration_compat.py`,
+  `scripts/ci/check_migration_heads.py` or
+  `scripts/ci/recheck_migration_prs.py`,
+- `ci.yml`, `migration-compat.yml` or `migration-heads.yml`.
+
+Why backend source counts: backend code can change how a stored row is
+built, for example a hook that runs when an audit row object is made.
+Only the migration tests see such a change. Before this rule, the job
+ran on a pull request only for migration files, so this kind of change
+first failed in the merge queue.
+
+A pull request that changes only docs, the CLI, console templates or
+other tests outside `backend/tests/migrations/` skips the job. A skipped job
+reports success, so the required check is met. A fork pull request
+always skips it. The job takes about 17 minutes (median of ten merge
+queue runs, November 2026: 15.8 to 18.6 minutes) on the
+`meho-runners-ci` pool. Tests:
+`backend/tests/test_ci_backend_python_skip.py`.
 
 ### No-backend path (#5296)
 
@@ -3257,7 +3333,7 @@ so a NUL byte or a `-diff` attribute cannot hide an added line.
 
 Coverage runs **once a night**, not after every merge (#4910). `ci.yml`
 has a `schedule` trigger (`cron: '17 2 * * *'`, 02:17 UTC). That run is a full
-CI run on `main`. The 8 `python-coverage` shards and the
+CI run on `main`. The 10 `python-coverage` shards and the
 `python-coverage-combine` job run only in that run, or on a PR that
 carries the `ci-coverage-validate` label; their `if:` conditions allow
 `schedule` and the label, never `push` or `merge_group`. The combine job
@@ -3278,7 +3354,10 @@ Coverage took about 3,000 heavy-runner minutes a day, and the next merge
 cancelled most of it. Meanwhile the merge queue's unit shards waited for
 a runner or ran over their time budget. Coverage is not a required
 check, so one analysis a day is enough. The nightly run has its own
-concurrency group, so a merge does not cancel it.
+concurrency group, so a merge does not cancel it. It runs at most 3
+coverage shards and 3 unit shards at a time, so it leaves heavy runners
+for pull requests (see "The nightly run uses at most 6 heavy runners at a
+time" above).
 
 History: #726 gated `--cov` to push-only on the belief that pytest-cov
 was the unit job's dominant cost; the #771 diagnostic (#793) disproved
@@ -4012,15 +4091,18 @@ The rollback contract is the **cluster-level** half of the
 forward-compat assurance DoD bullet 3 promises; the
 **unit-level** half lives at
 [`backend/tests/migrations/test_migration_rollback.py`](../../backend/tests/migrations/test_migration_rollback.py)
-and runs on migration-touching PRs via the
+and runs on PRs from a branch of this repository that change, for
+example, a migration or backend source via the
 `python-migration-tests` job in
 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (relocated
 out of the every-PR unit lane by #2140; a broken chain still fails
-every PR via the unit lane's `alembic upgrade head` fixture, so only
-the deep per-migration assertions defer to migration PRs).
+every PR from a branch of this repository via the unit lane's `alembic upgrade head` fixture, so only
+the deep per-migration assertions wait for such a PR; for the full
+list of paths see
+[Migration test path rule](#migration-test-path-rule)).
 Together they assert "the N image runs cleanly against the N+1
-schema" at two layers: testcontainers in CI (fast, on migration-touching
-PRs) and real `helm rollback` against the lab (slow, Goal-closing milestone).
+schema" at two layers: testcontainers in CI (fast, on the PRs named
+above) and real `helm rollback` against the lab (slow, Goal-closing milestone).
 
 One more check in the same folder runs **before** an upgrade, not after
 it: [`scripts/acceptance/ssh-host-key-pins.sh`](../../scripts/acceptance/ssh-host-key-pins.sh).

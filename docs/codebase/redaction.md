@@ -38,8 +38,10 @@ known to the engine, e.g. `bearer_token`, `kubeconfig`, `uuid`) to an
 **action** (`redact` / `mask` / `hash`) and optionally a **scope**
 (connector_id, tenant, op) limiting which calls the rule fires on.
 
-The **engine** walks a nested dict / list / str payload, applies the
-rules in policy order, and returns:
+The **engine** walks a nested dict / list / str payload one time. At
+each string leaf (or list of rows) it runs the rules in policy order,
+each rule on the output of the rule before. So each node is visited
+once, however many rules the policy has. The engine returns:
 
 - `redacted` — same *nesting* as the input, but normalised to
   JSON-shaped containers: `Mapping` subtypes (e.g. `OrderedDict`,
@@ -58,7 +60,8 @@ rules in policy order, and returns:
   secrets in every row costs about the same as its rows one by one.
 - `manifest` — a tuple of `RedactionManifestEntry` records, one per
   rule firing per leaf, carrying `rule`, `pattern`, `action`,
-  `count`, `span`, `reason`, and `path`. C1-b will persist this
+  `count`, `span`, `reason`, and `path`. The entries of the first
+  rule come first, then those of the next rule, each in walk order. C1-b will persist this
   verbatim into the audit row.
 
 The engine is **pure and side-effect-free**: no I/O, no logging, no
@@ -107,13 +110,15 @@ parse time.
                                         connector_id, tenant, op)
                                           |
                                           v
-                              for each rule, in policy order:
-                                   1. scope.matches(...) — skip if no
-                                   2. walk dict/list/str leaves
-                                   3. at each str leaf:
-                                         pat.finditer(leaf)
-                                         pat.sub(replacement, leaf)
-                                         append RedactionManifestEntry
+                              1. keep the rules whose
+                                 scope.matches(...)
+                              2. walk dict/list/str leaves once
+                              3. at each str leaf, for each rule
+                                 in policy order:
+                                    pat.finditer(leaf)
+                                    pat.sub(replacement, leaf)
+                                    append RedactionManifestEntry
+                                    to the rule's own list
                                           |
                                           v
                               RedactionResult(redacted, manifest)
@@ -133,7 +138,7 @@ production traffic cannot reach that branch.
 | `authorization_header` | `Authorization: Bearer ...` / `Basic ...` header lines |
 | `bearer_token` | Bare `Bearer <opaque>` outside an Authorization header |
 | `jwt` | `ey<base64url>.<base64url>.<base64url>` three-segment tokens |
-| `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match |
+| `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match. A line whose first word (after spaces, any case) is `bindpw` or `rootpw` matches too, with no `=` or `:`: the nslcd and slapd configs write the label, a space and the value. The rest of that line is the value and is hidden whole; the label later in a line does not match |
 | `vendor_token` | A vendor access token with a clear prefix (in the default policy and in the flight recorder policy), alone or inside a sentence, with no label needed. Each form is one entry of `VENDOR_TOKEN_SHAPES` in `patterns.py`: GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and 20 or more letters or digits, and `github_pat_` + 22 letters or digits + `_` + 59 letters or digits), GitLab personal tokens (`glpat-` and 20 or more letters, digits, `_` or `-`), cloud access key ids (`AKIA` / `ASIA` and 16 capitals or digits), chat tokens (`xox` + one letter + `-`, a number, up to three more numbers and a last part of 20 or more letters or digits, also after `xoxe.`; the older bot form `xoxb-` + 8 to 14 digits + `-` + 18 to 26 letters or digits; the cookie `xoxd-` + 40 to 1000 letters, digits or `%` codes) and payment secret keys (`sk_live_`, `rk_live_`). A letter, a digit or `_` right before or after the token makes it part of a name, and it stays. Every repeat has an upper bound. A text with no clear prefix (a long hex text, plain base64, three random parts with two dots) is hidden only after a secret-like label or under a secret-named key: a long hex text is also a commit id or a checksum, and results show those whole. Runs after `api_key` in the default policy, so a `token=ghp_...` pair keeps the `api_key` label |
 | `pem_private_key` | A PEM private key block, from the `BEGIN ... PRIVATE KEY` line to the matching `END` line (or to the end of the text when the `END` line is missing). Public keys and certificates do not match. Runs before `api_key` in the default policy, so a `private_key=-----BEGIN ...` pair loses the whole block |
 | `kubeconfig` | YAML kubeconfig blobs (`apiVersion: v1` + `kind: Config`) |

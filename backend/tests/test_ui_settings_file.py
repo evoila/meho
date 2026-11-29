@@ -33,6 +33,7 @@ import uuid
 from typing import Any
 
 import pytest
+import structlog
 import yaml
 from fastapi import FastAPI
 from sqlalchemy import event, select
@@ -53,6 +54,7 @@ from meho_backplane.db.models import (
     TenantConvention,
 )
 from meho_backplane.instance_settings import service as settings_service
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations.change_reason import REASON_HOLDS_SECRET
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.reason import MAX_REASON_CHARS
@@ -80,11 +82,16 @@ _GATE = "spec.tenants[0].policies.announce_gate_enabled"
 
 @pytest.fixture(autouse=True)
 def _audited_app(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Add the audit middleware to the test app, closest to the routes as in production."""
+    """Add the request context and audit middlewares to the test app, in the production order.
+
+    ``RequestContextMiddleware`` clears the log context at the start of each
+    request, so a key bound before the request does not reach the audit row.
+    """
     build = test_ui_agent_grants._build_app
 
     def _build() -> FastAPI:
         app = build()
+        app.user_middleware.append(Middleware(RequestContextMiddleware))
         app.user_middleware.append(Middleware(AuditMiddleware))
         return app
 
@@ -589,6 +596,21 @@ def test_the_apply_answers_with_its_own_audit_row_only(
     assert "MEHO applied the file." in applied.text
     assert _state() == (False, True, 0, 1)
     assert len(asyncio.run(_all(AuditLog))) == 1
+
+
+def test_a_key_bound_before_the_request_is_not_in_the_audit_row() -> None:
+    """The test app clears the log context at the start of each request, as production does."""
+    _seed_tenants()
+    client, mock, csrf = _client()
+    structlog.contextvars.bind_contextvars(audit_left_over=True)
+    try:
+        applied = _apply(client, csrf, _LOOSEN)
+    finally:
+        mock.stop()
+
+    assert applied.status_code == 200, applied.text
+    (row,) = _audit_rows("settings.import")
+    assert "left_over" not in row.payload
 
 
 @pytest.mark.usefixtures("cutover_on")

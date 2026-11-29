@@ -34,6 +34,7 @@ from meho_backplane.redaction.patterns import (
     get_pattern,
 )
 from meho_backplane.redaction.policy import RedactionPolicy, RedactionRule
+from meho_backplane.redaction.resolver import get_default_policy
 
 # The full named-pattern catalogue called out in the task body. The
 # test below uses this list as the source of truth -- if a pattern is
@@ -700,6 +701,13 @@ def test_get_pattern_unknown_raises() -> None:
             'password="[REDACTED:param_name]madeup-value"',
             True,
         ),
+        # api_key: ``bindpw`` / ``rootpw`` as the first word of a line, value after a space
+        ("api_key", "bindpw made-up-bind-value", True),
+        ("api_key", "uri ldap://ldap.test\n  ROOTPW {SSHA}made-up-hash\n", True),
+        ("api_key", "\tBindPW made up value with spaces", True),
+        ("api_key", "# set bindpw to the bind password", False),
+        ("api_key", "the bindpw setting holds the bind password", False),
+        ("api_key", "bindpw [REDACTED:api_key]", False),
         # kubeconfig: requires the apiVersion + kind preamble
         (
             "kubeconfig",
@@ -1129,3 +1137,22 @@ def test_packaged_policies_hide_a_labelled_private_key_whole(resource: str) -> N
     text = "private_key: " + _PEM_PRIVATE_KEY_FIXTURE_POS + "\ntail"
     result = redact(text, policy)
     assert result.redacted == "private_key: [REDACTED:pem_private_key]\ntail"
+
+
+@pytest.mark.parametrize("label", ["bindpw", "rootpw", "  BINDPW", "\trootpw"])
+def test_api_key_hides_the_rest_of_a_bind_password_line(label: str) -> None:
+    value = "made-up value " + "7Qx"
+    text = f"base dc=example,dc=test\n{label} {value}\nbinddn cn=reader # bindpw is above\n"
+    redacted = redact(text, get_default_policy()).redacted
+    assert value not in redacted
+    assert "7Qx" not in redacted
+    assert "base dc=example,dc=test\n" in redacted
+    assert "binddn cn=reader # bindpw is above\n" in redacted
+    # The hiding is stable: a second pass changes nothing.
+    assert redact(redacted, get_default_policy()).redacted == redacted
+
+
+def test_api_key_hides_a_long_root_password_line_to_its_end() -> None:
+    text = "rootpw " + "x" * 4096 + "TAIL\nnext line\n"
+    redacted = redact(text, get_default_policy()).redacted
+    assert redacted == "[REDACTED:api_key]\nnext line\n"

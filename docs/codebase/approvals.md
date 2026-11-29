@@ -1144,7 +1144,10 @@ model, or resume endpoint):
    (`approval_rule` `token_call_self_approval`). The same approval on the
    command line or REST is refused with `SelfApprovalForbiddenError`,
    which points to the web interface. A change marked `requires_approval`
-   never carries the reason and keeps the group rules below.
+   never carries the reason and keeps the group rules below. A call that
+   waits during the re-run of an approved call (`resume_requester_var` is
+   bound) never carries the reason: the login that runs the re-run is not
+   the caller who asked.
 2. **Self-approval guard (requester != approver).** `approve_request`
    raises `SelfApprovalForbiddenError` (→ HTTP 403 `self_approval_forbidden`
    on REST; the console shows the plain text) when `operator.sub ==
@@ -1690,6 +1693,16 @@ sentence:
 The REST detail is `rights_change_required: <that sentence>`, and
 `may_approve_reason` is `rights_change`.
 
+**Only a platform admin, when the card says so.** An operation can
+register a check of its approval card with
+`register_platform_admin_approves`. When the check gives a reason,
+`check_rights_change_approval` refuses every approver who is not a
+platform admin, with that reason. `policy.op_edit` and
+`policy.op_remove_override` use it: a request that ends approval
+(`ends_approval` on the card) or changes the whole install needs a
+platform admin ("This edit turns approval off or changes the whole
+install. Only a platform admin may approve it.").
+
 Run approvals (`RunApprovalService.approve`): a list with a rights-change
 operation is refused for everyone (`rights_change_required`): a run
 approval list never covers a change of rights. A list knows the operation
@@ -1732,7 +1745,8 @@ as every other change of rights does, when:
   realm the block must name the one login or group of the change; in the
   login realm the block's realm facts are enough. Only an operation
   registered with `register_no_login_realm_op` (`policy.apply`,
-  `policy.classify`) needs no such block.
+  `policy.classify`, `policy.op_edit`, `policy.op_remove_override`) needs
+  no such block.
 
 Then `may_make_alone` runs the check of who may make the change on that
 card, the same rule as `check_grant_approval` on approve. When the admin
@@ -6150,13 +6164,36 @@ any other step (see "How a multi-step run goes on after an approval"). Its
 own re-run continues at that step.
 
 **Who the new request belongs to.** A step that waits again during a
-re-run gets a new approval request. That request names the requester of
+re-run gets a new approval request. So does a child call (`dispatch_child`)
+that waits for its own approval. That request names the requester of
 the request being re-run (`principal_sub`, `principal_act`,
 `principal_name`), not the reviewer who runs the re-run. Both resume paths
 pass that requester to `composite_resume_binding`, which binds
-`resume_requester_var`; `enforce_subop_policy` hands it to
+`resume_requester_var` for every approved re-run: the re-run of a step's
+request and the re-run of a call approved as a whole.
+`enforce_subop_policy` (a step) and the dispatcher's own wait
+(`_handle_needs_approval`, a child call) hand it to
 `create_pending_request(requester=...)`. So the reviewer path and the agent
 path save the same requester.
+
+Because the request names the caller who started the run:
+
+- only that caller reads its result (`GET /approvals/{id}/result`); the
+  person who approved an earlier step does not;
+- the rule "a second person must approve" checks the caller who started
+  the run. That caller may not approve the waiting child call of their own
+  run, unless an Admin's self-approval rule covers it. The person who
+  approved an earlier step may approve it like any other approver of that
+  risk level;
+- the card's requester record (`permission_preflight["requester"]`, the
+  check of a write on a second target) is the record of the caller who
+  started the run. `requester_policy_preflight` rebuilds that caller from
+  the run's requester record and checks their policy, not the policy of the
+  login that runs the re-run. An agent's request keeps its record under
+  `agent_requester_record`; a person's or a service login's request, and
+  the child request of a run they started, keep it only under
+  `requester_record`, which only `requester_of` reads. Both keys are
+  internal: the REST and MCP approval tools leave them out.
 
 **The risk, and the two checks that limit it.** With the guard relaxed, safety
 depends on the composite: its re-run must really skip every earlier write.
@@ -6518,8 +6555,24 @@ Details: [`service-principal-grants.md`](service-principal-grants.md#sandbox-mod
 
 The table holds, for every operation of the core: its class, its risk
 level, whether it needs approval, and why no grant can cover it (the kind
-from `never_covered_reason`, or `null`). A change of one of these shows in
-the diff of this file. The file is
+from `never_covered_reason`, or `null`). It also holds ten facts that the
+operation declares in its code (see "What a call does" in
+[policy-classification.md](policy-classification.md)):
+
+- `effect`: `read`, `change` or `null` (not declared).
+- `deletes`: `true`, `false` or `null` (not declared).
+- `credential`: `read`, `mint`, `write`, `use` or `null`. It comes from the
+  operation's class. A `credential_read` operation shows `read` only when
+  its answer can hold a secret value (`has_credential_read_floor` with
+  `reveal_secret=True`), so `vault.kv.list` shows `null`.
+- `changes_rights`: `true` or `false`.
+- `caller_address`: `true` when a parameter is a host or web address that
+  MEHO or the target then connects to (`has_caller_address`).
+- `hard_to_undo`: `deletes`, `stops`, `overwrites` or `null`.
+- `cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard` and
+  `interrupts_service`: each `true`, `false` or `null` (not declared).
+
+A change of one of these shows in the diff of this file. The file is
 `backend/tests/snapshots/approval_table.json`. A row is one typed operation
 of one connector, with its operation id and connector id, sorted by
 operation id and then connector id. It is the built-in default only: no
@@ -6529,7 +6582,8 @@ repository, no operation made from an API file at run time.
 - **The test.** `backend/tests/test_approval_table_snapshot.py` registers all
   typed operations (as `test_credential_calls_always_wait.py` does), builds
   the table with `backend/tests/approval_table.py` and compares it with the
-  file. On a difference it names the new, removed and changed rows. It runs
+  file. On a difference it names the new, removed and changed rows, and in
+  a changed row each key that is new or gone. It runs
   a fresh registration pass with `POLICY_CLASSIFICATION` on, so the policy
   operations are in the table, and without a local
   `SERVICE_GRANT_DELETE_SHAPED_PATTERNS`, so local grant rules never reach

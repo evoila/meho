@@ -44,6 +44,7 @@ from meho_backplane.db.models import (
     OperationRunStatus,
     Tenant,
 )
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations import grant_approval, reset_dispatcher_caches
 from meho_backplane.operations.composite import (
     DispatchChild,
@@ -388,6 +389,7 @@ def console_person(
 
 def _console_app() -> FastAPI:
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.include_router(build_ui_router())

@@ -190,6 +190,8 @@ async def step_rule_rows(
     it: the step keeps its own approval when the rule holds for one copy.
     The copies also carry the stored ``hard_to_undo``: with the switch on it
     is a delete sign, so a step whose stored row has it keeps its own approval.
+    They carry the other declared facts of the stored row too (``effect``,
+    ``deletes`` and the four yes/no facts), so a rule that reads them finds them.
     With no stored row it is ``[step]``. *step* keeps its declared values:
     the gate, the card and the approval request use it.
     """
@@ -216,6 +218,12 @@ def _with_stored_facts(step: EndpointDescriptor, stored: EndpointDescriptor) -> 
         op_class=stored.op_class,
         hard_to_undo=stored.hard_to_undo,
         changes_rights=stored.changes_rights,
+        effect=stored.effect,
+        deletes=stored.deletes,
+        cannot_be_undone=stored.cannot_be_undone,
+        runs_caller_code=stored.runs_caller_code,
+        turns_off_safeguard=stored.turns_off_safeguard,
+        interrupts_service=stored.interrupts_service,
     )
     row.policy_always_wait = step.policy_always_wait
     row.credential_call = step.credential_call

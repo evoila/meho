@@ -99,7 +99,7 @@ from pydantic import (
     field_validator,
 )
 
-from meho_backplane.input_refusal import refusal_text
+from meho_backplane.input_refusal import FixedMessageError, refusal_text
 from meho_backplane.operations.ingest.schemas import SafetyLevel
 
 _log = structlog.get_logger(__name__)
@@ -293,7 +293,7 @@ class OpAllowlistEntry(BaseModel):
     def _method_upper(cls, value: str) -> str:
         normalized = value.strip().upper()
         if not normalized:
-            raise ValueError("op_allowlist method must not be blank")
+            raise FixedMessageError("op_allowlist method must not be blank")
         return normalized
 
     @field_validator("path")
@@ -301,9 +301,9 @@ class OpAllowlistEntry(BaseModel):
     def _path_is_absolute(cls, value: str) -> str:
         normalized = value.strip()
         if not normalized:
-            raise ValueError("op_allowlist path must not be blank")
+            raise FixedMessageError("op_allowlist path must not be blank")
         if not normalized.startswith("/"):
-            raise ValueError(f"op_allowlist path {normalized!r} must start with '/'")
+            raise FixedMessageError("op_allowlist path must start with '/'")
         return normalized
 
     @property
@@ -338,7 +338,7 @@ class SafetyOverlayEntry(BaseModel):
     def _method_upper(cls, value: str) -> str:
         normalized = value.strip().upper()
         if not normalized:
-            raise ValueError("safety_overlay method must not be blank")
+            raise FixedMessageError("safety_overlay method must not be blank")
         return normalized
 
     @field_validator("path")
@@ -346,7 +346,7 @@ class SafetyOverlayEntry(BaseModel):
     def _path_is_absolute(cls, value: str) -> str:
         normalized = value.strip()
         if not normalized.startswith("/"):
-            raise ValueError(f"safety_overlay path {normalized!r} must start with '/'")
+            raise FixedMessageError("safety_overlay path must start with '/'")
         return normalized
 
     def matches(self, method: str, path: str) -> bool:
@@ -580,10 +580,10 @@ class ConnectorSpecEntry(BaseModel):
         if value is None:
             return value
         if not value:
-            raise ValueError("op_allowlist must be null (no allowlist) or a non-empty list")
+            raise FixedMessageError("op_allowlist must be null (no allowlist) or a non-empty list")
         keys = [entry.key for entry in value]
         if len(set(keys)) != len(keys):
-            raise ValueError("op_allowlist entries must be unique on (method, path)")
+            raise FixedMessageError("op_allowlist entries must be unique on (method, path)")
         return value
 
     @field_validator("safety_overlay")
@@ -595,10 +595,10 @@ class ConnectorSpecEntry(BaseModel):
         if value is None:
             return value
         if not value:
-            raise ValueError("safety_overlay must be null (no overlay) or a non-empty list")
+            raise FixedMessageError("safety_overlay must be null (no overlay) or a non-empty list")
         keys = [(entry.method, entry.path) for entry in value]
         if len(set(keys)) != len(keys):
-            raise ValueError("safety_overlay entries must be unique on (method, path)")
+            raise FixedMessageError("safety_overlay entries must be unique on (method, path)")
         return value
 
 

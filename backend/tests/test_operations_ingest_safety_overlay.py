@@ -182,6 +182,25 @@ def test_catalog_rejects_bad_overlay(overlay: str, message: str) -> None:
         parse_catalog(_CATALOG_HEAD + overlay)
 
 
+@pytest.mark.parametrize(
+    ("allowlist", "message"),
+    [
+        ("    op_allowlist: []\n", "non-empty list"),
+        (
+            "    op_allowlist:\n"
+            "      - {method: POST, path: /a}\n"
+            "      - {method: post, path: /a}\n",
+            r"unique on \(method, path\)",
+        ),
+        ("    op_allowlist:\n      - {method: POST, path: a/b}\n", "must start with '/'"),
+    ],
+)
+def test_catalog_keeps_the_fixed_allowlist_message(allowlist: str, message: str) -> None:
+    with pytest.raises(CatalogError, match=message) as caught:
+        parse_catalog(_CATALOG_HEAD + allowlist)
+    assert "a/b" not in str(caught.value)
+
+
 def test_shipped_catalog_overlays_parse() -> None:
     """Every overlay in the shipped catalog loads (or there is none)."""
     catalog = catalog_module.load_catalog()

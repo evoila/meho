@@ -220,7 +220,8 @@ async def test_without_a_store_key_such_a_call_is_refused(
 
     assert refused.status == "denied", refused.error
     assert refused.extras["reason"] == HANDOFF_KEY_MISSING_REASON
-    assert step.status not in ("ok", "awaiting_approval")
+    assert step.status == "denied", step.error
+    assert step.extras["reason"] == HANDOFF_KEY_MISSING_REASON
     assert plain.status == "awaiting_approval", plain.error
     async with get_sessionmaker()() as s:
         rows = list((await s.execute(select(ApprovalRequest))).scalars())

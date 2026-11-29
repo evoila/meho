@@ -5228,7 +5228,6 @@ type ConnectorReviewProvenance struct {
 // the CLI's “ingest --catalog“ path (#915) refuses such an entry rather
 // than POSTing an empty “specs“ list.
 type ConnectorSpecEntry struct {
-	AttributesOverlay          *[]AttributesOverlayEntry        `json:"attributes_overlay"`
 	CatalogIngest              *ConnectorSpecEntryCatalogIngest `json:"catalog_ingest,omitempty"`
 	ImplId                     string                           `json:"impl_id"`
 	Notes                      *string                          `json:"notes,omitempty"`
@@ -8700,17 +8699,20 @@ type OpAllowlistEntry struct {
 }
 
 // OperationAttributesAnswer A person's answer for one imported operation of the group: its op id and its attributes.
+//
+// All nine attributes are needed. The route checks them
+// (:func:`_declared_answer`), so a missing one is refused with the op id.
 type OperationAttributesAnswer struct {
-	CallerAddress     bool                                 `json:"caller_address"`
-	CannotBeUndone    bool                                 `json:"cannot_be_undone"`
-	ChangesRights     bool                                 `json:"changes_rights"`
+	CallerAddress     *bool                                `json:"caller_address"`
+	CannotBeUndone    *bool                                `json:"cannot_be_undone"`
+	ChangesRights     *bool                                `json:"changes_rights"`
 	Credential        *OperationAttributesAnswerCredential `json:"credential"`
-	Deletes           bool                                 `json:"deletes"`
-	Effect            OperationAttributesAnswerEffect      `json:"effect"`
-	InterruptsService bool                                 `json:"interrupts_service"`
+	Deletes           *bool                                `json:"deletes"`
+	Effect            *OperationAttributesAnswerEffect     `json:"effect"`
+	InterruptsService *bool                                `json:"interrupts_service"`
 	OpId              string                               `json:"op_id"`
-	RunsCallerCode    bool                                 `json:"runs_caller_code"`
-	TurnsOffSafeguard bool                                 `json:"turns_off_safeguard"`
+	RunsCallerCode    *bool                                `json:"runs_caller_code"`
+	TurnsOffSafeguard *bool                                `json:"turns_off_safeguard"`
 }
 
 // OperationAttributesAnswerCredential defines model for OperationAttributesAnswer.Credential.

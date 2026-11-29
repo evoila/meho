@@ -1460,7 +1460,7 @@ Refused: MEHO no longer switches on reads by the HTTP verb
 meho connector enable-reads <connector_id> [flags]
 ```
 
-- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--backplane` — accepted and not used
 - `--confirm` — accepted and not used
 - `--json` — emit machine-readable JSON to stderr instead of the human text
 

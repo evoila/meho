@@ -6171,7 +6171,7 @@
           "connectors"
         ],
         "summary": "Confirm Group Attributes Endpoint",
-        "description": "Confirm the nine attributes of every imported operation of one group.\n\n``400`` names the op id when an operation of the group has no answer, an\nanswer names an operation that is not in the group, or an answer's\ncredential class or caller-address mark differs from what the connector\nsets; nothing is written then. ``403`` for a machine login, and for a\ntenant admin without ``platform_admin`` on an install import. ``404`` for\nan unknown connector or group. ``409`` when the tenant holds the\nconnector only under a former product name.",
+        "description": "Confirm the nine attributes of every imported operation of one group.\n\n``400`` names the op id when an operation of the group has no answer, an\nanswer lacks an attribute, an answer names an operation that is not in\nthe group, or an answer's credential class or caller-address mark\ndiffers from what the connector sets; nothing is written then. ``403``\nfor a machine login, for a person without ``platform_admin`` on an\ninstall import, and for a person who is not an Admin of the tenant on a\ntenant import. ``404`` for\nan unknown connector or group. ``409`` when the tenant holds the\nconnector only under a former product name.",
         "operationId": "confirm_group_attributes_endpoint_api_v1_connectors__connector_id__groups__group_key__confirm_attributes_post",
         "parameters": [
           {
@@ -19078,7 +19078,7 @@
           "ui-connectors"
         ],
         "summary": "Ui Connectors Registry Review Group Confirm",
-        "description": "``POST .../{connector_id}/review/groups/{group_key}/confirm-attributes``.\n\n\"Confirm as suggested\": on success the group body renders again with\nthe new mark; otherwise a panel says why nothing was stored.",
+        "description": "``POST .../{connector_id}/review/groups/{group_key}/confirm-attributes``.\n\n\"Confirm as suggested\": on success the group body renders again with\nthe new mark; otherwise a panel says why nothing was stored. The REST\nhandler checks the role against the group's scope.",
         "operationId": "ui_connectors_registry_review_group_confirm_ui_connectors_registry__connector_id__review_groups__group_key__confirm_attributes_post",
         "parameters": [
           {
@@ -34749,14 +34749,6 @@
             "type": "array",
             "nullable": true,
             "title": "Safety Overlay"
-          },
-          "attributes_overlay": {
-            "items": {
-              "$ref": "#/components/schemas/AttributesOverlayEntry"
-            },
-            "type": "array",
-            "nullable": true,
-            "title": "Attributes Overlay"
           }
         },
         "additionalProperties": false,
@@ -40392,12 +40384,17 @@
       },
       "OperationAttributesAnswer": {
         "properties": {
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
           "effect": {
             "type": "string",
             "enum": [
               "read",
               "change"
             ],
+            "nullable": true,
             "title": "Effect"
           },
           "credential": {
@@ -40413,53 +40410,47 @@
           },
           "changes_rights": {
             "type": "boolean",
+            "nullable": true,
             "title": "Changes Rights"
           },
           "caller_address": {
             "type": "boolean",
+            "nullable": true,
             "title": "Caller Address"
           },
           "cannot_be_undone": {
             "type": "boolean",
+            "nullable": true,
             "title": "Cannot Be Undone"
           },
           "runs_caller_code": {
             "type": "boolean",
+            "nullable": true,
             "title": "Runs Caller Code"
           },
           "turns_off_safeguard": {
             "type": "boolean",
+            "nullable": true,
             "title": "Turns Off Safeguard"
           },
           "interrupts_service": {
             "type": "boolean",
+            "nullable": true,
             "title": "Interrupts Service"
           },
           "deletes": {
             "type": "boolean",
+            "nullable": true,
             "title": "Deletes"
-          },
-          "op_id": {
-            "type": "string",
-            "title": "Op Id"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "effect",
-          "credential",
-          "changes_rights",
-          "caller_address",
-          "cannot_be_undone",
-          "runs_caller_code",
-          "turns_off_safeguard",
-          "interrupts_service",
-          "deletes",
           "op_id"
         ],
         "title": "OperationAttributesAnswer",
-        "description": "A person's answer for one imported operation of the group: its op id and its attributes."
+        "description": "A person's answer for one imported operation of the group: its op id and its attributes.\n\nAll nine attributes are needed. The route checks them\n(:func:`_declared_answer`), so a missing one is refused with the op id."
       },
       "OperationCallStep": {
         "properties": {

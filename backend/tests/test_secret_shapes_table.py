@@ -450,6 +450,13 @@ def test_a_shape_after_a_label(shape: Shape, place: Place) -> None:
     assert value not in place.run("api_key=" + value)
 
 
+@pytest.mark.parametrize("place", PLACES, ids=lambda p: p.name)
+def test_a_label_inside_a_vendor_token_hides_the_whole_token(place: Place) -> None:
+    generated = _word(14)
+    left = place.run(_sentence("gl" + "pat-" + generated + "-token: accepted"))
+    assert generated not in left
+
+
 @pytest.mark.parametrize("shape", SHAPES, ids=lambda s: s.name)
 def test_the_settings_check_gives_the_free_text_answer(shape: Shape) -> None:
     value = shape.make()

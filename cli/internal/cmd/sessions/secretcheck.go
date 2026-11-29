@@ -42,6 +42,10 @@ type secretPattern struct {
 	find func(text string) [][2]int
 	// skip says that a match is no secret (for example a marker).
 	skip func(match string) bool
+	// fromTokenStart starts a match that begins inside a vendor token at
+	// the start of that token, as on the server. A vendor token may hold
+	// "-" and "_", so its end can look like a label ("...-token: value").
+	fromTokenStart bool
 }
 
 const valueChars = `[^\s'"]`
@@ -78,7 +82,7 @@ var (
 			`(?i)(?:^|[^A-Za-z0-9])(?P<s>(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token` +
 				`|session[_-]?token|secret(?:[_-]?(?:key|id))?|private[_-]?key|password|passwd|pwd` +
 				`|client[_-]?secret|token)\s*[=:]\s*['"]?` + valueChars + `{8,}['"]?)`),
-			skip: alreadyMarker.MatchString},
+			skip: alreadyMarker.MatchString, fromTokenStart: true},
 		{name: "vendor_token", find: vendorTokenSpans},
 	}
 
@@ -181,6 +185,26 @@ func (p secretPattern) spans(text string) [][2]int {
 			start, end = m[2*group], m[2*group+1]
 		}
 		spans = append(spans, [2]int{start, end})
+	}
+	if p.fromTokenStart && spans != nil {
+		spans = fromTokenStart(spans, text)
+	}
+	return spans
+}
+
+// fromTokenStart moves the start of each span that begins inside a vendor
+// token to the start of that token, so the whole token is hidden.
+func fromTokenStart(spans [][2]int, text string) [][2]int {
+	tokens := vendorTokenSpans(text)
+	lastEnd := 0
+	for i, sp := range spans {
+		for _, tok := range tokens {
+			if tok[0] < sp[0] && sp[0] < tok[1] {
+				spans[i][0] = max(tok[0], lastEnd)
+				break
+			}
+		}
+		lastEnd = sp[1]
 	}
 	return spans
 }

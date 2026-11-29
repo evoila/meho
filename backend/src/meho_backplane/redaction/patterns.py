@@ -447,5 +447,28 @@ def secret_spans(pattern: re.Pattern[str] | SecretFinder, text: str) -> list[tup
     around it stays readable. The engine replaces exactly these spans.
     """
     if isinstance(pattern, re.Pattern):
-        return [match.span() for match in pattern.finditer(text)]
+        spans = [match.span() for match in pattern.finditer(text)]
+        if pattern is _API_KEY and spans:
+            return _from_token_start(spans, text)
+        return spans
     return pattern.secret_spans(text)
+
+
+def _from_token_start(spans: list[tuple[int, int]], text: str) -> list[tuple[int, int]]:
+    """Start each label match that begins inside a vendor token at the token.
+
+    A vendor token may hold ``-`` and ``_``, so its end can look like a
+    label (``...-token: value``). The ``api_key`` rule runs before the
+    ``vendor_token`` rule, so this rule hides the whole token, from its start.
+    """
+    tokens = [match.span() for match in _VENDOR_TOKEN.finditer(text)]
+    widened: list[tuple[int, int]] = []
+    last_end = 0
+    for start, end in spans:
+        for token_start, token_end in tokens:
+            if token_start < start < token_end:
+                start = max(token_start, last_end)
+                break
+        widened.append((start, end))
+        last_end = end
+    return widened

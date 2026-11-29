@@ -41,6 +41,21 @@ func TestCheckReplacesKnownSecretsInText(t *testing.T) {
 	}
 }
 
+func TestCheckHidesTheWholeTokenWhenALabelStartsInsideIt(t *testing.T) {
+	token := "gl" + "pat-" + strings.Repeat("Ab1", 4) + "Cd"
+	cases := map[string]string{
+		token + "-token: accepted\n":                     "[REDACTED:api_key]\n",
+		"seen " + token + "-token: accepted\n":           "seen [REDACTED:api_key]\n",
+		"token=" + token + strings.Repeat("x", 6) + "\n": "[REDACTED:api_key]\n",
+	}
+	for text, want := range cases {
+		got := checkFile([]byte(text))
+		if string(got.Content) != want {
+			t.Errorf("%q: got %q, want %q", text, got.Content, want)
+		}
+	}
+}
+
 func TestCheckKeepsTheSafePartOfAURL(t *testing.T) {
 	got := string(checkFile([]byte("get https://example.com/f?X-Amz-Signature=abc123&expires=60\n")).Content)
 	if !strings.Contains(got, "example.com/f?X-Amz-Signature=[REDACTED:url_secret]&expires=60") {

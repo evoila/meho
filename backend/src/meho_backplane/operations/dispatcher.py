@@ -584,6 +584,7 @@ from meho_backplane.targets.keycloak_realm_warnings import target_managed_realm,
 _log = structlog.get_logger(__name__)
 
 __all__ = [
+    "HANDOFF_KEY_MISSING_REASON",
     "CompositeRecursionLimitExceeded",
     "DispatchChild",
     "Dispatcher",
@@ -596,6 +597,14 @@ __all__ = [
     "set_default_reducer",
 ]
 
+
+#: Why a call that keeps its params only in the encrypted one-time store is
+#: refused when that store has no valid key. A connector's own refusal text
+#: (``hidden_stored_param_refusal``) wins over it.
+HANDOFF_KEY_MISSING_REASON = (
+    "MEHO cannot keep this call while it waits: the encrypted one-time store "
+    "has no valid key (APPROVAL_HANDOFF_ENCRYPTION_KEY)."
+)
 
 # Module-level default reducer instance. T6 (#397) will swap in the
 # real reducer via :func:`set_default_reducer` (or replace the module
@@ -4165,9 +4174,7 @@ async def _handle_needs_approval(
     except ApprovalHandoffKeyError:
         return result_denied(
             op_id,
-            hidden_stored_param_refusal(op_id, params)
-            or "credential-write approval custody is unavailable; configure a valid "
-            "APPROVAL_HANDOFF_ENCRYPTION_KEY before parking this operation",
+            hidden_stored_param_refusal(op_id, params) or HANDOFF_KEY_MISSING_REASON,
             duration_ms,
         )
     except Exception:

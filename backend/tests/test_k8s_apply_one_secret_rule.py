@@ -40,6 +40,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.operations import _preview, dispatch
 from meho_backplane.operations._preview import preview_failure_reason
+from meho_backplane.operations.dispatcher import HANDOFF_KEY_MISSING_REASON
 from meho_backplane.settings import get_settings
 from tests.test_k8s_apply_card_secrets import (
     _approve_and_run,
@@ -356,7 +357,7 @@ def test_without_the_key_a_secret_create_keeps_its_own_refusal(
     result = asyncio.run(_do())
 
     assert result.status == "denied"
-    assert result.extras["reason"].startswith("credential-write approval custody is unavailable")
+    assert result.extras["reason"] == HANDOFF_KEY_MISSING_REASON
 
 
 @pytest.mark.parametrize(

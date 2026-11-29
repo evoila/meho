@@ -13,6 +13,8 @@ The helpers come from :mod:`tests.test_runner_set_aside_save`.
 
 from __future__ import annotations
 
+import uuid
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -119,6 +121,47 @@ async def test_a_notice_whose_time_is_not_a_date_time_text_is_skipped_and_the_va
     assert (await _sensor(valid_id)).last_state == "unknown"
     assert (await _sensor(other_id)).last_state == "ok"
     assert _skips(logs) == [(_RUNNER, 3)]
+
+
+async def test_a_notice_time_is_read_once_without_regard_to_case(
+    client: TestClient,  # noqa: F811 (fixture)
+    switch_on: None,  # noqa: F811 (fixture)
+    sent: dict[str, list[Any]],  # noqa: F811 (fixture)
+) -> None:
+    digits = {**_notice(uuid.uuid4()), "produced_at": "20261129"}
+    date_only = {**_notice(uuid.uuid4()), "produced_at": "2026-11-29"}
+    batch = wire.RunnerResultBatch.model_validate(
+        {"runner_id": _RUNNER, "set_aside": [digits, date_only]}
+    )
+    assert [n.produced_at for n in batch.set_aside] == [datetime(2026, 11, 29)] * 2
+    assert batch.set_aside_skipped == 0
+
+    await _seed_identities()
+    await _add_row()
+    digits_id = await _seed_sensor(name="digits")
+    date_id = await _seed_sensor(name="date")
+    small_zone_id = await _seed_sensor(name="small-zone")
+    other_id = await _seed_sensor(name="other")
+    small_zone = {**_notice(small_zone_id), "produced_at": "2026-11-29T11:11:11z"}
+    no_time = {**_notice(other_id), "produced_at": "2026-11-29Tnoon"}
+
+    with capture_logs() as logs:
+        resp = _post_batch(
+            client,
+            {**digits, "check_ref": str(digits_id)},
+            {**date_only, "check_ref": str(date_id)},
+            small_zone,
+            no_time,
+        )
+
+    assert resp.status_code == 200, resp.text
+    for sensor_id in (digits_id, date_id, small_zone_id):
+        row = await _sensor(sensor_id)
+        assert row.last_state == "unknown"
+        assert row.last_evidence is not None
+        assert row.last_evidence["reason"] == "result_refused"
+    assert (await _sensor(other_id)).last_state == "ok"
+    assert _skips(logs) == [(_RUNNER, 1)]
 
 
 @pytest.mark.parametrize("entry", ["text", 7, None, [], {"check_ref": "x"}])

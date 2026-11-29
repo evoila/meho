@@ -379,16 +379,17 @@ def _time_or_none(value: object) -> datetime | None:
 
 
 def _date_time_text(value: object) -> object:
-    """*value* when it is left out, a ``datetime`` or a date-time text; else a ``ValueError``.
+    """*value* when it is left out or a ``datetime``; a text read as a date-time; else a ``ValueError``.
 
-    A number is no time, so a notice with one is not a valid notice.
+    A text is read once, without regard to upper or lower case, and that value
+    is kept. A date alone means midnight of that day. A number is no time, so
+    a notice with one is not a valid notice.
     """
     if value is None or isinstance(value, datetime):
         return value
     if not isinstance(value, str):
         raise ValueError("produced_at must be a date-time text")
-    datetime.fromisoformat(value)
-    return value
+    return datetime.fromisoformat(value.upper())
 
 
 class SetAsideNotice(BaseModel):

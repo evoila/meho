@@ -143,20 +143,25 @@ def parse_bool_env(value: str | None) -> bool:
 #: Robot vSwitch writes sent as POST (add servers, rename or change the
 #: VLAN): each changes a private network that several servers share, so it
 #: always waits for a human, like a delete. Overridable via
-#: ``SERVICE_GRANT_DELETE_SHAPED_PATTERNS`` (comma-separated).
+#: ``SERVICE_GRANT_DELETE_SHAPED_PATTERNS`` (comma-separated); with
+#: ``CUSTOM_POLICY`` on, that setting only adds to these patterns.
 _DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS: tuple[str, ...] = (
     *DELETE_SHAPED_OP_ID_PATTERNS,
     "POST:/vswitch/*",
 )
 
 
-def _parse_service_grant_delete_shaped_patterns(raw: str) -> tuple[str, ...]:
+def _parse_service_grant_delete_shaped_patterns(raw: str, *, only_add: bool) -> tuple[str, ...]:
     """Parse the comma-separated override, falling back to the default set.
 
     An empty / whitespace-only value keeps the built-in default patterns so
     the delete-shaped guardrail never silently disappears on a blank env var.
+    With *only_add* (the ``CUSTOM_POLICY`` switch on) the listed patterns
+    only add to the built-in ones: a built-in delete name is never removed.
     """
     parts = tuple(chunk.strip() for chunk in raw.split(",") if chunk.strip())
+    if only_add:
+        return tuple(dict.fromkeys((*_DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS, *parts)))
     return parts or _DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS
 
 
@@ -1745,6 +1750,12 @@ class Settings(BaseModel):
         nothing is stored or checked, MEHO reads no binding, and today's
         rule decides who may approve. Env ``POLICY_APPROVER_ROUTING``; Helm
         ``config.policy.approverRouting``.
+    custom_policy:
+        Off by default. The one switch of the custom policy model. When
+        on, the three switches above count as on
+        (:mod:`meho_backplane.policy.switches`); each of them still works
+        alone. When off, the three parts follow their own switches.
+        Env ``CUSTOM_POLICY``; Helm ``config.policy.customPolicy``.
     """
 
     keycloak_issuer_url: HttpUrl
@@ -1988,6 +1999,11 @@ class Settings(BaseModel):
     #: a source may override the cap per-source via
     #: ``event_source.extras["rate_per_minute"]``.
     events_ingest_rate_per_minute: int = Field(default=60, ge=0)
+    #: Requests per minute that one source address may send to the open
+    #: runner enrollment route (``POST /api/v1/runner-principals/enroll``).
+    #: The counter is on the same Valkey as the limits above. Over the limit
+    #: the route answers 429. ``0`` disables the limit.
+    runner_enroll_rate_per_minute: int = Field(default=60, ge=0)
     #: #3500 -- per-principal dispatch rate limit (requests per minute).
     #: Applied on the shared dispatch path (``call_operation`` /
     #: ``search_operations`` / ``preview_operation`` / ``result_query``,
@@ -2713,6 +2729,7 @@ class Settings(BaseModel):
     audit_session_links: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     policy_engine_shadow: bool = False
     policy_approver_routing: bool = False
+    custom_policy: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Absolute URL of the external vendor-document corpus search
     #: endpoint the ``search_docs`` add-on (G4.5 #1518) federates to via a
     #: forwarded operator JWT. Empty ("") means the add-on is not
@@ -2831,9 +2848,22 @@ class Settings(BaseModel):
     #: The realm in every Keycloak answer, behind a switch that is off by
     #: default. When on, each dict answer of a Keycloak operation starts with
     #: ``managed_realm``: the realm the call acted on
-    #: (:mod:`meho_backplane.connectors.keycloak.answer_realm`). Off: the
-    #: answers are as before. Set via ``KEYCLOAK_ANSWER_REALM``.
+    #: (:mod:`meho_backplane.connectors.keycloak.answer_realm`). Off: no
+    #: answer has the ``managed_realm`` field. Set via ``KEYCLOAK_ANSWER_REALM``.
     keycloak_answer_realm: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: A dry run on the cluster in ``preview_operation`` for ``k8s.apply``,
+    #: behind a switch that is off by default. When on, the preview sends a
+    #: server-side apply with ``dryRun=All`` for every document of the
+    #: manifest, with the target's own cluster account, and shows for each
+    #: one whether the apply creates it, changes it or is refused
+    #: (:mod:`meho_backplane.connectors.kubernetes.ops_write_apply_dry_run`).
+    #: Every request that can change something carries ``dryRun=All``; the
+    #: other requests read the cluster's API list. Only a caller with the
+    #: role Operator or higher, whom the policy does not refuse the apply,
+    #: gets the dry run, and MEHO records it in one audit row of the class
+    #: read. Off: the preview never contacts the cluster. Set via
+    #: ``K8S_APPLY_PREVIEW_DRY_RUN``.
+    k8s_apply_preview_dry_run: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Wider ``preview_operation`` for typed writes (#5074), behind a switch
     #: that is off by default. When on, a typed write previews also when it
     #: does not carry ``requires_approval``, and a credential write with its
@@ -3316,6 +3346,9 @@ def get_settings() -> Settings:
     in code review. When the surface grows, switching to
     ``BaseSettings`` is a one-commit refactor.
     """
+    # Imported here: ``policy.switches`` imports this module.
+    from meho_backplane.policy.switches import custom_policy_on_in_environment
+
     vault_namespace_env = os.environ.get("VAULT_NAMESPACE")
     broadcast_redis_url = os.environ.get("BROADCAST_REDIS_URL", "redis://localhost:6379")
     # ``or None`` collapses an empty-string env to no-auth, so an
@@ -3496,6 +3529,9 @@ def get_settings() -> Settings:
         ),
         events_ingest_rate_per_minute=int(
             os.environ.get("EVENTS_INGEST_RATE_PER_MINUTE", "60"),
+        ),
+        runner_enroll_rate_per_minute=int(
+            os.environ.get("RUNNER_ENROLL_RATE_PER_MINUTE", "60"),
         ),
         dispatch_rate_limit_per_minute=int(
             os.environ.get("DISPATCH_RATE_LIMIT_PER_MINUTE", "0"),
@@ -3710,8 +3746,10 @@ def get_settings() -> Settings:
         ),
         # #3151 — delete-shaped op-id patterns never grantable to a service
         # principal. Comma-separated override; empty keeps the default set.
+        # With CUSTOM_POLICY on, the override only adds to the default set.
         service_grant_delete_shaped_patterns=_parse_service_grant_delete_shaped_patterns(
             os.environ.get("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", ""),
+            only_add=custom_policy_on_in_environment(),
         ),
         agent_run_reaper_enabled=parse_bool_env(
             os.environ.get("AGENT_RUN_REAPER_ENABLED", "true"),
@@ -3983,6 +4021,9 @@ def get_settings() -> Settings:
         policy_approver_routing=parse_bool_env(
             os.environ.get("POLICY_APPROVER_ROUTING"),
         ),
+        custom_policy=parse_bool_env(
+            os.environ.get("CUSTOM_POLICY"),
+        ),
         corpus_url=os.environ.get("CORPUS_URL", "").strip(),
         corpus_audience=os.environ.get("CORPUS_AUDIENCE", "").strip(),
         corpus_service_token=os.environ.get("CORPUS_SERVICE_TOKEN", "").strip(),
@@ -4022,6 +4063,9 @@ def get_settings() -> Settings:
         ),
         keycloak_answer_realm=parse_bool_env(
             os.environ.get("KEYCLOAK_ANSWER_REALM"),
+        ),
+        k8s_apply_preview_dry_run=parse_bool_env(
+            os.environ.get("K8S_APPLY_PREVIEW_DRY_RUN"),
         ),
         preview_typed_writes=parse_bool_env(
             os.environ.get("PREVIEW_TYPED_WRITES"),

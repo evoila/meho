@@ -201,6 +201,12 @@ _FIREWALL_SHOW_OP = LinuxOp(
             "fails is an error, not empty rows."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 

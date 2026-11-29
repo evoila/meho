@@ -61,6 +61,7 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import AuditLog, RunbookRun, Tenant
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.runbooks.schemas import (
     ConfirmVerify,
     DraftTemplateRequest,
@@ -180,6 +181,7 @@ def _build_app_with_audit() -> FastAPI:
     """
     app = FastAPI()
     app.add_middleware(AuditMiddleware)
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(

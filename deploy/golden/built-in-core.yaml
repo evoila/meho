@@ -2568,7 +2568,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: 701c0c9276be63818fd88dc5312bec0bc3faf77c44fe222fda905fd32838a8ff
+        checksum/config: d2312ddb37efd81f687dabc0bb532d8c62637907fd1fba06f6b86a70c6eaa14c
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -2754,7 +2754,9 @@ spec:
           # (Issue #2393). First boot runs the full typed-op catalog
           # registration plus the fastembed model preload before the app binds
           # :8000. On an empty database every operation also gets its
-          # embedding: about 5 min at the 1-CPU limit (#4102), and since #5019
+          # embedding: at the 1-CPU limit about 1 min for the plain image and
+          # about 5 min with the VMware connector packages (an estimate from
+          # v0.43.0, which had about as many operations; #4102). Since #5019
           # a stopped start keeps none of it. Without this probe the kubelet
           # starts liveness-checking mid-registration and CrashLoopBackOffs a
           # slow-but-healthy pod. The default budget is
@@ -3863,6 +3865,9 @@ data:
   # routing section, and the policy file's bindings give login groups a
   # group kind and categories. Off by default.
   POLICY_APPROVER_ROUTING: "false"
+  # The one switch of the custom policy model. With it on, the three
+  # switches above count as on. Off by default.
+  CUSTOM_POLICY: "false"
   # The shared knowledge scope and the weekly knowledge upkeep. Rendered
   # always; the defaults match the backplane's own defaults (nothing
   # shared, upkeep off, once a week when on).

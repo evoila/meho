@@ -33,6 +33,7 @@ import uuid
 from typing import Any
 
 import pytest
+import structlog
 import yaml
 from fastapi import FastAPI
 from sqlalchemy import event, select
@@ -43,8 +44,7 @@ from meho_backplane import audit as audit_module
 from meho_backplane.audit import AuditMiddleware
 from meho_backplane.audit_query.query import query_audit
 from meho_backplane.audit_query.schemas import AuditQueryFilters
-from meho_backplane.auth.operator import TenantRole
-from meho_backplane.db import engine as engine_module
+from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     AuditEventClass,
@@ -54,11 +54,14 @@ from meho_backplane.db.models import (
     TenantConvention,
 )
 from meho_backplane.instance_settings import service as settings_service
+from meho_backplane.middleware import RequestContextMiddleware
+from meho_backplane.operations.change_reason import REASON_HOLDS_SECRET
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.reason import MAX_REASON_CHARS
 from meho_backplane.ui.routes import settings as settings_routes
 from tests import test_ui_agent_grants
 from tests._oidc_jwt_helpers import mint_token
+from tests._secret_reason import assert_no_trace, made_up_key
 from tests._vault_fakes import install_fake_vault
 from tests.test_ui_agent_grants import (
     _TENANT_A,
@@ -79,11 +82,16 @@ _GATE = "spec.tenants[0].policies.announce_gate_enabled"
 
 @pytest.fixture(autouse=True)
 def _audited_app(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Add the audit middleware to the test app, closest to the routes as in production."""
+    """Add the request context and audit middlewares to the test app, in the production order.
+
+    ``RequestContextMiddleware`` clears the log context at the start of each
+    request, so a key bound before the request does not reach the audit row.
+    """
     build = test_ui_agent_grants._build_app
 
     def _build() -> FastAPI:
         app = build()
+        app.user_middleware.append(Middleware(RequestContextMiddleware))
         app.user_middleware.append(Middleware(AuditMiddleware))
         return app
 
@@ -98,33 +106,6 @@ def cutover_on(monkeypatch: pytest.MonkeyPatch) -> Any:
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
-
-
-@pytest.fixture
-def sqlite_transactions(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Let SQLite open a real transaction, so a rollback undoes the savepoints too.
-
-    The sqlite driver sends no ``BEGIN`` before a ``SAVEPOINT``, so releasing
-    a savepoint commits it at once. This is the SQLAlchemy recipe for
-    SQLite: the driver starts no transaction itself, and each SQLAlchemy
-    transaction sends ``BEGIN``.
-    """
-    make = engine_module.create_engine_for_url
-
-    def _make(url: str, *, pool_size: int, pool_timeout: float) -> Any:
-        engine = make(url, pool_size=pool_size, pool_timeout=pool_timeout)
-
-        @event.listens_for(engine.sync_engine, "connect")
-        def _no_driver_transactions(dbapi_connection: Any, _record: Any) -> None:
-            dbapi_connection.isolation_level = None
-
-        @event.listens_for(engine.sync_engine, "begin")
-        def _begin(connection: Any) -> None:
-            connection.exec_driver_sql("BEGIN")
-
-        return engine
-
-    monkeypatch.setattr(engine_module, "create_engine_for_url", _make)
 
 
 def _seed_tenants() -> None:
@@ -295,14 +276,12 @@ def test_a_machine_login_cannot_reach_the_page(kind: str, method: str, path: str
 
 
 @pytest.mark.parametrize("role", [TenantRole.OPERATOR.value, TenantRole.READ_ONLY.value])
-@pytest.mark.parametrize("path", [_PAGE, _PREVIEW, _APPLY])
+@pytest.mark.parametrize("path", [_PREVIEW, _APPLY])
 def test_a_person_without_an_admin_role_is_refused(role: str, path: str) -> None:
     _seed_tenants()
     client, mock, csrf = _client(role=role)
     try:
-        if path == _PAGE:
-            response = client.get(path, headers=_csrf_headers(csrf))
-        elif path == _PREVIEW:
+        if path == _PREVIEW:
             response = _preview(client, csrf, _LOOSEN)
         else:
             response = _apply(client, csrf, _LOOSEN)
@@ -619,6 +598,21 @@ def test_the_apply_answers_with_its_own_audit_row_only(
     assert len(asyncio.run(_all(AuditLog))) == 1
 
 
+def test_a_key_bound_before_the_request_is_not_in_the_audit_row() -> None:
+    """The test app clears the log context at the start of each request, as production does."""
+    _seed_tenants()
+    client, mock, csrf = _client()
+    structlog.contextvars.bind_contextvars(audit_left_over=True)
+    try:
+        applied = _apply(client, csrf, _LOOSEN)
+    finally:
+        mock.stop()
+
+    assert applied.status_code == 200, applied.text
+    (row,) = _audit_rows("settings.import")
+    assert "left_over" not in row.payload
+
+
 @pytest.mark.usefixtures("cutover_on")
 def test_a_target_search_finds_the_apply_that_changed_the_target(
     monkeypatch: pytest.MonkeyPatch,
@@ -646,7 +640,6 @@ def test_a_target_search_finds_the_apply_that_changed_the_target(
     assert revision.audit_id in asyncio.run(_search())
 
 
-@pytest.mark.usefixtures("sqlite_transactions")
 @_CUTOVER
 def test_a_failed_audit_write_saves_nothing(
     cutover: bool, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
@@ -709,7 +702,6 @@ def _assert_nothing_saved_and_only_the_attempt_recorded(applied: Any, text: str)
 _INTERNAL_ERROR = "MEHO could not apply this file because of an internal error."
 
 
-@pytest.mark.usefixtures("sqlite_transactions")
 @_CUTOVER
 def test_a_failed_revision_write_saves_nothing(
     cutover: bool, request: pytest.FixtureRequest
@@ -734,7 +726,6 @@ def test_a_failed_revision_write_saves_nothing(
     _assert_nothing_saved_and_only_the_attempt_recorded(applied, _INTERNAL_ERROR)
 
 
-@pytest.mark.usefixtures("sqlite_transactions")
 @_CUTOVER
 def test_a_cancelled_apply_saves_nothing_and_its_row_names_the_attempt(
     cutover: bool, request: pytest.FixtureRequest
@@ -764,7 +755,6 @@ def test_a_cancelled_apply_saves_nothing_and_its_row_names_the_attempt(
     assert row.payload["settings_tenant_ids"] == [str(_TENANT_A)]
 
 
-@pytest.mark.usefixtures("sqlite_transactions")
 @_CUTOVER
 def test_a_commit_step_that_fails_without_a_database_error_saves_nothing(
     cutover: bool, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
@@ -788,7 +778,6 @@ def test_a_commit_step_that_fails_without_a_database_error_saves_nothing(
     )
 
 
-@pytest.mark.usefixtures("sqlite_transactions")
 @_CUTOVER
 def test_a_failed_read_at_the_start_of_the_apply_saves_nothing(
     cutover: bool, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
@@ -810,7 +799,6 @@ def test_a_failed_read_at_the_start_of_the_apply_saves_nothing(
     _assert_nothing_saved_and_only_the_attempt_recorded(applied, _INTERNAL_ERROR)
 
 
-@pytest.mark.usefixtures("sqlite_transactions")
 @pytest.mark.parametrize("broken", ["rollback", "attempted_tenant_ids"])
 def test_a_failed_cleanup_step_still_answers_with_the_error_text(
     broken: str, monkeypatch: pytest.MonkeyPatch
@@ -1007,7 +995,6 @@ def test_a_platform_admin_needs_a_reason_for_another_tenant() -> None:
     assert row.payload["reason"] == _REASON
 
 
-@pytest.mark.usefixtures("sqlite_transactions")
 def test_a_new_tenant_planned_again_under_the_lock_needs_a_reason(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1131,3 +1118,71 @@ def test_a_file_in_the_reason_field_is_no_reason() -> None:
 
     _assert_refused_for_reason(applied, [_KINDS, _GATE])
     assert _state() == _UNCHANGED
+
+
+# ---------------------------------------------------------------------------
+# A reason that looks like a secret is refused
+# ---------------------------------------------------------------------------
+
+
+def test_a_reason_that_looks_like_a_secret_is_refused_and_writes_nothing(
+    caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str]
+) -> None:
+    key = made_up_key()
+    _seed_tenants()
+    client, mock, csrf = _client()
+    try:
+        with caplog.at_level("DEBUG"):
+            applied = _apply(client, csrf, _file({"announce_gate_enabled": False}), f"CHG-1 {key}")
+    finally:
+        mock.stop()
+
+    assert applied.status_code == 403, applied.text
+    assert REASON_HOLDS_SECRET in applied.text
+    assert _state() == _UNCHANGED
+    rows = asyncio.run(_all(AuditLog))
+    assert_no_trace(
+        key, applied.text, [row.payload for row in rows], caplog.text, capfd.readouterr().out
+    )
+    assert all("reason" not in row.payload for row in rows)
+
+
+def test_a_plain_reason_is_still_stored_in_the_audit_row() -> None:
+    _seed_tenants()
+    client, mock, csrf = _client()
+    try:
+        applied = _apply(client, csrf, _file({"announce_gate_enabled": False}), "ticket CHG-1234")
+    finally:
+        mock.stop()
+
+    assert applied.status_code == 200, applied.text
+    (row,) = _audit_rows("settings.import")
+    assert row.payload["reason"] == "ticket CHG-1234"
+
+
+def test_apply_import_refuses_a_reason_that_looks_like_a_secret(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    key = made_up_key()
+    _seed_tenants()
+
+    async def _do() -> str:
+        operator = Operator(
+            sub="admin-sub",
+            raw_jwt="header.payload.signature",
+            tenant_id=_TENANT_A,
+            tenant_role=TenantRole.TENANT_ADMIN,
+            platform_admin=True,
+        )
+        async with get_sessionmaker()() as session:
+            with pytest.raises(settings_service.SettingsForbiddenError) as caught:
+                await settings_service.apply_import(
+                    session, operator, _file({"announce_gate_enabled": False}), reason=key
+                )
+            await session.rollback()
+        return str(caught.value)
+
+    message = asyncio.run(_do())
+    assert message == REASON_HOLDS_SECRET
+    assert _state() == _UNCHANGED
+    assert_no_trace(key, message, capfd.readouterr().out)

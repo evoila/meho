@@ -176,6 +176,12 @@ OPENVPN_OPS: tuple[PfSenseOp, ...] = (
                 "the log with pfsense.openvpn.log for that common name."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id="pfsense.openvpn.log",
@@ -219,5 +225,11 @@ OPENVPN_OPS: tuple[PfSenseOp, ...] = (
                 "is not returned."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

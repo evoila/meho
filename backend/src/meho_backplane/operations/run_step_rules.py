@@ -34,6 +34,13 @@ With the switch on:
   through ``_never_covered`` of
   :mod:`~meho_backplane.operations.run_approval_gate`, which adds the root
   shell mark). ``fixed_rule_for`` alone has no root-shell rule.
+* A step that no standing grant and no run approval may clear by its
+  params (:func:`~meho_backplane.operations.grant_cover_check.grant_cover_refusal`,
+  for example a Keycloak write in MEHO's own login realm) keeps its own
+  approval, the same as a direct call. The one exception: the person who
+  approved the run is a platform admin
+  (:func:`~meho_backplane.operations.approved_run_rights.run_approver_is_platform_admin`).
+  Then the step goes ahead under the run's approval.
 * A step goes ahead under the run's approval only when the person who
   approved the run may approve the step's level
   (:func:`_level_past_the_approver`). This holds for every step's level:
@@ -64,7 +71,7 @@ two callers stay where they are; they hold with the switch in both states.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 from sqlalchemy import ColumnElement, or_, select
@@ -82,6 +89,7 @@ if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
 
 __all__ = [
+    "LOGIN_REALM_REASON",
     "WAIT_REASON_PREFIX",
     "highest_level",
     "step_keeps_own_approval",
@@ -99,30 +107,74 @@ WAIT_REASON_PREFIX = (
     "run_step_keeps_own_approval: a step of a run after an approval keeps its own approval"
 )
 
+#: The rule named in the stored reason when the login-realm check makes a step wait.
+LOGIN_REALM_REASON: Final = "login_realm_needs_platform_admin"
 
-async def step_keeps_own_approval(descriptor: EndpointDescriptor, caller: Operator) -> bool:
+
+async def step_keeps_own_approval(
+    descriptor: EndpointDescriptor,
+    caller: Operator,
+    *,
+    target: Any,
+    connector_id: str,
+    params: dict[str, Any] | None,
+) -> bool:
     """True when the approval of the run does not cover this step.
 
     *descriptor* is the step's row after its policy was applied, *caller*
-    the operator the step runs as. See the module text for the rules.
+    the operator the step runs as, *target*, *connector_id* and *params*
+    the step's call. See the module text for the rules.
     """
     if not custom_policy_on(get_settings()):
         return descriptor.requires_approval
-    return await _own_approval_reason(descriptor, caller) is not None
+    if await _own_approval_reason(descriptor, caller) is not None:
+        return True
+    return await _login_realm_waits(descriptor, caller, target, connector_id, params)
+
+
+async def _login_realm_waits(
+    descriptor: EndpointDescriptor,
+    caller: Operator,
+    target: Any,
+    connector_id: str,
+    params: dict[str, Any] | None,
+) -> bool:
+    """True when the step changes MEHO's own login realm and no platform admin approved the run.
+
+    The check is the one of a direct call
+    (:func:`~meho_backplane.operations.grant_cover_check.grant_cover_refusal`),
+    for example a Keycloak write in the login realm.
+    """
+    from meho_backplane.operations.approved_run_rights import run_approver_is_platform_admin
+    from meho_backplane.operations.grant_cover_check import grant_cover_refusal
+
+    if await grant_cover_refusal(caller, descriptor, target, connector_id, params) is None:
+        return False
+    if await run_approver_is_platform_admin():
+        return False
+    _log.info("run_step_waits_for_platform_admin", op_id=descriptor.op_id)
+    return True
 
 
 async def step_wait_reason_after_approval(
-    rows: Sequence[EndpointDescriptor], caller: Operator
+    rows: Sequence[EndpointDescriptor],
+    caller: Operator,
+    *,
+    target: Any,
+    connector_id: str,
+    params: dict[str, Any] | None,
 ) -> str | None:
     """Why a step that may run at once must wait, in a run after an approval.
 
     With ``CUSTOM_POLICY`` on, in a run that goes on after a person's
     approval, a step or child call for which :func:`step_keeps_own_approval`
     holds on one of *rows* waits for its own approval, also when its policy
-    answer lets it run at once. The answer is the reason MEHO stores for the
-    wait: :data:`WAIT_REASON_PREFIX` and why, for example
-    ``floor:rights_change_waits``. ``None``: no such wait. With the switch
-    off, or outside such a run, the answer is ``None`` and nothing is read.
+    answer lets it run at once. *target*, *connector_id* and *params* are
+    the step's call: the login-realm check reads them. The answer is the
+    reason MEHO stores for the wait: :data:`WAIT_REASON_PREFIX` and why, for
+    example ``floor:rights_change_waits`` or :data:`LOGIN_REALM_REASON`.
+    ``None``: no such wait. With the switch off, or outside such a run, the
+    answer is ``None`` and nothing is read.
     """
     from meho_backplane.operations.composite import runs_after_approval
 
@@ -132,6 +184,9 @@ async def step_wait_reason_after_approval(
         why = await _own_approval_reason(row, caller)
         if why is not None:
             return f"{WAIT_REASON_PREFIX} ({why})"
+    for row in rows:
+        if await _login_realm_waits(row, caller, target, connector_id, params):
+            return f"{WAIT_REASON_PREFIX} ({LOGIN_REALM_REASON})"
     return None
 
 

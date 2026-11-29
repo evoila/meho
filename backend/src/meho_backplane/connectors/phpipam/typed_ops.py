@@ -61,6 +61,14 @@ class PhpipamTypedOp:
     llm_instructions: dict[str, Any]
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
     changes_rights: bool = False
+    #: What a call does (``register_typed_operation``). None means "not
+    #: declared"; every op of this package declares all six.
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 PHPIPAM_WHEN_TO_USE_BY_GROUP: Final[dict[str, str]] = {
@@ -105,6 +113,12 @@ PHPIPAM_TYPED_OPS: Final[tuple[PhpipamTypedOp, ...]] = (
                 "Pass the id to phpipam.subnet.free_addresses to see which addresses are free."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PhpipamTypedOp(
         op_id="phpipam.subnet.free_addresses",
@@ -136,6 +150,12 @@ PHPIPAM_TYPED_OPS: Final[tuple[PhpipamTypedOp, ...]] = (
                 "uses it. The list can change at any time; reserve checks again."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PhpipamTypedOp(
         op_id="phpipam.address.reserve",
@@ -179,6 +199,12 @@ PHPIPAM_TYPED_OPS: Final[tuple[PhpipamTypedOp, ...]] = (
                 "check the address in phpIPAM with phpipam.subnet.free_addresses."
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PhpipamTypedOp(
         op_id="phpipam.address.release",
@@ -218,6 +244,12 @@ PHPIPAM_TYPED_OPS: Final[tuple[PhpipamTypedOp, ...]] = (
                 "connector if needed."
             ),
         },
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )
 
@@ -252,6 +284,12 @@ async def register_phpipam_typed_operations(
             requires_approval=op.requires_approval,
             hard_to_undo=op.hard_to_undo,
             changes_rights=op.changes_rights,
+            effect=op.effect,
+            deletes=op.deletes,
+            cannot_be_undone=op.cannot_be_undone,
+            runs_caller_code=op.runs_caller_code,
+            turns_off_safeguard=op.turns_off_safeguard,
+            interrupts_service=op.interrupts_service,
             llm_instructions=op.llm_instructions,
             embedding_service=embedding_service,
         )

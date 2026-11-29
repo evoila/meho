@@ -374,6 +374,14 @@ class LinuxOp:
     llm_instructions: dict[str, Any] | None
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
     changes_rights: bool = False
+    #: What a call does (``register_typed_operation``). None means "not
+    #: declared"; every op of this package declares all six.
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 #: The identity canary. ``linux.about`` wraps :meth:`LinuxSshConnector.fingerprint`.
@@ -437,6 +445,12 @@ _LINUX_ABOUT_OP = LinuxOp(
             "the host uptime, ``load_1m`` / ``load_5m`` / ``load_15m`` the load averages."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 

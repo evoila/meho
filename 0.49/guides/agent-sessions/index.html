@@ -3748,7 +3748,8 @@ before the store is set up.</p>
   <code>Authorization</code> headers, JWTs, secrets in links (the user part before
   <code>@</code>, and query values such as <code>token=</code> or <code>sig=</code>, also when the name is
   written with <code>%</code> codes), BIND key secrets (<code>secret "...";</code>),
-  <code>password=...</code> style pairs, GitHub tokens and AWS access keys. MEHO
+  <code>password=...</code> style pairs, and vendor access tokens with a clear prefix
+  (GitHub, GitLab, cloud access key ids, chat and payment tokens). MEHO
   checks every upload again.</li>
 <li>When the check is not sure, the session <strong>stays in the outbox</strong>, and
   <code>push</code> says why. This happens when a file is not UTF-8 text, when a

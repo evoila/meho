@@ -4430,6 +4430,16 @@ Rows of the next release are in this table at once.</p>
 <td>When the secret store (Vault or OpenBao) refuses or fails a login, a read or a write, the answer holds a fixed MEHO sentence, for example "The secret store refused the request.", and not the store's own text or address. The error codes and the fields stay the same. The server log events <code>vault_login_failed</code> and <code>vault_request_failed</code> hold the store's text, with the address and secret values replaced by a mark.</td>
 <td>None for most installs. A script or an agent prompt that reads the store's text from <code>error</code> or <code>exception_message</code> reads <code>error_code</code> instead. An admin finds the store's text in the server log.</td>
 </tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td><code>meho sessions push</code> hides more secret shapes than the CLI of v0.48.0. A line that the earlier CLI hid keeps its bytes with the new CLI, so an open session goes on uploading. A line that the earlier CLI sent in clear and that the new CLI hides shows a conflict for that open session: the next push answers 409 <code>session_conflict</code>.</td>
+<td>When a push answers 409 <code>session_conflict</code> after the upgrade, start a new session. The other sessions need nothing.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>The settings file export answers 409 <code>settings_export_refused</code> while a stored text (a target note, a target <code>extras</code> value or a convention) holds a vendor access token with a clear prefix (<code>ghp_...</code>, <code>glpat-...</code>, <code>AKIA...</code>, a chat or a payment token) or a link with a password (<code>user:password@</code>). The answer names the path of each such text, never the value. The settings import refuses the same texts.</td>
+<td>Before the first export after the upgrade, move each named value into OpenBao, refer to it with <code>secret_ref</code>, and export again.</td>
+</tr>
 </tbody>
 </table>
 <p>New rows come from one small file per row in

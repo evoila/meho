@@ -23,7 +23,9 @@ gate over that passthrough:
 * **Dot-part rule** — any path segment that is ``.`` or ``..`` is refused,
   after one percent-decode of the segment, so an encoded dot counts as a dot.
   A segment that still holds an encoded dot after that one decode is refused
-  too. A dot inside a segment (``app.v1``) is fine.
+  too, and so is a segment that holds a slash after that decode. A dot inside
+  a segment (``app.v1``) is fine. The path is checked up to the first ``?`` or
+  ``#``, as the HTTP client sends it.
 
 The gate is a pure function raising :class:`LokiReadOnlyError` — no I/O,
 no upstream call — so a rejected write never reaches the wire and the unit
@@ -32,6 +34,7 @@ tests can prove rejection without a mock server.
 
 from __future__ import annotations
 
+import re
 from urllib.parse import unquote
 
 __all__ = [
@@ -58,8 +61,8 @@ class LokiReadOnlyError(ValueError):
 
 
 def _normalize_path(path: str) -> str:
-    """Return *path* stripped of a query string and normalised to a leading ``/``."""
-    without_query = path.split("?", 1)[0].strip()
+    """Return *path* up to its first ``?`` or ``#``, with a leading ``/``."""
+    without_query = re.split(r"[?#]", path, maxsplit=1)[0].strip()
     if not without_query.startswith("/"):
         without_query = "/" + without_query
     return without_query
@@ -91,10 +94,13 @@ def assert_loki_read_only(method: str, path: str) -> None:
     for segment in normalized.split("/"):
         # The HTTP client resolves '.' and '..' segments before it sends, and
         # the server may decode '%2e', so both forms are refused here.
+        # A slash after the decode is a path separator to the server's router,
+        # which may then see a '.' or '..' part.
         decoded = unquote(segment)
-        if decoded in {".", ".."} or "%2e" in decoded.lower():
+        if decoded in {".", ".."} or "%2e" in decoded.lower() or "/" in decoded:
             raise LokiReadOnlyError(
-                f"path {path!r} has a '.' or '..' segment (segment {segment!r}); "
+                f"path {path!r} has a '.', '..' or encoded slash segment "
+                f"(segment {segment!r}); "
                 f"the path must name a read endpoint under {LOKI_API_V1_PREFIX} directly"
             )
         lowered = segment.lower()

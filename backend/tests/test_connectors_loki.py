@@ -252,6 +252,11 @@ _DOT_SEGMENT_PATHS = [
     "/loki/api/v1/%2e%2e/other",
     "/loki/api/v1/%2E./other",
     "/loki/api/v1/%252e%252e/other",
+    "/loki/api/v1/%252E%252E/other",
+    "/loki/api/v1/..#frag",
+    "/loki/api/v1/%2e%2e#frag",
+    "/loki/api/v1/x%2f..%2fother",
+    "/loki/api/v1/x%2F..%2Fother",
 ]
 
 
@@ -439,6 +444,40 @@ async def test_get_passthrough_sends_plain_read_path_unchanged(
     assert result.status == "ok", result.error
     assert catch_all.call_count == 1
     assert catch_all.calls[0].request.url.path == path
+
+
+@pytest.mark.parametrize(
+    ("op_id", "params", "path"),
+    [
+        ("loki.get", {"path": "/loki/api/v1/labels"}, "/loki/api/v1/labels"),
+        ("loki.labels", {}, "/loki/api/v1/labels"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_read_does_not_follow_a_redirect(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    op_id: str,
+    params: dict[str, Any],
+    path: str,
+) -> None:
+    """A redirect answer ends the call as an error, and only one request is sent."""
+    await _register_ops(_stub_embedding)
+
+    async with respx.mock(base_url=_LOKI_BASE_URL, assert_all_called=False) as mock:
+        route = mock.get(path).respond(302, headers={"Location": "/other"})
+        catch_all = mock.route().respond(200, json={"status": "success", "data": []})
+        result = await dispatch(
+            operator=_make_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=op_id,
+            target=_LokiTarget(),
+            params=params,
+        )
+
+    assert result.status == "error"
+    assert route.call_count == 1
+    assert catch_all.call_count == 0
 
 
 # ---------------------------------------------------------------------------

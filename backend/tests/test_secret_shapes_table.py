@@ -227,9 +227,21 @@ SHAPES = (
     Shape("not a token: xoxo- and letters", lambda: "xoxo-" + "hugs-and-kisses", **_SHOWN),
     Shape("not a token: xoxo- and a release name", lambda: "xoxo-" + "release-2026", **_SHOWN),
     Shape("not a token: xoxa- and a short name", lambda: "xoxa-" + "build-7", **_SHOWN),
-    # Names after a chat prefix: a year or a short number is not a team number.
+    Shape(
+        "chat xoxb short team number",
+        lambda: "xo" + f"xb-{_slack_digits(3)}-{_word(24)}",
+        **_TOKEN,
+    ),
+    Shape(
+        "chat xoxb older bot form", lambda: "xo" + f"xb-{_slack_digits(8)}-{_word(19)}", **_TOKEN
+    ),
+    Shape("chat xoxd cookie, letters and digits", lambda: "xo" + "xd-" + _word(60), **_TOKEN),
+    Shape(
+        "not a token: xoxd- and a short file name", lambda: "xoxd-" + "release%20notes", **_SHOWN
+    ),
+    # A name of the shape of a chat token is hidden and refused like one.
     *(
-        Shape(f"not a token: {text[:5]} and a name ({index})", lambda text=text: text, **_SHOWN)
+        Shape(f"a name like a token: {text[:5]} ({index})", lambda text=text: text, **_TOKEN)
         for index, text in enumerate(
             (
                 "xoxb-" + "1-" + "configurationsnapshot2026",
@@ -238,16 +250,9 @@ SHAPES = (
                 "xoxa-" + "2026-11-28-" + "nightlybuildartifacts01",
                 "xoxe." + "xoxp-" + "1-" + "rotationschedulereadme",
                 "xoxo-" + "2026-" + "NovemberMaintenanceRelease",
+                "xoxs-" + "7-" + "SupportTicketAttachment01",
             )
         )
-    ),
-    # Not a chat token either, but its 32 characters decode to 24 bytes, so
-    # the base64 key rule of the free-text check refuses it.
-    Shape(
-        "not a token: xoxs- and a name",
-        lambda: "xoxs-" + "7-" + "SupportTicketAttachment01",
-        hidden=False,
-        refused=True,
     ),
     Shape(
         "not a token: github_pat_ and a setting name",

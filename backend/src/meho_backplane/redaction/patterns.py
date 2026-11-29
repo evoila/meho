@@ -226,22 +226,21 @@ _API_KEY = re.compile(
 #   * GitLab personal tokens: ``glpat-`` and 20 or more letters, digits,
 #     ``_`` or ``-``;
 #   * cloud access key ids: ``AKIA`` / ``ASIA`` and 16 capitals or digits;
-#   * chat tokens, by the vendor's number rules: ``xoxb-``, ``xoxp-``,
-#     ``xoxa-``, ``xoxc-``, ``xoxr-`` and ``xoxs-`` start with a team number
-#     of 10 to 20 digits, then up to three more numbers and a last part of
-#     20 or more letters or digits, all joined by ``-``; the refresh form
-#     ``xoxe-1-`` and the rotating form (``xoxe.xoxb-1-``, ``xoxe.xoxp-1-``)
-#     go on with 60 or more letters or digits; the cookie ``xoxd-`` holds
-#     letters, digits and at least one ``%`` code. So a name with a year or
-#     a short number after a chat prefix (``xoxb-1-releasenotes2026``) is not
-#     a token;
+#   * chat tokens: ``xox`` + one letter + ``-``, then a number, up to three
+#     more numbers and a last part of 20 or more letters or digits, all
+#     joined by ``-``; the same after ``xoxe.``; the older bot form
+#     ``xoxb-`` + 8 to 14 digits + ``-`` + 18 to 26 letters or digits; and
+#     the cookie ``xoxd-`` + 40 to 1000 letters, digits or ``%`` codes. A
+#     name of the same shape (``xoxb-1-releasenotes2026``) is hidden too;
 #   * payment secret keys: ``sk_live_`` and ``rk_live_`` and 24 or more
 #     letters or digits.
 #
 # A letter, a digit or ``_`` right before the prefix makes it part of a
 # longer name (``x_ghp_...``, ``my_sk_live_...``), so it is not matched, and
 # neither is a token between two ``_``. Every repeat has an upper bound, so
-# the scan time grows in step with the length of the text. A text longer
+# the scan time grows in step with the length of the text. No repeat holds
+# another repeat, because the Go regexps of the command line client refuse
+# such an entry (``%[0-9A-Fa-f][0-9A-Fa-f]`` writes the two hex digits out). A text longer
 # than the bound is not matched; real tokens of these vendors are much
 # shorter.
 #
@@ -259,9 +258,9 @@ VENDOR_TOKEN_SHAPES: Final[tuple[str, ...]] = (
     r"github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}",
     r"glpat-[A-Za-z0-9_-]{20,255}",
     r"(?:AKIA|ASIA)[A-Z0-9]{16}",
-    r"xox[abcprs]-[0-9]{10,20}(?:-[0-9]{1,20}){0,3}-[A-Za-z0-9]{20,255}",
-    r"xoxe(?:\.xox[bp])?-1-[A-Za-z0-9]{60,255}",
-    r"xoxd-(?:[A-Za-z0-9]|%[0-9A-Fa-f]{2}){0,400}%[0-9A-Fa-f]{2}(?:[A-Za-z0-9]|%[0-9A-Fa-f]{2}){0,400}",
+    r"(?:xoxe\.)?xox[a-z]-[0-9]{1,20}(?:-[0-9]{1,20}){0,3}-[A-Za-z0-9]{20,255}",
+    r"xoxb-[0-9]{8,14}-[A-Za-z0-9]{18,26}",
+    r"xoxd-(?:[A-Za-z0-9]|%[0-9A-Fa-f][0-9A-Fa-f]){40,1000}",
     r"[rs]k_live_[A-Za-z0-9]{24,255}",
 )
 

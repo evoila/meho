@@ -102,6 +102,7 @@ _RAW_TIME_COMPARES_LEFT: dict[str, int] = {
     "test_blocking_work_limits.py": 1,
     "test_ci_pull_test_images.py": 1,
     "test_connectors_pfsense_config_redaction_rules.py": 2,
+    "test_connectors_postgres.py": 2,
     "test_container_ready.py": 2,
     "test_credential_capable_calls_wait.py": 2,
     "test_feed_stream_ends_with_login.py": 5,
@@ -185,7 +186,7 @@ _FACTOR_FOR_EVENT = "${{ github.event_name == 'schedule' && '1' || '3' }}"
     [
         "python-unit-shard",
         "python-unit-shard-second-site",
-        "python-unit-shard-hosted-trial",
+        "python-unit-shard-hosted",
         "python-integration-shard",
     ],
 )

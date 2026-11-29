@@ -1,0 +1,242 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""The policy plan's data file (``tests/policy_plan/plan_tables.yaml``) and its docs tables.
+
+The docs tables in ``docs/codebase/policy.md`` are written from the file by
+``scripts/write_policy_plan_tables.py``. A docs cell that differs from the
+file fails here, with the table, the row, the cell and the command.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from typing import Any
+
+import pytest
+from scripts.write_policy_plan_tables import (
+    COMMAND,
+    DEFAULT_POLICY,
+    DOCS_FILE,
+    WHO_APPROVES,
+    load_plan,
+    read_block,
+    render_blocks,
+    replace_blocks,
+)
+
+_LEVELS = ["safe", "caution", "dangerous", "destructive"]
+_CALLERS = ["person", "personal_agent", "service_agent"]
+_ROLES = ["Reader", "Operator", "Admin", "Platform Admin"]
+_RELATIONS = ["own", "own_agent", "any_agent", "other_person", "unknown_requester"]
+_ATTRIBUTES = [
+    "effect",
+    "credential",
+    "changes_rights",
+    "caller_address",
+    "cannot_be_undone",
+    "runs_caller_code",
+    "turns_off_safeguard",
+    "interrupts_service",
+    "deletes",
+]
+#: The rule table (operations/attribute_rules.py): rule name to level, in table order.
+_RULES = {
+    "read": "safe",
+    "change": "caution",
+    "effect_not_declared": "caution",
+    "credential": "dangerous",
+    "changes_rights": "dangerous",
+    "caller_address": "dangerous",
+    "runs_caller_code": "dangerous",
+    "runs_caller_code_not_declared": "dangerous",
+    "turns_off_safeguard": "dangerous",
+    "turns_off_safeguard_not_declared": "dangerous",
+    "interrupts_service": "dangerous",
+    "interrupts_service_not_declared": "dangerous",
+    "deletes": "dangerous",
+    "deletes_not_declared": "dangerous",
+    "cannot_be_undone": "destructive",
+    "cannot_be_undone_not_declared": "destructive",
+}
+#: The columns that name a row of each table.
+_KEY_COLUMNS = {DEFAULT_POLICY: 1, WHO_APPROVES: 2}
+
+
+def _cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _table(block: str, key_columns: int) -> tuple[list[str], dict[str, list[str]], list[str]]:
+    """The header, the rows by key, and the lines of the block that are not in the table."""
+    table = [line for line in block.splitlines() if line.startswith("|")]
+    other = [line for line in block.splitlines() if line.strip() and not line.startswith("|")]
+    header = _cells(table[0]) if table else []
+    rows: dict[str, list[str]] = {}
+    for line in table[2:]:
+        cells = _cells(line)
+        rows[", ".join(cells[:key_columns])] = cells
+    return header, rows, other
+
+
+def _differences(name: str, expected: str, actual: str) -> list[str]:
+    keys = _KEY_COLUMNS[name]
+    want_header, want_rows, want_other = _table(expected, keys)
+    have_header, have_rows, have_other = _table(actual, keys)
+    found = []
+    if want_header != have_header:
+        found.append(f"table {name!r}: the header is {have_header}, the file gives {want_header}")
+    for key in want_rows.keys() - have_rows.keys():
+        found.append(f"table {name!r}, row {key!r}: missing in the docs")
+    for key in have_rows.keys() - want_rows.keys():
+        found.append(f"table {name!r}, row {key!r}: not in the plan file")
+    for key in sorted(want_rows.keys() & have_rows.keys()):
+        for index, (want, have) in enumerate(zip(want_rows[key], have_rows[key], strict=False)):
+            if want != have:
+                cell = want_header[index] if index < len(want_header) else str(index)
+                found.append(
+                    f"table {name!r}, row {key!r}, cell {cell!r}: "
+                    f"the docs say {have!r}, the plan file says {want!r}"
+                )
+        if len(want_rows[key]) != len(have_rows[key]):
+            found.append(f"table {name!r}, row {key!r}: the number of cells differs")
+    if want_other != have_other:
+        found.append(f"table {name!r}: the text below the table is {have_other}, not {want_other}")
+    return found
+
+
+def _docs_differences(docs: str) -> list[str]:
+    found = []
+    for name, expected in render_blocks(load_plan()).items():
+        found += _differences(name, expected, read_block(docs, name))
+    return found
+
+
+def test_policy_plan_tables_match_docs() -> None:
+    found = _docs_differences(DOCS_FILE.read_text(encoding="utf-8"))
+    assert not found, "\n".join([*found, f"Write the docs again: {COMMAND}"])
+
+
+def test_a_changed_docs_cell_is_named() -> None:
+    docs = DOCS_FILE.read_text(encoding="utf-8")
+    row = "| Operator | `dangerous` | yes | yes | yes | yes | no |"
+    assert docs.count(row) == 1
+    changed = docs.replace(row, "| Operator | `dangerous` | no | yes | yes | yes | no |")
+
+    assert _docs_differences(changed) == [
+        "table 'who-approves', row 'Operator, `dangerous`', cell 'Own request': "
+        "the docs say 'no', the plan file says 'yes'"
+    ]
+
+
+def test_writing_the_docs_again_fixes_a_changed_cell() -> None:
+    docs = DOCS_FILE.read_text(encoding="utf-8")
+    changed = docs.replace("| Admin | `safe` | yes |", "| Admin | `safe` | no |")
+    assert _docs_differences(changed)
+
+    written = replace_blocks(changed, render_blocks(load_plan()))
+
+    assert _docs_differences(written) == []
+    assert written == docs
+
+
+def test_a_removed_docs_row_is_named() -> None:
+    docs = DOCS_FILE.read_text(encoding="utf-8")
+    may_change = "`wait` (an admin may change it)"
+    row = f"| `caution` | `run` | {may_change} | {may_change} |\n"
+    assert docs.count(row) == 1
+
+    assert _docs_differences(docs.replace(row, "")) == [
+        "table 'default-policy', row '`caution`': missing in the docs"
+    ]
+
+
+def _assert_once(found: list[str], expected: list[str], what: str) -> None:
+    counts = Counter(found)
+    assert sorted(counts) == sorted(expected), f"{what}: {sorted(counts)}"
+    doubled = [item for item, count in counts.items() if count > 1]
+    assert not doubled, f"{what} appear more than once: {doubled}"
+
+
+def _check_shape(plan: dict[str, Any]) -> None:
+    _assert_once(plan["levels"], _LEVELS, "levels")
+    _assert_once([c["id"] for c in plan["callers"]], _CALLERS, "caller columns")
+    _assert_once(plan["roles"], _ROLES, "roles")
+    _assert_once([r["id"] for r in plan["relations"]], _RELATIONS, "relations")
+
+    _assert_once([row["level"] for row in plan["default_policy"]], _LEVELS, "default policy rows")
+    for row in plan["default_policy"]:
+        assert set(row) == {"level", *_CALLERS}, row
+        for caller in _CALLERS:
+            cell = row[caller]
+            assert cell["answer"] in ("run", "wait"), (row["level"], caller)
+            assert set(cell) <= {"answer", "admin_may_change"}, (row["level"], caller)
+            may_change = cell.get("admin_may_change", False)
+            changeable = caller != "person" and row["level"] in ("caution", "dangerous")
+            assert may_change is changeable, (row["level"], caller)
+
+    limit = plan["hard_limit"]
+    assert limit["level"] == "destructive" and limit["answer"] == "wait"
+    _assert_once(limit["callers"], _CALLERS, "hard limit callers")
+
+    pairs = [f"{row['role']}/{row['level']}" for row in plan["approve"]]
+    _assert_once(pairs, [f"{r}/{lv}" for r in _ROLES for lv in _LEVELS], "approve rows")
+    for row in plan["approve"]:
+        assert set(row) == {"role", "level", *_RELATIONS}, row
+        assert {row[r] for r in _RELATIONS} <= {"yes", "no"}, row
+
+    rules = [row["rule"] for row in plan["rule_table"]]
+    _assert_once(rules, list(_RULES), "rule table rows")
+    assert rules == list(_RULES), "the rule table is out of order"
+    assert {row["rule"]: row["level"] for row in plan["rule_table"]} == _RULES
+    _assert_once([a["name"] for a in plan["attributes"]], _ATTRIBUTES, "attributes")
+    assert all(a["coder_test"].strip() for a in plan["attributes"])
+    numbers = [rule["number"] for rule in plan["attribute_rules"]]
+    _assert_once(numbers, list(range(1, 10)), "attribute rules")
+    assert all(rule["text"].strip() for rule in plan["attribute_rules"])
+
+
+def test_policy_plan_tables_shape() -> None:
+    _check_shape(load_plan())
+
+
+def test_destructive_waits_for_every_caller_and_unknown_requester_counts_as_destructive() -> None:
+    plan = load_plan()
+    (destructive,) = [row for row in plan["default_policy"] if row["level"] == "destructive"]
+    assert all(destructive[c] == {"answer": "wait"} for c in _CALLERS)
+    by_role = {(row["role"], row["level"]): row for row in plan["approve"]}
+    for role in _ROLES:
+        for level in _LEVELS:
+            assert (
+                by_role[(role, level)]["unknown_requester"] == by_role[(role, "destructive")]["own"]
+            ), (role, level)
+
+
+@pytest.mark.parametrize(
+    ("part", "change"),
+    [
+        ("default_policy", "remove"),
+        ("default_policy", "double"),
+        ("approve", "remove"),
+        ("approve", "double"),
+        ("rule_table", "remove"),
+        ("rule_table", "double"),
+        ("attributes", "remove"),
+        ("attributes", "double"),
+        ("attribute_rules", "remove"),
+        ("attribute_rules", "double"),
+    ],
+)
+def test_the_shape_check_fails_on_a_removed_or_doubled_row(part: str, change: str) -> None:
+    plan = load_plan()
+    rows = plan[part]
+    plan[part] = rows[1:] if change == "remove" else [*rows, rows[0]]
+    with pytest.raises(AssertionError):
+        _check_shape(plan)
+
+
+def test_the_shape_check_fails_on_admin_may_change_on_destructive() -> None:
+    plan = load_plan()
+    plan["default_policy"][3]["service_agent"]["admin_may_change"] = True
+    with pytest.raises(AssertionError):
+        _check_shape(plan)

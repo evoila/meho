@@ -284,3 +284,83 @@ def test_a_tab_before_a_comment_ends_the_value() -> None:
 def test_a_broken_quoted_value_is_refused(text: str) -> None:
     with pytest.raises(SystemExit):
         judge_module._value(text)
+
+
+def _answers(
+    personal_agent: str = "wait", rule: str = "model:agent_waits", **row: Any
+) -> dict[str, Any]:
+    return _row(
+        answer={"person": "run", "personal_agent": personal_agent, "service_agent": "wait"},
+        rule={"person": "model:person_runs", "personal_agent": rule, "service_agent": "model:wait"},
+        **row,
+    )
+
+
+def _runs_more_entry(rule: str = "model:safe_runs", reason: str = "the reason") -> str:
+    return f"approved:\n  - change: runs_more\n    rule: {rule}\n    reason: {reason}\n"
+
+
+def test_a_caller_that_runs_more_fails_without_an_entry_and_passes_with_one(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    base, head = [_answers()], [_answers("run", "model:safe_runs")]
+
+    assert _judge(tmp_path, base, head) == 1
+    out = capfd.readouterr().out
+    assert "vault.kv.put (vault-1.x): runs_more for personal_agent by rule model:safe_runs" in out
+    assert "1 change(s), 1 not approved" in out
+    assert _judge(tmp_path, base, head, _runs_more_entry()) == 0
+
+
+def test_a_refused_caller_that_runs_now_runs_more(tmp_path: Path) -> None:
+    base, head = [_answers("refuse")], [_answers("run", "model:safe_runs")]
+    assert _judge(tmp_path, base, head) == 1
+    assert _judge(tmp_path, base, head, _runs_more_entry()) == 0
+
+
+def test_one_entry_covers_every_row_that_runs_more_by_its_rule(tmp_path: Path) -> None:
+    base = [_answers(), _answers(op_id="vault.kv.get")]
+    head = [
+        _answers("run", "model:safe_runs"),
+        _answers("run", "model:safe_runs", op_id="vault.kv.get"),
+    ]
+    assert _judge(tmp_path, base, head) == 1
+    assert _judge(tmp_path, base, head, _runs_more_entry()) == 0
+
+
+def test_a_runs_more_entry_for_another_rule_does_not_cover(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    base, head = [_answers()], [_answers("run", "model:safe_runs")]
+    assert _judge(tmp_path, base, head, _runs_more_entry("model:other")) == 1
+    out = capfd.readouterr().out
+    assert "runs_more for personal_agent by rule model:safe_runs" in out
+    assert "matches no change (stale)" in out
+
+
+def test_a_runs_more_entry_that_matches_no_change_is_stale(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    assert _judge(tmp_path, [_answers()], [_answers()], _runs_more_entry()) == 1
+    assert "matches no change (stale)" in capfd.readouterr().out
+
+
+def test_a_runs_more_entry_without_a_rule_is_refused(tmp_path: Path) -> None:
+    approved = "approved:\n  - change: runs_more\n    reason: the reason\n"
+    with pytest.raises(SystemExit, match="has no rule"):
+        _judge(tmp_path, [_answers()], [_answers("run", "model:safe_runs")], approved)
+
+
+def test_a_head_row_that_names_no_rule_cannot_be_approved(tmp_path: Path) -> None:
+    head = _answers("run")
+    del head["rule"]
+    assert _judge(tmp_path, [_answers()], [head], _runs_more_entry()) == 1
+
+
+def test_a_caller_that_runs_less_passes(tmp_path: Path) -> None:
+    base, head = [_answers("run", "model:safe_runs")], [_answers("wait")]
+    assert _judge(tmp_path, base, head) == 0
+
+
+def test_a_base_row_without_answers_does_not_count(tmp_path: Path) -> None:
+    assert _judge(tmp_path, [_row()], [_answers("run", "model:safe_runs")]) == 0

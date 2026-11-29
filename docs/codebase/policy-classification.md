@@ -574,7 +574,8 @@ a secret value. When the op class gives no credential, the kind is "no
 credential", so the rule table has no "not declared" case for it. `facts_of` still reads an empty
 "changes rights" as no, and "address from the caller" from the parameter
 schema, so for a stored row only the six newer attributes can be "not
-declared" today.
+declared" today. `level_in_force` (`policy/level.py`) reads an empty
+`changes_rights` of an imported row as not declared.
 
 `backend/tests/test_attribute_rules.py::test_print_the_review_list` prints
 the review list: the built-in operations whose level today is below or

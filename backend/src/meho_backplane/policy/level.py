@@ -11,7 +11,8 @@ The order:
 1. The code level of the row. For an operation imported from an API file
    (``source_kind == "ingested"``) it is the level of the rule table on the
    stored facts (:func:`~meho_backplane.operations.attribute_rules.lowest_level`);
-   the stored level, which comes from the HTTP verb, is never read.
+   the stored level, which comes from the HTTP verb, is never read. An
+   empty ``changes_rights`` of such a row counts as not declared.
 2. Each raise of the install and of the tenant. A raise never lowers. An
    override that turns approval off changes nothing.
 3. For a multi-step operation, the level in force of each declared step.
@@ -22,7 +23,7 @@ The order:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Protocol
 
 from meho_backplane.operations.attribute_rules import LEVELS, facts_of, lowest_level
@@ -68,7 +69,8 @@ def _known(level: str | None) -> SafetyLevel | None:
 
 def _code_level(row: EndpointDescriptor) -> tuple[SafetyLevel, str]:
     if row.source_kind == "ingested":
-        return lowest_level(facts_of(row)).level, "imported_by_table"
+        facts = replace(facts_of(row), changes_rights=row.changes_rights)
+        return lowest_level(facts).level, "imported_by_table"
     level = _known(row.safety_level)
     if level is None:
         return "destructive", "unknown_is_destructive"

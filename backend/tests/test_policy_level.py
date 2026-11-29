@@ -122,6 +122,11 @@ def test_an_imported_row_with_no_facts_is_destructive() -> None:
     assert level_in_force(row) == LevelInForce("destructive", ("imported_by_table",))
 
 
+def test_an_imported_row_with_an_empty_changes_rights_is_destructive() -> None:
+    row = _row("caution", source_kind="ingested", **{**_ALL_NO, "changes_rights": None})
+    assert level_in_force(row) == LevelInForce("destructive", ("imported_by_table",))
+
+
 def test_an_imported_post_that_declares_a_read_is_safe() -> None:
     row = _row("caution", "lvl.search.post", source_kind="ingested", **_ALL_NO)
     assert level_in_force(row) == LevelInForce("safe", ("imported_by_table",))

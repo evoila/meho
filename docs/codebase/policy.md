@@ -313,7 +313,9 @@ set it (`reasons`):
    rule table on the stored facts (`imported_by_table`,
    [policy-classification.md](policy-classification.md), "The rule
    table"); the stored level, which comes from the HTTP verb, is never
-   read. With no declared facts that is `destructive`.
+   read. With no declared facts that is `destructive`. An empty
+   `changes_rights` of such a row counts as not declared, so the row is
+   `destructive`.
 2. Each raise of the install (`raised_by_install`) and of the tenant
    (`raised_by_tenant`). A raise never lowers. An override that turns
    approval off changes nothing: there is no lowering.

@@ -276,10 +276,14 @@ them at once.
   tenant, are mistakes.
 - `tenants[].id` must be a UUID. Booleans must be `true` / `false`, numbers
   must be whole numbers (no `"yes"`, no `"14"`).
-- Every string, and every key under `extras`, is checked for a full
-  `PRIVATE KEY` PEM block, a JWT, the same after one base64 decode, and
-  base64 that decodes to a raw or DER key. A `CERTIFICATE` block passes, so
-  `tls_ca_pin` works.
+- Every string, and every key under `extras`, is checked with the free-text
+  check of the one list of secret shapes (`redaction/secret_shapes.py`). It
+  refuses only a shape that is surely a secret: a vendor access token with a
+  clear prefix, a link that holds a password, a full `PRIVATE KEY` block
+  (begin and end line), a JWT whose first part decodes to JSON, the same
+  after one base64 decode, and base64 that decodes to a raw or DER key. Every
+  other shape of the list is hidden in results but not refused here. A
+  `CERTIFICATE` block passes, so `tls_ca_pin` works.
 - Under `extras`, a key named like a credential (`password`, `api_key`,
   `clientSecret`, `token`, ...) is refused whatever its value: an ordinary
   password has no shape to find. A key that only names something about a
@@ -312,6 +316,17 @@ them at once.
 - `!!binary`, `!!pairs`, `!!omap` and `!!set` values are refused and never
   built: each would hide its contents from the secret check and reach JSON
   as readable text. Nothing else is checked, as with a secret.
+- A tagged value YAML cannot build (`!!bool maybe`, `!!timestamp abc`,
+  `!!int abc`, or a known tag on the wrong kind of value such as
+  `!!bool [true]`) is a mistake with its line: "Line N: the value cannot be
+  read as `!!bool`; fix the value or drop the tag." A value with no tag that
+  YAML takes for a number and cannot build (`0b_`, a number with thousands
+  of digits) gets "Line N: the value cannot be read; fix the value or put it
+  in quotes." The loader (`_DuplicateKeyLoader.construct_object`) catches
+  these errors, builds nothing and never shows the value. A key that cannot
+  be built is only this mistake, never a repeated key. Nothing else is
+  checked, as with a refused type. The policy file uses the same loader and
+  the same sentences.
 - Stored data is checked too. When a tenant the file names already has a
   secret-shaped value stored (a target's `extras.password`, a JWT in
   `notes`, ...), the preview and the import stop with that path

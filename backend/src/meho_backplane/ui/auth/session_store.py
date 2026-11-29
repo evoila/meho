@@ -365,6 +365,7 @@ def _decrypt_display_name(row: WebSession) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+# code-quality-allow: most of the length is the docstring of the ten arguments.
 async def create_session(
     session: AsyncSession,
     *,
@@ -460,7 +461,9 @@ async def create_session(
     )
     session.add(row)
     await session.flush()
-    mark_session_validated(row.id, tenant_id=tenant_id, tenant_admin=tenant_admin)
+    mark_session_validated(
+        row.id, tenant_id=tenant_id, tenant_admin=tenant_admin, access_token=access_token
+    )
     return DecryptedSession(
         id=row.id,
         operator_sub=row.operator_sub,

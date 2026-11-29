@@ -10,8 +10,10 @@ its operation rows. For each registered connector class:
   :func:`~meho_backplane.connectors.target_form.check_connector_declaration`;
 * a declared ``test_operation`` must be written by a registrar of the same
   connector in this start, with risk level ``safe`` in the registrar's own
-  code (when registration left it out there, because a mark does not fit
-  its risk level, the connector starts without a test read); its built-in
+  code (when registration left it out there, because a mark in its code is
+  not allowed, the connector starts without a test read: a mark that does
+  not fit its risk level, or a delete with no ``cannot_be_undone``
+  answer); its built-in
   row must still exist after the start retired old operations; and a call
   with no input must pass the same parameter check a real call runs (the
   schema with its ``oneOf`` / ``anyOf`` rules, and the op's own params
@@ -252,7 +254,8 @@ async def assert_connector_declarations_valid(
     with the risk level of their code (:func:`collect_code_safety_levels`).
 
     *left_out* holds the operations registration left out in this start,
-    because a mark does not fit the risk level
+    because a mark in its code is not allowed: a mark that does not fit
+    the risk level, or a delete with no ``cannot_be_undone`` answer
     (:mod:`meho_backplane.operations._left_out`). A connector whose test
     read is one of them starts without its test read: MEHO logs one
     ``connector_test_read_left_out`` line that names the connector and the

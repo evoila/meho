@@ -10,10 +10,10 @@ reader gets a copy: :func:`policy_card_as_read` for an approval card
 and :func:`with_short_lists` for the card that ``preview_operation`` gives.
 
 * With the ``CUSTOM_POLICY`` switch off, the plan has none of the parts that
-  only the switch adds: ``agents``, ``runs_at_once``, ``agents_above_limit``
-  and its warnings, ``planned_with_custom_policy`` and
-  ``planned_with_install_limits``. A plan made with the switch off has none
-  of them, so it reads as it is stored.
+  only the switch adds: ``limits`` (the outer limit of an install import),
+  ``agents``, ``runs_at_once``, ``agents_above_limit`` and its warnings,
+  ``planned_with_custom_policy`` and ``planned_with_install_limits``. A plan
+  made with the switch off has none of them, so it reads as it is stored.
 * With the switch on, no reader gets ``planned_with_install_limits``. Only
   the run reads it, from the stored card.
 * With the switch on, a reader that gets the short form (every MCP answer,
@@ -49,7 +49,12 @@ PLANNED_WITH_INSTALL_KEY: Final[str] = "planned_with_install_limits"
 SHORT_LIST_ITEMS: Final[int] = 50
 
 #: The ``diff`` sections that only the switch adds.
-_SWITCHED_SECTIONS: Final[tuple[str, ...]] = ("agents", "runs_at_once", "agents_above_limit")
+_SWITCHED_SECTIONS: Final[tuple[str, ...]] = (
+    "limits",
+    "agents",
+    "runs_at_once",
+    "agents_above_limit",
+)
 
 #: The card keys that only the switch adds.
 _SWITCHED_KEYS: Final[tuple[str, ...]] = ("planned_with_custom_policy", PLANNED_WITH_INSTALL_KEY)

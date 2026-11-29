@@ -522,17 +522,32 @@ reach that loader. It:
   `username`/`password`, and inline `client-certificate-data` /
   `client-key-data` / cluster `certificate-authority-data`.
 
-Enforcement sits at the trust boundary — the Vault/GSM read — in **both**
-production loaders (`load_kubernetes_credential`, the default, and the
-legacy-injectable `load_kubeconfig_from_vault`), immediately after
-`parse_kubeconfig_yaml`. `parse_kubeconfig_yaml` itself stays a pure
-parse; the injectable `kubeconfig_loader=` / `credential_loader=` test
-seams build dicts directly and are trusted (never a tenant secret).
+The check runs at two points:
 
-The **WCP SSO path is unaffected**: a Supervisor secret carries
-`username`/`password`, resolves to a `WcpSsoCredential`, and never
-constructs a kubeconfig dict — so `enforce_passive_kubeconfig` is not on
-that path.
+- **At the Vault/GSM read**, in both production loaders
+  (`load_kubernetes_credential`, the default, and the legacy-injectable
+  `load_kubeconfig_from_vault`), right after `parse_kubeconfig_yaml`. A bad
+  secret fails at credential load. `parse_kubeconfig_yaml` itself stays a
+  pure parse.
+- **At every load into the library.** Two helpers in the same module are
+  the only code in `backend/src` that hands a kubeconfig mapping to
+  `kubernetes_asyncio`: `load_passive_kubeconfig(config, configuration)`
+  (wraps `load_kube_config_from_dict`) and `new_passive_api_client(config)`
+  (wraps `new_client_from_config_dict`). Each runs
+  `enforce_passive_kubeconfig` first and loads only the rebuilt mapping.
+  The connector's read client and exec client (static kubeconfig) and the
+  vSphere Supervisor path (`build_wcp_api_configuration`) all use them. So
+  the `kube_config` in a `/wcp/login` answer, which comes from the
+  Supervisor and not from a tenant secret, passes the same check and fails
+  with the same `UnsupportedKubeconfigError`. A normal Supervisor answer
+  holds only a server, a CA (or the skip flag) and a token, so it passes;
+  the mapping MEHO builds when the answer has no `kube_config` passes too.
+
+The guard test `tests/test_k8s_kubeconfig_loader_one_place.py` scans
+`backend/src` and fails when any other code calls or imports a
+`kubernetes_asyncio` kubeconfig loader. Tests that stub the library patch
+`kubernetes_asyncio.config.<loader>`, which the helpers call through the
+module, so the check still runs in those tests.
 
 No executable-provider facility is retained: `exec` is rejected
 unconditionally, with no parameter or elevation re-enabling it. A
@@ -902,6 +917,34 @@ are left out first, then a long `apiVersion` or `kind` gives way to
 `preview_operation` gives the same refusal. The run's own parse error
 uses the same numbers. When the cluster refuses one document of the text,
 the documents before it stay applied.
+
+All documents of one `k8s.apply` manifest text together are at most
+3145728 characters (3 MiB, the default request size limit of the
+Kubernetes API server) as JSON, with their YAML aliases and merge keys
+written out. MEHO measures each document from its YAML structure before
+YAML builds it (`_written_out_size` in `_apply_manifest.py`) and adds up
+the sizes of the documents. Each part counts at least its length in the
+JSON that the cluster client writes: a list or a mapping its two brackets
+and the separator before each entry after the first, a key its own length
+and the separator after it, a text its quotes and escapes, and null, a
+yes/no value or a number its JSON text. A part that aliases name many
+times is measured once and counted each time it is named. So the check
+costs about as much as reading the text, also for a small text that
+writes out very large. A text over the limit is refused with "document N
+takes the manifest over 3145728 characters when its YAML aliases are
+written out", where N is the document at which the sum goes over the
+limit. A document with a list tagged other than `!!seq` or a mapping
+tagged other than `!!map` is refused with "document N has a list or a
+mapping with a tag other than !!seq or !!map". The check runs as the params check of `k8s.apply`
+(`_apply_size_check` in
+`ops_write_preview.py`): on every call and every preview, before the
+policy gate, with `invalid_params`. So nothing waits, nothing is stored
+and nothing goes to the cluster. `_parse_manifest` runs the same check
+on each document before it builds it. It also keeps the documents of the
+last text it parsed in the running task, so the preview, the check before
+the wait and the approval card parse one manifest once. These callers only
+read the documents. The run (`k8s_apply`) parses the text again and gets
+its own documents.
 
 **`k8s.apply` dry-run preview.** The op supports `dry_run="server"` (maps
 to the API's `?dryRun=All`) so the would-be object is returned without

@@ -1398,7 +1398,7 @@ FILTER_RULE_OPS: tuple[PfSenseOp, ...] = (
         deletes=False,
         cannot_be_undone=False,
         runs_caller_code=False,
-        turns_off_safeguard=False,
+        turns_off_safeguard=True,
         interrupts_service=False,
     ),
     PfSenseOp(
@@ -1431,7 +1431,7 @@ FILTER_RULE_OPS: tuple[PfSenseOp, ...] = (
         deletes=True,
         cannot_be_undone=True,
         runs_caller_code=False,
-        turns_off_safeguard=False,
+        turns_off_safeguard=True,
         interrupts_service=False,
     ),
 )

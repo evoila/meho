@@ -254,17 +254,40 @@ For test installs. It replaces sandbox mode: one switch for this kind of install
 
 ### 11. Where some settings live
 
-These points of the settings map are decided. The rest of the map is not (see "Not decided here").
+MEHO reads 319 install variables today. A check of every one sorted them into 28 groups. The points below are decided. The rest of the map is not (see "Not decided here").
 
 - **The general rule:** nothing an admin must change in daily work is an install variable.
+
+**Policy, sign-in and approval:**
+
 - The sign-in rules live in the platform policy: the session lengths (`UI_SESSION_SLIDING_EXTENSION_SECONDS`, `UI_SESSION_ABSOLUTE_LIFETIME_SECONDS`) and a second factor at sign-in.
+- These move into the platform policy too: the longest time a request may wait (`APPROVAL_DEFAULT_TTL_SECONDS`), the freshness time for dangerous settings (`PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`) and the passkey touch (`APPROVAL_PRESENCE_TOUCH_VALID_SECONDS`).
+- The stop of all agent runs (`AGENT_RUNS_DISABLED_GLOBAL`) goes to the platform policy. It works without a restart.
 - Whether an approval needs a signature, and for which levels, is set on the running system. A tenant adds levels only after the platform admin turned signatures on.
-- These move into the platform policy: the longest time a request may wait (`APPROVAL_DEFAULT_TTL_SECONDS`), the freshness time for dangerous settings (`PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`) and the passkey touch (`APPROVAL_PRESENCE_TOUCH_VALID_SECONDS`).
-- Test mode `YOLO_MODE` is an install variable. The login clients for approvals (`KEYCLOAK_CLI_APPROVE_CLIENT_ID`, `UI_KEYCLOAK_APPROVE_CLIENT_ID`) stay install variables.
-- These go away:
-  - the policy switches `CUSTOM_POLICY`, `POLICY_CLASSIFICATION`, `POLICY_APPROVER_ROUTING` and `POLICY_ENGINE_SHADOW`: the new model has no switch;
-  - sandbox mode and its settings `MEHO_SANDBOX_MODE`, `MEHO_SANDBOX_MODE_CONFIRM` and `MEHO_SANDBOX_DELETE_GRANTS_FROM_API`: test mode replaces them;
-  - the approval sign-in level `APPROVAL_SIGN_IN_LEVEL` and the approval freshness time `FRESH_SIGN_IN_MAX_AGE_SECONDS`: the signature replaces them.
+- Test mode `YOLO_MODE` is an install variable. The two login clients for approving (`KEYCLOAK_CLI_APPROVE_CLIENT_ID`, `UI_KEYCLOAK_APPROVE_CLIENT_ID`) stay install variables.
+
+**Removed:**
+
+- The four policy switches `CUSTOM_POLICY`, `POLICY_CLASSIFICATION`, `POLICY_APPROVER_ROUTING` and `POLICY_ENGINE_SHADOW`: the new model has no switch.
+- Sandbox mode and its settings `MEHO_SANDBOX_MODE`, `MEHO_SANDBOX_MODE_CONFIRM` and `MEHO_SANDBOX_DELETE_GRANTS_FROM_API`: test mode replaces them.
+- The approval sign-in level `APPROVAL_SIGN_IN_LEVEL` and the approval freshness time `FRESH_SIGN_IN_MAX_AGE_SECONDS`: an approval is a signature, not a sign-in.
+- Three approval exceptions. The risk level and the approve rule of decision 4 decide instead:
+  - an agent fetches an approved secret value once (`MCP_REVEAL_FETCH`);
+  - a person approves their own request in an emergency (`APPROVAL_ALLOW_SELF_APPROVAL`);
+  - a list of operation names that a standing grant may never cover (`SERVICE_GRANT_DELETE_SHAPED_PATTERNS`).
+
+**Eight more groups of variables:**
+
+| Group | What happens |
+|---|---|
+| Names of fields in a login token (10 of them) | Fixed in the code. A company with its own Keycloak can no longer rename them. |
+| Background jobs: on or off, and how often | Fixed times in the code, no setting. The jobs always run. |
+| Keep-times | One platform setting with three levels: short, normal (today's values) or long. It also turns request counting on. |
+| How much of a large answer an agent sees | Fixed in the code. |
+| Switches for what agents read | Each becomes the default after its model test. Then the switch goes. |
+| Knowledge search and learning switches | Most become the default after their model test, then the switch goes; two are fixed in the code. The knowledge clean-up on or off becomes a tenant setting. |
+| Limits of MEHO's own agents | Fixed in the code. (The stop of all agent runs goes to the platform policy, see above.) |
+| Checks tuning and repeat times for hints | Fixed in the code, except two that become tenant settings: how long the same alarm mail waits, and which agent looks into a red check. |
 
 ### 12. No switch, and the releases
 
@@ -299,22 +322,22 @@ The older records keep their text. Each one should get one status line at the to
 ### [2026-11-25-custom-policy-model.md](2026-11-25-custom-policy-model.md): replaced
 
 - **Still holds:** two sides (identities and operations with a risk level); three kinds of caller (person, personal agent, service agent); two layers with an outer limit; lowering a level needs a reason and a fresh sign-in; an agent never approves; `destructive` always waits; approving from the command line with a browser sign-in; the audit row names the rule.
-- **This record replaces:** the one switch `CUSTOM_POLICY` (no switch now); the list of fixed rules (only `destructive` waits and only a person approves); the delete sign (a declared attribute instead); policies that name who must approve (they may come in release 0.51); custom roles (after release 0.50).
+- **This record replaces:** the one switch `CUSTOM_POLICY` (no switch now); the list of fixed rules (only `destructive` waits and only a person approves); the delete sign and the install's list of delete names (a declared attribute instead; the list `SERVICE_GRANT_DELETE_SHAPED_PATTERNS` is removed); policies that name who must approve (they may come in release 0.51); custom roles (after release 0.50).
 
 ### [sandbox-mode.md](sandbox-mode.md): replaced
 
 - **Still holds:** the idea of one setting for an install that holds only test systems, set when MEHO starts, that no request can change, with a banner and a mark in the audit row.
-- **This record replaces:** sandbox mode, its three settings and its delete grants. Test mode `YOLO_MODE` takes their place in release 0.50.
+- **This record replaces:** sandbox mode, its three settings and its delete grants. Test mode `YOLO_MODE` takes their place in release 0.50. The one list of delete signs (`SERVICE_GRANT_DELETE_SHAPED_PATTERNS`) is removed.
 
 ### [approval-groups-and-self-approval.md](approval-groups-and-self-approval.md): changed
 
 - **Still holds:** approval is a person's decision; AI tools and agents never approve; a plain API token never approves; approve and reject have no MCP path; approving on the command line with a browser sign-in; every approval records who approved and how.
-- **This record replaces:** the group rules and the self-approval rules (the one approve rule of decision 4); the token rule "only `safe` runs at once" (the default grid); the read or write split by HTTP method (a declared attribute); "reject needs no fresh sign-in" (a reject gets the same fresh sign-in as an approve); the approval freshness times (a signature, off by default).
+- **This record replaces:** the group rules and the self-approval rules (the one approve rule of decision 4); the token rule "only `safe` runs at once" (the default grid); the read or write split by HTTP method (a declared attribute); "reject needs no fresh sign-in" (a reject gets the same fresh sign-in as an approve); the approval freshness times (a signature, off by default); the emergency self-approval switch `APPROVAL_ALLOW_SELF_APPROVAL` (removed).
 
 ### [2026-11-18-four-default-roles.md](2026-11-18-four-default-roles.md): changed
 
 - **Still holds:** the four default roles Reader, Operator, Admin and Platform Admin; each person has exactly one of them; customers add their own roles on top (after release 0.50).
-- **This record replaces:** "only an Admin or a Platform Admin approves their own waiting change" (an Operator approves their own request up to `dangerous`); "an Admin's own change of rights in the web console runs at once" (a change of rights is `dangerous` by its attribute, and the grid and the approve rule decide); "a call that reads, writes or makes a credential always waits" (a credential gives `dangerous`, which an admin may let agents run at once).
+- **This record replaces:** "only an Admin or a Platform Admin approves their own waiting change" (an Operator approves their own request up to `dangerous`); "an Admin's own change of rights in the web console runs at once" (a change of rights is `dangerous` by its attribute, and the grid and the approve rule decide); "a call that reads, writes or makes a credential always waits" (a credential gives `dangerous`, which an admin may let agents run at once); "the emergency self-approval switch stays exactly as it is" (the switch is removed).
 
 ### Three more records that this record changes
 
@@ -324,13 +347,11 @@ The older records keep their text. Each one should get one status line at the to
 
 ## Not decided here
 
-- **The settings map.** Where each of the other install variables lives (platform settings, tenant settings, platform policy, tenant policy, or install variable), and in which release the settings move into the running system.
-- **The labels that count as a one-time code** (`APPROVAL_ONE_TIME_CODE_ACR_VALUES`): platform policy or install variable.
-- **The agent stop for some tenants** (`AGENT_RUNS_DISABLED_TENANTS`): set by the platform admin, or by each tenant admin.
-- **An agent's one-time fetch of a secret value** after a person approved the read (`MCP_REVEAL_FETCH`): goes away, platform policy, or install variable.
-- **The emergency self-approval switch** (`APPROVAL_ALLOW_SELF_APPROVAL`): goes away, or platform policy.
-- **The name list of operations that no standing grant covers** (`SERVICE_GRANT_DELETE_SHAPED_PATTERNS`): goes away, or platform policy.
-- **Decisions on another person's written instruction** (`APPROVAL_ALLOW_DELEGATED_DECISION`): whether they are allowed only while test mode is on.
+- **The other 19 groups of install variables.** What happens to them is proposed, not decided. Examples: which login groups give which role (`JWT_ROLE_GROUPS`) as a platform setting; the model names, the limits and the lists that calls may reach as settings; what stays an install variable.
+- **When the settings move.** The move from install variables to the running system is planned for the release after the policy core, but not decided.
+- **Three approval and sign-in values** that are proposed for the platform policy: the labels that count as a one-time code (`APPROVAL_ONE_TIME_CODE_ACR_VALUES`), how often the web console checks a reading person again (`UI_SESSION_READ_REVALIDATION_SECONDS`), and the rule that an agent login without a grant is refused (`AGENT_GRANT_REQUIRED`).
+- **The agent stop for some tenants** (`AGENT_RUNS_DISABLED_TENANTS`): set only by the platform admin, or also by each tenant admin for their own tenant.
+- **Decisions on another person's written instruction** (`APPROVAL_ALLOW_DELEGATED_DECISION`): whether they go away and are allowed only while test mode is on.
 - **Test mode and the dangerous settings:** whether test mode also skips the fresh sign-in for dangerous settings for the robot login.
 - **The announce check and the remote runner path:** whether the check that an agent announced its work, and the path through a remote runner, stay outside the one decision.
 - **Edge cases of single attributes** that the nine rules do not settle, for example data sent to a fixed place and how far "address from the caller" reaches. Until they are decided, the build takes the stricter answer and each pull request lists it.

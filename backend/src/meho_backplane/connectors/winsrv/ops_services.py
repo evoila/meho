@@ -350,7 +350,7 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         deletes=False,
         cannot_be_undone=True,
         runs_caller_code=False,
-        turns_off_safeguard=False,
+        turns_off_safeguard=True,
         interrupts_service=True,
     ),
     _action_op(

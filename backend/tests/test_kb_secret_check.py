@@ -57,6 +57,8 @@ def test_a_mask_only_value_passes(text: str) -> None:
         "password=\u2022\u2022\u2022\u2022madeUpValue99",
         "bindpw madeUpValue99",
         "  rootpw {SSHA}madeUpValue99",
+        "bindpw madeUpValue99  ",
+        "rootpw madeUpValue99\r\nbase dc=example,dc=test",
     ],
 )
 def test_a_real_value_after_the_label_is_still_a_secret(text: str) -> None:
@@ -79,6 +81,9 @@ def test_a_real_value_after_the_label_is_still_a_secret(text: str) -> None:
         "bindpw <password>",
         "  rootpw ${ROOTPW}",
         "bindpw ********",
+        "bindpw <password>  ",
+        "rootpw ${ROOTPW}\t",
+        "bindpw ********\r\nbase dc=example,dc=test",
         "https://store.example.com/file?sig=${SIG}",
         'key "x" {\n  algorithm hmac-sha256;\n  secret "${SECRET}";\n};',
         "The host is host.example.com.",

@@ -104,4 +104,4 @@ def _is_placeholder(name: str, found: str) -> bool:
         if label is None:
             return False
         found = found[label.end() :]
-    return _PLACEHOLDER_VALUE.fullmatch(found) is not None
+    return _PLACEHOLDER_VALUE.fullmatch(found.rstrip(" \t")) is not None

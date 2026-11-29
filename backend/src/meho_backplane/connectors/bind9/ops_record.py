@@ -2158,9 +2158,7 @@ RECORD_OPS: tuple[Bind9Op, ...] = (
         description=(
             "Runs ``dig @localhost -q <fqdn> <type> +noall +answer "
             "+nocomments`` against the local resolver and parses the "
-            "ANSWER section into one row per record value. The ``-q`` "
-            "option makes ``dig`` read ``fqdn`` as the name to look up, "
-            "also a one-label name such as ``IN`` or ``A``. ``type`` "
+            "ANSWER section into one row per record value. ``type`` "
             "defaults to A; supported types are A / AAAA / CNAME / MX "
             "/ TXT (the operator-relevant subset; other types ride "
             "through ``bind9.zone.read``). Resolves via the running "

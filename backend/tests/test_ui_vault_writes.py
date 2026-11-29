@@ -69,6 +69,7 @@ from meho_backplane.db.models import (
     OperationGroup,
     Tenant,
 )
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations.role_floors import READER_CHANGE_SENTENCE
 from meho_backplane.settings import get_settings
@@ -157,6 +158,7 @@ def _stub_embedding_service() -> AsyncMock:
 def _build_app() -> FastAPI:
     """Construct a minimal FastAPI app wired for the vault write UI tests."""
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(

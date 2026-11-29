@@ -623,7 +623,8 @@ meho-vault-init-<id>       0/1     Completed   0          2m23s
 `<id>` is a random part of the name, different in every install.
 
 Both disks, `data-meho-postgres-0` and `data-meho-vault-0`, are `Bound`
-with 10Gi on the default storage class. The Ingress `meho` has the
+with 10Gi on the storage class of Step 1.5: the default, or the class
+named in your `values.yaml`. The Ingress `meho` has the
 class `traefik` and the address of Traefik.
 
 ### 5.2 Health, through Traefik

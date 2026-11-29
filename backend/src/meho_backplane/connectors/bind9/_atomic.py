@@ -353,9 +353,10 @@ def _build_lock_step(*, lock_path: str, lock_wait_seconds: int, shared: bool) ->
 
 
 # Config writes only. Runs as root, under the write lock, before any file
-# is read or changed. Finds the real path of the bind root and of each
-# file the write will change (``-m``: a new file has no real path yet),
-# and stops when one is outside the real root or cannot be found. The
+# is read or changed. Finds the real path of the bind root, of each file
+# the write will change and of its parent folder (``-m``: a new file has
+# no real path yet). It stops when one is outside the real root or cannot
+# be found, and when a file's live path is a folder. The
 # snapshot, the write and the rollback then use the real root, so a root
 # that is a symlink is still saved and restored. Record writes leave it
 # out: their zone file can be outside the bind root.
@@ -378,11 +379,20 @@ else
 fi
 while IFS= read -r WRITE_PATH; do
     [ -n "$WRITE_PATH" ] || continue
+    if [ -d "$WRITE_PATH" ]; then
+        path_fail "$WRITE_PATH is a folder, not a file; nothing was written"
+    fi
     REAL_PATH=$(realpath -m -- "$WRITE_PATH" 2>/dev/null) \\
         || path_fail "cannot find the real path of $WRITE_PATH; nothing was written"
     case "$REAL_PATH" in
         "$REAL_ROOT"/*) ;;
         *) path_fail "the real path of $WRITE_PATH is outside $REAL_ROOT; nothing was written" ;;
+    esac
+    REAL_PARENT=$(realpath -m -- "$(dirname -- "$WRITE_PATH")" 2>/dev/null) \\
+        || path_fail "cannot find the real path of the folder of $WRITE_PATH; nothing was written"
+    case "$REAL_PARENT" in
+        "$REAL_ROOT" | "$REAL_ROOT"/*) ;;
+        *) path_fail "the folder of $WRITE_PATH is outside $REAL_ROOT; nothing was written" ;;
     esac
 done <<< "$WRITE_PATHS"
 BIND_ROOT=$REAL_ROOT
@@ -460,6 +470,16 @@ PYEOF
         if [ -n "${{BIND9_STAGED_TAR_B64:-}}" ] && [ -n "$BIND_ROOT" ] \\
             && [ "$BIND_ROOT" != "/" ]; then
             find "$BIND_ROOT" -type f -exec touch {{}} + > /dev/null 2>&1 || true
+        fi
+        # A single-file write: put the file back from its own copy, so a
+        # zone file outside $BIND_ROOT is restored too. A file that did
+        # not exist before the write is removed.
+        if [ -n "${{FILE_COPY:-}}" ] && [ -f "$FILE_COPY" ]; then
+            cat -- "$FILE_COPY" > "$AUDIT_SLICE_PATH" 2>/dev/null || true
+            chown --reference="$FILE_COPY" -- "$AUDIT_SLICE_PATH" > /dev/null 2>&1 || true
+            chmod --reference="$FILE_COPY" -- "$AUDIT_SLICE_PATH" > /dev/null 2>&1 || true
+        elif [ -n "${{FILE_WAS_NEW:-}}" ]; then
+            rm -f -- "$AUDIT_SLICE_PATH" > /dev/null 2>&1 || true
         fi
 
         # Force named to re-read the restored zonefile regardless
@@ -551,14 +571,29 @@ save_modes() {{
     done
 }}
 restore_modes() {{
-    printf '%s\\n' "$1" | while read -r mode owner path; do
-        [ -n "$path" ] || continue
+    local line mode owner path
+    printf '%s\\n' "$1" | while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        # "<mode> <owner> <path>": the rest of the line after the second
+        # space is the path, byte for byte (also a final space or tab).
+        mode=${{line%% *}}
+        line=${{line#* }}
+        owner=${{line%% *}}
+        path=${{line#* }}
         if [ "$mode" = "-" ]; then
             mode=640
             owner=root:bind
         fi
         chown -- "$owner" "$2$path" && chmod -- "$mode" "$2$path" || return 1
     done
+}}
+# Creates each missing folder of "$1" with mode 750 and owner root:bind,
+# so named can read a new file in it (``mkdir -p`` would give root-only
+# folders under the umask of the SSH login).
+make_dirs() {{
+    [ -d "$1" ] && return 0
+    make_dirs "$(dirname -- "$1")" || return 1
+    mkdir -m 750 -- "$1" && chown -- root:bind "$1"
 }}
 # The member paths of the staged archive, one absolute path per line.
 # ``--quoting-style=literal`` prints each name as it is (no escapes).
@@ -581,7 +616,7 @@ stage_tar() {{
     restore_modes "$saved" "$stage" || return 1
     while IFS= read -r path; do
         [ -n "$path" ] || continue
-        mkdir -p -- "$(dirname -- "$path")" && mv -f -- "$stage$path" "$path" || return 1
+        make_dirs "$(dirname -- "$path")" && mv -f -- "$stage$path" "$path" || return 1
     done <<< "$members"
     rm -rf -- "$stage"
 }}
@@ -625,6 +660,19 @@ fi
 mkdir -p "$(dirname "$SNAPSHOT_PATH")"
 ROOT_NO_SLASH="${{BIND_ROOT#/}}"
 tar -czf "$SNAPSHOT_PATH" -C / "$ROOT_NO_SLASH" >/dev/null
+# A single-file write also keeps a copy of its file (mode, owner and
+# times too), because the file of a record write can be outside
+# $BIND_ROOT and so outside the snapshot.
+FILE_COPY=""
+FILE_WAS_NEW=""
+if [ -z "${{BIND9_STAGED_TAR_B64:-}}" ]; then
+    if [ -e "$AUDIT_SLICE_PATH" ]; then
+        FILE_COPY=$(mktemp "$SNAPSHOT_PATH.file.XXXXXX")
+        cp -p -- "$AUDIT_SLICE_PATH" "$FILE_COPY"
+    else
+        FILE_WAS_NEW=1
+    fi
+fi
 
 # Step 2: capture state_before. Emitted to stdout with a sentinel so
 # the Python side can split out the slice content from the rest of the
@@ -766,6 +814,7 @@ printf '\n'
 echo "===STATE_AFTER_END==="
 
 rm -f "$SNAPSHOT_PATH" || true
+[ -z "$FILE_COPY" ] || rm -f -- "$FILE_COPY" || true
 echo "===SUCCESS==="
 """
 

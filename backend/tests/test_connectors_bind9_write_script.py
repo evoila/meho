@@ -19,7 +19,11 @@ They cover:
 * the real-path step of a config write (as root, under the lock, before
   the snapshot) refuses a file whose real path is outside the bind root,
   and a record write has no such step;
-* a bind root that is a symlink is saved and restored by a failed write.
+* a bind root that is a symlink is saved and restored by a failed write;
+* the mode and owner go back on exactly the file whose name was read,
+  also when the name ends in a space or a tab;
+* a new folder of an archive write gets mode 750 and ``root:bind``;
+* a failed record write puts back a zone file outside the bind root.
 """
 
 from __future__ import annotations
@@ -170,7 +174,8 @@ def test_archive_write_keeps_old_modes_and_gives_new_files_640(tmp_path: Path) -
     assert _mode(old) == 0o600
     assert _mode(new) == 0o640
     chowns = [line for line in _log_lines(log) if line.startswith("-- ")]
-    assert sorted(line.split(" ", 2)[1] for line in chowns) == sorted([_owner(old), "root:bind"])
+    files = [line for line in chowns if not line.endswith(str(bind_root / "views"))]
+    assert sorted(line.split(" ", 2)[1] for line in files) == sorted([_owner(old), "root:bind"])
     # No stage folder is left behind.
     assert not list(bind_root.glob(".meho-stage.*"))
 
@@ -357,3 +362,213 @@ def test_a_failed_path_step_raises_with_step_path() -> None:
         _interpret_pipeline_result(proc, audit_slice_path="/etc/bind/a.conf")
     assert info.value.step == "path"
     assert info.value.detail == "outside"
+
+
+# ---------------------------------------------------------------------------
+# The exact file name in ``restore_modes``
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("suffix", [" ", "\t"], ids=["space", "tab"])
+def test_restore_modes_sets_the_mode_on_exactly_the_named_file(tmp_path: Path, suffix: str) -> None:
+    bind_root, log, env = _sandbox(tmp_path)
+    other = bind_root / "named.conf.local"
+    other.write_text("other\n")
+    other.chmod(0o600)
+    target = bind_root / f"named.conf.local{suffix}"
+    target.write_text("old\n")
+    target.chmod(0o644)
+    out = _run(tmp_path, bind_root, env, audit_slice=target, staged_bytes=b"new\n")
+    assert "SUCCESS" in out, out
+    assert target.read_text() == "new\n"
+    assert _mode(target) == 0o644
+    assert _mode(other) == 0o600
+    assert other.read_text() == "other\n"
+    assert _log_lines(log) == [f"-- {_owner(target)} {target}"]
+
+
+# ---------------------------------------------------------------------------
+# Archive members: folders in the way, parent folders outside, new folders
+# ---------------------------------------------------------------------------
+
+
+def test_archive_member_whose_live_path_is_a_folder_is_refused(tmp_path: Path) -> None:
+    bind_root, _log, env = _sandbox(tmp_path)
+    keep = bind_root / "named.conf.local"
+    keep.write_text("old\n")
+    views = bind_root / "views"
+    views.mkdir()
+    (views / "a.conf").write_text("a\n")
+    tar_bytes = pack_views_tar(
+        {"named.conf.local": "new\n", "views": "x\n"}, bind_root=str(bind_root)
+    )
+    out = _run(
+        tmp_path,
+        bind_root,
+        env,
+        audit_slice=keep,
+        staged_tar_bytes=tar_bytes,
+        check_real_paths=True,
+    )
+    assert out.get("FAILED_STEP") == "path", out
+    assert "folder" in out["FAILED_DETAIL"]
+    assert (views / "a.conf").read_text() == "a\n"
+    assert not (views / "views").exists()
+    assert keep.read_text() == "old\n"
+    assert not (tmp_path / "snap.tar.gz").exists()
+
+
+def test_archive_members_in_an_existing_folder_are_written(tmp_path: Path) -> None:
+    bind_root, _log, env = _sandbox(tmp_path)
+    keep = bind_root / "named.conf.local"
+    keep.write_text("old\n")
+    views = bind_root / "views"
+    views.mkdir()
+    tar_bytes = pack_views_tar(
+        {"named.conf.local": "new\n", "views/b.conf": "b\n"}, bind_root=str(bind_root)
+    )
+    out = _run(
+        tmp_path,
+        bind_root,
+        env,
+        audit_slice=keep,
+        staged_tar_bytes=tar_bytes,
+        check_real_paths=True,
+    )
+    assert "SUCCESS" in out, out
+    assert (views / "b.conf").read_text() == "b\n"
+    assert keep.read_text() == "new\n"
+
+
+def test_archive_member_whose_parent_folder_is_outside_is_refused(tmp_path: Path) -> None:
+    """The member's folder leads outside, the member itself links back inside."""
+    bind_root, _log, env = _sandbox(tmp_path)
+    keep = bind_root / "named.conf.local"
+    keep.write_text("old\n")
+    inside = bind_root / "inside.conf"
+    inside.write_text("inside\n")
+    outside_dir = tmp_path / "elsewhere"
+    outside_dir.mkdir()
+    (outside_dir / "a.conf").symlink_to(inside)
+    (bind_root / "views").symlink_to(outside_dir)
+    tar_bytes = pack_views_tar(
+        {"named.conf.local": "new\n", "views/a.conf": "a\n"}, bind_root=str(bind_root)
+    )
+    out = _run(
+        tmp_path,
+        bind_root,
+        env,
+        audit_slice=keep,
+        staged_tar_bytes=tar_bytes,
+        check_real_paths=True,
+    )
+    assert out.get("FAILED_STEP") == "path", out
+    assert (outside_dir / "a.conf").is_symlink()
+    assert inside.read_text() == "inside\n"
+    assert keep.read_text() == "old\n"
+    assert not (tmp_path / "snap.tar.gz").exists()
+
+
+def test_archive_member_whose_parent_folder_links_inside_is_written(tmp_path: Path) -> None:
+    bind_root, _log, env = _sandbox(tmp_path)
+    keep = bind_root / "named.conf.local"
+    keep.write_text("old\n")
+    real_views = bind_root / "real-views"
+    real_views.mkdir()
+    (bind_root / "views").symlink_to(real_views)
+    tar_bytes = pack_views_tar(
+        {"named.conf.local": "new\n", "views/a.conf": "a\n"}, bind_root=str(bind_root)
+    )
+    out = _run(
+        tmp_path,
+        bind_root,
+        env,
+        audit_slice=keep,
+        staged_tar_bytes=tar_bytes,
+        check_real_paths=True,
+    )
+    assert "SUCCESS" in out, out
+    assert (real_views / "a.conf").read_text() == "a\n"
+    assert (bind_root / "views").is_symlink()
+
+
+def test_new_folders_of_an_archive_write_let_the_bind_group_in(tmp_path: Path) -> None:
+    """Each new folder gets mode 750 and ``root:bind``, so named can reach the file."""
+    bind_root, log, env = _sandbox(tmp_path)
+    keep = bind_root / "named.conf.local"
+    keep.write_text("old\n")
+    tar_bytes = pack_views_tar(
+        {"named.conf.local": "new\n", "views/sub/a.conf": "a\n"}, bind_root=str(bind_root)
+    )
+    # The SSH login of the bind9 connector runs the script under umask 077.
+    umask_rc = tmp_path / "umask.rc"
+    umask_rc.write_text("umask 077\n")
+    result = _run(
+        tmp_path,
+        bind_root,
+        {**env, "BASH_ENV": str(umask_rc)},
+        audit_slice=keep,
+        staged_tar_bytes=tar_bytes,
+        check_real_paths=True,
+    )
+    assert "SUCCESS" in result, result
+    views = bind_root / "views"
+    sub = views / "sub"
+    assert (sub / "a.conf").read_text() == "a\n"
+    assert _mode(views) == 0o750
+    assert _mode(sub) == 0o750
+    assert _mode(sub / "a.conf") == 0o640
+    lines = _log_lines(log)
+    assert f"-- root:bind {views}" in lines
+    assert f"-- root:bind {sub}" in lines
+    assert f"-- root:bind {sub / 'a.conf'}" not in lines  # set on the staged copy
+
+
+# ---------------------------------------------------------------------------
+# A failed record write puts back a zone file outside the bind root
+# ---------------------------------------------------------------------------
+
+
+def test_failed_chown_restores_a_zone_file_outside_the_bind_root(tmp_path: Path) -> None:
+    bind_root, _log, env = _sandbox(tmp_path, chown_rc=1)
+    zones = tmp_path / "zones"
+    zones.mkdir()
+    zone = zones / "db.example.test"
+    original = b"$ORIGIN example.test.\n@ IN SOA ns. admin. 1 1 1 1 1\n"
+    zone.write_bytes(original)
+    zone.chmod(0o644)
+    out = _run(tmp_path, bind_root, env, audit_slice=zone, staged_bytes=b"new zone\n")
+    assert out.get("FAILED_STEP") == "stage", out
+    assert zone.read_bytes() == original
+    assert _mode(zone) == 0o644
+
+
+def test_failed_check_restores_a_zone_file_outside_the_bind_root(tmp_path: Path) -> None:
+    bind_root, _log, env = _sandbox(tmp_path)
+    zones = tmp_path / "zones"
+    zones.mkdir()
+    zone = zones / "db.example.test"
+    original = b"old zone\n"
+    zone.write_bytes(original)
+    out = _run(
+        tmp_path,
+        bind_root,
+        env,
+        audit_slice=zone,
+        staged_bytes=b"new zone\n",
+        validate_command="false",
+    )
+    assert out.get("FAILED_STEP") == "checkconf", out
+    assert zone.read_bytes() == original
+
+
+def test_failed_write_of_a_new_zone_file_outside_the_bind_root_removes_it(
+    tmp_path: Path,
+) -> None:
+    bind_root, _log, env = _sandbox(tmp_path, chown_rc=1)
+    zones = tmp_path / "zones"
+    zones.mkdir()
+    zone = zones / "db.new.test"
+    out = _run(tmp_path, bind_root, env, audit_slice=zone, staged_bytes=b"new zone\n")
+    assert out.get("FAILED_STEP") == "stage", out
+    assert not zone.exists()

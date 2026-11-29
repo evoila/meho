@@ -54,12 +54,10 @@ from meho_backplane.connectors.result_handle_store import ResultHandleStore
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, DispatchTrace, DispatchTraceSpan, Tenant
 from meho_backplane.db.models import Target as TargetORM
-from meho_backplane.flight_recorder.agent_read import AGENT_TRACE_HANDLE_EXTRA_KEY
 from meho_backplane.flight_recorder.config import reset_flight_recorder_config_cache_for_testing
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.reducer import PassThroughReducer
-from meho_backplane.operations.result_query import read_result_window
 from meho_backplane.redaction.flight_recorder import SECRET_FAMILY_OMITTED_MARKER
 from meho_backplane.targets.resolver import resolve_target
 
@@ -952,8 +950,10 @@ async def test_write_trace_and_agent_copy_hold_no_body(
         assert span.attributes["response_body"] == SECRET_FAMILY_OMITTED_MARKER
     assert _MADE_UP_HELM_VALUE not in json.dumps([span.attributes for span in spans])
 
-    handle_json = result["extras"][AGENT_TRACE_HANDLE_EXTRA_KEY]
-    window = await read_result_window(_OPERATOR, uuid.UUID(handle_json["handle_id"]), limit=50)
+    handle_json = result["extras"][agent_read_mod.AGENT_TRACE_HANDLE_EXTRA_KEY]
+    window = await result_query_core.read_result_window(
+        _OPERATOR, uuid.UUID(handle_json["handle_id"]), limit=50
+    )
     rows = [row for row in window["rows"] if row.get("span_kind") == "vendor_call"]
     assert len(rows) == len(vendor_calls)
     for row in rows:

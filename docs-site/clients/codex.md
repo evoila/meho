@@ -13,7 +13,7 @@ internal-only, and nothing is exposed to the internet.
 
     Tested on 2026-11-23 with Codex CLI 0.171.0 on macOS and MEHO 0.48.0:
     the login, a long-lasting login, reads, a change that waits for
-    approval, and a customer CA file.
+    approval, and a customer CA file on a machine whose system also trusts that CA.
 
 ## Before you start
 

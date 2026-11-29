@@ -80,6 +80,7 @@ __all__ = [
     "approved_run_refusal",
     "approved_step_refusal_now",
     "bind_approved_run",
+    "run_approver_is_platform_admin",
     "run_approver_may_approve",
 ]
 
@@ -96,6 +97,10 @@ _HIGH_RISK_RULES: Final[frozenset[str]] = frozenset(
 #: The key of the decision audit row that says whether the approver may
 #: approve a ``dangerous`` change.
 _HIGH_RISK_KEY: Final[str] = "approver_may_approve_high_risk"
+
+#: The key of the decision audit row that says whether the approver is a
+#: platform admin.
+_PLATFORM_ADMIN_KEY: Final[str] = "approver_platform_admin"
 
 
 @dataclass(frozen=True)
@@ -153,13 +158,8 @@ def _rank(level: str | None) -> int | None:
     return _RISK_ORDER.index(level) if level in _RISK_ORDER else None
 
 
-async def _approver_may_approve_high_risk(run: ApprovedRun) -> bool:
-    """True when the person who approved *run* may approve a ``dangerous`` call.
-
-    Read off the decision audit row of *run*. When the row has the key
-    ``approver_may_approve_high_risk``, its value decides. A row without the
-    key counts as ``True`` only when its rule is a high-risk rule.
-    """
+async def _approved_decision(run: ApprovedRun) -> dict[str, Any] | None:
+    """The payload of the decision audit row that approved *run*; ``None`` when none is found."""
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.db.models import AuditLog
 
@@ -173,10 +173,43 @@ async def _approver_may_approve_high_risk(run: ApprovedRun) -> bool:
     async with get_sessionmaker()() as session:
         for payload in (await session.execute(stmt)).scalars():
             if isinstance(payload, dict) and payload.get("decision") == "approved":
-                if _HIGH_RISK_KEY in payload:
-                    return payload[_HIGH_RISK_KEY] is True
-                return payload.get("approval_rule") in _HIGH_RISK_RULES
-    return False
+                return payload
+    return None
+
+
+async def _approver_may_approve_high_risk(run: ApprovedRun) -> bool:
+    """True when the person who approved *run* may approve a ``dangerous`` call.
+
+    Read off the decision audit row of *run*. When the row has the key
+    ``approver_may_approve_high_risk``, its value decides. A row without the
+    key counts as ``True`` only when its rule is a high-risk rule.
+    """
+    payload = await _approved_decision(run)
+    if payload is None:
+        return False
+    if _HIGH_RISK_KEY in payload:
+        return payload[_HIGH_RISK_KEY] is True
+    return payload.get("approval_rule") in _HIGH_RISK_RULES
+
+
+async def _approver_is_platform_admin(run: ApprovedRun) -> bool:
+    """True when the person who approved *run* was a platform admin at the decision.
+
+    Read off the key ``approver_platform_admin`` of the decision audit row.
+    A row without the key counts as ``False``.
+    """
+    payload = await _approved_decision(run)
+    return payload is not None and payload.get(_PLATFORM_ADMIN_KEY) is True
+
+
+async def run_approver_is_platform_admin() -> bool:
+    """True when the person who approved the run that goes on now is a platform admin.
+
+    Read off the decision of the bound approval
+    (:func:`_approver_is_platform_admin`). ``False`` with no bound approval.
+    """
+    run = _approved_run_var.get()
+    return run is not None and await _approver_is_platform_admin(run)
 
 
 async def run_approver_may_approve(level: str) -> bool:

@@ -3593,60 +3593,34 @@ func primeToken(t *testing.T, backplaneURL string) {
 
 // ---------- enable-reads verb: refused ----------
 
-// TestRunEnableReadsShowsTheRefusal pins that the verb shows the
-// backplane's 410 refusal text and exits with an error.
-func TestRunEnableReadsShowsTheRefusal(t *testing.T) {
+// TestRunEnableReadsSendsNoRequest pins that the verb shows the refusal,
+// exits with an error and sends no request: an older backplane would
+// still switch on the reads.
+func TestRunEnableReadsSendsNoRequest(t *testing.T) {
 	var hits int
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/connectors/vmware-rest-9.0/enable-reads": func(w http.ResponseWriter, _ *http.Request) {
-			hits++
-			writeJSON(t, w, 410, map[string]string{"detail": "MEHO no longer decides by the HTTP verb. Confirm the attributes of the group first (`meho connector confirm-group`)."})
-		},
-	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
 	defer srv.Close()
 	primeToken(t, srv.URL)
 
 	var errBuf bytes.Buffer
-	cmd := &cobra.Command{}
+	cmd := newEnableReadsCmd()
 	cmd.SetContext(context.Background())
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&errBuf)
+	cmd.SetArgs([]string{"vmware-rest-9.0", "--confirm", "--backplane", srv.URL})
 
-	err := runEnableReads(cmd, "vmware-rest-9.0", false, srv.URL)
-	if err == nil {
+	if err := cmd.Execute(); err == nil {
 		t.Fatal("expected an error for the refused enable-reads")
 	}
-	if hits != 1 {
-		t.Fatalf("expected exactly one POST, got %d", hits)
+	if hits != 0 {
+		t.Fatalf("expected no request to the backplane, got %d", hits)
 	}
 	if !strings.Contains(errBuf.String(), "MEHO no longer decides by the HTTP verb") ||
 		!strings.Contains(errBuf.String(), "meho connector confirm-group") {
 		t.Fatalf("refusal text missing: %q", errBuf.String())
-	}
-}
-
-// TestRunEnableReadsForbiddenRendersInsufficientRole keeps the role
-// hint for an operator without tenant_admin.
-func TestRunEnableReadsForbiddenRendersInsufficientRole(t *testing.T) {
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/connectors/vmware-rest-9.0/enable-reads": func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(t, w, 403, map[string]string{"detail": "forbidden"})
-		},
-	})
-	defer srv.Close()
-	primeToken(t, srv.URL)
-
-	var errBuf bytes.Buffer
-	cmd := &cobra.Command{}
-	cmd.SetContext(context.Background())
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&errBuf)
-
-	if err := runEnableReads(cmd, "vmware-rest-9.0", false, srv.URL); err == nil {
-		t.Fatal("expected a non-nil error for HTTP 403")
-	}
-	if !strings.Contains(errBuf.String(), "tenant_admin") {
-		t.Fatalf("403 output missing role hint: %q", errBuf.String())
 	}
 }
 

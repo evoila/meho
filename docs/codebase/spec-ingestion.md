@@ -2522,10 +2522,11 @@ decides by the HTTP verb. `POST /{id}/enable-reads` answers `410` with
 the text "MEHO no longer decides by the HTTP verb. Confirm the
 attributes of the group first (`meho connector confirm-group`)." The MCP
 tool `meho_connector_enable_reads` answers `-32602` with
-`data.error_code: reads_by_verb_retired` and the same text, and the CLI
-verb `meho connector enable-reads` shows it. Each refusal writes one
-`meho_connector_enable_reads` audit row with `outcome: refused` and
-status `410`; nothing is switched on. `ReviewService.enable_reads()` is
+`data.error_code: reads_by_verb_retired` and the same text. Each of
+these refusals writes one `meho_connector_enable_reads` audit row with
+`outcome: refused` and status `410`; nothing is switched on. The CLI
+verb `meho connector enable-reads` shows the same text and sends no
+request, because an older backplane would still switch on the reads. `ReviewService.enable_reads()` is
 the one place that refuses. Switching on a connector (`enable`), a group
 or one operation (`edit-op --enable`) by hand stays.
 

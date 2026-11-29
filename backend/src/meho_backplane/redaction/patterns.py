@@ -311,6 +311,8 @@ class _PemPrivateKeyTail:
     line with no ``BEGIN`` line of the same label before it shows that all
     text before it is inside that key. So this finder reports one span:
     from the start of the text to the end of the last such ``END`` line.
+    An ``END`` line closes the open block of its label, so a later ``END``
+    line of that label with no new ``BEGIN`` line ends a key tail again.
 
     One pass over the text, so the scan time grows in step with its length.
     The text is not judged by its shape: without an ``END`` line, nothing
@@ -325,7 +327,9 @@ class _PemPrivateKeyTail:
             kind, label = mark.group(1, 2)
             if kind == "BEGIN":
                 begun.add(label)
-            elif label not in begun:
+            elif label in begun:
+                begun.discard(label)
+            else:
                 tail_end = mark.end()
         return [(0, tail_end)] if tail_end else []
 

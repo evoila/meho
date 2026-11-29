@@ -1224,6 +1224,17 @@ def test_default_policy_hides_both_bodies_of_two_mixed_keys() -> None:
     assert result.redacted.endswith("\nafter")
 
 
+def test_shadow_mode_reports_a_key_tail_after_a_closed_block() -> None:
+    """A closed block counts as closed, so a later tail of its label is reported."""
+    rules = tuple(rule for rule in get_default_policy().rules if rule.pattern.startswith("pem_"))
+    assert [rule.pattern for rule in rules] == ["pem_private_key_tail", "pem_private_key"]
+    policy = RedactionPolicy(id="shadow-keys", version=1, mode="shadow", rules=rules)
+    text = _PEM_PRIVATE_KEY_FIXTURE_POS + "\nmadeupbody\n" + _key_line("END", "EC ") + "\nafter"
+    result = redact(text, policy)
+    assert result.redacted == text
+    assert "pem_private_key_tail" in {entry.pattern for entry in result.manifest}
+
+
 @pytest.mark.parametrize("resource", [DEFAULT_POLICY_RESOURCE, "example.yaml"])
 def test_packaged_policies_hide_a_labelled_private_key_whole(resource: str) -> None:
     """``private_key: -----BEGIN ...`` loses the whole block, and the label stays."""

@@ -485,8 +485,11 @@ class ConnectorSpecEntry(BaseModel):
     #: attributes. At import the named row gets them, and a group whose
     #: imported operations are all named counts as confirmed by the pack
     #: (:mod:`~meho_backplane.operations.ingest.group_attributes`). ``None``
-    #: (the default) means no overlay.
-    attributes_overlay: tuple[AttributesOverlayEntry, ...] | None = None
+    #: (the default) means no overlay. MEHO reads it at import only; the
+    #: catalog answer (REST, CLI) does not show it.
+    attributes_overlay: tuple[AttributesOverlayEntry, ...] | None = Field(
+        default=None, exclude=True
+    )
 
     @field_validator("product", "version", "impl_id", "requires_connector_class")
     @classmethod

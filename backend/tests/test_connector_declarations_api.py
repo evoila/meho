@@ -80,7 +80,7 @@ _EXPECTED: dict[str, tuple[int | None, tuple[str, ...], dict[str, tuple[str, ...
     "GcloudConnector": (None, ("gcp_project", "gcp_impersonate_sa"), {}, "gcloud.about"),
     "GitHubRestConnector": (
         None,
-        (),
+        ("project_id",),
         {"app": ("app_id", "private_key", "installation_id"), "token": ("token",)},
         None,
     ),

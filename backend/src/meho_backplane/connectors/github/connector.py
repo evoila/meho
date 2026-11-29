@@ -135,7 +135,7 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
-from meho_backplane.connectors.target_form import CredentialField, CredentialWay
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
 
 __all__ = ["GitHubRestConnector"]
 
@@ -175,6 +175,16 @@ class GitHubRestConnector(HttpConnector):
         "GitHub.com has no product version. Each call sends REST API version 2022-11-28."
     )
     priority = 1
+    target_fields = (
+        TargetField(
+            key="project_id",
+            label="Project board ID",
+            help=(
+                "The node id of the Projects board (project_id from gh.composite.project_view). "
+                "Board writes need it. Leave it empty for a target that works only on repositories."
+            ),
+        ),
+    )
     # No test_operation: every safe read of this connector needs an owner or a repo.
     credential_ways = (
         CredentialWay(

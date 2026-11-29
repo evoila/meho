@@ -108,7 +108,7 @@ codex mcp login meho
 
 Codex adds this file to the CAs that the system already trusts. It does
 not replace them. If the file is missing or holds no certificate, Codex
-stops with an error that names the file.
+stops with a clear error.
 
 Set the variable in the shell that starts Codex. Get the root CA file from
 the person who deployed MEHO, and check its fingerprint before you trust

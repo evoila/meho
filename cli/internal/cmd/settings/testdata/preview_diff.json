@@ -25,7 +25,7 @@
       {
         "tenant": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
         "key": "vc-01",
-        "before": {"version": null, "host": "10.1.0.1", "extras": {"b": 1, "a": ["x"]}},
+        "before": {"version": null, "host": "vc-01-old.example.test", "extras": {"b": 1, "a": ["x"]}},
         "after": {"version": "8.0", "host": "vc-01.ünï.test<", "extras": {}}
       },
       {

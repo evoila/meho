@@ -4,7 +4,7 @@
   {"section": "Policy", "kind": "changed", "tenant": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "key": "flight_recorder.retention_days", "detail": "null -> 14"},
   {"section": "Policy", "kind": "changed", "tenant": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "key": "announce_gate_enabled", "detail": "false -> true"},
   {"section": "Convention", "kind": "added", "tenant": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "key": "change-window", "detail": "{\"slug\": \"change-window\", \"title\": \"Change window\"}"},
-  {"section": "Target", "kind": "changed", "tenant": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "key": "vc-01", "detail": "{\"extras\": {\"a\": [\"x\"], \"b\": 1}, \"host\": \"10.1.0.1\", \"version\": null} -> {\"extras\": {}, \"host\": \"vc-01.ünï.test<\", \"version\": \"8.0\"}"},
+  {"section": "Target", "kind": "changed", "tenant": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "key": "vc-01", "detail": "{\"extras\": {\"a\": [\"x\"], \"b\": 1}, \"host\": \"vc-01-old.example.test\", \"version\": null} -> {\"extras\": {}, \"host\": \"vc-01.ünï.test<\", \"version\": \"8.0\"}"},
   {"section": "Target", "kind": "changed", "tenant": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "key": "vc-03", "detail": "{\"extras\": {\"id\": 9007199254740993}} -> {\"extras\": {\"id\": 9007199254740992}}"},
   {"section": "Target", "kind": "not in file", "tenant": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "key": "vc-02", "detail": ""}
 ]

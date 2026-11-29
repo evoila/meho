@@ -30,7 +30,7 @@ spec:
     - name: vc-01
       product: vsphere
       version: '8.0'
-      host: 10.1.0.1
+      host: vc-01-old.example.test
       extras: {}
 `
 

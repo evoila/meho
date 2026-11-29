@@ -839,7 +839,7 @@ On, a Sensor with `runner_name = <runner>` is a check of that runner:
   after the rest of the batch is stored. MEHO counts a refused result once,
   whatever MEHO process takes its batch and however often the batch is sent:
   in one transaction it adds a row (tenant, runner, result id) to
-  `runner_refused_results` (migration `0195`) and counts only the rows it
+  `runner_refused_results` (migration `0196`) and counts only the rows it
   added, after the commit. Only a result id of 1 to 64 lowercase letters,
   digits and underscores (the form the runner makes, the same form as in a
   set-aside notice) gets a row and is counted. A refused result with another

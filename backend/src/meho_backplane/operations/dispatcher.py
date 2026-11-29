@@ -4729,7 +4729,13 @@ async def _dispatch_now(
                     )
                 elif (
                     descriptor.safety_level != "destructive"
-                    and not await step_keeps_own_approval(descriptor, operator)
+                    and not await step_keeps_own_approval(
+                        descriptor,
+                        operator,
+                        target=target,
+                        connector_id=connector_id,
+                        params=params,
+                    )
                     and not descriptor_credential_waits(descriptor)
                 ):
                     _log.info("composite_child_covered_by_approved_run", op_id=op_id)
@@ -4759,7 +4765,15 @@ async def _dispatch_now(
                 verdict is PermissionVerdict.AUTO_EXECUTE
                 and composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL
                 and not child_read_sent_again(op_id)
-                and (step_wait := await step_wait_reason_after_approval([descriptor], operator))
+                and (
+                    step_wait := await step_wait_reason_after_approval(
+                        [descriptor],
+                        operator,
+                        target=target,
+                        connector_id=connector_id,
+                        params=params,
+                    )
+                )
             ):
                 _log.info("composite_child_keeps_own_approval_after_approval", op_id=op_id)
                 verdict, gate_reason = PermissionVerdict.NEEDS_APPROVAL, step_wait

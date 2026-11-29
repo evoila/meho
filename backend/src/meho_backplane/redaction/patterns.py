@@ -284,12 +284,11 @@ _PEM_PRIVATE_KEY = re.compile(
 # Kubeconfig: the giveaway is ``apiVersion: v1`` + ``kind: Config``
 # nearby in the same blob. We match the whole document by locking onto
 # the YAML preamble and then sweeping until the next blank line OR end
-# of string (whichever comes first). ``Config`` must end the word, so a
-# manifest of ``kind: ConfigMap`` is not a kubeconfig. Operators paste these into ticket
+# of string (whichever comes first). Operators paste these into ticket
 # bodies wholesale; redacting the file shell + leaving the structure is
 # pointless, so we redact the full match.
 _KUBECONFIG = re.compile(
-    r"apiVersion\s*:\s*v1\s*\n(?:.*\n){0,80}?kind\s*:\s*Config\b(?:\n(?:.*\n){0,200}?(?:\n|$))?",
+    r"apiVersion\s*:\s*v1\s*\n(?:.*\n){0,80}?kind\s*:\s*Config(?:\n(?:.*\n){0,200}?(?:\n|$))?",
     re.IGNORECASE,
 )
 

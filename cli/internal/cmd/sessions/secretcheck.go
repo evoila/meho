@@ -53,7 +53,7 @@ var (
 		{name: "pem_private_key", re: regexp.MustCompile(
 			`(?s)-----BEGIN (?:[A-Z0-9]+ +)*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9]+ +)*PRIVATE KEY-----|\z)`)},
 		{name: "kubeconfig", re: regexp.MustCompile(
-			`(?i)apiVersion\s*:\s*v1\s*\n(?:.*\n){0,80}?kind\s*:\s*Config\b(?:\n(?:.*\n){0,200}?(?:\n|$))?`)},
+			`(?i)apiVersion\s*:\s*v1\s*\n(?:.*\n){0,80}?kind\s*:\s*Config(?:\n(?:.*\n){0,200}?(?:\n|$))?`)},
 		{name: "authorization_header", re: regexp.MustCompile(
 			`(?i)authorization\s*:\s*[A-Za-z]+\s+` + valueChars + `+`)},
 		{name: "bearer_token", re: regexp.MustCompile(`(?i)\bbearer\s+` + valueChars + `{8,}`)},

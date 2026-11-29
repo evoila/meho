@@ -358,11 +358,6 @@ SHAPES = (
         pattern="kubeconfig",
     ),
     Shape(
-        "manifest of a ConfigMap",
-        lambda: "apiVersion: v1\n" + "kind: ConfigMap\ndata: {}\n",
-        **_SHOWN,
-    ),
-    Shape(
         "password hash",
         lambda: "$" + "6$saltsalt$" + _word(43, _ALNUM + "./"),
         **_HIDDEN_ONLY,

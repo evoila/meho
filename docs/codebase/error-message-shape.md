@@ -288,6 +288,38 @@ the envelope verbatim. Redaction runs first so a secret straddling
 the cap boundary cannot survive truncation as a cleartext fragment
 the patterns no longer match. See `docs/codebase/redaction.md`.
 
+**A refused input names the field and the kind of error, never the input.**
+One module builds every refusal of an input: `input_refusal.py`.
+
+- `refusal_text(exc)` makes one line from a pydantic or a JSON Schema
+  refusal: for each error the field path and the kind, for example
+  `port: Input should be a valid integer (int_type)` or
+  `port: type: integer or null (type)`.
+- `refusal_entries(errors)` makes the error list of a pydantic or FastAPI
+  refusal without `input`. The REST 422 body uses it, so the body keeps
+  its list of `loc`, `msg` and `type`.
+- The field path keeps at most 40 characters of each part and 120 in all
+  (`refusal_path`, `cut_key`), because a part can be a map key that the
+  caller sent.
+- A message stays only when the library builds it from the schema alone.
+  A custom check (`value_error`, `assertion_error`) and a tagged union
+  (`union_tag_invalid`) get the fixed text `the value is not valid`, because
+  their message can quote the value. A check whose message is fixed text
+  raises `FixedMessageError` (a `ValueError`); its message stays. The target
+  model checks (`targets/field_rules.py`, `targets/extras_limits.py`,
+  `targets/schemas.py`), the ticket id rule (`work_ref.py`), and some checks
+  of sensors, dashboards, schedules, broadcast overrides and service read
+  scopes do this.
+
+The users: the MCP tool input check (`mcp/handlers.py`), the REST 422 body
+(`api/request_validation.py`), the `invalid_params` entries of a call
+(`operations/_param_errors.py`), `result_connector_error`, the target
+operations, and every MCP tool, settings reader and catalog reader that
+turns a `ValidationError` into text. `str()` of a validation error is never
+used. A target operation that a service check refuses names the kind of
+error and the valid choices (`connectors/targets/ops.py`,
+`_http_exception_message`), not the sent product or `secret_ref`.
+
 **An operation that sends a secret keeps no vendor text (#4854).** Some
 operations send a secret: a licence key, a new password, a secret value.
 The vendor's error text can repeat it (for example "the license key
@@ -340,6 +372,17 @@ text from the error result, in one shared place.
   the target's secret) is the first use. The RKE2 connector marks the
   same case with `Rke2WriteOwnMessageError` (write operations) and
   `Rke2SnapshotNoSudoError` (snapshot operations).
+- **Own sentence of a 403.** `result_connector_http_403` also reads the
+  mark. When the raised `httpx.HTTPStatusError` has it and its class names
+  a fixed sentence in the class attribute `OWN_TEXT`, the `error` text is
+  `connector_http_403: ` plus that sentence, in place of the general 403
+  text, and the vendor's text follows after ` Upstream said: `. So the
+  sentence stays when the rule hides the vendor's text. The text of the
+  error itself is never used, because an HTTP error's text can hold the
+  request URL. A marked error without `OWN_TEXT` gets the general 403 text.
+  The `extras` and `error_code` are the same as for every 403. The Keycloak
+  connector uses it for a refused read of the managed realm
+  (`ManagedRealmReadRefusedError`).
 - **Retries are unchanged.** The rule works on the built result, not on
   the raised error. So the new login and one retry after HTTP 401, and
   the 403 and 429 results, work as before.
@@ -367,10 +410,64 @@ generic `connector_error` envelope then sets `extras.http_status` and
 as the httpx path. First user: `k8s.apply`'s `ApplyRejectedError`, raised
 when the Kubernetes API server rejects a server-side apply.
 
+**A redirect answer (3xx): the error text names host names only.** A 3xx
+answer that MEHO does not follow reaches `result_connector_error` as an
+`httpx.HTTPStatusError`. The address of the request and the `Location`
+address can both be the vendor's choice (after a followed redirect on the
+same origin), so `extras.exception_message` holds only the status code
+and the host names, for example `Redirect response 302 from
+vc.example.com to other.example.com, not followed.` A 3xx without a
+`Location` header says `with no Location header.` A host name that cannot
+be read is the fixed mark `<unparseable-location>`. `extras.http_status`
+holds the status code. The text comes from `redirect_status_text` in
+`connectors/_shared/log_host.py`. The Proxmox fingerprint uses it too, so
+the error text of `proxmox.about` names only host names when the ticket
+login gets a redirect. When httpx cannot read the `Location` address, the
+HTTP client raises an error of the exact class httpx raised, whose text
+holds the fixed sentence `MEHO could not read the address in the Location
+header`. Tests: `tests/test_connectors_http_redirect_answer.py`,
+`tests/test_connectors_proxmox_redirect_answer.py`.
+
+**A redirect answer (3xx): the vendor's text is not passed on.** For a 3xx
+other than a 304 that MEHO does not follow, `extras.upstream_message` is one
+fixed sentence,
+`REDIRECT_TEXT_WITHHELD` in `connectors/_shared/log_host.py`: "MEHO does
+not pass on the text of a redirect answer it does not follow." The answer
+has no `extras.upstream_fault`. The stored trace holds the same sentence as
+the `response_body` of the `vendor_call` span
+(`flight_recorder/capture.py`), so the answer, the audit row and the trace
+agree. A `304 Not Modified` asks for no redirect, so the fixed sentence does
+not stand for it: its `upstream_message`, its `upstream_fault` and its span
+`response_body` hold what the vendor sent, as for any other status. The
+check is `redirect_text_withheld` in `connectors/_shared/log_host.py`.
+Tests: `tests/test_connectors_http_redirect_304_and_reason_phrase.py`.
+
+**An error answer after a followed redirect: host name only.** MEHO
+follows a redirect on the same origin, and the next answer is an error
+that reaches `result_connector_error` (404, 429, 5xx). The address of that
+next request is the vendor's choice. So `extras.exception_message` holds
+only the status and the host name, for example `Client error '404 Not
+Found' from vc.example.com, after a redirect on the same host.` The text
+comes from `followed_redirect_status_text`. Its reason phrase is the fixed
+phrase of the status number from Python's `http.HTTPStatus`, not the one in
+the vendor's status line. A number that `http.HTTPStatus` does not know
+gives the number only, for example `Server error '599' from
+vc.example.com, after a redirect on the same host.` MEHO knows the redirect
+was followed from the mark `meho_first_request_url` in
+`response.extensions`. `extras.upstream_message` keeps the vendor's own
+error text. `proxmox.about` gives the same host-only text in
+`extras.exception_message`, after the name of the error type, when its
+ticket login, its `GET /version` or its `GET /nodes` follows a redirect.
+Tests: `tests/test_connectors_http_redirect_status_text.py`,
+`tests/test_connectors_http_redirect_304_and_reason_phrase.py`,
+`tests/test_connectors_proxmox_redirect_answer.py`
+(`test_about_after_a_followed_redirect_names_only_the_host`).
+
 **Structured vim fault: `extras.upstream_fault` (#3567).** When the
 upstream error body is a vim fault, the builders that read an upstream
-response (`result_connector_error` for an `httpx.HTTPStatusError`, the
-403 / 422 builders, and `result_connector_auth_failed`) also set
+response (`result_connector_error` for an `httpx.HTTPStatusError` (not
+for a 3xx answer other than a 304), the 403 / 422 builders, and
+`result_connector_auth_failed`) also set
 `extras.upstream_fault = {"type": ..., "faultstring": ...}`. The fault
 reaches the builders in one of three ways:
 

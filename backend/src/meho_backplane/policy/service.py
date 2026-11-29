@@ -44,6 +44,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import PolicyRevision, TenantPolicy
+from meho_backplane.policy.agent_rules_plan import agents_plan
 from meho_backplane.policy.bindings import routing_enabled, shipped_binding_documents
 from meho_backplane.policy.classification import (
     Classification,
@@ -56,7 +57,10 @@ from meho_backplane.policy.classification import (
     taxonomy_from_documents,
 )
 from meho_backplane.policy.document import (
+    MAX_POLICY_BYTES,
     POLICY_VERSION,
+    ParsedPolicy,
+    binding_meaning,
     canonical_sha256,
     document_of,
     file_sha256,
@@ -64,6 +68,13 @@ from meho_backplane.policy.document import (
     parse_policy_file,
 )
 from meho_backplane.policy.limits import limits_diff
+from meho_backplane.policy.risk_levels import (
+    ExactText,
+    exact_texts,
+    represent_exact_text,
+    risk_levels_mistakes,
+    stored_risk_levels,
+)
 from meho_backplane.policy.routing import category_routing_warnings
 from meho_backplane.policy.routing_floor import (
     floor_warnings,
@@ -79,13 +90,16 @@ __all__ = [
     "KEEP_REVISIONS",
     "NO_CHANGE",
     "POLICY_CHANGED",
+    "POLICY_TOO_LARGE_TO_EXPORT",
     "SMALL_TEAM_PROFILE",
     "PolicyApplyError",
+    "PolicyExportError",
     "PolicyPlan",
     "apply_policy",
     "build_plan",
     "builtin_install_document",
     "export_policy",
+    "install_limits_sha256",
     "list_history",
 ]
 
@@ -107,8 +121,20 @@ SMALL_TEAM_PROFILE: Final[str] = "small-team.yaml"
 _INSTALL_LOCK_ID: Final[uuid.UUID] = uuid.UUID(int=0)
 
 
+#: Why the export with the switch on wrote no file: the import could not read it.
+POLICY_TOO_LARGE_TO_EXPORT: Final[str] = (
+    f"The policy file would be larger than {MAX_POLICY_BYTES // 1024} KiB, the most the import "
+    "reads, so nothing is exported and no part is left out. Remove the risk-level edits you no "
+    "longer need, or shorten their reasons, then export again."
+)
+
+
 class PolicyApplyError(ValueError):
     """An approved import did not run; the message says why in one sentence."""
+
+
+class PolicyExportError(ValueError):
+    """The export wrote no file; the message says why."""
 
 
 @dataclass
@@ -157,6 +183,12 @@ async def _stored_document(
     if stored is not None:
         return stored.document
     return builtin_install_document() if scope == "install" else None
+
+
+async def install_limits_sha256(session: AsyncSession) -> str:
+    """The hash of the ``limits`` and ``classifications`` of the install's stored policy."""
+    document = await _stored_document(session, "install", None) or {}
+    return canonical_sha256({key: document.get(key) for key in ("limits", "classifications")})
 
 
 def _stored_name(scope: Scope, tenant_id: uuid.UUID | None) -> str:
@@ -283,7 +315,9 @@ def _bindings_diff(
         "changed": [
             {"before": old[k], "after": b}
             for k, b in new.items()
-            if k in old and normalise_document(old[k]) != normalise_document(b)
+            if k in old
+            and normalise_document(binding_meaning(old[k]))
+            != normalise_document(binding_meaning(b))
         ],
         "removed": [{"entry": b} for k, b in old.items() if k not in new],
     }
@@ -399,10 +433,16 @@ async def build_plan(
     """Check *content* for *scope* and work out what it would change. Writes nothing.
 
     *custom_policy* says whether the ``CUSTOM_POLICY`` switch is on. With
-    it off, a file that holds ``limits`` is refused, and the stored
-    ``limits`` part is ignored: the diff has no ``limits`` section, a file
-    that equals the stored policy apart from that part is "No change.",
-    and the planned document keeps the stored part as it is.
+    it off, a file that holds ``limits`` or ``agents`` is refused, and the
+    stored parts are ignored: the diff has no ``limits`` or ``agents``
+    section, a file that equals the stored policy apart from those parts
+    is "No change.", and the planned document keeps the stored parts as
+    they are. With it on, the diff also shows the personal agent rules
+    (:func:`~meho_backplane.policy.agent_rules_plan.agents_plan`), and a
+    ``risk_levels`` part that is not exactly the stored risk-level edits is
+    a mistake (:func:`~meho_backplane.policy.risk_levels.risk_levels_mistakes`),
+    named next to the mistakes of the other parts. The planned document
+    never holds that part: the import changes no edit.
     """
     before = await _stored_document(session, scope, tenant_id)
     plan = PolicyPlan(
@@ -411,9 +451,12 @@ async def build_plan(
         file_sha256=file_sha256(content),
         based_on=canonical_sha256(before),
     )
-    parsed = parse_policy_file(content)
+    parsed = parse_policy_file(content, custom_policy=custom_policy, read_risk_levels=custom_policy)
+    part_mistakes = (
+        await _part_mistakes(session, content, parsed, scope, tenant_id) if custom_policy else []
+    )
     if parsed.model is None:
-        plan.mistakes = parsed.mistakes
+        plan.mistakes = parsed.mistakes + part_mistakes
         return plan
     document = document_of(parsed.model)
     plan.warnings.extend(category_routing_warnings(document.get("routing") or []))
@@ -435,6 +478,7 @@ async def build_plan(
         )
     except ValueError as exc:
         plan.mistakes = [f"The install's stored policy is not valid: {exc} Import it again first."]
+    plan.mistakes += part_mistakes
     if plan.mistakes:
         return plan
     if scope == "tenant":
@@ -448,8 +492,7 @@ async def build_plan(
         notes=plan.warnings,
         name=_stored_name(scope, tenant_id),
     )
-    if not custom_policy and before is not None and "limits" in before:
-        document["limits"] = before["limits"]
+    _keep_switched_parts(document, before, custom_policy=custom_policy)
     plan.document = document
     plan.no_change = canonical_sha256(document) == plan.based_on
     plan.diff = _build_diff(
@@ -464,7 +507,30 @@ async def build_plan(
     if scope == "install" and routing_enabled():
         plan.diff["routing_floor"] = await tenants_wider(session, document)
         plan.warnings.extend(floor_warnings(plan.diff["routing_floor"]))
+    sections, warnings = await agents_plan(
+        session,
+        scope=scope,
+        tenant_id=tenant_id,
+        before=before,
+        document=document,
+        install_document=install_document,
+        sides=((old_side.entries, old_side.taxonomy), (new_side.entries, new_side.taxonomy)),
+        custom_policy=custom_policy,
+    )
+    plan.diff.update(sections)
+    plan.warnings.extend(warnings)
     return plan
+
+
+def _keep_switched_parts(
+    document: dict[str, Any], before: dict[str, Any] | None, *, custom_policy: bool
+) -> None:
+    """With the switch off, keep the stored ``limits`` and ``agents`` parts as they are."""
+    if custom_policy or before is None:
+        return
+    for key in ("limits", "agents"):
+        if key in before:
+            document[key] = before[key]
 
 
 def _summary(diff: dict[str, Any]) -> dict[str, int]:
@@ -477,6 +543,7 @@ def _summary(diff: dict[str, Any]) -> dict[str, int]:
             "routing",
             "bindings",
             "limits",
+            "agents",
         )
         if section in diff
         for kind in ("added", "changed", "removed")
@@ -576,11 +643,31 @@ class _NoAliasDumper(yaml.SafeDumper):  # type: ignore[misc]  # yaml has no stub
         return True
 
 
+_NoAliasDumper.add_representer(ExactText, represent_exact_text)
+
+
 def _dump(value: Any) -> str:
     text: str = yaml.dump(
         value, Dumper=_NoAliasDumper, sort_keys=False, allow_unicode=True, default_flow_style=False
     )
     return text
+
+
+async def _part_mistakes(
+    session: AsyncSession,
+    content: bytes,
+    parsed: ParsedPolicy,
+    scope: Scope,
+    tenant_id: uuid.UUID | None,
+) -> list[str]:
+    """The mistakes of the ``risk_levels`` part, also when another part has a mistake."""
+    return await risk_levels_mistakes(
+        session,
+        content=content,
+        in_file=parsed.risk_levels_in_file,
+        scope=scope,
+        tenant_id=tenant_id,
+    )
 
 
 async def _no_effect_notes(
@@ -625,9 +712,16 @@ async def export_policy(
 ) -> str:
     """The stored policy of *scope* as a ``policy: v1`` file (see :func:`_stored_document`).
 
-    The file holds the stored ``limits`` part only when *custom_policy*
-    says the ``CUSTOM_POLICY`` switch is on; with it off, the exported file
-    imports again.
+    The file holds the stored ``limits`` and ``agents`` parts, and the
+    ``risk_levels`` part with the risk-level edits of *scope*
+    (:func:`~meho_backplane.policy.risk_levels.stored_risk_levels`), only
+    when *custom_policy* says the ``CUSTOM_POLICY`` switch is on; with it
+    off, the exported file imports again. The file has no ``risk_levels``
+    part when *scope* has no risk-level edit. Each text of the part reads
+    back exactly as stored (:func:`~meho_backplane.policy.risk_levels.exact_texts`).
+    With the switch on, a file larger than the import reads raises
+    :class:`PolicyExportError` instead (:data:`POLICY_TOO_LARGE_TO_EXPORT`).
+    The export only reads.
 
     In a tenant's file, each part of an entry that tries to set back an
     "always wait" or a risk level of the install's policy gets a
@@ -637,9 +731,11 @@ async def export_policy(
     wider:`` comment: the install's routing is a floor.
 
     A tenant's file holds its stored bindings. When it has none and the
-    ``POLICY_APPROVER_ROUTING`` switch is on, it holds the shipped bindings
-    (:func:`~meho_backplane.policy.bindings.shipped_binding_documents`),
-    the ones that are in effect.
+    ``POLICY_APPROVER_ROUTING`` switch is on, it shows the shipped bindings
+    (:func:`~meho_backplane.policy.bindings.shipped_binding_documents`), the
+    ones that are in force, as a comment where the ``bindings`` part would
+    be (:func:`_shipped_bindings_note`). So the file imports again with
+    "No change." and stores no binding.
     """
     document = normalise_document(await _stored_document(session, scope, tenant_id))
     head: dict[str, Any] = {"policy": POLICY_VERSION}
@@ -647,11 +743,19 @@ async def export_policy(
         if key in document:
             head[key] = document[key]
     routes = list(document.get("routing") or [])
-    bindings: dict[str, Any] = {}
+    end: dict[str, Any] = {}
+    shipped: list[dict[str, Any]] = []
     if document.get("bindings"):
-        bindings["bindings"] = list(document["bindings"])
+        end["bindings"] = list(document["bindings"])
     elif scope == "tenant" and routing_enabled():
-        bindings["bindings"] = shipped_binding_documents(get_settings())
+        shipped = shipped_binding_documents(get_settings())
+    if custom_policy and document.get("agents"):
+        end["agents"] = document["agents"]
+    edits = (
+        await stored_risk_levels(session, scope=scope, tenant_id=tenant_id) if custom_policy else []
+    )
+    if edits:
+        end["risk_levels"] = exact_texts(edits)
     entries = list(document.get("classifications") or [])
     route_notes = (
         tenant_wider_notes(document, await _stored_document(session, "install", None))
@@ -660,15 +764,49 @@ async def export_policy(
     )
     if not entries and not route_notes:
         tail = {"routing": routes} if routes else {}
-        return _dump({**head, "classifications": [], **tail, **bindings})
-    notes = await _no_effect_notes(session, tenant_id, entries) if scope == "tenant" else {}
-    parts = [_dump(head)]
-    parts.append(_noted("classifications", entries, notes, "Has no effect"))
-    if routes:
-        parts.append(_noted("routing", routes, route_notes, "Has no effect where wider"))
-    if bindings:
-        parts.append(_dump(bindings))
-    return "".join(parts)
+        body = _dump({**head, "classifications": [], **tail})
+    else:
+        notes = await _no_effect_notes(session, tenant_id, entries) if scope == "tenant" else {}
+        body = _dump(head) + _noted("classifications", entries, notes, "Has no effect")
+        if routes:
+            body += _noted("routing", routes, route_notes, "Has no effect where wider")
+    rest = _dump(end) if end else ""
+    if custom_policy and _room(body, rest) < 0:
+        raise PolicyExportError(POLICY_TOO_LARGE_TO_EXPORT)
+    return body + _shipped_bindings_note(shipped, room=_room(body, rest)) + rest
+
+
+def _room(*parts: str) -> int:
+    """How many bytes the import still accepts next to *parts*."""
+    return MAX_POLICY_BYTES - sum(len(part.encode()) for part in parts)
+
+
+def _shipped_bindings_note(shipped: list[dict[str, Any]], *, room: int) -> str:
+    """The shipped bindings *shipped* as a comment block, or ``""`` when there are none.
+
+    The import reads no comment, so the file stores no binding and the
+    tenant keeps the shipped bindings. When the block needs more than
+    *room* bytes, the file would be too large to import again; then a
+    short list names the shipped groups and their kinds, one per line,
+    written like the full block. When even that list does not fit, the file
+    has no note: it must import again.
+    """
+    if not shipped:
+        return ""
+    lines = [
+        "No bindings are stored for this tenant, so these shipped bindings are in force.",
+        'To store them as your own, remove the "# " at the start of the lines below.',
+        *_dump({"bindings": shipped}).splitlines(),
+    ]
+    full = "".join(f"# {line}\n" for line in lines)
+    if len(full.encode()) <= room:
+        return full
+    groups = _dump([f"{b['match']['group']} ({b['kind']})" for b in shipped]).splitlines()
+    short = "".join(
+        f"# {line}\n"
+        for line in ["No bindings are stored for this tenant. Shipped bindings in force:", *groups]
+    )
+    return short if len(short.encode()) <= room else ""
 
 
 def _noted(key: str, items: list[Any], notes: dict[int, list[str]], label: str) -> str:

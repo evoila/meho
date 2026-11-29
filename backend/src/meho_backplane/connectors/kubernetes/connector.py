@@ -62,7 +62,7 @@ from typing import Any
 
 import httpx
 import structlog
-from kubernetes_asyncio import client, config
+from kubernetes_asyncio import client
 from kubernetes_asyncio.stream.ws_client import WsApiClient
 
 from meho_backplane.auth.operator import Operator
@@ -94,6 +94,10 @@ from meho_backplane.connectors.kubernetes.kubeconfig import (
     KubernetesTargetLike,
     WcpSsoCredential,
     load_kubernetes_credential,
+)
+from meho_backplane.connectors.kubernetes.kubeconfig_schema import (
+    load_passive_kubeconfig,
+    new_passive_api_client,
 )
 from meho_backplane.connectors.kubernetes.ops import KUBERNETES_OPS
 from meho_backplane.connectors.kubernetes.ops_core import (
@@ -2014,6 +2018,8 @@ class KubernetesConnector(Connector):
                 tags=list(op.tags),
                 safety_level=op.safety_level,
                 requires_approval=op.requires_approval,
+                hard_to_undo=op.hard_to_undo,
+                changes_rights=op.changes_rights,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(
@@ -2092,6 +2098,7 @@ class KubernetesConnector(Connector):
         from meho_backplane.db.models import EndpointDescriptor
         from meho_backplane.operations._errors import (
             result_connector_error,
+            result_if_left_out,
             result_invalid_params,
             result_unknown_op,
         )
@@ -2099,6 +2106,7 @@ class KubernetesConnector(Connector):
             import_handler,
             is_unbound_method,
         )
+        from meho_backplane.operations._left_out import left_out_row_clause
         from meho_backplane.operations._lookup import count_known_ops
         from meho_backplane.operations._validate import validate_params
 
@@ -2122,11 +2130,21 @@ class KubernetesConnector(Connector):
                     EndpointDescriptor.impl_id == self.impl_id,
                     EndpointDescriptor.op_id == op_id,
                     EndpointDescriptor.is_enabled.is_(True),
+                    left_out_row_clause(),
                 )
             )
             descriptor = result.scalar_one_or_none()
 
         if descriptor is None:
+            left_out = result_if_left_out(
+                product=self.product,
+                version=self.version,
+                impl_id=self.impl_id,
+                op_id=op_id,
+                duration_ms=_elapsed(),
+            )
+            if left_out is not None:
+                return left_out
             known_op_count = await count_known_ops(
                 tenant_id=None,  # operator-less chassis path: global rows only
                 product=self.product,
@@ -2277,7 +2295,7 @@ class KubernetesConnector(Connector):
                     configuration=await self._wcp_configuration(target, credential)
                 )
             else:
-                api_client = await config.new_client_from_config_dict(
+                api_client = await new_passive_api_client(
                     _kubeconfig_dialing_target(credential.config, target)
                 )
             try:
@@ -2360,7 +2378,6 @@ class KubernetesConnector(Connector):
         # Local import: pulled only on the exec path so the read-only
         # ops don't drag the stream sub-package into every import.
         from kubernetes_asyncio.client.configuration import Configuration
-        from kubernetes_asyncio.config import load_kube_config_from_dict
 
         key = self._cache_key(target)
         async with self._lock:
@@ -2377,9 +2394,8 @@ class KubernetesConnector(Connector):
                 ws_config = await self._wcp_configuration(target, credential)
             else:
                 ws_config = type.__call__(Configuration)
-                await load_kube_config_from_dict(
-                    config_dict=_kubeconfig_dialing_target(credential.config, target),
-                    client_configuration=ws_config,
+                await load_passive_kubeconfig(
+                    _kubeconfig_dialing_target(credential.config, target), ws_config
                 )
             ws_client = WsApiClient(configuration=ws_config)
             try:

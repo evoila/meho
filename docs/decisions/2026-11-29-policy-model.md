@@ -1,0 +1,348 @@
+# The policy model of release 0.50: declared attributes, one rule table, one approve rule (decision)
+
+**Status:** Proposed, waits for the owner's word. The project owner decided these points on 28 and 29 November 2026. This record becomes the decision when the owner merges its pull request.
+**Date:** 2026-11-29
+**Initiatives:** [#7283](https://github.com/evoila/meho/issues/7283) (operations declare their attributes), [#7321](https://github.com/evoila/meho/issues/7321) (one decision for every call), [#7322](https://github.com/evoila/meho/issues/7322) (prove that the build equals the plan).
+**Replaces:** [2026-11-25-custom-policy-model.md](2026-11-25-custom-policy-model.md) and [sandbox-mode.md](sandbox-mode.md). **Changes:** [approval-groups-and-self-approval.md](approval-groups-and-self-approval.md), [2026-11-18-four-default-roles.md](2026-11-18-four-default-roles.md) and three more records. See "This record replaces" below.
+
+Most of this record is not built yet. Where it says "MEHO will", the code does not do it today.
+
+## The decision in short
+
+- **Each operation declares nine facts about itself, its attributes.** One rule table turns them into the risk level. MEHO never guesses from a name or an HTTP verb.
+- **The policy reads only the risk level.** Two things decide a call: the risk level and who calls.
+- **Every install starts with one default policy,** a grid of risk level by caller. An admin can change the middle cells.
+- **One hard limit:** a `destructive` operation always waits for a person, and only an Admin approves it.
+- **Only a person approves.** An agent never approves. There is no path for an agent to approve through MCP.
+- **One approve rule:** an Operator approves up to `dangerous`, an Admin also `destructive`. No special cases.
+- **A multi-step operation is one construct,** with one level and one approval.
+- **Signing in is not approving.** Later, an approval can ask for a signature: one touch for one request. It is off by default.
+- **One test mode, `YOLO_MODE`,** for test installs. It replaces sandbox mode.
+- **No switch** between the old model and the new one. The new model is the only one.
+- **Release 0.50 holds the core.** Approval chains, signatures, the connector wizard and the policy tables in the console come after it.
+
+## Why
+
+The model of today grew rule by rule. Three things made it hard to understand and to trust:
+
+- **Guessed classes.** MEHO guesses from an operation's name or HTTP verb whether it reads, changes or deletes. A guess can be wrong in both directions.
+- **Special rules.** Many fixed rules look at single facts: "a credential waits", "a change of rights waits", "a delete waits", "an Admin's own change of rights runs at once". Next to them sit special cases for "my own change" and a "safe write" exception. Different ways into MEHO can give different answers for the same operation: a step of a multi-step operation can refuse a call while its preview says "needs approval".
+- **A switch.** The planned custom policy model would ship behind a switch, `CUSTOM_POLICY`. So two models would live side by side, and every rule would need two answers.
+
+The new model has one source of truth for the level, one grid, one approve rule and one floor.
+
+## Words used
+
+- **Risk level:** how risky an operation is: `safe`, `caution`, `dangerous` or `destructive`.
+- **Attribute:** a declared fact about what a call does, for example "it changes rights". The coder writes it, or a person confirms it.
+- **Typed operation:** an operation written in Python. The coder declares its attributes by hand.
+- **Imported operation:** an operation that comes from an API description file, for example an OpenAPI file.
+- **Multi-step operation:** one operation that runs several operations as steps (the code calls it a composite).
+- **Person:** a human who signed in to the web console.
+- **Personal agent:** a tool that uses a person's own login, for example an AI assistant, a script or the `meho` command line. It never does more than that person may do.
+- **Service agent:** an identity made for a machine. It has its own grants and runs with no person watching.
+- **Tenant:** one customer's own area in MEHO.
+- **Fixed rule:** a rule in the code that no admin and no setting can change.
+- **Outer limit:** how far a tenant may loosen its policy. The platform admin sets it.
+- **Fresh sign-in:** the person signed in again a short time before the action.
+- **Signature:** one touch with a passkey (fingerprint, face or a security key) that approves one waiting request.
+- **Install variable:** a value set when MEHO starts, by the person who runs the install.
+- **Dangerous setting:** a setting that can change who may do what, or what a call may do.
+- **Audit row:** the record MEHO writes for each call.
+
+## The decisions
+
+### 1. Operations declare attributes
+
+- Every operation carries declared attributes. The coder writes them. Nothing is guessed from a name or an HTTP verb.
+- **Attributes have one job: they give the risk level.** The policy reads only the risk level, never an attribute. Who may run what, what waits and who approves all follow from the level.
+
+**The nine attributes:**
+
+| Attribute | The coder's test | Example |
+|---|---|---|
+| Effect: read or change | "Read": with any input, the call changes nothing in the target system and nothing stored in MEHO. Anything else is "change". | `vault.kv.list` is a read. `rke2.etcd-snapshot.save` is a change: it writes a file. |
+| Credential | "Read": the answer can hold a secret value. "Make": the call makes a new credential and returns it. "Store": it sets or stores a password, key, token or certificate. "Use": the request carries a secret but stores none. | `k8s.secret.read_to_ref` is "read". `vault.kv.list` has none: it returns key names only. |
+| Changes rights | The call changes who or what may reach or use something in the target: a login, a group or role, an access list, a firewall rule. | `freeipa.sudorule.create` yes. `bind9.record.add` no. |
+| Address from the caller | A parameter is a host or a web address that MEHO or the target then connects to. | `pfsense.diag.ping` yes. `vault.kv.read` no: it uses the stored target. |
+| Cannot be undone | No later call of the same connector brings back the same thing, with nothing lost. For every delete the coder must answer this with yes or no. A missing answer counts as yes. | An overwrite of a value that keeps no copy of the old one: yes. A change of one setting that can be set back: no. |
+| Runs code the caller gives | A parameter is code, a command or a query that the target runs as given. | `linux.script.run`, `k8s.exec` yes. A call that only picks from fixed actions: no. |
+| Turns off a safeguard | The call turns off or weakens a check that protects the system or records what happens: logging, audit, backup, a lock, a password rule. | Turning off versioning of a storage bucket; setting the account lockout to zero. |
+| Interrupts service | The call stops, restarts or moves running work, so users lose service for a while. A later call brings it back. | `winsrv.power.reboot`, `hyperv.power.stop` yes. |
+| Deletes | The call removes an object, an entry or a membership, in the target or in MEHO. | `mssql.databases.drop`: deletes, cannot be undone: `destructive`. `keycloak.group.member.remove`: deletes, can be undone: `dangerous`. |
+
+"Deletes" and "cannot be undone" are two attributes, because some deletes can be undone. A stop is not "cannot be undone": a start brings it back.
+
+**The rule table: attributes to risk level.**
+
+| If the operation | Lowest risk level |
+|---|---|
+| only reads, and no other rule fits | `safe` |
+| reads, and the answer can hold a secret value | `dangerous` |
+| changes something | `caution` |
+| makes, stores or uses a credential | `dangerous` |
+| changes rights | `dangerous` |
+| connects to an address the caller gives | `dangerous` |
+| cannot be undone (an overwrite, a wipe, a delete that loses data) | `destructive` |
+| runs code the caller gives | `dangerous` |
+| turns off a safeguard | `dangerous` |
+| interrupts service | `dangerous` |
+| deletes (for example: takes a member out of a group) | `dangerous` |
+
+- The highest rule that fits wins.
+- The coder may set a higher level, with a written reason. Never a lower one.
+- A missing attribute counts as the strictest case.
+- An attribute never depends on a parameter of the call. Attributes are set when the operation is written; parameters are known only when the call runs. An operation whose effect depends on a parameter is split into two operations, each with one level. Example: a sync, and a sync with "prune".
+- Keep the number of attributes as low as possible. A new one comes only when a case truly does not fit the existing ones.
+
+**Nine rules that sharpen the tests:**
+
+1. "Cannot be undone" only when something that existed is lost: data, a key, a state. A call that only adds a record, a file or a check run is a normal change. A power-off is "interrupts service".
+2. The login MEHO always uses for a target (an SSH login, a sudo password, a session token) is not "uses a credential". Only a credential that is a parameter or the subject of the call counts.
+3. A read is "a read that can hold a secret" by what a returned field means. Hiding fields by a list of names counts as safe only for a fixed set of fields. Plain log or comment text does not count.
+4. A pure read query stays a read, so it stays `safe`: metrics, a log search, or a SQL read that the connector checks is read-only.
+5. Overwriting a password or a key that cannot be read back is "cannot be undone", so `destructive`.
+6. A way back that needs several calls still counts as "can be undone", when MEHO has an operation for every step.
+7. A way back that is refused only in a special case still counts as "can be undone": only for a time, or only above a size limit. It is "cannot be undone" only when the call can make a state from which no operation leads back.
+8. An operation that can cut MEHO's own way into the target is "cannot be undone", so `destructive`. Example: stopping the SSH service on a host that MEHO reaches by SSH.
+9. A level that an operation has today only as the default of all multi-step operations needs no doubt mark when the attributes give a lower level.
+
+**Cases that need no attribute of their own:** an overwrite of live state, and a delete that takes child objects with it, are "cannot be undone" (the preview lists the children). Cutting access is "changes rights". Sending data to a place the caller names is "address from the caller"; data sent to a fixed place stays `caution`. Wide scope and cost need no attribute; an order is a change, so at least `caution`.
+
+**The double check:**
+
+- When an operation registers, a missing attribute or a level below the table stops it. CI fails.
+- A guard test fails when a decision reads a name, an HTTP verb or a name pattern.
+- Imported operations never run without approval until a person confirms them (decision 9).
+- Every pull request that changes a level lists the operation and the rule that moved it. Every pull request that sets "cannot be undone: no" on a delete names the operation.
+
+The risk level of an operation is one truth. The operations whose level changes move in release 0.50.
+
+### 2. The default policy
+
+Two things decide a call: the risk level of the operation and who calls. Every install starts with this grid.
+
+| Risk level | Person (web console) | Personal agent | Service agent |
+|---|---|---|---|
+| `safe` | runs | runs | runs |
+| `caution` | runs | set by the admin; default: waits for a person | set by the admin; default: waits for a person |
+| `dangerous` | waits | set by the admin; default: waits for a person | set by the admin; default: waits for a person |
+| `destructive` | waits | waits (fixed rule) | waits (fixed rule) |
+
+- What is `safe`, every caller may run. This includes agents.
+- Custom policy becomes the standard way of working. It ships with no switch.
+- Refusals come from the role, not from this grid. For example, a Reader may not run a change.
+- An admin's rule can never go past the outer limit or the fixed rules.
+- Every call writes an audit row. The row names the rule that let the call run.
+
+### 3. The fixed rules: the floor
+
+The fixed rules look only at the risk level. They never look at an attribute. No admin, no tenant and no setting can go below them.
+
+- A `destructive` operation always waits for a person, for every caller. Only an Admin approves it. It needs a preview first. This is the one hard limit.
+- Only a person approves. An agent never approves, and there is no path for an agent to approve through MCP. The one named exception is test mode `YOLO_MODE` (decision 8).
+- `dangerous` is not a hard limit. It waits by default, and an admin may let agents run it at once, inside the outer limit.
+
+These rules are no longer fixed rules: "a credential waits", "a change of rights waits", "an address from the caller waits", "a delete waits", "only an Admin approves a change of rights" and "an Admin's own change of rights runs at once in the web console". The attributes give the level, and the level and the approve rule decide.
+
+### 4. Who approves
+
+One rule. No special cases.
+
+| Role | `caution` | `dangerous` | `destructive` |
+|---|---|---|---|
+| Reader | no | no | no |
+| Operator | yes | yes | no |
+| Admin | yes | yes | yes |
+| Platform Admin | yes | yes | yes |
+
+- This is the default for every install. A `safe` call never waits, so it needs no row.
+- "Yes" covers your own request and the request of any agent.
+- Admins can make it stricter: a tenant admin for one tenant, the platform admin for the whole install.
+- A Reader never approves. An agent never approves.
+- A person approves with a click. Where the install asks for it, the person also signs (decision 7).
+- Rules that name who must approve may come in release 0.51.
+
+**Approval chains (release 0.51).** A multi-step run can touch the network and the storage, and maybe no single person may approve both. Then MEHO asks for more approvals, one after another, until every step is covered by a person who may approve it. The policy works out the chain; nobody writes chains down. One person who may approve all steps is enough.
+
+### 5. Multi-step operations and one decision for every call
+
+- A multi-step operation becomes one official construct in MEHO.
+- Its risk level is the level of its highest step.
+- A person approves once, for the whole operation.
+- The approval covers exactly the steps the person was shown. Nothing more.
+- Every way a call comes in goes through one decision and gets the same answer: a single call, a step of a multi-step run, a child call, a preview, and a run after approval.
+- The wait before a secret value is shown, and the role check when a run goes on after approval, become the level alone. Separate checks for a step and for a child call go away.
+
+### 6. What an admin can change
+
+There are three layers. Each one allows less than the layer around it.
+
+1. **The fixed rules,** in the code. Nobody changes them.
+2. **The install policy,** set by the platform admin for the whole install. It starts with the default policy and the approve rule. It sets the outer limit for tenants.
+3. **The tenant policy,** set by a tenant admin for one tenant. It can:
+   - make anything stricter, at any time;
+   - raise a risk level;
+   - lower a level, only with a reason and a fresh sign-in, and only inside the outer limit;
+   - set rules for agents: what runs at once.
+
+- Lowering a level writes an audit row that names the rule.
+- Each person keeps exactly one of the four default roles. Custom roles come on top, after release 0.50.
+- The policy pages show the policy as tables: the grid of decision 2 and the approve table of decision 4. Each cell shows its value, and whether it is the default, set by the platform admin or set by the tenant. Cells that the fixed rules hold show as locked. A change is made in the table itself.
+
+### 7. Sign-in and signature
+
+Signing in and approving are two things. The product says so in its words and screens.
+
+| | Sign-in | Signature |
+|---|---|---|
+| What it is for | It gets you into MEHO. | It approves one waiting request. |
+| How | Your normal login. | One touch: fingerprint, face or a security key (a passkey). |
+| How often | Once, when you start work. | Once for each request that needs it. |
+| What it covers | Your session. | Only that exact request. It cannot be used for another one. |
+
+- A signature is one touch for one request. It is bound to that exact request.
+- Nothing needs a signature by default. The platform admin turns signatures on and picks the levels.
+- Whether an approval needs a signature is set on the running system, inside MEHO. It is not an install variable, and it needs no restart.
+- When the install has signatures off, a tenant admin cannot turn them on. After the platform admin turned them on, a tenant admin may add levels for their own tenant.
+- A person with no passkey signs with a one-time code. No password is asked for the signature.
+- On the command line, the approval hands over to the browser or the phone for the touch.
+- Only a person signs. An agent, a service login or a runner never does.
+- Approving from the command line stays: `meho approvals approve` opens a browser sign-in by a person.
+- A reject gets the same fresh sign-in as an approve, on the command line and in the REST API. Today a reject needs none.
+- For approvals, "your sign-in is too old, please sign in again" goes away. The separate freshness times for approvals go away too.
+- **Dangerous settings keep a fresh sign-in, not a signature:** turn approval off, lower a risk level, remove a block on your own login, an Admin's own change of rights or of the policy. A signature is only for approving a waiting request.
+- The rules of the sign-in itself (session length, a second factor at sign-in) are set in MEHO, in the platform policy. Only a platform admin sets them, with a fresh sign-in.
+
+### 8. Test mode `YOLO_MODE`
+
+For test installs. It replaces sandbox mode: one switch for this kind of install.
+
+- One install variable for the whole install, named `YOLO_MODE`. Off by default.
+- It is set when MEHO starts, by the person who runs the install. Nobody turns it on with a click, also not a platform admin. An agent cannot turn it on or off. The policy page only shows that it is on.
+- With it on, a named robot login may approve waiting calls in the web console, by rules. This is the one named exception to "only a person approves".
+- There is no path for an agent to approve through MCP, and the product gets no new approve path.
+- It turns off the signature and the fresh sign-in for that robot login.
+- An agent may do anything its person may do in MEHO, settings included. It never goes past what its person may do: a Reader's agent still may not run a change.
+- Test mode does not skip the fresh sign-in for dangerous settings. An agent cannot sign in again, so these settings stay with a person.
+- It covers everything: credentials, rights, the policy, deletes, `destructive`, and addresses the caller gives. The call still waits for the robot login's approval.
+- Every other rule holds. Refusals from the role stay.
+- When it is on: a red banner in the web console, and warnings in the command line and MCP. The audit row names the test-mode rule.
+
+### 9. Imported operations
+
+- The HTTP verb never decides. It may only fill in a first suggestion.
+- A person declares the attributes of an imported operation.
+- In release 0.50, an imported operation that nobody confirmed never runs without approval. A person confirms the operations per group.
+- Today an imported operation is stored switched off, its level comes from the verb and the name, and one click switches on all reads by verb. This goes away.
+
+**The connector wizard (release 0.51).** Imports become part of a connector wizard. The person starts in one of two ways: choose a connector from a connector package, or upload an OpenAPI file. Then they go step by step:
+
+1. The connector: how it signs in to the target, its credentials, and the rest of its setup.
+2. Each operation of an uploaded file: its attributes, declared by the person. The wizard also checks what is missing: a description, the inputs, the outputs, other metadata.
+
+- A connector from a package comes with declared attributes. The wizard shows them read-only.
+- Only operations from an uploaded file need a person to declare each one.
+- An operation the person has not finished in the wizard cannot run.
+
+### 10. Knowledge writes wait for an Admin
+
+- Every write or change of a knowledge entry waits for an Admin. The Admin first sees a preview of the article.
+- This is a default rule in the platform policy. A platform admin can change who approves. The risk level stays what the attributes give.
+- The secret check runs first. A known secret shape is refused at once, so it never lands in the stored approval request.
+- Memory writes and broadcast texts get the secret check only. They do not wait for approval.
+
+### 11. Where some settings live
+
+These points of the settings map are decided. The rest of the map is not (see "Not decided here").
+
+- **The general rule:** nothing an admin must change in daily work is an install variable.
+- The sign-in rules live in the platform policy: the session lengths (`UI_SESSION_SLIDING_EXTENSION_SECONDS`, `UI_SESSION_ABSOLUTE_LIFETIME_SECONDS`) and a second factor at sign-in.
+- Whether an approval needs a signature, and for which levels, is set on the running system. A tenant adds levels only after the platform admin turned signatures on.
+- These move into the platform policy: the longest time a request may wait (`APPROVAL_DEFAULT_TTL_SECONDS`), the freshness time for dangerous settings (`PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`) and the passkey touch (`APPROVAL_PRESENCE_TOUCH_VALID_SECONDS`).
+- Test mode `YOLO_MODE` is an install variable. The login clients for approvals (`KEYCLOAK_CLI_APPROVE_CLIENT_ID`, `UI_KEYCLOAK_APPROVE_CLIENT_ID`) stay install variables.
+- These go away:
+  - the policy switches `CUSTOM_POLICY`, `POLICY_CLASSIFICATION`, `POLICY_APPROVER_ROUTING` and `POLICY_ENGINE_SHADOW`: the new model has no switch;
+  - sandbox mode and its settings `MEHO_SANDBOX_MODE`, `MEHO_SANDBOX_MODE_CONFIRM` and `MEHO_SANDBOX_DELETE_GRANTS_FROM_API`: test mode replaces them;
+  - the approval sign-in level `APPROVAL_SIGN_IN_LEVEL` and the approval freshness time `FRESH_SIGN_IN_MAX_AGE_SECONDS`: the signature replaces them.
+
+### 12. No switch, and the releases
+
+- **No switch** between the old hard-coded policy model and the new one. The new model is the only one.
+- **Release 0.49.0** is an interim release. It holds the new attribute fields, but not the new policy model.
+- **Release 0.50** holds the core: declared attributes, the new levels, the default policy, the one approve rule, no switch, and test mode `YOLO_MODE`.
+- **Release 0.51** brings approval chains, signatures, the connector wizard and the policy tables in the console.
+- **After release 0.50:** custom roles, and lowering a level by an admin.
+
+## What goes away
+
+- **The guessed class.** MEHO no longer guesses read, change or delete from a name or an HTTP verb.
+- **The delete sign by name.** A delete is declared. It is `dangerous`, or `destructive` when it cannot be undone.
+- **The read and write split by guess.** "Read" or "change" is a declared attribute.
+- **The token rule.** Today a token runs only `safe` at once. Then the default policy decides.
+- **The "my own change" special cases.** Then the one approve rule holds.
+- **The "safe write" exception.** The six safe writes become `caution`.
+- **Rules that read an attribute.** The attribute gives the level, and the level decides.
+- **Separate checks for a step and for a child call.** A multi-step operation is one construct with one level.
+
+## Where the plan is kept as data, and how it is proven
+
+- **The data file.** The plan's tables (the attributes, the rule table, the default grid, the approve table and the fixed rules) are kept as one data file, `backend/tests/policy_plan/plan_tables.yaml` ([#7323](https://github.com/evoila/meho/issues/7323)). The docs and the tests read it. When the plan changes, the data file changes with it, in a pull request.
+- **The proof.** [#7322](https://github.com/evoila/meho/issues/7322) proves that the build equals the plan:
+  - [#7329](https://github.com/evoila/meho/issues/7329) makes every call get the new model's answer. Its cell tests check every cell of the grid, for every kind of caller and every way in.
+  - [#7357](https://github.com/evoila/meho/issues/7357) generates end-to-end test cases from the data file and runs them against a test install.
+
+## This record replaces
+
+The older records keep their text. Each one should get one status line at the top that points here. That line is not part of this pull request.
+
+### [2026-11-25-custom-policy-model.md](2026-11-25-custom-policy-model.md): replaced
+
+- **Still holds:** two sides (identities and operations with a risk level); three kinds of caller (person, personal agent, service agent); two layers with an outer limit; lowering a level needs a reason and a fresh sign-in; an agent never approves; `destructive` always waits; approving from the command line with a browser sign-in; the audit row names the rule.
+- **This record replaces:** the one switch `CUSTOM_POLICY` (no switch now); the list of fixed rules (only `destructive` waits and only a person approves); the delete sign (a declared attribute instead); policies that name who must approve (they may come in release 0.51); custom roles (after release 0.50).
+
+### [sandbox-mode.md](sandbox-mode.md): replaced
+
+- **Still holds:** the idea of one setting for an install that holds only test systems, set when MEHO starts, that no request can change, with a banner and a mark in the audit row.
+- **This record replaces:** sandbox mode, its three settings and its delete grants. Test mode `YOLO_MODE` takes their place in release 0.50.
+
+### [approval-groups-and-self-approval.md](approval-groups-and-self-approval.md): changed
+
+- **Still holds:** approval is a person's decision; AI tools and agents never approve; a plain API token never approves; approve and reject have no MCP path; approving on the command line with a browser sign-in; every approval records who approved and how.
+- **This record replaces:** the group rules and the self-approval rules (the one approve rule of decision 4); the token rule "only `safe` runs at once" (the default grid); the read or write split by HTTP method (a declared attribute); "reject needs no fresh sign-in" (a reject gets the same fresh sign-in as an approve); the approval freshness times (a signature, off by default).
+
+### [2026-11-18-four-default-roles.md](2026-11-18-four-default-roles.md): changed
+
+- **Still holds:** the four default roles Reader, Operator, Admin and Platform Admin; each person has exactly one of them; customers add their own roles on top (after release 0.50).
+- **This record replaces:** "only an Admin or a Platform Admin approves their own waiting change" (an Operator approves their own request up to `dangerous`); "an Admin's own change of rights in the web console runs at once" (a change of rights is `dangerous` by its attribute, and the grid and the approve rule decide); "a call that reads, writes or makes a credential always waits" (a credential gives `dangerous`, which an admin may let agents run at once).
+
+### Three more records that this record changes
+
+- [2026-11-02-github-ticket-writes-are-safe.md](2026-11-02-github-ticket-writes-are-safe.md): the GitHub ticket writes become `caution`, with the other "safe writes".
+- [governed-delete-operations.md](governed-delete-operations.md): a delete is `dangerous`; only a delete that cannot be undone is `destructive`. The `destructive` level keeps its preview and its approval by an Admin.
+- [2026-11-09-configurable-policy.md](2026-11-09-configurable-policy.md): its floors that read single facts give way to the floor of decision 3, and its switches go away.
+
+## Not decided here
+
+- **The settings map.** Where each of the other install variables lives (platform settings, tenant settings, platform policy, tenant policy, or install variable), and in which release the settings move into the running system.
+- **The labels that count as a one-time code** (`APPROVAL_ONE_TIME_CODE_ACR_VALUES`): platform policy or install variable.
+- **The agent stop for some tenants** (`AGENT_RUNS_DISABLED_TENANTS`): set by the platform admin, or by each tenant admin.
+- **An agent's one-time fetch of a secret value** after a person approved the read (`MCP_REVEAL_FETCH`): goes away, platform policy, or install variable.
+- **The emergency self-approval switch** (`APPROVAL_ALLOW_SELF_APPROVAL`): goes away, or platform policy.
+- **The name list of operations that no standing grant covers** (`SERVICE_GRANT_DELETE_SHAPED_PATTERNS`): goes away, or platform policy.
+- **Decisions on another person's written instruction** (`APPROVAL_ALLOW_DELEGATED_DECISION`): whether they are allowed only while test mode is on.
+- **Test mode and the dangerous settings:** whether test mode also skips the fresh sign-in for dangerous settings for the robot login.
+- **The announce check and the remote runner path:** whether the check that an agent announced its work, and the path through a remote runner, stay outside the one decision.
+- **Edge cases of single attributes** that the nine rules do not settle, for example data sent to a fixed place and how far "address from the caller" reaches. Until they are decided, the build takes the stricter answer and each pull request lists it.
+- **Smaller points with a working default** (for example: a connector wizard warning for a missing description, one freshness time for all dangerous settings). They are working defaults, not decisions.
+
+## References
+
+- v0.1-spec, section 7: approval is a human decision. This record keeps that line.
+- [2026-11-25-custom-policy-model.md](2026-11-25-custom-policy-model.md): the model this record replaces.
+- [2026-11-18-four-default-roles.md](2026-11-18-four-default-roles.md): the four default roles.
+- [approval-groups-and-self-approval.md](approval-groups-and-self-approval.md): how a person approves today.
+- [sandbox-mode.md](sandbox-mode.md): the test-install mode that test mode replaces.
+- [governed-delete-operations.md](governed-delete-operations.md): the `destructive` level and its preview.
+- `docs/codebase/approvals.md`: how approvals work today.
+- `docs/codebase/policy-classification.md`: how levels are given today.

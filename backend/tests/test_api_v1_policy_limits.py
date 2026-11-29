@@ -215,7 +215,7 @@ async def _store_with_the_switch_on(content: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch")
-async def test_with_the_switch_off_a_stored_limit_is_kept_and_shown_on_every_path(
+async def test_with_the_switch_off_a_stored_limit_is_exported_and_an_import_without_it_removes_it(
     client: TestClient, embedding: AsyncMock
 ) -> None:
     await _setup(embedding)

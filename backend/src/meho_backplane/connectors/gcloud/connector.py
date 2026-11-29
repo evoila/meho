@@ -99,6 +99,7 @@ import structlog
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.cache_key import target_cache_key
+from meho_backplane.connectors._shared.log_host import host_for_log
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
 from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.gcloud.backup_bucket import BackupBucketOps
@@ -110,7 +111,12 @@ from meho_backplane.connectors.gcloud.session import (
     gcp_project,
     load_credentials_from_vault,
 )
-from meho_backplane.connectors.gcloud.workload_identity import WorkloadIdentityOps
+from meho_backplane.connectors.gcloud.workload_identity import (
+    LOCATION_PATTERN,
+    SERVICE_ACCOUNT_PATTERN,
+    WorkloadIdentityOps,
+    _checked,
+)
 from meho_backplane.connectors.gcloud.workload_identity_write import WorkloadIdentityWriteOps
 from meho_backplane.connectors.schemas import (
     AuthModel,
@@ -590,7 +596,7 @@ class GcloudConnector(
         resp = await client.get(abs_url, params=params, headers=headers)
 
         if resp.status_code == 401:
-            _log.info("gcloud_401_token_refresh", target=target.name, url=abs_url)
+            _log.info("gcloud_401_token_refresh", target=target.name, url=host_for_log(abs_url))
             new_token = await self.refresh_token(target)
             headers = {"Authorization": f"Bearer {new_token}"}
             resp = await client.get(abs_url, params=params, headers=headers)
@@ -742,6 +748,7 @@ class GcloudConnector(
             raw_jwt="",
             tenant_id=UUID(int=0),
             tenant_role=TenantRole.OPERATOR,
+            in_code_kind="system",
         )
         connector_id = f"{self.impl_id}-{self.version}"
         return await dispatch(
@@ -783,7 +790,9 @@ class GcloudConnector(
         resp = await client.post(abs_url, json=json_body or {}, headers=headers)
 
         if resp.status_code == 401:
-            _log.info("gcloud_401_token_refresh_post", target=target.name, url=abs_url)
+            _log.info(
+                "gcloud_401_token_refresh_post", target=target.name, url=host_for_log(abs_url)
+            )
             new_token = await self.refresh_token(target)
             headers = {"Authorization": f"Bearer {new_token}"}
             resp = await client.post(abs_url, json=json_body or {}, headers=headers)
@@ -866,6 +875,8 @@ class GcloudConnector(
                 tags=list(op.tags),
                 safety_level=op.safety_level,
                 requires_approval=op.requires_approval,
+                hard_to_undo=op.hard_to_undo,
+                changes_rights=op.changes_rights,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(
@@ -1033,12 +1044,12 @@ class GcloudConnector(
         set in one response (unlike the ``serviceAccounts.list`` sibling), so
         this is a single GET rather than a pagination loop.
         """
-        email = params.get("service_account_email")
-        if not isinstance(email, str) or not email.strip():
-            raise ValueError(
-                "gcloud.iam.service_account_keys.list requires a non-empty "
-                "'service_account_email' param (the service account to inspect)."
-            )
+        email = _checked(
+            params,
+            "service_account_email",
+            SERVICE_ACCOUNT_PATTERN,
+            "a service account e-mail (...gserviceaccount.com) or numeric ID",
+        )
 
         query_params: dict[str, Any] = {}
         key_types = params.get("key_types")
@@ -1083,7 +1094,11 @@ class GcloudConnector(
         The response envelope (``rows`` + ``total``) is compatible with
         the JSONFlux reducer.
         """
-        zone: str | None = params.get("zone")
+        zone: str | None = None
+        if params.get("zone"):
+            zone = _checked(
+                params, "zone", LOCATION_PATTERN, "a zone name such as 'europe-west3-a'"
+            )
         rows: list[dict[str, Any]] = []
         page_token: str | None = None
 
@@ -1185,7 +1200,11 @@ class GcloudConnector(
         when no region is specified, or the per-region API when
         ``params.region`` is set. Follows ``nextPageToken`` pagination.
         """
-        region: str | None = params.get("region")
+        region: str | None = None
+        if params.get("region"):
+            region = _checked(
+                params, "region", LOCATION_PATTERN, "a region name such as 'europe-west3'"
+            )
         rows: list[dict[str, Any]] = []
         page_token: str | None = None
 

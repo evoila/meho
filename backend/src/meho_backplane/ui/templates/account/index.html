@@ -5,7 +5,8 @@
   Account page (G10.11-T1 #1892). Extends ``base.html`` so the chrome
   matches the rest of the console. Two regions:
 
-    * Identity card -- operator_sub, tenant (reusing the chassis
+    * Identity card -- the person's name, their subject ID
+      (operator_sub, labelled as an ID), tenant (reusing the chassis
       ``session_tenant`` shape), the live role (read from the
       freshly-verified token by the route, never a value cached on the
       session row), and the current session's expiry (absolute + "in
@@ -22,6 +23,7 @@
   password / MFA.
 -#}
 {% extends "base.html" %}
+{% from "_components.html" import button %}
 {% from "_icons.html" import icon %}
 {% from "_tenant_label.html" import tenant_label %}
 {# The expiry-relative renderer lives with the session fragment so the
@@ -40,7 +42,7 @@
       {{ icon("user", class="size-5 opacity-70") }}
       <span>Account</span>
     </h1>
-    <p class="text-sm opacity-70">
+    <p class="text-sm text-muted">
       Your signed-in identity and active sessions. Role is owned by
       Keycloak and shown read-only; revoke a session to sign that device out.
     </p>
@@ -51,8 +53,21 @@
     <div class="card-body space-y-3">
       <h2 class="card-title text-base">Identity</h2>
       <dl class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {#- The person's name and their ID are two rows. The ID is
+            shown here, labelled as an ID, and never stands in for the
+            name. -#}
         <div>
-          <dt class="meho-overline mb-1">Operator</dt>
+          <dt class="meho-overline mb-1">Name</dt>
+          {% if session_display_name %}
+          <dd class="truncate text-sm" data-field="display-name" title="{{ session_display_name }}">{{ session_display_name }}</dd>
+          {% else %}
+          {#- True both for a session from before migration 0192 and for a
+              login token without a ``name`` claim. -#}
+          <dd class="text-sm text-subtle" data-field="display-name">No name on this session. If your login has one, it shows after your next sign-in.</dd>
+          {% endif %}
+        </div>
+        <div>
+          <dt class="meho-overline mb-1">Subject ID</dt>
           <dd
             class="truncate font-mono text-sm"
             data-field="operator-sub"
@@ -75,13 +90,15 @@
             {% if session_tenant is not none %}{{ tenant_label(session_tenant) }}{% else %}&mdash;{% endif %}
           </dd>
         </div>
-        <div>
+        {#- Fifth cell of the two-column grid: spans both columns so the
+            last row has no empty half. -#}
+        <div class="sm:col-span-2">
           <dt class="meho-overline mb-1">Session expires</dt>
           <dd class="text-sm" data-field="expires-at">
             {% if expires_at is not none %}
               <span title="{{ expires_at.isoformat() }}">
                 {{ expires_at.strftime("%Y-%m-%d %H:%M UTC") }}
-                <span class="opacity-60">({{ expires_in(expires_at) }})</span>
+                <span class="text-subtle">({{ expires_in(expires_at) }})</span>
               </span>
             {% else %}
               <span class="text-warning">expired</span>
@@ -131,7 +148,7 @@
           <span>Revoke others</span>
         </button>
       </div>
-      <p class="text-xs opacity-60">
+      <p class="text-xs text-subtle">
         These devices are signed in to your account. Revoking a session
         signs that device out on its next request.
       </p>
@@ -150,7 +167,7 @@
   <div class="card bg-base-100 border-base-300 border shadow-sm" data-field="install-hint">
     <div class="card-body space-y-3">
       <h2 class="card-title text-base">Install MEHO as an app</h2>
-      <p class="text-xs opacity-60">
+      <p class="text-xs text-subtle">
         Install MEHO on your phone or laptop. It opens in its own window,
         on the approvals page. You still need the VPN to load pages.
       </p>
@@ -184,14 +201,14 @@
   <dialog id="account-revoke-others-modal" class="modal">
     <div class="modal-box">
       <h3 class="text-lg font-semibold">Revoke all other sessions?</h3>
-      <p class="py-2 text-sm opacity-80">
+      <p class="py-2 text-sm text-muted">
         Every other device signed in to your account, in any tenant, will be
         signed out on its next request. The device you are using now stays
         signed in.
       </p>
       <div class="modal-action">
         <form method="dialog">
-          <button class="btn btn-sm btn-ghost" type="submit">Cancel</button>
+          {{ button("Cancel", variant="quiet", type="submit") }}
         </form>
         <button
           type="button"

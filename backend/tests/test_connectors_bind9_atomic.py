@@ -469,14 +469,14 @@ class TestViewAwareVerifyBuilders:
 
     def test_dig_add_verify_is_record_level_with_diagnostics(self) -> None:
         cmd = _dig_add_verify("api.example.test", "198.51.100.99", "A")
-        assert "dig @localhost api.example.test A +short" in cmd
+        assert "dig @localhost -q api.example.test A +short" in cmd
         assert "grep -qxF 198.51.100.99" in cmd
         assert "expected A" in cmd  # failure diagnostic
 
     def test_dig_remove_verify_asserts_both_families_absent(self) -> None:
         cmd = _dig_remove_verify("api.example.test")
-        assert "dig @localhost api.example.test A +short" in cmd
-        assert "dig @localhost api.example.test AAAA +short" in cmd
+        assert "dig @localhost -q api.example.test A +short" in cmd
+        assert "dig @localhost -q api.example.test AAAA +short" in cmd
         assert '[ -z "$A" ] && [ -z "$AAAA" ]' in cmd
         assert "still resolves after remove" in cmd  # failure diagnostic
 
@@ -1246,21 +1246,12 @@ class TestPipelineScriptStageShape:
         assert "===FAILED_STEP===stage" in stage_branch
 
     def test_single_file_stage_redirects_stderr_to_stage_out_not_target(self) -> None:
-        """The single-file base64 pipe must dupe stderr to STAGE_OUT, not the target file.
+        """The decode diagnostic must land in ``STAGE_OUT``, not in the target file.
 
-        Regression for iter-1 M1 / T3 pre-existing bug: the prior
-        shape ``base64 -d > "$AUDIT_SLICE_PATH" 2>&1`` redirected
-        stdout to the target file FIRST, then duped stderr to the
-        same destination. Net effect: any decode diagnostic
-        (corrupt base64, ENOSPC, EACCES, read-only fs) landed
-        appended into the (already-truncated) audit-slice file and
-        ``FAILED_DETAIL`` arrived empty.
-
-        The fix order is ``2>&1 > "$AUDIT_SLICE_PATH"``: stderr is
-        duped to the command-substitution pipe (captured by
-        ``STAGE_OUT``) before stdout is swapped to the file. The
-        decoded bytes still land in the file; the diagnostic goes
-        to ``FAILED_DETAIL``.
+        The single-file branch runs ``stage_file 2>&1`` inside the
+        command substitution, so every stderr line of the stage goes to
+        ``STAGE_OUT``. Inside ``stage_file`` only stdout of ``base64 -d``
+        is sent to the file.
         """
         script = _build_pipeline_script(
             snapshot_path="/tmp/s",
@@ -1268,23 +1259,12 @@ class TestPipelineScriptStageShape:
             zone_name="x",
             bind_root="/etc/bind",
         )
-        # Locate the single-file branch (the second ``if ! STAGE_OUT``
-        # in the script -- the first is the multi-file tar branch).
-        first_idx = script.find("if ! STAGE_OUT=")
-        single_branch_start = script.find("if ! STAGE_OUT=", first_idx + 1)
-        single_branch_end = script.find("fi", single_branch_start)
-        single_branch = script[single_branch_start:single_branch_end]
-        # ``2>&1`` must precede the stdout-to-file redirect; otherwise
-        # the diagnostic ends up in the file. The two forms are
-        # easily confused, so pin the exact ordering tokens.
-        twoone_idx = single_branch.find("2>&1")
-        stdout_redirect_idx = single_branch.find('> "$AUDIT_SLICE_PATH"')
-        assert twoone_idx != -1, "single-file stage branch must dupe stderr"
-        assert stdout_redirect_idx != -1, "single-file stage branch must redirect stdout to file"
-        assert twoone_idx < stdout_redirect_idx, (
-            "stderr dup (2>&1) must precede the stdout-to-file redirect; "
-            "otherwise the decode diagnostic lands in the audit slice file"
-        )
+        assert "if ! STAGE_OUT=$(stage_file 2>&1); then" in script
+        body_start = script.index("stage_file() {")
+        body = script[body_start : script.index("\n}\n", body_start)]
+        assert 'base64 -d > "$AUDIT_SLICE_PATH"' in body
+        assert '2>&1 > "$AUDIT_SLICE_PATH"' not in body
+        assert '> "$AUDIT_SLICE_PATH" 2>' not in body
 
 
 class TestAtomicApplyStageFailureBranch:
@@ -2093,7 +2073,7 @@ class TestRecordViewHandling:
         # The record-level dig predicate for this FQDN is NOT used (the
         # bare ``dig @localhost <zone> SOA`` in the rollback comment is a
         # different, literal-``<zone>`` string).
-        assert "dig @localhost host.example.test" not in staged_script
+        assert "dig @localhost -q host.example.test" not in staged_script
 
     async def test_add_no_view_deployment_uses_dig_verify(self) -> None:
         connector = Bind9Connector()
@@ -2116,7 +2096,7 @@ class TestRecordViewHandling:
             )
         assert result["view"] is None
         staged_script = sudo_mock.await_args.args[1]
-        assert "dig @localhost api.example.test A +short" in staged_script
+        assert "dig @localhost -q api.example.test A +short" in staged_script
         assert "rndc zonestatus" not in staged_script
 
     async def test_remove_with_view_uses_zonestatus_verify(self) -> None:
@@ -2143,7 +2123,7 @@ class TestRecordViewHandling:
         staged_script = sudo_mock.await_args.args[1]
         assert "rndc zonestatus example.test IN external" in staged_script
         # The record-level dig predicate for this FQDN is NOT used.
-        assert "dig @localhost mail.example.test" not in staged_script
+        assert "dig @localhost -q mail.example.test" not in staged_script
 
 
 # ---------------------------------------------------------------------------

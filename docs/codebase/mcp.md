@@ -994,7 +994,7 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
   `tenant_admin` (the same role the full descriptor read needs);
   anyone else gets the slim hit.
 - **Category and labels, behind a switch (#6041).** While the switch
-  `POLICY_CLASSIFICATION` is on, a ranked hit and the exact-op contract
+  `CUSTOM_POLICY` or `POLICY_CLASSIFICATION` is on, a ranked hit and the exact-op contract
   also carry `category` (for example `network`) and `labels` (a map of
   free `key=value` text). They are the operation's classification for
   the caller's tenant, the same values dispatch uses
@@ -1646,7 +1646,7 @@ add-on-family gate.
 
 | Tool | Role | Extra gate | What it does |
 |---|---|---|---|
-| `add_to_knowledge` | operator, or a `read_only` person who can decide approvals (`approver_may_call`) | — | Write a distilled entry to the tenant knowledge base. With `KB_SIMILAR_CHECK` on (off by default), a new slug with similar entries is not written; the answer lists them (`create_anyway` writes anyway, `dry_run` writes nothing). With it off, the tool has no text about this and no `create_anyway` input. On a tenant that keeps its lessons in its own wiki, `wiki` says if the lesson also goes there. |
+| `add_to_knowledge` | operator | — | Write a distilled entry to the tenant knowledge base. With `KB_SIMILAR_CHECK` on (off by default), a new slug with similar entries is not written; the answer lists them (`create_anyway` writes anyway, `dry_run` writes nothing). With it off, the tool has no text about this and no `create_anyway` input. On a tenant that keeps its lessons in its own wiki, `wiki` says if the lesson also goes there. |
 | `add_to_memory` | operator | — | Save a scoped memory entry (user / tenant / target). |
 | `ask_docs` | operator | `meho-docs` | Synthesized, cited answer over a vendor-document collection. |
 | `call_operation` | operator | — | Invoke a resolved connector operation against a target. |
@@ -1718,8 +1718,8 @@ session (on top of the Role + Extra-gate columns).
 | `meho_broadcast_overrides_set` | tenant_admin | — | Create a broadcast-detail override rule. |
 | `meho_connector_delete` | tenant_admin | — | Delete a connector's ingested rows / auto-registered shim. |
 | `meho_connector_disable` | tenant_admin | — | Disable every group of a connector (regression roll-back). |
-| `meho_connector_edit_group` | tenant_admin | — | Edit an operation group's `when_to_use` prose or name; with `POLICY_CLASSIFICATION` on, ask for its category or labels. |
-| `meho_connector_edit_op` | tenant_admin | — | Edit one operation's per-op overrides; with `POLICY_CLASSIFICATION` on, ask for its category or labels. |
+| `meho_connector_edit_group` | tenant_admin | — | Edit an operation group's `when_to_use` prose or name; with `CUSTOM_POLICY` or `POLICY_CLASSIFICATION` on, ask for its category or labels. |
+| `meho_connector_edit_op` | tenant_admin | — | Edit one operation's per-op overrides; with `CUSTOM_POLICY` or `POLICY_CLASSIFICATION` on, ask for its category or labels. |
 | `meho_connector_enable` | tenant_admin | — | Enable every group of a connector. |
 | `meho_connector_enable_reads` | tenant_admin | — | Bulk-enable a connector's read-class operations. |
 | `meho_connector_ingest` | tenant_admin | — | Ingest one or more OpenAPI specs into a connector. |
@@ -2021,7 +2021,9 @@ with `tenant_admin` approves it. People who change a target at once use
 `tenant_admin`, so a person with the `operator` role is refused on every
 path, also through `call_operation`. The target is named by `target_id`,
 never by name, so an approved call changes the target the approver saw;
-the preview names that target and the fields the call sends. Only the
+the preview names that target and the fields the call sends. The input
+`extras_changes` sets or removes single keys of `extras` and keeps the
+others (see `docs/codebase/targets.md`). Only the
 sent fields change, and an explicit `null` clears a nullable field. Its
 `inputSchema` is the operation's `parameter_schema` (one object), and its
 `outputSchema` is the parked-shape union, like `meho_targets_register`.
@@ -2137,9 +2139,11 @@ Three switches take text away while they are off:
 | --- | --- | --- |
 | `KB_SIMILAR_CHECK` | `add_to_knowledge` | No text about the similar-entry check, no `create_anyway` input, and `dry_run` says nothing about similar entries (`mcp/tools/_kb_similar_text.py`). |
 | `TEAM_KNOWLEDGE_RECALL` | `call_operation`, `preview_operation` | No `team_knowledge` field in the `outputSchema` (`mcp/tools/_operation_recall.py`). |
-| `POLICY_ENGINE_SHADOW` | `preview_operation` | No `policy_rule` and no `approvers` field in the `outputSchema` (`mcp/tools/_preview_policy_fields.py`). |
+| `CUSTOM_POLICY` and `POLICY_ENGINE_SHADOW` | `preview_operation` | No `policy_rule` and no `approvers` field in the `outputSchema` (`mcp/tools/_preview_policy_fields.py`). |
 
-With `POLICY_ENGINE_SHADOW` on, a `preview_operation` answer whose op
+Each older switch (`POLICY_CLASSIFICATION`, `POLICY_ENGINE_SHADOW`, `POLICY_APPROVER_ROUTING`) still turns on its own part alone.
+
+With `CUSTOM_POLICY` or `POLICY_ENGINE_SHADOW` on, a `preview_operation` answer whose op
 resolved has two more fields (#6045):
 
 * `policy_rule`: the rule the policy evaluator matched for this call,
@@ -2161,7 +2165,8 @@ and check `policy_rule` and `approvers` against `meho policy explain`.
 
 `tests/test_mcp_surface_conformance.py` checks both states of each switch.
 `preview_operation` follows two switches, so its listing is the registered
-one only when `TEAM_KNOWLEDGE_RECALL` and `POLICY_ENGINE_SHADOW` are both on.
+one only when `TEAM_KNOWLEDGE_RECALL` is on and `CUSTOM_POLICY` or
+`POLICY_ENGINE_SHADOW` is on.
 
 A third switch works the other way: `MCP_SHORT_TOOL_TEXTS` (off by
 default) gives the biggest tools a short text while it is on. One session
@@ -2178,6 +2183,23 @@ A fifth switch, `MCP_OWN_REQUEST_STATUS` (off by default), adds the same
 input for another use: reading the state of the caller's own approval
 request. When both switches are on, the input has one text that covers
 both. See "Reading the state of your own approval request" below.
+
+A sixth switch changes an answer: `APPROVAL_SAME_CALL_REUSE` (off by
+default). With it on, a call that must wait for approval gets the request
+that already waits, when the same login in the same tenant sent the same
+call. The answer has that request's `approval_request_id` and
+`approval_request_reused: true`, with no key or with a different key. The
+acting agent must be the same too, and the check of a step of a
+multi-step operation never uses the reuse. A retry key that was linked to a
+request while the switch was on keeps finding that request after it is
+turned off. No tool and no input changes. See
+[approvals.md](approvals.md#the-same-call-without-the-same-key-approval_same_call_reuse-off-by-default).
+
+A seventh switch changes the `audit_id` of an answer: `APPROVAL_RETRY_OWN_AUDIT_ROW`
+(off by default). With it on, a retry with the same `idempotency_key` that
+gets the waiting request writes its own audit row, and the answer's
+`audit_id` is that row, not the first call's. No tool and no input changes.
+See [approvals.md](approvals.md#1-send-an-idempotency_key-so-a-retry-gets-the-same-request).
 
 ## Getting an approved secret value on MCP (`MCP_REVEAL_FETCH`, off by default)
 
@@ -2236,20 +2258,63 @@ The read checks no agent grant.
   the call over when it has `approval_request_id`. The call runs nothing,
   makes no new request and writes no call record.
 - With `MCP_REVEAL_FETCH` also on, an approved secret reveal of the caller
-  still goes to the value fetch above. Every other request goes here.
+  still goes to the value fetch above. Every other request goes here. To
+  pick the path, the handler first looks up the request
+  (`is_approved_reveal`). This lookup runs before the checks below, also
+  when the call has extra inputs. It writes no audit row and its result is
+  not sent. With `MCP_REVEAL_FETCH` off, there is no such lookup.
 - Only `connector_id`, `op_id` and `approval_request_id` may be sent
   (`-32602`, `own_request_status_extra_inputs`). `connector_id` and `op_id`
-  must be the ones of the request (`request_wrong_operation`). Both checks
-  run before anything is read.
+  must be the ones of the request (`request_wrong_operation`). For a request
+  made by a step of a multi-step operation, they are the step's, not the
+  operation's.
+- The checks of `_call_operation_status.py` run in this order, after that
+  lookup:
+  1. the switch;
+  2. extra inputs (`-32602`);
+  3. a bad id (`-32602`);
+  4. the request is the caller's own, in its tenant
+     (`approval_request_not_found`);
+  5. under an agent's connector list, the request's connector and stored
+     target are inside the list (`connector_not_allowed`);
+  6. `connector_id` and `op_id` are the ones of the request
+     (`request_wrong_operation`);
+  7. the read, the only step that writes the `approval.result` row;
+  8. the answer.
 - A request of another login, of another tenant and an unknown id all get
   `approval_request_not_found`, word for word.
-- Each read writes one `approval.result` audit row, as
+- Each refusal in steps 4 to 6 writes one audit row with path
+  `approval.status` and an `outcome` that names the reason, and no
+  `approval.result` row. The row of `approval_request_not_found` is a row of
+  the caller in its own tenant. It is linked to no request, so a request of
+  another person or tenant gets nothing in its own history. The row of the
+  other two refusals is linked to the request: its parent is the request's
+  `approval.request` row. Its session is the session of the read, not the
+  session that made the request.
+- Each read that passes the checks writes one `approval.result` audit row, as
   `GET /api/v1/approvals/{id}/result` does
   (`approval_queue.read_approval_result`).
+- A stored result that is not an operation result (for example one without
+  `status` or `op_id`, or with an `extras` that is not an object) gives
+  `status: "error"` with `extras.error_code: "approval_result_unreadable"`,
+  `extras.approval_request_id`, `extras.approval_status: "approved"`,
+  `extras.result_state: "uncertain"` and `extras.retry: false`. Its `error`
+  text says that the request was approved and the operation may have run,
+  that MEHO cannot read its stored result, that the call must not be sent
+  again, and to ask a person to look at the request in the console. It
+  writes one more `approval.status` row with that outcome. An unknown `status` text in
+  an otherwise valid result is passed on as stored, as the REST read does.
 - The answer by state: waiting gives the same `awaiting_approval` answer as
-  the first call; approved and not finished gives `status: "pending"` with
+  the first call, with its `audit_id` and, when the request has the note of
+  `rights_change_note` (see
+  [approvals.md](approvals.md#the-rights-change-mark-an-admin-approves-it-in-the-web-console)),
+  its `extras.approval_note`; approved and not finished gives `status: "pending"` with
   `extras.result_state` (`not_started` or `started`); approved and run gives
-  the stored result with `extras.result_state` added; rejected, expired and
+  the stored result with `extras.result_state` added (`executed`, `failed`
+  or `uncertain`; with `uncertain` MEHO does not know if the change
+  happened, and it never runs it again, see
+  [approvals.md](approvals.md#uncertain-meho-does-not-know-if-the-change-happened-5025));
+  rejected, expired and
   withdrawn give `status: "denied"` with `extras.error_code` of
   `approval_request_rejected`, `approval_request_expired` or
   `approval_request_withdrawn`, and a sentence that says to ask again.
@@ -2266,6 +2331,64 @@ The read checks no agent grant.
   measurement before it goes on by default is
   [evoila/meho#6803](https://github.com/evoila/meho/issues/6803).
 - Tests: `tests/test_mcp_call_operation_own_request_status.py`.
+
+## Strict tool schemas (no `null` in an `enum`)
+
+A strict model gateway refuses a tool schema that holds `null` inside an
+`enum`, and then refuses the whole tool list. 16 fields in 11 tools are
+written as `{"type": ["string", "null"], "enum": [..., null]}`. There is no
+switch. For every registered tool, the copy of the input schema and of the
+output schema that `tools/list` sends has no `null` in an `enum`. The registry
+tests stop a tool whose sent copy would have one. One output field has the
+form: `delivery` of `call_operation`.
+
+- `_wire_safe_input_schema` in `mcp/registry.py` walks the whole schema
+  (`properties`, `items`, `$defs`, and so on) and drops `None` from each
+  `enum` outside the parts of an input schema that stay as they are (the next
+  bullet names them). Nothing else changes: a `type` list such as `["string", "null"]`
+  stays. Values under `default`, `const` and `examples` are data and stay as
+  they are. The members of an `enum` are data too: only a direct `null` member
+  goes, and an object among the members stays as it is. An `enum` of only
+  `null` becomes `const: null`, so the sent schema does not accept more than
+  the server does. When it sits next to a `const` that is not `null`, that
+  `const` stays and the `enum` becomes empty, so no value passes, the same as
+  in the full schema. An `enum` without `null`, also an empty one, stays. No
+  registered tool has these special forms.
+- In an input schema some parts stay as they are, because there a smaller
+  `enum` could make the sent schema accept a value that the server refuses:
+  the schema under `not`, `if` and `oneOf`, under `contains` next to
+  `maxContains`, and each schema these point to with `$ref` (also through
+  another `$ref`). The whole schema stays as it is in three cases: such a
+  `$ref` is not a plain local path; its path steps into a list with an index
+  not written the plain way (only ASCII digits with no leading zero, sign or
+  space count as an index); or a schema object below the top has an `$id`.
+  The rewrite never fails on the form of an index. A `$ref`
+  or `$id` key does not count in two places only: inside the value of
+  `default`, `const`, `enum`, `examples` or `example`, and as a key under
+  `properties`, `patternProperties`, `$defs`, `definitions`,
+  `dependentSchemas`, `dependentRequired`, `dependencies` or `$vocabulary`
+  (there a key is a name). Every other `$ref` or `$id` key counts. The
+  registry test shows any tool whose sent schema still has `null` in an
+  `enum`.
+- `_wire_safe_output_schema` does the same walk for `outputSchema`, with one
+  difference. MEHO answers `null` for `delivery`, and a client may check the
+  answer against the sent schema (the MCP Python SDK does). So `null` is not
+  just dropped. The rule `{"enum": [..., null]}` becomes
+  `{"anyOf": [{"enum": [...]}, {"type": "null"}]}`, and the other keywords stay.
+  An `anyOf` that the schema already has stays inside an `allOf`. This keeps
+  the meaning, so the walk also rewrites the `enum` under `not`, `if`,
+  `oneOf` and `contains`: the parts that stay as they are apply to the input
+  schema only. The full `outputSchema` on the tool does not change.
+- The server checks each call against `inputSchema`, not the wire copy. A
+  call that sends `null` for such a field still passes, and the handler
+  treats it like a missing field.
+- MEHO's own hosted agent reuses `to_wire()`, so it gets the same copy.
+- No tool is added, removed or renamed.
+- Tests: `tests/test_mcp_strict_output_schemas.py` checks every kind of
+  `call_operation` answer against the sent output schema.
+  `tests/test_mcp_strict_tool_schemas.py` runs the real handler of
+  each of the 11 tools with `null` and with the field left out. Only the call
+  below the handler (service or database) is a stand-in.
 
 ## Short tool texts (`MCP_SHORT_TOOL_TEXTS`, off by default)
 

@@ -32,9 +32,14 @@ Source: `backend/src/meho_backplane/connectors/loki/`.
   `LOKI_WHEN_TO_USE_BY_GROUP` supplies the per-group `when_to_use` blurb the
   registration helper requires.
 - **`assert_loki_read_only` / `LokiReadOnlyError`** (`read_only.py`) — the pure
-  read-only gate (no I/O) and its violation type. Raised for a non-GET method,
-  a path outside `/loki/api/v1`, or a path whose segments name the `push`
-  ingest or any `delete*` endpoint.
+  read-only gate (no I/O) and its violation type. The gate reads the path up
+  to the first `?` or `#`, and percent-decodes each segment once. It raises
+  for a non-GET method, a path outside `/loki/api/v1`, a decoded segment that
+  names the `push` ingest or any `delete*` endpoint (in any case), a decoded
+  segment that is `.` or `..` or still holds `%2e`, and a decoded segment that
+  holds a slash. A dot inside a segment, such as `app.v1`, is fine.
+  `LokiConnector` uses the no-redirect HTTP client, so a Loki read follows no
+  redirect: a redirect answer ends the call as an error.
 - **`LokiTenantRequiredError`** (`connector.py`) — raised when a query returns
   `401` and no `tenant` was supplied (Loki's `auth_enabled` "no org id" case),
   so the operator gets an actionable "pass a tenant" message rather than a bare

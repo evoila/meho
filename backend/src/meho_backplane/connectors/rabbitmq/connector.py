@@ -580,6 +580,12 @@ class RabbitMqConnector(HttpConnector):
                 tags=list(op.tags),
                 safety_level=op.safety_level,
                 requires_approval=op.requires_approval,
+                effect=op.effect,
+                deletes=op.deletes,
+                cannot_be_undone=op.cannot_be_undone,
+                runs_caller_code=op.runs_caller_code,
+                turns_off_safeguard=op.turns_off_safeguard,
+                interrupts_service=op.interrupts_service,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(
@@ -615,6 +621,7 @@ class RabbitMqConnector(HttpConnector):
             raw_jwt="",
             tenant_id=UUID(int=0),
             tenant_role=TenantRole.OPERATOR,
+            in_code_kind="system",
         )
         connector_id = f"{self.impl_id}-{self.version}"
         return await dispatch(

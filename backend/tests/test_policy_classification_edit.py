@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import respx
+import structlog
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -50,6 +51,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.mcp.registry import get_tool, tool_for_settings
 from meho_backplane.mcp.server import McpInvalidParamsError
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations.grant_approval import is_rights_change_op
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.role_floors import role_floor_for
@@ -402,6 +404,7 @@ async def test_preview_operation_is_not_registered_with_the_switch_off(
 
 def _client() -> TestClient:
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.include_router(router)
     app.include_router(connector_router)
     app.include_router(connectors_ingest_router)
@@ -440,6 +443,17 @@ async def test_rest_preview_then_request() -> None:
     assert requested.json()["approval_request_id"]
     assert len(await _approval_requests()) == 1
     assert await _stored_documents() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("ops")
+async def test_rest_request_does_not_take_a_session_id_bound_before_it() -> None:
+    structlog.contextvars.bind_contextvars(mcp_session_id=str(uuid.uuid4()))
+    body = {"match": {"op": "clsedit.vm.*"}, "category": "compute"}
+    requested = _call("POST", "/api/v1/policy/classification", body)
+    assert requested.status_code == 202, requested.text
+    [approval] = await _approval_requests()
+    assert approval.agent_session_id is None
 
 
 @pytest.mark.asyncio

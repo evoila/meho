@@ -168,6 +168,12 @@ Tenant rows and conventions change no approval or gate.
   other parts of the file. The other direction needs no reason, and the page
   asks for no fresh sign-in. A tenant admin makes these changes in their own
   tenant, a platform admin in any tenant, both with a reason.
+- A reason never holds a secret. `apply_import` checks the reason first, with
+  the shared check `operations/change_reason.py` (`reason_refusal`, which
+  uses `contains_secret`), before it reads the file. A reason that looks like
+  a secret is refused with 403 and a plain sentence that never repeats it.
+  MEHO writes nothing: no change, no revision, and no reason in the audit
+  row. Every caller of `apply_import` gets this, not only the console page.
 
 - The apply locks the rows of the tenants in the file before it reads
   their policies, and holds the lock until its commit. A second import of
@@ -270,10 +276,14 @@ them at once.
   tenant, are mistakes.
 - `tenants[].id` must be a UUID. Booleans must be `true` / `false`, numbers
   must be whole numbers (no `"yes"`, no `"14"`).
-- Every string, and every key under `extras`, is checked for a full
-  `PRIVATE KEY` PEM block, a JWT, the same after one base64 decode, and
-  base64 that decodes to a raw or DER key. A `CERTIFICATE` block passes, so
-  `tls_ca_pin` works.
+- Every string, and every key under `extras`, is checked with the free-text
+  check of the one list of secret shapes (`redaction/secret_shapes.py`). It
+  refuses only a shape that is surely a secret: a vendor access token with a
+  clear prefix, a link that holds a password, a full `PRIVATE KEY` block
+  (begin and end line), a JWT whose first part decodes to JSON, the same
+  after one base64 decode, and base64 that decodes to a raw or DER key. Every
+  other shape of the list is hidden in results but not refused here. A
+  `CERTIFICATE` block passes, so `tls_ca_pin` works.
 - Under `extras`, a key named like a credential (`password`, `api_key`,
   `clientSecret`, `token`, ...) is refused whatever its value: an ordinary
   password has no shape to find. A key that only names something about a
@@ -306,6 +316,17 @@ them at once.
 - `!!binary`, `!!pairs`, `!!omap` and `!!set` values are refused and never
   built: each would hide its contents from the secret check and reach JSON
   as readable text. Nothing else is checked, as with a secret.
+- A tagged value YAML cannot build (`!!bool maybe`, `!!timestamp abc`,
+  `!!int abc`, or a known tag on the wrong kind of value such as
+  `!!bool [true]`) is a mistake with its line: "Line N: the value cannot be
+  read as `!!bool`; fix the value or drop the tag." A value with no tag that
+  YAML takes for a number and cannot build (`0b_`, a number with thousands
+  of digits) gets "Line N: the value cannot be read; fix the value or put it
+  in quotes." The loader (`_DuplicateKeyLoader.construct_object`) catches
+  these errors, builds nothing and never shows the value. A key that cannot
+  be built is only this mistake, never a repeated key. Nothing else is
+  checked, as with a refused type. The policy file uses the same loader and
+  the same sentences.
 - Stored data is checked too. When a tenant the file names already has a
   secret-shaped value stored (a target's `extras.password`, a JWT in
   `notes`, ...), the preview and the import stop with that path
@@ -346,8 +367,8 @@ The command line does not have the settings file yet.
   rule as `POST` and `PATCH /api/v1/targets`. A call with a token (the CLI,
   a script, an AI tool with a person's login) that applies such a file gets
   403 with the reason "A settings file that adds or changes targets is
-  applied in the web console. A call with a token cannot write targets at
-  once." Nothing is written, and no approval request is made. A person
+  applied on the settings file page of the web console (/ui/settings). A
+  call with a token cannot write targets at once." Nothing is written, and no approval request is made. A person
   applies such a file on the settings file page of the web console
   (`/ui/settings`); with a token, add or change targets through the
   target routes (a call with a token waits for approval there), then
@@ -425,9 +446,13 @@ nothing (see "Who may call"). Otherwise it adds or updates, never deletes:
   `tenancy/policies.py` for the tenant columns (`announce_gate_enabled` has
   no route of its own and is written there, audited), `ConventionsService`
   for conventions, and `create_target` / `update_target` for targets.
-- One `audit_log` row covers the whole import (`op_id=settings.import`). Its
-  `op_class` is `write` only when something is written; a refused or
-  unchanged file leaves a `read` row. The revision row keeps its id. Every
+- One `audit_log` row covers the whole import (`op_id=settings.import`).
+  `op_class` is `write` when the import starts to write; a refused or
+  unchanged file leaves a `read` row. A failed or cancelled apply keeps
+  `write`; its status says that nothing was saved. An import that stops
+  keeps only the attempt keys of `ATTEMPT_AUDIT_KEYS`
+  (`instance_settings/attempt_audit.py`), on the console and on REST. The
+  revision row keeps its id. Every
   `tenant_convention_history` row the import writes keeps the import's
   `request_id` (convention history no longer points at `audit_log`, #3747).
 - `diff` in the answer is what actually changed; `revision_id` is the new
@@ -455,7 +480,11 @@ The console operator has `web_session` true, so targets,
 `run_approval_target_kinds` turned on and `announce_gate_enabled` turned
 off apply here, the two policy changes with a reason. The gate (`require_ui_settings_admin`) asks for a person
 first (403 `human_principal_required` for an agent, service or runner
-login), then `tenant_admin` or `platform_admin` (403 `insufficient_role`).
+login), then `tenant_admin` or `platform_admin` (403 `insufficient_role`
+as JSON on the preview and apply; the page `GET /ui/settings` answers a
+person without the role with a console error page, 403 HTML).
+An apply refused for a missing reason keeps the preview and its Apply form
+with the same file, and shows the refusal sentence above it.
 `build_plan` refuses a file that names another tenant for a
 `tenant_admin`. Such a refusal answers 403 with the reason as an HTML
 fragment, so the audit log keeps a refusal row for the preview and the

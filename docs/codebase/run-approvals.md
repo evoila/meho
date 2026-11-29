@@ -104,7 +104,9 @@ covers the call, it calls `consult_and_record_run_approval`:
   for per-call approval, one that connects to an address the caller
   gives, one classified to always wait, or one with a delete sign (the
   `destructive` level, the HTTP verb `DELETE`, the `destructive` tag, a
-  delete name or pattern). The standing grant check uses the same
+  delete name or pattern, or, with the switch `CUSTOM_POLICY` on,
+  `hard_to_undo` on the operation's own definition). The standing grant
+  check uses the same
   function. On top of it, a run approval never covers an operation that
   runs a command as root on the host. Those wait for a person on each call.
 - It looks for a live row: same tenant, same token subject (`sub`), same
@@ -141,9 +143,8 @@ separate from the op class, because an op id has only one class.
 - At call time the gate never lets a run approval clear a marked
   operation. The call waits for its own approval.
 - For a service principal a marked operation waits at every risk level,
-  also `safe` (`_service_safety_gate_reason` in `_validate.py`). Without
-  this, a `safe` one such as `rke2.etcd-snapshot.save` would run at once
-  and never reach the run approval check.
+  also `safe` (`_service_safety_gate_reason` in `_validate.py`). So a
+  marked `safe` operation reaches the run approval check too.
 - Standing grants and single approvals keep their rules: a standing grant
   can still cover a marked operation.
 
@@ -159,6 +160,33 @@ adds, the filter rule add and delete, the user enable and disable, and
 the gateway, static route, alias, alias member and NAT deletes. A read with
 a fixed command, for example `linux.firewall.show` or `pfsense.diag.ping`,
 is not marked: it does not change the host.
+
+## The steps of an approved multi-step operation, with `CUSTOM_POLICY` on
+
+This is a different approval: a person approves one whole multi-step
+operation, and its steps go ahead under that approval. With the switch
+`CUSTOM_POLICY` off, a step keeps its own approval when it is
+`destructive`, marked `requires_approval`, "always wait" or a credential
+call. With the switch on, a step keeps its own approval also when one of
+these holds (`operations/run_step_rules.py`):
+
+- a fixed rule (`policy/fixed_rules.fixed_rule_for`), asked as a caller
+  who is not in the web console: a change of rights or of the policy keeps
+  its own approval whoever approved the run;
+- a rule that no run approval covers (`never_covered_reason`, plus the
+  root shell mark above, the same check as `_never_covered` here).
+- the call changes MEHO's own login realm (`grant_cover_refusal`, the
+  same check a direct call gets), and the person who approved the run is
+  not a platform admin.
+
+`fixed_rule_for` alone is not enough: it has no root-shell rule. A step
+with only the plain "always ask" mark goes ahead under the run's approval.
+These rules hold for a step of the step gate, which reads the stored facts
+of the step's operation (the built-in row and the caller's tenant's row
+both count), and for a child call. In a run after an approval they hold
+also when the step's policy answer lets it run at once, and the stored
+reason of the wait names the rule.
+Details: [approvals.md](approvals.md#steps-of-an-approved-multi-step-operation-with-custom_policy-on).
 
 ## Never covered: a call a person approves one by one
 
@@ -197,13 +225,15 @@ Marked today:
   themselves. Examples: `policy.classify` and the Keycloak writes that
   change what a token says or who has a role.
 
-## Never covered: an operation that reads, writes or makes a credential
+## Never covered: an operation that reads, writes, makes or uses a credential
 
-A call that reads, writes or makes a credential always waits for a
+A call that reads, writes, makes or uses a credential always waits for a
 person. No standing grant, no agent grant and no run approval covers it.
 The classes are `credential_read` (for example `k8s.secret.read_to_ref`
-or `vault.kv.read`), `credential_write` (for example `vault.kv.put`) and
-`credential_mint` (for example `vault.token.create`). The class comes from
+or `vault.kv.read`), `credential_write` (for example `vault.kv.put`),
+`credential_mint` (for example `vault.token.create`) and `credential_use`
+(declared by a connector). A person's own call of a `credential_use`
+operation follows its risk level and approval mark. The class comes from
 the class stored on the row of an ingested operation, or from the op id (a
 connector's `declare_op_classes`, or the core lists of
 `broadcast/events.py`). An operation a connector marks with
@@ -240,8 +270,9 @@ Secret or cannot be read. The rule is the one of the standing grants
   entry whose calls wait (`service_grants.credential_call_waits`), with
   its position (`entry`), `connector_id`, `op_id` and the reason "reads,
   writes or makes a credential. A run approval never covers it: each call
-  waits for a person" (`operations/run_approval_notes.py`). For
-  `vault.kv.read` the reason is "reads a credential. A run approval never
+  waits for a person" (`operations/run_approval_notes.py`). For a
+  `credential_use` operation it says "uses a credential" in place of
+  "reads, writes or makes a credential". For `vault.kv.read` the reason is "reads a credential. A run approval never
   covers it: each call with reveal_secret waits for a person". A read
   that returns no secret value gets no note. Request answers have an empty
   list. The list, revoke and end routes leave the field `null`, because

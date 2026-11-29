@@ -26,6 +26,8 @@ from sqlalchemy import select
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, PolicyRevision, TenantPolicy
+from meho_backplane.policy.limits import not_read_mistake
+from meho_backplane.policy.risk_levels import RISK_LEVELS_NOT_IN_THIS_VERSION
 from meho_backplane.settings import get_settings
 
 from . import _install_limits_helpers as h
@@ -104,3 +106,56 @@ async def test_a_tagged_value_yaml_cannot_build_is_refused_with_its_line(
     for answer in (checked, preview, asked):
         assert bad_text not in answer.text
     assert await _stored() == []
+
+
+def _ask(client: TestClient, content: str) -> list[Any]:
+    """Validate, preview and import *content* as a tenant admin."""
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(_KEYPAIR))
+        bearer = h.token(_KEYPAIR)
+        return [
+            h.post(client, "validate", bearer, content),
+            h.post(client, "import", bearer, content, preview="true"),
+            h.post(client, "import", bearer, content),
+        ]
+
+
+async def _assert_refused(answers: list[Any], expected: list[str], hidden: str | None) -> None:
+    """200, 200 and 422, each with *expected*; nothing stored and *hidden* never shown."""
+    checked, preview, asked = answers
+    assert checked.status_code == 200, checked.text
+    assert preview.status_code == 200, preview.text
+    assert asked.status_code == 422, asked.text
+    for answer in answers:
+        assert answer.json()["mistakes"] == expected, answer.text
+        if hidden is not None:
+            assert hidden not in answer.text
+    assert await _stored() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("merge", "line"),
+    [
+        ("<<: !!bool {risk_levels: []}", 2),
+        ("<<: !!int {risk_levels: []}", 2),
+        ("<<: !!seq {risk_levels: []}", 2),
+        ("<<: [!!bool {risk_levels: []}]", 2),
+        ("description: x\n<<: !!str {risk_levels: []}", 3),
+    ],
+    ids=["bool", "int", "seq", "in-a-list", "str-on-line-3"],
+)
+async def test_a_tagged_merge_value_that_brings_in_risk_levels_is_a_mistake(
+    client: TestClient, embedding: AsyncMock, switch: str, merge: str, line: int
+) -> None:
+    await h.setup_ops(embedding)
+    content = f"policy: v1\n{merge}\n"
+    assert content.splitlines()[line - 1].startswith("<<:")
+    if switch == "on":
+        expected = [
+            f"Line {line}: `risk_levels` comes in through a merge key (`<<`). "
+            f"{RISK_LEVELS_NOT_IN_THIS_VERSION}"
+        ]
+    else:
+        expected = [not_read_mistake("risk_levels")]
+    await _assert_refused(_ask(client, content), expected, None)

@@ -182,6 +182,23 @@ def _line(node: yaml.Node) -> int:
     return int(node.start_mark.line) + 1
 
 
+def _brings_in_part(node: yaml.Node) -> bool:
+    """*node*, a merge value, holds ``risk_levels``: a mapping with the key, or a list with one.
+
+    Read from the nodes only, so a tag on the mapping (``!!bool {...}``),
+    which PyYAML drops when it merges, never fails the check.
+    """
+    if isinstance(node, yaml.SequenceNode):
+        return any(_brings_in_part(item) for item in node.value)
+    if not isinstance(node, yaml.MappingNode):
+        return False
+    return any(
+        (isinstance(key_node, yaml.ScalarNode) and key_node.value == RISK_LEVELS_KEY)
+        or (key_node.tag == _MERGE_TAG and _brings_in_part(value_node))
+        for key_node, value_node in node.value
+    )
+
+
 def _merge_key_line(text: str) -> int:
     """The line of the last top-level merge key (``<<``) that brings in ``risk_levels``.
 
@@ -190,17 +207,9 @@ def _merge_key_line(text: str) -> int:
     root = yaml.compose(text, Loader=yaml.SafeLoader)
     pairs = root.value if isinstance(root, yaml.MappingNode) else []
     line = 1
-    loader = _ValueLoader("")
-    try:
-        for key_node, value_node in pairs:
-            if key_node.tag != _MERGE_TAG:
-                continue
-            merged = loader.construct_object(value_node, deep=True)
-            parts = merged if isinstance(merged, list) else [merged]
-            if any(isinstance(part, dict) and RISK_LEVELS_KEY in part for part in parts):
-                line = _line(key_node)
-    finally:
-        loader.dispose()
+    for key_node, value_node in pairs:
+        if key_node.tag == _MERGE_TAG and _brings_in_part(value_node):
+            line = _line(key_node)
     return line
 
 

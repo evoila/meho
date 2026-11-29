@@ -3456,7 +3456,7 @@ tests and its <code>pyproject.toml</code>.</p>
 <p>Your package imports MEHO only through one module:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">meho_connector_kit</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">kit</span>
 </code></pre></div>
-<p>The kit version this page describes: <strong>1.8</strong>.</p>
+<p>The kit version this page describes: <strong>1.9</strong>.</p>
 <p>The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
 part that starts with an underscore is private by its name too.</p>
@@ -3820,6 +3820,17 @@ and must not touch the database.</p>
 </ul>
 <p>MEHO stores both on the operation. Set them from what the call does,
   not from its name.
+- <strong>Does a call read or change, and does it delete</strong> (kit 1.9 or higher):
+  - <code>effect</code> is <code>"read"</code> or <code>"change"</code>. <code>read</code> means that with any
+    parameters the call changes nothing in the target system and nothing
+    in MEHO's stores. MEHO's own record of the call (audit row, stored
+    result, cache) does not count. Anything else is <code>change</code>. MEHO
+    refuses any other word.
+  - <code>deletes</code> is <code>True</code> when the call removes an object, an entry or a
+    membership, in the target system or in a MEHO store, and <code>False</code>
+    when it does not.</p>
+<p>Both are optional: leave one out (<code>None</code>) and it is "not declared".
+  MEHO stores both on the operation. No rule of MEHO reads them yet.
 - <strong>Texts for agents:</strong> <code>summary</code>, <code>description</code>, <code>group_key</code>,
   <code>when_to_use</code> and <code>llm_instructions</code>. An agent picks your operation
   from these texts, so write them with care.

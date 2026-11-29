@@ -109,6 +109,22 @@ The two defences are independent: the allowlist is a fast, transport-free
 filter; the session flag is the authoritative backstop for the whole session
 (not just the free-form op).
 
+### Length of the `sql` text
+
+The `sql` parameter of `postgres.query` holds at most `MAX_SQL_LENGTH`
+characters (1,048,576, in `session.py`). The parameter schema carries it as
+`maxLength`, so the dispatcher answers `invalid_params` for a longer text
+before the policy check: no connection is opened and no approval request is
+stored. A real read query is a few kilobytes, so the limit only stops texts
+no query needs.
+
+The first-keyword gate and the admin function deny list read the whole text.
+For the longest text they take up to a few tenths of a second together
+(about 0.07 s for one block comment of 1 MiB, about 0.16 s for the word scan
+of a text made of many short words). So `run_query` runs both in a worker
+thread (`asyncio.to_thread`), and the event loop keeps serving other calls
+while they run.
+
 ### Statement timeout
 
 Every session also sets `statement_timeout` as a startup parameter

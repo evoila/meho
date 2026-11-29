@@ -35,6 +35,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from meho_backplane.connectors.postgres.session import MAX_SQL_LENGTH
+
 __all__ = ["PG_OPS", "PG_WHEN_TO_USE_BY_GROUP", "PostgresOp"]
 
 
@@ -423,7 +425,8 @@ _QUERY = PostgresOp(
         "server. The query runs only when the "
         "login role is not a superuser, unless the target sets "
         "extras.allow_superuser_query=true. Every statement has a 30 s server "
-        "timeout. Results are capped at 'max_rows' (default 1000) with a "
+        "timeout. The 'sql' text holds at most 1,048,576 characters. "
+        "Results are capped at 'max_rows' (default 1000) with a "
         "'truncated' flag. Pass 'database' to target a specific database. "
         "safety_level=safe, read-only."
     ),
@@ -433,10 +436,12 @@ _QUERY = PostgresOp(
             "sql": {
                 "type": "string",
                 "minLength": 1,
+                "maxLength": MAX_SQL_LENGTH,
                 "pattern": "\\S",
                 "description": (
                     "The read-only SQL statement (must begin with "
-                    "SELECT/SHOW/EXPLAIN/WITH/TABLE/VALUES)."
+                    "SELECT/SHOW/EXPLAIN/WITH/TABLE/VALUES), at most "
+                    "1,048,576 characters."
                 ),
             },
             "database": _DATABASE_PROPERTY,
@@ -474,7 +479,7 @@ _QUERY = PostgresOp(
             "postgres.activity / postgres.settings for those reads instead."
         ),
         "parameter_hints": {
-            "sql": "A read-only SQL statement.",
+            "sql": "A read-only SQL statement, at most 1,048,576 characters.",
             "database": "Database to run against; omit for the default.",
             "max_rows": "Row cap (default 1000, max 10000).",
         },

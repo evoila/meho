@@ -38,8 +38,10 @@ known to the engine, e.g. `bearer_token`, `kubeconfig`, `uuid`) to an
 **action** (`redact` / `mask` / `hash`) and optionally a **scope**
 (connector_id, tenant, op) limiting which calls the rule fires on.
 
-The **engine** walks a nested dict / list / str payload, applies the
-rules in policy order, and returns:
+The **engine** walks a nested dict / list / str payload one time. At
+each string leaf (or list of rows) it runs the rules in policy order,
+each rule on the output of the rule before. So each node is visited
+once, however many rules the policy has. The engine returns:
 
 - `redacted` — same *nesting* as the input, but normalised to
   JSON-shaped containers: `Mapping` subtypes (e.g. `OrderedDict`,
@@ -58,7 +60,8 @@ rules in policy order, and returns:
   secrets in every row costs about the same as its rows one by one.
 - `manifest` — a tuple of `RedactionManifestEntry` records, one per
   rule firing per leaf, carrying `rule`, `pattern`, `action`,
-  `count`, `span`, `reason`, and `path`. C1-b will persist this
+  `count`, `span`, `reason`, and `path`. The entries of the first
+  rule come first, then those of the next rule, each in walk order. C1-b will persist this
   verbatim into the audit row.
 
 The engine is **pure and side-effect-free**: no I/O, no logging, no
@@ -107,13 +110,15 @@ parse time.
                                         connector_id, tenant, op)
                                           |
                                           v
-                              for each rule, in policy order:
-                                   1. scope.matches(...) — skip if no
-                                   2. walk dict/list/str leaves
-                                   3. at each str leaf:
-                                         pat.finditer(leaf)
-                                         pat.sub(replacement, leaf)
-                                         append RedactionManifestEntry
+                              1. keep the rules whose
+                                 scope.matches(...)
+                              2. walk dict/list/str leaves once
+                              3. at each str leaf, for each rule
+                                 in policy order:
+                                    pat.finditer(leaf)
+                                    pat.sub(replacement, leaf)
+                                    append RedactionManifestEntry
+                                    to the rule's own list
                                           |
                                           v
                               RedactionResult(redacted, manifest)

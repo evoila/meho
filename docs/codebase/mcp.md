@@ -2577,10 +2577,14 @@ request is parsed until the answer is sent. So it also covers the refusals
 before the handler (protocol version, session id, no tenant chosen) and the
 steps after it (for example the audit row of a new session). Right before the
 answer is sent, the route gives the event loop up to five turns
-(`let_watcher_see_disconnect` in `operations/caller_gone.py`). A disconnect
-that the server noticed just before the send then reaches the watcher. This
-matters because the server writes nothing to a client that has gone, and after
-the send it reports a disconnect for every answer. The session id is read
+(`let_watcher_see_disconnect` in `operations/caller_gone.py`). If the watcher
+has still not seen a disconnect, the route asks the server once more with
+`request.is_disconnected()`. So the line is written for a close that the
+server marked before the answer is sent, also when it was marked on the last
+turn. This matters because the server writes nothing to a client that has
+gone, and after the send it reports a disconnect for every answer. Two closes
+get no line: a close that the server has not marked yet when the answer is
+sent, and a close that lands while the send waits to write. The session id is read
 from the header before the watcher starts. So the older
 `caller_gone_during_request` line still carries the full `mcp_session_id`,
 as before; on `/mcp` it now covers the same time.

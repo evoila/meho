@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import structlog
+from starlette.requests import Request
 from starlette.types import Receive
 
 __all__ = ["caller_gone_at", "let_watcher_see_disconnect", "watch_caller"]
@@ -76,21 +77,26 @@ async def _wait_for_disconnect(receive: Receive, state: _CallerState) -> None:
 _TURNS_TO_SEE_DISCONNECT = 5
 
 
-async def let_watcher_see_disconnect() -> None:
+async def let_watcher_see_disconnect(request: Request) -> None:
     """Let a disconnect that the server already noted reach the watcher.
 
     Call it right before the answer is sent. A server writes nothing to a
     caller that has gone and, once the answer is complete, reports a
     disconnect for every request. So a disconnect from before the send is
-    only seen if the watcher gets it before the send. Returns at once when
-    the caller is known to be gone, or when no watcher runs.
+    only seen if it is noted before the send. Returns at once when the
+    caller is known to be gone, or when no watcher runs.
     """
-    if _caller_state_var.get() is None:
+    state = _caller_state_var.get()
+    if state is None:
         return
     for _ in range(_TURNS_TO_SEE_DISCONNECT):
-        if caller_gone_at() is not None:
+        if state.gone_at is not None:
             return
         await asyncio.sleep(0)
+    # The server may have marked the close on the last turn, before the
+    # watcher task ran. Ask the server directly; this does not wait.
+    if state.gone_at is None and await request.is_disconnected():
+        state.gone_at = datetime.now(UTC)
 
 
 @asynccontextmanager

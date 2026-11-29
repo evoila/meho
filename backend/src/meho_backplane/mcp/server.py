@@ -1526,7 +1526,7 @@ async def _dispatch_mcp_request(
     )
     # After the send the server reports a disconnect for every answer, so
     # the watcher must see a disconnect from before the send now.
-    await let_watcher_see_disconnect()
+    await let_watcher_see_disconnect(request)
     return response
 
 

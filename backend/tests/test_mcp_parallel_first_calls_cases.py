@@ -449,7 +449,8 @@ def _after_turns(turns: int, callback: Callable[[], None]) -> None:
     "turns",
     # 0: marked in the same turn. 1: uvicorn's ``connection_lost`` is queued.
     # 3: the socket reports the close first, then the transport queues it.
-    [0, 1, 3],
+    # 5: marked on the last wait turn, before the watcher task ran.
+    [0, 1, 3, 5],
 )
 async def test_client_gone_when_the_handler_returns_leaves_the_log_line(
     monkeypatch: pytest.MonkeyPatch, turns: int

@@ -56,6 +56,7 @@ __all__ = [
     "DEFAULT_PORT",
     "DEFAULT_STATEMENT_TIMEOUT_MS",
     "DEFAULT_TRUST_USER",
+    "MAX_SQL_LENGTH",
     "PostgresReadOnlyError",
     "assert_read_only_sql",
     "connect_read_only",
@@ -86,6 +87,13 @@ DEFAULT_CONNECT_TIMEOUT_S = 10.0
 #: one slow statement cannot hold a backend open for longer than this. Sent
 #: as a startup parameter like the read-only flag below.
 DEFAULT_STATEMENT_TIMEOUT_MS = 30_000
+
+#: The longest ``sql`` text (in characters) that ``postgres.query`` accepts:
+#: 1 MiB. A hand-written or generated read query is a few kilobytes at most,
+#: so no real query comes near it. The parameter schema carries it as
+#: ``maxLength``, so the dispatcher answers ``invalid_params`` for a longer
+#: text before the policy check and before the statement checks read it.
+MAX_SQL_LENGTH = 1_048_576
 
 #: The first-keyword allowlist for the free-form ``postgres.query`` op. Every
 #: entry begins a read-only statement in PostgreSQL:

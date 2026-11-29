@@ -33,7 +33,8 @@ What a block text names:
 
 How fast a block holds:
 
-- In the MEHO process that stored the block, the next request is refused.
+- In the MEHO process that stored the block, the next request is refused,
+  unless a read of the list runs at the same time.
 - Every other MEHO process keeps its copy of the list for 5 seconds
   (`BLOCK_CACHE_SECONDS`). So there the next request can pass for up to 5
   seconds, plus the time of one read. The same holds for an unblock.

@@ -38,8 +38,12 @@ it and keeps no list of its own.
 - an address whose scheme, host or port differ from every source
   (`no_source`), or whose path is not under the path of a matching source
   on a `/` boundary (`path_outside_source`). MEHO splits the path at each
-  literal `/` first and decodes each part after that, so an encoded slash
-  (`%2F`) stays inside its part: `/isos%2Fa.iso` is not under `/isos`;
+  literal `/` first. Then it decodes each part once, and only the
+  characters that need no encoding (letters, digits, `-`, `.`, `_`, `~`).
+  Every other encoded character stays as written. So an encoded slash
+  (`%2F`) stays inside its part: `/isos%2Fa.iso` is not under `/isos`. A
+  part encoded twice stays another name: `/is%256Fs/a.iso` is not under
+  `/isos`;
 - a path with a `.` or `..` part after full decoding (`path_dots`). A
   path is decoded until it stops changing, so `%252e` counts as a dot. A
   part may carry `;` parameters, so `..;x` counts as `..`;
@@ -47,7 +51,8 @@ it and keeps no list of its own.
   without two hex digits, bytes that are not UTF-8, or more than eight
   rounds of encoding.
 
-When more than one source fits, the one with the longest path prefix wins.
+When more than one source fits, the one with the most path parts in its path
+prefix wins.
 
 ## The address guard
 

@@ -15,7 +15,9 @@ check, so the rules are the same everywhere.
 * a scheme other than ``http`` or ``https``;
 * a user name, a password or a fragment in the address;
 * an address whose scheme, host and port do not match a source, or whose
-  path is not under the source's path prefix on a ``/`` boundary;
+  path is not under the source's path prefix on a ``/`` boundary. The
+  path is split at each literal ``/``, and each part is decoded once, and
+  only the characters that need no encoding;
 * a path with a ``.`` or ``..`` part after it is fully decoded (a part may
   carry ``;`` parameters, and may be encoded more than once), and a path
   that cannot be decoded to the end.
@@ -78,6 +80,13 @@ _DEFAULT_PORTS: Final[dict[str, int]] = {"http": 80, "https": 443}
 _MAX_DECODE_ROUNDS: Final[int] = 8
 
 _BAD_PERCENT = re.compile(r"%(?![0-9a-fA-F]{2})")
+
+_ESCAPE = re.compile(r"%([0-9a-fA-F]{2})")
+
+#: The characters that need no encoding in a path (RFC 3986, section 2.3).
+_UNRESERVED: Final[frozenset[str]] = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+)
 
 #: What each refusal rule says. The texts never hold the address.
 _RULES: Final[dict[str, str]] = {
@@ -276,26 +285,46 @@ def _check_path(path: str) -> None:
             raise FileSourceError("path_dots")
 
 
+def _unreserved_decoded(part: str) -> str:
+    """Decode *part* once, and only the characters that need no encoding.
+
+    Letters, digits, ``-``, ``.``, ``_`` and ``~`` are decoded. Every other
+    encoded character stays as written, and so does a ``%`` that the
+    decoded text holds: ``is%256Fs`` stays ``is%256Fs``.
+    """
+    return _ESCAPE.sub(
+        lambda m: chr(int(m[1], 16)) if chr(int(m[1], 16)) in _UNRESERVED else m[0], part
+    )
+
+
 def _under(path: str, prefix: str) -> bool:
     """Whether *path* lies under *prefix*, compared part by part.
 
-    Both are split at each literal ``/`` first, and only then is each part
-    decoded. So an encoded slash stays inside its part: ``/isos%2Fa`` is
-    not under ``/isos``. The same rule holds for the first address and for
-    every request the transport sends.
+    Both are split at each literal ``/`` first. Then each part is decoded
+    once, and only the characters that need no encoding (see
+    :func:`_unreserved_decoded`). So an encoded slash stays inside its
+    part (``/isos%2Fa`` is not under ``/isos``), and a part encoded twice
+    stays another name (``/is%256Fs`` is not under ``/isos``). The same
+    rule holds for the first address and for every request the transport
+    sends.
     """
     if not prefix:
         return True
-    parts = [_fully_decoded(part) for part in path.split("/")]
-    prefix_parts = [_fully_decoded(part) for part in prefix.split("/")]
+    parts = [_unreserved_decoded(part) for part in path.split("/")]
+    prefix_parts = [_unreserved_decoded(part) for part in prefix.split("/")]
     return parts[: len(prefix_parts)] == prefix_parts
+
+
+def _part_count(source: FileSource) -> int:
+    """The number of path parts in the path prefix of *source*."""
+    return len(source.base.path_prefix.split("/"))
 
 
 def resolve_file_source(url: str, sources: Sequence[FileSource]) -> FileSource:
     """Return the source that *url* lies under, or raise :class:`FileSourceError`.
 
     Runs before any connection. When more than one source fits, the one with
-    the longest path prefix wins. The error holds a rule, never the address.
+    the most path parts in its path prefix wins. The error holds a rule, never the address.
     """
     parts = _split(url)
     scheme, host, port = _origin(parts)
@@ -311,7 +340,7 @@ def resolve_file_source(url: str, sources: Sequence[FileSource]) -> FileSource:
     fits = [s for s in origin_matches if _under(parts.path, s.base.path_prefix)]
     if not fits:
         raise FileSourceError("path_outside_source")
-    return max(fits, key=lambda s: len(s.base.path_prefix))
+    return max(fits, key=_part_count)
 
 
 #: The only ranges a source with ``private_network_allowed`` may open:

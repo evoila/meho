@@ -64,6 +64,19 @@ def test_longest_path_prefix_wins() -> None:
     assert resolve_file_source("https://files.example.com/other", sources).name == "all"
 
 
+def test_the_source_with_most_path_parts_wins() -> None:
+    sources = file_sources_from_map(
+        {
+            "files": "https://files.example.com/fil%65%73",
+            "files-a": "https://files.example.com/files/a",
+        }
+    )
+    assert resolve_file_source("https://files.example.com/files/a/report", sources).name == (
+        "files-a"
+    )
+    assert resolve_file_source("https://files.example.com/files/b", sources).name == "files"
+
+
 # --- refused --------------------------------------------------------------
 
 
@@ -434,6 +447,7 @@ def _fake_server_redirecting_to(monkeypatch: pytest.MonkeyPatch, location: str) 
         ("https://files.example.com/isos%2Fa.iso", "path_outside_source"),
         ("https://files.example.com/isos%2fsub/a.iso", "path_outside_source"),
         ("https://files.example.com/isos%252Fa.iso", "path_outside_source"),
+        ("https://files.example.com/is%256Fs/a.iso", "path_outside_source"),
         ("http://files.example.com:443/isos/a.iso", "other_host"),
         ("http://files.example.com/isos/a.iso", "other_host"),
         ("https://other.example.com/isos/a.iso", "other_host"),
@@ -450,6 +464,10 @@ async def test_a_redirect_is_checked_before_it_is_sent(
             await client.get(f"{BASE}/a.iso")
     assert caught.value.rule == rule
     assert seen == [f"{BASE}/a.iso"]
+
+
+def test_the_path_check_decodes_each_part_once() -> None:
+    assert _rule("https://files.example.com/is%256Fs/a.iso") == "path_outside_source"
 
 
 def test_an_encoded_letter_under_the_source_is_accepted() -> None:

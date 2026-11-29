@@ -393,8 +393,9 @@ agents:
   as `tenant_rule:<name>`.
 - `caller` is `personal_agent` or `service_agent`. `person` is refused: a
   person in the web console has no rules.
-- `roles` says whose personal agents the rule is for. A platform admin
-  counts as `Admin`.
+- `roles` names the roles the rule is for (Reader, Operator, Admin), for
+  the kind of agent that `caller` names. A platform admin counts as
+  `Admin`.
 - `up_to` is the highest risk level the rule may let run at once. A
   `destructive` operation always waits for a person, so `up_to:
   destructive` is refused: "`agents[0].up_to` is destructive. A
@@ -441,8 +442,9 @@ agents:
   for a person, gives for each role the count, the first 50 operations,
   and "N more" when there are more. So does every answer to a caller that
   is not a person: the REST approvals answers and `meho policy history`.
-- When a tenant's import waits for approval, its card records the
-  install's outer limit and classifications. At the run, MEHO compares
+- With the setting `CUSTOM_POLICY` on, when a tenant's import waits for
+  approval, its card records the install's outer limit and
+  classifications. At the run, MEHO compares
   the recorded value with the install's stored policy and refuses the run
   when they differ: "The install's policy changed since this request was
   planned. Ask again." Nothing is stored.

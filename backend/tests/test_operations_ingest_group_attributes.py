@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import uuid
 from collections.abc import Iterator
@@ -36,13 +37,18 @@ from meho_backplane.operations.ingest import catalog as catalog_module
 from meho_backplane.operations.ingest.api_schemas import SpecSource
 from meho_backplane.operations.ingest.attribute_suggestion import FloorMarks, suggest_attributes
 from meho_backplane.operations.ingest.catalog import CatalogError, parse_catalog
-from meho_backplane.operations.ingest.declared_attributes import AttributesOverlayEntry
+from meho_backplane.operations.ingest.declared_attributes import (
+    AttributesOverlayEntry,
+    DeclaredAttributes,
+)
 from meho_backplane.operations.ingest.group_attributes import (
     AttributesNotConfirmableError,
     apply_overlay,
 )
 from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
 from meho_backplane.operations.ingest.service import ReviewService
+from meho_backplane.operations.op_policy import OpKey, effective_policy_map
+from meho_backplane.policy.fixed_rules import fixed_rule_of_operation
 from meho_backplane.settings import get_settings
 
 _PRODUCT = "itemfixture"
@@ -311,6 +317,48 @@ async def test_confirm_does_not_change_the_level_or_approval_in_force(
         for op_id, row in (await _rows()).items()
     }
     assert after == before
+
+
+@pytest.mark.asyncio
+async def test_confirmed_rights_change_does_not_change_the_approval_decision(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    monkeypatch.setenv("CUSTOM_POLICY", "true")
+    get_settings.cache_clear()
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+
+    async def decision() -> tuple[str, bool, object]:
+        async with get_sessionmaker()() as session:
+            row = (
+                await session.execute(
+                    select(EndpointDescriptor).where(
+                        EndpointDescriptor.product == _PRODUCT,
+                        EndpointDescriptor.op_id == _LIST,
+                    )
+                )
+            ).scalar_one()
+            policy = (await effective_policy_map(session, tenant_id=_TENANT, rows=[row]))[
+                OpKey.of(row)
+            ]
+            return policy.safety_level, policy.requires_approval, fixed_rule_of_operation(row)
+
+    before = await decision()
+    answers = {
+        op_id: DeclaredAttributes(
+            **dataclasses.asdict(suggest_attributes(op_id.split(":", 1)[0], _NO_FLOORS))
+        )
+        for op_id in await _rows()
+    }
+    answers[_LIST] = answers[_LIST].model_copy(update={"changes_rights": True})
+    await ReviewService(_operator()).confirm_group_attributes(
+        _CONNECTOR_ID, "items", tenant_id=_TENANT, answers=answers
+    )
+
+    assert (await _rows())[_LIST].changes_rights is True
+    assert await decision() == before
+    assert before[1] is False
+    assert before[2] is None
 
 
 # ---------------------------------------------------------------------------

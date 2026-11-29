@@ -3858,34 +3858,56 @@ step says what you should see when it worked.</p>
 </tbody>
 </table>
 <p><strong>Plan for a second platform admin.</strong> An admin makes most changes of rights alone in the web console. A few changes in MEHO's own login realm need a platform admin other than you, and MEHO refuses some changes there completely. The approvals guide lists them. See <a href="../../guides/approvals-and-break-glass/#changes-of-rights-need-another-admin">who approves a change of rights</a>.</p>
-<p>The page uses these example values. Use your own in their place.</p>
+<p>The page uses these example values. They do not work on a real cluster.
+Collect your own values before you start, and use them in their place.</p>
 <table>
 <thead>
 <tr>
 <th>Example</th>
 <th>What it is</th>
+<th>Where you get it</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>meho.example.com</code></td>
 <td>The DNS name of MEHO</td>
+<td>You choose it, in your own domain. Your DNS team makes the record in <a href="#16-the-dns-name">Step 1.6</a>.</td>
 </tr>
 <tr>
 <td><code>meho</code></td>
-<td>The namespace, and the name of the Helm release</td>
+<td>The namespace</td>
+<td>Keep <code>meho</code>, or choose another name and use it in every command.</td>
+</tr>
+<tr>
+<td><code>meho</code></td>
+<td>The name of the Helm release</td>
+<td>Keep <code>meho</code>. <code>values-vks.yaml</code> (Step 3.1) and the names in Steps 5 to 8 expect it.</td>
 </tr>
 <tr>
 <td><code>registry.example.com/meho</code></td>
 <td>Your own image registry, only with no internet</td>
+<td>Your registry admin.</td>
 </tr>
 <tr>
 <td><code>192.0.2.20</code></td>
 <td>The address of Traefik</td>
+<td>A free address from the Supervisor's load balancer range. Ask your vSphere admin. Or leave it out, and the Supervisor picks one (<a href="#14-traefik-the-way-in">Step 1.4</a>).</td>
+</tr>
+<tr>
+<td><code>vsan-default-storage-policy</code></td>
+<td>A storage class of the cluster</td>
+<td>The list from <code>kubectl get storageclass</code> (<a href="#15-a-default-storage-class">Step 1.5</a>).</td>
+</tr>
+<tr>
+<td><code>tls.crt</code>, <code>tls.key</code></td>
+<td>The certificate for the DNS name, and its key</td>
+<td>Your certificate team. With cert-manager, you need no files (<a href="#17-the-certificate">Step 1.7</a>).</td>
 </tr>
 <tr>
 <td><code>192.0.2.10</code></td>
 <td>A vCenter that MEHO manages</td>
+<td>Your vSphere admin.</td>
 </tr>
 </tbody>
 </table>
@@ -3930,6 +3952,9 @@ token that lasts 8 hours. Give the file to the installer in a safe way.
 The step writes the token only into a new file that only you can read
 (mode 600). If it cannot remove an old file of that name or make the new
 file, it writes nothing and says so.</p>
+<p>Run these lines in a folder that is not a git repository, for example a
+new empty folder. The file holds a working login, and a file in a git
+repository is easy to commit by mistake.</p>
 <div class="highlight"><pre><span></span><code><span class="o">{</span>
 <span class="w">  </span><span class="nb">umask</span><span class="w"> </span><span class="m">077</span>
 <span class="w">  </span><span class="nv">KC</span><span class="o">=</span>meho-installer.kubeconfig
@@ -3963,14 +3988,43 @@ outside it.</p>
 this one. A token that never ends is possible with a Secret of type
 <code>kubernetes.io/service-account-token</code>, but Kubernetes calls that a
 legacy way.</p>
+<p><strong>When the token has ended</strong>, commands fail with
+<code>the server has asked for the client to provide credentials</code>. Then:</p>
+<ol>
+<li>The installer asks the cluster admin for a new login file.</li>
+<li>The cluster admin checks that their own login points to this VKS
+   cluster: <code>kubectl config current-context</code> and <code>kubectl cluster-info</code>.
+   Not the installer's file: <code>KUBECONFIG</code> must not point to it.</li>
+<li>The cluster admin runs the commands of this step again. They make a
+   new file with a new token. The admin gives it to the installer.</li>
+<li>The installer puts the new file in place of the old one, selects it
+   with <code>export KUBECONFIG=$PWD/meho-installer.kubeconfig</code>, and runs
+   the two check commands above again.</li>
+</ol>
 <h3 id="14-traefik-the-way-in">1.4 Traefik, the way in<a class="headerlink" href="#14-traefik-the-way-in" title="Permanent link">&para;</a></h3>
 <p>VKS brings no ingress controller (the program that takes web traffic
 from outside and sends it to MEHO). Install Traefik from its Helm chart,
-in its own namespace. Write <code>traefik-values.yaml</code>:</p>
+in its own namespace.</p>
+<p><strong>The address of Traefik.</strong> The Supervisor gives load balancer addresses
+only from its own range. Your vSphere admin set that range when they
+turned on the Supervisor (in vCenter, under Workload Management, in the
+network settings of the Supervisor). You have two choices:</p>
+<ul>
+<li><strong>A fixed address:</strong> ask your vSphere admin for a free address in that
+  range, and put it in <code>loadBalancerIP</code> below. You can then make the DNS
+  record and the certificate before the install.</li>
+<li><strong>No fixed address:</strong> leave out <code>loadBalancerIP</code>. The Supervisor
+  picks a free address. You make the DNS record and the certificate
+  after this step. If the Service is ever deleted, the address can
+  change.</li>
+</ul>
+<p>Write <code>traefik-values.yaml</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">service</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">spec</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">LoadBalancer</span>
-<span class="w">    </span><span class="c1"># Optional: a fixed address from the Supervisor's load balancer.</span>
+<span class="w">    </span><span class="c1"># Optional: a fixed address. It must be a free address from the</span>
+<span class="w">    </span><span class="c1"># Supervisor's load balancer range, or the address never comes.</span>
+<span class="w">    </span><span class="c1"># Leave out this line to let the Supervisor pick a free address.</span>
 <span class="w">    </span><span class="nt">loadBalancerIP</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">192.0.2.20</span>
 <span class="c1"># Only with no internet: the Traefik image from your registry. Copy it</span>
 <span class="c1"># there first, as in Step 2.2. MEHO's image list does not include it.</span>
@@ -4003,26 +4057,108 @@ kubectl<span class="w"> </span>-n<span class="w"> </span>traefik<span class="w">
 address under <code>EXTERNAL-IP</code>. The Supervisor's load balancer gives that
 address. In the first seconds, one event <code>SyncLoadBalancerFailed</code> can
 show up. It goes away when the address comes.</p>
+<p>If <code>EXTERNAL-IP</code> stays <code>&lt;pending&gt;</code> for more than two minutes, look at
+the events:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>traefik<span class="w"> </span>describe<span class="w"> </span>service<span class="w"> </span>traefik<span class="w"> </span><span class="p">|</span><span class="w"> </span>tail<span class="w"> </span>-5
+</code></pre></div>
+<p><code>VirtualMachineService IP not found</code> means the Supervisor cannot give
+the address. Most often, <code>loadBalancerIP</code> is not in the Supervisor's
+range, or another service already uses it. Fix the address in
+<code>traefik-values.yaml</code>, then delete the Service and install it again, so
+that the Supervisor gets a new request:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>traefik<span class="w"> </span>delete<span class="w"> </span>service<span class="w"> </span>traefik
+sleep<span class="w"> </span><span class="m">60</span><span class="w">   </span><span class="c1"># the load balancer can need up to 60 seconds to free the old address</span>
+helm<span class="w"> </span>upgrade<span class="w"> </span>traefik<span class="w"> </span>traefik/traefik<span class="w"> </span>--version<span class="w"> </span><span class="m">42</span>.3.1<span class="w"> </span>-n<span class="w"> </span>traefik<span class="w"> </span>-f<span class="w"> </span>traefik-values.yaml<span class="w"> </span>--wait
+</code></pre></div>
+<p>Note the address under <code>EXTERNAL-IP</code>. You need it in Step 1.6.</p>
 <h3 id="15-a-default-storage-class">1.5 A default storage class<a class="headerlink" href="#15-a-default-storage-class" title="Permanent link">&para;</a></h3>
 <p>VKS makes one storage class for each vSphere storage policy of the
 Supervisor namespace, and marks none as the default. MEHO's disks need a
 default, or a class named in your values file.</p>
+<p>First list the classes of your cluster:</p>
 <div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>get<span class="w"> </span>storageclass
-kubectl<span class="w"> </span>patch<span class="w"> </span>storageclass<span class="w"> </span>vsan-default-storage-policy<span class="w"> </span><span class="se">\</span>
+</code></pre></div>
+<p>The names come from the storage policies of your vSphere. If you are
+not sure which class suits MEHO, ask your vSphere admin which policy is
+meant for this cluster. Then pick one of three cases:</p>
+<ul>
+<li><strong>A class shows <code>(default)</code> after its name, and it suits MEHO:</strong> use
+  it. Do nothing here.</li>
+<li>
+<p><strong>A class shows <code>(default)</code>, but MEHO needs another class:</strong> do not
+  change the default. Other workloads of the cluster get their new
+  disks from it. Name MEHO's class in your own <code>values.yaml</code> of
+  Step 3.2:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">corePostgres</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">persistence</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">storageClass</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">vsan-default-storage-policy</span>
+<span class="nt">coreVault</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">persistence</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">storageClass</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">vsan-default-storage-policy</span>
+</code></pre></div>
+</li>
+<li>
+<p><strong>No class shows <code>(default)</code>:</strong> mark the class you picked as the
+  default. Use its name in place of <code>vsan-default-storage-policy</code>:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>patch<span class="w"> </span>storageclass<span class="w"> </span>vsan-default-storage-policy<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-p<span class="w"> </span><span class="s1">'{"metadata": {"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'</span>
 kubectl<span class="w"> </span>get<span class="w"> </span>storageclass
 </code></pre></div>
-<p>Use the name of your class in place of <code>vsan-default-storage-policy</code>.
-After the patch, the class shows <code>(default)</code> after its name.</p>
+<p>After the patch, the class shows <code>(default)</code> after its name.
+<code>Error from server (NotFound)</code> means the name is not in the list.</p>
+</li>
+</ul>
 <h3 id="16-the-dns-name">1.6 The DNS name<a class="headerlink" href="#16-the-dns-name" title="Permanent link">&para;</a></h3>
-<p>Make a DNS record for <code>meho.example.com</code> that points to the
-<code>EXTERNAL-IP</code> of Traefik. Check it from your laptop:</p>
-<div class="highlight"><pre><span></span><code>getent<span class="w"> </span>hosts<span class="w"> </span>meho.example.com
+<p>MEHO needs a DNS name that points to the <code>EXTERNAL-IP</code> of Traefik.
+Nobody makes this record for you. You do it, or your DNS team does:</p>
+<ol>
+<li>Choose the name, in your own domain, for example <code>meho.example.com</code>.</li>
+<li>Ask your DNS team for an A record (the DNS entry that points a name
+   to an address): your MEHO name → the <code>EXTERNAL-IP</code> from Step 1.4.</li>
+<li>Wait until the record exists, then check it from your laptop:</li>
+</ol>
+<div class="highlight"><pre><span></span><code>dig<span class="w"> </span>+short<span class="w"> </span>meho.example.com
 </code></pre></div>
-<p>You should see <code>192.0.2.20       meho.example.com</code>.</p>
+<p>You should see <code>192.0.2.20</code>, the address of Traefik. An empty answer
+means the record is not there yet, or your laptop asks another DNS
+server. <code>dig</code> works on Linux and macOS. Do not use <code>getent hosts</code> on
+macOS: it prints nothing there, even when the name exists.</p>
+<p>If your cluster runs ExternalDNS (a tool that makes DNS records by
+itself), it can make this record for you. Ask your cluster admin. When
+ExternalDNS reads the names from Ingress objects, it sees MEHO's name
+only when Step 4 makes the Ingress. Then do not wait here: skip the
+<code>dig</code> check now, and run it right after Step 4.</p>
 <h3 id="17-the-certificate">1.7 The certificate<a class="headerlink" href="#17-the-certificate" title="Permanent link">&para;</a></h3>
-<p>Put the certificate for <code>meho.example.com</code> and its key into the
-namespace. The installer may do this too.</p>
+<p>MEHO needs a certificate for its DNS name, and the key of that
+certificate.</p>
+<p><strong>With cert-manager</strong> (a tool in the cluster that gets and renews
+certificates): cert-manager keeps the certificate in a Secret in the
+namespace <code>meho</code> and renews it there. Ask your cluster admin for the
+name of that Secret. Put that name in <code>ingress.tls.secretName</code> in your
+<code>values.yaml</code> (Step 3.2). Make no files and no Secret: skip the file
+steps below. A copy of the Secret would not get the renewed certificate.
+If cert-manager gets the certificate from an internal certificate
+authority, every laptop must trust that authority: see
+<a href="../laptop-tools/#step-1-trust-the-sites-own-certificate-authority">Tools for your laptop</a>.</p>
+<p>If cert-manager has no certificate for your MEHO name, ask your cluster
+admin which issuer to use. Add its annotation to <code>ingress.annotations</code>
+in your <code>values.yaml</code>, for example
+<code>cert-manager.io/cluster-issuer: &lt;the issuer&gt;</code>, and keep the name in
+<code>ingress.tls.secretName</code>. When Step 4 makes the Ingress, cert-manager
+makes that Secret. See
+<a href="../tls-ingress/#the-certificate-on-the-ingress">The certificate on the ingress</a>.</p>
+<p><strong>Without cert-manager</strong>, get them from your certificate team. Ask for:</p>
+<ul>
+<li>the DNS name of Step 1.6 in the certificate;</li>
+<li>the certificate in PEM format (text that starts with
+  <code>-----BEGIN CERTIFICATE-----</code>), with the certificates of the
+  authority that signed it after it, in one file;</li>
+<li>the key in PEM format, without a password.</li>
+</ul>
+<p>Save the certificate as <code>tls.crt</code> and the key as <code>tls.key</code>, in the
+folder where you run the command below. Keep the key secret, and delete
+both files after the command.</p>
+<p>Put them into the namespace. The installer may do this too.</p>
 <div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>create<span class="w"> </span>secret<span class="w"> </span>tls<span class="w"> </span>meho-tls<span class="w"> </span>--cert<span class="o">=</span>tls.crt<span class="w"> </span>--key<span class="o">=</span>tls.key
 </code></pre></div>
 <p>You should see <code>secret/meho-tls created</code>. If your certificate comes
@@ -4133,6 +4269,9 @@ of your shell history.</p>
 </ul>
 <p>It expects Traefik in the namespace <code>traefik</code>. If yours is in another
 namespace, change <code>traefik</code> in the file.</p>
+<p>You do not run anything with this file now. Step 4 installs MEHO once,
+with this file and your own file of Step 3.2 together. Where both set
+the same value, your own file wins.</p>
 <h3 id="32-valuesyaml-your-own">3.2 <code>values.yaml</code>, your own<a class="headerlink" href="#32-valuesyaml-your-own" title="Permanent link">&para;</a></h3>
 <p>Make a new tenant id (a UUID you pick once and keep for the life of the
 install):</p>
@@ -4253,7 +4392,8 @@ meho-vault-init-&lt;id&gt;       0/1     Completed   0          2m23s
 </code></pre></div>
 <p><code>&lt;id&gt;</code> is a random part of the name, different in every install.</p>
 <p>Both disks, <code>data-meho-postgres-0</code> and <code>data-meho-vault-0</code>, are <code>Bound</code>
-with 10Gi on the default storage class. The Ingress <code>meho</code> has the
+with 10Gi on the storage class of Step 1.5: the default, or the class
+named in your <code>values.yaml</code>. The Ingress <code>meho</code> has the
 class <code>traefik</code> and the address of Traefik.</p>
 <h3 id="52-health-through-traefik">5.2 Health, through Traefik<a class="headerlink" href="#52-health-through-traefik" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-s<span class="w"> </span>https://meho.example.com/healthz
@@ -4273,6 +4413,8 @@ install. Take the script of your version:</p>
 <span class="nv">COMMIT</span><span class="o">=</span><span class="k">$(</span>helm<span class="w"> </span>show<span class="w"> </span>chart<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span>--version<span class="w"> </span><span class="m">0</span>.45.0<span class="w"> </span><span class="p">|</span><span class="w"> </span>sed<span class="w"> </span>-n<span class="w"> </span><span class="s1">'s/^appVersion: //p'</span><span class="k">)</span>
 bash<span class="w"> </span>install-verify.sh<span class="w"> </span>--host<span class="w"> </span>meho.example.com<span class="w"> </span>--namespace<span class="w"> </span>meho<span class="w"> </span>--release<span class="w"> </span>meho<span class="w"> </span>--expected-git-sha<span class="w"> </span><span class="s2">"</span><span class="nv">$COMMIT</span><span class="s2">"</span>
 </code></pre></div>
+<p>If your laptop does not trust the authority of your certificate yet,
+add <code>--cacert &lt;the authority's file&gt;</code> to the last line.</p>
 <p>You should see six lines that start with <code>[ok]</code>, and at the end:</p>
 <div class="highlight"><pre><span></span><code>install-verify.sh: 6 passed, 0 failed, 0 warned
 [ok]   MEHO is up
@@ -4365,8 +4507,16 @@ install is left.</p>
 </thead>
 <tbody>
 <tr>
+<td>Traefik's <code>EXTERNAL-IP</code> stays <code>&lt;pending&gt;</code>, with <code>VirtualMachineService IP not found</code></td>
+<td>The Supervisor cannot give the address in <code>loadBalancerIP</code>. It is not in the Supervisor's range, or it is in use. See the end of Step 1.4.</td>
+</tr>
+<tr>
+<td><code>error: Cannot read file tls.crt</code></td>
+<td>The certificate files are not in the folder where you ran the command (Step 1.7).</td>
+</tr>
+<tr>
 <td>"unbound immediate PersistentVolumeClaims" for some seconds</td>
-<td>Normal on vSAN. It goes away when vSphere has made the disk. If it stays, the cluster has no default storage class (Step 1.5).</td>
+<td>Normal on vSAN. It goes away when vSphere has made the disk. If it stays, check the storage class of Step 1.5: the cluster has no default, or the class named in your <code>values.yaml</code> is not in the list of <code>kubectl get storageclass</code>.</td>
 </tr>
 <tr>
 <td>A pod stays in <code>ImagePullBackOff</code></td>
@@ -4387,6 +4537,10 @@ install is left.</p>
 <tr>
 <td>The worker nodes are rebuilt every few minutes</td>
 <td>A firewall rule, for example in NSX, blocks the traffic from the workers to the control plane. Remove that rule.</td>
+</tr>
+<tr>
+<td><code>the server has asked for the client to provide credentials</code></td>
+<td>The installer's token has ended after 8 hours. Ask the cluster admin for a new login file, as at the end of Step 1.3.</td>
 </tr>
 <tr>
 <td>Your login to another MEHO is gone</td>

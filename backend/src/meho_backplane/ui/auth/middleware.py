@@ -102,6 +102,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 import structlog
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy import select
+from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from meho_backplane.auth.client_identity import bind_request_client_block
@@ -432,6 +433,30 @@ async def _send_redirect(
     await send({"type": "http.response.body", "body": b"", "more_body": False})
 
 
+async def _send_tenant_removed(
+    scope: Scope, receive: Receive, send: Send, exc: TenantRemovedError
+) -> None:
+    """Answer a request whose token does not allow the session's tenant.
+
+    The row already moved (to the only tenant left, or back to "not
+    chosen"); the picker says so in plain words. A check that ran only for
+    a token another route stored answers like the token check of a route
+    (:func:`~meho_backplane.ui.auth.errors._handle_tenant_removed`): a
+    ``303`` for a page load, ``204`` with ``HX-Redirect`` for htmx, and the
+    JSON ``409`` for every other caller. Any other check sends a ``302``
+    (htmx: ``204`` with ``HX-Redirect``).
+    """
+    location = f"{TENANT_PICKER_PATH}?notice={TENANT_REMOVED_NOTICE}"
+    is_htmx = _request_is_htmx(scope)
+    if not isinstance(exc, StoredTokenTenantRemovedError):
+        await _send_redirect(send, location, is_htmx=is_htmx)
+        return
+    if is_htmx or b"text/html" in (_request_header(scope, b"accept") or b""):
+        await _send_redirect(send, location, is_htmx=is_htmx, status_code=status.HTTP_303_SEE_OTHER)
+        return
+    await JSONResponse({"detail": exc.detail}, status_code=exc.status_code)(scope, receive, send)
+
+
 class PrincipalBlockedError(Exception):
     """An admin blocked the login of this session."""
 
@@ -603,21 +628,7 @@ class UISessionMiddleware:
         try:
             loaded = await _load_session_context(cookie_value, path=path)
         except TenantRemovedError as exc:
-            # #5240: the token no longer allows the session's tenant. The
-            # row already moved (to the only tenant left, or back to "not
-            # chosen"); the picker says so in plain words. A check that ran
-            # only for a token another route stored answers like the token
-            # check of a route (303).
-            await _send_redirect(
-                send,
-                f"{TENANT_PICKER_PATH}?notice={TENANT_REMOVED_NOTICE}",
-                is_htmx=_request_is_htmx(scope),
-                status_code=(
-                    status.HTTP_303_SEE_OTHER
-                    if isinstance(exc, StoredTokenTenantRemovedError)
-                    else status.HTTP_302_FOUND
-                ),
-            )
+            await _send_tenant_removed(scope, receive, send, exc)
             return
         except PrincipalBlockedError:
             await _send_text(send, status.HTTP_403_FORBIDDEN, PRINCIPAL_BLOCKED_MESSAGE)

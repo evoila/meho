@@ -84,8 +84,7 @@ Codex asks for `mcp:read`, `mcp:execute` and `offline_access`. With
 itself. With MEHO's built-in login setup, the login ends at the first of
 two limits:
 
-- **48 hours without use.** Each MEHO call renews the login and starts
-  these 48 hours again.
+- **48 hours without use.** Each time Codex renews its login, these 48 hours start again.
 - **7 days at most.** A renewal does not move this limit. So after 7
   days, Codex asks you to log in again, even if you use MEHO every day.
   This is expected: run `codex mcp login meho`.

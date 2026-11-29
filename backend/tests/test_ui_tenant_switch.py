@@ -63,6 +63,7 @@ from meho_backplane.db.models import (
     Tenant,
     WebSession,
 )
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import (
     SESSION_COOKIE_NAME,
@@ -156,6 +157,7 @@ def _build_app() -> FastAPI:
     """The chassis order: UI session outermost, then CSRF, then audit."""
     app = FastAPI()
     app.add_middleware(AuditMiddleware)
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.add_exception_handler(StarletteHTTPException, ui_session_expired_exception_handler)

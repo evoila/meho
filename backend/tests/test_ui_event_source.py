@@ -747,3 +747,34 @@ def test_delete_form_posts_as_a_plain_form_with_the_fields_it_renders() -> None:
     assert resp.status_code == 303, resp.text
     row = _get_row("prod-am")
     assert row is not None and row.deleted_at is not None
+
+
+def test_delete_form_without_the_page_tenant_field_is_refused_and_deletes_nothing() -> None:
+    _seed_tenant()
+    _seed_event_source(slug="prod-am")
+    session_id, jwks = _role_session(TenantRole.TENANT_ADMIN)
+    client, mock = _client(session_id, jwks)
+    try:
+        page = client.get("/ui/event-sources")
+        hidden = _hidden_fields(_form_with_action(page.text, "/ui/event-sources/prod-am/delete"))
+        without = {name: value for name, value in hidden.items() if name != "meho_tenant"}
+        refused = client.post(
+            "/ui/event-sources/prod-am/delete",
+            data=without,
+            cookies={CSRF_COOKIE_NAME: hidden["csrf_token"]},
+        )
+        row_after = _get_row("prod-am")
+        resp = client.post(
+            "/ui/event-sources/prod-am/delete",
+            data=hidden,
+            cookies={CSRF_COOKIE_NAME: hidden["csrf_token"]},
+        )
+    finally:
+        mock.stop()
+    assert "meho_tenant" in hidden
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == "The tenant changed. Reload the page."
+    assert row_after is not None and row_after.deleted_at is None
+    assert resp.status_code == 303, resp.text
+    row = _get_row("prod-am")
+    assert row is not None and row.deleted_at is not None

@@ -5388,6 +5388,29 @@ class RunnerPrincipal(Base):
     )
 
 
+class RunnerEnrollRefusal(Base):
+    """The refusal audit rows of one runner and reason (migration 0195).
+
+    The open enrollment route writes at most one refusal audit row per runner
+    and reason each minute. ``last_row_at`` is when the newest such row was
+    written. ``left_out`` counts the refusals since then that got no row of
+    their own; the next row records the count and sets it back to zero. The
+    count and the audit row change in one database transaction
+    (:mod:`~meho_backplane.auth.runner_enrollment_limits`).
+    """
+
+    __tablename__ = "runner_enroll_refusal"
+
+    runner_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(), ForeignKey("runner_principal.id", ondelete="CASCADE"), primary_key=True
+    )
+    reason: Mapped[str] = mapped_column(Text, primary_key=True)
+    last_row_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    left_out: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=sa.text("0")
+    )
+
+
 class MachineLogin(Base):
     """A login id that MEHO has seen as an agent, service or runner login.
 
@@ -6163,6 +6186,37 @@ class RunnerCheckResult(Base):
         sa.CheckConstraint(
             "status IN ('ok', 'refused', 'error')",
             name="ck_runner_check_results_status",
+        ),
+    )
+
+
+class RunnerRefusedResult(Base):
+    """A runner result that MEHO refused and counted once.
+
+    MEHO refuses a result whose runner time is too far ahead of its clock
+    and does not store it. This row says that the counter
+    ``runner_check_results_total{outcome="future_time"}`` already rose for
+    it, so every MEHO process on the database counts the result once,
+    however often its batch is sent. The clean-up job of the runner results
+    removes rows older than ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
+    """
+
+    __tablename__ = "runner_refused_results"
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid(), primary_key=True)
+    runner_name: Mapped[str] = mapped_column(Text, primary_key=True)
+    result_uid: Mapped[str] = mapped_column(Text, primary_key=True)
+    refused_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+
+    __table_args__ = (
+        Index(
+            "runner_refused_results_refused_at_idx",
+            "refused_at",
+            postgresql_using="btree",
         ),
     )
 

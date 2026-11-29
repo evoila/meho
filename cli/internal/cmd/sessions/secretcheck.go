@@ -51,7 +51,7 @@ var (
 
 	knownSecretPatterns = []secretPattern{
 		{name: "pem_private_key", re: regexp.MustCompile(
-			`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)`)},
+			`(?s)-----BEGIN (?:[A-Z0-9]+ +)*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9]+ +)*PRIVATE KEY-----|\z)`)},
 		{name: "kubeconfig", re: regexp.MustCompile(
 			`(?i)apiVersion\s*:\s*v1\s*\n(?:.*\n){0,80}?kind\s*:\s*Config(?:\n(?:.*\n){0,200}?(?:\n|$))?`)},
 		{name: "authorization_header", re: regexp.MustCompile(
@@ -66,6 +66,12 @@ var (
 		{name: "ceph_key", re: regexp.MustCompile(
 			`(?i:key)['"]?\s*[=:]\s*['"]?AQ[A-Za-z0-9+/]{30,}={0,2}['"]?`)},
 		{name: "bind_key_secret", find: bindSecretSpans},
+		// The two patterns of the CLI of v0.48.0, word for word and with
+		// their names, so the lines that it sent of an open session keep
+		// their bytes and the next push adds only the new lines. The other
+		// vendor token forms follow as vendor_token, after api_key: a value
+		// after a secret-like label keeps the api_key marker that the
+		// earlier CLI wrote, as in the server's check.
 		{name: "github_token", re: regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})`)},
 		{name: "aws_access_key", re: regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)},
 		{name: "api_key", re: regexp.MustCompile(
@@ -73,6 +79,7 @@ var (
 				`|session[_-]?token|secret(?:[_-]?(?:key|id))?|private[_-]?key|password|passwd|pwd` +
 				`|client[_-]?secret|token)\s*[=:]\s*['"]?` + valueChars + `{8,}['"]?)`),
 			skip: alreadyMarker.MatchString},
+		{name: "vendor_token", find: vendorTokenSpans},
 	}
 
 	// A secret-like name, maybe quoted or escaped, then ":" or "=", then a
@@ -89,8 +96,59 @@ var (
 	// quote is not there yet. See bindValueOpen.
 	bindOpenQuoted = regexp.MustCompile(`^"[A-Za-z0-9+/=\s]*$`)
 
-	keyMark = regexp.MustCompile(`-----(BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY-----`)
+	// keyMark takes the same label forms as the pem_private_key pattern,
+	// also more than one space between the words.
+	keyMark = regexp.MustCompile(`-----(BEGIN|END) (?:[A-Z0-9]+ +)*PRIVATE KEY-----`)
 )
+
+// vendorTokenShapes holds the vendor access token forms of the server,
+// entry for entry: VENDOR_TOKEN_SHAPES in
+// backend/src/meho_backplane/redaction/patterns.py, where each form is
+// explained. backend/tests/test_secret_shapes_go_list.py fails when the
+// two lists differ. Change both together.
+var vendorTokenShapes = []string{
+	`gh[pousr]_[A-Za-z0-9]{20,255}`,
+	`github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}`,
+	`glpat-[A-Za-z0-9_-]{20,255}`,
+	`(?:AKIA|ASIA)[A-Z0-9]{16}`,
+	`(?:xoxe\.)?xox[a-z]-[0-9]{1,20}(?:-[0-9]{1,20}){0,3}-[A-Za-z0-9]{20,255}`,
+	`xoxb-[0-9]{8,14}-[A-Za-z0-9]{18,26}`,
+	`xoxd-(?:[A-Za-z0-9]|%[0-9A-Fa-f][0-9A-Fa-f]){40,1000}`,
+	`[rs]k_live_[A-Za-z0-9]{24,255}`,
+}
+
+var vendorTokenRe = regexp.MustCompile(`(?:` + strings.Join(vendorTokenShapes, "|") + `)`)
+
+func isTokenChar(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
+}
+
+// vendorTokenSpans finds the vendor tokens in text.
+func vendorTokenSpans(text string) [][2]int {
+	return tokenSpans(vendorTokenRe, text)
+}
+
+// tokenSpans finds the matches of re in text that are whole tokens. As on
+// the server, a letter, a digit or "_" right before or after a match makes
+// it part of a longer name, so it is not a token. Go regexps have no
+// look-around, so the check is here.
+func tokenSpans(re *regexp.Regexp, text string) [][2]int {
+	var spans [][2]int
+	for pos := 0; pos < len(text); {
+		loc := re.FindStringIndex(text[pos:])
+		if loc == nil {
+			break
+		}
+		start, end := pos+loc[0], pos+loc[1]
+		if (start > 0 && isTokenChar(text[start-1])) || (end < len(text) && isTokenChar(text[end])) {
+			pos = start + 1
+			continue
+		}
+		spans = append(spans, [2]int{start, end})
+		pos = end
+	}
+	return spans
+}
 
 const keyMarker = "[REDACTED:pem_private_key]"
 

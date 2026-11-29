@@ -256,12 +256,19 @@ The Deployment renders `startupProbe`, `livenessProbe`, and
 The `startupProbe` (Issue #2393) exists because first boot registers the
 full typed-op catalog and preloads the fastembed embedding model inside the
 FastAPI lifespan **before** the app binds `:8000`. On an empty database
-every operation also gets its embedding. On 2026-11-04 (#4102, OpenShift,
-v0.43.0) that took about 5 minutes for 1,302 operations at the 1-CPU limit;
-later boots, which find the rows, took about 20 seconds. Since #5019 a start
-that is stopped keeps none of the new rows, so the whole first boot must fit
-in one budget: with the old 300s, a fresh `helm install --wait` failed on
-the first try. The kubelet disables the liveness and readiness
+every operation also gets its embedding, so the time grows with the
+catalog. Measured at the 1-CPU limit on OpenShift (#4102):
+
+- the plain public image (574 operations, since #5665 moved evoila's VMware
+  connectors out): about 1 minute (2026-11-06);
+- v0.43.0, which still had the VMware connectors (1,302 operations, about
+  what an overlay image with the connector packages now has): about
+  5 minutes (2026-11-04);
+- later boots, which find the rows: about 20 seconds.
+
+Since #5019 a start that is stopped keeps none of the new rows, so the whole
+first boot must fit in one budget: with the old 300s, a fresh
+`helm install --wait` of v0.43.0 failed on the first try. The kubelet disables the liveness and readiness
 probes until the startup probe first succeeds, so a slow-but-healthy first
 boot no longer trips the short-delay liveness probe into a
 CrashLoopBackOff. The budget is `failureThreshold × periodSeconds` (900s by
@@ -2104,6 +2111,23 @@ changed by a maintainer, never by a pull request.
 | `go-lint-test` (`Go (golangci-lint + go test)`) | `cli/` | `golangci-lint` (v9 action, golangci-lint v2) -> `go build ./...` -> `go test -race -cover ./...` |
 | `helm-lint-template` (`Helm (lint + template + kubeconform)`) | `deploy/charts/meho/` | `helm lint` -> `helm template` -> `kubeconform --strict --kubernetes-version 1.28.0` |
 
+Time limits in tests come in two kinds (`backend/tests/_time_limits.py`):
+
+- `check_time_limit` with the `slow_runner_tolerant` marker: the required
+  shards turn the limit off, and only the `python-timing-tests` job
+  above checks it (#6270).
+- `wallclock_limit(seconds)`: the limit counts in every job, but it is
+  multiplied by `MEHO_TIME_LIMIT_FACTOR`. The pytest steps of the unit
+  shards and the integration shards set it to 3 on a pull request and in
+  the merge queue, and to 1 on the nightly run, so the real limits are
+  checked once a night (#7220). Unset means 1. A test that waits for a
+  condition with a timeout takes the timeout from it too.
+  `test_time_limits.py` fails when a test file gets a new `assert` that
+  compares a measured time (`elapsed`, `took`, `duration`, a name ending
+  in `_ms`, `monotonic()`, `perf_counter()`, `loop.time()`) with a
+  number without the helper. The files that still do it are listed
+  there with their count, and the counts may only go down.
+
 The six `python-unit-shard` legs run on one of two heavy runner sets
 (ARC scale sets on the same machines; their sizes live outside this
 repo, #761). The set depends on the event:
@@ -2893,11 +2917,18 @@ shard of the second-site job waited 30 minutes for a runner and the site
 started no job at all in those 30 minutes, in any run of the workflows that
 use it, or when it cannot read the jobs of those runs. When the site did
 start a job, it is busy, not down: the watchdog keeps waiting, at most 35
-minutes more (the time limit of a shard). Each cancel comes right after a
-fresh read that shows at least one shard with a waiting status (queued,
-waiting, requested or pending). A failed read of the run itself, or a shard
-with no status, never leads to a cancel. Only this job
-has `actions: write` in `ci.yml`.
+minutes more (the time limit of a shard). The run list of the smoke check
+covers 30 days and is read in parts of 5 days, because GitHub returns at
+most 1,000 runs for a search by creation time. Each of these cancels comes
+right after a fresh read that shows at least one shard with a waiting status
+(queued, waiting, requested or pending). For "the site looks down", that
+read must also show that no shard of this run has started: a started shard
+shows the site is up, so the watchdog keeps waiting. When three fresh reads
+of the run in a row fail, or do not show the state of every shard (for
+example a shard with no status), the watchdog cannot decide. Then it cancels the run anyway, so that
+the run does not wait on the site until GitHub ends it after 24 hours. Only
+when every cancel try fails does the job end red, with a line that asks for
+a cancel by hand. Only this job has `actions: write` in `ci.yml`.
 
 **Switch on.** Start "Second runner site smoke" by hand on `main` and check
 that it passes. Then set the repository variable `MEHO_CI_SECOND_SITE` to
@@ -3503,6 +3534,20 @@ A job must not fail because a download failed once. The rules:
   last.
 - `scripts/ci/retry.sh` runs any download command (the language model
   warm-up) with the same three tries.
+- `scripts/ci/apt_install.sh <package>...` installs Ubuntu packages. Every
+  workflow step that runs `apt-get` uses it. The Ubuntu package mirror
+  sometimes answers with an error (520 or 522) for a minute, and apt's
+  own retry of a file lasts only a few seconds. So each try runs
+  `apt-get update` and then `apt-get install`, up to five tries, with
+  waits of 10, 20, 40 and 60 s. A failed update is only a warning, because
+  one dead mirror makes it fail even when the Ubuntu indexes downloaded.
+  After the last try the step fails with apt's exit code, and apt's error
+  is in the log. It runs apt as root, or with `sudo -n` when the job is
+  not root. Three steps keep their own apt commands: "Install PHP CLI"
+  and "Install the GBK locale data" in `ci.yml` have their own two tries
+  and a package cache, and the quality gate job must not run files from
+  its checkout. `backend/tests/test_ci_apt_install.py` tests the script
+  with a stand-in `apt-get` and checks that no other step runs `apt-get`.
 - `scripts/ci/pull_test_images.sh` pulls the test images in the step
   "Pull the test images", before pytest, in every job that starts test
   containers. It pulls each `MEHO_TEST_*_IMAGE` and `RYUK_CONTAINER_IMAGE`

@@ -428,6 +428,12 @@ _RKE2_POSTURE_OP = Rke2Op(
     tags=("read-only", "posture", "rke2", "security"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to audit an RKE2 node's config-surface posture: the "
@@ -710,6 +716,12 @@ _RKE2_SERVICE_STATUS_OP = Rke2Op(
     tags=("read-only", "service", "systemd", "rke2"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to check whether an RKE2 node's systemd service is up "
@@ -976,6 +988,12 @@ _RKE2_CONFIG_GET_OP = Rke2Op(
     tags=("read-only", "rke2", "config"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to read an RKE2 node's config.yaml content and verify "

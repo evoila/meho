@@ -1263,7 +1263,7 @@ jobs:
         # `pfSsh.php playback` fragment with the php command-line
         # interpreter against a synthetic config. Without php they skip,
         # so a fragment that changes the wrong user could stay hidden on
-        # main. Same `sudo -n apt-get` pattern as the Go lane's C-toolchain
+        # main. apt runs with `sudo -n`, as in the Go lane's C-toolchain
         # step below. Every shard needs it: the file split can put the
         # test file in any shard.
         #
@@ -1495,6 +1495,11 @@ jobs:
           # still count. The non-required python-timing-tests job checks
           # the limits (#6270, tests/_time_limits.py).
           MEHO_SKIP_TIME_LIMITS: "1"
+          # Time limits taken from wallclock_limit() are 3 times longer on
+          # a pull request and in the merge queue, so a busy runner does not
+          # fail them. The nightly run checks the real limits (factor 1)
+          # (#7220, tests/_time_limits.py).
+          MEHO_TIME_LIMIT_FACTOR: ${{ github.event_name == 'schedule' && '1' || '3' }}
           # The chart render tests FAIL (not skip) when helm is missing,
           # so losing the Install Helm step above cannot hide them again.
           MEHO_REQUIRE_HELM: "1"
@@ -3758,6 +3763,11 @@ jobs:
           # still count. The non-required python-timing-tests job checks
           # the limits (#6270, tests/_time_limits.py).
           MEHO_SKIP_TIME_LIMITS: "1"
+          # Time limits taken from wallclock_limit() are 3 times longer on
+          # a pull request and in the merge queue, so a busy runner does not
+          # fail them. The nightly run checks the real limits (factor 1)
+          # (#7220, tests/_time_limits.py).
+          MEHO_TIME_LIMIT_FACTOR: ${{ github.event_name == 'schedule' && '1' || '3' }}
         run: |
           # Show the memory lines of the sampler in this log (see
           # scripts/ci/memory_sampler.sh). The running test comes from
@@ -4225,6 +4235,8 @@ jobs:
         # The probe compiles a one-liner via `cpp` so a future runner
         # with a non-gcc cc (e.g. clang) still passes the check.
         #
+        # scripts/ci/apt_install.sh tries again when the package mirror
+        # fails, and runs apt with `sudo -n`.
         # `sudo -n` keeps the step fail-fast on a runner that doesn't
         # grant passwordless sudo — that's a runner-pool config gap
         # better surfaced loudly here than buried in a confusing
@@ -4253,8 +4265,7 @@ jobs:
             exit 0
           fi
           echo "C toolchain incomplete (cc=${have_cc} headers=${have_headers}); installing gcc + libc6-dev via apt..."
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get update -y
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev
+          scripts/ci/apt_install.sh gcc libc6-dev
 
       - name: Go test (race + coverage)
         # -race catches data races the CLI may hit when the
@@ -4323,8 +4334,8 @@ jobs:
         # never needed it — it calls `go` directly). Install it via apt so
         # this job can drive the canonical Makefile targets rather than
         # duplicating their commands (which would drift from the Makefile).
-        # Same `sudo -n apt-get` pattern as the go-lint-test C-toolchain
-        # step; baking make into the base image is the long-term fix.
+        # scripts/ci/apt_install.sh tries again when the package mirror
+        # fails; baking make into the base image is the long-term fix.
         # The GitHub-hosted runner this job uses since #4626 ships make,
         # so the step is a no-op there. Merge-queue runs use the internal
         # pool (#6325), where this step is needed.
@@ -4336,8 +4347,7 @@ jobs:
             exit 0
           fi
           echo "make missing; installing via apt..."
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get update -y
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends make
+          scripts/ci/apt_install.sh make
 
       - name: Install uv
         # `make snapshot-openapi` drives the backplane FastAPI app via
@@ -4499,8 +4509,10 @@ jobs:
   # stops the run when a shard waited 30 minutes and the site started no job
   # in that time (#7200), right after a fresh read of the jobs, so the check
   # goes red instead. A site that started a job is busy, not down: the job
-  # then waits up to 35 minutes more (the time limit of a shard). A failed
-  # read of this run never leads to a cancel.
+  # then waits up to 35 minutes more (the time limit of a shard), and so does
+  # a shard of this run that started on the site. When the job cannot read
+  # this run's jobs, or cannot decide, it stops the run too, so the run never
+  # waits on the site.
   #
   # Not a required check. It runs only when `changes` picked the second site,
   # on a GitHub-hosted runner so it does not need that site, and not on a

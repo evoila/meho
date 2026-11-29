@@ -214,7 +214,9 @@ Detail payloads land in ``extras``. Codes:
     that path (``refused_path``, never the Vault address) and says "read"
     or "write" by the request method hvac keeps on the error;
   * no target (a typed ``vault.*`` op denied by the Vault ACL itself): the
-    target-less generic shape, with the Vault text in ``exception_message``.
+    target-less generic shape. It names only the requested path. The Vault text
+    and address are in no field; the server log has the text, with the
+    address and secrets cut.
 
   The advice never says to widen the deploy-owned Vault policy.
   ``extras`` carries ``secret_ref`` / ``secret_ref_derived`` /
@@ -4530,6 +4532,24 @@ async def _dispatch_now(
         secret_read = secret_read or op_class == "credential_read"
         makes_new_secret = op_class == "credential_mint"
     params_error = _params_error(descriptor, op_id, params, started)
+    if params_error is not None and _approved:
+        # A run that a person approved has an audit row, also when its
+        # params are refused now. A new call is refused with no row and
+        # nothing stored. The row records the approval as its decision.
+        decision_token = policy_decision_var.set(PermissionVerdict.NEEDS_APPROVAL.value)
+        try:
+            return await _audit_error_and_return(
+                params_error,
+                audit_id=uuid.uuid4(),
+                operator=operator,
+                descriptor=descriptor,
+                target=target,
+                params=params,
+                params_hash=params_hash,
+                duration_ms=params_error.duration_ms,
+            )
+        finally:
+            policy_decision_var.reset(decision_token)
     if params_error is not None:
         return params_error
 
@@ -4709,7 +4729,13 @@ async def _dispatch_now(
                     )
                 elif (
                     descriptor.safety_level != "destructive"
-                    and not await step_keeps_own_approval(descriptor, operator)
+                    and not await step_keeps_own_approval(
+                        descriptor,
+                        operator,
+                        target=target,
+                        connector_id=connector_id,
+                        params=params,
+                    )
                     and not descriptor_credential_waits(descriptor)
                 ):
                     _log.info("composite_child_covered_by_approved_run", op_id=op_id)
@@ -4739,7 +4765,15 @@ async def _dispatch_now(
                 verdict is PermissionVerdict.AUTO_EXECUTE
                 and composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL
                 and not child_read_sent_again(op_id)
-                and (step_wait := await step_wait_reason_after_approval([descriptor], operator))
+                and (
+                    step_wait := await step_wait_reason_after_approval(
+                        [descriptor],
+                        operator,
+                        target=target,
+                        connector_id=connector_id,
+                        params=params,
+                    )
+                )
             ):
                 _log.info("composite_child_keeps_own_approval_after_approval", op_id=op_id)
                 verdict, gate_reason = PermissionVerdict.NEEDS_APPROVAL, step_wait

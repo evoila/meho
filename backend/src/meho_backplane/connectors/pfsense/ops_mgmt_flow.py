@@ -643,6 +643,12 @@ MGMT_FLOW_SUMMARY_OP = PfSenseOp(
             "is 0 so an unrecognised state is not a silent all-clear)."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 #: The management-plane flow ops appended to :data:`PFSENSE_OPS`

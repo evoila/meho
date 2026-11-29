@@ -131,7 +131,8 @@ routing:
   - A mistake in the part is named next to the mistakes of the other
     parts, also when the parser already refused the file. One exception:
     after a value of a refused YAML type (`!!set`, `!!binary`, `!!omap`,
-    `!!pairs`) the parser stops, and only that mistake is named.
+    `!!pairs`), or a tagged value YAML cannot build (`!!bool maybe`,
+    `!!timestamp abc`), the parser stops, and only that mistake is named.
   - A part that comes in through a merge key (`<<`) is refused at the line
     of the last merge key that brings it in.
   - An export larger than the import reads (`MAX_POLICY_BYTES`) is

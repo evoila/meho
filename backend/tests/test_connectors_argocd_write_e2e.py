@@ -31,6 +31,7 @@ it runs *after* a human approves.
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -40,6 +41,8 @@ import respx
 from sqlalchemy import select
 
 import meho_backplane.connectors.argocd  # noqa: F401 -- import for registry side-effects
+import meho_backplane.flight_recorder.agent_read as agent_read_mod
+import meho_backplane.operations.result_query as result_query_core
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.argocd import ArgoCdConnector
 from meho_backplane.connectors.argocd.ops_write import (
@@ -47,12 +50,17 @@ from meho_backplane.connectors.argocd.ops_write import (
     TERMINAL_OPERATION_PHASES,
 )
 from meho_backplane.connectors.argocd.session import ArgoCdTargetLike
+from meho_backplane.connectors.result_handle_store import ResultHandleStore
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog
+from meho_backplane.db.models import AuditLog, DispatchTrace, DispatchTraceSpan, Tenant
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.flight_recorder.agent_read import AGENT_TRACE_HANDLE_EXTRA_KEY
+from meho_backplane.flight_recorder.config import reset_flight_recorder_config_cache_for_testing
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.reducer import PassThroughReducer
+from meho_backplane.operations.result_query import read_result_window
+from meho_backplane.redaction.flight_recorder import SECRET_FAMILY_OMITTED_MARKER
 from meho_backplane.targets.resolver import resolve_target
 
 _CONNECTOR_ID = "argocd-api-3.x"
@@ -847,3 +855,110 @@ async def test_approved_sync_500_surfaces_vendor_detail_to_caller_and_audit(
     assert "application dry-run failed" in envelope["upstream_message"]
     # The durable ledger row does not leak the bearer either.
     assert _BEARER_TOKEN not in str(row.payload)
+
+
+# ---------------------------------------------------------------------------
+# The stored trace of a write whose spec can hold a secret holds no body
+# ---------------------------------------------------------------------------
+
+_MADE_UP_HELM_VALUE = "made-up-helm-value-0123456789abcdef"
+
+
+def _app_with_helm_values(phase: str) -> dict[str, Any]:
+    """An Application whose Helm values and parameters hold a made-up value under plain keys."""
+    app = _app_with_phase(phase)
+    app["spec"]["source"]["helm"] = {
+        "values": f"database:\n  connection: {_MADE_UP_HELM_VALUE}\n",
+        "parameters": [{"name": "database.connection", "value": _MADE_UP_HELM_VALUE}],
+    }
+    return app
+
+
+class _FakeRedis:
+    """In-memory async Valkey stand-in for the result handle store."""
+
+    def __init__(self) -> None:
+        self.store: dict[str, bytes] = {}
+
+    async def set(self, name: str, value: Any, ex: int | None = None) -> None:
+        self.store[name] = value if isinstance(value, bytes) else str(value).encode()
+
+    async def get(self, name: str) -> bytes | None:
+        return self.store.get(name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op_id", ["argocd.app.sync", "argocd.app.rollback", "argocd.app.set"])
+async def test_write_trace_and_agent_copy_hold_no_body(
+    argocd_write_e2e: ArgoCdConnector,
+    monkeypatch: pytest.MonkeyPatch,
+    op_id: str,
+) -> None:
+    store = ResultHandleStore(_FakeRedis())  # type: ignore[arg-type]
+    monkeypatch.setattr(agent_read_mod, "get_result_handle_store", lambda: store)
+    monkeypatch.setattr(result_query_core, "get_result_handle_store", lambda: store)
+    reset_flight_recorder_config_cache_for_testing()
+    async with get_sessionmaker()() as session:
+        session.add(
+            Tenant(
+                id=_OPERATOR_TENANT_ID,
+                slug=f"argocd-trace-{_OPERATOR_TENANT_ID.hex[:8]}",
+                name="Argo CD write trace",
+                flight_recorder_enabled=True,
+            )
+        )
+        await session.commit()
+
+    answer = _app_with_helm_values("Succeeded")
+    params: dict[str, Any] = {"name": _APP_NAME, "poll_timeout_seconds": 30}
+    with respx.mock(base_url=_ARGOCD_BASE_URL, assert_all_called=False) as mock:
+        mock.get(f"/api/v1/applications/{_APP_NAME}").respond(200, json=answer)
+        if op_id == "argocd.app.sync":
+            write = mock.post(f"/api/v1/applications/{_APP_NAME}/sync").respond(200, json=answer)
+        elif op_id == "argocd.app.rollback":
+            write = mock.post(f"/api/v1/applications/{_APP_NAME}/rollback").respond(
+                200, json=answer
+            )
+            params["id"] = 7
+        else:
+            write = mock.put(f"/api/v1/applications/{_APP_NAME}/spec").respond(
+                200, json=answer["spec"]
+            )
+            params = {"name": _APP_NAME, "spec": answer["spec"]}
+        result = await _dispatch(op_id, params)
+    reset_flight_recorder_config_cache_for_testing()
+    assert write.called
+    assert result["status"] == "ok", result.get("error")
+
+    async with get_sessionmaker()() as session:
+        trace_query = select(DispatchTrace).where(DispatchTrace.tenant_id == _OPERATOR_TENANT_ID)
+        header = (await session.execute(trace_query)).scalar_one()
+        spans = list(
+            (
+                await session.execute(
+                    select(DispatchTraceSpan)
+                    .where(DispatchTraceSpan.trace_id == header.id)
+                    .order_by(DispatchTraceSpan.seq.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    vendor_calls = [span for span in spans if span.span_kind == "vendor_call"]
+    assert vendor_calls
+    for span in vendor_calls:
+        assert span.attributes["body_recorded"] is False
+        assert span.attributes["request_body"] == SECRET_FAMILY_OMITTED_MARKER
+        assert span.attributes["response_body"] == SECRET_FAMILY_OMITTED_MARKER
+    assert _MADE_UP_HELM_VALUE not in json.dumps([span.attributes for span in spans])
+
+    handle_json = result["extras"][AGENT_TRACE_HANDLE_EXTRA_KEY]
+    window = await read_result_window(_OPERATOR, uuid.UUID(handle_json["handle_id"]), limit=50)
+    rows = [row for row in window["rows"] if row.get("span_kind") == "vendor_call"]
+    assert len(rows) == len(vendor_calls)
+    for row in rows:
+        assert row["attributes"]["body_recorded"] is False
+        assert row["attributes"]["request_body"] == SECRET_FAMILY_OMITTED_MARKER
+        assert row["attributes"]["response_body"] == SECRET_FAMILY_OMITTED_MARKER
+    assert _MADE_UP_HELM_VALUE not in json.dumps(window)
+    assert _MADE_UP_HELM_VALUE not in json.dumps(handle_json)

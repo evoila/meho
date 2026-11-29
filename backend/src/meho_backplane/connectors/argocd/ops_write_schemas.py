@@ -40,6 +40,7 @@ from __future__ import annotations
 from typing import Any
 
 from meho_backplane.connectors.argocd.ops import ArgoCdOp
+from meho_backplane.redaction.flight_recorder.families import NO_TRACE_BODY_TAG
 
 __all__ = ["ARGOCD_WHEN_TO_USE_WRITE_BY_GROUP", "ARGOCD_WRITE_OPS"]
 
@@ -164,7 +165,7 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         },
         response_schema=_WRITE_CONFIRM_SCHEMA,
         group_key="argocd-apps-write",
-        tags=("write", "argocd", "gitops", "sync"),
+        tags=("write", "argocd", "gitops", "sync", NO_TRACE_BODY_TAG),
         safety_level="dangerous",
         requires_approval=True,
         llm_instructions={
@@ -225,7 +226,7 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         },
         response_schema=_WRITE_CONFIRM_SCHEMA,
         group_key="argocd-apps-write",
-        tags=("write", "argocd", "gitops", "rollback"),
+        tags=("write", "argocd", "gitops", "rollback", NO_TRACE_BODY_TAG),
         safety_level="dangerous",
         requires_approval=True,
         llm_instructions={
@@ -278,7 +279,7 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         },
         response_schema=_WRITE_CONFIRM_SCHEMA,
         group_key="argocd-apps-write",
-        tags=("write", "argocd", "gitops"),
+        tags=("write", "argocd", "gitops", NO_TRACE_BODY_TAG),
         safety_level="dangerous",
         requires_approval=True,
         llm_instructions={

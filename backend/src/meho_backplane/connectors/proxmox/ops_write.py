@@ -48,6 +48,7 @@ from meho_backplane.connectors.proxmox.ops import (
     validate_api_path,
     validate_method,
 )
+from meho_backplane.redaction.flight_recorder.families import NO_TRACE_BODY_TAG
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -136,7 +137,7 @@ PROXMOX_WRITE_OPS: tuple[ProxmoxOp, ...] = (
         },
         response_schema=None,
         group_key="proxmox-api-write",
-        tags=("write", "proxmox", "passthrough"),
+        tags=("write", "proxmox", "passthrough", NO_TRACE_BODY_TAG),
         safety_level="dangerous",
         requires_approval=True,
         hard_to_undo="deletes",

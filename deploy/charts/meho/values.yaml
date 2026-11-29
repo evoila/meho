@@ -423,7 +423,7 @@ ingress:
 # liveness probe would otherwise CrashLoopBackOff a slow-but-healthy pod. On
 # an empty database every operation also gets its embedding, so the time
 # grows with the catalog. Measured at the 1-CPU limit on OpenShift (#4102):
-# about 1 min for the 574 operations of the plain public image, about 5 min
+# about 1 min for the plain public image (measured on 2026-11-06), about 5 min
 # for 1,302 operations (v0.43.0, which still had the VMware connectors that
 # an overlay image with connector packages now adds back). Since #5019 a
 # stopped start keeps none of that work, so the whole first boot must fit

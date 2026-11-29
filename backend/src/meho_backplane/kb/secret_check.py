@@ -30,7 +30,7 @@ from __future__ import annotations
 import re
 from typing import Final
 
-from meho_backplane.redaction.patterns import get_pattern, secret_spans
+from meho_backplane.redaction.patterns import MASK_CHARS, get_pattern, secret_spans
 
 __all__ = ["SECRET_PATTERNS", "find_secret"]
 
@@ -55,6 +55,13 @@ SECRET_PATTERNS: Final[tuple[str, ...]] = (
 _PLACEHOLDER_VALUE: Final[re.Pattern[str]] = re.compile(
     r"""['"]?(?:<[^<>\s]+>|\$\{[^{}\s]+\})['"]?[.,;:!?)\]}]*"""
 )
+#: The label of a config line whose value runs to the end of the line.
+_LINE_LABEL: Final[re.Pattern[str]] = re.compile(r"[ \t]*(?i:bindpw|rootpw)[ \t]+")
+#: A comment at the end of such a line: white space, then ``#``. It is
+#: not part of the value. A ``#`` with no white space before it is.
+_TRAILING_COMMENT: Final[re.Pattern[str]] = re.compile(r"[ \t]+#[^\r\n]*\Z")
+#: A value of mask characters only.
+_MASK_VALUE: Final[re.Pattern[str]] = re.compile(r"[" + MASK_CHARS + r"]+")
 #: What a regex pattern reports in front of the value: its credential
 #: label or header name and the separator after it. Each regex starts
 #: its match with exactly this, so only the label comes off, never a
@@ -97,7 +104,20 @@ def _is_placeholder(name: str, found: str) -> bool:
     only the value. Either way the whole value must be one placeholder:
     ``password=Q7<k9Tz2LmN>p4`` and ``password=${PREFIX}made-up-value``
     keep text of their own next to the placeholder, so they stay secrets.
+    After ``bindpw`` or ``rootpw`` a comment at the end of the line (white
+    space, then ``#``) comes off first, and a value of mask characters
+    only is no secret either.
     """
+    if name == "api_key" and (line_label := _LINE_LABEL.match(found)) is not None:
+        value = found[line_label.end() :]
+        comment = _TRAILING_COMMENT.search(value)
+        if comment is not None:
+            value = value[: comment.start()]
+        value = value.rstrip(" \t")
+        return (
+            _PLACEHOLDER_VALUE.fullmatch(value) is not None
+            or _MASK_VALUE.fullmatch(value) is not None
+        )
     prefix = _LABEL_PREFIX.get(name)
     if prefix is not None:
         label = prefix.match(found)

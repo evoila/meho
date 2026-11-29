@@ -59,6 +59,12 @@ def test_a_mask_only_value_passes(text: str) -> None:
         "  rootpw {SSHA}madeUpValue99",
         "bindpw madeUpValue99  ",
         "rootpw madeUpValue99\r\nbase dc=example,dc=test",
+        "bindpw madeUpValue99  # the service login",
+        "rootpw madeUpValue99\t# the admin login",
+        "bindpw madeUp#Value99",
+        "rootpw <password>#madeUpValue99",
+        "bindpw ******** madeUpValue99",
+        "rootpw ********\tmadeUpValue99",
     ],
 )
 def test_a_real_value_after_the_label_is_still_a_secret(text: str) -> None:
@@ -92,6 +98,25 @@ def test_a_real_value_after_the_label_is_still_a_secret(text: str) -> None:
 )
 def test_text_without_a_secret_passes(text: str) -> None:
     assert find_secret(text) is None
+
+
+@pytest.mark.parametrize("label", ["bindpw", "rootpw", "  rootpw"])
+@pytest.mark.parametrize("comment", ["  # the service login", "\t# the service login"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "<password>",
+        "${ROOTPW}",
+        "<password>  ",
+        "${ROOTPW}\t",
+        "********",
+        "\u2022\u2022\u2022\u2022",
+    ],
+)
+def test_a_placeholder_or_mask_before_a_comment_passes(
+    label: str, comment: str, value: str
+) -> None:
+    assert find_secret(f"{label} {value}{comment}") is None
 
 
 @pytest.mark.parametrize(

@@ -388,7 +388,9 @@ names the rule:
 
 - A Reader approves nothing, also with the `approver` flag.
 - The relation (`own`, `own_agent`, `any_agent`, `other_person`) does not
-  change the table. `unknown_requester` counts as `destructive`.
+  change the table. For `unknown_requester`, the role needed is the higher
+  of the role for the request's own level and the role for `destructive`,
+  each with the stricter entries.
 - A stricter entry (`Stricter`: the levels of `stricter_approvals` and the
   rule of `operation_rule_for`) raises the role that is needed
   (`approve:stricter_level`, `approve:stricter_operation`). It never lowers

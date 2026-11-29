@@ -13,7 +13,9 @@
 
 The relation of the person who approves to the request (their own request,
 their own agent's, any agent's, another person's) does not change the
-table. A request whose requester is not known counts as ``destructive``.
+table. A request whose requester is not known needs the higher of two roles:
+the role for its own level and the role for ``destructive``, each with the
+stricter entries.
 A stricter entry of the policy file (:mod:`meho_backplane.policy.approvals_part`)
 raises the role that is needed (``approve:stricter_level``,
 ``approve:stricter_operation``). It never lowers it.
@@ -63,23 +65,35 @@ class ApproveAnswer(NamedTuple):
     rule: str
 
 
+def _needed_for(level: str, role: Role, stricter: Stricter | None) -> tuple[Role, str]:
+    """The role needed for *level* with the level entry, and the rule that set it."""
+    needed, rule = DEFAULT_APPROVER[level], _TABLE_RULE[role]
+    by_level = stricter.levels.get(level) if stricter is not None else None
+    if by_level is not None and ROLES.index(by_level) > ROLES.index(needed):
+        needed, rule = by_level, "approve:stricter_level"
+    return needed, rule
+
+
 def may_approve(
     role: Role, level: str, *, relation: Relation, stricter: Stricter | None = None
 ) -> ApproveAnswer:
     """True when *role* may approve a request at *level*.
 
-    A *level* that is not one of the four counts as ``destructive``, and so
-    does any level when *relation* is ``unknown_requester``.
+    A *level* that is not one of the four counts as ``destructive``. When
+    *relation* is ``unknown_requester``, the role needed is the higher of the
+    role for *level* and the role for ``destructive``, each with the stricter
+    entries.
     """
     if role == "Reader":
         return ApproveAnswer(False, "approve:reader_never")
-    if level not in LEVELS or relation == "unknown_requester":
+    if level not in LEVELS:
         level = "destructive"
-    needed, rule = DEFAULT_APPROVER[level], _TABLE_RULE[role]
+    needed, rule = _needed_for(level, role, stricter)
+    if relation == "unknown_requester":
+        worst, worst_rule = _needed_for("destructive", role, stricter)
+        if ROLES.index(worst) > ROLES.index(needed):
+            needed, rule = worst, worst_rule
     if stricter is not None:
-        by_level = stricter.levels.get(level)
-        if by_level is not None and ROLES.index(by_level) > ROLES.index(needed):
-            needed, rule = by_level, "approve:stricter_level"
         operation = stricter.operation
         if operation is not None and ROLES.index(operation.approver) > ROLES.index(needed):
             needed, rule = operation.approver, "approve:stricter_operation"

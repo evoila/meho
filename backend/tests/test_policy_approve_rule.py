@@ -82,6 +82,16 @@ def test_a_stricter_level_refuses_an_operator() -> None:
     assert may_approve("Operator", "caution", relation="own", stricter=stricter).yes is True
 
 
+def test_an_unknown_requester_keeps_the_stricter_entry_of_its_own_level() -> None:
+    stricter = Stricter(levels={"dangerous": "Platform Admin"})
+    assert may_approve(
+        "Admin", "dangerous", relation="unknown_requester", stricter=stricter
+    ) == ApproveAnswer(False, "approve:stricter_level")
+    assert may_approve(
+        "Platform Admin", "dangerous", relation="unknown_requester", stricter=stricter
+    ) == ApproveAnswer(True, "approve:stricter_level")
+
+
 def test_a_stricter_operation_refuses_an_operator_at_caution() -> None:
     stricter = Stricter(operation=OperationRule("kb.create", "Admin", True))
     assert may_approve("Operator", "caution", relation="other_person", stricter=stricter) == (

@@ -59,7 +59,10 @@ caller. It never puts the token into an answer or an error.
 `dependencies = ["meho-connector-kit>=1.0,<2"]`. The kit has its own
 version. It is not the MEHO release number. A package that uses
 `effect` or `deletes` needs kit 1.9 or higher: set
-`meho-connector-kit>=1.9,<2` in `pyproject.toml`.
+`meho-connector-kit>=1.9,<2` in `pyproject.toml`. A package that uses
+`cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard` or
+`interrupts_service` needs kit 1.10 or higher: set
+`meho-connector-kit>=1.10,<2`.
 
 - The first number goes up when a change can break a package: a name
   is removed, a function gets a new input that can be given by its place

@@ -5,10 +5,12 @@
 
 A built-in operation says in code whether a call is hard to undo
 (``hard_to_undo``), whether it changes rights (``changes_rights``), whether
-it reads or changes (``effect``) and whether it deletes (``deletes``). Each
-connector passes the values on in its own ``register_typed_operation``
-call, and a start writes them into ``endpoint_descriptor``. A register call
-that leaves a value out writes no mark for it. This test fails then.
+it reads or changes (``effect``), whether it deletes (``deletes``), and four
+yes/no facts (``cannot_be_undone``, ``runs_caller_code``,
+``turns_off_safeguard``, ``interrupts_service``). Each connector passes the
+values on in its own ``register_typed_operation`` call, and a start writes
+them into ``endpoint_descriptor``. A register call that leaves a value out
+writes no mark for it. This test fails then.
 
 The test reads the marks from the definitions in code, not from a copied
 list, so a new connector is covered with no change here. The test reads
@@ -63,8 +65,8 @@ The test fails when:
   the message are the ones each call registered during the start;
 * a spec dict has a key that its register call does not read;
 * a ``safe`` row has a ``hard_to_undo`` or ``changes_rights`` mark. A
-  ``safe`` row may declare ``effect`` and ``deletes``; this rule does not
-  read them.
+  ``safe`` row may declare ``effect``, ``deletes`` and the four yes/no
+  facts, with any value; this rule does not read them.
 
 A definition that names its connector (``product``, ``version`` and
 ``impl_id``) holds only for the row of that connector, so two versions of
@@ -111,20 +113,33 @@ from meho_backplane.operations.typed_register import (
 from meho_backplane.settings import get_settings
 from tests.approval_table import register_all_descriptors
 
-#: ``(hard_to_undo, changes_rights, effect, deletes)``. No mark is
-#: ``(None, False, None, None)``.
-Mark = tuple[str | None, bool, str | None, bool | None]
+#: ``(hard_to_undo, changes_rights, effect, deletes, cannot_be_undone,
+#: runs_caller_code, turns_off_safeguard, interrupts_service)``. No mark is
+#: ``(None, False, None, None, None, None, None, None)``.
+Mark = tuple[
+    str | None, bool, str | None, bool | None, bool | None, bool | None, bool | None, bool | None
+]
 #: ``(product, version, impl_id)``.
 Connector = tuple[str, str, str]
 #: ``(file, line, column)`` of a register call in the source.
 Site = tuple[str, int, int]
 
-_NO_MARK: Mark = (None, False, None, None)
+_NO_MARK: Mark = (None, False, None, None, None, None, None, None)
 #: A value that the test cannot read.
 _UNREAD: Any = type("_Unread", (), {"__repr__": lambda self: "<a value the test cannot read>"})()
 #: The dict methods that read a dict and do not change it.
 _READING_METHODS = frozenset({"get", "items", "keys", "values", "copy"})
-_MARK_FIELDS = ("hard_to_undo", "changes_rights", "effect", "deletes")
+#: The yes/no facts whose ``False`` is a declared "no": the row stores it, not NULL.
+_YES_NO_FIELDS = (
+    "deletes",
+    "cannot_be_undone",
+    "runs_caller_code",
+    "turns_off_safeguard",
+    "interrupts_service",
+)
+_MARK_FIELDS = ("hard_to_undo", "changes_rights", "effect", *_YES_NO_FIELDS)
+#: The four yes/no facts, not declared, as the end of a mark in a message.
+_N4 = ", None, None, None, None"
 _CONNECTOR_FIELDS = ("product", "version", "impl_id")
 _HANDLER_FIELDS = ("handler", "handler_attr", "handler_name")
 _REGISTER_CALLS = frozenset({"register_typed_operation", "register_composite_operation"})
@@ -414,13 +429,20 @@ def _record(value: Any) -> tuple[dict[str, Any], bool] | None:
     return values, False
 
 
+def _yes_no(value: Any) -> bool | None:
+    return None if value is None else bool(value)
+
+
 def _mark_of(values: dict[str, Any]) -> Mark:
-    deletes = values.get("deletes")
     return (
         _text(values.get("hard_to_undo")),
         bool(values.get("changes_rights")),
         _text(values.get("effect")),
-        None if deletes is None else bool(deletes),
+        _yes_no(values.get("deletes")),
+        _yes_no(values.get("cannot_be_undone")),
+        _yes_no(values.get("runs_caller_code")),
+        _yes_no(values.get("turns_off_safeguard")),
+        _yes_no(values.get("interrupts_service")),
     )
 
 
@@ -480,12 +502,16 @@ def _mark_named(name: str, value: Any) -> str | None:
     The value must fit the mark: a text or ``None`` for ``hard_to_undo``, a
     bool for ``changes_rights``. A local with the exact name of the mark also
     keeps it when its value is truthy, such as ``changes_rights = 1``. For
-    ``deletes``, ``False`` is a mark too: the row stores it, not NULL.
+    ``deletes`` and the other yes/no facts, ``False`` is a mark too: the row
+    stores it, not NULL.
     """
-    if name in _MARK_FIELDS and (value or (name == "deletes" and isinstance(value, bool))):
+    if name in _MARK_FIELDS and (value or (name in _YES_NO_FIELDS and isinstance(value, bool))):
         return name
     lowered = name.lower()
-    mark = next((mark for mark in _MARK_FIELDS if mark.rpartition("_")[2] in lowered), None)
+    mark = next(
+        (mark for mark in ("hard_to_undo", "changes_rights") if mark.rpartition("_")[2] in lowered),
+        None,
+    )
     if mark == "changes_rights" and isinstance(value, bool):
         return mark
     if mark == "hard_to_undo" and (value is None or isinstance(value, str)):
@@ -1117,7 +1143,12 @@ def _row_lines(
     lines: list[str] = []
     marked = 0
     for row in sorted(rows, key=lambda item: (item.op_id, _connector_of_row(item))):
-        stored = (row.hard_to_undo, row.changes_rights, row.effect, row.deletes)
+        stored = (
+            row.hard_to_undo,
+            row.changes_rights,
+            row.effect,
+            *(getattr(row, name) for name in _YES_NO_FIELDS),
+        )
         if row.safety_level == "safe" and (row.hard_to_undo or row.changes_rights):
             lines.append(
                 f"{_name(row)}: its risk level is safe, but it is stored with a mark {stored}"
@@ -1203,8 +1234,10 @@ def _assert_rows_match_code(rows: list[EndpointDescriptor], tracked: _Tracked) -
     lines += found.problems
     assert not lines, (
         f"{len(lines)} problem(s) between the marks in code and the stored operation rows. "
-        "Check that each register call passes hard_to_undo, changes_rights, effect and "
-        "deletes on:\n" + "\n".join(lines)
+        "Check that each register call passes "
+        + ", ".join(_MARK_FIELDS)
+        + " on:\n"
+        + "\n".join(lines)
     )
 
 
@@ -1218,7 +1251,12 @@ async def test_each_start_stores_the_marks_of_the_code(_a_real_start: _Tracked) 
         emptied = await session.execute(
             update(EndpointDescriptor)
             .where(EndpointDescriptor.tenant_id.is_(None))
-            .values(hard_to_undo=None, changes_rights=None, effect=None, deletes=None)
+            .values(
+                hard_to_undo=None,
+                changes_rights=None,
+                effect=None,
+                **dict.fromkeys(_YES_NO_FIELDS),
+            )
         )
         await session.commit()
     assert emptied.rowcount > 500
@@ -1354,15 +1392,15 @@ def _fake_row(**facts: Any) -> EndpointDescriptor:
         (
             {"effect": None, "deletes": None},
             [
-                "zz.widget.list (zz/1/zz): code (None, False, 'read', False), "
-                "stored (None, False, None, None)"
+                f"zz.widget.list (zz/1/zz): code (None, False, 'read', False{_N4}), "
+                f"stored (None, False, None, None{_N4})"
             ],
         ),
         (
             {"effect": "change", "deletes": False},
             [
-                "zz.widget.list (zz/1/zz): code (None, False, 'read', False), "
-                "stored (None, False, 'change', False)"
+                f"zz.widget.list (zz/1/zz): code (None, False, 'read', False{_N4}), "
+                f"stored (None, False, 'change', False{_N4})"
             ],
         ),
         ({"effect": "read", "deletes": False}, []),
@@ -1378,13 +1416,75 @@ def test_an_effect_in_code_that_does_not_reach_its_row_is_a_problem(
     problem: the rule "a ``safe`` row has a mark" does not count them.
     """
     found = _Definitions()
-    found.add(_Key("zz", None, "zz.widget.list"), (None, False, "read", False), "zz:1")
+    found.add(
+        _Key("zz", None, "zz.widget.list"),
+        (None, False, "read", False, None, None, None, None),
+        "zz:1",
+    )
     tracked = _Tracked()
     tracked.owners[(("zz", "1", "zz"), "zz.widget.list")].add("zz")
 
     lines, _ = _row_lines([_fake_row(**stored)], tracked, found)
 
     assert lines == problems
+
+
+@pytest.mark.parametrize(
+    ("stored", "problems"),
+    [
+        (
+            None,
+            [
+                "zz.widget.list (zz/1/zz): code (None, False, None, None, None, None, None, True), "
+                "stored (None, False, None, None, None, None, None, None)"
+            ],
+        ),
+        (
+            False,
+            [
+                "zz.widget.list (zz/1/zz): code (None, False, None, None, None, None, None, True), "
+                "stored (None, False, None, None, None, None, None, False)"
+            ],
+        ),
+        (True, []),
+    ],
+    ids=["not-stored", "other-value", "stored"],
+)
+def test_an_interrupts_service_in_code_that_does_not_reach_its_row_is_a_problem(
+    stored: bool | None, problems: list[str]
+) -> None:
+    """A fake ``safe`` definition declares ``interrupts_service=True``; the row must hold it.
+
+    The rule "a ``safe`` row has a mark" does not count the four yes/no facts.
+    """
+    found = _Definitions()
+    found.add(
+        _Key("zz", None, "zz.widget.list"),
+        (None, False, None, None, None, None, None, True),
+        "zz:1",
+    )
+    tracked = _Tracked()
+    tracked.owners[(("zz", "1", "zz"), "zz.widget.list")].add("zz")
+
+    lines, _ = _row_lines(
+        [_fake_row(effect=None, deletes=None, interrupts_service=stored)], tracked, found
+    )
+
+    assert lines == problems
+
+
+def test_a_register_call_that_passes_a_yes_no_fact_defines_it() -> None:
+    """A register call with ``cannot_be_undone=False`` defines a declared "no", not NULL."""
+    tree = ast.parse(
+        "register_typed_operation(op_id='zz.widget.wipe', deletes=True, "
+        "cannot_be_undone=False, runs_caller_code=True)"
+    )
+    call = tree.body[0]
+    assert isinstance(call, ast.Expr) and isinstance(call.value, ast.Call)
+    module = ModuleType("zz_yes_no_case")
+    found = _call_definition(call.value, _Scope(module))
+    assert found is not None
+    assert found[1] == (None, False, None, True, False, True, None, None)
 
 
 _FORMS_HEADER = """
@@ -1894,5 +1994,6 @@ def test_a_mark_read_from_a_record_matches_the_stored_row(
         assert lines == []
     else:
         assert lines == [
-            "zz.form (zz/1/zz): code (None, True, None, None), stored (None, False, None, None)"
+            f"zz.form (zz/1/zz): code (None, True, None, None{_N4}), "
+            f"stored (None, False, None, None{_N4})"
         ]

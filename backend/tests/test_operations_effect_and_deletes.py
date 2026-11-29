@@ -63,6 +63,13 @@ async def widget_handler(target: Any, params: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True}
 
 
+def _with_undo_answer(facts: dict[str, Any]) -> dict[str, Any]:
+    """A delete must answer ``cannot_be_undone``; these tests are not about that answer."""
+    if facts.get("deletes") is True:
+        return {"cannot_be_undone": False, **facts}
+    return facts
+
+
 async def _register(session: AsyncSession, embedding: AsyncMock, op_id: str, **facts: Any) -> None:
     await register_typed_operation(
         product=_PRODUCT,
@@ -76,7 +83,7 @@ async def _register(session: AsyncSession, embedding: AsyncMock, op_id: str, **f
         when_to_use=None,
         session=session,
         embedding_service=embedding,
-        **facts,
+        **_with_undo_answer(facts),
     )
     await session.commit()
 
@@ -92,7 +99,7 @@ def _composite(op_id: str, **facts: Any) -> dict[str, Any]:
         "description": "Rebuilds one widget in two steps.",
         "parameter_schema": {"type": "object", "properties": {}},
         "when_to_use": None,
-        **facts,
+        **_with_undo_answer(facts),
     }
 
 

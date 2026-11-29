@@ -79,7 +79,8 @@ map.
    MEHO logs one warning line, `connector_test_operation_not_ready`, with the
    connector class, the op id and the stored value. Then it starts.
 6. When registration leaves the test read out in this start, because a mark
-   does not fit its risk level (`operation_left_out`, see
+   in its code is not allowed (a mark that does not fit its risk level, or a
+   delete with no `cannot_be_undone` answer; `operation_left_out`, see
    `policy-classification.md`), the start goes on. MEHO logs one more line,
    `connector_test_read_left_out`, with the connector class, its product,
    version, implementation, connector package (if any) and the op id. That

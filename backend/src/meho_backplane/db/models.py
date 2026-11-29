@@ -2204,6 +2204,15 @@ class EndpointDescriptor(Base):
     # reads them yet. Ingested ops leave both NULL.
     effect: Mapped[str | None] = mapped_column(Text, nullable=True)
     deletes: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    # Four more yes/no facts from the op's own definition in code: no later
+    # call brings the old state back, the target runs code the caller gives,
+    # a call can turn off a safeguard, a call stops or moves running work.
+    # NULL means "not declared". No rule reads them yet. Ingested ops leave
+    # all four NULL.
+    cannot_be_undone: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    runs_caller_code: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    turns_off_safeguard: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    interrupts_service: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

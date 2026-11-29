@@ -358,7 +358,7 @@ def result_connector_package_not_installed(
 def result_operation_left_out(
     op_id: str, connector_id: str, package: str | None, duration_ms: float
 ) -> OperationResult:
-    """Registration left the op out at the start: its mark does not fit its risk level.
+    """Registration left the op out at the start: a mark in its code is not allowed.
 
     MEHO wrote and deleted nothing for the op, so a row an earlier start
     stored stays, hidden, with the operator's settings on it. A later
@@ -369,7 +369,7 @@ def result_operation_left_out(
         op_id=op_id,
         error=(
             f"operation_left_out: operation {op_id!r} of connector {connector_id!r} was "
-            "left out at the start: its mark does not fit its risk level. The MEHO log "
+            "left out at the start: a mark in its code is not allowed. The MEHO log "
             "line 'operation_left_out' names the reason. A fix of the connector code "
             "brings the operation back at the next start."
         ),

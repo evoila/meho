@@ -4071,7 +4071,7 @@ example, a migration or backend source via the
 `python-migration-tests` job in
 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (relocated
 out of the every-PR unit lane by #2140; a broken chain still fails
-every PR via the unit lane's `alembic upgrade head` fixture, so only
+every PR from a branch of this repository via the unit lane's `alembic upgrade head` fixture, so only
 the deep per-migration assertions wait for such a PR; for the full
 list of paths see
 [Migration test path rule](#migration-test-path-rule)).

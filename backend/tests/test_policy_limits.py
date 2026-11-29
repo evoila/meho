@@ -349,3 +349,25 @@ async def test_a_removed_limit_shows_in_the_diff() -> None:
     assert plan.mistakes == []
     assert plan.diff is not None
     assert plan.diff["limits"]["removed"] == [{"key": "personal_agent_up_to", "value": "caution"}]
+
+
+@pytest.mark.asyncio
+async def test_with_the_switch_off_an_import_without_limits_removes_the_stored_limit() -> None:
+    await _apply_install(_install_file("caution"))
+    content = "policy: v1\nclassifications: []\n"
+    async with get_sessionmaker()() as session:
+        plan = await build_plan(
+            session,
+            scope="install",
+            tenant_id=None,
+            content=content.encode(),
+            custom_policy=False,
+        )
+    assert plan.mistakes == []
+    assert plan.diff is not None
+    assert plan.diff["limits"]["removed"] == [{"key": "personal_agent_up_to", "value": "caution"}]
+    answer = await _apply_install(content, custom_policy=False)
+    assert answer["summary"]["limits_removed"] == 1
+    stored = await _stored_install()
+    assert stored is not None
+    assert "limits" not in stored

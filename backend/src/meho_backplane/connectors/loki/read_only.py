@@ -16,10 +16,10 @@ gate over that passthrough:
 * **Method gate** — only ``GET`` is permitted.
 * **Path allowlist** — the path must live under ``/loki/api/v1``.
 * **Write/delete blocklist** — any path segment equal to ``push`` or beginning
-  ``delete`` is refused, so even ``GET /loki/api/v1/delete`` (the "list delete
-  requests" read) is blocked. The blocklist is deliberately stricter than the
-  method gate: it fails closed on the whole delete surface rather than trusting
-  the verb alone.
+  ``delete`` after one percent-decode is refused, so even
+  ``GET /loki/api/v1/delete`` (the "list delete requests" read) is blocked.
+  The blocklist is deliberately stricter than the method gate: it fails
+  closed on the whole delete surface rather than trusting the verb alone.
 * **Dot-part rule** — any path segment that is ``.`` or ``..`` is refused,
   after one percent-decode of the segment, so an encoded dot counts as a dot.
   A segment that still holds an encoded dot after that one decode is refused
@@ -54,7 +54,8 @@ class LokiReadOnlyError(ValueError):
 
     Raised by :func:`assert_loki_read_only` for a non-GET method, a path
     outside ``/loki/api/v1``, a path whose segments target the ``push``
-    ingest or ``delete`` surface, or a path with a ``.`` or ``..`` segment.
+    ingest or ``delete`` surface, or a path with a ``.`` or ``..`` segment
+    or a segment that holds a slash after its one percent-decode.
     Subclasses :class:`ValueError` so the dispatcher's ``connector_error``
     branch renders the message verbatim.
     """
@@ -73,8 +74,10 @@ def assert_loki_read_only(method: str, path: str) -> None:
 
     A safe read is a ``GET`` whose path lives under ``/loki/api/v1`` and whose
     segments name neither the ``push`` ingest endpoint nor any ``delete*``
-    endpoint, and that has no ``.`` or ``..`` segment (plain or encoded).
-    Case-insensitive on both the method and the blocked segments.
+    endpoint, and that has no ``.`` or ``..`` segment (plain or encoded) and
+    no segment that holds a slash after its one percent-decode. The blocked
+    names are tested on the decoded segment. Case-insensitive on both the
+    method and the blocked segments.
     """
     if method.upper() != "GET":
         raise LokiReadOnlyError(

@@ -32,6 +32,7 @@ fake exercises the real credential loader. Mirrors
 from __future__ import annotations
 
 import datetime as dt
+import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -434,6 +435,99 @@ def test_read_only_gate_accepts_read_verbs(sql: str, keyword: str) -> None:
     assert first_significant_keyword(sql) == keyword
     assert keyword in ALLOWED_FIRST_KEYWORDS
     assert_read_only_sql(sql)  # returns None; raises on violation
+
+
+@pytest.mark.parametrize(
+    ("sql", "keyword"),
+    [
+        ("/* a /* b */ c */ SELECT 1", "SELECT"),
+        ("/* a /* b /* c */ d */ e */ SHOW all", "SHOW"),
+        ("/* a /* b */ SELECT */ DO $$ BEGIN END $$", "DO"),
+        ("/* a /* b /* c */ SELECT */ d */ SET x = 1", "SET"),
+        ("/* -- not a line comment\n */ SELECT 1", "SELECT"),
+        ("/* a -- b */ c */ VALUES (1)", "C"),
+        ("/**/ /*/ x */ TABLE t", "TABLE"),
+        ("/* a /* b */ SELECT 1", ""),
+        ("/* a /* b /* c */ d */ SELECT 1", ""),
+        ("-- x\rSELECT 1", "SELECT"),
+        ("-- x\rZAP a = 'x' /*\nSELECT */", "ZAP"),
+        ("-- x\rZAP $$BEGIN PERFORM 1; END$$ /*\nSELECT */", "ZAP"),
+        ("-- x\rZAP FROM t /*\nSELECT */", "ZAP"),
+    ],
+)
+def test_first_keyword_skips_nested_block_comments_like_the_server(sql: str, keyword: str) -> None:
+    """Block comments nest: the first word is the one PostgreSQL runs."""
+    assert first_significant_keyword(sql) == keyword
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r"])
+def test_first_keyword_reads_many_line_comments_in_one_pass(line_end: str) -> None:
+    """Many leading line comments are read in time that grows with the text length."""
+    sql = f"-- x{line_end}" * 300_000 + "SELECT 1"
+    started = time.perf_counter()
+    assert first_significant_keyword(sql) == "SELECT"
+    assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "/* a /* b */ SELECT */ DO $$ BEGIN PERFORM 1; END $$",
+        "/* a /* b */ SELECT */ SET work_mem = '1GB'",
+        "/* a /* b */ SELECT */ COPY t TO PROGRAM 'cat'",
+        "/* a /* b */ SELECT 1",
+        "-- x\rZAP a = 'x' /*\nSELECT */",
+        "-- x\rZAP $$BEGIN PERFORM 1; END$$ /*\nSELECT */",
+        "-- x\rZAP FROM t /*\nSELECT */",
+    ],
+)
+@pytest.mark.asyncio
+async def test_query_op_after_nested_comment_is_refused_before_connecting(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    sql: str,
+) -> None:
+    """postgres.query reads the first word after nested comments and opens no connection."""
+    await PostgresConnector.register_operations()
+    mock = _patch_connection(monkeypatch, _FakeConn())
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id="postgres.query",
+        target=_PgTarget(secret_ref=None),
+        params={"sql": sql},
+    )
+    assert result.status == "error"
+    assert "read-only" in str(result.extras.get("exception_message", result.error))
+    assert mock.await_count == 0
+
+
+@pytest.mark.parametrize(
+    "sql",
+    ["/* audit */ SELECT 1", "/* a /* b */ c */ SELECT 1", "-- x\rSELECT 1"],
+)
+@pytest.mark.asyncio
+async def test_query_op_after_closed_comments_reaches_the_connection(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    sql: str,
+) -> None:
+    """A read with a plain or nested comment in front runs on the connection."""
+    await PostgresConnector.register_operations()
+    conn = _FakeConn(cursor_records=[{"x": 1}], fetchval_result=False)
+    mock = _patch_connection(monkeypatch, conn)
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id="postgres.query",
+        target=_PgTarget(secret_ref=None),
+        params={"sql": sql},
+    )
+    assert result.status == "ok", result.error
+    assert mock.await_count == 1
+    assert conn.cursor_sql == sql
 
 
 @pytest.mark.asyncio

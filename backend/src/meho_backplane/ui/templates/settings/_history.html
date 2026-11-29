@@ -3,9 +3,10 @@
   Copyright (c) 2026 evoila Group
 
   The applied settings files, newest first (``revisions``). The same list as
-  ``meho settings history``.
+  ``meho settings history``. With ``history_oob``, the card replaces the one
+  on the page out of band (after an apply that wrote a revision).
 -#}
-<div id="settings-history" class="card bg-base-100 border-base-300 border shadow-sm">
+<div id="settings-history"{% if history_oob is defined and history_oob %} hx-swap-oob="true"{% endif %} class="card bg-base-100 border-base-300 border shadow-sm">
   <div class="card-body space-y-3">
     <h2 class="card-title text-base">History</h2>
     {% if revisions %}

@@ -340,6 +340,38 @@ def test_the_page_lists_the_applied_files() -> None:
     assert "data-settings-history-empty" not in page.text
 
 
+def test_an_apply_refreshes_the_history_and_the_first_login_card() -> None:
+    """The page shows the new revision without a reload, and no first-login choices."""
+    _seed_tenant()
+    client, mock, csrf = _client()
+    try:
+        assert "data-settings-first-run" in client.get("/ui/settings").text
+        answer = _apply(client, csrf, _ONE_TARGET).text
+    finally:
+        mock.stop()
+    revisions = _revisions()
+    assert len(revisions) == 1
+    history = answer[answer.index('<div id="settings-history"') :]
+    assert history.startswith('<div id="settings-history" hx-swap-oob="true"')
+    assert f'data-settings-revision="{revisions[0].id}"' in history
+    assert "data-settings-history-empty" not in answer
+    assert '<div id="settings-first-run" hx-swap-oob="true"></div>' in answer
+    assert "data-settings-first-run" not in answer
+
+
+def test_an_apply_that_changes_nothing_swaps_nothing_out_of_band() -> None:
+    _seed_tenant()
+    client, mock, csrf = _client()
+    try:
+        _apply(client, csrf, _ONE_TARGET)
+        answer = _apply(client, csrf, _ONE_TARGET).text
+    finally:
+        mock.stop()
+    assert len(_revisions()) == 1
+    assert "data-settings-no-change" in answer
+    assert "hx-swap-oob" not in answer
+
+
 # --- The preview shows the rows of the CLI ---------------------------------
 
 

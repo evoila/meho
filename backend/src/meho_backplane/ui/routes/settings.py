@@ -585,19 +585,19 @@ async def _apply_handler(
         return _render(
             request, session_ctx, "settings/_preview.html", _preview_context(result.plan, content)
         )
-    return _render(
-        request,
-        session_ctx,
-        "settings/_result.html",
-        {
-            "applied": result.applied,
-            "revision_id": result.revision_id,
-            "failed": result.failed,
-            "warnings": result.plan.warnings,
-            "rows": diff_rows(result.diff) if result.diff else [],
-            "reason": reason if result.audit_id is not None else None,
-        },
-    )
+    context: dict[str, Any] = {
+        "applied": result.applied,
+        "revision_id": result.revision_id,
+        "failed": result.failed,
+        "warnings": result.plan.warnings,
+        "rows": diff_rows(result.diff) if result.diff else [],
+        "reason": reason if result.audit_id is not None else None,
+    }
+    if result.revision_id is not None:
+        # The page drew the history and the first-login card when it loaded.
+        context["history_oob"] = True
+        context["revisions"] = await _history_rows(db_session, operator)
+    return _render(request, session_ctx, "settings/_result.html", context)
 
 
 def build_settings_router() -> APIRouter:

@@ -121,6 +121,7 @@ const (
 	BroadcastAnnounceRequestPlannedOpClassAuditQuery      BroadcastAnnounceRequestPlannedOpClass = "audit_query"
 	BroadcastAnnounceRequestPlannedOpClassCredentialMint  BroadcastAnnounceRequestPlannedOpClass = "credential_mint"
 	BroadcastAnnounceRequestPlannedOpClassCredentialRead  BroadcastAnnounceRequestPlannedOpClass = "credential_read"
+	BroadcastAnnounceRequestPlannedOpClassCredentialUse   BroadcastAnnounceRequestPlannedOpClass = "credential_use"
 	BroadcastAnnounceRequestPlannedOpClassCredentialWrite BroadcastAnnounceRequestPlannedOpClass = "credential_write"
 	BroadcastAnnounceRequestPlannedOpClassOther           BroadcastAnnounceRequestPlannedOpClass = "other"
 	BroadcastAnnounceRequestPlannedOpClassRead            BroadcastAnnounceRequestPlannedOpClass = "read"
@@ -2444,6 +2445,8 @@ type AuditClassCountsRequest struct {
 //     “None“ when nobody acted for another login.
 //   - “actor_name“ — the agent's name, read from “actor_sub“
 //     (“agent:<name>“). “None“ when “actor_sub“ is not of that form.
+//   - “caller_kind“ ← “audit_log.caller_kind“ (the kind of caller,
+//     “CUSTOM_POLICY“). Left out of the answer when the row has none.
 //   - “broadcast_event_id“ — v0.2 placeholder, always None (FK direction
 //     is reversed: “BroadcastEvent.audit_id“ points at the audit row).
 type AuditEntry struct {
@@ -2451,6 +2454,7 @@ type AuditEntry struct {
 	ActorSub         *string                `json:"actor_sub"`
 	AgentSessionId   *openapi_types.UUID    `json:"agent_session_id"`
 	BroadcastEventId *openapi_types.UUID    `json:"broadcast_event_id"`
+	CallerKind       *string                `json:"caller_kind"`
 	DurationMs       *string                `json:"duration_ms"`
 	EventClass       string                 `json:"event_class"`
 	Id               openapi_types.UUID     `json:"id"`
@@ -2487,6 +2491,7 @@ type AuditEntryDetail struct {
 	ActorSub         *string                `json:"actor_sub"`
 	AgentSessionId   *openapi_types.UUID    `json:"agent_session_id"`
 	BroadcastEventId *openapi_types.UUID    `json:"broadcast_event_id"`
+	CallerKind       *string                `json:"caller_kind"`
 	DurationMs       *string                `json:"duration_ms"`
 	EventClass       string                 `json:"event_class"`
 	Id               openapi_types.UUID     `json:"id"`
@@ -7843,9 +7848,12 @@ type IngestionResultModel struct {
 	// LoginSetup What happened to the login setup of an ingest with a login type. registered: the scope's calls use it now. replaced: it replaced a different login setup of the same scope (audited with the old and the new login type). unchanged: the same login setup was already in place. served_by_connector_code / served_by_builtin_login_setup: hand-written connector code or a shipped or built-in login setup serves this connector for every tenant, so this login setup is saved but not used. A tenant's login setup applies only to that tenant's calls. Null for an ingest without a login type.
 	LoginSetup        *IngestionResultModelLoginSetup `json:"login_setup"`
 	OperationsGrouped bool                            `json:"operations_grouped"`
-	SafetyChanges     *[]SafetyChangeModel            `json:"safety_changes,omitempty"`
-	SkippedCount      int                             `json:"skipped_count"`
-	UpdatedCount      int                             `json:"updated_count"`
+
+	// RefusedOps Operations of the spec that were not written, because a typed operation of this connector already has the same id. The typed operation is left as it is. Empty in the common case.
+	RefusedOps    *[]RefusedOpModel    `json:"refused_ops,omitempty"`
+	SafetyChanges *[]SafetyChangeModel `json:"safety_changes,omitempty"`
+	SkippedCount  int                  `json:"skipped_count"`
+	UpdatedCount  int                  `json:"updated_count"`
 }
 
 // IngestionResultModelLoginSetup What happened to the login setup of an ingest with a login type. registered: the scope's calls use it now. replaced: it replaced a different login setup of the same scope (audited with the old and the new login type). unchanged: the same login setup was already in place. served_by_connector_code / served_by_builtin_login_setup: hand-written connector code or a shipped or built-in login setup serves this connector for every tenant, so this login setup is saved but not used. A tenant's login setup applies only to that tenant's calls. Null for an ingest without a login type.
@@ -9763,6 +9771,16 @@ type RefreshResult struct {
 	UpdatedNodes      int                `json:"updated_nodes"`
 }
 
+// RefusedOpModel Pydantic projection of
+// :class:`~meho_backplane.operations.ingest.register_ingested.RefusedOp`.
+//
+// One imported operation that was not written, because a typed operation
+// of the connector already has its id.
+type RefusedOpModel struct {
+	OpId   string `json:"op_id"`
+	Reason string `json:"reason"`
+}
+
 // RefusedResult A result MEHO refused, named in the answer to a result batch.
 //
 // “reason“ is “future_time“: the runner time of the result is later
@@ -9855,6 +9873,7 @@ type ReplayNode struct {
 	ActorSub         *string                `json:"actor_sub"`
 	AgentSessionId   *openapi_types.UUID    `json:"agent_session_id"`
 	BroadcastEventId *openapi_types.UUID    `json:"broadcast_event_id"`
+	CallerKind       *string                `json:"caller_kind"`
 	Children         *[]ReplayNode          `json:"children,omitempty"`
 	Depth            int                    `json:"depth"`
 	DurationMs       *string                `json:"duration_ms"`
@@ -12407,6 +12426,7 @@ type TargetUpdate struct {
 	// AuthModel Per-target identity model per v0.1-spec L447-454.
 	AuthModel             *AuthModel              `json:"auth_model,omitempty"`
 	Extras                *map[string]interface{} `json:"extras"`
+	ExtrasChanges         *map[string]interface{} `json:"extras_changes"`
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
 	Host                  *string                 `json:"host"`
@@ -13136,6 +13156,7 @@ type TraceView struct {
 type UISessionContext struct {
 	CanSwitchTenant *bool                   `json:"can_switch_tenant,omitempty"`
 	Client          *map[string]interface{} `json:"client"`
+	DisplayName     *string                 `json:"display_name"`
 	OperatorSub     string                  `json:"operator_sub"`
 	SessionId       openapi_types.UUID      `json:"session_id"`
 	TenantChosen    *bool                   `json:"tenant_chosen,omitempty"`
@@ -60251,6 +60272,7 @@ func (r EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchResponse) 
 type RemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOpIdDeleteResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	JSON202      *ClassificationRequestResponse
 	JSON422      *HTTPValidationError
 }
 
@@ -78129,6 +78151,13 @@ func ParseRemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOp
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest ClassificationRequestResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

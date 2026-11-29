@@ -4337,7 +4337,7 @@ meho principal block <sub> --reason <text> [flags]
 
 - `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit raw JSON instead of the human summary
-- `--reason` — why the person is blocked (required)
+- `--reason` — why the person is blocked: 1 to 500 characters, at least one that is not a blank (required)
 
 ### `meho principal blocked`
 
@@ -4360,7 +4360,7 @@ meho principal unblock <sub> [flags]
 
 - `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit raw JSON instead of the human summary
-- `--reason` — why the block is removed (required on your own login; kept in the audit log)
+- `--reason` — why the block is removed: 1 to 500 characters, at least one that is not a blank (required on your own login; kept in the audit log)
 
 ## `meho promote`
 
@@ -5475,8 +5475,11 @@ meho targets update <name, alias or id> [flags]
 - `--product` — new connector product slug
 - `--secret-field` — connector_field=source_field to add or replace in the secret field map; connector_field= removes it (repeatable)
 - `--secret-ref` — Vault path of the target's credential
+- `--set-extra` — key=value to set in the extras map as text; the other keys stay (repeatable)
+- `--set-extra-json` — key=<json> to set in the extras map with its JSON type, e.g. retries=3 or tags=["a"] (repeatable)
 - `--tls-ca-pin` — PEM CA bundle to pin for this target
 - `--tls-server-name` — TLS SNI / certificate-verification hostname, decoupled from --host
+- `--unset-extra` — key to remove from the extras map; the other keys stay (repeatable)
 - `--verify-tls` — verify the target's TLS certificate; pass --verify-tls=false to opt out
 - `--version` — operator-asserted product version
 - `--vpn-required` — mark that a VPN must be up to reach the target; pass --vpn-required=false to clear it

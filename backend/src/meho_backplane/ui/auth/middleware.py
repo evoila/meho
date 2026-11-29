@@ -102,9 +102,11 @@ from typing import TYPE_CHECKING, Any, Final, cast
 import structlog
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy import select
+from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from meho_backplane.auth.client_identity import bind_request_client_block
+from meho_backplane.auth.current_tenant import bind_role_from_platform_admin
 from meho_backplane.auth.principal_block import (
     PRINCIPAL_BLOCKED_MESSAGE,
     PrincipalBlockUnavailableError,
@@ -118,7 +120,12 @@ from meho_backplane.sandbox_mode import (
     sandbox_mode_active,
 )
 from meho_backplane.ui.audit import bind_ui_view_audit
-from meho_backplane.ui.auth.revalidation import revalidate_read_session, session_client_block
+from meho_backplane.ui.auth.revalidation import (
+    StoredTokenTenantRemovedError,
+    revalidate_read_session,
+    session_client_block,
+    session_role_from_platform_admin,
+)
 from meho_backplane.ui.auth.routes import (
     login_location,
     page_from_htmx_current_url,
@@ -137,7 +144,7 @@ if TYPE_CHECKING:
     from sqlalchemy import Row
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from meho_backplane.auth.operator import TenantRole
+    from meho_backplane.auth.operator import Operator, TenantRole
     from meho_backplane.ui.auth.session_store import DecryptedSession
 
 __all__ = [
@@ -147,15 +154,23 @@ __all__ = [
     "UISessionMiddleware",
     "require_ui_admin",
     "require_ui_operator",
+    "require_ui_operator_for_call",
+    "require_ui_operator_read",
     "require_ui_session",
 ]
 
+
+#: HTTP methods that only read. A Reader on any other method asks for a change.
+_READ_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD", "OPTIONS"})
 
 #: Prefix every UI route lives under. Requests outside the prefix
 #: pass through untouched; requests inside are subject to the
 #: session check unless they match :data:`AUTH_PREFIX` or
 #: :data:`STATIC_PREFIX`.
 _UI_PREFIX: Final[str] = "/ui/"
+#: Key of the request state that holds the audit role note of the request,
+#: read by the session middleware right after its token check.
+_ROLE_NOTE_STATE_KEY: Final[str] = "ui_role_from_platform_admin"
 #: Prefix the BFF auth surfaces live under (login, callback, logout).
 #: The middleware MUST let unauthenticated requests reach these so
 #: the operator can complete the round-trip. Exact-match on ``/ui/auth``
@@ -219,6 +234,10 @@ class UISessionContext:
     #: The ``client`` block of the session's last token check
     #: (AUDIT_CLIENT_IDENTITY), or ``None``.
     client: dict[str, Any] | None = None
+    #: The person's name from the login token, or ``None`` when
+    #: the token had none. Pages show it for the signed-in person in
+    #: place of :attr:`operator_sub`.
+    display_name: str | None = None
 
 
 def _select_path(scope: Scope) -> str:
@@ -400,11 +419,42 @@ async def _stash_ui_readiness(scope_state: dict[str, object], *, path: str) -> N
 _TENANT_CHOICE_PATHS: Final[frozenset[str]] = frozenset({TENANT_PICKER_PATH, TENANT_SWITCH_PATH})
 
 
-async def _send_redirect(send: Send, location: str, *, is_htmx: bool) -> None:
-    """Answer the request with a redirect to *location* (see :func:`_redirect_to`)."""
-    status_code, headers = _redirect_to(location, is_htmx=is_htmx)
-    await send({"type": "http.response.start", "status": status_code, "headers": headers})
+async def _send_redirect(
+    send: Send, location: str, *, is_htmx: bool, status_code: int = status.HTTP_302_FOUND
+) -> None:
+    """Answer the request with a redirect to *location* (see :func:`_redirect_to`).
+
+    *status_code* is the status of a page load; an htmx request gets ``204``.
+    """
+    sent_status, headers = _redirect_to(location, is_htmx=is_htmx)
+    if not is_htmx:
+        sent_status = status_code
+    await send({"type": "http.response.start", "status": sent_status, "headers": headers})
     await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+
+async def _send_tenant_removed(
+    scope: Scope, receive: Receive, send: Send, exc: TenantRemovedError
+) -> None:
+    """Answer a request whose token does not allow the session's tenant.
+
+    The row already moved (to the only tenant left, or back to "not
+    chosen"); the picker says so in plain words. A check that ran only for
+    a token another route stored answers like the token check of a route
+    (:func:`~meho_backplane.ui.auth.errors._handle_tenant_removed`): a
+    ``303`` for a page load, ``204`` with ``HX-Redirect`` for htmx, and the
+    JSON ``409`` for every other caller. Any other check sends a ``302``
+    (htmx: ``204`` with ``HX-Redirect``).
+    """
+    location = f"{TENANT_PICKER_PATH}?notice={TENANT_REMOVED_NOTICE}"
+    is_htmx = _request_is_htmx(scope)
+    if not isinstance(exc, StoredTokenTenantRemovedError):
+        await _send_redirect(send, location, is_htmx=is_htmx)
+        return
+    if is_htmx or b"text/html" in (_request_header(scope, b"accept") or b""):
+        await _send_redirect(send, location, is_htmx=is_htmx, status_code=status.HTTP_303_SEE_OTHER)
+        return
+    await JSONResponse({"detail": exc.detail}, status_code=exc.status_code)(scope, receive, send)
 
 
 class PrincipalBlockedError(Exception):
@@ -444,8 +494,16 @@ async def _refuse_blocked(decrypted: DecryptedSession, path: str) -> None:
         raise PrincipalBlockedError
 
 
-async def _load_session_context(cookie_value: str | None, *, path: str) -> UISessionContext | None:
+async def _load_session_context(
+    cookie_value: str | None, *, path: str
+) -> tuple[UISessionContext, bool] | None:
     """Load the session row named by the cookie, or ``None`` for "no session".
+
+    Returns the session context and the audit role note of this request:
+    ``True`` when the token check showed a platform admin who works in the
+    session's tenant without a role group there. The note is read right
+    after the token check, so another tab of the same session cannot
+    change it while this request runs.
 
     One transaction loads the session row AND the tenant row -- the
     tenant lookup is a PK probe on a tiny write-mostly table, so paying
@@ -477,6 +535,9 @@ async def _load_session_context(cookie_value: str | None, *, path: str) -> UISes
     revalidated = await revalidate_read_session(decrypted)
     if revalidated is None:
         return None
+    role_from_platform_admin = session_role_from_platform_admin(
+        revalidated.id, revalidated.tenant_id
+    )
     if (
         revalidated.tenant_id != decrypted.tenant_id
         or revalidated.tenant_chosen != decrypted.tenant_chosen
@@ -498,7 +559,7 @@ async def _load_session_context(cookie_value: str | None, *, path: str) -> UISes
             session_ref=session_ref(revalidated.id),
             tenant_id=str(revalidated.tenant_id),
         )
-    return UISessionContext(
+    context = UISessionContext(
         session_id=revalidated.id,
         operator_sub=revalidated.operator_sub,
         tenant_id=revalidated.tenant_id,
@@ -507,7 +568,9 @@ async def _load_session_context(cookie_value: str | None, *, path: str) -> UISes
         tenant_chosen=revalidated.tenant_chosen,
         can_switch_tenant=revalidated.can_switch_tenant,
         client=session_client_block(revalidated.id),
+        display_name=revalidated.display_name,
     )
+    return context, role_from_platform_admin
 
 
 class UISessionMiddleware:
@@ -563,16 +626,9 @@ class UISessionMiddleware:
         log = structlog.get_logger(__name__)
         cookie_value = read_session_cookie(scope)
         try:
-            session_context = await _load_session_context(cookie_value, path=path)
-        except TenantRemovedError:
-            # #5240: the token no longer allows the session's tenant. The
-            # row already moved (to the only tenant left, or back to "not
-            # chosen"); the picker says so in plain words.
-            await _send_redirect(
-                send,
-                f"{TENANT_PICKER_PATH}?notice={TENANT_REMOVED_NOTICE}",
-                is_htmx=_request_is_htmx(scope),
-            )
+            loaded = await _load_session_context(cookie_value, path=path)
+        except TenantRemovedError as exc:
+            await _send_tenant_removed(scope, receive, send, exc)
             return
         except PrincipalBlockedError:
             await _send_text(send, status.HTTP_403_FORBIDDEN, PRINCIPAL_BLOCKED_MESSAGE)
@@ -583,7 +639,7 @@ class UISessionMiddleware:
             )
             return
 
-        if session_context is None:
+        if loaded is None:
             # Build the original-path-with-query for the post-login
             # round-trip. ``raw_path`` is bytes; ``query_string`` is
             # also bytes. Decode both as ASCII -- URLs are ASCII by
@@ -622,6 +678,7 @@ class UISessionMiddleware:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
             return
 
+        session_context, role_from_platform_admin = loaded
         if not session_context.tenant_chosen and path not in _TENANT_CHOICE_PATHS:
             # #5240: a person with several tenants picks one first.
             await _send_redirect(send, TENANT_PICKER_PATH, is_htmx=_request_is_htmx(scope))
@@ -635,6 +692,7 @@ class UISessionMiddleware:
         scope_state = scope.setdefault("state", {})
         if isinstance(scope_state, dict):
             scope_state["ui_session"] = session_context
+            scope_state[_ROLE_NOTE_STATE_KEY] = role_from_platform_admin
             await _stash_ui_readiness(scope_state, path=path)
             await _stash_sandbox_banner(scope_state, tenant_id=session_context.tenant_id)
 
@@ -743,6 +801,11 @@ async def require_ui_session(request: Request) -> UISessionContext:
     # The audit middleware reset the ``client`` block after the session
     # middleware's token check; bind it again (AUDIT_CLIENT_IDENTITY).
     bind_request_client_block(session_context.client)
+    # The role note for every console request, also for a route that checks
+    # no role. A route that checks the role checks the token again and binds
+    # the note from that check (``ui/auth/refresh.py``). The session
+    # middleware read the note of this request right after its token check.
+    bind_role_from_platform_admin(getattr(request.state, _ROLE_NOTE_STATE_KEY, False) is True)
     return session_context
 
 
@@ -801,7 +864,12 @@ async def require_ui_operator(
     Every console route that runs or queues an operation, or starts,
     advances or aborts a runbook run, declares it: ``operator`` and
     ``tenant_admin`` pass, ``read_only`` gets ``403 operator_required``
-    before the handler body runs.
+    before the handler body runs. On a route that does not only read (any
+    method but ``GET`` / ``HEAD`` / ``OPTIONS``) a Reader asks for a
+    change, so the answer is ``403 insufficient_role`` with the plain
+    sentence of
+    :func:`~meho_backplane.operations.role_floors.reader_change_refusal`
+    in ``message``, the same as REST.
 
     Same load + verify + refresh chain as :func:`require_ui_admin` (the
     role comes from the stored access token, never from the session row),
@@ -816,7 +884,85 @@ async def require_ui_operator(
         minimum=TenantRole.OPERATOR,
         detail="operator_required",
         log_prefix="ui_operator_gate",
+        # A re-check inside a stream may pass a request without a method: a read.
+        is_change=str(request.scope.get("method", "GET")).upper() not in _READ_METHODS,
     )
+
+
+async def require_ui_operator_read(
+    session: UISessionContext = Depends(require_ui_session),
+) -> UISessionContext:
+    """:func:`require_ui_operator` for a ``POST`` route that only reads (a preview).
+
+    A Reader gets ``403 operator_required``, without the sentence about a
+    change.
+    """
+    from meho_backplane.auth.operator import TenantRole
+
+    return await _require_ui_role(
+        session,
+        minimum=TenantRole.OPERATOR,
+        detail="operator_required",
+        log_prefix="ui_operator_gate",
+    )
+
+
+async def require_ui_operator_for_call(
+    request: Request,
+    session: UISessionContext = Depends(require_ui_session),
+) -> UISessionContext:
+    """:func:`require_ui_operator` for the console call form ``POST /ui/operations/call``.
+
+    A Reader's answer depends on the operation, so this check looks it up
+    from the form first, the same way the REST call route does
+    (:func:`~meho_backplane.operations.reader_call.reader_call_refusal`).
+    An operation that asks for a change gets ``403 insufficient_role`` with
+    the sentence in ``message``. A plain read, an operation that cannot be
+    found and a form that names no operation get ``403 operator_required``.
+    MEHO stores nothing and runs nothing.
+    """
+    from meho_backplane.auth.operator import TenantRole
+
+    return await _require_ui_role(
+        session,
+        minimum=TenantRole.OPERATOR,
+        detail="operator_required",
+        log_prefix="ui_operator_gate",
+        call_request=request,
+    )
+
+
+async def _reader_call_sentence(operator: Operator, request: Request) -> str | None:
+    """The Reader sentence when the call form of *request* asks for a change.
+
+    Only a Reader's form is read; every other role gets ``None`` at once.
+    FastAPI read the form before the dependencies run and the request keeps
+    it. ``params`` is the JSON text of the form; an empty field counts as no
+    params. Text that is not JSON, or JSON nested too deep for the parser,
+    is params this check cannot read: it passes ``None``, so only what does
+    not depend on the params decides
+    (:func:`~meho_backplane.operations.reader_call.reader_call_refusal`).
+    Never a server error.
+    """
+    import json
+
+    from meho_backplane.auth.operator import TenantRole
+    from meho_backplane.operations.reader_call import reader_call_refusal
+
+    if operator.tenant_role is not TenantRole.READ_ONLY:
+        return None
+    form = await request.form()
+    params: object
+    try:
+        params = json.loads(str(form.get("params") or "{}"))
+    except (ValueError, RecursionError):
+        params = None
+    arguments = {
+        "connector_id": form.get("connector_id"),
+        "op_id": form.get("op_id"),
+        "params": params,
+    }
+    return await reader_call_refusal(operator, arguments)
 
 
 async def _require_ui_role(
@@ -825,6 +971,8 @@ async def _require_ui_role(
     minimum: TenantRole,
     detail: str,
     log_prefix: str,
+    is_change: bool = False,
+    call_request: Request | None = None,
 ) -> UISessionContext:
     """Shared body of the role-gated console dependencies.
 
@@ -875,12 +1023,21 @@ async def _require_ui_role(
         )
         raise
 
+    if call_request is not None:
+        sentence = await _reader_call_sentence(operator, call_request)
+        if sentence is not None:
+            from meho_backplane.auth.role_refusal import RoleRefusedError
+            from meho_backplane.operations.role_floors import READER_CHANGE_CODE
+
+            raise RoleRefusedError(READER_CHANGE_CODE, sentence)
+
     _assert_min_role(
         operator.tenant_role,
         minimum=minimum,
         detail=detail,
         log_event=f"{log_prefix}_forbidden",
         session_id=session.session_id,
+        is_change=is_change,
     )
 
     # Bind operator identity into structlog contextvars so AuditMiddleware
@@ -901,8 +1058,12 @@ def _assert_min_role(
     detail: str,
     log_event: str,
     session_id: uuid.UUID,
+    is_change: bool = False,
 ) -> None:
     """Raise ``403 <detail>`` unless *tenant_role* ranks at least *minimum*.
+
+    A Reader whose call asks for a change (*is_change*) gets ``403
+    insufficient_role`` with the plain sentence in ``message`` instead.
 
     The rank order is the one :mod:`meho_backplane.auth.rbac` uses for the
     REST ``require_role`` floor: ``read_only`` < ``operator`` <
@@ -931,6 +1092,17 @@ def _assert_min_role(
             actual_role=tenant_role.value,
             required_role=minimum.value,
         )
+        from meho_backplane.auth.role_refusal import RoleRefusedError
+        from meho_backplane.operations.role_floors import (
+            READER_CHANGE_CODE,
+            reader_change_refusal,
+        )
+
+        sentence = reader_change_refusal(
+            tenant_role, is_change=is_change and minimum is TenantRole.OPERATOR
+        )
+        if sentence is not None:
+            raise RoleRefusedError(READER_CHANGE_CODE, sentence)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=detail,

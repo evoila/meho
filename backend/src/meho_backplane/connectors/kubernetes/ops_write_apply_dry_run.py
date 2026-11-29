@@ -296,7 +296,7 @@ async def k8s_apply_agent_dry_run(ctx: PreviewContext) -> dict[str, Any]:
     Every document of the manifest has one entry, made for that document.
     """
     manifest: str = ctx.params["manifest"]
-    numbered = parse_numbered_manifest(manifest)
+    numbered = parse_numbered_manifest(manifest, shared=False)
     plain_docs = card_documents(manifest)
     identities = _identities(ctx, plain_docs)
     holds_hidden = _holds_hidden(ctx, plain_docs)

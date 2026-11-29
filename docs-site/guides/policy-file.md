@@ -270,7 +270,7 @@ bindings:
   by their full path. They count only for a person whose token has no
   tenant list (`meho_tenants`, the older login setup). With a tenant list,
   the person's entry for the tenant decides, as without bindings.
-  `meho policy export` shows them.
+  `meho policy export` shows them as a comment (see below).
 - A shipped binding counts only when it agrees with the login. MEHO does
   not read an `approver` claim, and no shipped group gives that right.
   So a shipped binding on its own gives or takes no right to approve.
@@ -286,20 +286,36 @@ bindings:
 - A binding in your file (a stored binding) is your own choice. There the
   group alone gives the flags of the kind: a group bound to `Readers`
   or `Operators` gives no right to approve, whatever the token says.
-- `meho policy export` with the setting on writes the shipped bindings into
-  your file. After an import they are stored bindings, and then they count
-  for every person, also for a person with a tenant list, whose groups may
-  belong to another tenant. In a setup with tenant lists, remove the
-  shipped bindings from the exported file before you import it.
+- What `meho policy export` writes for the bindings:
+    - Your tenant has stored bindings: the `bindings` part, as stored.
+    - Your tenant has no stored bindings and the setting is on: a comment
+      that lists the shipped bindings in force. The file has no `bindings`
+      part. An import reads no comment, so the import keeps the shipped
+      bindings.
+    - Your tenant has no stored bindings and the setting is off: nothing
+      about bindings.
+
+    When import is turned on, the exported file imports again with
+    "No change." in each case. A binding stored with an old kind
+    (`SA-Operators`, `Approvers`) is written as stored, and the import
+    reads it as the new kind, so it is no change. When the comment would
+    make the file larger than the import accepts (1 MiB), the comment is
+    a short list that names the shipped groups and their kinds.
+- To make the shipped bindings your own, remove the `# ` in front of the
+  listed lines and import the file. They are then stored bindings, and
+  they count for every person, also for a person with a tenant list,
+  whose groups may belong to another tenant. In a setup with tenant lists,
+  do not do this.
 - A shipped binding takes its kind from the **end** of the group name:
   `Corp-Operators` gives `Operators`. If your site renamed the groups,
   check that each name ends with its kind. Run `meho policy export` and
-  read `bindings`. A group whose name ends with no kind (for example
-  `Corp-Read-Only`) is not there: write its binding yourself.
+  read the comment about the shipped bindings. A group whose name ends
+  with no kind (for example `Corp-Read-Only`) is not there: write its
+  binding yourself.
 - `meho policy diff` and the import compare your file with the **stored**
-  bindings, not the shipped ones. So the first import of an exported file
-  lists the shipped bindings as added. A file without `bindings` removes
-  the stored ones, and the shipped bindings count again.
+  bindings, not the shipped ones. So a file with the shipped bindings
+  written out lists them as added. A file without `bindings` removes the
+  stored ones, and the shipped bindings count again.
 - A binding can name any group of the login setup, also a group of
   another tenant. Who is in that group is then decided by whoever manages
   it. Bind only groups that your tenant manages. An admin of the tenant
@@ -356,6 +372,173 @@ limits:
     while the CUSTOM_POLICY setting is on. Remove the part, or ask the
     person who runs MEHO to turn the setting on." A limit stored while the
     setting was on is then ignored, and the export leaves it out.
+
+## Rules for personal agents
+
+A tenant's policy file can hold rules for personal agents. A personal
+agent is your own login used by a tool: the command line, REST or MCP. A
+call from the web console is not a personal agent, and a hosted agent run
+is not one either.
+
+```yaml
+policy: v1
+agents:
+  - name: admins-assistant
+    caller: personal_agent
+    roles: [Admin]                  # Reader, Operator, Admin
+    up_to: dangerous                # safe, caution or dangerous
+    connectors: [vmware-rest-9.0]   # optional
+    rights_changes: allow           # optional, only with connectors
+```
+
+- `name` names the rule. Each rule has its own name. MEHO names the rule
+  as `tenant_rule:<name>`.
+- `caller` is `personal_agent`. `person` and `service_agent` are refused:
+  they are not in this version of MEHO. Service agents keep their
+  standing grants.
+- `roles` says whose personal agents the rule is for. A platform admin
+  counts as `Admin`.
+- `up_to` is the highest risk level the rule may let run at once. A
+  `destructive` operation always waits, so `destructive` is not a value.
+- `up_to` can never be above the outer limit of the install (see the
+  next part). Such a rule is refused, and the message names the rule.
+- A personal agent never gets more than its person. A Reader's agent
+  counts up to `safe`, an Operator's up to `caution`, an Admin's up to
+  `dangerous`. What counts is the lowest of the rule, the outer limit and
+  this limit by role.
+- A rule with `connectors` counts only for those connectors, and wins
+  over a rule without `connectors`. Between two rules that fit equally,
+  the stricter one wins.
+- An operation that gives or takes rights in a target system waits. It
+  runs at once only under a rule with `connectors` and
+  `rights_changes: allow`, and only for those connectors.
+- The part holds at most 200 rules. A file with more is refused.
+- The import plan (the preview and the approval card) shows, for each
+  role, the operations that would start to run at once (`runs_at_once`).
+  The list holds each operation that waits under the tenant's stored
+  policy and runs at once under the file. MEHO reads the stored rules with
+  the stored classifications, and the file's rules with the file's
+  classifications. So a file that drops an "always wait" lists the
+  operation, also when the rules stay the same. A file that changes
+  neither the rules nor what waits lists no operation.
+- The list uses the same values as a call by a login of the tenant: the
+  operations the tenant turned on or off for itself, an admin's edit of
+  one operation (its risk level, or approval for each call), and the
+  tenant's own copy of a connector in place of the built-in one.
+- Operations that always wait are never in the list: a `destructive`
+  operation, a delete, an operation that is hard to undo, a credential
+  call, a call to an address the caller gives, a change of rights in
+  MEHO, a change of the policy, an operation that must be approved call
+  by call, an operation that a classification sets to "always wait", a
+  root shell, and a multi-step operation. An operation that waits only
+  because its code asks for approval counts as `dangerous`: it is in the
+  list only under a rule that allows `dangerous`.
+- A person reads each role's whole list over REST, in the history and in
+  the web console. Every MCP answer (`meho_approvals_get`,
+  `meho_approvals_list` and `preview_operation` of `policy.apply`), also
+  for a person, gives for each role the count, the first 50 operations,
+  and "N more" when there are more. So does every answer to a caller that
+  is not a person: the REST approvals answers and `meho policy history`.
+- When a tenant's import waits for approval, its card records the
+  install's outer limit and classifications. At the run, MEHO compares
+  the recorded value with the install's stored policy and refuses the run
+  when they differ: "The install's policy changed since this request was
+  planned. Ask again." Nothing is stored.
+- Setting the rules is a change of the policy. In the web console, an
+  Admin who signed in again just before runs the import in the Run
+  window, and it runs at once. With a token it waits until an Admin
+  approves it in the web console. An agent, a service login or a hosted
+  agent run cannot ask for it.
+- `meho policy export` writes the `agents` part. An exported file imports
+  again with "No change.", with or without stored bindings.
+- `meho policy diff` prints each rule the file adds, changes or removes,
+  by name, and for each role the operations that start to run at once.
+- The install's file never holds `agents`. When a platform admin lowers
+  the outer limit, the install's import plan lists each tenant with a rule
+  above the new limit (`agents_above_limit`). Only a platform admin who
+  reads as a person sees that list and its warnings; every other reader
+  gets the card without them. Such a tenant's file is then
+  refused on its next import, also when it did not change: lower the rule
+  first.
+- If MEHO cannot read the stored rules, no rule counts, and MEHO logs one
+  warning. Import the tenant's file again to fix it: the plan shows each
+  stored rule it cannot read as removed.
+- Every call gets the same answer with or without the rules. A personal
+  agent runs only `safe` operations at once.
+
+!!! note "Off by default"
+
+    The rules need the setting `CUSTOM_POLICY` (Helm
+    `config.policy.customPolicy`). While it is off, a file with `agents`
+    is refused: "`agents` needs CUSTOM_POLICY: personal agent rules count
+    only while the CUSTOM_POLICY setting is on. Remove the part, or ask the
+    person who runs MEHO to turn the setting on." The answer holds this
+    sentence also when the file has other mistakes. Rules stored while the
+    setting was on are then ignored, and the export leaves them out. An
+    approval card shows no rule part while the setting is off, and a click
+    on a request asked while it was on stores nothing.
+
+## Risk-level edits in the file
+
+An admin can raise the risk level of one operation, or make it ask for
+approval, in the web console or with `meho connector edit-op`. Each such
+change is a risk-level edit. With the setting `CUSTOM_POLICY` on,
+`meho policy export` also writes these edits, in the part `risk_levels`.
+So you keep them in the file, next to the rest of the policy.
+
+```yaml
+risk_levels:
+- rule: override:3c1f6a2e-5b7d-4e9a-8f10-2b3c4d5e6f70
+  operation:
+    product: inslim
+    version: 1.x
+    impl_id: inslim
+    op_id: inslim.vm.restart
+  scope: tenant
+  level: dangerous
+  reason: Restarts drop users.
+  set_by: admin-a
+  set_at: '2026-11-28T10:00:00+00:00'
+```
+
+- Each item is one edit: its rule id (`override:<id>`), the operation, the
+  scope, the risk level (`level`) or the approval flag
+  (`requires_approval`), the reason, who set it (`set_by`) and when
+  (`set_at`).
+- A tenant's file holds only the edits of that tenant. It holds no edit
+  for the whole install and no edit of another tenant.
+- The install's file (`--scope install`) holds only the edits for the
+  whole install. This includes a platform admin's "approval off"
+  (`requires_approval: false`).
+- An edit that sets only a category or labels is not in the part.
+- The file has no `risk_levels` part when there is no edit.
+- The export only reads. It changes no stored edit.
+
+The import does not change the edits in this version of MEHO:
+
+- A `risk_levels` part that is exactly what the export wrote changes
+  nothing. Export, then import of the same file, answers "No change.".
+- A part that differs is refused, with the line named, for example:
+  "Line 12: `risk_levels[1]` is not a stored risk-level edit. Changing
+  risk-level edits with a policy file is not in this version of MEHO. Keep
+  the part as `meho policy export` wrote it, or remove it." Nothing waits
+  and nothing is stored.
+- A file without the part leaves the edits as they are.
+- The reason must be the stored text, every character. The export writes
+  a reason in double quotes when it holds a character that YAML would
+  read back changed.
+- `requires_approval` must be `true` or `false`. A number or a text is
+  refused.
+- When the policy would make a file larger than 1024 KiB, the most the
+  import reads, the export writes no file and says so. Remove the edits
+  you no longer need, or shorten their reasons, then export again.
+
+!!! note "Off by default"
+
+    The part needs the setting `CUSTOM_POLICY` (Helm
+    `config.policy.customPolicy`). While it is off, the export has no
+    `risk_levels` part, and a file with the part is refused: "This version
+    of MEHO does not read `risk_levels` in a policy file; remove it."
 
 ## Rules that no file can loosen
 

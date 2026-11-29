@@ -982,9 +982,17 @@ console admin and points here. Make one once by hand:
 6. Optional: keep the login in a Secret, as a new install does:
 
     ```bash
-    kubectl -n <namespace> create secret generic <release>-core-console-admin \
-      --from-literal=username=console-admin \
-      --from-literal=password='<the temporary password>'
+    {
+      printf 'Temporary password (not shown): '; IFS= read -rs ADMIN_PASSWORD; echo
+      if [ -n "$ADMIN_PASSWORD" ]; then
+        printf '%s' "$ADMIN_PASSWORD" \
+          | kubectl -n <namespace> create secret generic <release>-core-console-admin \
+              --from-literal=username=console-admin --from-file=password=/dev/stdin
+      else
+        echo 'No password was typed. Nothing was made.'
+      fi
+      unset ADMIN_PASSWORD
+    }
     ```
 
     The next `helm upgrade` then prints `console admin: kept`.
@@ -1209,6 +1217,7 @@ Who blocks whom:
   their own login: `meho principal unblock <sub> --reason "<why>"`. MEHO
   first asks for a fresh sign-in in the browser. The audit log keeps the
   reason and the sign-in.
+  A proxy in front of MEHO must pass the body of a DELETE call: `meho principal unblock` sends the reason in it.
 - The way back uses the approval sign-in client of the login server
   (`meho-cli-approve` in MEHO's own setup). An install without that
   client has no way back; another platform admin or a tenant admin of

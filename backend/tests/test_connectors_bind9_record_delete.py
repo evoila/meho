@@ -421,7 +421,7 @@ def test_delete_one_record_absent_value_raises() -> None:
 def test_dig_value_absent_verify_is_scoped_and_quoted() -> None:
     """The verify predicate checks the one VALUE, and shell-quotes its inputs."""
     cmd = _dig_value_absent_verify("web.example.test", "A", "192.0.2.20")
-    assert "dig @localhost web.example.test A +short" in cmd
+    assert "dig @localhost -q web.example.test A +short" in cmd
     assert "grep -qxF 192.0.2.20" in cmd  # literal whole-line, single value
     assert "sleep 0.3; done; " in cmd  # polled: the reload is asynchronous (#4205)
     # A metacharacter-laden value is quoted, not interpolated raw.

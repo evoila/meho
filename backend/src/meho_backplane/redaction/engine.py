@@ -147,9 +147,11 @@ def redact(
     to short-circuit non-matching calls. All three default to ``None``
     for test convenience -- a scope-less rule fires regardless.
 
-    Rule ordering: rules apply in policy order. Each rule walks the
-    full payload before the next rule runs; later rules see the
-    already-redacted output of earlier ones (see module docstring).
+    Rule ordering: rules apply in policy order. The payload is walked
+    one time; at each string leaf every rule runs in turn, and a later
+    rule sees the already-redacted output of earlier ones (see module
+    docstring). The manifest holds the entries of the first rule, then
+    those of the next, each in traversal order.
 
     **Shadow / detection-only mode (G11.4-T4 #1073).** When
     ``policy.mode == "shadow"`` the engine still walks the payload
@@ -170,8 +172,12 @@ def redact(
         if rule.scope.matches(connector_id=connector_id, tenant=tenant, op=op)
     )
 
-    manifest: list[RedactionManifestEntry] = []
-    current = payload
+    if not applicable_rules:
+        return RedactionResult(redacted=payload, manifest=())
+
+    # One manifest list per rule, joined in policy order at the end: the
+    # manifest is the same as when each rule walks the payload on its own.
+    manifests: list[list[RedactionManifestEntry]] = [[] for _ in applicable_rules]
     # Shadow / detection-only: the walk still runs (so the manifest
     # is identical to the enforce-mode manifest, which is the whole
     # point of the mode) but the in-leaf substitution is suppressed.
@@ -180,10 +186,12 @@ def redact(
     # flattens to ``list`` -- so the JSON-shape guarantee the
     # JSONFlux reducer relies on is preserved in both modes.
     mutate = policy.mode != "shadow"
-    for rule in applicable_rules:
-        current = _walk_and_apply(current, rule, manifest, path="", mutate=mutate)
+    current = _walk_and_apply(payload, applicable_rules, manifests, path="", mutate=mutate)
 
-    return RedactionResult(redacted=current, manifest=tuple(manifest))
+    return RedactionResult(
+        redacted=current,
+        manifest=tuple(entry for rule_manifest in manifests for entry in rule_manifest),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -193,13 +201,19 @@ def redact(
 
 def _walk_and_apply(
     node: object,
-    rule: RedactionRule,
-    manifest: list[RedactionManifestEntry],
+    rules: tuple[RedactionRule, ...],
+    manifests: list[list[RedactionManifestEntry]],
     *,
     path: str,
     mutate: bool,
 ) -> object:
-    """Recurse through *node*, applying *rule* at every string leaf.
+    """Recurse through *node* once, applying every rule of *rules* at each string leaf.
+
+    At a leaf the rules run in policy order, each on the output of the
+    previous rule; rule ``i`` appends to ``manifests[i]``. A rule acts
+    on one leaf (or one list of rows) alone, so this gives the same
+    result and the same manifest as one full walk per rule, while each
+    node is visited one time.
 
     The walk is *nesting*-preserving but **not subtype-preserving**:
     every ``Mapping`` (including ``OrderedDict``, ``defaultdict``, and
@@ -216,13 +230,16 @@ def _walk_and_apply(
     way -- the gate only changes what the returned string is.
     """
     if isinstance(node, str):
-        return _apply_to_str(node, rule, manifest, path=path, mutate=mutate)
+        leaf = node
+        for rule, manifest in zip(rules, manifests, strict=True):
+            leaf = _apply_to_str(leaf, rule, manifest, path=path, mutate=mutate)
+        return leaf
     if isinstance(node, Mapping):
         return {
             key: _walk_and_apply(
                 value,
-                rule,
-                manifest,
+                rules,
+                manifests,
                 path=_join_path(path, str(key)),
                 mutate=mutate,
             )
@@ -230,12 +247,15 @@ def _walk_and_apply(
         }
     if isinstance(node, Sequence) and not isinstance(node, (str, bytes, bytearray)):
         if len(node) > 1 and all(isinstance(item, str) for item in node):
-            return _apply_to_rows(list(node), rule, manifest, path=path, mutate=mutate)
+            rows = list(node)
+            for rule, manifest in zip(rules, manifests, strict=True):
+                rows = _apply_to_rows(rows, rule, manifest, path=path, mutate=mutate)
+            return rows
         return [
             _walk_and_apply(
                 item,
-                rule,
-                manifest,
+                rules,
+                manifests,
                 path=_join_path(path, str(index)),
                 mutate=mutate,
             )

@@ -1378,7 +1378,9 @@ async def _gate_subop(
         ):
             _log.info("composite_credential_step_waits_after_approval", op_id=op_id)
             verdict = PermissionVerdict.NEEDS_APPROVAL
-        elif wait_reason := await step_wait_reason_after_approval(rule_rows, operator):
+        elif wait_reason := await step_wait_reason_after_approval(
+            rule_rows, operator, target=target, connector_id=connector_id, params=params
+        ):
             _log.info("composite_step_keeps_own_approval_after_approval", op_id=op_id)
             verdict = PermissionVerdict.NEEDS_APPROVAL
         else:

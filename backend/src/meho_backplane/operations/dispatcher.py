@@ -4745,7 +4745,15 @@ async def _dispatch_now(
                 verdict is PermissionVerdict.AUTO_EXECUTE
                 and composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL
                 and not child_read_sent_again(op_id)
-                and (step_wait := await step_wait_reason_after_approval([descriptor], operator))
+                and (
+                    step_wait := await step_wait_reason_after_approval(
+                        [descriptor],
+                        operator,
+                        target=target,
+                        connector_id=connector_id,
+                        params=params,
+                    )
+                )
             ):
                 _log.info("composite_child_keeps_own_approval_after_approval", op_id=op_id)
                 verdict, gate_reason = PermissionVerdict.NEEDS_APPROVAL, step_wait

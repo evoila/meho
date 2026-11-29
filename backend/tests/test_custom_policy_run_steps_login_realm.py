@@ -17,6 +17,9 @@ With ``CUSTOM_POLICY`` on:
 * the same step runs under the run's approval when a platform admin
   approved the run;
 * a step in another realm runs under the run's approval;
+* a step in the login realm whose policy answer lets it run at once waits
+  too, on the step gate and for a child call
+  (:func:`~meho_backplane.operations.run_step_rules.step_wait_reason_after_approval`);
 * a ``secret.move`` with a Keycloak side waits for its own approval;
 * the child call of a run asks the same rule
   (:func:`~meho_backplane.operations.run_step_rules.step_keeps_own_approval`).
@@ -44,7 +47,11 @@ from meho_backplane.operations.approved_run_rights import (
     run_approver_is_platform_admin,
 )
 from meho_backplane.operations.composite import approved_run_var, enforce_subop_policy
-from meho_backplane.operations.run_step_rules import step_keeps_own_approval
+from meho_backplane.operations.run_step_rules import (
+    LOGIN_REALM_REASON,
+    step_keeps_own_approval,
+    step_wait_reason_after_approval,
+)
 from meho_backplane.settings import get_settings
 from tests.test_api_v1_approvals_fresh_sign_in import (
     _settings_env,  # noqa: F401 -- autouse fixture: pins the env these tests need
@@ -269,6 +276,73 @@ async def test_a_step_in_another_realm_runs_under_the_run_approval(
     result, _params = await _step(run, op_id, _OTHER_REALM, fake)
 
     assert result is None
+
+
+@pytest.mark.asyncio
+async def test_a_login_realm_step_that_may_run_at_once_waits_for_a_platform_admin(
+    monkeypatch: pytest.MonkeyPatch, fake: _FakeKeycloak
+) -> None:
+    _switch(monkeypatch, on=True)
+    run = await _approved_run("tenant-admin")
+    connector_id, params = _STEPS[_GROUP_CREATE]
+    fake.realm = _REALM
+    token = approved_run_var.set(True)
+    try:
+        with bind_approved_run(run):
+            # A tenant admin in the web console: policy lets a ``caution``
+            # step with no approval mark run at once.
+            result = await enforce_subop_policy(
+                operator=_person("web-runner-ta"),
+                connector_id=connector_id,
+                op_id=_GROUP_CREATE,
+                safety_level="caution",
+                requires_approval=False,
+                target=_FakeTarget(extras={"managed_realm": _REALM}),
+                params=dict(params),
+            )
+    finally:
+        approved_run_var.reset(token)
+
+    await _assert_waits_for_platform_admin(result, _GROUP_CREATE, dict(params))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("realm", "approver", "waits"),
+    [
+        (_REALM, "tenant-admin", True),
+        (_REALM, "platform-admin", False),
+        (_OTHER_REALM, "tenant-admin", False),
+    ],
+)
+async def test_a_child_call_that_may_run_at_once_asks_the_login_realm_check(
+    monkeypatch: pytest.MonkeyPatch, fake: _FakeKeycloak, realm: str, approver: str, waits: bool
+) -> None:
+    _switch(monkeypatch, on=True)
+    run = await _approved_run(approver)
+    fake.realm = realm
+    row = _typed_row(_GROUP_CREATE)
+    row.safety_level = "caution"
+    row.requires_approval = False
+
+    token = approved_run_var.set(True)
+    try:
+        with bind_approved_run(run):
+            reason = await step_wait_reason_after_approval(
+                [row],
+                _service(),
+                target=_FakeTarget(extras={"managed_realm": realm}),
+                connector_id="keycloak-1.x",
+                params={"name": "ops"},
+            )
+    finally:
+        approved_run_var.reset(token)
+
+    if waits:
+        assert reason is not None
+        assert LOGIN_REALM_REASON in reason
+    else:
+        assert reason is None
 
 
 # ---------------------------------------------------------------------------

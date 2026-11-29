@@ -195,7 +195,8 @@ async def block_person(
     session: UISessionContext = _session,
     operator: Operator = _admin,
 ) -> HTMLResponse | RedirectResponse:
-    sub, agent, reason = sub.strip(), agent.strip(), reason.strip()
+    # The typed login id is kept as typed, the same as on the REST route.
+    agent, reason = agent.strip(), reason.strip()
     text, errors = _picked_or_typed(agent, sub)
     field = "agent" if agent else "sub"
     if not errors:

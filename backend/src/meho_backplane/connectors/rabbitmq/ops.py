@@ -662,7 +662,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         user_tag="monitoring",
         safety_level="safe",
         requires_approval=False,
-        effect="read",
+        # Only the method is checked, not the path, and one GET path of the
+        # management API declares a queue.
+        effect="change",
         deletes=False,
         cannot_be_undone=False,
         runs_caller_code=False,

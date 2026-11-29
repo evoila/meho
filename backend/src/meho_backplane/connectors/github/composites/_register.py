@@ -367,10 +367,11 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         safety_level="safe",
         requires_approval=False,
         effect="change",
-        # replace_parent=true takes the child out of its old parent. sub_issue_add
-        # can link it back, so it can be undone.
+        # replace_parent=true takes the child out of its old parent. That parent
+        # can be in another repository, and sub_issue_add links only inside one
+        # repository, so it cannot always link the child back.
         deletes=True,
-        cannot_be_undone=False,
+        cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
@@ -639,7 +640,9 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         # A written file can be a workflow under .github/workflows/, which GitHub
         # then runs as given.
         runs_caller_code=True,
-        turns_off_safeguard=False,
+        # The same file can replace a scheduled scan workflow with one that
+        # never runs on a schedule.
+        turns_off_safeguard=True,
         interrupts_service=False,
         llm_instructions=BRANCH_COMMIT_FILES_LLM_INSTRUCTIONS,
     ),

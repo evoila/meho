@@ -474,3 +474,57 @@ async def test_two_refusal_rows_at_once_count_each_left_out_refusal_once(
     # The first refusal writes the row with the 2 left out; the second is left out.
     assert [r.payload.get("left_out_before", 0) for r in rows] == [2]
     assert state is not None and state.left_out == 1
+
+
+@_skip_no_docker
+async def test_workers_with_different_clocks_write_one_refusal_row_per_minute(
+    pg_engine: None,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refusals use the database clock, so process clocks that differ write one row."""
+    import time as real_time
+
+    from sqlalchemy import update
+
+    from meho_backplane.auth import runner_enrollment_limits
+    from meho_backplane.db.models import RunnerEnrollRefusal
+
+    await _seed_runner()
+    row = await _row()
+    offsets = iter([0.0, -3600.0, 3600.0, -3600.0, 3600.0])
+
+    class _WorkerClock:
+        @staticmethod
+        def time() -> float:
+            return real_time.time() + next(offsets)
+
+    monkeypatch.setattr(runner_enrollment_limits, "time", _WorkerClock)
+    for _ in range(4):
+        await runner_enrollment._audit_refusal(row, 403, "code_invalid", None)
+
+    async def _left_out_before() -> list[int]:
+        async with get_sessionmaker()() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(AuditLog)
+                        .where(AuditLog.path == "runner.principal.key_enrollment_refused")
+                        .order_by(AuditLog.occurred_at)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        return [r.payload.get("left_out_before", 0) for r in rows]
+
+    # Four refusals right after one another: one row, three left out.
+    assert await _left_out_before() == [0]
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(RunnerEnrollRefusal)
+            .where(RunnerEnrollRefusal.runner_id == row.id)
+            .values(last_row_at=RunnerEnrollRefusal.last_row_at - timedelta(minutes=2))
+        )
+        await session.commit()
+    await runner_enrollment._audit_refusal(row, 403, "code_invalid", None)
+    assert await _left_out_before() == [0, 3]

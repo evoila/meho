@@ -120,15 +120,19 @@ async def claim_refusal_row(session: AsyncSession, runner_id: uuid.UUID, reason:
 
     Nothing is saved here. The caller commits the change together with its
     audit row, so a failed or repeated commit counts each refusal once: in
-    the count or in its own row. A row written less than a minute "later" by a
-    clock that is behind also counts as the same minute.
+    the count or in its own row. On PostgreSQL the time of the refusal is the
+    database clock, read after the lock, so all workers use one clock. SQLite
+    uses the clock of the process. A row written less than a minute "later" by
+    a clock that is behind also counts as the same minute.
     """
     conn = await session.connection()
     if conn.dialect.name == "postgresql":
         await session.execute(
             text("SELECT pg_advisory_xact_lock(:k)"), {"k": _refusal_lock_key(runner_id, reason)}
         )
-    now = datetime.fromtimestamp(time.time(), UTC)
+        now: datetime = (await session.execute(text("SELECT clock_timestamp()"))).scalar_one()
+    else:
+        now = datetime.fromtimestamp(time.time(), UTC)
     state = await session.get(RunnerEnrollRefusal, (runner_id, reason))
     if state is None:
         session.add(

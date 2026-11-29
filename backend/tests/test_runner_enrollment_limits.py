@@ -505,17 +505,19 @@ async def test_a_lost_commit_reply_counts_the_refusal_once(
 
 
 @pytest.mark.asyncio
-async def test_a_writer_with_a_clock_behind_counts_each_refusal_once(
+async def test_sqlite_process_clock_that_goes_back_counts_each_refusal_once(
     client: TestClient, valkey: FakeValkey
 ) -> None:
+    # SQLite uses the clock of the process. PostgreSQL uses the database clock
+    # (tests/integration/test_runner_enroll_revoke_turns_pg.py).
     name = "site-clock-behind"
     code = (await _register(client, name))["enrollment_code"]
     await _refusal_at(code, _T0)
     await _refusal_at(code, _T0 + 10)
     await _refusal_at(code, _T0 + 20)
     await _refusal_at(code, _T0 + 70)  # row: 2 left out
-    await _refusal_at(code, _T0 + 65)  # second writer, clock 5 s behind: left out
-    await _refusal_at(code, _T0 - 60)  # clock far behind: its own row
+    await _refusal_at(code, _T0 + 65)  # process clock 5 s back: left out
+    await _refusal_at(code, _T0 - 60)  # process clock far back: its own row
     await _refusal_at(code, _T0 - 50)  # left out
     await _refusal_at(code, _T0 + 140)  # row
     # 8 refusals: 4 rows and 4 left out, each counted once.

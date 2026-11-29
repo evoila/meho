@@ -1132,7 +1132,9 @@ zero. The change of the count and the audit row are one database transaction,
 under an advisory lock per runner and reason on PostgreSQL, so a second
 refusal waits for this commit. A commit that fails saves neither, and a commit
 whose answer is lost has saved both, so each refusal is counted once: in the
-count or in its own row. Refusal rows use no Valkey. A body that fails the body check gets 422 without `input`,
+count or in its own row. On PostgreSQL the time of a refusal is the database
+clock (`clock_timestamp()`), read after the lock, so all workers use one clock;
+SQLite uses the clock of the process. Refusal rows use no Valkey. A body that fails the body check gets 422 without `input`,
 without the names of fields the sender added (an extra field is always
 `extra_field` in `loc`, also when it is named `body`), and with only numbers in
 `ctx`. When its code matches a runner that is not revoked, one refusal row

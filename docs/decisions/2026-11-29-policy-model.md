@@ -11,15 +11,15 @@ Most of this record is not built yet. Where it says "MEHO will", the code does n
 
 - **Each operation declares nine facts about itself, its attributes.** One rule table turns them into the risk level. MEHO never guesses from a name or an HTTP verb.
 - **The policy reads only the risk level.** Two things decide a call: the risk level and who calls.
-- **Every install starts with one default policy,** a grid of risk level by caller. An admin can change the middle cells.
+- **Every install starts with one default policy,** a grid of risk level by caller. An admin can change the cells marked "set by the admin".
 - **One hard limit:** a `destructive` operation always waits for a person, and only an Admin approves it.
-- **Only a person approves.** An agent never approves. There is no path for an agent to approve through MCP.
+- **Only a person approves.** An agent never approves. There is no path for an agent to approve through MCP. The one exception is test mode, for test installs only: there a named robot login approves (decision 8).
 - **One approve rule:** an Operator approves up to `dangerous`, an Admin also `destructive`. No special cases.
-- **A multi-step operation is one construct,** with one level and one approval.
-- **Signing in is not approving.** Later, an approval can ask for a signature: one touch for one request. It is off by default. Until then, a normal session is enough to approve.
+- **A multi-step operation is one official kind of operation,** with one level and one approval.
+- **Signing in is not approving.** Later, an approval can ask for a signature: one touch for one request. It is off by default. While signatures are off, a normal session is enough to approve.
 - **One test mode, `YOLO_MODE`,** for test installs. It replaces sandbox mode.
 - **No switch** between the old model and the new one. The new model is the only one.
-- **Far fewer install variables.** Of the 319 of today, 128 things stay that a person can set. Most values are fixed in the code or become the default.
+- **Far fewer install variables.** Most of the 319 install variables of today stop being install variables. 128 things stay that a person can set.
 - **Release 0.50 holds the core.** Approval chains, signatures, the connector wizard and the policy tables in the console come after it.
 
 ## Why
@@ -49,7 +49,7 @@ The new model has one source of truth for the level, one grid, one approve rule 
 - **Standing grant** and **run approval:** permissions given ahead of time, so that a later call does not wait for a person.
 - **Signature:** one touch with a passkey (fingerprint, face or a security key) that approves one waiting request.
 - **Install variable:** a value set when MEHO starts, by the person who runs the install.
-- **Dangerous setting:** a setting that can change who may do what, or what a call may do.
+- **Dangerous setting:** a setting that this record names as a dangerous setting, in decision 7 or in decision 11.
 - **Audit row:** the record MEHO writes for each call.
 
 ## The decisions
@@ -63,7 +63,7 @@ The new model has one source of truth for the level, one grid, one approve rule 
 
 | Attribute | The coder's test | Example |
 |---|---|---|
-| Effect: read or change | "Read": with any input, the call changes nothing in the target system and nothing stored in MEHO. Anything else is "change". | `vault.kv.list` is a read. `rke2.etcd-snapshot.save` is a change: it writes a file. |
+| Effect: read or change | "Read": with any input, the call changes nothing in the target system and nothing stored in MEHO. The test looks at what the operation does. Rows that MEHO writes for audit, or to hand over the result, do not count. Anything else is "change". | `vault.kv.list` is a read. `rke2.etcd-snapshot.save` is a change: it writes a file. |
 | Credential | "Read": the answer can hold a secret value. "Make": the call makes a new credential and returns it. "Store": it sets or stores a password, key, token or certificate. "Use": the request carries a secret but stores none. | `k8s.secret.read_to_ref` is "read". `vault.kv.list` has none: it returns key names only. |
 | Changes rights | The call changes who or what may reach or use something in the target: a login, a group or role, an access list, a firewall rule. | `freeipa.sudorule.create` yes. `bind9.record.add` no. |
 | Address from the caller | A parameter is a host or a web address that MEHO or the target then connects to. | `pfsense.diag.ping` yes. `vault.kv.read` no: it uses the stored target. |
@@ -93,7 +93,7 @@ The new model has one source of truth for the level, one grid, one approve rule 
 
 - The highest rule that fits wins.
 - The coder may set a higher level, with a written reason. Never a lower one.
-- A missing attribute counts as the strictest case. For an operation in MEHO's own code, a missing attribute fails CI and stops the registration. For an operation from a connector package or an import, the operation is `destructive` and waits for a person.
+- A missing attribute counts as the strictest case. For an operation in MEHO's own code, a missing attribute fails CI and stops the registration. For an operation from a connector package or an import, the operation is `destructive` and waits for a person. A Reader cannot run it.
 - An attribute never depends on a parameter of the call. Attributes are set when the operation is written; parameters are known only when the call runs. An operation whose effect depends on a parameter is split into two operations, each with one level. Example: a sync, and a sync with "prune".
 - Keep the number of attributes as low as possible. A new one comes only when a case truly does not fit the existing ones.
 
@@ -113,7 +113,7 @@ The new model has one source of truth for the level, one grid, one approve rule 
 
 **The double check:**
 
-- When an operation in MEHO's own code registers, a missing attribute or a level below the table stops it. CI fails. An operation from a connector package or an import with a missing attribute is `destructive` and waits for a person.
+- When an operation in MEHO's own code registers, a missing attribute or a level below the table stops it. CI fails. An operation from a connector package or an import with a missing attribute is `destructive` and waits for a person. A Reader cannot run it.
 - A guard test fails when a decision reads a name, an HTTP verb or a name pattern.
 - Imported operations never run without approval until a person confirms them (decision 9).
 - Every pull request that changes a level lists the operation and the rule that moved it. Every pull request that sets "cannot be undone: no" on a delete names the operation.
@@ -131,6 +131,7 @@ Two things decide a call: the risk level of the operation and who calls. Every i
 | `dangerous` | set by the admin; default: waits for a person | set by the admin; default: waits for a person | set by the admin; default: waits for a person |
 | `destructive` | waits | waits (fixed rule) | waits (fixed rule) |
 
+- A rule for one operation or one kind of operation comes first. An example is the rule for knowledge writes (decision 10). The grid is the default where no such rule applies.
 - What is `safe`, every caller may run. This includes agents.
 - Custom policy becomes the standard way of working. It ships with no switch.
 - Refusals come from the role, not from this grid. For example, a Reader may not run a change.
@@ -145,13 +146,22 @@ The fixed rules look only at the risk level. They never look at an attribute. No
 - Only a person approves. An agent never approves, and there is no path for an agent to approve through MCP. The one named exception is test mode `YOLO_MODE` (decision 8).
 - `dangerous` is not a hard limit. It waits by default, and an admin may let agents or people run it at once, inside the outer limit.
 
-These rules are no longer fixed rules: "a credential waits", "a change of rights waits", "an address from the caller waits", "a delete waits", "only an Admin approves a change of rights" and "an Admin's own change of rights runs at once in the web console". The attributes give the level, and the level and the approve rule decide. For a change of rights inside MEHO, only an Admin approves: this is a role rule of decision 4, not a fixed rule.
+These old rules are no longer fixed rules:
+
+- "a credential waits";
+- "a change of rights waits";
+- "an address from the caller waits";
+- "a delete waits";
+- "only an Admin approves a change of rights";
+- "an Admin's own change of rights runs at once in the web console".
+
+The attributes give the level. The level and the approve rule decide. For a change of rights inside MEHO, only an Admin approves. This is a role rule of decision 4, not a fixed rule.
 
 ### 4. Who approves
 
 One rule. No special cases.
 
-Role rules say who may decide: only an Admin for a change of rights, and only a platform admin in MEHO's own login realm. They are not exceptions to the level rule.
+Role rules say who may decide: only an Admin for a change of rights inside MEHO, and only a platform admin in MEHO's own login realm. A realm is one separate area of logins in Keycloak, the login system. Role rules are not exceptions to the level rule.
 
 | Role | `caution` | `dangerous` | `destructive` |
 |---|---|---|---|
@@ -166,7 +176,11 @@ Role rules say who may decide: only an Admin for a change of rights, and only a 
 - A Reader never approves. An agent never approves.
 - A person approves with a click. Where the install asks for it, the person also signs (decision 7).
 - **A change of rights inside MEHO** (a role, a grant for an agent): only an Admin approves it, never an Operator. This is a role rule next to the one approve rule.
-- **Keycloak writes:** the platform admin rule for Keycloak realms stays. A Keycloak write in MEHO's own login realm, in `master` or in the target's admin realm is approved only by a platform admin. A standing grant or a run approval never covers it. As a step of a multi-step run, it runs under the run's approval only when a platform admin approved the run. It is a role rule, like "only an Admin approves a change of rights".
+- **Keycloak writes:** the platform admin rule for Keycloak realms stays.
+  - A Keycloak write in MEHO's own login realm, in `master` or in the target's admin realm is approved only by a platform admin.
+  - A standing grant or a run approval never covers it.
+  - As a step of a multi-step run, it runs under the run's approval only when a platform admin approved the run.
+  - It is a role rule, like "only an Admin approves a change of rights inside MEHO".
 - Rules that name who must approve may come in release 0.51.
 - **What a grant covers:** a standing grant and a run approval cover a waiting call up to `dangerous`. This also holds for an operation that reads or uses a credential. They never cover `destructive`.
 
@@ -174,12 +188,14 @@ Role rules say who may decide: only an Admin for a change of rights, and only a 
 
 ### 5. Multi-step operations and one decision for every call
 
-- A multi-step operation becomes one official construct in MEHO.
+- A multi-step operation becomes one official kind of operation in MEHO.
 - Its risk level is the level of its highest step.
 - A person approves once, for the whole operation.
 - The approval covers exactly the steps the person was shown. Nothing more.
 - Every way a call comes in goes through one decision and gets the same answer: a single call, a step of a multi-step run, a child call, a preview, and a run after approval.
-- The wait before a secret value is shown, and the role check when a run goes on after approval, become the level alone. Separate checks for a step and for a child call go away.
+- The wait before a secret value is shown follows from the level alone.
+- When an approved call goes on after approval, MEHO checks the caller's rights again. An approval covers the call. It does not give back a right that the caller lost.
+- Separate checks for a step and for a child call go away.
 
 ### 6. What an admin can change
 
@@ -220,22 +236,23 @@ Signing in and approving are two things. The product says so in its words and sc
 - Only a person signs. An agent, a service login or a runner never does.
 - Approving and rejecting from the command line stay: `meho approvals approve` hands over to the browser. While signatures are off, the person's normal session is enough there too: no fresh sign-in, also not for a reject.
 - For approvals, "your sign-in is too old, please sign in again" goes away in release 0.50. The separate freshness times for approvals go away too.
-- **Dangerous settings keep a fresh sign-in, not a signature:** turn approval off, lower a risk level, remove a block on your own login, an Admin's own change of rights or of the policy. A signature is only for approving a waiting request. In test mode the robot login's approval is enough instead (decision 8).
+- **These dangerous settings keep a fresh sign-in, not a signature:** turn approval off, lower a risk level, remove a block on your own login, and an Admin's own change of rights or of the policy. A signature is only for approving a waiting request. In test mode the robot login's approval is enough instead (decision 8).
 - The rules of the sign-in itself (session length, a second factor at sign-in) are set in MEHO, in the platform policy. Only a platform admin sets them, with a fresh sign-in.
 
 ### 8. Test mode `YOLO_MODE`
 
 For test installs. It replaces sandbox mode: one switch for this kind of install.
 
-- One install variable for the whole install, named `YOLO_MODE`. Off by default.
-- It is set when MEHO starts, by the person who runs the install. Nobody turns it on with a click, also not a platform admin. An agent cannot turn it on or off. The policy page only shows that it is on.
+- One switch for the whole install: the install variable `YOLO_MODE`. Off by default.
+- One more install variable names the robot login that may approve. Task [#7324](https://github.com/evoila/meho/issues/7324) calls it `YOLO_MODE_ROBOT_SUB`.
+- Both are set when MEHO starts, by the person who runs the install. Nobody turns test mode on with a click, also not a platform admin. An agent cannot turn it on or off. The policy page only shows that it is on.
 - With it on, a named robot login may approve waiting calls in the web console, by rules. This is the one named exception to "only a person approves".
 - There is no path for an agent to approve through MCP, and the product gets no new approve path.
 - It turns off the signature and the fresh sign-in for that robot login, for every waiting request.
 - An agent may do anything its person may do in MEHO, settings included. It never goes past what its person may do: a Reader's agent still may not run a change.
 - The robot login's approval is enough for every waiting request: also a change of rights, a change of the policy and a dangerous setting. No fresh sign-in is asked from the robot login. The red banner shows.
 - An install with test mode off is not touched.
-- The robot login approves waiting requests with no sign-in. A direct step at the web console as the robot login keeps the fresh sign-in.
+- The robot login approves with its signed-in console session. What goes away is the fresh sign-in at approval, not the sign-in itself. A direct step at the web console as the robot login keeps the fresh sign-in.
 - It covers everything: credentials, rights, the policy, deletes, `destructive`, and addresses the caller gives. The call still waits for the robot login's approval.
 - Every other rule holds. Refusals from the role stay.
 - When it is on: a red banner in the web console, and warnings in the command line and MCP. The audit row names the test-mode rule.
@@ -268,7 +285,11 @@ For test installs. It replaces sandbox mode: one switch for this kind of install
 MEHO reads 319 install variables today. A check of every one sorted them into 28 groups. All 28 groups are decided. After the change, 128 things stay that a person can set. A few points are still not decided (see "Not decided here").
 
 - **The general rule:** nothing an admin must change in daily work is an install variable.
-- **Three places:** the policy (it changes whether a call runs, waits or is refused, who approves, or how a person signs in or signs), the settings (an admin changes them on the running system, but they change no run, wait or refuse answer), and the install variables (MEHO cannot start without them, they connect MEHO to another system, or they must never be changed with a click). Policy and settings each exist for the platform and for one tenant.
+- **Three places:**
+  - The policy: it changes whether a call runs, waits or is refused, who approves, or how a person signs in or signs.
+  - The settings: an admin changes them on the running system, but they change no run, wait or refuse answer.
+  - The install variables: MEHO cannot start without them, they connect MEHO to another system, or they must never be changed with a click.
+- Policy and settings each exist for the platform and for one tenant.
 
 **Policy, sign-in and approval:**
 
@@ -278,11 +299,14 @@ MEHO reads 319 install variables today. A check of every one sorted them into 28
 - The stop of all agent runs (`AGENT_RUNS_DISABLED_GLOBAL`) goes to the platform policy. It works without a restart.
 - **The agent stop for one tenant** (`AGENT_RUNS_DISABLED_TENANTS`): each tenant admin can stop the agents of their own tenant. The platform admin can stop any tenant. A tenant admin cannot lift a stop that the platform admin set. This stop is part of the tenant policy.
 - Whether an approval needs a signature, and for which levels, is set on the running system. A tenant adds levels only after the platform admin turned signatures on.
-- Test mode `YOLO_MODE` is an install variable. The two login clients for approving (`KEYCLOAK_CLI_APPROVE_CLIENT_ID`, `UI_KEYCLOAK_APPROVE_CLIENT_ID`) stay install variables.
+- Test mode `YOLO_MODE` is an install variable, with the one value that names its robot login (decision 8). The two login clients for approving (`KEYCLOAK_CLI_APPROVE_CLIENT_ID`, `UI_KEYCLOAK_APPROVE_CLIENT_ID`) stay install variables.
 
 **Settings:**
 
 - **Which login groups give which role** (`JWT_ROLE_GROUPS`) becomes a platform setting, in the release after the policy core. It is a dangerous setting: a platform admin changes it on the running system, with a fresh sign-in and an audit row.
+- **The most secrets one folder call may touch** (`VAULT_KV_FOLDER_MAX_KEYS`) becomes a platform setting. It is a dangerous setting.
+- **Four lists of what calls may reach** become platform settings: mail addresses (`MAIL_RECIPIENT_ALLOWLIST`), addresses for network checks (`MEHO_NETDIAG_PROBE_ALLOWLIST`), inside addresses of targets (`MEHO_TARGET_SSRF_ALLOWLIST`) and Linux folders (`LINUX_DIR_LIST_ROOTS`). All four are dangerous settings.
+- **Values for single tenants** move into each tenant's row on the running system. Those that let a tenant reach or read more are dangerous settings.
 - **How long data is kept** becomes one platform setting with three levels: short, normal (today's values) or long. It replaces 10 variables, and it also turns request counting on.
 - The knowledge clean-up on or off, how long the same alarm mail waits, and which agent looks into a red check become tenant settings.
 
@@ -310,7 +334,7 @@ MEHO reads 319 install variables today. A check of every one sorted them into 28
 | Limits and stop for MEHO's own agents | 5 are fixed in the code. The stop of all agent runs goes to the platform policy. |
 | Checks tuning and repeat times for hints | 8 are fixed in the code. 2 become tenant settings. |
 | Three approval exceptions | All three are removed. |
-| MEHO's own address, database, login system and caches | Stay install variables; the chart fills all. `MCP_RESOURCE_URI` is fixed: MEHO's address plus `/mcp`. |
+| MEHO's own address, database, login system and caches | Stay install variables; the chart (the Helm chart, MEHO's install package for Kubernetes) fills all. `MCP_RESOURCE_URI` is fixed: MEHO's address plus `/mcp`. |
 | Login clients and admin access to the login system | Stay install variables; the chart fills them. 1 switch becomes the default. |
 | Keys, passwords and tokens | Stay install variables. The chart makes 10. 8 are only for an add-on. |
 | Vault: address, roles and paths | 9 stay, for an install with its own Vault. 2 are fixed in the code. |
@@ -347,13 +371,13 @@ MEHO reads 319 install variables today. A check of every one sorted them into 28
 - **The "my own change" special cases.** Then the one approve rule holds.
 - **The "safe write" exception.** The six safe writes become `caution`.
 - **Rules that read an attribute.** The attribute gives the level, and the level decides.
-- **Separate checks for a step and for a child call.** A multi-step operation is one construct with one level.
+- **Separate checks for a step and for a child call.** A multi-step operation is one official kind of operation, with one level.
 
 ## Where the plan is kept as data, and how it is proven
 
-- **The data file.** The plan's tables (the attributes, the rule table, the default grid, the approve table and the fixed rules) are kept as one data file, `backend/tests/policy_plan/plan_tables.yaml` ([#7323](https://github.com/evoila/meho/issues/7323)). The docs and the tests read it. When the plan changes, the data file changes with it, in a pull request.
+- **The data file.** The plan's tables (the attributes, the rule table, the default grid, the approve table and the fixed rules) will be kept as one data file, `backend/tests/policy_plan/plan_tables.yaml`. The file comes with [#7323](https://github.com/evoila/meho/issues/7323). The docs and the tests will read it. When the plan changes, the data file will change with it, in a pull request.
 - **The proof.** [#7322](https://github.com/evoila/meho/issues/7322) proves that the build equals the plan:
-  - [#7329](https://github.com/evoila/meho/issues/7329) makes every call get the new model's answer. Its cell tests check every cell of the grid, for every kind of caller and every way in.
+  - [#7329](https://github.com/evoila/meho/issues/7329) and [#7331](https://github.com/evoila/meho/issues/7331) make every call get the new model's answer. Their cell tests together check every cell of the grid, for every kind of caller and every way in.
   - [#7357](https://github.com/evoila/meho/issues/7357) generates end-to-end test cases from the data file and runs them against a test install.
 
 ## This record replaces
@@ -362,13 +386,25 @@ The older records keep their text. Each one should get one status line at the to
 
 ### [2026-11-25-custom-policy-model.md](2026-11-25-custom-policy-model.md): replaced
 
-- **Still holds:** two sides (identities and operations with a risk level); three kinds of caller (person, personal agent, service agent); two layers with an outer limit; lowering a level needs a reason and a fresh sign-in; an agent never approves; `destructive` always waits; approving from the command line with a browser sign-in; the audit row names the rule.
-- **This record replaces:** the one switch `CUSTOM_POLICY` (no switch now); the list of fixed rules (only `destructive` waits and only a person approves); the delete sign and the install's list of delete names (a declared attribute instead; the list `SERVICE_GRANT_DELETE_SHAPED_PATTERNS` is removed); policies that name who must approve (they may come in release 0.51); custom roles (after release 0.50).
+- **Still holds:**
+  - two sides: identities, and operations with a risk level;
+  - three kinds of caller: person, personal agent, service agent;
+  - two layers with an outer limit;
+  - lowering a level needs a reason and a fresh sign-in;
+  - an agent never approves, and `destructive` always waits;
+  - approving from the command line with a browser sign-in;
+  - the audit row names the rule.
+- **This record replaces:**
+  - the one switch `CUSTOM_POLICY` (no switch now);
+  - the list of fixed rules (only `destructive` waits and only a person approves);
+  - the delete sign and the install's list of delete names (a declared attribute instead; the setting `SERVICE_GRANT_DELETE_SHAPED_PATTERNS` is removed);
+  - policies that name who must approve (they may come in release 0.51);
+  - custom roles (after release 0.50).
 
 ### [sandbox-mode.md](sandbox-mode.md): replaced
 
 - **Still holds:** the idea of one setting for an install that holds only test systems, set when MEHO starts, that no request can change, with a banner and a mark in the audit row.
-- **This record replaces:** sandbox mode, its three settings and its delete grants. Test mode `YOLO_MODE` takes their place in release 0.50. The one list of delete signs (`SERVICE_GRANT_DELETE_SHAPED_PATTERNS`) is removed.
+- **This record replaces:** sandbox mode, its three settings and its delete grants. Test mode `YOLO_MODE` takes their place in release 0.50. The setting `SERVICE_GRANT_DELETE_SHAPED_PATTERNS` is removed.
 
 ### [approval-groups-and-self-approval.md](approval-groups-and-self-approval.md): changed
 
@@ -378,7 +414,11 @@ The older records keep their text. Each one should get one status line at the to
 ### [2026-11-18-four-default-roles.md](2026-11-18-four-default-roles.md): changed
 
 - **Still holds:** the four default roles Reader, Operator, Admin and Platform Admin; each person has exactly one of them; customers add their own roles on top (after release 0.50).
-- **This record replaces:** "only an Admin or a Platform Admin approves their own waiting change" (an Operator approves their own request up to `dangerous`); "an Admin's own change of rights in the web console runs at once" (a change of rights is `dangerous` by its attribute, and the grid and the approve rule decide; for a change of rights inside MEHO, only an Admin approves); "a call that reads, writes or makes a credential always waits" (a credential gives `dangerous`, which an admin may let agents run at once); "the emergency self-approval switch stays exactly as it is" (the switch is removed).
+- **This record replaces:**
+  - "only an Admin or a Platform Admin approves their own waiting change". Now an Operator approves their own request up to `dangerous`.
+  - "an Admin's own change of rights in the web console runs at once". Now a change of rights is `dangerous` by its attribute, and the grid and the approve rule decide. For a change of rights inside MEHO, only an Admin approves.
+  - "a call that reads, writes or makes a credential always waits". Now a credential gives `dangerous`, which an admin may let agents run at once.
+  - "the emergency self-approval switch stays exactly as it is". Now the switch is removed.
 
 ### Three more records that this record changes
 
@@ -389,16 +429,20 @@ The older records keep their text. Each one should get one status line at the to
 ## Not decided here
 
 - **When the other settings move.** The move from install variables to the running system is planned for the release after the policy core, but only the move of `JWT_ROLE_GROUPS` is decided for that release.
-- **The rule for all dangerous settings of the map.** That every setting the map marks as "a dangerous setting" needs a fresh sign-in and writes an audit row is proposed. Decided so far: the login-group setting needs one; four lists that protect systems become dangerous settings; the dangerous settings of decision 7 keep a fresh sign-in.
-- **Where the rows that MEHO already stores belong** (targets, flight recorder values, the policy file rows, one operation's level, run approvals for a kind of target): proposed, not decided.
-- **Releases (planning default):** lowering a level by an admin, and the sign-in rules in the platform policy, come after release 0.50.
+- **A general rule for dangerous settings.** It is proposed, not decided: every setting that can change who may do what, or what a call may do, is a dangerous setting, and a change of one needs a fresh sign-in and writes an audit row. Decided so far:
+  - the dangerous settings of decision 7 keep a fresh sign-in;
+  - the login-group setting is a dangerous setting, and a change needs a fresh sign-in and an audit row (decision 11);
+  - these are dangerous settings (decision 11): the most secrets one folder call may touch, four lists of what calls may reach, and values for single tenants that let a tenant reach or read more.
+- **Where the rows that MEHO already stores belong:** proposed, not decided. These rows are the targets, the flight recorder values (the flight recorder keeps MEHO's record of each call), the policy file rows, one operation's level, and run approvals for a kind of target.
+- **Releases (planning default):** lowering a level by an admin in general, and the sign-in rules in the platform policy, come after release 0.50. For a person at `dangerous`, the project owner decided this timing (decision 6).
+- **Turning approval off for one operation in release 0.50.** Decision 7 says that it keeps a fresh sign-in. Whether it still exists in release 0.50, or comes back only with lowering a level after it, is not decided here.
+- **Where a change of rights inside MEHO is approved.** Only an Admin approves it (decision 4). Whether this works only in the web console, as today, or also on the command line, is not decided here.
 - **The announce check and the remote runner path:** whether the check that an agent announced its work, and the path through a remote runner, stay outside the one decision.
-- **Edge cases of single attributes** that the nine rules do not settle, for example data sent to a fixed place and how far "address from the caller" reaches. Until they are decided, the build takes the stricter answer and each pull request lists it.
 - **Smaller points with a working default** (for example: a connector wizard warning for a missing description, one freshness time for all dangerous settings). They are working defaults, not decisions.
 
 ## References
 
-- v0.1-spec, section 7: approval is a human decision. This record keeps that line.
+- v0.1-spec, section 7: approval is a human decision. This record keeps that line, with one exception for test installs only: in test mode a named robot login approves (decision 8).
 - [2026-11-25-custom-policy-model.md](2026-11-25-custom-policy-model.md): the model this record replaces.
 - [2026-11-18-four-default-roles.md](2026-11-18-four-default-roles.md): the four default roles.
 - [approval-groups-and-self-approval.md](approval-groups-and-self-approval.md): how a person approves today.

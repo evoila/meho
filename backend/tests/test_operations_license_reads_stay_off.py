@@ -405,9 +405,7 @@ async def test_call_is_still_refused_when_the_refusal_row_cannot_be_written(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A failed audit write never turns the refusal into a run; no row id is claimed."""
-    await _seed_ingested_licence_reads_off(
-        session, stub_embedding_service.encode_one.return_value
-    )
+    await _seed_ingested_licence_reads_off(session, stub_embedding_service.encode_one.return_value)
 
     async def _fail(**_kwargs: Any) -> None:
         raise RuntimeError("audit store down")
@@ -464,9 +462,7 @@ async def test_call_of_a_licence_read_that_is_off_answers_license_read_off(
     session: AsyncSession,
 ) -> None:
     """After the ingest the row is off; the answer names the masked read."""
-    await _seed_ingested_licence_reads_off(
-        session, stub_embedding_service.encode_one.return_value
-    )
+    await _seed_ingested_licence_reads_off(session, stub_embedding_service.encode_one.return_value)
 
     result = await dispatch(
         operator=_make_operator(),
@@ -490,9 +486,7 @@ async def test_preview_of_a_licence_read_that_is_off_answers_license_read_off(
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
 ) -> None:
-    await _seed_ingested_licence_reads_off(
-        session, stub_embedding_service.encode_one.return_value
-    )
+    await _seed_ingested_licence_reads_off(session, stub_embedding_service.encode_one.return_value)
 
     out = await preview_dispatch(
         operator=_make_operator(),

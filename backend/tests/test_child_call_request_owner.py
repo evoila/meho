@@ -60,7 +60,11 @@ from meho_backplane.operations.approval_queue import (
     read_approval_result,
     resume_dispatch_after_approval,
 )
-from meho_backplane.operations.composite import DispatchChild, enforce_subop_policy
+from meho_backplane.operations.composite import (
+    DispatchChild,
+    composite_resume_state,
+    enforce_subop_policy,
+)
 from meho_backplane.operations.secondary_target_policy import (
     SecondaryTargetWrite,
     requester_policy_preflight,
@@ -141,6 +145,7 @@ async def _child_waits(
     starter: str = "service",
     role: TenantRole = TenantRole.OPERATOR,
     step: Step | None = None,
+    first_role: TenantRole = TenantRole.OPERATOR,
 ) -> tuple[Operator, ApprovalRequest]:
     """Start the run, approve its first step, and let the run go on to the child call.
 
@@ -153,7 +158,9 @@ async def _child_waits(
     with binding:
         first = await h.run(c.CHILD_RUN, caller)
     assert first.status == "awaiting_approval", first.error
-    approved = await h.approve(UUID(first.extras["approval_request_id"]), sub=c.APPROVER_SUB)
+    approved = await h.approve(
+        UUID(first.extras["approval_request_id"]), sub=c.APPROVER_SUB, role=first_role
+    )
     resumed = await resume_dispatch_after_approval(
         operator=c.token_approver(), request=approved, params=None
     )
@@ -384,6 +391,24 @@ async def whole_step_run(
 _CAUTION_DELETE = Step("probe.things.delete", "caution", False)
 
 
+async def _dangerous_first_step(operator: Operator, target: Any, composite_op_id: str) -> Any:
+    """A first step at ``dangerous``: it waits also for a person in the web console."""
+    if composite_resume_state(composite_op_id) is not None:
+        return None
+    gated = await enforce_subop_policy(
+        operator=operator,
+        connector_id=h.STEP_CONNECTOR_ID,
+        op_id=h.STEP_A,
+        safety_level="dangerous",
+        requires_approval=False,
+        target=target,
+        params={"name": "vm-1"},
+    )
+    if gated is None:
+        c.ran.append(h.STEP_A)
+    return gated
+
+
 @pytest.mark.parametrize("starter", ["person", "console", "hosted"])
 async def test_on_the_starter_may_not_approve_a_child_after_a_token_rerun_with_a_click(
     monkeypatch: pytest.MonkeyPatch,
@@ -392,6 +417,11 @@ async def test_on_the_starter_may_not_approve_a_child_after_a_token_rerun_with_a
     starter: str,
 ) -> None:
     """The child's request has no "token call" reason; the starter's click is a self-approval."""
+    first_role = TenantRole.OPERATOR
+    if starter == "console":
+        # A person in the web console runs a ``caution`` step at once.
+        monkeypatch.setattr(c, "_first_step", _dangerous_first_step)
+        first_role = TenantRole.TENANT_ADMIN
     _, own = await _child_waits(
         monkeypatch,
         session,
@@ -399,6 +429,7 @@ async def test_on_the_starter_may_not_approve_a_child_after_a_token_rerun_with_a
         on=True,
         starter=starter,
         step=_CAUTION_DELETE,
+        first_role=first_role,
     )
 
     assert own.proposed_effect.get("waits_because") is None

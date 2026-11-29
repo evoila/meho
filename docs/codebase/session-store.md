@@ -331,8 +331,7 @@ the outbox.
    other vendor token forms get `[REDACTED:vendor_token]`. A value after a
    secret-like label keeps the label marker `[REDACTED:api_key]`, because
    the vendor token rule runs after the label rule, as in the server's
-   check. When a label starts inside a vendor token, the label match
-   starts at the token, so the whole token is hidden. Secrets in links
+   check. Secrets in links
    (`urlsecret.go`) and BIND key secrets (`bindsecret.go`) are found by
    code, ported from the server's `url_secret.py` and `bind_secret.py`.
    The check reads one line at a time, so it then reads all text lines

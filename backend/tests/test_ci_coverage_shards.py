@@ -253,6 +253,24 @@ def test_quality_gate_analyzes_only_green_nightly_runs() -> None:
     assert "'push'" not in condition, "a push run has no python-coverage artifact"
 
 
+def test_a_quality_gate_run_after_a_run_by_hand_never_cancels_a_nightly_analysis() -> None:
+    concurrency = _load(_QUALITY_GATE_YML)["concurrency"]
+
+    def group(event: str) -> str:
+        context = {
+            "github.event.workflow_run.head_branch": "main",
+            "github.event.workflow_run.event": event,
+        }
+        return re.sub(
+            r"\$\{\{ ([^}]*) \}\}",
+            lambda m: str(_expression("${{ " + m.group(1) + " }}", context)),
+            concurrency["group"],
+        )
+
+    assert group("schedule") != group("workflow_dispatch")
+    assert concurrency["cancel-in-progress"] is True
+
+
 def test_ci_can_be_started_by_hand(ci_workflow: dict[Any, Any]) -> None:
     assert _triggers(ci_workflow)["workflow_dispatch"] is None, "no inputs: the nightly run"
 

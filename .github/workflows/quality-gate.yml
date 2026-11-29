@@ -33,7 +33,7 @@ on:
     types: [completed]
 
 concurrency:
-  group: quality-gate-${{ github.event.workflow_run.head_branch }}
+  group: quality-gate-${{ github.event.workflow_run.head_branch }}-${{ github.event.workflow_run.event }}
   cancel-in-progress: true
 
 # Workflow-level floor: read-only. The sonarcloud job below declares its

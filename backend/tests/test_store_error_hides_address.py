@@ -13,13 +13,16 @@ import socket
 import string
 import threading
 from collections.abc import AsyncIterator, Iterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import hvac.exceptions
+import jsonschema
 import pytest
 import requests
 import structlog
+from pydantic import ValidationError, create_model
 from structlog.testing import capture_logs
 
 from meho_backplane.auth import vault as vault_module
@@ -48,7 +51,9 @@ from meho_backplane.connectors.registry import clear_registry, register_connecto
 from meho_backplane.connectors.schemas import FingerprintResult, ProbeResult
 from meho_backplane.connectors.vault import ops as vault_ops
 from meho_backplane.connectors.vault.ops_identity_oidc import _key_in_use_error
+from meho_backplane.input_refusal import refusal_text
 from meho_backplane.operations import _preview, dispatch, reset_dispatcher_caches
+from meho_backplane.operations._audit import _build_audit_payload
 from meho_backplane.operations._errors import (
     _sanitize_free_text,
     result_connector_error,
@@ -1150,3 +1155,34 @@ def test_a_header_text_alone_does_not_say_the_request_was_not_sent(index: int) -
 def test_a_traceback_stays_for_an_error_without_a_header() -> None:
     assert not has_store_detail(KeyError("made-up-key"))
     assert not has_store_detail(TypeError("unsupported operand"))
+
+
+def test_a_connector_error_hides_the_store_and_names_a_refused_field() -> None:
+    store_result = result_connector_error("op", _store_error(), 1.0)
+    audit = _build_audit_payload(
+        SimpleNamespace(op_id="op", source_kind="typed", product="p", version="1", impl_id="i"),
+        "params-hash",
+        "error",
+        error_extras=store_result.extras,
+    )
+    for text in _strings([store_result.error, store_result.extras["exception_message"], audit]):
+        assert _HOST not in text
+        assert _STORE_TEXT not in text
+
+    field = "field_" + _random_value(8)
+    value = "value-" + _random_value(16)
+    model = create_model("Params", **{field: (int, ...)})
+    with pytest.raises(ValidationError) as pydantic_refusal:
+        model.model_validate({field: value})
+    with pytest.raises(jsonschema.ValidationError) as schema_refusal:
+        jsonschema.validate(
+            {field: value}, {"type": "object", "properties": {field: {"type": "integer"}}}
+        )
+    for exc, kind in ((pydantic_refusal.value, "int_parsing"), (schema_refusal.value, "type")):
+        result = result_connector_error("op", exc, 1.0)
+        message = result.extras["exception_message"]
+        assert message == refusal_text(exc)
+        assert field in message
+        assert kind in message
+        payload = json.loads(result.model_dump_json())
+        assert all(value not in text for text in _strings(payload))

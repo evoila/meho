@@ -182,8 +182,10 @@ class _JsonWalk:
         return node
 
 
-#: The ``BEGIN`` or ``END`` line of a private key block.
-_KEY_MARK: Final[re.Pattern[str]] = re.compile(r"-----(BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY-----")
+#: The ``BEGIN`` or ``END`` line of a private key block. Its label takes
+#: the same forms as the ``pem_private_key`` pattern, also more than one
+#: space between the words.
+_KEY_MARK: Final[re.Pattern[str]] = re.compile(r"-----(BEGIN|END) (?:[A-Z0-9]+ +)*PRIVATE KEY-----")
 _KEY_MARK_BYTES: Final[re.Pattern[bytes]] = re.compile(_KEY_MARK.pattern.encode())
 _KEY_MARKER: Final[str] = "[REDACTED:pem_private_key]"
 

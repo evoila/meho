@@ -88,7 +88,9 @@ var (
 	// quote is not there yet. See bindValueOpen.
 	bindOpenQuoted = regexp.MustCompile(`^"[A-Za-z0-9+/=\s]*$`)
 
-	keyMark = regexp.MustCompile(`-----(BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY-----`)
+	// keyMark takes the same label forms as the pem_private_key pattern,
+	// also more than one space between the words.
+	keyMark = regexp.MustCompile(`-----(BEGIN|END) (?:[A-Z0-9]+ +)*PRIVATE KEY-----`)
 )
 
 // vendorTokenShapes holds the vendor access token forms of the server,

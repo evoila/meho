@@ -50,6 +50,7 @@ type fakeInstall struct {
 	exportAs      int
 	exportRaw     string
 	importAs      int
+	importRaw     string
 	seenType      string
 }
 
@@ -69,8 +70,12 @@ func (f *fakeInstall) server(t *testing.T) *httptest.Server {
 		f.seenType = r.Header.Get("Content-Type")
 		body, _ := io.ReadAll(r.Body)
 		if f.importAs != 0 {
+			raw := f.importRaw
+			if raw == "" {
+				raw = `{"detail":"insufficient_role"}`
+			}
 			w.WriteHeader(f.importAs)
-			_, _ = io.WriteString(w, `{"detail":"insufficient_role"}`)
+			_, _ = io.WriteString(w, raw)
 			return
 		}
 		preview := r.URL.Query().Get("preview") == "true"
@@ -461,6 +466,29 @@ func TestExitCodes(t *testing.T) {
 			t.Errorf("exit = %d", code)
 		}
 	})
+}
+
+// A 422 without a list of mistakes, such as FastAPI's own `detail`
+// list, is a refused import too: it exits non-zero and prints the
+// server's text.
+func TestA422WithoutMistakesExitsNonZero(t *testing.T) {
+	f := &fakeInstall{importAs: http.StatusUnprocessableEntity,
+		importRaw: `{"detail":[{"type":"missing","loc":["query","preview"],"msg":"Field required"}]}`}
+	srv := f.server(t)
+	seedLogin(t, srv.URL)
+	for _, args := range [][]string{
+		{"import", writeSample(t), "--yes", "--json"},
+		{"import", writeSample(t), "--yes"},
+		{"import", writeSample(t), "--preview"},
+	} {
+		got := run(t, "", args...)
+		if code := exitCode(t, got.err); code != output.ExitUnexpected {
+			t.Errorf("%v: exit = %d", args, code)
+		}
+		if !strings.Contains(got.stderr, "Field required") {
+			t.Errorf("%v: stderr misses the server's text:\n%s", args, got.stderr)
+		}
+	}
 }
 
 func TestRefusedExportPrintsTheSentencesAndWritesNoFile(t *testing.T) {

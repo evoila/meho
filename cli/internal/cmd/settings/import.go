@@ -139,8 +139,10 @@ func runImport(cmd *cobra.Command, opts importOptions) error {
 	return applyOutcome(cmd, applied, false)
 }
 
-// postImport sends the file. A 422 is an answer too: the apply's way of
-// reporting mistakes, with the preview's body.
+// postImport sends the file. A 422 with a list of mistakes is an answer
+// too: the apply's way of reporting mistakes, with the preview's body.
+// Any other 422 (for example a `detail` list) is an error with the
+// server's text.
 func postImport(ctx context.Context, backplaneURL string, data []byte, preview bool) ([]byte, *importAnswer, error) {
 	params := &api.ImportSettingsApiV1SettingsImportPostParams{Preview: &preview}
 	resp, err := call(ctx, backplaneURL,
@@ -167,7 +169,8 @@ func postImport(ctx context.Context, backplaneURL string, data []byte, preview b
 		return nil, nil, &HTTPError{Status: resp.StatusCode, Body: raw}
 	}
 	answer := &importAnswer{}
-	if err := json.Unmarshal(raw, answer); err != nil {
+	if err := json.Unmarshal(raw, answer); err != nil ||
+		(resp.StatusCode == http.StatusUnprocessableEntity && len(answer.Mistakes) == 0) {
 		return nil, nil, &HTTPError{Status: resp.StatusCode, Body: raw}
 	}
 	return raw, answer, nil

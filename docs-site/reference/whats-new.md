@@ -9,6 +9,27 @@ for each breaking one.
 MEHO is under active development. Each release below links to its full
 notes.
 
+## [v0.49.0](https://github.com/evoila/meho/releases/tag/v0.49.0) — 2026-11-29
+
+- **An interim release.** It holds the fixes of this week and the new
+  fields with which an operation says what it does, for example "deletes"
+  or "cannot be undone". The new policy model comes in release 0.50. Its
+  first parts are here, behind the switch `CUSTOM_POLICY`, off by default.
+- **More calls always wait for a person.** For example credential calls,
+  every `k8s.apply` and `k8s.exec`, Kubernetes deletes and labels, and
+  making a new target. No standing grant or run approval covers them.
+- **Four default roles.** Reader, Operator, Admin and Platform Admin. MEHO
+  reads the old groups as the new roles. An admin makes a change of rights
+  alone in the web console, after a fresh sign-in.
+- **Block a person.** An admin can block a person in MEHO. MEHO then
+  refuses every request of that person within 5 seconds.
+- **More to use.** An Azure Migrate import, a certificate sign-in for
+  Entra ID, `meho sensor run` to run a check once, a Settings file page in
+  the web console, and a key-pair login for runners.
+- **Before the upgrade.** Add the SSH login that MEHO uses for a BIND9
+  target to the group `bind`. Read the upgrade steps in the release notes:
+  20 database migrations, new head `0194`.
+
 ## [v0.48.0](https://github.com/evoila/meho/releases/tag/v0.48.0) — 2026-11-18
 
 - **MEHO says when a change of rights needs a second admin.** When the

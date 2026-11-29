@@ -520,7 +520,7 @@ A create, enable or disable of a login counts too.
   - `tests/test_delivery_call_delete_sign.py` sends each call through
     `call_operation` and `preview_operation`, with the switch on and off.
 
-## The rule table (not used in decisions yet)
+## The rule table (decisions do not use it)
 
 `operations/attribute_rules.py` turns the nine attributes of an operation
 into the lowest risk level it may have. Nothing in MEHO calls it in a
@@ -533,8 +533,14 @@ decision yet, so no answer and no risk level changes.
   rule in table order names the result.
 - `facts_of(descriptor)` reads the nine attributes of a stored operation:
   the columns, the address mark on the parameter schema, and the credential
-  class. An empty column stays "not declared". It never guesses from a
-  name, a pattern or a verb, and it does not read `hard_to_undo`.
+  class. An empty column of the six newer attributes (`effect`, `deletes`,
+  `cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard`,
+  `interrupts_service`) stays "not declared". For these six it never
+  guesses from a name, a pattern or a verb. The three older attributes (the
+  credential kind, "changes rights" and "address from the caller") keep the
+  sources they have on main until #7337: the credential kind can be decided
+  by the op id (the op id lists and the `audit.` prefix), and an empty
+  "changes rights" counts as no. It does not read `hard_to_undo`.
 - The approval table reads its attribute columns through `facts_of`.
 
 | Rule | When it fits | Level |

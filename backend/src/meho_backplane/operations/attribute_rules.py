@@ -10,11 +10,17 @@ order names the result.
 
 :func:`facts_of` reads the nine attributes of a stored operation from its
 declared sources only: the stored columns, the parameter schema and the op
-class. An empty column stays "not declared". It never guesses from a name,
-a pattern or a verb.
+class. An empty column of the six newer attributes (``effect``, ``deletes``,
+``cannot_be_undone``, ``runs_caller_code``, ``turns_off_safeguard``,
+``interrupts_service``) stays "not declared". For these six it never guesses
+from a name, a pattern or a verb. The three older attributes (the credential
+kind, "changes rights" and "address from the caller") keep the sources they
+have on main until #7337: the credential kind can be decided by the op id (the
+op id lists and the ``audit.`` prefix), and an empty "changes rights" counts
+as no.
 
 No decision of MEHO uses this module yet (docs/codebase/policy-classification.md,
-"The rule table (not used in decisions yet)").
+"The rule table (decisions do not use it)").
 """
 
 from __future__ import annotations

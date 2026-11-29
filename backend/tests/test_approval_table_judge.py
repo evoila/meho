@@ -392,7 +392,7 @@ def test_a_head_row_without_answers_where_the_base_has_them_fails(
 def test_a_head_row_with_a_null_answer_is_refused(tmp_path: Path) -> None:
     head = _answers()
     head["answer"] = None
-    with pytest.raises(SystemExit, match="answer is not a map for vault.kv.put"):
+    with pytest.raises(SystemExit, match=r"answer is not a map for vault\.kv\.put"):
         _judge(tmp_path, [_answers()], [head])
 
 

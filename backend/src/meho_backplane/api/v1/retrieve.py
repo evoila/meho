@@ -97,7 +97,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import require_role
 from meho_backplane.kb.schemas import KB_SOURCE
 from meho_backplane.kb.service import add_shared_hits, kb_any_word
-from meho_backplane.kb.wiki_search import KbWikiSearch, search_wiki
+from meho_backplane.kb.wiki_search import KbWikiSearch, search_wiki, wiki_exact_filters
 from meho_backplane.memory.rbac import MemoryRbacResolver
 from meho_backplane.retrieval.retriever import MemoryEligibility, RetrievalHit, retrieve
 
@@ -112,7 +112,7 @@ router = APIRouter(prefix="/api/v1", tags=["retrieval"])
 #: keeps the FastAPI parameterised-dependency pattern compatible with
 #: ruff's B008 rule, matching the convention
 #: :mod:`meho_backplane.api.v1.rbac_test` established.
-_require_operator = Depends(require_role(TenantRole.OPERATOR))
+_require_operator = Depends(require_role(TenantRole.OPERATOR, reads_only=True))
 
 
 #: Cap on the number of keys in ``metadata_filters``. 20 is a
@@ -354,6 +354,7 @@ async def retrieve_endpoint(
             limit=body.limit,
             stored=[(hit.tenant_id, hit.source_id, hit.doc_metadata) for hit in hits],
             filtered=body.kind is not None or bool(body.metadata_filters),
+            exact=wiki_exact_filters(body.metadata_filters, kind=body.kind),
         )
 
     structlog.contextvars.bind_contextvars(audit_hit_count=len(hits))

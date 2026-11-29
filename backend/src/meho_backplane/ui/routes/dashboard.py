@@ -105,7 +105,7 @@ _SURFACE_TILES: Final[tuple[dict[str, str], ...]] = (
         "icon": "waypoints",
     },
     {
-        "title": "Connectors",
+        "title": "Targets",
         "summary": "Manage tenant targets + per-target credentials.",
         "href": "/ui/connectors",
         "icon": "plug",
@@ -269,7 +269,6 @@ async def _render_dashboard(
         "ready": readiness["ready"],
         "readiness_checks": readiness["checks"],
         "surface_tiles": _SURFACE_TILES,
-        "operator_sub": session.operator_sub,
         "tenant_id": str(session.tenant_id),
         "csrf_token": csrf_token,
         **recent_ops,

@@ -87,6 +87,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/test_credential_write_preview_conformance.py",
     "tests/test_operations_jsonflux_conformance.py",
     "tests/test_broadcast_classifier_coverage.py",
+    # The checked-in table of class, risk level and approval of every typed operation.
+    "tests/test_approval_table_snapshot.py",
     # Every typed operation in the flight recorder.
     "tests/test_flight_recorder_typed_spans.py",
     "tests/test_flight_recorder_secret_field_guard.py",
@@ -116,8 +118,22 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/test_operations_own_message_of_secret_op.py",
     # Every function in the package that writes an approval decision.
     "tests/test_people_behind_doors_guard.py",
+    # Every call in the package that asks the gateway for a run command.
+    "tests/test_gateway_mint_callers_name_the_approval.py",
     # Every guide and codebase docs page.
     "tests/test_people_behind_docs.py",
+    # Sets of credential class names, read from every module in the package.
+    "tests/test_op_classes.py",
+    # Every login that the package's own code builds, also in connector folders.
+    "tests/test_in_code_logins_have_a_kind.py",
+    # Direct reads of the policy switches, read from every module in the package.
+    "tests/test_custom_policy_switch.py",
+    # Core inserts into the audit table, read from every module in the package.
+    "tests/test_audit_rows_are_orm_objects.py",
+    # Kubeconfig loader calls of the Kubernetes library, read from every module in the package.
+    "tests/test_k8s_kubeconfig_loader_one_place.py",
+    # Log calls that hold a web address, read from every module in the package.
+    "tests/test_log_lines_hold_scheme_and_host.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

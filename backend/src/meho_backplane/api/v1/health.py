@@ -1150,7 +1150,7 @@ async def _tenant_not_chosen_response(operator: Operator) -> HealthResponse:
     It lists the person's tenants with the role in each, plus the database
     state. It runs no tenant work: no credential check, no add-on
     pairings, no tool list. The ``vault`` detail says why the check was
-    skipped.
+    skipped. ``yolo_mode`` says whether test mode is on, as in the full answer.
     """
     db_state = await db_migration_status()
     return HealthResponse(
@@ -1161,6 +1161,7 @@ async def _tenant_not_chosen_response(operator: Operator) -> HealthResponse:
         db=_db_status(db_state),
         mcp_session_id_capture=mcp_session_id_capture_mode(),
         server_time=_server_time(),
+        yolo_mode=yolo_mode_label(),
     )
 
 

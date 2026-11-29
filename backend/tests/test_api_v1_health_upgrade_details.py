@@ -29,7 +29,13 @@ from meho_backplane.api.v1.health import (
     build_health_response,
     liveness,
 )
-from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.auth.operator import (
+    Operator,
+    PrincipalKind,
+    RoleGroup,
+    TenantMembership,
+    TenantRole,
+)
 from meho_backplane.connector_packages import ConnectorPackage
 from meho_backplane.db.migrations import DbMigrationStatus
 from meho_backplane.health import ProbeResult, register_probe
@@ -351,3 +357,30 @@ async def test_health_shows_test_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     get_settings.cache_clear()
     response = await build_health_response(_operator())
     assert response.yolo_mode == "on"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [False, True])
+async def test_health_shows_test_mode_before_a_tenant_is_chosen(
+    monkeypatch: pytest.MonkeyPatch, on: bool
+) -> None:
+    """A login with several tenants that chose none sees the test mode too."""
+    other = uuid.UUID("00000000-0000-0000-0000-000000004831")
+    if on:
+        monkeypatch.setenv("YOLO_MODE", "true")
+        monkeypatch.setenv("YOLO_MODE_ROBOT_SUB", "robot-sub")
+        get_settings.cache_clear()
+    operator = _operator().model_copy(
+        update={
+            "tenants": (
+                TenantMembership(tenant_id=_TENANT, name="tenant-a", group=RoleGroup.READERS),
+                TenantMembership(tenant_id=other, name="tenant-b", group=RoleGroup.OPERATORS),
+            ),
+            "tenant_chosen": False,
+        }
+    )
+
+    response = await build_health_response(operator)
+
+    assert response.vault.detail == "tenant_not_chosen"
+    assert response.yolo_mode == ("on" if on else "off")

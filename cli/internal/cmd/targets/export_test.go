@@ -351,3 +351,62 @@ func TestExportOfAnEmptyTenantImportsAgain(t *testing.T) {
 		t.Errorf("stdout = %q", stdout.String())
 	}
 }
+
+// PyYAML writes the text `08` and `0089` without quotes, and the Go
+// YAML reader would read them as numbers. The export keeps them text,
+// and keeps the values the server wrote as numbers, true/false or null.
+func TestExportKeepsTextValuesText(t *testing.T) {
+	body := `apiVersion: meho.evoila.com/v1
+kind: Settings
+spec:
+  tenants:
+  - id: ` + tenantA + `
+    targets:
+    - name: idrac-01
+      product: idrac
+      version: 08
+      host: idrac-01.example.test
+      port: 443
+      verify_tls: true
+      notes: null
+      extras:
+        serial: 0089
+        model: 1e5
+        count: 7
+        ratio: 0.5
+`
+	srv := exportServer(t, body, nil)
+	seedXDGAndToken(t, srv.URL)
+	stdout, _, err := runExport(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := parseTargetsYAML([]byte(stdout))
+	if err != nil {
+		t.Fatalf("parseTargetsYAML: %v\n%s", err, stdout)
+	}
+	entry := entries[0]
+	if entry["version"] != "08" {
+		t.Errorf("version = %#v", entry["version"])
+	}
+	if entry["port"] != 443 || entry["verify_tls"] != true || entry["notes"] != nil {
+		t.Errorf("port, verify_tls, notes = %#v, %#v, %#v", entry["port"], entry["verify_tls"], entry["notes"])
+	}
+	extras := entry["extras"].(map[string]any)
+	if extras["serial"] != "0089" || extras["model"] != "1e5" {
+		t.Errorf("serial, model = %#v, %#v", extras["serial"], extras["model"])
+	}
+	if extras["count"] != 7 || extras["ratio"] != 0.5 {
+		t.Errorf("count, ratio = %#v, %#v", extras["count"], extras["ratio"])
+	}
+	created, _ := entryToCreateBody(entry)
+	raw, err := json.Marshal(created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"version":"08"`, `"serial":"0089"`, `"count":7`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("body has no %s: %s", want, raw)
+		}
+	}
+}

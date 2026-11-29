@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
@@ -102,6 +103,31 @@ func selectedTenantID(ctx context.Context) string {
 	return tenant
 }
 
+// pyyamlNonText matches a plain value that the server's YAML writer
+// (PyYAML's SafeDumper) reads as a number, a true/false value or null.
+// It writes every other text value without quotes. The patterns are
+// PyYAML's own int, float, bool and null patterns.
+var pyyamlNonText = regexp.MustCompile(`^(?:` +
+	`[-+]?0b[0-1_]+|[-+]?0[0-7_]+|[-+]?(?:0|[1-9][0-9_]*)|[-+]?0x[0-9a-fA-F_]+|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+` +
+	`|[-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+][0-9]+)?|\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?` +
+	`|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)` +
+	`|yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF` +
+	`|~|null|Null|NULL|)$`)
+
+// keepTextAsText quotes each plain value that the server wrote as text
+// but that the Go YAML reader would read as another kind of value. For
+// example `0089` and `08` are text for the server and numbers for Go.
+func keepTextAsText(node *yaml.Node) {
+	if node.Kind == yaml.ScalarNode && node.Style == 0 && node.Tag != "!!str" &&
+		!pyyamlNonText.MatchString(node.Value) {
+		node.Tag = "!!str"
+		node.Style = yaml.DoubleQuotedStyle
+	}
+	for _, child := range node.Content {
+		keepTextAsText(child)
+	}
+}
+
 // targetsDocument cuts `targets:` out of a settings file. It works on
 // YAML nodes, so the key order and the quoting of `version: "8.0"`
 // survive unchanged.
@@ -129,6 +155,7 @@ func targetsDocument(settingsFile []byte) ([]byte, *output.StructuredError) {
 		return nil, output.Usage("this export covers several tenants; pass --tenant with one of: " +
 			strings.Join(ids, ", "))
 	}
+	keepTextAsText(&tenants[0].Targets)
 	var doc bytes.Buffer
 	encoder := yaml.NewEncoder(&doc)
 	encoder.SetIndent(2)

@@ -76,7 +76,11 @@ def _builds(path: Path) -> bool:
 def base_images_not_pulled(job: dict[str, Any]) -> list[str]:
     """``file: VARIABLE`` for each base image of a build that *job* does not pull."""
     files = files_of_job(job) or set()
-    pulled = {name for name, path in image_block(job).items() if path.startswith("PROXY/")}
+    pulled = {
+        name
+        for name, path in image_block(job).items()
+        if path.startswith(("PROXY/", "PROXY_ONLY/"))
+    }
     return sorted(
         f"{source.relative_to(TESTS)}: {name}"
         for source in sources_of(files)
@@ -134,6 +138,18 @@ def test_the_check_finds_a_base_image_that_is_not_pulled() -> None:
     assert base_images_not_pulled(job) == [
         f"integration/test_connectors_bind9_container_trixie.py: {_TRIXIE}"
     ]
+
+
+def test_the_check_accepts_a_base_image_set_with_proxy_only() -> None:
+    job = copy.deepcopy(jobs("ci.yml")[_bind9_jobs()[0]])
+    for step in job["steps"]:
+        if step.get("name") == SECRETS_STEP:
+            step["run"] = "\n".join(
+                line.replace("PROXY/", "PROXY_ONLY/") if f"{_TRIXIE}:" in line else line
+                for line in step["run"].splitlines()
+            )
+    assert image_block(job)[_TRIXIE].startswith("PROXY_ONLY/")
+    assert base_images_not_pulled(job) == []
 
 
 def test_every_test_image_build_goes_through_the_helper() -> None:

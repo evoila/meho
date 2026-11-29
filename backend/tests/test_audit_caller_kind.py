@@ -478,3 +478,14 @@ async def test_a_row_under_a_system_name_writes_system(
 
     _switch(monkeypatch, on=False)
     assert (await _system_row(sub)).caller_kind is None
+
+
+def test_a_row_builds_without_meho_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CUSTOM_POLICY", raising=False)
+    monkeypatch.delenv("KEYCLOAK_ISSUER_URL", raising=False)
+    get_settings.cache_clear()
+    try:
+        row = AuditLog(operator_sub="op-smoke", method="POST", path="/mcp", status_code=200)
+    finally:
+        get_settings.cache_clear()
+    assert row.caller_kind is None

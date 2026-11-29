@@ -51,7 +51,7 @@ from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import CallerKind, Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog
-from meho_backplane.policy.switches import custom_policy_on
+from meho_backplane.policy.switches import custom_policy_on, custom_policy_on_in_environment
 from meho_backplane.settings import get_settings
 
 __all__ = [
@@ -203,8 +203,13 @@ def _fill_caller_kind(_target: AuditLog, _args: Any, kwargs: dict[str, Any]) -> 
     payload has none. The payload is copied, not changed in place: the
     writer may still hold it. SQLAlchemy passes ``kwargs`` so that the
     listener may change it before ``__init__`` runs.
+
+    The switch is read from the environment first, so a row can be built
+    in a process with no MEHO settings: the row then keeps no kind.
     """
-    if kwargs.get("caller_kind") is not None or not caller_record_on():
+    if kwargs.get("caller_kind") is not None or not custom_policy_on_in_environment():
+        return
+    if not caller_record_on():
         return
     kind = _kind_of_new_row(kwargs)
     if kind is None:

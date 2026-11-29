@@ -479,12 +479,15 @@ def _model_parts(model: PolicyFile) -> dict[str, Any]:
     """The stored ``limits``, ``agents`` and ``approvals`` parts that the file sets.
 
     Each part is kept when empty: the checks read whether the file has the key.
+    The ``approvals`` part keeps only its entries that are not empty.
     """
     parts: dict[str, Any] = {}
     for key in ("limits", "approvals"):
         if key in model.model_fields_set:
             value = getattr(model, key)
             parts[key] = value.model_dump(exclude_none=True) if value is not None else {}
+    if "approvals" in parts:
+        parts["approvals"] = {name: entry for name, entry in parts["approvals"].items() if entry}
     if "agents" in model.model_fields_set:
         parts["agents"] = [] if model.agents is None else stored_agents(model.agents)
     return parts

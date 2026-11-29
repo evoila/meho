@@ -320,6 +320,29 @@ async def test_limits_and_approvals_are_imported_and_exported_with_the_switch_of
 
 
 @pytest.mark.asyncio
+async def test_an_approvals_part_with_only_empty_entries_imports_again_with_no_change() -> None:
+    content = b"policy: v1\nclassifications: []\napprovals: {operations: []}\n"
+    async with get_sessionmaker()() as session, session.begin():
+        plan = await build_plan(session, scope="install", tenant_id=None, content=content)
+        assert plan.mistakes == []
+        await apply_policy(
+            session,
+            scope="install",
+            tenant_id=None,
+            content=content,
+            expected_sha256=plan.file_sha256,
+            based_on=plan.based_on,
+            imported_by="platform-admin",
+            approved_by="platform-admin",
+        )
+    async with get_sessionmaker()() as session:
+        text = await export_policy(session, scope="install", tenant_id=None)
+        again = await build_plan(session, scope="install", tenant_id=None, content=text.encode())
+    assert again.mistakes == []
+    assert again.no_change is True
+
+
+@pytest.mark.asyncio
 async def test_a_tenant_file_with_agents_is_accepted_and_exported_with_the_switch_off() -> None:
     tenant_id = uuid.uuid4()
     rule = "  - {name: ops-robots, caller: service_agent, roles: [Admin], up_to: dangerous}\n"

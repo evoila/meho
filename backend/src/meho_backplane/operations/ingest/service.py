@@ -85,6 +85,7 @@ from meho_backplane.db.connector_usage_lock import lock_connector_usage_exclusiv
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass
 from meho_backplane.operations.change_reason import reason_refusal
+from meho_backplane.operations.ingest import import_guard
 from meho_backplane.operations.ingest._internals import (
     _UNSET,
     OP_DELETE_CONNECTOR,
@@ -1163,6 +1164,8 @@ class ReviewService:
                 builtin_needs_platform_admin=row_edit,
             )
             op_row = await load_op(session, scope, connector_id, op_id)
+            if is_enabled is True and op_row.source_kind == "ingested":
+                import_guard.refuse_non_person(self._operator)
             if isinstance(policy_scope_tenant_id, _UnsetType):
                 policy_scope_tenant_id = self._policy_scope_tenant_id(scope)
             policy = await self._apply_policy_edit(
@@ -1645,6 +1648,30 @@ class ReviewService:
             op_id=OP_ENABLE_CONNECTOR,
         )
 
+    async def imported_writes_off(
+        self, connector_id: str, *, tenant_id: UUID | None, op_id: str | None = None
+    ) -> tuple[ConnectorScope, list[str]]:
+        """The scope and the imported write operations an enable would switch on.
+
+        Without *op_id*: the scope :meth:`enable_connector` resolves. With
+        it: the scope :meth:`edit_op` resolves for that one operation, which
+        must exist. Writes nothing; raises the errors of those methods.
+        """
+        async with self._sessionmaker()() as session:
+            if op_id is None:
+                scope = await self._resolve_writable_scope(connector_id, tenant_id, session)
+            else:
+                scope = await self._resolve_writable_scope(
+                    connector_id,
+                    tenant_id,
+                    session,
+                    probe=scope_has_rows,
+                    builtin_needs_platform_admin=True,
+                )
+                await load_op(session, scope, connector_id, op_id)
+            ids = await import_guard.imported_write_op_ids_off(session, scope, op_id=op_id)
+        return scope, ids
+
     async def enable_reads(
         self,
         connector_id: str,
@@ -1721,6 +1748,7 @@ class ReviewService:
             # _resolve_writable_scope. Resolution (incl. the #1801 ambiguity
             # 409 and the prefer selector) is untouched.
             self._require_platform_admin_for_builtin(connector_id, scope)
+            await import_guard.refuse_non_person_for_imported_rows(session, self._operator, scope)
             ops_enabled = await bulk_enable_read_ops(session, scope)
             if ops_enabled == 0:
                 # Idempotent no-op: nothing changed, so write no audit
@@ -1787,6 +1815,7 @@ class ReviewService:
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
             await self._refuse_legacy_tenant_copy(connector_id, scope, session)
+            await import_guard.refuse_non_person_for_imported_rows(session, self._operator, scope)
             group = await load_group(session, scope, connector_id, group_key)
             if group.review_status == "enabled":
                 return
@@ -1938,6 +1967,10 @@ class ReviewService:
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
             scope = await self._resolve_writable_scope(connector_id, tenant_id, session)
+            if target_status == "enabled":
+                await import_guard.refuse_non_person_for_imported_rows(
+                    session, self._operator, scope
+                )
             groups = await load_groups(session, scope, connector_id)
             transitionable = []
             rejected = []

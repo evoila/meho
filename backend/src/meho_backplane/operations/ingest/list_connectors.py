@@ -89,7 +89,7 @@ reintroduced a split. See :func:`_next_step_for_registered`.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Final
+from typing import Any, Final
 from uuid import UUID
 
 import structlog
@@ -613,6 +613,9 @@ async def list_ingested_connectors(
             operator_tenant_id=operator.tenant_id,
         )
         missing_code = await code_missing_connectors(session, operator_tenant_id=operator.tenant_id)
+        with_builtin_operations = await _triples_with_builtin_operations(
+            session, operator_tenant_id=operator.tenant_id
+        )
     _keep_unusable_connectors(
         groups_by_connector, op_counts_by_connector, missing_packages, missing_code
     )
@@ -632,11 +635,38 @@ async def list_ingested_connectors(
             catalog=_load_catalog_or_none(),
         ),
     )
-    return _mark_shadowed_builtin_rows(items)
+    return _mark_shadowed_builtin_rows(items, with_builtin_operations)
+
+
+async def _triples_with_builtin_operations(
+    session: AsyncSession, *, operator_tenant_id: UUID
+) -> set[tuple[str, str, str]]:
+    """The ``(product, version, impl_id)`` of the connectors whose built-in rows the tenant uses.
+
+    That is every connector with built-in operations (a typed or multi-step
+    row of the whole install) where the tenant holds no row other than an
+    imported one: its imported rows never shadow the built-in rows
+    (:func:`~meho_backplane.operations._lookup.visible_scope_clause`).
+    """
+
+    async def _triples(*conditions: Any) -> set[tuple[str, str, str]]:
+        rows = await session.execute(
+            select(
+                EndpointDescriptor.product, EndpointDescriptor.version, EndpointDescriptor.impl_id
+            )
+            .where(EndpointDescriptor.source_kind != "ingested", *conditions)
+            .distinct()
+        )
+        return {(product, version, impl_id) for product, version, impl_id in rows.all()}
+
+    built_in = await _triples(EndpointDescriptor.tenant_id.is_(None))
+    tenant_copies = await _triples(EndpointDescriptor.tenant_id == operator_tenant_id)
+    return built_in - tenant_copies
 
 
 def _mark_shadowed_builtin_rows(
     items: list[ConnectorListItem],
+    with_builtin_operations: set[tuple[str, str, str]],
 ) -> list[ConnectorListItem]:
     """Stamp ``shadowed_by_tenant_scope=True`` on shadowed built-in rows.
 
@@ -656,6 +686,10 @@ def _mark_shadowed_builtin_rows(
     shares the id but is never used, so it does not shadow anything —
     the built-in row stays the one calls reach and keeps ``False``.
 
+    A connector in *with_builtin_operations* is never shadowed: its
+    built-in rows are the ones calls reach, and the tenant's imported rows
+    of it are not used.
+
     Runs over the full response (DB-backed + class-side rows) so the
     marker reflects exactly what the caller sees. Built on
     :meth:`~pydantic.BaseModel.model_copy` because
@@ -670,7 +704,9 @@ def _mark_shadowed_builtin_rows(
         return items
     return [
         item.model_copy(update={"shadowed_by_tenant_scope": True})
-        if item.scope == "builtin" and (item.connector_id, item.product) in tenant_scoped_keys
+        if item.scope == "builtin"
+        and (item.connector_id, item.product) in tenant_scoped_keys
+        and (item.product, item.version, item.impl_id) not in with_builtin_operations
         else item
         for item in items
     ]

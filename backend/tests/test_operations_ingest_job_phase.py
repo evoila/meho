@@ -100,6 +100,10 @@ def _service(
             raise grouping_error
         return _grouping()
 
+    async def _no_db_check(**_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(service, "assert_tenant_import_allowed", _no_db_check)
     monkeypatch.setattr(service, "_validate_spec_versions", _validate)
     monkeypatch.setattr(service, "_run_register_phase", _register)
     monkeypatch.setattr(service, "_run_grouping_phase", _group)

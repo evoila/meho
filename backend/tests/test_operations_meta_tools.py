@@ -1048,8 +1048,10 @@ async def test_search_operations_enforces_tenant_boundary(
 ) -> None:
     """Tenant-A-private descriptors don't leak into tenant B's hits.
 
-    The connector carries a shared (``tenant_id IS NULL``) descriptor so
-    it is legitimately *known* to both tenants — that keeps this test
+    Both rows are imported rows: a connector with built-in (typed) rows
+    never uses a tenant's own rows. The connector carries a shared
+    (``tenant_id IS NULL``) descriptor so it is legitimately *known* to
+    both tenants — that keeps this test
     focused on the hit-list tenant boundary rather than the existence
     gate (whose own per-tenant 404 behaviour is covered by
     ``test_connector_existence_is_tenant_scoped``).
@@ -1062,14 +1064,14 @@ async def test_search_operations_enforces_tenant_boundary(
             EndpointDescriptor(
                 id=uuid.uuid4(),
                 tenant_id=_TENANT_A,
-                product="vault",
-                version="1.x",
-                impl_id="vault",
+                product="widgets",
+                version="1.0",
+                impl_id="widgets-rest",
                 op_id="vault.tenant.a.op",
-                source_kind="typed",
-                method=None,
-                path=None,
-                handler_ref="tests.test_operations_meta_tools._module_handler",
+                source_kind="ingested",
+                method="GET",
+                path="/tenant-a",
+                handler_ref=None,
                 summary="Tenant A only op for reading data.",
                 description="private op.",
                 group_id=None,
@@ -1094,14 +1096,14 @@ async def test_search_operations_enforces_tenant_boundary(
             EndpointDescriptor(
                 id=uuid.uuid4(),
                 tenant_id=None,
-                product="vault",
-                version="1.x",
-                impl_id="vault",
+                product="widgets",
+                version="1.0",
+                impl_id="widgets-rest",
                 op_id="vault.shared.op",
-                source_kind="typed",
-                method=None,
-                path=None,
-                handler_ref="tests.test_operations_meta_tools._module_handler",
+                source_kind="ingested",
+                method="GET",
+                path="/shared",
+                handler_ref=None,
                 summary="Shared op for reading data.",
                 description="shared op.",
                 group_id=None,
@@ -1124,11 +1126,11 @@ async def test_search_operations_enforces_tenant_boundary(
     op_b = _make_operator(tenant_id=_TENANT_B)
     result_a = await search_operations(
         op_a,
-        {"connector_id": "vault-1.x", "query": "read"},
+        {"connector_id": "widgets-rest-1.0", "query": "read"},
     )
     result_b = await search_operations(
         op_b,
-        {"connector_id": "vault-1.x", "query": "read"},
+        {"connector_id": "widgets-rest-1.0", "query": "read"},
     )
 
     # Tenant A sees its own private op; tenant B never does.

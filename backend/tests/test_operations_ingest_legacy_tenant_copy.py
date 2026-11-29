@@ -67,8 +67,12 @@ def _make_operator(*, tenant_id: uuid.UUID, platform_admin: bool = False) -> Ope
     )
 
 
-async def _seed_builtin_copy() -> None:
-    """Built-in ``vrli`` copy: one enabled group, one enabled typed op, one disabled read."""
+async def _seed_builtin_copy(*, typed: bool = True) -> None:
+    """Built-in ``vrli`` copy: one enabled group, one enabled typed op, one disabled read.
+
+    ``typed=False`` makes the enabled op an imported row too: a tenant's
+    imported rows never shadow a connector with built-in (typed) operations.
+    """
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
         group_id = uuid.uuid4()
@@ -92,9 +96,9 @@ async def _seed_builtin_copy() -> None:
                 version=_VERSION,
                 impl_id=_IMPL_ID,
                 op_id=_BUILTIN_TYPED_OP,
-                source_kind="typed",
-                method=None,
-                path=None,
+                source_kind="typed" if typed else "ingested",
+                method=None if typed else "POST",
+                path=None if typed else "/api/v2/events/query",
                 group_id=group_id,
                 summary="Query events",
                 is_enabled=True,
@@ -564,7 +568,7 @@ async def test_list_with_only_old_copy_still_shows_it_with_delete_hint() -> None
 @pytest.mark.asyncio
 async def test_list_with_both_tenant_copies_hints_old_copy_and_shadows_builtin() -> None:
     tenant_id = uuid.uuid4()
-    await _seed_builtin_copy()
+    await _seed_builtin_copy(typed=False)
     await _seed_tenant_copy(tenant_id)
     await _seed_tenant_copy(tenant_id, product=_PRODUCT)
 
@@ -591,7 +595,7 @@ async def test_list_with_both_tenant_copies_hints_old_copy_and_shadows_builtin()
 async def test_list_same_product_tenant_copy_still_shadows_builtin() -> None:
     """The #2474 marker keeps working for a real twin (same product)."""
     tenant_id = uuid.uuid4()
-    await _seed_builtin_copy()
+    await _seed_builtin_copy(typed=False)
     await _seed_tenant_copy(tenant_id, product=_PRODUCT)
 
     items = await list_ingested_connectors(operator=_make_operator(tenant_id=tenant_id))

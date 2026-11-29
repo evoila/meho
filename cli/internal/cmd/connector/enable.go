@@ -151,6 +151,10 @@ func runTransition(cmd *cobra.Command, p transitionParams, opts transitionOption
 	}
 	auditID, err := postTransition(cmd.Context(), backplaneURL, p.Verb, opts.ConnectorID)
 	if err != nil {
+		var waiting *enableWaiting
+		if errors.As(err, &waiting) {
+			return printEnableWaiting(cmd, opts.ConnectorID, waiting, opts.JSONOut)
+		}
 		var he *httpResponseError
 		if errors.As(err, &he) {
 			return renderHTTPStatus(cmd, backplaneURL, he.statusCode, he.body, opts.JSONOut)
@@ -167,7 +171,8 @@ func runTransition(cmd *cobra.Command, p transitionParams, opts transitionOption
 
 // postTransition drives the typed-client enable / disable / delete
 // endpoint with a one-shot 401-retry. All three routes return HTTP
-// 204 No Content on success; non-2xx surfaces as *httpResponseError
+// 204 No Content on success. An enable that waits for approval (202)
+// surfaces as *enableWaiting; non-2xx surfaces as *httpResponseError
 // for the caller to route through renderHTTPStatus. On success it
 // returns the audit id from the Meho-Audit-Id header (nil when the
 // backplane sent none). The verb selector
@@ -200,6 +205,11 @@ func postTransition(
 		)
 		if rerr != nil {
 			return nil, rerr
+		}
+		if resp.StatusCode() == http.StatusAccepted {
+			if waiting := decodePolicyEditWaiting(resp.Body); waiting != nil {
+				return nil, &enableWaiting{waiting: waiting}
+			}
 		}
 		if resp.StatusCode() != http.StatusNoContent {
 			return nil, &httpResponseError{statusCode: resp.StatusCode(), body: resp.Body}

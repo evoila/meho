@@ -28,6 +28,11 @@ With the ``CUSTOM_POLICY`` switch on, ``policy.op_edit`` and
 operation (:mod:`meho_backplane.connectors.policy.op_edit`). They follow
 the same rules as ``policy.classify``. Only a platform admin approves one
 that ends approval or changes the whole install.
+
+With the same switch on, ``policy.enable_imported_writes`` switches
+imported write operations of a connector on
+(:mod:`meho_backplane.connectors.policy.enable_writes`). The same rules
+hold. Only a platform admin approves one for the whole install.
 """
 
 from meho_backplane.auth.operator import TenantRole
@@ -45,6 +50,14 @@ from meho_backplane.connectors.policy.classify import (
     build_policy_classify_preview,
     policy_classify_requester_refusal,
     register_policy_classify_operation,
+)
+from meho_backplane.connectors.policy.enable_writes import (
+    POLICY_ENABLE_WRITES_OP_ID,
+    build_enable_writes_preview,
+    enable_writes_park_check,
+    enable_writes_platform_admin_approves,
+    enable_writes_requester_refusal,
+    register_policy_enable_writes_operation,
 )
 from meho_backplane.connectors.policy.op_edit import (
     POLICY_OP_EDIT_OP_ID,
@@ -117,6 +130,17 @@ for _op_id, _card, _park_check in (
     register_permission_preflight(_op_id, record_policy_apply_requester)
     register_park_check(_op_id, _park_check)
     register_platform_admin_approves(_op_id, platform_admin_approves)
+
+register_typed_op_registrar(register_policy_enable_writes_operation)
+register_role_floor(POLICY_ENABLE_WRITES_OP_ID, TenantRole.TENANT_ADMIN)
+register_rights_change_op(POLICY_ENABLE_WRITES_OP_ID)
+register_no_login_realm_op(POLICY_ENABLE_WRITES_OP_ID)
+declare_per_call_approval([POLICY_ENABLE_WRITES_OP_ID])
+register_requester_check(POLICY_ENABLE_WRITES_OP_ID, enable_writes_requester_refusal)
+register_preview_builder(POLICY_ENABLE_WRITES_OP_ID, build_enable_writes_preview)
+register_permission_preflight(POLICY_ENABLE_WRITES_OP_ID, record_policy_apply_requester)
+register_park_check(POLICY_ENABLE_WRITES_OP_ID, enable_writes_park_check)
+register_platform_admin_approves(POLICY_ENABLE_WRITES_OP_ID, enable_writes_platform_admin_approves)
 
 __all__ = [
     "register_policy_apply_operation",

@@ -147,11 +147,16 @@ The service-layer exceptions map to HTTP status codes uniformly:
   → 422 Unprocessable Entity. The name belongs to a connector class
   that runs only its own hand-written operations, so MEHO ingests no
   API file under it. Same shared-builder parity as above.
+* :class:`~meho_backplane.operations.ingest.import_guard.TenantImportOfBuiltinConnectorError`
+  → 422 ``builtin_connector_tenant_import``. A tenant import names a
+  connector that has built-in operations. Checked at the route before
+  a background import stores its job row, and again in the service.
 * :class:`PermissionError` (raised by
   :meth:`IngestionPipelineService.authorize_scope` — eagerly at the
   route on both ingest branches (#2208), and again inside the
   service layer as defence-in-depth when a sibling caller bypasses
-  the route gate) → 403.
+  the route gate) → 403. It also refuses a caller that is not a
+  person (an agent login, a service login, a hosted agent run).
 * :class:`LlmClientUnavailable` → 503 Service Unavailable.
 * :class:`ValueError` (the catch-all the edit verbs raise on
   empty-body / out-of-enum input) → 400.
@@ -208,6 +213,7 @@ from meho_backplane.api.v1.policy_classification import (
     classification_patch,
     classification_request_response,
 )
+from meho_backplane.api.v1.policy_enable_writes import ENABLE_RESPONSES, ask_enable_writes
 from meho_backplane.api.v1.policy_op_edit import (
     OP_PATCH_RESPONSES,
     POLICY_EDIT_RESPONSES,
@@ -297,6 +303,12 @@ from meho_backplane.operations.ingest.api_schemas import (
     ConnectorStatusFilter,
     GroupingResultModel,
     IngestionResultModel,
+)
+from meho_backplane.operations.ingest.import_guard import (
+    ImportNeedsPersonError,
+    TenantImportOfBuiltinConnectorError,
+    build_tenant_import_refused_detail,
+    refuse_tenant_import_of_builtin_connector,
 )
 from meho_backplane.operations.ingest.list_connectors import (
     next_step_for_registered_connector,
@@ -545,6 +557,7 @@ async def ingest_endpoint(
         llm_client_factory=llm_client_factory,
     )
     _authorize_write_scope_or_403(service, resolved.tenant_id)
+    await _refuse_tenant_import_or_422(resolved)
     if body.dry_run or not body.async_:
         return await _run_sync_ingest(
             service=service,
@@ -604,6 +617,26 @@ def _authorize_write_scope_or_403(
         service.authorize_scope(tenant_id)
     except PermissionError as exc:
         raise HTTPException(http_status.HTTP_403_FORBIDDEN, str(exc)) from exc
+
+
+async def _refuse_tenant_import_or_422(resolved: IngestRequest) -> None:
+    """Refuse a tenant import under a built-in connector's name before the job row exists.
+
+    The service runs the same check again inside ``ingest()``.
+    """
+    if resolved.product is None or resolved.version is None or resolved.impl_id is None:
+        return
+    try:
+        await refuse_tenant_import_of_builtin_connector(
+            product=resolved.product,
+            version=resolved.version,
+            impl_id=resolved.impl_id,
+            tenant_id=resolved.tenant_id,
+        )
+    except TenantImportOfBuiltinConnectorError as exc:
+        raise HTTPException(
+            http_status.HTTP_422_UNPROCESSABLE_CONTENT, build_tenant_import_refused_detail(exc)
+        ) from exc
 
 
 async def _run_sync_ingest(
@@ -1205,6 +1238,10 @@ async def _run_ingest_with_http_mapping(
             http_status.HTTP_422_UNPROCESSABLE_CONTENT,
             build_ingested_ops_not_accepted_detail(exc),
         ) from exc
+    except TenantImportOfBuiltinConnectorError as exc:
+        raise HTTPException(
+            http_status.HTTP_422_UNPROCESSABLE_CONTENT, build_tenant_import_refused_detail(exc)
+        ) from exc
     except Exception as exc:
         _raise_ingest_http_error(exc, catalog_entry=catalog_entry)
 
@@ -1584,7 +1621,12 @@ async def edit_op_endpoint(
     ``requires_approval`` waits as a whole, also its ``custom_description``
     and ``is_enabled``: ``202`` with the approval request id, after the same
     checks as above (the fresh sign-in is the approve click). A caller who
-    is not a person gets ``403``.
+    is not a person gets ``403``. With the switch on, ``is_enabled=true``
+    alone on an imported write operation (a verb other than GET / HEAD)
+    waits the same way (``policy.enable_imported_writes``).
+
+    Only a person switches an imported operation on: an agent login, a
+    service login and a hosted agent run get ``403``.
     """
     classification = classification_patch(
         {"connector": connector_id, "op": op_id},
@@ -1602,6 +1644,18 @@ async def edit_op_endpoint(
     if edit_waits(body):
         params = op_edit_params(connector_id, op_id, body, operator)
         return await _ask_policy_edit(operator, POLICY_OP_EDIT_OP_ID, params)
+    if body.is_enabled is True:
+        waiting = await ask_enable_writes(operator, connector_id, op_id)
+        if waiting is not None:
+            if body.custom_description is not None:
+                raise HTTPException(
+                    status_code=http_status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        "is_enabled=true on an imported write operation waits for an admin's "
+                        "approval. Send custom_description in a call of its own."
+                    ),
+                )
+            return waiting
     return await apply_op_edit(
         connector_id,
         op_id,
@@ -1679,6 +1733,8 @@ async def apply_op_edit(
             status_code=http_status.HTTP_403_FORBIDDEN,
             detail=exc.detail,
         ) from exc
+    except ImportNeedsPersonError as exc:
+        raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except LegacyTenantConnectorCopyError as exc:
         raise _legacy_tenant_copy_409(exc) from exc
     except ConnectorNotFoundError as exc:
@@ -1784,6 +1840,7 @@ async def remove_op_override_endpoint(
     "/{connector_id}/enable",
     status_code=http_status.HTTP_204_NO_CONTENT,
     response_class=Response,
+    responses=ENABLE_RESPONSES,
 )
 async def enable_endpoint(
     connector_id: str,
@@ -1795,7 +1852,17 @@ async def enable_endpoint(
     no audit row and returns 204. State-machine guards apply (see
     :meth:`ReviewService.enable_connector`); a forbidden source
     state yields 409.
+
+    With ``CUSTOM_POLICY`` on, an enable that switches imported write
+    operations on (a verb other than GET / HEAD) waits: ``202`` with the
+    approval request id, until an admin approves it in the web console
+    (``policy.enable_imported_writes``). Only a person switches imported
+    operations on: an agent login, a service login and a hosted agent run
+    get ``403``.
     """
+    waiting = await ask_enable_writes(operator, connector_id)
+    if waiting is not None:
+        return waiting
     service = ReviewService(operator)
     try:
         await service.enable_connector(
@@ -1811,6 +1878,8 @@ async def enable_endpoint(
             status_code=http_status.HTTP_403_FORBIDDEN,
             detail=exc.detail,
         ) from exc
+    except ImportNeedsPersonError as exc:
+        raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except LegacyTenantConnectorCopyError as exc:
         raise _legacy_tenant_copy_409(exc) from exc
     except ConnectorNotFoundError as exc:
@@ -1890,6 +1959,8 @@ async def enable_reads_endpoint(
             status_code=http_status.HTTP_403_FORBIDDEN,
             detail=exc.detail,
         ) from exc
+    except ImportNeedsPersonError as exc:
+        raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except AmbiguousConnectorScopeError as exc:
         # Same shared-resolver outcome as GET /{id}/review: a label that
         # maps to both a tenant row and a built-in row is a 409 with the

@@ -68,6 +68,7 @@ from meho_backplane.operations._left_out import left_out_row_clause
 from meho_backplane.operations.op_policy import apply_effective_policy
 
 __all__ = [
+    "builtin_operations_clause",
     "close_connector_ids",
     "connector_class_registered",
     "connector_exists",
@@ -157,6 +158,15 @@ def visible_scope_clause(
     it enabled. When the tenant has no row for the triple, the built-in
     rows are visible as before.
 
+    A tenant's **imported** rows never hide a built-in operation. For a
+    connector with built-in operations (:func:`builtin_operations_clause`:
+    a typed or multi-step row of the whole install), the tenant's rows
+    count only when at least one of them is not an imported row (a
+    tenant's own copy of a built-in operation). Otherwise the built-in
+    rows are visible, and the tenant's imported rows of that connector
+    are not used. They stay stored, so a tenant admin can still read and
+    delete them.
+
     So at most one of the two buckets is visible for a given triple.
     Dispatch, preview, ``list_operation_groups`` and
     ``search_operations`` all filter on this one predicate, so they
@@ -176,18 +186,54 @@ def visible_scope_clause(
     if tenant_id is None:
         return model.tenant_id.is_(None)  # type: ignore[no-any-return]
     owned = aliased(EndpointDescriptor)
-    tenant_owns_connector = (
-        select(owned.id)
+    tenant_rows = select(owned.id).where(
+        owned.tenant_id == tenant_id,
+        owned.product == product,
+        owned.version == version,
+        owned.impl_id == impl_id,
+    )
+    has_builtin_operations = builtin_operations_clause(
+        product=product, version=version, impl_id=impl_id
+    )
+    # The tenant's imported rows give way to the built-in operations.
+    builtin_wins = and_(
+        has_builtin_operations, ~tenant_rows.where(owned.source_kind != "ingested").exists()
+    )
+    return and_(model.tenant_id == tenant_id, ~builtin_wins) | and_(
+        model.tenant_id.is_(None), ~tenant_rows.exists() | builtin_wins
+    )
+
+
+def builtin_operations_clause(
+    *,
+    product: str | SQLColumnExpression[str],
+    version: str | SQLColumnExpression[str],
+    impl_id: str | SQLColumnExpression[str],
+) -> ColumnElement[bool]:
+    """Return the predicate "this connector has built-in operations".
+
+    A built-in operation is a typed or multi-step row of the whole install
+    (``tenant_id IS NULL``, ``source_kind`` other than ``'ingested'``):
+    code that ships with MEHO or with a connector package wrote it. A
+    tenant never replaces such a connector with rows of its own: the lookup
+    keeps its built-in rows visible (:func:`visible_scope_clause`) and a
+    tenant import under its name is refused
+    (:mod:`meho_backplane.operations.ingest.import_guard`).
+
+    *product* / *version* / *impl_id* may be plain strings or columns, as
+    in :func:`visible_scope_clause`. The probe runs over its own alias.
+    """
+    builtin = aliased(EndpointDescriptor)
+    return (
+        select(builtin.id)
         .where(
-            owned.tenant_id == tenant_id,
-            owned.product == product,
-            owned.version == version,
-            owned.impl_id == impl_id,
+            builtin.tenant_id.is_(None),
+            builtin.product == product,
+            builtin.version == version,
+            builtin.impl_id == impl_id,
+            builtin.source_kind != "ingested",
         )
         .exists()
-    )
-    return (model.tenant_id == tenant_id) | and_(  # type: ignore[no-any-return]
-        model.tenant_id.is_(None), ~tenant_owns_connector
     )
 
 

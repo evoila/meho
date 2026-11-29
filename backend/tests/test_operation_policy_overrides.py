@@ -681,30 +681,28 @@ async def test_tenant_admin_removes_own_risk_override(embedding: AsyncMock) -> N
 async def _ingest_tenant_copy(
     embedding: AsyncMock, tenant_id: uuid.UUID, *, requires_approval: bool
 ) -> None:
-    """Give *tenant_id* its own copy of the typed op, with its own classification."""
-    await register_ingested_operations(
-        **_TYPED,
-        spec_source="typedpets.yaml",
-        operations=[
-            EndpointDescriptorProto(
-                op_id="typedpets.pet.update",
-                method="POST",
-                path="/pets",
-                summary="Change a pet.",
-                description="Change a pet.",
-                tags=["pets"],
-                parameter_schema={"type": "object", "properties": {}},
-                response_schema={"type": "object"},
-                safety_level="caution",
-                requires_approval=requires_approval,
+    """Give *tenant_id* its own copy of the typed op, with its own classification.
+
+    The copy is a typed row of the tenant. A tenant's imported rows of a
+    connector with built-in operations are not used, so they make no copy.
+    """
+    del embedding
+    async with get_sessionmaker()() as session, session.begin():
+        built_in = (
+            await session.execute(
+                select(EndpointDescriptor).where(
+                    EndpointDescriptor.tenant_id.is_(None),
+                    EndpointDescriptor.op_id == "typedpets.pet.update",
+                )
             )
-        ],
-        tenant_id=tenant_id,
-        embedding_service=embedding,
-    )
-    await ReviewService(_operator(tenant_id)).edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, is_enabled=True
-    )
+        ).scalar_one()
+        columns = {
+            attr.key: getattr(built_in, attr.key)
+            for attr in EndpointDescriptor.__mapper__.column_attrs
+            if attr.key not in {"id", "tenant_id", "group_id"}
+        }
+        columns.update(safety_level="caution", requires_approval=requires_approval, is_enabled=True)
+        session.add(EndpointDescriptor(**columns, tenant_id=tenant_id))
 
 
 async def _install_destructive_over_a_tenant_copy(

@@ -60199,6 +60199,7 @@ func (r DisableEndpointApiV1ConnectorsConnectorIdDisablePostResponse) StatusCode
 type EnableEndpointApiV1ConnectorsConnectorIdEnablePostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	JSON202      *ClassificationRequestResponse
 	JSON422      *HTTPValidationError
 }
 
@@ -78054,6 +78055,13 @@ func ParseEnableEndpointApiV1ConnectorsConnectorIdEnablePostResponse(rsp *http.R
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest ClassificationRequestResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

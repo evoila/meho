@@ -117,7 +117,7 @@ from meho_backplane.mcp.registry import (
     ToolSurface,
     register_mcp_tool,
 )
-from meho_backplane.mcp.server import McpInvalidParamsError
+from meho_backplane.mcp.server import McpInvalidParamsError, McpPermissionDeniedError
 from meho_backplane.mcp.short_texts import with_short_text
 from meho_backplane.mcp.tools._connector_classification import (
     CLASSIFICATION_PROPERTIES,
@@ -126,7 +126,10 @@ from meho_backplane.mcp.tools._connector_classification import (
     drop_classification_fields,
     request_from_tool,
 )
-from meho_backplane.mcp.tools._connector_policy_edit import request_policy_edit_from_tool
+from meho_backplane.mcp.tools._connector_policy_edit import (
+    request_enable_writes_from_tool,
+    request_policy_edit_from_tool,
+)
 from meho_backplane.mcp.tools._connector_product_filter import (
     LISTED_PRODUCTS_KEY,
     PRODUCT_FILTER_KEY,
@@ -165,6 +168,7 @@ from meho_backplane.operations.ingest import (
     ReviewService,
     list_ingested_connectors,
 )
+from meho_backplane.operations.ingest.import_guard import ImportNeedsPersonError
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.targets.resolver import (
     AmbiguousTargetError,
@@ -715,6 +719,17 @@ async def _edit_op_handler(
     if requested is not None:
         return requested
     waiting = await request_policy_edit_from_tool(operator, arguments, _EDIT_OP_FIELDS)
+    if waiting is None and arguments.get("is_enabled") is True:
+        waiting = await request_enable_writes_from_tool(
+            operator, arguments, tool="meho_connector_edit_op", op_id=op_id
+        )
+        if waiting is not None and "custom_description" in arguments:
+            raise McpInvalidParamsError(
+                "meho_connector_edit_op: enable_mixed_edit: is_enabled=true on an imported "
+                "write operation waits for an admin's approval. Send custom_description in a "
+                "call of its own.",
+                data={"error_code": "enable_mixed_edit"},
+            )
     if waiting is not None:
         return waiting
     tenant_id = _coerce_tenant_id(arguments.get("tenant_id"))
@@ -736,6 +751,8 @@ async def _edit_op_handler(
         # builtin_connector_write_forbidden (#3616 parity), not the
         # dispatcher's bare -32603 class-name leak.
         raise_invalid_params_for_builtin_write_forbidden(exc)
+    except ImportNeedsPersonError as exc:
+        raise McpPermissionDeniedError(str(exc)) from exc
     except LegacyTenantConnectorCopyError as exc:
         # #4889: an old tenant copy under a former product name maps to a
         # structured -32602 (REST: 409) that names the copy and the way out.
@@ -760,8 +777,17 @@ async def _enable_handler(
     operator: Operator,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
-    """Flip every group of a connector to ``review_status='enabled'``."""
+    """Flip every group of a connector to ``review_status='enabled'``.
+
+    With ``CUSTOM_POLICY`` on, an enable that switches imported write
+    operations on waits for an admin's click in the web console.
+    """
     connector_id: str = arguments["connector_id"]
+    waiting = await request_enable_writes_from_tool(
+        operator, arguments, tool="meho_connector_enable"
+    )
+    if waiting is not None:
+        return waiting
     tenant_id = _coerce_tenant_id(arguments.get("tenant_id"))
     service = ReviewService(operator)
     try:
@@ -771,6 +797,8 @@ async def _enable_handler(
         # builtin_connector_write_forbidden (#3616 parity), not the
         # dispatcher's bare -32603 class-name leak.
         raise_invalid_params_for_builtin_write_forbidden(exc)
+    except ImportNeedsPersonError as exc:
+        raise McpPermissionDeniedError(str(exc)) from exc
     except LegacyTenantConnectorCopyError as exc:
         # #4889: an old tenant copy under a former product name maps to a
         # structured -32602 (REST: 409) that names the copy and the way out.
@@ -814,6 +842,8 @@ async def _enable_reads_handler(
         # builtin_connector_write_forbidden (#3616 parity), not the
         # dispatcher's bare -32603 class-name leak.
         raise_invalid_params_for_builtin_write_forbidden(exc)
+    except ImportNeedsPersonError as exc:
+        raise McpPermissionDeniedError(str(exc)) from exc
     except AmbiguousConnectorScopeError as exc:
         # Same ambiguous-scope mapping as _review_handler: structured
         # -32602 with the candidate scopes instead of a bare -32603

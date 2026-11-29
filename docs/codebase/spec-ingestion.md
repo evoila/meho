@@ -1133,7 +1133,8 @@ model, so it stays fail-closed as a second line of defence.
 
 A tenant-scoped ingest gives a tenant its own `endpoint_descriptor` rows
 for a connector triple `(product, version, impl_id)`. When such rows
-exist, they are the only rows that count for that tenant:
+exist, they are the only rows that count for that tenant (except for a
+connector with built-in operations, see the next section):
 
 - An op that is **enabled** on the tenant row runs from the tenant row.
 - An op that is **disabled** on the tenant row is refused (`unknown_op`).
@@ -1158,6 +1159,43 @@ agree. The `GET /api/v1/connectors` listing still shows both rows; its
 built-in row is not used at all for that tenant. The marker is set only
 when the tenant row has the same product as the built-in row (the rule
 dispatch uses); see the next section for the case where it does not.
+
+### A tenant import never replaces a built-in connector
+
+Three rules hold on every path of an import (REST, MCP and the command
+line). Rules 1 and 2 have no switch. Rule 3 follows the switch
+`CUSTOM_POLICY`, like the risk level edit it copies.
+
+1. **A tenant import under a built-in connector's name is refused.** A
+   connector has built-in operations when it has a typed or multi-step
+   row of the whole install (`builtin_operations_clause` in
+   `operations/_lookup.py`). A tenant import under its name is refused
+   before anything is stored, also before a background import makes its
+   job row: REST `422`, MCP `-32602`, kind `builtin_connector_tenant_import`
+   (`operations/ingest/import_guard.py`). An install-wide import by a
+   platform admin works as before. A tenant's imported rows never hide
+   a built-in operation: the lookup (`visible_scope_clause`) shows the
+   built-in rows of such a connector, and the tenant's imported rows of
+   it are not used. They stay stored; a tenant admin can delete them with
+   `meho connector delete <id>`. The connector list does not mark the
+   built-in row of such a connector `shadowed_by_tenant_scope`. A
+   tenant's own copy that is not an imported row keeps the rule above.
+2. **Only a person imports and switches imported operations on.** An
+   agent login, a service login and a hosted agent run are refused before
+   anything is stored: an import (REST `403`, MCP `-32602`), and `enable`,
+   `enable-reads` or an edit with `is_enabled=true` when the connector has
+   imported rows.
+3. **Switching imported write operations on waits for an Admin's click.**
+   With `CUSTOM_POLICY` on, `POST /{id}/enable`, a PATCH with
+   `is_enabled=true` and the MCP tools `meho_connector_enable` /
+   `meho_connector_edit_op` ask for `policy.enable_imported_writes`
+   (`connectors/policy/enable_writes.py`) when they would switch an
+   imported write operation (a verb other than `GET` / `HEAD`) on. The
+   answer is `202` with the approval request id. An Admin approves it in
+   the web console; only a platform admin approves one for the whole
+   install. The approval card lists the write operations. The click
+   switches nothing on when that list changed meanwhile. `enable-reads`
+   runs at once, as before.
 
 ### Old tenant copy under a former product name (#4889)
 

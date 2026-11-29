@@ -93,15 +93,44 @@ __all__ = [
 
 # Raw-SQL twin of :func:`~meho_backplane.operations._lookup.visible_scope_clause`
 # for the PostgreSQL candidate queries below: the tenant's own rows when it
-# has any row for the connector, the built-in rows otherwise (#3870).
+# has any row for the connector, the built-in rows otherwise (#3870). A
+# tenant's imported rows never hide a connector with built-in operations (a
+# typed or multi-step row of the whole install): there the tenant's rows count
+# only when one of them is not an imported row.
 _VISIBLE_SCOPE_SQL = """
-          (tenant_id = :tenant_id
-           OR (tenant_id IS NULL AND NOT EXISTS (
+          ((tenant_id = :tenant_id AND NOT (EXISTS (
+               SELECT 1 FROM endpoint_descriptor builtin
+               WHERE builtin.tenant_id IS NULL
+                 AND builtin.product = :product
+                 AND builtin.version = :version
+                 AND builtin.impl_id = :impl_id
+                 AND builtin.source_kind <> 'ingested')
+               AND NOT EXISTS (
                SELECT 1 FROM endpoint_descriptor owned
                WHERE owned.tenant_id = :tenant_id
                  AND owned.product = :product
                  AND owned.version = :version
-                 AND owned.impl_id = :impl_id)))"""
+                 AND owned.impl_id = :impl_id
+                 AND owned.source_kind <> 'ingested')))
+           OR (tenant_id IS NULL AND (NOT EXISTS (
+               SELECT 1 FROM endpoint_descriptor owned
+               WHERE owned.tenant_id = :tenant_id
+                 AND owned.product = :product
+                 AND owned.version = :version
+                 AND owned.impl_id = :impl_id) OR (EXISTS (
+               SELECT 1 FROM endpoint_descriptor builtin
+               WHERE builtin.tenant_id IS NULL
+                 AND builtin.product = :product
+                 AND builtin.version = :version
+                 AND builtin.impl_id = :impl_id
+                 AND builtin.source_kind <> 'ingested')
+               AND NOT EXISTS (
+               SELECT 1 FROM endpoint_descriptor owned
+               WHERE owned.tenant_id = :tenant_id
+                 AND owned.product = :product
+                 AND owned.version = :version
+                 AND owned.impl_id = :impl_id
+                 AND owned.source_kind <> 'ingested')))))"""
 
 # Raw-SQL twin of :func:`~meho_backplane.operations._lookup.installed_owner_clause`:
 # a row written by a connector package that is not installed is hidden (#5037),
@@ -170,13 +199,40 @@ _BM25_CANDIDATES_SQL = text(
         ) AS score
         FROM endpoint_descriptor
         WHERE
-          (tenant_id = :tenant_id
-           OR (tenant_id IS NULL AND NOT EXISTS (
+
+          ((tenant_id = :tenant_id AND NOT (EXISTS (
+               SELECT 1 FROM endpoint_descriptor builtin
+               WHERE builtin.tenant_id IS NULL
+                 AND builtin.product = :product
+                 AND builtin.version = :version
+                 AND builtin.impl_id = :impl_id
+                 AND builtin.source_kind <> 'ingested')
+               AND NOT EXISTS (
                SELECT 1 FROM endpoint_descriptor owned
                WHERE owned.tenant_id = :tenant_id
                  AND owned.product = :product
                  AND owned.version = :version
-                 AND owned.impl_id = :impl_id)))
+                 AND owned.impl_id = :impl_id
+                 AND owned.source_kind <> 'ingested')))
+           OR (tenant_id IS NULL AND (NOT EXISTS (
+               SELECT 1 FROM endpoint_descriptor owned
+               WHERE owned.tenant_id = :tenant_id
+                 AND owned.product = :product
+                 AND owned.version = :version
+                 AND owned.impl_id = :impl_id) OR (EXISTS (
+               SELECT 1 FROM endpoint_descriptor builtin
+               WHERE builtin.tenant_id IS NULL
+                 AND builtin.product = :product
+                 AND builtin.version = :version
+                 AND builtin.impl_id = :impl_id
+                 AND builtin.source_kind <> 'ingested')
+               AND NOT EXISTS (
+               SELECT 1 FROM endpoint_descriptor owned
+               WHERE owned.tenant_id = :tenant_id
+                 AND owned.product = :product
+                 AND owned.version = :version
+                 AND owned.impl_id = :impl_id
+                 AND owned.source_kind <> 'ingested')))))
           AND product = :product
           AND version = :version
           AND impl_id = :impl_id
@@ -213,13 +269,40 @@ _BM25_CUSTOM_CANDIDATES_SQL = text(
         ) AS score
         FROM endpoint_descriptor
         WHERE
-          (tenant_id = :tenant_id
-           OR (tenant_id IS NULL AND NOT EXISTS (
+
+          ((tenant_id = :tenant_id AND NOT (EXISTS (
+               SELECT 1 FROM endpoint_descriptor builtin
+               WHERE builtin.tenant_id IS NULL
+                 AND builtin.product = :product
+                 AND builtin.version = :version
+                 AND builtin.impl_id = :impl_id
+                 AND builtin.source_kind <> 'ingested')
+               AND NOT EXISTS (
                SELECT 1 FROM endpoint_descriptor owned
                WHERE owned.tenant_id = :tenant_id
                  AND owned.product = :product
                  AND owned.version = :version
-                 AND owned.impl_id = :impl_id)))
+                 AND owned.impl_id = :impl_id
+                 AND owned.source_kind <> 'ingested')))
+           OR (tenant_id IS NULL AND (NOT EXISTS (
+               SELECT 1 FROM endpoint_descriptor owned
+               WHERE owned.tenant_id = :tenant_id
+                 AND owned.product = :product
+                 AND owned.version = :version
+                 AND owned.impl_id = :impl_id) OR (EXISTS (
+               SELECT 1 FROM endpoint_descriptor builtin
+               WHERE builtin.tenant_id IS NULL
+                 AND builtin.product = :product
+                 AND builtin.version = :version
+                 AND builtin.impl_id = :impl_id
+                 AND builtin.source_kind <> 'ingested')
+               AND NOT EXISTS (
+               SELECT 1 FROM endpoint_descriptor owned
+               WHERE owned.tenant_id = :tenant_id
+                 AND owned.product = :product
+                 AND owned.version = :version
+                 AND owned.impl_id = :impl_id
+                 AND owned.source_kind <> 'ingested')))))
           AND product = :product
           AND version = :version
           AND impl_id = :impl_id
@@ -253,13 +336,40 @@ _COSINE_CANDIDATES_SQL = text(
         SELECT id, 1 - (embedding <=> CAST(:emb AS vector)) AS score
         FROM endpoint_descriptor
         WHERE
-          (tenant_id = :tenant_id
-           OR (tenant_id IS NULL AND NOT EXISTS (
+
+          ((tenant_id = :tenant_id AND NOT (EXISTS (
+               SELECT 1 FROM endpoint_descriptor builtin
+               WHERE builtin.tenant_id IS NULL
+                 AND builtin.product = :product
+                 AND builtin.version = :version
+                 AND builtin.impl_id = :impl_id
+                 AND builtin.source_kind <> 'ingested')
+               AND NOT EXISTS (
                SELECT 1 FROM endpoint_descriptor owned
                WHERE owned.tenant_id = :tenant_id
                  AND owned.product = :product
                  AND owned.version = :version
-                 AND owned.impl_id = :impl_id)))
+                 AND owned.impl_id = :impl_id
+                 AND owned.source_kind <> 'ingested')))
+           OR (tenant_id IS NULL AND (NOT EXISTS (
+               SELECT 1 FROM endpoint_descriptor owned
+               WHERE owned.tenant_id = :tenant_id
+                 AND owned.product = :product
+                 AND owned.version = :version
+                 AND owned.impl_id = :impl_id) OR (EXISTS (
+               SELECT 1 FROM endpoint_descriptor builtin
+               WHERE builtin.tenant_id IS NULL
+                 AND builtin.product = :product
+                 AND builtin.version = :version
+                 AND builtin.impl_id = :impl_id
+                 AND builtin.source_kind <> 'ingested')
+               AND NOT EXISTS (
+               SELECT 1 FROM endpoint_descriptor owned
+               WHERE owned.tenant_id = :tenant_id
+                 AND owned.product = :product
+                 AND owned.version = :version
+                 AND owned.impl_id = :impl_id
+                 AND owned.source_kind <> 'ingested')))))
           AND product = :product
           AND version = :version
           AND impl_id = :impl_id

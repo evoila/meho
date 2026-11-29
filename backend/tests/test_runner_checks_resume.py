@@ -6,7 +6,9 @@
 With ``RUNNER_CHECKS_ENABLED`` on, a resumed check of a stale runner reads
 ``unknown``. When that ``unknown`` reading fails, the resume still answers
 with the saved state and its audit values, and the log names the check.
-Every read of the check in that step filters by tenant.
+Every read of the check before the ``unknown`` reading filters by tenant,
+and the members of a Dashboard are read after the tenant of the Dashboard is
+checked.
 
 The helpers come from :mod:`tests.test_runner_checks_count`.
 """

@@ -81,13 +81,13 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
     return fake
 
 
-def _set_aside_file(spool: ResultSpool, check_ref: str) -> str:
+def _set_aside_file(spool: ResultSpool, check_ref: str, result_uid: str = "refused_one") -> str:
     """One set-aside batch without the ``notice_done`` mark, as an earlier run left it."""
     batch = wire.RunnerResultBatch(
         runner_id="runner-a",
         results=[
             wire.RunnerResult(
-                result_uid="refused_one",
+                result_uid=result_uid,
                 check_ref=check_ref,
                 op_id="op",
                 status="ok",
@@ -212,6 +212,37 @@ async def test_notice_refusals_that_span_the_minimum_time_drop_the_notice_with_o
     assert _notice_done(tmp_path, name)
     row = await _sensor(sensor_id)
     assert row.last_state == "ok"
+
+
+async def test_a_notice_that_joins_between_refusals_is_not_dropped_by_one_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: _Clock
+) -> None:
+    first_id = await _seed_runner_check(monkeypatch)
+    joining_id = await _seed_sensor(name="joining")
+    spool = ResultSpool(tmp_path, max_files=10)
+    first = _set_aside_file(spool, str(first_id))
+    front = _Front()
+    state = RunnerState()
+    spanning = int(SET_ASIDE_MIN_SPAN / _TICK) + 1
+
+    with capture_logs() as logs:
+        await _ticks_60s_apart(front, spool, state, clock, spanning - 1)
+        joining = _set_aside_file(spool, str(joining_id), result_uid="refused_two")
+        waiting = dict(spool.waiting_notices())
+        runner_loop._queue_notices(spool, state, joining, waiting[joining])
+
+        await _ticks_60s_apart(front, spool, state, clock, 1)
+        assert not _drops(logs)
+        assert [n.result_uid for n in state.notices] == ["refused_one", "refused_two"]
+
+        front.down = False
+        await _ticks_60s_apart(front, spool, state, clock, 1)
+
+    assert not _drops(logs)
+    assert _notice_done(tmp_path, first)
+    assert _notice_done(tmp_path, joining)
+    assert (await _sensor(first_id)).last_state == "unknown"
+    assert (await _sensor(joining_id)).last_state == "unknown"
 
 
 # ---------------------------------------------------------------------------

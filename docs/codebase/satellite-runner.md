@@ -763,7 +763,9 @@ On, a Sensor with `runner_name = <runner>` is a check of that runner:
   and the investigator also start when every check of the Dashboard runs on
   that runner. A Sensor that is resumed while its runner is marked stale
   (`checks/sensor_pause.py`) reads `unknown` with the reason `runner_stale`.
-  Every read of the check in that step filters by tenant. When that
+  Every read of the check before the `unknown` reading filters by tenant,
+  and the members of a Dashboard are read after the tenant of the Dashboard
+  is checked. When that
   `unknown` reading fails, the resume still answers with the saved state and
   its audit values, and the warning `sensor_resume_stale_mark_failed` names
   the check.
@@ -837,7 +839,7 @@ On, a Sensor with `runner_name = <runner>` is a check of that runner:
   after the rest of the batch is stored. MEHO counts a refused result once,
   whatever MEHO process takes its batch and however often the batch is sent:
   in one transaction it adds a row (tenant, runner, result id) to
-  `runner_refused_results` (migration `0190`) and counts only the rows it
+  `runner_refused_results` (migration `0195`) and counts only the rows it
   added, after the commit. Only a result id of 1 to 64 lowercase letters,
   digits and underscores (the form the runner makes, the same form as in a
   set-aside notice) gets a row and is counted. A refused result with another
@@ -901,8 +903,9 @@ On, a Sensor with `runner_name = <runner>` is a check of that runner:
   the number; the count still goes with the next notice. A 5xx answer (also
   the 503 `set_aside_not_saved`), no connection, a time-out, a rate limit and
   a login to renew keep the notices, and so does a refusal that comes before
-  the minimum time. A saved or dropped notice gets
-  `notice_done` true in its set-aside file. When the runner cannot write
+  the minimum time. When new notices join the queue, the count of refusals
+  starts again. When the last notice of a set-aside file is saved or
+  dropped, the runner sets `notice_done` true in that file. When the runner cannot write
   that mark (a full disk, a folder that cannot be written), it logs one
   `runner_set_aside_mark_failed` warning with the file name and goes on
   with its tick: it fetches the assignment and runs its due checks. The
@@ -910,7 +913,9 @@ On, a Sensor with `runner_name = <runner>` is a check of that runner:
   for it. At the start of a tick without
   waiting notices, the runner reads the files without that mark
   (`ResultSpool.waiting_notices`), so it sends the notices of batches it set
-  aside before a restart, and never sends a saved notice again. After a
+  aside before a restart. When the runner restarts while part of a file
+  waits, it sends every notice of that file again, and MEHO writes each
+  notice once. After a
   start, the runner sends `set_aside_total` and `set_aside_last_at` in its
   first notice post, also without a notice. That post goes out in the first
   tick, after any saved batches of the spool. So the stored count is right

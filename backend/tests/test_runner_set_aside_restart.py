@@ -4,8 +4,8 @@
 """The runner's set-aside notices over a restart, a notice that MEHO refuses, and timing.
 
 * A runner that starts sends the notices of set-aside batches that MEHO has
-  not saved, read from its set-aside folder. A notice that MEHO saved is not
-  sent again. The first post after a start carries the count of the folder,
+  not saved, read from its set-aside folder. A set-aside file whose notices
+  MEHO all saved is not sent again. The first post after a start carries the count of the folder,
   also without a notice.
 * After three answers in a row with a client error that a retry does not
   change, over at least ``SET_ASIDE_MIN_SPAN``, the runner drops the notices

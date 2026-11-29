@@ -350,13 +350,17 @@ def _queue_notices(
         return
     state.notices.extend(notices)
     state.notice_files.append((name, len(notices)))
+    state.notice_refusals = None
 
 
 def _load_waiting_notices(spool: ResultSpool, state: RunnerState) -> None:
-    """Queue the notices of the set-aside files that MEHO has not saved yet.
+    """Queue the notices of the set-aside files that are not marked yet.
 
     Runs at the start of a tick while no notice waits, so a runner that
-    restarted still tells MEHO about batches it set aside before.
+    restarted still tells MEHO about batches it set aside before. A file is
+    marked when the last of its notices is saved or dropped, so a file whose
+    notices went out only in part is sent again in full; MEHO writes each
+    notice once.
     """
     for name, notices in spool.waiting_notices():
         _queue_notices(spool, state, name, notices)
@@ -415,9 +419,11 @@ async def _send_notices(
     After :data:`NOTICE_DROP_AFTER_TRIES` client errors in a row that a retry
     does not change, and only when they span at least
     :data:`SET_ASIDE_MIN_SPAN`, the runner drops the notices of that post with
-    one warning. A refusal that comes sooner keeps the notices. A notice that
-    MEHO saved, or that the runner dropped, is marked in its set-aside file
-    and is not sent again after a restart.
+    one warning. A refusal that comes sooner keeps the notices. When new
+    notices join the queue, the count of refusals starts again. The runner
+    marks a set-aside file when the last of its notices is saved or dropped.
+    When the runner restarts while part of a file waits, it sends every notice
+    of that file again, and MEHO writes each notice once.
 
     After a start, the runner sends the count of set-aside batches and the
     time of the newest one in its first notice post, also when it has no

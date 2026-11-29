@@ -62,29 +62,36 @@ def ssh_credential_ways(
 ) -> tuple[CredentialWay, ...]:
     """The two ways of a connector that uses the adapter's own ``_auth_config``.
 
-    ``user_help`` says which user to log in as. With ``sudo_password`` the key
-    way also offers the optional ``sudo_password`` field, which the operations
-    that run a command under sudo read before they fall back to ``password``.
+    ``user_help`` says which user to log in as. With ``sudo_password`` both
+    ways also offer the optional, hidden ``sudo_password`` field, which the
+    operations that run a command under sudo read before they fall back to
+    ``password``.
     """
-    key_fields: tuple[CredentialField, ...] = (
-        _username_field(user_help),
-        CredentialField(
-            name="ssh_private_key",
-            label="Private key",
-            help="The private key of the user, as text.",
-            multiline=True,
-        ),
-        ssh_known_hosts_field(),
-    )
-    if sudo_password:
-        key_fields = (
-            *key_fields,
+    sudo: tuple[CredentialField, ...] = (
+        (
             CredentialField(
                 name="sudo_password", label="Sudo password", help=_SUDO_HELP, required=False
             ),
         )
+        if sudo_password
+        else ()
+    )
     return (
-        CredentialWay(key="key", label="SSH key", fields=key_fields),
+        CredentialWay(
+            key="key",
+            label="SSH key",
+            fields=(
+                _username_field(user_help),
+                CredentialField(
+                    name="ssh_private_key",
+                    label="Private key",
+                    help="The private key of the user, as text.",
+                    multiline=True,
+                ),
+                ssh_known_hosts_field(),
+                *sudo,
+            ),
+        ),
         CredentialWay(
             key="password",
             label="Password",
@@ -94,6 +101,7 @@ def ssh_credential_ways(
                     name="password", label="Password", help="The password of the user."
                 ),
                 ssh_known_hosts_field(),
+                *sudo,
             ),
         ),
     )

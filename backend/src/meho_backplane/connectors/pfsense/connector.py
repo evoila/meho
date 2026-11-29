@@ -385,7 +385,9 @@ class PfSenseConnector(SshConnector):
             ),
         ),
     )
-    test_operation = "pfsense.version"
+    # pfsense.version answers a failed read as a normal result; user.list
+    # fails the call when config.xml cannot be read.
+    test_operation = "pfsense.user.list"
 
     def __init__(self) -> None:
         super().__init__()

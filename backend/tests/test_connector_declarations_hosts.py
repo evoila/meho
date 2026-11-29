@@ -7,8 +7,9 @@ Covers the folders ``rke2``, ``bind9``, ``pfsense``, ``freeipa``, ``msad``,
 ``winsrv``, ``windows_dns``, ``wsfc``, ``hyperv``, ``mongodb``, ``mssql`` and
 ``postgres`` (the Linux SSH connector has its own test):
 
-* every connector class in these folders declares its login ways, so a new
-  class with no declaration fails here;
+* every registered connector class in these folders declares its login ways,
+  so a new class with no declaration fails here, also one in another module;
+* the test read of BIND and pfSense fails the call when its command fails;
 * the two SSH ways, the several-lines key field and the key-only pfSense way;
 * the start check accepts all declarations against the real operation rows,
   and ``GET /api/v1/connectors/target-form`` answers for every product.
@@ -16,12 +17,11 @@ Covers the folders ``rke2``, ``bind9``, ``pfsense``, ``freeipa``, ``msad``,
 
 from __future__ import annotations
 
-import importlib
-import inspect
 import uuid
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -31,11 +31,16 @@ from meho_backplane.api.v1.connectors_target_form import router
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors import Connector
 from meho_backplane.connectors.adapters.ssh import SshConnector
+from meho_backplane.connectors.bind9 import BIND9_OPS
 from meho_backplane.connectors.bind9.connector import Bind9Connector
+from meho_backplane.connectors.pfsense import PFSENSE_OPS
 from meho_backplane.connectors.pfsense.connector import PfSenseConnector
+from meho_backplane.connectors.registry import _eager_import_connectors
 from meho_backplane.connectors.rke2.connector import Rke2SshConnector
+from meho_backplane.connectors.winsrv.connector import WinsrvConnector
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations import typed_register
+from meho_backplane.operations.connector_declaration_check import registered_connector_classes
 from meho_backplane.settings import get_settings
 
 _FOLDERS = (
@@ -55,10 +60,10 @@ _FOLDERS = (
 
 #: folder -> (default port, test read, way keys). The ports and the test reads
 #: are what the code dials and what the code registers today.
-_EXPECTED: dict[str, tuple[int, str, tuple[str, ...]]] = {
+_EXPECTED: dict[str, tuple[int, str | None, tuple[str, ...]]] = {
     "rke2": (22, "rke2.node.service.status", ("key", "password")),
-    "bind9": (22, "bind9.zone.list", ("key", "password")),
-    "pfsense": (22, "pfsense.version", ("key",)),
+    "bind9": (22, None, ("key", "password")),
+    "pfsense": (22, "pfsense.user.list", ("key",)),
     "freeipa": (443, "freeipa.about", ("password",)),
     "msad": (22, "msad.domain.info", ("key", "password")),
     "winsrv": (22, "winsrv.system.os-info", ("key", "password")),
@@ -71,21 +76,22 @@ _EXPECTED: dict[str, tuple[int, str, tuple[str, ...]]] = {
 }
 
 
-def _classes_of(folder: str) -> list[type[Connector]]:
-    module = importlib.import_module(f"meho_backplane.connectors.{folder}.connector")
-    return [
-        cls
-        for _, cls in inspect.getmembers(module, inspect.isclass)
-        if issubclass(cls, Connector) and cls.__module__ == module.__name__
-    ]
+def _registered_classes() -> list[tuple[str, type[Connector]]]:
+    """Every registered class whose module is in one of the folders, in any module."""
+    _eager_import_connectors()
+    found = []
+    for cls in registered_connector_classes():
+        for folder in _FOLDERS:
+            if f"{cls.__module__}.".startswith(f"meho_backplane.connectors.{folder}."):
+                found.append((folder, cls))
+    return found
 
 
-_ALL = [(folder, cls) for folder in _FOLDERS for cls in _classes_of(folder)]
+_ALL = _registered_classes()
 
 
-def test_every_folder_has_one_connector_class() -> None:
+def test_every_folder_has_a_connector_class() -> None:
     assert sorted({folder for folder, _ in _ALL}) == sorted(_FOLDERS)
-    assert len(_ALL) == len(_FOLDERS)
 
 
 @pytest.mark.parametrize(("folder", "cls"), _ALL, ids=[c.__name__ for _, c in _ALL])
@@ -98,6 +104,13 @@ def test_every_class_declares_its_target_form(folder: str, cls: type[Connector])
         assert field.kind == "boolean"
         assert field.required is False
         assert field.default is False
+    elif folder == "freeipa":
+        (field,) = cls.target_fields
+        assert field.key == "scheme"
+        assert field.kind == "choice"
+        assert field.choices == ("https", "http")
+        assert field.required is False
+        assert field.default == "https"
     else:
         assert cls.target_fields == ()
     assert cls.default_port == port
@@ -117,10 +130,50 @@ def test_two_ssh_ways_with_a_multiline_key(cls: type[SshConnector]) -> None:
     assert key_fields["ssh_private_key"].required is True
     assert key_fields["known_hosts"].multiline is True
     assert key_fields["username"].required is False
+    password_fields = {f.name: f for f in ways["password"].fields}
+    assert list(password_fields) == ["username", "password", "known_hosts", "sudo_password"]
+    # The sudo password is read by the write operations of these two classes,
+    # in both ways.
+    for fields in (key_fields, password_fields):
+        assert fields["sudo_password"].required is False
+        assert fields["sudo_password"].hidden is True
+
+
+def test_a_windows_password_way_has_no_sudo_password() -> None:
+    assert WinsrvConnector.credential_ways is not None
+    ways = {way.key: way for way in WinsrvConnector.credential_ways}
     assert [f.name for f in ways["password"].fields] == ["username", "password", "known_hosts"]
-    # The sudo password is read by the write operations of these two classes.
-    assert key_fields["sudo_password"].required is False
-    assert key_fields["sudo_password"].hidden is True
+    assert "sudo_password" not in {f.name for f in ways["key"].fields}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cls", "ops"),
+    [(Bind9Connector, BIND9_OPS), (PfSenseConnector, PFSENSE_OPS)],
+    ids=["bind9", "pfsense"],
+)
+async def test_the_test_read_fails_the_call_when_its_command_fails(
+    cls: type[SshConnector], ops: tuple[Any, ...]
+) -> None:
+    """A login that cannot run the command must not look like a working server."""
+    if cls.test_operation is None:
+        return
+    (op,) = [op for op in ops if op.op_id == cls.test_operation]
+    assert op.safety_level == "safe"
+    assert not op.parameter_schema.get("required")
+    connector = cls()
+    failed = SimpleNamespace(exit_status=1, stdout="", stderr="Permission denied")
+    target = SimpleNamespace(name="t", host="h", port=22, extras={})
+    run = AsyncMock(return_value=failed)
+    # Any raise ends the call as failed; a returned answer would count as a success.
+    with patch.object(connector, "_run_command", run), pytest.raises(Exception):  # noqa: B017
+        await getattr(connector, op.handler_attr)(target, {})
+    run.assert_awaited()
+
+
+def test_bind9_has_no_test_read() -> None:
+    # bind9.about and bind9.zone.list answer a failed command as a normal result.
+    assert Bind9Connector.test_operation is None
 
 
 def test_pfsense_has_a_key_way_only() -> None:
@@ -195,6 +248,11 @@ async def test_the_start_check_and_the_route_accept_every_declaration(
         assert answer["default_port"] == port
         if product == "postgres":
             assert [f["key"] for f in answer["target_fields"]] == ["allow_superuser_query"]
+        elif product == "freeipa":
+            (field,) = answer["target_fields"]
+            assert field["key"] == "scheme"
+            assert field["choices"] == ["https", "http"]
+            assert field["default"] == "https"
         else:
             assert answer["target_fields"] == []
         assert answer["test_operation"] == test_read

@@ -760,8 +760,8 @@ Tests: `tests/test_connectors_dns_topology.py`.
 
 - Default port: 22.
 - Extra settings: none. The code reads no key of the target's `extras`.
-- Login: Two ways. `key`: `username` (optional), `ssh_private_key` (several lines), `known_hosts` (several lines), and `sudo_password` (optional; the write operations read it before `password`). `password`: `username` (optional), `password`, `known_hosts` (several lines). `SshConnector._auth_config` also accepts `private_key` in place of `ssh_private_key`; the form shows the main name. `known_hosts` is required because the adapter refuses a host whose key it cannot check.
-- Test read: `bind9.zone.list` (a `safe` read that needs no input).
+- Login: Two ways. `key`: `username` (optional), `ssh_private_key` (several lines), `known_hosts` (several lines), and `sudo_password` (optional; the write operations read it before `password`). `password`: `username` (optional), `password`, `known_hosts` (several lines), and `sudo_password` (optional, as in the key way). `SshConnector._auth_config` also accepts `private_key` in place of `ssh_private_key`; the form shows the main name. `known_hosts` is required because the adapter refuses a host whose key it cannot check.
+- Test read: none. The two `safe` reads that need no input, `bind9.about` and `bind9.zone.list`, do not fail the call when their command fails, so a failed login could look like a working server.
 
 The declaration is on this class only. See [connector-target-form.md](connector-target-form.md).
 

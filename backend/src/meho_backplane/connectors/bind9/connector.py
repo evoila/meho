@@ -280,7 +280,9 @@ class Bind9Connector(SshConnector):
     credential_ways = ssh_credential_ways(
         user_help="The user to log in as. MEHO uses root when you leave it out.", sudo_password=True
     )
-    test_operation = "bind9.zone.list"
+    # No test read: bind9.about and bind9.zone.list do not fail the call
+    # when their command fails, so they cannot tell a failed login apart.
+    test_operation = None
 
     # ~18 lines of executable body wrapped in ~65 lines of docstring
     # encoding the safe-sudo invariant; iter-1 `p1` praised the

@@ -416,7 +416,7 @@ The other writes show the generic echo of their parameters.
 `FreeipaConnector` declares what a target of this product needs. The core only reads it; no login code changed.
 
 - Default port: 443.
-- Extra settings: none. The code reads no key of the target's `extras`.
+- Extra settings: `scheme` (optional choice, `https` or `http`, default `https`). The HTTP client reads it to build the address it sends the login and the calls to.
 - Login: One way, `password`: `username` and `password`, read by `load_basic_credentials` for the JSON-RPC login. The `Referer` host comes from the target's own `tls_server_name` column, so it is not an extra setting.
 - Test read: `freeipa.about` (a `safe` read that needs no input).
 

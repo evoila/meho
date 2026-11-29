@@ -33,11 +33,11 @@ the engine then redacts the full match span (group 0). Patterns capture
 the *value* shape, not the surrounding context, except for
 ``authorization_header`` where the redacted span is the whole
 ``Authorization: ...`` line because the header name itself is the
-operator-facing signal. One named pattern, ``bind_key_secret``, is
-not a regex: it is a :class:`SecretFinder` (see :mod:`.bind_secret`)
-that reads BIND config text the way BIND does and reports only the
-value spans, so the keyword and the comments around them stay
-readable.
+operator-facing signal. Three named patterns, ``bind_key_secret``,
+``url_secret`` and ``pem_private_key_tail``, are not a regex: each is a
+:class:`SecretFinder`. ``bind_key_secret`` (see :mod:`.bind_secret`)
+reads BIND config text the way BIND does and reports only the value
+spans, so the keyword and the comments around them stay readable.
 
 **False-positive posture.** Tier-1 is the cheap layer. It will
 *occasionally* over-redact a benign UUID-shaped or FQDN-shaped string,
@@ -484,8 +484,9 @@ def secret_spans(pattern: re.Pattern[str] | SecretFinder, text: str) -> list[tup
     """Return the spans *pattern* finds in *text*, left to right, never overlapping.
 
     A regex reports its whole matches. A :class:`SecretFinder`
-    (``bind_key_secret``) reports only the secret part, so the text
-    around it stays readable. The engine replaces exactly these spans.
+    (``bind_key_secret``, ``url_secret``, ``pem_private_key_tail``)
+    reports only the secret part, so the text around it stays readable.
+    The engine replaces exactly these spans.
     """
     if isinstance(pattern, re.Pattern):
         return [match.span() for match in pattern.finditer(text)]

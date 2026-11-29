@@ -1153,9 +1153,16 @@ _KEY_HIDDEN = "[REDACTED:pem_private_key]"
             pytest.param(
                 "madeupbody1\nmadeupbody2\n" + _key_line("END", label) + "\nafter\n",
                 _KEY_TAIL_HIDDEN + "\nafter\n",
-                id=f"end-line-only-{label.strip().lower() or 'plain'}",
+                id=f"end-line-only-{name}",
             )
-            for label in ("RSA ", "EC ", "OPENSSH ", "", "ENCRYPTED ", "RSA  ")
+            for label, name in (
+                ("RSA ", "rsa"),
+                ("EC ", "ec"),
+                ("OPENSSH ", "openssh"),
+                ("", "plain"),
+                ("ENCRYPTED ", "encrypted"),
+                ("RSA  ", "rsa-two-spaces"),
+            )
         ),
         pytest.param(
             "before\n"

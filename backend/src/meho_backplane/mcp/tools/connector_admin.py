@@ -1165,8 +1165,8 @@ register_mcp_tool(
         feature="typed_connector_reads",
         description=(
             "Refused on every call: MEHO no longer switches on reads by the "
-            "HTTP verb. Each call writes one refused audit row and switches "
-            "nothing on."
+            "HTTP verb. Do not use this tool to switch on operations: each "
+            "call only writes one refused audit row and switches nothing on."
         ),
         inputSchema={
             "type": "object",

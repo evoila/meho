@@ -4395,6 +4395,11 @@ Rows of the next release are in this table at once.</p>
 <td>A Vault operation that puts a name or a mount into a Vault path (for example <code>vault.auth.userpass.read</code>, <code>vault.auth.approle.delete</code>, <code>vault.identity.group.delete</code>, <code>vault.sys.policy.write</code>) accepts only a plain value: a name has no <code>/</code>, is not <code>.</code> or <code>..</code>, and has no <code>?</code>, <code>#</code>, <code>%</code>, backslash or control character; a mount is such parts split by <code>/</code>. A call with another value is refused as <code>invalid_params</code> before it waits for approval. A mount that starts with a doubled slash (for example <code>//userpass</code>) is refused too. <code>vault.auth.userpass.update_password</code> has the risk level <code>dangerous</code>, the same as <code>vault.auth.userpass.write</code>, so only a tenant admin may approve it. See https://github.com/evoila/meho/blob/main/docs/codebase/connectors-vault.md.</td>
 <td>Check scripts and runbooks that call these operations with a name or mount holding one of these characters, and change them to the plain name. Make sure a tenant admin can approve the password changes of userpass logins.</td>
 </tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>The open runner enrollment route (<code>POST /api/v1/runner-principals/enroll</code>) now limits requests per source address: 60 per minute by default. Over the limit it answers 429 <code>enrollment_rate_limited</code> with a <code>Retry-After</code> header. When the request counter (Valkey) cannot be reached, it answers 503 <code>enrollment_limit_unavailable</code>, and the runner tries again at its next start. Behind a proxy, MEHO uses the client address only when the proxy is trusted (<code>FORWARDED_ALLOW_IPS</code>). Otherwise all callers share the proxy address and one limit. A runner now also gets at most one refusal audit row per reason and minute.</td>
+<td>Many runners that enroll at the same time from one address (for example behind one NAT or an untrusted proxy) may need a higher limit: set <code>RUNNER_ENROLL_RATE_PER_MINUTE</code>. <code>0</code> turns the limit off and makes no Valkey call. The migration adds the table <code>runner_enroll_refusal</code>; no manual schema action.</td>
+</tr>
 </tbody>
 </table>
 <p>New rows come from one small file per row in

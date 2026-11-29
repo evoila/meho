@@ -116,7 +116,10 @@ this stage it exposes:
     in `ui/auth/revalidation.py`), without a new token check. The kept
     answer names the token and the tenant it came from. After a tenant
     switch, or after another route refreshed the stored token, the session
-    middleware checks the token again before the next answer. The audit cutover listener
+    middleware checks the token again before the next answer. The session
+    middleware reads the note right after its token check and keeps it in
+    the state of the request, so a tenant switch in another tab of the same
+    session does not change the note of a request that is still running. The audit cutover listener
     (`audit_cutover.py`) copies the same key onto every other audit row
     built during the request whose writer left it out (connector
     lifecycle actions, the runbook abort row, the dispatcher, ...), so

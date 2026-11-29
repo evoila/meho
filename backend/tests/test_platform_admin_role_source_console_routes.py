@@ -26,16 +26,21 @@ The last test runs two requests in a row. A route that checks the role
 refreshes the aged-out token, and the sign-in server now gives the person
 another role group in tenant C. The next route that checks no role names the
 source of the new token, not the one the session kept for the old token.
+
+One more test uses two tabs of one session. Tab 2 switches the tenant while
+the form body of a write in tab 1 is still on its way. The rows of tab 1
+keep the note of the tenant tab 1 works in.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import os
 import time
 import uuid
 import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import timedelta
 from typing import Any
 
@@ -419,3 +424,64 @@ def test_after_a_route_refreshes_the_token_the_next_route_uses_the_new_token(
         assert rows, path
         assert all(row.tenant_id == _TENANT_C for row in rows), path
         assert all(_noted(row) is new_note for row in rows), (path, [r.payload for r in rows])
+
+
+@pytest.mark.parametrize("retired", [False, True], ids=["wrapper-rows", "wrapper-rows-retired"])
+@pytest.mark.parametrize(
+    "login",
+    [OUTSIDE, INSIDE],
+    ids=["platform-admin-without-role-group", "platform-admin-in-own-tenant"],
+)
+@pytest.mark.parametrize("two_tabs", [False, True], ids=["one-tab", "two-tabs"])
+def test_a_tenant_switch_in_another_tab_keeps_the_note_of_a_waiting_write(
+    monkeypatch: pytest.MonkeyPatch, key: Any, login: Login, retired: bool, two_tabs: bool
+) -> None:
+    _audit_mode(monkeypatch, retired=retired)
+    _seed_tenants()
+    console = Console(key, login)
+    other_tenant = _TENANT_A if login.tenant_id == _TENANT_C else _TENANT_C
+    reached = asyncio.Event()
+    go = asyncio.Event()
+
+    async def _slow_body() -> AsyncIterator[bytes]:
+        # The route asks for the form body after the session middleware ran.
+        reached.set()
+        await go.wait()
+        yield b"tool=claude-desktop"
+
+    async def _do() -> int:
+        transport = httpx.ASGITransport(app=app)
+        cookies = dict(console.client.cookies.items())
+        async with (
+            httpx.AsyncClient(
+                transport=transport, base_url="http://testserver", cookies=cookies
+            ) as tab_1,
+            httpx.AsyncClient(
+                transport=transport, base_url="http://testserver", cookies=cookies
+            ) as tab_2,
+        ):
+            headers = {**console.headers, "Content-Type": "application/x-www-form-urlencoded"}
+            write = asyncio.create_task(
+                tab_1.post("/ui/account/tools/sign-out", content=_slow_body(), headers=headers)
+            )
+            await reached.wait()
+            if two_tabs:
+                switched = await tab_2.post(
+                    "/ui/tenant/switch",
+                    data={"tenant": str(other_tenant)},
+                    headers=console.headers,
+                )
+                assert switched.status_code == 303, switched.text
+                page = await tab_2.get("/ui/account")
+                assert page.status_code == 200, page.text
+            go.set()
+            return (await write).status_code
+
+    before = {row.id for row in _all_rows()}
+    assert _run(_do()) == 200
+    rows = [
+        row
+        for row in _all_rows()
+        if row.id not in before and row.path not in {"/ui/tenant/switch", "/ui/account"}
+    ]
+    _assert_rows(rows, login, route="tools-sign-out", retired=retired)

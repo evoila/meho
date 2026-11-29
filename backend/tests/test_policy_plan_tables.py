@@ -50,22 +50,23 @@ _ATTRIBUTES = [
 _RULES = {
     "read": "safe",
     "change": "caution",
-    "effect_not_declared": "caution",
+    "effect_not_declared": "destructive",
     "credential": "dangerous",
     "changes_rights": "dangerous",
     "caller_address": "dangerous",
     "runs_caller_code": "dangerous",
-    "runs_caller_code_not_declared": "dangerous",
+    "runs_caller_code_not_declared": "destructive",
     "turns_off_safeguard": "dangerous",
-    "turns_off_safeguard_not_declared": "dangerous",
+    "turns_off_safeguard_not_declared": "destructive",
     "interrupts_service": "dangerous",
-    "interrupts_service_not_declared": "dangerous",
+    "interrupts_service_not_declared": "destructive",
     "deletes": "dangerous",
-    "deletes_not_declared": "dangerous",
+    "deletes_not_declared": "destructive",
     "cannot_be_undone": "destructive",
     "cannot_be_undone_not_declared": "destructive",
 }
 _ROLE_RULES = ["change_of_rights_in_meho", "keycloak_write_in_login_realm"]
+_KNOWLEDGE_RULES = ["knowledge_write", "memory_and_broadcast"]
 #: The columns that name a row of each table.
 _KEY_COLUMNS = {DEFAULT_POLICY: 1, WHO_APPROVES: 2}
 
@@ -171,6 +172,53 @@ def test_a_repeated_key_in_the_plan_file_is_refused(tmp_path: Path) -> None:
         load_plan(copy)
 
 
+_DANGEROUS_ROW = (
+    "  - level: dangerous\n"
+    "    person: {answer: wait}\n"
+    "    personal_agent: {answer: wait, admin_may_change: true}\n"
+)
+
+
+def _plan_copy(tmp_path: Path, dangerous_row: str) -> Path:
+    text = write_policy_plan_tables.PLAN_FILE.read_text(encoding="utf-8")
+    assert text.count(_DANGEROUS_ROW) == 1
+    copy = tmp_path / "plan_tables.yaml"
+    copy.write_text(text.replace(_DANGEROUS_ROW, dangerous_row), encoding="utf-8")
+    return copy
+
+
+def _line_of(path: Path, part: str) -> int:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    (number,) = [n for n, line in enumerate(lines, start=1) if part in line]
+    return number
+
+
+def test_an_anchor_and_a_merge_key_in_the_plan_file_are_refused(tmp_path: Path) -> None:
+    copy = _plan_copy(
+        tmp_path,
+        "  - level: dangerous\n"
+        "    person: &wait {answer: wait}\n"
+        "    personal_agent: {<<: *wait, admin_may_change: true}\n",
+    )
+    line = _line_of(copy, "&wait")
+
+    with pytest.raises(PlanTablesError, match=f"the anchor &wait at line {line}:"):
+        load_plan(copy)
+
+
+def test_a_merge_key_without_an_alias_is_refused(tmp_path: Path) -> None:
+    copy = _plan_copy(
+        tmp_path,
+        "  - level: dangerous\n"
+        "    person: {answer: wait}\n"
+        "    personal_agent: {<<: {answer: wait}, admin_may_change: true}\n",
+    )
+    line = _line_of(copy, "<<:")
+
+    with pytest.raises(PlanTablesError, match=f"the merge key << at line {line}:"):
+        load_plan(copy)
+
+
 def test_the_attribute_table_has_marker_lines() -> None:
     text = (_DOCS / "policy-classification.md").read_text(encoding="utf-8")
     block = read_block(text, "attributes")
@@ -250,6 +298,20 @@ def _check_shape(plan: dict[str, Any]) -> None:
         assert set(rule["approved_by"]) | set(rule.get("never", [])) <= set(_ROLES), rule["id"]
     (keycloak,) = [r for r in role_rules if r["id"] == "keycloak_write_in_login_realm"]
     assert keycloak["grant_covers"] is False
+    assert keycloak["run_step_approved_by"] == ["Platform Admin"]
+
+    knowledge_rules = plan["knowledge_rules"]
+    _assert_once([r["id"] for r in knowledge_rules], _KNOWLEDGE_RULES, "knowledge rules")
+    for rule in knowledge_rules:
+        assert rule["answer"] in ("run", "wait"), rule["id"]
+        assert set(rule.get("approved_by", [])) <= set(_ROLES), rule["id"]
+
+    missing = plan["missing_attribute"]
+    assert missing["own_code"] == "refused"
+    assert missing["package_or_import"] == "destructive"
+    for row in plan["rule_table"]:
+        if row["rule"].endswith("_not_declared"):
+            assert row["level"] == "destructive", row["rule"]
 
 
 def test_policy_plan_tables_shape() -> None:
@@ -262,9 +324,46 @@ def test_the_role_rules_are_in_the_plan() -> None:
     rights = rules["change_of_rights_in_meho"]
     assert rights["approved_by"] == ["Admin", "Platform Admin"]
     assert rights["never"] == ["Operator"]
+    assert rights["text"] == (
+        "**A change of rights inside MEHO** (a role, a grant for an agent): "
+        "only an Admin or a Platform Admin approves it, never an Operator."
+    )
     keycloak = rules["keycloak_write_in_login_realm"]
     assert keycloak["approved_by"] == ["Platform Admin"]
     assert keycloak["grant_covers"] is False
+    assert keycloak["run_step_approved_by"] == ["Platform Admin"]
+
+
+def test_the_knowledge_write_rule_is_in_the_plan() -> None:
+    rules = {rule["id"]: rule for rule in load_plan()["knowledge_rules"]}
+    assert list(rules) == _KNOWLEDGE_RULES
+    knowledge = rules["knowledge_write"]
+    assert knowledge["answer"] == "wait"
+    assert knowledge["approved_by"] == ["Admin", "Platform Admin"]
+    assert knowledge["preview"] is True
+    memory = rules["memory_and_broadcast"]
+    assert memory["answer"] == "run"
+    assert memory["secret_check"] is True
+
+
+_NOT_DECLARED = [
+    "effect_not_declared",
+    "runs_caller_code_not_declared",
+    "turns_off_safeguard_not_declared",
+    "interrupts_service_not_declared",
+    "deletes_not_declared",
+    "cannot_be_undone_not_declared",
+]
+
+
+def test_a_missing_attribute_is_the_strictest_case() -> None:
+    plan = load_plan()
+    missing = plan["missing_attribute"]
+    assert missing["own_code"] == "refused"
+    assert missing["package_or_import"] == "destructive"
+    levels = {row["rule"]: row["level"] for row in plan["rule_table"]}
+    assert [rule for rule in levels if rule.endswith("_not_declared")] == _NOT_DECLARED
+    assert all(levels[rule] == "destructive" for rule in _NOT_DECLARED)
 
 
 def test_destructive_waits_for_every_caller_and_unknown_requester_counts_as_destructive() -> None:

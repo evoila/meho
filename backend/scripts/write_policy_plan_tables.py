@@ -43,15 +43,35 @@ class PlanTablesError(Exception):
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):  # type: ignore[misc]  # yaml has no stubs here
-    """A safe loader that refuses a key listed twice in one map.
+    """A safe loader that refuses a repeated key in one map, an anchor, an alias and a merge key.
 
-    ``yaml.safe_load`` keeps only the last of two equal keys, so a second
-    answer for the same caller would replace the first one without a word.
+    The plan file is plain data with every cell written out, so a reader of
+    the file sees each cell where it stands. ``yaml.safe_load`` keeps only the
+    last of two equal keys, so a second answer for the same caller would
+    replace the first one without a word.
     """
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        event = self.peek_event()
+        line = event.start_mark.line + 1
+        if isinstance(event, yaml.AliasEvent):
+            raise PlanTablesError(
+                f"the alias *{event.anchor} at line {line}: the plan file uses no aliases"
+            )
+        if getattr(event, "anchor", None):
+            raise PlanTablesError(
+                f"the anchor &{event.anchor} at line {line}: the plan file uses no anchors"
+            )
+        return super().compose_node(parent, index)
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> Any:
         seen: set[object] = set()
         for key_node, _value in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                line = key_node.start_mark.line + 1
+                raise PlanTablesError(
+                    f"the merge key << at line {line}: the plan file uses no merge keys"
+                )
             key = self.construct_object(key_node, deep=deep)
             if key in seen:
                 line = key_node.start_mark.line + 1

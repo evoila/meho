@@ -35,6 +35,7 @@ from meho_backplane.redaction.patterns import (
 )
 from meho_backplane.redaction.policy import RedactionPolicy, RedactionRule
 from meho_backplane.redaction.resolver import get_default_policy
+from tests._time_limits import wallclock_limit
 
 # The full named-pattern catalogue called out in the task body. The
 # test below uses this list as the source of truth -- if a pattern is
@@ -1202,7 +1203,7 @@ def test_pem_private_key_tail_stays_fast_on_long_text() -> None:
     result = redact(text, policy)
     elapsed = time.perf_counter() - started
     assert result.redacted == _KEY_TAIL_HIDDEN + "\n"
-    assert elapsed < 1.0, f"redaction took {elapsed:.2f}s"
+    assert elapsed < wallclock_limit(1.0), f"redaction took {elapsed:.2f}s"
 
 
 def test_default_policy_hides_both_bodies_of_two_mixed_keys() -> None:

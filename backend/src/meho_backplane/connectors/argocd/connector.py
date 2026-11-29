@@ -92,6 +92,7 @@ from meho_backplane.connectors._shared.cache_key import (
 )
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors.adapters.http import HttpConnector
+from meho_backplane.connectors.argocd import trace_mask
 from meho_backplane.connectors.argocd.redaction import redact_argocd_credentials
 from meho_backplane.connectors.argocd.routes import (
     APP_GET_ROUTE,
@@ -420,6 +421,36 @@ class ArgoCdConnector(HttpConnector):
             reason=str(fp.extras.get("error")) if fp.extras.get("error") else "unreachable",
             probed_at=probed_at,
         )
+
+    def trace_response_body(self, response: httpx.Response) -> Any:
+        """Record argocd-server's answer with the free-form source values masked.
+
+        Every read goes through the shared JSON reader, so this hook sees the
+        answer of each recorded call: the curated reads, the reads inside the
+        write operations and the ingested operations alike. The trace gets
+        Argo CD's JSON with the Helm values and parameter values, the plugin
+        env and parameter values, the Kustomize patches and the Jsonnet
+        variables replaced
+        (:func:`~meho_backplane.connectors.argocd.trace_mask.mask_answer`).
+        The caller's answer is parsed on its own and stays as it is. An empty
+        answer or one that is not JSON gives ``None``, so the shared
+        redaction records the raw answer. An answer the mask cannot parse or
+        walk is left out
+        (:data:`~meho_backplane.connectors.argocd.trace_mask.TRACE_BODY_WITHHELD`).
+        Never raises.
+        """
+        if not response.content:
+            return None
+        try:
+            body = response.json()
+        except ValueError:
+            return None
+        except RecursionError:  # JSON nested too deep to parse cannot be masked either
+            return trace_mask.TRACE_BODY_WITHHELD
+        try:
+            return trace_mask.mask_answer(body)
+        except Exception:  # a trace must never break the call, and never hold a secret
+            return trace_mask.TRACE_BODY_WITHHELD
 
     async def execute(
         self,

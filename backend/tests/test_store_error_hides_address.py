@@ -267,6 +267,41 @@ def test_a_longer_host_name_that_ends_with_the_store_host_stays(
 
 
 @pytest.mark.parametrize(
+    ("store_addr", "text", "own_text"),
+    [
+        (
+            "http://vault:8200",
+            "connect to team.vault:8200 failed",
+            "connect to vault:8200 failed",
+        ),
+        (
+            "http://vault:8200",
+            "GET https://team.vault/v1/x failed",
+            "GET https://vault/v1/x failed",
+        ),
+        (_ADDR, f"connect to team.{_HOST}:8200 failed", f"connect to {_HOST}:8200 failed"),
+        (_ADDR, f"connect to team.{_HOST} failed", f"connect to {_HOST} failed"),
+    ],
+)
+def test_a_host_name_with_a_dot_before_the_store_host_stays(
+    monkeypatch: pytest.MonkeyPatch, store_addr: str, text: str, own_text: str
+) -> None:
+    monkeypatch.setenv("VAULT_ADDR", store_addr)
+    get_settings.cache_clear()
+    assert hide_store_address(text) == text
+    assert _sanitize_free_text(text) == text
+    assert store_text_for_log(hvac.exceptions.InvalidRequest(text)) == text
+    host = store_addr.removeprefix("http://").removeprefix("https://").split(":")[0]
+    for shown in (
+        hide_store_address(own_text),
+        _sanitize_free_text(own_text),
+        store_text_for_log(hvac.exceptions.InvalidRequest(own_text)),
+    ):
+        assert "<secret store>" in shown
+        assert host not in shown
+
+
+@pytest.mark.parametrize(
     ("store_addr", "text"),
     [
         ("https://vault", "GET https://vault/v1/x failed"),

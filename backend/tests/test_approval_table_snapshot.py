@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
 from meho_backplane.settings import get_settings
 from tests.approval_table import (
@@ -125,4 +126,35 @@ def test_the_difference_names_a_key_that_is_new_or_gone() -> None:
     assert describe_difference(before, after) == [
         "changed row: a.b (c): new key deletes = True, key effect gone (was None), "
         "class 'read' -> 'write'"
+    ]
+
+
+def _made_up(op_id: str, *, cannot_be_undone: bool, deletes: bool) -> EndpointDescriptor:
+    return EndpointDescriptor(
+        product="table-demo",
+        version="1.x",
+        impl_id="table-demo",
+        op_id=op_id,
+        source_kind="typed",
+        safety_level="dangerous",
+        requires_approval=True,
+        parameter_schema={"type": "object", "properties": {}},
+        tags=[],
+        effect="change",
+        changes_rights=False,
+        cannot_be_undone=cannot_be_undone,
+        deletes=deletes,
+    )
+
+
+def test_each_row_reads_cannot_be_undone_and_deletes_from_their_own_column() -> None:
+    rows = build_rows(
+        [
+            _made_up("table-demo.widget.a-reset", cannot_be_undone=True, deletes=False),
+            _made_up("table-demo.widget.b-remove", cannot_be_undone=False, deletes=True),
+        ]
+    )
+    assert [(row["cannot_be_undone"], row["deletes"]) for row in rows] == [
+        (True, False),
+        (False, True),
     ]

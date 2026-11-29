@@ -328,7 +328,11 @@ the outbox.
    of v0.48.0 (`github_token`, `aws_access_key`) run first, word for word
    and with their names, so the lines of an open session that the earlier
    CLI sent keep their bytes and the next push adds only the new lines. The
-   other vendor token forms get `[REDACTED:vendor_token]`. Secrets in links
+   other vendor token forms get `[REDACTED:vendor_token]`. A value after a
+   secret-like label keeps the label marker `[REDACTED:api_key]`, because
+   the vendor token rule runs after the label rule, as in the server's
+   check. When a label starts inside a vendor token, the label match
+   starts at the token, so the whole token is hidden. Secrets in links
    (`urlsecret.go`) and BIND key secrets (`bindsecret.go`) are found by
    code, ported from the server's `url_secret.py` and `bind_secret.py`.
    The check reads one line at a time, so it then reads all text lines

@@ -53,7 +53,7 @@ import pytest
 
 import meho_backplane.connectors.bind9  # noqa: F401 -- registers connector at import
 from meho_backplane.connectors.bind9 import BIND9_OPS, Bind9Connector
-from meho_backplane.connectors.bind9._atomic import AtomicApplyResult
+from meho_backplane.connectors.bind9._atomic import AtomicApplyError, AtomicApplyResult
 from meho_backplane.connectors.bind9.ops_config import (
     BIND9_CONFIG_APPLY_FILE_PARAMETER_SCHEMA,
     BIND9_CONFIG_APPLY_VIEWS_PARAMETER_SCHEMA,
@@ -692,6 +692,95 @@ class TestWriteRealPath:
         ):
             await bind9_config_apply_views(connector, _TARGET, {"files": {"a.conf": "x\n"}})
         assert atomic_mock.await_count == 1
+
+    @pytest.mark.parametrize("ending", [" ", "\t", " /"])
+    @pytest.mark.parametrize("handler", ["apply_file", "apply_views"])
+    async def test_write_refuses_a_path_that_ends_in_a_space_or_tab(
+        self, handler: str, ending: str
+    ) -> None:
+        path = f"named.conf.local{ending}"
+        if handler == "apply_file":
+            call: Any = bind9_config_apply_file
+            params: dict[str, Any] = {"path": path, "content": "// x\n"}
+        else:
+            call = bind9_config_apply_views
+            params = {"files": {"named.conf.options": "// o\n", path: "// x\n"}}
+        connector = Bind9Connector()
+        run_mock = AsyncMock()
+        bash_mock = AsyncMock()
+        with (
+            patch.object(
+                connector, "fingerprint", AsyncMock(return_value=_fingerprint_debian_default())
+            ),
+            patch.object(connector, "_run_command", run_mock),
+            patch.object(connector, "_remote_bash_with_sudo", bash_mock),
+            pytest.raises(ConfigPathRejectedError, match="ends in a space or a tab"),
+        ):
+            await call(connector, _TARGET, params)
+        assert run_mock.await_count == 0
+        assert bash_mock.await_count == 0
+
+    @pytest.mark.parametrize(
+        ("handler", "params"),
+        [
+            (bind9_config_apply_file, {"path": "named.conf.local", "content": "// x\n"}),
+            (bind9_config_apply_views, {"files": {"named.conf.local": "// x\n"}}),
+        ],
+    )
+    async def test_config_writes_switch_on_the_real_path_step(
+        self, handler: Any, params: dict[str, Any]
+    ) -> None:
+        connector = Bind9Connector()
+        atomic_mock = AsyncMock(
+            return_value=AtomicApplyResult(
+                state_before="", state_after="", audit_slice_path="/etc/bind/named.conf.local"
+            )
+        )
+        with (
+            patch.object(
+                connector, "fingerprint", AsyncMock(return_value=_fingerprint_debian_default())
+            ),
+            patch("meho_backplane.connectors.bind9.ops_config.atomic_apply", atomic_mock),
+        ):
+            await handler(connector, _TARGET, params)
+        assert atomic_mock.await_args.kwargs["check_real_paths"] is True
+
+    @pytest.mark.parametrize(
+        ("handler", "params"),
+        [
+            (bind9_config_apply_file, {"path": "named.conf.local", "content": "// x\n"}),
+            (bind9_config_apply_views, {"files": {"named.conf.local": "// x\n"}}),
+        ],
+    )
+    async def test_a_refused_real_path_step_is_a_path_refusal(
+        self, handler: Any, params: dict[str, Any]
+    ) -> None:
+        connector = Bind9Connector()
+        detail = "the real path of /etc/bind/named.conf.local is outside /etc/bind"
+        atomic_mock = AsyncMock(side_effect=AtomicApplyError("path", detail))
+        with (
+            patch.object(
+                connector, "fingerprint", AsyncMock(return_value=_fingerprint_debian_default())
+            ),
+            patch("meho_backplane.connectors.bind9.ops_config.atomic_apply", atomic_mock),
+            pytest.raises(ConfigPathRejectedError, match="is outside /etc/bind"),
+        ):
+            await handler(connector, _TARGET, params)
+
+    async def test_other_failed_steps_stay_atomic_apply_errors(self) -> None:
+        connector = Bind9Connector()
+        atomic_mock = AsyncMock(side_effect=AtomicApplyError("checkconf", "bad"))
+        with (
+            patch.object(
+                connector, "fingerprint", AsyncMock(return_value=_fingerprint_debian_default())
+            ),
+            patch("meho_backplane.connectors.bind9.ops_config.atomic_apply", atomic_mock),
+            pytest.raises(AtomicApplyError) as info,
+        ):
+            await bind9_config_apply_file(
+                connector, _TARGET, {"path": "named.conf.local", "content": "// x\n"}
+            )
+        assert info.value.step == "checkconf"
 
 
 # ---------------------------------------------------------------------------

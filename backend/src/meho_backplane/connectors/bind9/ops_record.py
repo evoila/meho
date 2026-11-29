@@ -320,11 +320,12 @@ async def bind9_record_get(
             f"expected one of {sorted(_SUPPORTED_RECORD_TYPES)}"
         )
     # ``ensure_dns_name`` above makes ``dig`` read ``fqdn`` as a name
-    # (never as a server or an option); ``shlex.quote`` keeps it one
-    # word for the shell the SSH adapter starts.
+    # (never as a server or an option), and ``-q`` makes it the query
+    # name also when it is a class or type word such as ``IN``;
+    # ``shlex.quote`` keeps it one word for the shell the SSH adapter starts.
     # +noall +answer trims the wire output to only the answer
     # section so the parser sees a bounded payload.
-    cmd = f"dig @localhost {shlex.quote(fqdn)} {record_type} +noall +answer +nocomments"
+    cmd = f"dig @localhost -q {shlex.quote(fqdn)} {record_type} +noall +answer +nocomments"
     proc = await connector._run_command(target, cmd, operator=operator)
     stdout = (proc.stdout or "") if hasattr(proc, "stdout") else ""
     output = stdout if isinstance(stdout, str) else ""
@@ -985,7 +986,7 @@ def _dig_observe(var: str, quoted_fqdn: str, record_type: str) -> str:
     """
     return (
         f"{var}_RC=0; "
-        f"{var}=$(dig @localhost {quoted_fqdn} {record_type} {_DIG_POLL_FLAGS} 2>&1) "
+        f"{var}=$(dig @localhost -q {quoted_fqdn} {record_type} {_DIG_POLL_FLAGS} 2>&1) "
         f"|| {var}_RC=$?;"
     )
 
@@ -1062,7 +1063,8 @@ def _dig_add_verify(fqdn: str, ip: str, record_type: str) -> str:
     quoted_ip = shlex.quote(ip)
     return _poll_verify(
         observe=(
-            f"ANSWER=$(dig @localhost {quoted_fqdn} {record_type} {_DIG_POLL_FLAGS} 2>&1) || true;"
+            f"ANSWER=$(dig @localhost -q {quoted_fqdn} {record_type} {_DIG_POLL_FLAGS} 2>&1)"
+            " || true;"
         ),
         success_test=f'printf "%s\\n" "$ANSWER" | grep -qxF {quoted_ip}',
         diagnostic=(

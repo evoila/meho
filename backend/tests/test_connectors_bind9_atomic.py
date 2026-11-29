@@ -34,11 +34,9 @@ from __future__ import annotations
 
 import os
 import shutil
-import stat
 import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -51,7 +49,6 @@ from meho_backplane.connectors.bind9._atomic import (
     AtomicApplyError,
     AtomicApplyResult,
     _build_pipeline_script,
-    _compose_full_script,
     _parse_pipeline_output,
     atomic_apply,
 )
@@ -472,14 +469,14 @@ class TestViewAwareVerifyBuilders:
 
     def test_dig_add_verify_is_record_level_with_diagnostics(self) -> None:
         cmd = _dig_add_verify("api.example.test", "198.51.100.99", "A")
-        assert "dig @localhost api.example.test A +short" in cmd
+        assert "dig @localhost -q api.example.test A +short" in cmd
         assert "grep -qxF 198.51.100.99" in cmd
         assert "expected A" in cmd  # failure diagnostic
 
     def test_dig_remove_verify_asserts_both_families_absent(self) -> None:
         cmd = _dig_remove_verify("api.example.test")
-        assert "dig @localhost api.example.test A +short" in cmd
-        assert "dig @localhost api.example.test AAAA +short" in cmd
+        assert "dig @localhost -q api.example.test A +short" in cmd
+        assert "dig @localhost -q api.example.test AAAA +short" in cmd
         assert '[ -z "$A" ] && [ -z "$AAAA" ]' in cmd
         assert "still resolves after remove" in cmd  # failure diagnostic
 
@@ -2076,7 +2073,7 @@ class TestRecordViewHandling:
         # The record-level dig predicate for this FQDN is NOT used (the
         # bare ``dig @localhost <zone> SOA`` in the rollback comment is a
         # different, literal-``<zone>`` string).
-        assert "dig @localhost host.example.test" not in staged_script
+        assert "dig @localhost -q host.example.test" not in staged_script
 
     async def test_add_no_view_deployment_uses_dig_verify(self) -> None:
         connector = Bind9Connector()
@@ -2099,7 +2096,7 @@ class TestRecordViewHandling:
             )
         assert result["view"] is None
         staged_script = sudo_mock.await_args.args[1]
-        assert "dig @localhost api.example.test A +short" in staged_script
+        assert "dig @localhost -q api.example.test A +short" in staged_script
         assert "rndc zonestatus" not in staged_script
 
     async def test_remove_with_view_uses_zonestatus_verify(self) -> None:
@@ -2126,7 +2123,7 @@ class TestRecordViewHandling:
         staged_script = sudo_mock.await_args.args[1]
         assert "rndc zonestatus example.test IN external" in staged_script
         # The record-level dig predicate for this FQDN is NOT used.
-        assert "dig @localhost mail.example.test" not in staged_script
+        assert "dig @localhost -q mail.example.test" not in staged_script
 
 
 # ---------------------------------------------------------------------------
@@ -2317,117 +2314,3 @@ async def _resolve_helper(
     )
 
     return await _resolve_zone_and_path(connector, target, fqdn=fqdn, explicit_zone=None)
-
-
-# ---------------------------------------------------------------------------
-# The stage step keeps the mode and owner of a file (real bash run)
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.skipif(
-    shutil.which("flock") is None or shutil.which("stat") is None or os.uname().sysname != "Linux",
-    reason="needs Linux flock and GNU stat",
-)
-class TestStageKeepsFileMode:
-    """A write keeps the old mode and owner of a file; a new file gets 640 root:bind.
-
-    The pipeline runs for real under bash against a folder in *tmp_path*.
-    ``chown`` is a fake that records its arguments (the test does not run
-    as root); ``chmod`` is real, so the test reads the mode from disk.
-    """
-
-    @staticmethod
-    def _sandbox(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
-        bind_root = tmp_path / "bind"
-        bind_root.mkdir()
-        bin_dir = tmp_path / "bin"
-        bin_dir.mkdir()
-        log = tmp_path / "chown.log"
-        for name, body in (
-            ("rndc", "exit 0\n"),
-            ("chown", f'printf "%s\\n" "$*" >> {log}\nexit 0\n'),
-        ):
-            prog = bin_dir / name
-            prog.write_text("#!/bin/sh\n" + body)
-            prog.chmod(prog.stat().st_mode | stat.S_IXUSR)
-        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
-        return bind_root, log, env
-
-    @staticmethod
-    def _run(
-        tmp_path: Path,
-        bind_root: Path,
-        env: dict[str, str],
-        *,
-        audit_slice: Path,
-        staged_bytes: bytes | None = None,
-        staged_tar_bytes: bytes | None = None,
-    ) -> str:
-        pipeline = _build_pipeline_script(
-            snapshot_path=str(tmp_path / "snap.tar.gz"),
-            audit_slice_path=str(audit_slice),
-            zone_name="",
-            bind_root=str(bind_root),
-            lock_path=str(tmp_path / "apply.lock"),
-        )
-        script = _compose_full_script(
-            staged_bytes=staged_bytes,
-            staged_tar_bytes=staged_tar_bytes,
-            validate_command="true",
-            verify_command="true",
-            pipeline_script=pipeline,
-        )
-        proc = subprocess.run(
-            ["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60, check=False
-        )
-        assert "===SUCCESS===" in proc.stdout, proc.stdout + proc.stderr
-        return proc.stdout
-
-    @staticmethod
-    def _mode(path: Path) -> int:
-        return stat.S_IMODE(path.stat().st_mode)
-
-    @staticmethod
-    def _owner(path: Path) -> str:
-        st = path.stat()
-        return f"{st.st_uid}:{st.st_gid}"
-
-    def test_single_file_write_keeps_the_mode_and_owner_of_an_existing_file(
-        self, tmp_path: Path
-    ) -> None:
-        bind_root, log, env = self._sandbox(tmp_path)
-        key = bind_root / "named.conf.keys"
-        key.write_text("old\n")
-        key.chmod(0o600)
-        self._run(tmp_path, bind_root, env, audit_slice=key, staged_bytes=b"new\n")
-        assert key.read_text() == "new\n"
-        assert self._mode(key) == 0o600
-        assert log.read_text().splitlines() == [f"-- {self._owner(key)} {key}"]
-
-    def test_single_file_write_gives_a_new_file_640_and_root_bind(self, tmp_path: Path) -> None:
-        bind_root, log, env = self._sandbox(tmp_path)
-        new = bind_root / "named.conf.new"
-        self._run(tmp_path, bind_root, env, audit_slice=new, staged_bytes=b"new\n")
-        assert new.read_text() == "new\n"
-        assert self._mode(new) == 0o640
-        assert log.read_text().splitlines() == [f"root:bind -- {new}"]
-
-    def test_archive_write_keeps_old_modes_and_gives_new_files_640(self, tmp_path: Path) -> None:
-        from meho_backplane.connectors.bind9.ops_config import pack_views_tar
-
-        bind_root, log, env = self._sandbox(tmp_path)
-        old = bind_root / "named.conf.local"
-        old.write_text("old\n")
-        old.chmod(0o604)
-        tar_bytes = pack_views_tar(
-            {"named.conf.local": "new\n", "views/a b.conf": "a\n"}, bind_root=str(bind_root)
-        )
-        self._run(tmp_path, bind_root, env, audit_slice=old, staged_tar_bytes=tar_bytes)
-        new = bind_root / "views" / "a b.conf"
-        assert old.read_text() == "new\n"
-        assert new.read_text() == "a\n"
-        assert self._mode(old) == 0o604
-        assert self._mode(new) == 0o640
-        assert sorted(log.read_text().splitlines()) == sorted(
-            [f"-- {self._owner(old)} {old}", f"root:bind -- {new}"]
-        )

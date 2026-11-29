@@ -138,10 +138,10 @@ async def test_verify_source_digs_from_the_view_address_after_the_serial_check()
     # The serial check runs before the dig, so the dig cannot hide it.
     assert command.index("python3 -") < command.index("dig ")
     assert command.endswith(
-        '[ -n "$(dig -b 192.0.2.53 @192.0.2.53 www.example.test +short 2>/dev/null)" ]'
+        '[ -n "$(dig -b 192.0.2.53 @192.0.2.53 -q www.example.test +short 2>/dev/null)" ]'
     )
     default = await _verify_command({"files": files, "verify_fqdn": "www.example.test"})
-    assert "dig @localhost www.example.test +short" in default
+    assert "dig @localhost -q www.example.test +short" in default
 
 
 @pytest.mark.parametrize(

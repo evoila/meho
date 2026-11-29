@@ -205,7 +205,7 @@ import re
 import secrets
 import shlex
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -228,6 +228,7 @@ __all__ = [
 # same vocabulary.
 AtomicApplyStep = Literal[
     "lock",
+    "path",
     "conflict",
     "snapshot",
     "stage",
@@ -349,6 +350,43 @@ def _build_lock_step(*, lock_path: str, lock_wait_seconds: int, shared: bool) ->
         lock_wait_seconds=int(lock_wait_seconds),
         flock_mode="-s" if shared else "-x",
     )
+
+
+# Config writes only. Runs as root, under the write lock, before any file
+# is read or changed. Finds the real path of the bind root and of each
+# file the write will change (``-m``: a new file has no real path yet),
+# and stops when one is outside the real root or cannot be found. The
+# snapshot, the write and the rollback then use the real root, so a root
+# that is a symlink is still saved and restored. Record writes leave it
+# out: their zone file can be outside the bind root.
+_PATH_STEP: str = """\
+# Step 0a (config writes): the real path of the root and of each file.
+path_fail() {
+    echo "===FAILED_STEP===path"
+    echo "===FAILED_DETAIL_BEGIN==="
+    echo "$1"
+    echo "===FAILED_DETAIL_END==="
+    exit 13
+}
+REAL_ROOT=$(realpath -e -- "$BIND_ROOT" 2>/dev/null) \\
+    || path_fail "cannot find the real path of $BIND_ROOT; nothing was written"
+if [ -n "${BIND9_STAGED_TAR_B64:-}" ]; then
+    WRITE_PATHS=$(staged_members) \\
+        || path_fail "cannot read the file list of the staged archive; nothing was written"
+else
+    WRITE_PATHS=$AUDIT_SLICE_PATH
+fi
+while IFS= read -r WRITE_PATH; do
+    [ -n "$WRITE_PATH" ] || continue
+    REAL_PATH=$(realpath -m -- "$WRITE_PATH" 2>/dev/null) \\
+        || path_fail "cannot find the real path of $WRITE_PATH; nothing was written"
+    case "$REAL_PATH" in
+        "$REAL_ROOT"/*) ;;
+        *) path_fail "the real path of $WRITE_PATH is outside $REAL_ROOT; nothing was written" ;;
+    esac
+done <<< "$WRITE_PATHS"
+BIND_ROOT=$REAL_ROOT
+"""
 
 
 _PIPELINE_TEMPLATE: str = """\
@@ -497,7 +535,9 @@ PYEOF
 # keeps its mode and owner; a new file gets mode 640 and root:bind.
 # ``save_modes`` reads one path per line and prints "<mode> <owner>
 # <path>" ("- - <path>" for a new file); ``restore_modes`` sets them on
-# the written files.
+# the files at "<prefix><path>" (the prefix is the private stage folder
+# of an archive write, empty for a single-file write). A failed
+# ``chown`` or ``chmod`` fails the stage, so the write rolls back.
 save_modes() {{
     local path old
     while IFS= read -r path; do
@@ -514,35 +554,51 @@ restore_modes() {{
     printf '%s\\n' "$1" | while read -r mode owner path; do
         [ -n "$path" ] || continue
         if [ "$mode" = "-" ]; then
-            chown root:bind -- "$path" 2>/dev/null || true
-            chmod 640 -- "$path" || return 1
-        else
-            chown -- "$owner" "$path" && chmod -- "$mode" "$path" || return 1
+            mode=640
+            owner=root:bind
         fi
+        chown -- "$owner" "$2$path" && chmod -- "$mode" "$2$path" || return 1
     done
 }}
-stage_tar() {{
-    local saved
-    saved=$(printf '%s' "$BIND9_STAGED_TAR_B64" | base64 -d | tar -tzf - \\
-        | sed 's|^|/|' | save_modes) || return 1
+# The member paths of the staged archive, one absolute path per line.
+# ``--quoting-style=literal`` prints each name as it is (no escapes).
+staged_members() {{
     printf '%s' "$BIND9_STAGED_TAR_B64" | base64 -d \\
-        | tar -xzf - -C / --no-same-owner || return 1
-    restore_modes "$saved"
+        | tar -tzf - --quoting-style=literal | sed 's|^|/|'
+}}
+# An archive write unpacks into a private folder (mode 700) in the bind
+# root, sets the final mode and owner there, and only then moves each
+# file to its live path. So no other user can read a staged file at any
+# moment. A failure leaves the folder behind; the rollback empties the
+# whole bind root, so it goes too.
+stage_tar() {{
+    local members saved stage path
+    members=$(staged_members) || return 1
+    saved=$(printf '%s\\n' "$members" | save_modes) || return 1
+    stage=$(mktemp -d "$BIND_ROOT/.meho-stage.XXXXXX") || return 1
+    printf '%s' "$BIND9_STAGED_TAR_B64" | base64 -d \\
+        | tar -xzf - -C "$stage" --no-same-owner || return 1
+    restore_modes "$saved" "$stage" || return 1
+    while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        mkdir -p -- "$(dirname -- "$path")" && mv -f -- "$stage$path" "$path" || return 1
+    done <<< "$members"
+    rm -rf -- "$stage"
 }}
 stage_file() {{
     local saved
     saved=$(printf '%s\\n' "$AUDIT_SLICE_PATH" | save_modes) || return 1
-    # umask 027: a new file is never readable by every user, also not
-    # for the moment between the write and ``restore_modes``.
-    (umask 027 && printf '%s' "$BIND9_STAGED_B64" | base64 -d > "$AUDIT_SLICE_PATH") \\
+    # umask 077: a new file is readable only by root until
+    # ``restore_modes`` sets its final mode and owner.
+    (umask 077 && printf '%s' "$BIND9_STAGED_B64" | base64 -d > "$AUDIT_SLICE_PATH") \\
         || return 1
-    restore_modes "$saved"
+    restore_modes "$saved" ""
 }}
 
 # Step 0: take the per-server write lock. Every apply on this server
 # waits here, so the steps below never overlap with another apply (the
 # snapshot of one apply cannot be restored over the change of another).
-{lock_step}
+{lock_step}{path_step}
 # Step 0b: refuse to write over a file that changed after the caller
 # read it. ``BIND9_EXPECTED_SHA256`` is the hash of the content the
 # caller based its change on; empty means the caller does not need the
@@ -601,11 +657,12 @@ echo "===STATE_BEFORE_END==="
 #   and owner; a new file gets mode 640 and ``root:bind``.
 # * Multi-file mode (T4 ``config.apply_views``):
 #   ``BIND9_STAGED_TAR_B64`` carries a tar.gz archive whose member
-#   paths are absolute (rooted at ``/``). The step extracts it with
-#   ``tar -xzf - -C /`` so the archive overlays the live bind tree.
+#   paths are absolute (rooted at ``/``). ``stage_tar`` unpacks it in
+#   a private folder, sets the final modes there, and moves each file
+#   to its live path, so the archive overlays the live bind tree.
 #   Members outside ``$BIND_ROOT`` are refused at the Python-side
-#   archive build (see ``_pack_views_directory``), so the extraction
-#   target stays scoped.
+#   archive build (see ``pack_views_tar``) and by the real-path step,
+#   so the write target stays scoped.
 #
 # Both shapes route a write failure (ENOSPC / EACCES / read-only fs /
 # corrupt base64 / tar member outside expected path) through
@@ -614,10 +671,9 @@ echo "===STATE_BEFORE_END==="
 # with no rollback and no FAILED_STEP marker, degrading to the
 # snapshot-step fallback even though the snapshot succeeded.
 if [ -n "${{BIND9_STAGED_TAR_B64:-}}" ]; then
-    # Multi-file mode: extract the staged tar over $BIND_ROOT.
-    # ``--no-same-owner`` keeps the uid/gid of the archive build off
-    # the host; ``stage_tar`` then sets the old mode and owner back on
-    # each file that existed, and 640 root:bind on each new file.
+    # Multi-file mode: put the staged files over $BIND_ROOT. Each file
+    # that existed keeps its mode and owner; each new file gets 640
+    # root:bind (see ``stage_tar``).
     if ! STAGE_OUT=$(stage_tar 2>&1); then
         rollback
         echo "===FAILED_STEP===stage"
@@ -722,8 +778,12 @@ def _build_pipeline_script(
     bind_root: str,
     lock_path: str = _LOCK_PATH,
     lock_wait_seconds: int = _LOCK_WAIT_SECONDS,
+    check_real_paths: bool = False,
 ) -> str:
     """Render the seven-step bash pipeline with safely-quoted paths.
+
+    *check_real_paths* adds the real-path step of a config write (see
+    ``_PATH_STEP``) right after the lock.
 
     ``shlex.quote`` is the canonical single-line POSIX-shell quoter and
     is what stdlib uses for shell-command construction. Each
@@ -742,6 +802,7 @@ def _build_pipeline_script(
         lock_step=_build_lock_step(
             lock_path=lock_path, lock_wait_seconds=lock_wait_seconds, shared=False
         ),
+        path_step=_PATH_STEP if check_real_paths else "",
     )
 
 
@@ -896,11 +957,11 @@ def _interpret_pipeline_result(
         # bash-side typo emitting an unknown step name; surface
         # "unknown" as ``checkconf`` (the conservative default --
         # rollback-on-validation, the most paranoid step).
-        step: AtomicApplyStep
-        if step_raw in ("lock", "conflict", "snapshot", "stage", "checkconf", "reload", "verify"):
-            step = step_raw  # type: ignore[assignment]
-        else:
-            step = "checkconf"
+        step: AtomicApplyStep = (
+            step_raw  # type: ignore[assignment]
+            if step_raw in get_args(AtomicApplyStep)
+            else "checkconf"
+        )
         raise AtomicApplyError(step, detail)
 
     if "SUCCESS" not in sections:
@@ -937,6 +998,7 @@ async def atomic_apply(
     verify_command: str,
     bind_root: str = "/etc/bind",
     expected_sha256: str | None = None,
+    check_real_paths: bool = False,
 ) -> AtomicApplyResult:
     """Stage proposed content under *audit_slice_path* with full snapshot rollback.
 
@@ -1017,6 +1079,13 @@ async def atomic_apply(
         with the file on disk, and raises ``AtomicApplyError`` with step
         ``conflict`` (nothing written) when they differ. Must be a hex
         string. ``None`` skips the check.
+    check_real_paths
+        Config writes set this. Under the lock and before anything is
+        read or changed, the script (as root) finds the real path of
+        *bind_root* and of each file it will write, and raises
+        ``AtomicApplyError`` with step ``path`` (nothing written) when
+        one is outside the real root or cannot be found. The snapshot,
+        write and rollback then use the real root.
 
     Raises
     ------
@@ -1037,6 +1106,7 @@ async def atomic_apply(
         audit_slice_path=audit_slice_path,
         zone_name=zone_name,
         bind_root=bind_root,
+        check_real_paths=check_real_paths,
     )
     effective_validate = (
         validate_command

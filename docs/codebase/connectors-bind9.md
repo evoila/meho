@@ -339,8 +339,14 @@ pipeline inside one `_remote_bash_with_sudo` invocation:
    exists keeps its mode and owner: the script reads them with
    `stat` before the write (`save_modes`) and sets them back after
    it (`restore_modes`). A new file gets mode 640 and owner
-   `root:bind`; the single-file write runs under `umask 027`, and the
-   tar members carry mode 640.
+   `root:bind`. A failed `chown` or `chmod` fails the stage, and the
+   write rolls back. The single-file write runs under `umask 077`, so a
+   new file is readable only by root until its final mode is set. The
+   tar of `config.apply_views` is unpacked in a private folder (mode
+   700) in the bind root; the script sets the final mode and owner of
+   each file there and only then moves it to its live path. The member
+   names are read with `tar --quoting-style=literal`, so they are the
+   exact file names.
 4. **Validate.** Run the caller-supplied `BIND9_VALIDATE_CMD`. Record
    writes use the default, `named-checkzone <zone> <file>` against the
    staged file; the config apply ops pass `named-checkconf -p`.
@@ -596,7 +602,27 @@ the real path, before anything is written:
   still gets a real path). When the real path of a file is outside the
   real root, the write is refused with `ConfigPathRejectedError`, and
   no write command is sent. If `realpath` fails, the write is refused
-  too. The writes do not use the file-name rule of the read.
+  too. The writes do not use the file-name rule of the read. This check
+  runs as the SSH login and is an early refusal only.
+* **Real path in the write script.** The two config writes switch on
+  one more step of the write script (`check_real_paths=True` of
+  `atomic_apply`). It runs as root, after the write lock and before the
+  script reads or changes a file (also before the conflict check and
+  the snapshot). It runs `realpath -e` on the bind root and
+  `realpath -m` on each file the write changes (for `apply_views`, each
+  member of the tar). When a real path is outside the real root, or
+  cannot be found, the script stops with the failed step `path`, writes
+  nothing, and the handler raises `ConfigPathRejectedError`. This step
+  decides. The snapshot, the write and the rollback then use the real
+  root, so a bind root that is a symlink is still saved and restored.
+  Record writes do not have this step: their zone file can be outside
+  the bind folder.
+* **No space or tab at the end.** `ensure_path_under_root` refuses a
+  path that ends in a space or a tab (also after `normpath` took off a
+  final `/`), for `config.show`, `config.apply_file` and
+  `config.apply_views`. The write script reads back
+  `<mode> <owner> <path>` lines with `read`, which drops such a
+  character, so the mode is always set back on the same file.
 
 ## DNS name rule
 
@@ -606,12 +632,22 @@ Every BIND9 parameter that goes on a `dig` command line as a DNS name
 follows one rule, in `_dns_name.py`: the name holds only letters,
 digits, `-`, `_`, `.` and `*`, and does not start with `-`. A trailing
 `.` is allowed. So `dig` reads the value as the name to look up, never
-as a server (`@...`) or an option (`-...`).
+as a server (`@...`) or an option (`-...`). Every `dig` command puts the
+name right after `-q`, so a one-label name that is a class or type word
+(`IN`, `CH`, `A`) is read as the name too.
+
+The rule refuses two normal DNS forms: a reverse name with a `/` (a
+classless reverse zone such as `0/26.2.0.192.in-addr.arpa`), and an IDN
+in its Unicode form. Write an IDN in its `xn--` form (for example
+`xn--bcher-kva.test`).
 
 * The rule is the `pattern` of the schema property
   (`dns_name_property`), so the dispatcher refuses another value with
   `invalid_params` before it sends a command or stores an approval
-  request.
+  request. The pattern ends in `$(?!\n)`, so it matches only at the
+  true end of the value (Python's `re.search` also lets `$` match
+  before a final newline). The schema check accepts exactly the values
+  the handler check accepts.
 * The handlers check it again (`ensure_dns_name`, with
   `re.fullmatch`), so a direct call is refused before the SSH command
   is built.
@@ -731,7 +767,15 @@ Tests: `tests/test_connectors_dns_topology.py`.
 - `backend/tests/test_connectors_bind9_dns_name_rule.py` -- the DNS name
   rule through the real dispatcher: a refused `fqdn` or `verify_fqdn` gives
   `invalid_params`, sends no command and stores no approval request; plain
-  names (also with a trailing `.` or a `*`) still run `dig`.
+  names (also with a trailing `.` or a `*`) still run `dig`; the schema
+  accepts exactly what the handler accepts; the record write handlers
+  refuse a bad name before any command; every `dig` has the name after
+  `-q`.
+- `backend/tests/test_connectors_bind9_write_script.py` -- the write
+  script run for real under bash in a temp folder: modes and owners of
+  written files, the private stage folder of an archive write, a failed
+  `chown` rolling back, the real-path step of a config write, and a
+  failed write through a symlinked bind root restoring the old bytes.
 - `backend/tests/test_connectors_bind9_atomic.py` -- T3 unit suite.
   Covers (1) the longest-suffix `resolve_zone_for_fqdn` resolver
   including label-boundary, root-zone-excluded, ambiguous, and

@@ -735,6 +735,22 @@ async def test_config_show_refuses_non_config_file_before_wire_io(requested: str
 
 
 @pytest.mark.parametrize(
+    "requested", ["named.conf.local ", "named.conf.local\t", "named.conf.local /"]
+)
+async def test_config_show_refuses_a_path_that_ends_in_a_space_or_tab(requested: str) -> None:
+    """A path that ends in a space or a tab is refused before any SSH command runs."""
+    connector = Bind9Connector()
+    run_mock = AsyncMock()
+    with (
+        patch.object(connector, "fingerprint", AsyncMock(return_value=_config_show_fingerprint())),
+        patch.object(connector, "_run_command", run_mock),
+        pytest.raises(ConfigPathRejectedError, match="ends in a space or a tab"),
+    ):
+        await bind9_config_show(connector, _TARGET, {"path": requested})
+    assert run_mock.await_count == 0
+
+
+@pytest.mark.parametrize(
     "realpath_stdout, match",
     [
         # named.conf.extra is a symlink to the rndc key file.

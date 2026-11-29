@@ -318,7 +318,7 @@ def _under(path: str, prefix: str) -> bool:
 
     Both are first written the way the HTTP client sends them, so the
     first check and every request the transport sends, also a redirect,
-    give the same answer. Then both are split at each literal ``/``, and
+    compare the path in the same spelling. Then both are split at each literal ``/``, and
     each part is decoded once, and only the characters that need no
     encoding (see :func:`_unreserved_decoded`). So an encoded slash stays
     inside its part, and a part that is encoded twice stays another name.

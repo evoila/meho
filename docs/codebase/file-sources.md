@@ -41,7 +41,8 @@ it and keeps no list of its own.
   and the source's path prefix the way the HTTP client sends them: each
   character that must be encoded is encoded, and a character that is
   already written encoded stays as written. So the first check and every
-  request the transport sends give the same answer. Then MEHO splits both
+  request the transport sends, also a redirect, compare the path in the
+  same spelling. Then MEHO splits both
   at each literal `/`. It decodes each part once, and only the characters
   that need no encoding (letters, digits, `-`, `.`, `_`, `~`). Every other
   encoded character stays as written. So an encoded slash stays inside its

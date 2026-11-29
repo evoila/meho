@@ -131,7 +131,7 @@ Two things decide a call: the risk level of the operation and who calls. Every i
 | `dangerous` | set by the admin; default: waits for a person | set by the admin; default: waits for a person | set by the admin; default: waits for a person |
 | `destructive` | waits | waits (fixed rule) | waits (fixed rule) |
 
-- The knowledge-write rule of decision 10 comes before the grid. For every other call, the grid decides. A standing grant or a run approval can then cover a waiting call (decision 4).
+- The rules of decision 10 come before the grid. Every write or change of a knowledge entry waits for an Admin. Memory writes and broadcast texts get the secret check only, and they do not wait for approval. For every other call, the grid decides. A standing grant or a run approval can then cover a waiting call (decision 4).
 - What is `safe`, every caller may run. This includes agents.
 - Custom policy becomes the standard way of working. It ships with no switch.
 - Refusals come from the role, not from this grid. For example, a Reader may not run a change.

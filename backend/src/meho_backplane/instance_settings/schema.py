@@ -303,6 +303,30 @@ def format_validation_errors(
 # ---------------------------------------------------------------------------
 
 
+#: What PyYAML's constructors raise for a value they cannot build: ``KeyError``
+#: (``!!bool maybe``), ``AttributeError`` (``!!timestamp abc``), ``ValueError``
+#: (``!!int abc``), and the rest for the same kind of fault.
+_BUILD_ERRORS: Final[tuple[type[Exception], ...]] = (
+    ArithmeticError,
+    AttributeError,
+    LookupError,
+    TypeError,
+    ValueError,
+)
+
+
+def unbuilt_value_mistake(line: int, yaml_type: str | None) -> str:
+    """The sentence for a value YAML cannot build; it never repeats the value.
+
+    *yaml_type* is the tag the file wrote on the value, ``None`` without one.
+    """
+    if yaml_type is None:
+        return f"Line {line}: the value cannot be read; fix the value or put it in quotes."
+    return (
+        f"Line {line}: the value cannot be read as `!!{yaml_type}`; fix the value or drop the tag."
+    )
+
+
 class _DuplicateKeyLoader(yaml.SafeLoader):  # type: ignore[misc]  # yaml has no stubs here
     """``SafeLoader`` that records repeated mapping keys instead of dropping them.
 
@@ -315,6 +339,39 @@ class _DuplicateKeyLoader(yaml.SafeLoader):  # type: ignore[misc]  # yaml has no
         self.duplicates: list[tuple[str, int]] = []
         self.unreadable: list[int] = []
         self.refused: list[tuple[int, str]] = []
+        self.unbuilt: list[tuple[int, str | None]] = []
+        self.tagged: set[yaml.Node] = set()
+
+    def construct_object(self, node: yaml.Node, deep: bool = False) -> Any:
+        # A value PyYAML cannot build (``!!bool maybe``, ``!!int abc``, an
+        # untagged ``0b_``) raises a plain Python error from inside the
+        # library; a known tag on the wrong kind of value (``!!bool [true]``)
+        # raises a ConstructorError for that node. Record the line, and the
+        # tag when the file wrote one, and build nothing; the caller refuses
+        # the file.
+        old_deep: bool = self.deep_construct  # type: ignore[has-type]  # yaml has no stubs here
+        try:
+            return super().construct_object(node, deep=deep)
+        except _BUILD_ERRORS:
+            pass
+        except yaml.constructor.ConstructorError as exc:
+            # Only the innermost node the error came from, only a known tag
+            # the file wrote, and only when the error is at that node's own
+            # start (its kind is wrong, not a child inside it); anything else
+            # stays a YAML syntax mistake.
+            if not hasattr(exc, "meho_node"):
+                exc.meho_node = node
+            at_node = getattr(exc.problem_mark, "index", None) == node.start_mark.index
+            if exc.meho_node is not node or not at_node or not self._known_tag_written(node):
+                raise
+        self.recursive_objects.pop(node, None)
+        self.deep_construct = old_deep
+        written = node.tag.rsplit(":", 1)[-1] if node in self.tagged else None
+        self.unbuilt.append((node.start_mark.line + 1, written))
+        return None
+
+    def _known_tag_written(self, node: yaml.Node) -> bool:
+        return node in self.tagged and node.tag in self.yaml_constructors
 
     def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node:
         # Refuse anchors (``&name``) and aliases (``*name``) before any node is
@@ -322,7 +379,10 @@ class _DuplicateKeyLoader(yaml.SafeLoader):  # type: ignore[misc]  # yaml has no
         event = self.peek_event()
         if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
             raise _AnchorRefusedError(problem_mark=event.start_mark)
-        return super().compose_node(parent, index)
+        node: yaml.Node = super().compose_node(parent, index)
+        if getattr(event, "tag", None) not in (None, "!"):
+            self.tagged.add(node)
+        return node
 
 
 class _AnchorRefusedError(yaml.composer.ComposerError):  # type: ignore[misc]  # yaml has no stubs here
@@ -333,7 +393,10 @@ def _construct_mapping_checked(loader: _DuplicateKeyLoader, node: yaml.MappingNo
     loader.flatten_mapping(node)
     seen: set[Any] = set()
     for key_node, _value_node in node.value:
+        unbuilt_before = len(loader.unbuilt)
         key = loader.construct_object(key_node, deep=True)
+        if len(loader.unbuilt) > unbuilt_before:
+            continue  # a key YAML cannot build is its own mistake, never a repeat
         try:
             repeated = key in seen
             seen.add(key)
@@ -597,13 +660,14 @@ def parse_settings_file(content: bytes) -> ParsedSettings:
         f"Line {line}: the value looks like a date but is not a real date."
         for line in loader.unreadable
     )
-    if loader.refused:
+    if loader.refused or loader.unbuilt:
         # Stop like a secret does: the value was never decoded or checked.
         mistakes.extend(
             f"Line {line}: `!!{yaml_type}` values are not accepted; the settings file "
             f"holds only text, numbers, true/false, lists and mappings."
             for line, yaml_type in dict.fromkeys(loader.refused)
         )
+        mistakes.extend(unbuilt_value_mistake(*each) for each in dict.fromkeys(loader.unbuilt))
         return ParsedSettings(None, mistakes)
     if not isinstance(raw, dict):
         mistakes.append("The file must be a mapping with apiVersion, kind, metadata and spec.")

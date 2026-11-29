@@ -80,13 +80,21 @@ If the login stops with an error such as `invalid_redirect_uri` or
 ## How long the login lasts
 
 Codex asks for `mcp:read`, `mcp:execute` and `offline_access`. With
-`offline_access`, the login server gives Codex a long-lasting login. Each
-MEHO call renews it. So you log in again only after a long time without
-using MEHO: 48 hours with the recommended realm setting. See
-[How long an MCP login lasts](../install/keycloak-realm.md#how-long-an-mcp-login-lasts).
+`offline_access`, the login server gives Codex a long login that renews
+itself. With MEHO's built-in login setup, the login ends at the first of
+two limits:
 
-If Codex asks you to log in again sooner, run `codex mcp login meho`, and
-tell your MEHO team.
+- **48 hours without use.** Each MEHO call renews the login and starts
+  these 48 hours again.
+- **7 days at most.** A renewal does not move this limit. So after 7
+  days, Codex asks you to log in again, even if you use MEHO every day.
+  This is expected: run `codex mcp login meho`.
+
+See [How long each login lasts](../install/keycloak-realm.md#how-long-each-login-lasts)
+and [How long an MCP login lasts](../install/keycloak-realm.md#how-long-an-mcp-login-lasts).
+
+If Codex asks you to log in again before one of these limits, run
+`codex mcp login meho`, and tell your MEHO team.
 
 ## Customer certificates
 

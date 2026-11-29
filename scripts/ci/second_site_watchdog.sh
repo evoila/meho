@@ -196,7 +196,9 @@ decide() {
   return 1
 }
 
-# Asks GitHub to cancel this run, and ends the script when it accepts.
+# Asks GitHub to cancel this run, and ends the script when it accepts. After
+# the third failed request in this run, it asks for a cancel by hand and ends
+# the script, so no path makes a fourth request.
 cancel_failures=0
 cancel_run() {
   if gh run cancel "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
@@ -205,6 +207,10 @@ cancel_run() {
   fi
   cancel_failures=$(( cancel_failures + 1 ))
   echo "the cancel request failed"
+  if (( cancel_failures >= last_tries )); then
+    echo "::error title=Second runner site::Could not cancel this run. It may wait on the second site until GitHub ends it after 24 hours, so cancel it by hand."
+    exit 1
+  fi
 }
 
 # What the loop saw is at least a minute old, and a shard may have started
@@ -216,14 +222,18 @@ cancel_run() {
 # and the watchdog waits more. A read of this run that fails, or that shows
 # no waiting shard but not every shard started, is read again. When it still
 # cannot decide after the last try, it cancels the run anyway (see the end).
-try=1
+# A read that shows a waiting shard sets the count of failed reads back to
+# zero, and a cancel request does not change it.
+failed_reads=0
 stop_reason=""
-while (( try <= last_tries )); do
+while (( failed_reads < last_tries )); do
   if ! result="$(read_shards)"; then
     echo "could not read this run's jobs before stopping it"
+    failed_reads=$(( failed_reads + 1 ))
   else
     read -r found waiting_now started <<<"${result}"
     if [[ "${waiting_now}" -gt 0 ]]; then
+      failed_reads=0
       if [[ -n "${stop_reason}" && "${site_down}" -eq 1 && "${started}" -gt 0 ]]; then
         echo "::notice title=Second runner site::${started} unit shard(s) of this run started on the second site, so the site is up, not down. The watchdog keeps waiting for the other ${waiting_now} shard(s)."
         stop_reason=""
@@ -232,12 +242,10 @@ while (( try <= last_tries )); do
       if [[ -z "${stop_reason}" ]]; then
         if ! decide; then
           busy_polls_left=$(( busy_polls_left - 1 ))
-          try=1
           sleep "${interval_seconds}"
           continue
         fi
         stop_reason="${reason}"
-        try=1
         continue
       fi
       echo "::error title=Second runner site::${stop_reason} Re-run it: a re-run uses today's runners. If this repeats, set the repository variable MEHO_CI_SECOND_SITE to off."
@@ -247,12 +255,12 @@ while (( try <= last_tries )); do
       exit 0
     else
       echo "shards found: ${found}/${expected}, started: ${started}, none known to wait; reading again"
+      failed_reads=$(( failed_reads + 1 ))
     fi
   fi
-  if (( try < last_tries )); then
+  if (( failed_reads < last_tries )); then
     sleep "${retry_seconds}"
   fi
-  try=$(( try + 1 ))
 done
 
 # The watchdog cannot tell if shards still wait. A run that waits on a site

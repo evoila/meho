@@ -1568,6 +1568,22 @@ def test_watchdog_reads_again_when_a_read_fails_after_the_stop_reason(tmp_path: 
     assert "Nothing to stop." in result.stdout
 
 
+def test_watchdog_a_failed_cancel_does_not_count_as_a_failed_read(tmp_path: Path) -> None:
+    answers = [_WAITING] * (_POLLS + 1) + ["FAIL", _WAITING, "FAIL", _STARTED]
+    result, calls = _watch(tmp_path, answers, cancel_exit=1)
+    assert result.returncode == 0, result.stdout
+    assert len(_cancels(calls)) == 1, calls
+    assert "Nothing to stop." in result.stdout
+
+
+def test_watchdog_failed_cancels_do_not_use_up_the_read_tries(tmp_path: Path) -> None:
+    answers = [_WAITING] * (_POLLS + 3) + ["FAIL", "FAIL", _STARTED]
+    result, calls = _watch(tmp_path, answers, cancel_exit=1)
+    assert result.returncode == 0, result.stdout
+    assert len(_cancels(calls)) == 2, calls
+    assert "Nothing to stop." in result.stdout
+
+
 def test_watchdog_reads_only_this_attempt(tmp_path: Path) -> None:
     _, calls = _watch(tmp_path, [_shards(s4="completed", s5="completed", s6="completed")])
     assert calls[0] == f"api repos/{_REPO}/actions/runs/42/attempts/1/jobs?per_page=100"
@@ -1652,6 +1668,26 @@ def test_watchdog_stops_the_run_with_a_started_shard_at_the_time_limit_of_the_sh
     _assert_read_right_before_each_cancel(calls)
     assert "2 unit shard(s) waited 65 minutes" in result.stdout
     assert "looks down" not in result.stdout
+
+
+def test_watchdog_asks_for_the_cancel_at_most_three_times_across_a_busy_wait(
+    tmp_path: Path,
+) -> None:
+    answers = [_WAITING] * (_POLLS + 2) + [_ONE_STARTED]
+    result, calls = _watch(tmp_path, answers, cancel_exit=1)
+    assert result.returncode == 1
+    assert len(_cancels(calls)) == 3, calls
+    assert _HAND_CANCEL in result.stdout
+
+
+def test_watchdog_asks_for_the_cancel_at_most_three_times_from_the_start(
+    tmp_path: Path,
+) -> None:
+    answers = [_WAITING] * (_POLLS + 3) + [_ONE_STARTED]
+    result, calls = _watch(tmp_path, answers, cancel_exit=1)
+    assert result.returncode == 1
+    assert len(_cancels(calls)) == 3, calls
+    assert _HAND_CANCEL in result.stdout
 
 
 def test_watchdog_cancels_when_reads_fail_during_a_busy_wait(tmp_path: Path) -> None:

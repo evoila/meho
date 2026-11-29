@@ -36,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from structlog.testing import capture_logs
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors._shared.log_host import REDIRECT_TEXT_WITHHELD
 from meho_backplane.connectors._shared.login_redirect import SessionLoginRedirectError
 from meho_backplane.connectors.adapters.http import _SameOriginRedirectClient, login_request
 from meho_backplane.db.engine import get_sessionmaker
@@ -290,6 +291,14 @@ class _TicketRedirectConnector(_RedirectingConnector):
     impl_id = "vcfops-rest-redirect-ticket"
     location = "/jobs/42?ticket=one-time-ticket-123"
 
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        # The body repeats the redirect address, as many servers do.
+        return httpx.Response(
+            self.status,
+            headers={"Location": self.location or ""},
+            json={"message": f"See https://vcfops.example.test{self.location}"},
+        )
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("on", [False, True], ids=["switch-off", "switch-on"])
@@ -326,6 +335,7 @@ async def test_ticket_in_the_redirect_address_stays_out_of_result_and_audit_row(
     for text in (result.error, message):
         assert "one-time-ticket-123" not in text
         assert "/jobs/42" not in text
+    assert result.extras.get("upstream_message") == (None if on else REDIRECT_TEXT_WITHHELD)
     assert "one-time-ticket-123" not in json.dumps(result.model_dump(mode="json"))
     assert "one-time-ticket-123" not in json.dumps(_dump_result_envelope(result))
     assert "one-time-ticket-123" not in json.dumps(captured, default=str)
@@ -977,7 +987,9 @@ async def test_with_the_switch_off_the_answer_is_the_generic_answer(
         )
     )
     assert generic.extras is not None
-    assert ("upstream_fault" in generic.extras) is fault
+    # MEHO does not pass on the text of a redirect answer, also not a vendor fault.
+    assert "upstream_fault" not in generic.extras
+    assert "mrk-fault-text-6b" not in json.dumps(result.extras)
     assert result.status == generic.status == "error"
     assert result.error == generic.error
     assert result.extras == generic.extras

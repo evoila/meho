@@ -230,6 +230,12 @@ class _CompositeSpec(NamedTuple):
     llm_instructions: dict[str, Any] | None = None
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
     changes_rights: bool = False
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 _COMPOSITES: tuple[_CompositeSpec, ...] = (
@@ -259,6 +265,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "read-only", "pulls", "status"],
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _CompositeSpec(
         op_id="gh.composite.project_view",
@@ -280,6 +292,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "read-only", "board", "projectv2", "graphql"],
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _CompositeSpec(
         op_id="gh.composite.project_item_add",
@@ -298,6 +316,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "write", "board", "projectv2", "graphql"],
         safety_level="safe",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _CompositeSpec(
         op_id="gh.composite.project_item_set_field",
@@ -318,6 +342,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "write", "board", "projectv2", "graphql"],
         safety_level="safe",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _CompositeSpec(
         op_id="gh.composite.sub_issue_add",
@@ -336,6 +366,14 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "write", "issues", "sub_issue"],
         safety_level="safe",
         requires_approval=False,
+        effect="change",
+        # replace_parent=true takes the child out of its old parent. sub_issue_add
+        # can link it back, so it can be undone.
+        deletes=True,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _CompositeSpec(
         op_id="gh.composite.issue_search",
@@ -353,6 +391,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "read-only", "issues", "search"],
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=ISSUE_SEARCH_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -371,6 +415,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "read-only", "issues"],
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=ISSUE_VIEW_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -389,6 +439,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "write", "issues"],
         safety_level="safe",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=ISSUE_CREATE_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -406,6 +462,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "write", "issues", "comment"],
         safety_level="safe",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=ISSUE_COMMENT_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -427,6 +489,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "read-only", "repos"],
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_call": (
                 "Call when you need the basic facts of one repository: whether it "
@@ -468,6 +536,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "write", "repos"],
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -510,6 +584,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "read-only", "git", "ref", "branch", "tag"],
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=GIT_REF_VIEW_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -528,6 +608,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "read-only", "git", "tree", "files"],
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=GIT_TREE_VIEW_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -547,6 +633,14 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "write", "git", "commit", "branch", "files"],
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        # A written file can be a workflow under .github/workflows/, which GitHub
+        # then runs as given.
+        runs_caller_code=True,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=BRANCH_COMMIT_FILES_LLM_INSTRUCTIONS,
     ),
 )
@@ -608,6 +702,12 @@ async def register_github_composite_operations(
             tags=spec.tags,
             safety_level=spec.safety_level,
             requires_approval=spec.requires_approval,
+            effect=spec.effect,
+            deletes=spec.deletes,
+            cannot_be_undone=spec.cannot_be_undone,
+            runs_caller_code=spec.runs_caller_code,
+            turns_off_safeguard=spec.turns_off_safeguard,
+            interrupts_service=spec.interrupts_service,
             hard_to_undo=spec.hard_to_undo,
             changes_rights=spec.changes_rights,
             llm_instructions=spec.llm_instructions,

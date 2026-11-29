@@ -346,6 +346,8 @@ connector kit (`hard_to_undo` and `changes_rights` from kit 1.7, `effect`
 and `deletes` from kit 1.9, `cannot_be_undone`, `runs_caller_code`,
 `turns_off_safeguard` and `interrupts_service` from kit 1.10).
 
+<!-- policy-plan:attributes -->
+
 | Field | Values | Means |
 |---|---|---|
 | `hard_to_undo` | `deletes`, `stops`, `overwrites`, or none (the default) | A call can delete, stop or overwrite something, and no later call of the same connector brings it back. |
@@ -356,6 +358,8 @@ and `deletes` from kit 1.9, `cannot_be_undone`, `runs_caller_code`,
 | `runs_caller_code` | yes, no, or not declared (the default) | A parameter is code, a command or a query that the target runs as given: a shell command, a script, SQL, a query language. A host or web address is not code (that is "address from the caller"). |
 | `turns_off_safeguard` | yes, no, or not declared (the default) | The call can turn off a protection: logging, audit, a backup, a lock, a password rule. Who may reach what is not a safeguard here (that is "changes rights"). |
 | `interrupts_service` | yes, no, or not declared (the default) | The call stops, restarts or moves running work, and a later call of the same connector brings it back. If nothing brings it back, it is "cannot be undone". |
+
+<!-- end policy-plan:attributes -->
 
 An attribute never depends on a parameter of a call. When any parameter
 value can cause it, the operation has it.

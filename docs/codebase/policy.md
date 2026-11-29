@@ -907,6 +907,67 @@ on, a bad `routing` entry makes every request of that tenant fail to start
 waiting: the call is refused ("approval queue unavailable") instead of
 waiting with an unknown approver set.
 
+## The default policy (the plan for release 0.50)
+
+An operation's attributes give its risk level, and the policy reads only
+the level. The attributes and the rule table are in
+[policy-classification.md](policy-classification.md).
+
+This is the plan. MEHO does not decide this way yet: the tables say what
+the release 0.50 build must do.
+
+The tables come from one data file,
+`backend/tests/policy_plan/plan_tables.yaml`. It also holds the rule table,
+the nine attributes with the question the coder answers for each, and the
+nine attribute rules. Do not edit the tables below by hand. Change the file,
+then write the docs again from `backend/`:
+`uv run python -m scripts.write_policy_plan_tables`.
+`backend/tests/test_policy_plan_tables.py` fails when a table here differs
+from the file, and names the table, the row and the cell.
+
+**The default policy.** The answer by risk level and kind of caller. A cell
+marked "an admin may change it" is one that an admin may set to `run`.
+
+<!-- policy-plan:default-policy -->
+
+| Level | A person in the web console | A personal agent | A service agent |
+| --- | --- | --- | --- |
+| `safe` | `run` | `run` | `run` |
+| `caution` | `run` | `wait` (an admin may change it) | `wait` (an admin may change it) |
+| `dangerous` | `wait` | `wait` (an admin may change it) | `wait` (an admin may change it) |
+| `destructive` | `wait` | `wait` | `wait` |
+
+The hard limit: `destructive` always waits for a person, for every caller.
+
+<!-- end policy-plan:default-policy -->
+
+**Who approves.** The role by risk level, for each kind of request. A
+request with nobody known behind it counts as `destructive`. An admin may
+make the table stricter, never looser.
+
+<!-- policy-plan:who-approves -->
+
+| Role | Level | Own request | Own agent's request | Any agent's request | Another person's request | Nobody known behind the request |
+| --- | --- | --- | --- | --- | --- | --- |
+| Reader | `safe` | no | no | no | no | no |
+| Reader | `caution` | no | no | no | no | no |
+| Reader | `dangerous` | no | no | no | no | no |
+| Reader | `destructive` | no | no | no | no | no |
+| Operator | `safe` | yes | yes | yes | yes | no |
+| Operator | `caution` | yes | yes | yes | yes | no |
+| Operator | `dangerous` | yes | yes | yes | yes | no |
+| Operator | `destructive` | no | no | no | no | no |
+| Admin | `safe` | yes | yes | yes | yes | yes |
+| Admin | `caution` | yes | yes | yes | yes | yes |
+| Admin | `dangerous` | yes | yes | yes | yes | yes |
+| Admin | `destructive` | yes | yes | yes | yes | yes |
+| Platform Admin | `safe` | yes | yes | yes | yes | yes |
+| Platform Admin | `caution` | yes | yes | yes | yes | yes |
+| Platform Admin | `dangerous` | yes | yes | yes | yes | yes |
+| Platform Admin | `destructive` | yes | yes | yes | yes | yes |
+
+<!-- end policy-plan:who-approves -->
+
 ## Endpoints and CLI
 
 Every file route takes `scope` (`tenant`, the default, or `install`). Callers:

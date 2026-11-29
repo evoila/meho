@@ -2111,6 +2111,23 @@ changed by a maintainer, never by a pull request.
 | `go-lint-test` (`Go (golangci-lint + go test)`) | `cli/` | `golangci-lint` (v9 action, golangci-lint v2) -> `go build ./...` -> `go test -race -cover ./...` |
 | `helm-lint-template` (`Helm (lint + template + kubeconform)`) | `deploy/charts/meho/` | `helm lint` -> `helm template` -> `kubeconform --strict --kubernetes-version 1.28.0` |
 
+Time limits in tests come in two kinds (`backend/tests/_time_limits.py`):
+
+- `check_time_limit` with the `slow_runner_tolerant` marker: the required
+  shards turn the limit off, and only the `python-timing-tests` job
+  above checks it (#6270).
+- `wallclock_limit(seconds)`: the limit counts in every job, but it is
+  multiplied by `MEHO_TIME_LIMIT_FACTOR`. The pytest steps of the unit
+  shards and the integration shards set it to 3 on a pull request and in
+  the merge queue, and to 1 on the nightly run, so the real limits are
+  checked once a night (#7220). Unset means 1. A test that waits for a
+  condition with a timeout takes the timeout from it too.
+  `test_time_limits.py` fails when a test file gets a new `assert` that
+  compares a measured time (`elapsed`, `took`, `duration`, a name ending
+  in `_ms`, `monotonic()`, `perf_counter()`, `loop.time()`) with a
+  number without the helper. The files that still do it are listed
+  there with their count, and the counts may only go down.
+
 The six `python-unit-shard` legs run on one of two heavy runner sets
 (ARC scale sets on the same machines; their sizes live outside this
 repo, #761). The set depends on the event:
@@ -2900,11 +2917,18 @@ shard of the second-site job waited 30 minutes for a runner and the site
 started no job at all in those 30 minutes, in any run of the workflows that
 use it, or when it cannot read the jobs of those runs. When the site did
 start a job, it is busy, not down: the watchdog keeps waiting, at most 35
-minutes more (the time limit of a shard). Each cancel comes right after a
-fresh read that shows at least one shard with a waiting status (queued,
-waiting, requested or pending). A failed read of the run itself, or a shard
-with no status, never leads to a cancel. Only this job
-has `actions: write` in `ci.yml`.
+minutes more (the time limit of a shard). The run list of the smoke check
+covers 30 days and is read in parts of 5 days, because GitHub returns at
+most 1,000 runs for a search by creation time. Each of these cancels comes
+right after a fresh read that shows at least one shard with a waiting status
+(queued, waiting, requested or pending). For "the site looks down", that
+read must also show that no shard of this run has started: a started shard
+shows the site is up, so the watchdog keeps waiting. When three fresh reads
+of the run in a row fail, or do not show the state of every shard (for
+example a shard with no status), the watchdog cannot decide. Then it cancels the run anyway, so that
+the run does not wait on the site until GitHub ends it after 24 hours. Only
+when every cancel try fails does the job end red, with a line that asks for
+a cancel by hand. Only this job has `actions: write` in `ci.yml`.
 
 **Switch on.** Start "Second runner site smoke" by hand on `main` and check
 that it passes. Then set the repository variable `MEHO_CI_SECOND_SITE` to

@@ -38,12 +38,14 @@ from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
 from meho_backplane.policy.store import connector_id_of
 from meho_backplane.settings import get_settings
-from tests.approval_table import register_all_descriptors, use_built_in_settings
+from tests.approval_table import register_all_descriptors
 
 
 @pytest.fixture(autouse=True)
 def _built_in_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    use_built_in_settings(monkeypatch)
+    from tests.test_approval_table_snapshot import _use_built_in_settings
+
+    _use_built_in_settings(monkeypatch)
     clear_typed_op_snapshot()
     yield
     clear_typed_op_snapshot()

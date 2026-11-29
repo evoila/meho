@@ -37,7 +37,6 @@ from dataclasses import asdict
 from typing import Any
 from unittest.mock import AsyncMock
 
-import pytest
 from sqlalchemy import select
 
 from meho_backplane.broadcast.events import resolve_op_class
@@ -47,7 +46,6 @@ from meho_backplane.operations.attribute_rules import facts_of
 from meho_backplane.operations.service_grants import never_covered_reason
 from meho_backplane.operations.typed_register import run_typed_op_registrars
 from meho_backplane.policy.store import connector_id_of
-from meho_backplane.settings import get_settings
 
 WRITE_ENV = "MEHO_WRITE_APPROVAL_TABLE"
 WRITE_COMMAND = (
@@ -56,21 +54,6 @@ WRITE_COMMAND = (
 )
 
 Row = dict[str, Any]
-
-
-def use_built_in_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The settings of the table: the built-in defaults, with every operation registered.
-
-    A local ``SERVICE_GRANT_DELETE_SHAPED_PATTERNS`` would change which rows
-    no grant can cover, so it is removed. The policy operations register
-    only while ``POLICY_CLASSIFICATION`` is on, so it is on.
-    """
-    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
-    monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
-    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", raising=False)
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
-    get_settings.cache_clear()
 
 
 async def register_all_descriptors() -> list[EndpointDescriptor]:

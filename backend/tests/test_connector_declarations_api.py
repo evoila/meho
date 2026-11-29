@@ -128,7 +128,7 @@ _EXPECTED: dict[str, tuple[int | None, tuple[str, ...], dict[str, tuple[str, ...
         "proxmox.about",
     ),
     "RabbitMqConnector": (None, (), {"basic": ("username", "password")}, "rabbitmq.overview"),
-    "VaultConnector": (None, ("vault_role", "vault_mount"), {}, "vault.sys.mounts.list"),
+    "VaultConnector": (None, ("vault_role", "vault_mount"), {}, "vault.sys.policy.list"),
     "OpenBaoConnector": (None, ("vault_role", "vault_mount"), {}, None),
 }
 

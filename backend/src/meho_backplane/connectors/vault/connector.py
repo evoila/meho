@@ -157,7 +157,7 @@ class VaultConnector(Connector):
     )
     # No secret is stored: MEHO forwards the caller's own login to Vault.
     credential_ways = ()
-    test_operation: str | None = "vault.sys.mounts.list"
+    test_operation: str | None = "vault.sys.policy.list"
 
     async def fingerprint(
         self,

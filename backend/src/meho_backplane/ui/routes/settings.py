@@ -93,6 +93,7 @@ from meho_backplane.instance_settings.diff import SECTIONS
 from meho_backplane.instance_settings.schema import MAX_FILE_BYTES
 from meho_backplane.instance_settings.service import (
     ImportPlan,
+    ImportResult,
     SettingsForbiddenError,
     apply_import,
     attempted_tenant_ids,
@@ -513,6 +514,24 @@ async def _preview_with_refusal(
     return {**_preview_context(plan, content), "refusal": refusal}
 
 
+async def _result_context(
+    db_session: AsyncSession, operator: Operator, result: ImportResult, reason: str | None
+) -> dict[str, Any]:
+    context: dict[str, Any] = {
+        "applied": result.applied,
+        "revision_id": result.revision_id,
+        "failed": result.failed,
+        "warnings": result.plan.warnings,
+        "rows": diff_rows(result.diff) if result.diff else [],
+        "reason": reason if result.audit_id is not None else None,
+    }
+    if result.revision_id is not None:
+        # The page drew the history and the first-login card when it loaded.
+        context["history_oob"] = True
+        context["revisions"] = await _history_rows(db_session, operator)
+    return context
+
+
 async def _apply_handler(
     request: Request,
     session_ctx: UISessionContext = _require_session_dep,
@@ -585,19 +604,12 @@ async def _apply_handler(
         return _render(
             request, session_ctx, "settings/_preview.html", _preview_context(result.plan, content)
         )
-    context: dict[str, Any] = {
-        "applied": result.applied,
-        "revision_id": result.revision_id,
-        "failed": result.failed,
-        "warnings": result.plan.warnings,
-        "rows": diff_rows(result.diff) if result.diff else [],
-        "reason": reason if result.audit_id is not None else None,
-    }
-    if result.revision_id is not None:
-        # The page drew the history and the first-login card when it loaded.
-        context["history_oob"] = True
-        context["revisions"] = await _history_rows(db_session, operator)
-    return _render(request, session_ctx, "settings/_result.html", context)
+    return _render(
+        request,
+        session_ctx,
+        "settings/_result.html",
+        await _result_context(db_session, operator, result, reason),
+    )
 
 
 def build_settings_router() -> APIRouter:

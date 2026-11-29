@@ -95,15 +95,19 @@ from httpx._decoders import SUPPORTED_DECODERS
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.auth.principal_block import raise_if_send_refused
-from meho_backplane.auth.principal_block_run import mark_request_sent
+from meho_backplane.auth.principal_block import check_before_send
 from meho_backplane.connectors._shared.cache_key import (
     DEFAULT_PORTS,
     effective_scheme,
     target_cache_key,
 )
 from meho_backplane.connectors._shared.dial_guard import screen_dial_addresses
-from meho_backplane.connectors._shared.log_host import UNPARSEABLE_ADDRESS, host_for_log
+from meho_backplane.connectors._shared.log_host import (
+    UNPARSEABLE_ADDRESS,
+    UNREADABLE_LOCATION_ERRORS,
+    host_for_log,
+    unreadable_location_error,
+)
 from meho_backplane.connectors._shared.pinned_transport import build_port_pinned_async_transport
 from meho_backplane.connectors.base import Connector
 from meho_backplane.flight_recorder import capture as flight_recorder_capture
@@ -470,18 +474,6 @@ class _WireCappedStream(httpx.AsyncByteStream):
         await self._inner.aclose()
 
 
-async def _note_request_sent(_request: httpx.Request) -> None:
-    """Request hook of every connector client: the check right before a request goes out.
-
-    It runs after the credentials are ready, and again for each request a
-    redirect sends. When the login of the running call is blocked, the
-    request is not sent (:func:`raise_if_send_refused`). Otherwise the
-    running operation notes that it sends a request.
-    """
-    await raise_if_send_refused()
-    mark_request_sent()
-
-
 #: Upper time limit, in seconds, that a stop waits for the close of an answer.
 _STOP_CLOSE_LIMIT_S = 5.0
 
@@ -668,8 +660,7 @@ async def _stream_capped_json_response(
     """
     # The check right before the request goes out, also for a client that has
     # no request hook (a connector that builds its own client).
-    await raise_if_send_refused()
-    mark_request_sent()
+    await check_before_send()
     async with client.stream(
         method,
         path,
@@ -788,7 +779,20 @@ def _same_origin(a: httpx.URL, b: httpx.URL) -> bool:
     )
 
 
-def _log_redirect_not_followed(request: httpx.Request, location: str | None) -> None:
+def _refusal_reason(source: httpx.URL, location: httpx.URL | None) -> str:
+    """Return one fixed word for why MEHO does not follow a redirect from *source* to *location*."""
+    if location is None:
+        return "unreadable address"
+    if source.host != location.host:
+        return "other host"
+    if source.scheme != location.scheme:
+        return "other scheme"
+    return "other port"
+
+
+def _log_redirect_not_followed(
+    request: httpx.Request, location: str | None, *, reason: str
+) -> None:
     """Warn that MEHO does not follow a redirect; *location* is a host name or a fixed mark."""
     logger.warning(
         "connector_redirect_not_followed_cross_origin",
@@ -796,6 +800,7 @@ def _log_redirect_not_followed(request: httpx.Request, location: str | None) -> 
         # Vendor-supplied addresses are logged as host name only.
         from_url=host_for_log(request.url),
         location=location,
+        reason=reason,
     )
 
 
@@ -848,12 +853,15 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
     ) -> httpx.Request:
         # httpx builds the next request inside ``send`` and raises (closing the
         # answer) when it cannot read the Location address. Log the fixed mark
-        # for that address, then raise the same error to the caller.
+        # for that address, then raise an error of the same class with one
+        # fixed text. The raise sits outside the ``except``, so the error
+        # MEHO raises carries no other error as its context.
         try:
             return super()._build_redirect_request(request, response)
-        except (httpx.RemoteProtocolError, httpx.InvalidURL, UnicodeError):
-            _log_redirect_not_followed(request, UNPARSEABLE_ADDRESS)
-            raise
+        except UNREADABLE_LOCATION_ERRORS as exc:
+            _log_redirect_not_followed(request, UNPARSEABLE_ADDRESS, reason="unreadable address")
+            error = unreadable_location_error(exc, request)
+        raise error
 
     async def _send_same_origin(
         self, request: httpx.Request, stream: bool, auth: Any
@@ -862,6 +870,7 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
         # following; this class owns the redirect decision so the
         # same-origin invariant cannot be undone by a per-call
         # ``follow_redirects=True`` slipping through a convenience method.
+        first_request = request
         response = await super().send(request, stream=stream, auth=auth, follow_redirects=False)
         for _ in range(_MAX_SAME_ORIGIN_REDIRECTS):
             if not response.has_redirect_location:
@@ -879,11 +888,14 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
                 _log_redirect_not_followed(
                     request,
                     host_for_log(location_header) if location_header is not None else None,
+                    reason=_refusal_reason(
+                        request.url, next_request.url if next_request is not None else None
+                    ),
                 )
                 return response
             await response.aclose()
             request = next_request
-            response = await super().send(request, stream=stream, auth=auth, follow_redirects=False)
+            response = await self._send_followed_hop(first_request, request, stream, auth)
         # Exhausted the same-origin hop budget — surface httpx's own error
         # so the caller sees a redirect loop rather than a silent 3xx. Close
         # the final 3xx first so its connection is released back to the pool
@@ -892,8 +904,27 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
         await response.aclose()
         raise httpx.TooManyRedirects(
             f"exceeded the same-origin redirect budget ({_MAX_SAME_ORIGIN_REDIRECTS})",
-            request=request,
+            request=first_request,
         )
+
+    async def _send_followed_hop(
+        self, first_request: httpx.Request, request: httpx.Request, stream: bool, auth: Any
+    ) -> httpx.Response:
+        """Send one followed same-origin hop; name *first_request* for the trace and errors.
+
+        The address of a followed hop is the vendor's choice. So an error of
+        the hop carries the request MEHO sent, and the answer carries its
+        address for the trace. The hop request carries that address too, so
+        the trace names it also when a later read of a streamed body fails.
+        """
+        request.extensions[flight_recorder_capture.FIRST_REQUEST_URL_EXTENSION] = first_request.url
+        try:
+            response = await super().send(request, stream=stream, auth=auth, follow_redirects=False)
+        except httpx.TransportError as exc:
+            exc.request = first_request
+            raise
+        response.extensions[flight_recorder_capture.FIRST_REQUEST_URL_EXTENSION] = first_request.url
+        return response
 
 
 class HttpConnector(Connector):
@@ -1108,7 +1139,7 @@ class HttpConnector(Connector):
             transport=transport,
             # A refusal by the block list after this request says that a
             # part of the operation may have run.
-            event_hooks={"request": [_note_request_sent]},
+            event_hooks={"request": [check_before_send]},
         )
 
     async def _ephemeral_http_client(self, target: Target) -> httpx.AsyncClient:

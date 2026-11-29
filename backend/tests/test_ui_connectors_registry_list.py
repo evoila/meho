@@ -63,6 +63,7 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup, Tenant
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations.ingest import (
     ConnectorInUseError,
     ConnectorUser,
@@ -210,6 +211,7 @@ def _seed_connector(
 
 def _build_app() -> FastAPI:
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(

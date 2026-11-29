@@ -38,6 +38,12 @@ DATABASE_OPS: tuple[MssqlOp, ...] = (
         tags=("read-only", "databases", "inventory", "mssql"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to inventory the databases on an instance with their "
@@ -73,6 +79,12 @@ DATABASE_OPS: tuple[MssqlOp, ...] = (
         tags=("read-only", "databases", "files", "mssql"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to see the physical files behind a database (paths, "
@@ -109,6 +121,12 @@ DATABASE_OPS: tuple[MssqlOp, ...] = (
         tags=("write", "databases", "create", "mssql"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Create a new database. dangerous + requires approval — the "
@@ -140,6 +158,13 @@ DATABASE_OPS: tuple[MssqlOp, ...] = (
         tags=("write", "databases", "drop", "mssql"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+        hard_to_undo="deletes",
         llm_instructions={
             "when_to_use": (
                 "Drop (delete) a database. Irreversible; dangerous + requires "

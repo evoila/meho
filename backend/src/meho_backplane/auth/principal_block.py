@@ -46,11 +46,12 @@ for an unknown state.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import time
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -61,14 +62,17 @@ import structlog
 from sqlalchemy import Insert, delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.principal_block_run import (
+    mark_request_sent,
     mark_step_refused,
     run_login,
     step_refused_in_run,
 )
+from meho_backplane.auth.sign_in_use import SIGN_IN_LOCK_SCOPE, SignInUse, earlier_sign_in_uses
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import PrincipalBlock
 from meho_backplane.session_store.audit import add_audit_row
@@ -82,14 +86,18 @@ __all__ = [
     "CannotBlockSelfError",
     "OwnBlockStaysError",
     "PrincipalBlockUnavailableError",
+    "PrincipalBlockWriteError",
     "PrincipalBlockedStepError",
     "PrincipalNotBlockedError",
+    "SignInAlreadyUsedError",
     "block_principal",
+    "check_before_send",
     "checking_logins_for_steps",
     "first_blocked_step_login",
     "is_principal_blocked",
     "list_blocked",
     "raise_if_send_refused",
+    "reason_is_valid",
     "refusal_of_step",
     "reset_block_cache",
     "unblock_principal",
@@ -105,12 +113,28 @@ BLOCK_SCOPE_ALL: Final[str] = "*"
 #: What a blocked person reads. It names no admin and no reason.
 PRINCIPAL_BLOCKED_MESSAGE: Final[str] = "This person is blocked in MEHO. Ask an admin."
 
+#: The path of the REST routes of the block list.
+_REST_ROUTE: Final[str] = "/api/v1/principals/blocked"
+
 #: Longest reason an admin can type.
 REASON_MAX_LENGTH: Final[int] = 500
 
 
+def reason_is_valid(reason: str) -> bool:
+    """A reason has 1 to ``REASON_MAX_LENGTH`` characters, one of them not a blank.
+
+    A blank is a space, a tab or a line break. The block and the unblock
+    use this one rule.
+    """
+    return 1 <= len(reason) <= REASON_MAX_LENGTH and bool(reason.strip())
+
+
 class PrincipalBlockUnavailableError(Exception):
     """The block list could not be read, so MEHO cannot say if a login is blocked."""
+
+
+class PrincipalBlockWriteError(Exception):
+    """A block or an unblock could not be written. The text is the type of the error only."""
 
 
 class PrincipalBlockedStepError(Exception):
@@ -135,6 +159,10 @@ class PrincipalNotBlockedError(Exception):
 
 class OwnBlockStaysError(Exception):
     """An admin tried to remove a block on their own login that they may not remove."""
+
+
+class SignInAlreadyUsedError(Exception):
+    """The fresh sign-in of an own-login unblock already approved a request."""
 
 
 class BlockSetChangedError(Exception):
@@ -163,6 +191,55 @@ _cache: _Cache | None = None
 _log = structlog.get_logger(__name__)
 
 
+async def _database_step[T](
+    step: Callable[[], Awaitable[T]],
+    *,
+    event: str,
+    operation: str,
+    error: type[Exception],
+    other_error: type[Exception] | None = None,
+    keep: tuple[type[Exception], ...] = (),
+) -> T:
+    """Run *step*; on any error, log it and raise an error with the error type as its text.
+
+    The warning holds the step, the error type and the error code.
+    The warning *event* holds the step (*operation*), the type of the error and its fixed code
+    (:func:`_error_code`), and no traceback. The raised error is *error*;
+    with *other_error*, an error that is not a database error
+    (:class:`~sqlalchemy.exc.SQLAlchemyError`) raises *other_error*. It is
+    raised after the error was handled, so it carries no chain to the error
+    of the step. An error of *keep* (an answer of the step itself) is raised
+    as it is, with no warning.
+    """
+    try:
+        return await step()
+    except keep:
+        raise
+    except Exception as exc:
+        error_type = type(exc).__name__
+        raised = error if other_error is None or isinstance(exc, SQLAlchemyError) else other_error
+        _log.warning(event, operation=operation, error_type=error_type, error_code=_error_code(exc))
+    raise raised(error_type)
+
+
+def _error_code(exc: Exception) -> str:
+    """The fixed code of *exc*: a SQLSTATE, an ``errno`` name, or ``none``.
+
+    It reads only ``sqlstate`` and ``errno`` of the error and of the driver
+    error that SQLAlchemy keeps as ``orig``, never a message.
+    """
+    sources = (getattr(exc, "orig", None), exc)
+    for source in sources:
+        sqlstate = getattr(source, "sqlstate", None)
+        if isinstance(sqlstate, str) and len(sqlstate) == 5 and sqlstate.isalnum():
+            return sqlstate
+    for source in sources:
+        number = getattr(source, "errno", None)
+        if isinstance(number, int) and number in errno.errorcode:
+            return errno.errorcode[number]
+    return "none"
+
+
 def reset_block_cache() -> None:
     """Forget the cached list, so the next check reads the table."""
     global _cache
@@ -189,12 +266,13 @@ async def _entries(max_age: float = BLOCK_CACHE_SECONDS) -> frozenset[tuple[str,
         and 0 <= now - cached.loaded_at < max_age
     ):
         return cached.entries
-    try:
-        entries = await _load_entries(sessionmaker)
-    except Exception as exc:
-        _cache = None
-        _log.warning("principal_block_read_failed", exc_info=True)
-        raise PrincipalBlockUnavailableError(str(type(exc).__name__)) from exc
+    _cache = None
+    entries = await _database_step(
+        lambda: _load_entries(sessionmaker),
+        event="principal_block_read_failed",
+        operation="read_list",
+        error=PrincipalBlockUnavailableError,
+    )
     _cache = _Cache(loaded_at=now, owner=sessionmaker, entries=entries)
     return entries
 
@@ -321,20 +399,52 @@ async def raise_if_send_refused() -> None:
         raise refusal
 
 
+async def check_before_send(_request: object = None) -> None:
+    """The check right before a request goes out of a client, then a note that it is sent.
+
+    It is the request hook of every client of the core
+    (``event_hooks={"request": [check_before_send]}`` on an ``httpx`` client),
+    and the kit offers it to connector packages for the clients they build
+    themselves. A client that is not ``httpx`` calls it right before each
+    call that sends something. The input is the ``httpx`` request. It is not
+    used.
+
+    Raises :class:`PrincipalBlockedStepError` as :func:`raise_if_send_refused`
+    does. Otherwise the running operation notes that it sends a request, so a
+    later refusal says that a part of the operation may have run. Outside a
+    running call it does nothing.
+    """
+    await raise_if_send_refused()
+    mark_request_sent()
+
+
 def _scope_of(operator: Operator) -> str:
     """The scope an admin's block gets: everywhere for a platform admin, else their tenant."""
     return BLOCK_SCOPE_ALL if operator.platform_admin else str(operator.tenant_id)
 
 
-async def block_principal(operator: Operator, sub: str, reason: str) -> BlockedPerson:
+async def block_principal(
+    operator: Operator,
+    sub: str,
+    reason: str,
+    *,
+    route: tuple[str, str] = ("POST", _REST_ROUTE),
+) -> BlockedPerson:
     """Block *sub*. The block row and its audit row commit together.
+
+    *route* is the method and path the audit row names. The default is the
+    REST route; the console page passes its own route.
 
     Blocking a login that is already blocked in the same scope updates
     the reason. The row is written in one statement (insert, or update
     when the row is there). While an unblock of the login holds the row,
     the statement waits; when the unblock removed the row, the statement
     writes a new one. So a block is always written. Raises
-    :class:`CannotBlockSelfError` for the admin's own login.
+    :class:`CannotBlockSelfError` for the admin's own login, and
+    :class:`PrincipalBlockUnavailableError` (503
+    ``principal_block_check_unavailable``) when the database answers the
+    write with an error, and :class:`PrincipalBlockWriteError` when the
+    write fails with another error; then nothing is written.
     """
     if sub == operator.sub:
         raise CannotBlockSelfError
@@ -348,6 +458,19 @@ async def block_principal(operator: Operator, sub: str, reason: str) -> BlockedP
         "blocked_by_sub": operator.sub,
         "blocked_at": now,
     }
+    await _database_step(
+        lambda: _write_block(operator, values, route),
+        event="principal_block_write_failed",
+        operation="block",
+        error=PrincipalBlockUnavailableError,
+        other_error=PrincipalBlockWriteError,
+    )
+    reset_block_cache()
+    return BlockedPerson(sub, scope, reason, operator.sub, now)
+
+
+async def _write_block(operator: Operator, values: dict[str, Any], route: tuple[str, str]) -> None:
+    """Write the block row (insert, or update the row that is there) and its audit row."""
     changed = {k: v for k, v in values.items() if k not in ("sub", "scope")}
     async with get_sessionmaker()() as session:
         conn = await session.connection()
@@ -363,13 +486,15 @@ async def block_principal(operator: Operator, sub: str, reason: str) -> BlockedP
             session,
             operator,
             op_id="principal.block",
-            method="POST",
-            path="/api/v1/principals/blocked",
-            payload={"blocked_sub": sub, "scope": scope, "reason": reason},
+            method=route[0],
+            path=route[1],
+            payload={
+                "blocked_sub": values["sub"],
+                "scope": values["scope"],
+                "reason": values["reason"],
+            },
         )
         await session.commit()
-    reset_block_cache()
-    return BlockedPerson(sub, scope, reason, operator.sub, now)
 
 
 def block_set_digest(blocks: Iterable[BlockedPerson]) -> str:
@@ -399,11 +524,13 @@ async def _read_blocks(session: AsyncSession, sub: str) -> list[BlockedPerson]:
         .order_by(PrincipalBlock.scope)
         .with_for_update()
     )
-    try:
-        rows = (await session.execute(query)).scalars().all()
-    except Exception as exc:
-        _log.warning("principal_block_read_failed", exc_info=True)
-        raise PrincipalBlockUnavailableError(str(type(exc).__name__)) from exc
+    result = await _database_step(
+        lambda: session.execute(query),
+        event="principal_block_read_failed",
+        operation="read_blocks",
+        error=PrincipalBlockUnavailableError,
+    )
+    rows = result.scalars().all()
     blocks = [BlockedPerson(r.sub, r.scope, r.reason, r.blocked_by_sub, r.blocked_at) for r in rows]
     return sorted(blocks, key=lambda b: b.scope)
 
@@ -425,6 +552,36 @@ async def _delete_read_blocks(session: AsyncSession, blocks: list[BlockedPerson]
     return deleted
 
 
+async def _refuse_used_sign_in(
+    session: AsyncSession, operator: Operator, sign_in: dict[str, Any]
+) -> None:
+    """Raise :class:`SignInAlreadyUsedError` when an approve already used the sign-in.
+
+    Raises :class:`PrincipalBlockUnavailableError` when the lock or the
+    audit rows cannot be read, so nothing is removed.
+    """
+    # Imported here: the approval queue imports this module.
+    from meho_backplane.operations import approval_queue
+
+    key = str(sign_in["sign_in_key"])
+
+    async def _lock_and_scan() -> list[SignInUse]:
+        await approval_queue.take_approval_lock(session, SIGN_IN_LOCK_SCOPE, key)
+        return await earlier_sign_in_uses(
+            session, sub=operator.sub, sign_in_key=key, auth_time=int(sign_in["auth_time"])
+        )
+
+    uses = await _database_step(
+        _lock_and_scan,
+        event="principal_unblock_sign_in_check_failed",
+        operation="sign_in_check",
+        error=PrincipalBlockUnavailableError,
+    )
+    if any(use.kind == "approval" for use in uses):
+        _log.warning("principal_unblock_sign_in_reused")
+        raise SignInAlreadyUsedError
+
+
 async def unblock_principal(
     operator: Operator,
     sub: str,
@@ -432,6 +589,7 @@ async def unblock_principal(
     reason: str | None = None,
     sign_in: dict[str, Any] | None = None,
     shown: str | None = None,
+    route: tuple[str, str] | None = None,
 ) -> int:
     """Remove the blocks of *sub* the admin may remove, and return how many.
 
@@ -442,20 +600,62 @@ async def unblock_principal(
     admin a block in this tenant, raises :class:`OwnBlockStaysError` and
     nothing is removed. The audit row names each removed block with its
     scope and reason. Raises :class:`PrincipalNotBlockedError` when there
-    is none, and :class:`PrincipalBlockUnavailableError` when the table
-    cannot be read. *reason* and *sign_in* (the proof of a fresh sign-in)
-    go into the audit row when they are given. When *shown* is given (the
-    :func:`block_set_digest` of the blocks the admin was shown), MEHO
-    removes the blocks only when they are still exactly those blocks, and
-    else raises :class:`BlockSetChangedError` and removes nothing. The
-    delete also removes a block only while it is still the block that
-    was read (same reason, admin and time). When one was changed in the
-    meantime, MEHO removes nothing and raises :class:`BlockSetChangedError`.
+    is none, and :class:`PrincipalBlockUnavailableError` when the table,
+    the lock of the sign-in or the audit rows cannot be read, or the table
+    cannot be written; then nothing is removed. *reason* and *sign_in*
+    (the proof of a fresh sign-in) go into the audit row when they are
+    given. A *sign_in* that an ``approval.decision`` audit row already
+    names is used up: the call raises :class:`SignInAlreadyUsedError` and
+    removes nothing. The scan and the removal run under the advisory lock
+    of the sign-in (:mod:`meho_backplane.auth.sign_in_use`). *route* is
+    the method and path the audit row names; the default is the REST
+    route. When *shown* is given (the :func:`block_set_digest` of the
+    blocks the admin was shown), MEHO removes the blocks only when they
+    are still exactly those blocks, and else raises
+    :class:`BlockSetChangedError` and removes nothing. The delete also
+    removes a block only while it is still the block that was read (same
+    reason, admin and time). When one was changed in the meantime, MEHO
+    removes nothing and raises :class:`BlockSetChangedError`. When the
+    removal fails with an error that is not a database error, it raises
+    :class:`PrincipalBlockWriteError`.
     """
+    removed = await _database_step(
+        lambda: _unblock_in_session(operator, sub, reason, sign_in, shown, route),
+        event="principal_unblock_write_failed",
+        operation="unblock",
+        error=PrincipalBlockUnavailableError,
+        other_error=PrincipalBlockWriteError,
+        keep=_UNBLOCK_ANSWERS,
+    )
+    reset_block_cache()
+    return removed
+
+
+#: The errors :func:`unblock_principal` answers with; they are no write failure.
+_UNBLOCK_ANSWERS: Final[tuple[type[Exception], ...]] = (
+    PrincipalBlockUnavailableError,
+    SignInAlreadyUsedError,
+    OwnBlockStaysError,
+    PrincipalNotBlockedError,
+    BlockSetChangedError,
+)
+
+
+async def _unblock_in_session(
+    operator: Operator,
+    sub: str,
+    reason: str | None,
+    sign_in: dict[str, Any] | None,
+    shown: str | None,
+    route: tuple[str, str] | None,
+) -> int:
+    """The body of :func:`unblock_principal`, in one session; returns how many were removed."""
     tenant_scope = str(operator.tenant_id)
     own_login = sub == operator.sub
     only_this_tenant = own_login or not operator.platform_admin
     async with get_sessionmaker()() as session:
+        if sign_in is not None:
+            await _refuse_used_sign_in(session, operator, sign_in)
         blocks = await _read_blocks(session, sub)
         scopes = {b.scope for b in blocks}
         if own_login and (
@@ -470,10 +670,9 @@ async def unblock_principal(
         if await _delete_read_blocks(session, removed) != len(removed):
             await session.rollback()
             raise BlockSetChangedError
-        removed_scopes = [b.scope for b in removed]
         payload: dict[str, Any] = {
             "unblocked_sub": sub,
-            "scopes": removed_scopes,
+            "scopes": [b.scope for b in removed],
             "removed_blocks": [{"scope": b.scope, "reason": b.reason} for b in removed],
         }
         if reason is not None:
@@ -484,20 +683,33 @@ async def unblock_principal(
             session,
             operator,
             op_id="principal.unblock",
-            method="DELETE",
-            path=f"/api/v1/principals/blocked/{sub}",
+            method=route[0] if route else "DELETE",
+            path=route[1] if route else f"{_REST_ROUTE}/{sub}",
             payload=payload,
         )
         await session.commit()
-    reset_block_cache()
     return len(removed)
 
 
 async def list_blocked(operator: Operator) -> list[BlockedPerson]:
-    """The blocks the admin may see: all for a platform admin, else their tenant's."""
+    """The blocks the admin may see: all for a platform admin, else their tenant's.
+
+    Raises :class:`PrincipalBlockUnavailableError` when the table cannot be read.
+    """
     stmt = select(PrincipalBlock).order_by(PrincipalBlock.blocked_at.desc())
     if not operator.platform_admin:
         stmt = stmt.where(PrincipalBlock.scope == str(operator.tenant_id))
-    async with get_sessionmaker()() as session:
-        rows = (await session.execute(stmt)).scalars().all()
-    return [BlockedPerson(r.sub, r.scope, r.reason, r.blocked_by_sub, r.blocked_at) for r in rows]
+
+    async def _read() -> list[BlockedPerson]:
+        async with get_sessionmaker()() as session:
+            rows = (await session.execute(stmt)).scalars().all()
+        return [
+            BlockedPerson(r.sub, r.scope, r.reason, r.blocked_by_sub, r.blocked_at) for r in rows
+        ]
+
+    return await _database_step(
+        _read,
+        event="principal_block_list_read_failed",
+        operation="list_blocked",
+        error=PrincipalBlockUnavailableError,
+    )

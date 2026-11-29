@@ -33,6 +33,7 @@ from typing import Any, Final
 
 import structlog
 
+from meho_backplane.auth.caller_record import apply_caller_block
 from meho_backplane.auth.client_identity import apply_client_block
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import MACHINE_PRINCIPAL_KINDS, Operator
@@ -68,8 +69,10 @@ CHECKED_TEXT_COLUMNS: Final[frozenset[str]] = INDEXED_TEXT_COLUMNS | {"path", "s
 #: code (:mod:`meho_backplane.policy.evaluate`). ``secret_read_as`` is a login
 #: id that :func:`~meho_backplane.auth.secret_read_as.record_secret_read_as`
 #: cuts to printable characters and a fixed length before it is kept.
+#: ``caller_kind`` is one of the five kinds of
+#: :data:`~meho_backplane.auth.caller_kind.CALLER_KINDS`, limited by its CHECK.
 FIXED_TEXT_COLUMNS: Final[frozenset[str]] = frozenset(
-    {"method", "event_class", "policy_decision", "policy_rule", "secret_read_as"}
+    {"method", "event_class", "policy_decision", "policy_rule", "secret_read_as", "caller_kind"}
 )
 
 #: JSON columns checked before the call: every text in them (keys and values).
@@ -182,6 +185,7 @@ def _first_problem(
             return AuditRowProblem(name, reason)
     payload = _build_audit_payload(descriptor, params_hash, "ok")
     apply_client_block(payload, operator)
+    apply_caller_block(payload, operator)
     # The name that ``_apply_principal_name`` stores (``principal_display_name``):
     # the token's name, else the client id of a machine login. The registered
     # agent name needs the database, so only the token's own values are checked.

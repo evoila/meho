@@ -36,6 +36,12 @@ INSTANCE_OPS: tuple[MssqlOp, ...] = (
         tags=("read-only", "identity", "mssql"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call first to identify a SQL Server instance (edition / "
@@ -65,6 +71,12 @@ INSTANCE_OPS: tuple[MssqlOp, ...] = (
         tags=("read-only", "version", "mssql"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call for the verbatim ``@@VERSION`` string (build number, OS, "
@@ -89,6 +101,12 @@ INSTANCE_OPS: tuple[MssqlOp, ...] = (
         tags=("read-only", "config", "mssql"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read effective instance configuration (max server "
@@ -118,6 +136,12 @@ INSTANCE_OPS: tuple[MssqlOp, ...] = (
         tags=("read-only", "logins", "mssql"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate server logins (which accounts can connect, "

@@ -3,8 +3,8 @@
 
 """Add ``runner_refused_results``: the refused runner results MEHO has counted.
 
-Revision ID: 0190
-Revises: 0189
+Revision ID: 0195
+Revises: 0194
 Create Date: 2026-11-26
 
 One row per refused runner result (tenant, runner, result id). MEHO adds the
@@ -24,8 +24,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0190"
-down_revision: str | None = "0189"
+revision: str = "0195"
+down_revision: str | None = "0194"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -66,7 +66,7 @@ Your package imports MEHO only through one module:
 import meho_connector_kit as kit
 ```
 
-The kit version this page describes: **1.6**.
+The kit version this page describes: **1.10**.
 
 The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
@@ -114,6 +114,8 @@ part that starts with an underscore is private by its name too.
 | Approvals | `PermissionPreflight` | The type of a check that runs while a change waits: may the caller make it? |
 | Approvals | `register_permission_preflight` | Register such a check for one operation. |
 | Approvals | `declare_root_shell` | Mark the operations that change a host by running a command or script as root, for example over SSH with `sudo`. A run approval of an automation run never covers them: a person approves each call. |
+| Requests | `check_before_send` | The check of a caller's block right before a request goes out. Use it in every client your package builds itself. See "A client your package builds" below. Needs kit 1.8 or higher. |
+| Requests | `PrincipalBlockedStepError` | The refusal that `check_before_send` raises when the caller is blocked. Let it pass: do not retry it and do not turn it into a vendor error. Needs kit 1.8 or higher. |
 | Audit | `compute_audit_digest_hash` | A hash made with a secret key of MEHO, for a value that lands in an audit or approval row. |
 
 Inside six classes, the kit also promises some parts:
@@ -182,6 +184,27 @@ operations you register, not `execute`.
   (kit 1.6 or higher).
 - **Caches.** Key a cache you keep across calls, for example a login
   token, with `kit.target_cache_key(target)`.
+- **Clients your package builds.** Every client your package builds itself
+  carries the check of the caller's block. An `httpx.AsyncClient` gets it as
+  a request hook:
+  `httpx.AsyncClient(..., event_hooks={"request": [kit.check_before_send]})`.
+  `httpx` runs the hook before every request, also before each redirect hop
+  and each retry that your package sends again through the client. The kit
+  supports this way for `httpx`. The template's test
+  `tests/test_httpx_clients_have_the_check.py` reports every other `httpx`
+  client it finds, also a synchronous `httpx.Client`. A file that uses another
+  client goes into `EXCEPTIONS` in that test file, with one line that says
+  where the file calls `kit.check_before_send()`. Such a client (a vendor
+  library, a database driver, an SSH connection, an `httpx.Client`) calls
+  `await kit.check_before_send()` right before each call that sends something:
+  each statement, each command, each request. A blocking library that runs in
+  a thread (`asyncio.to_thread`) is checked in the event loop, right before the
+  thread starts, not inside the thread. A check before the thread starts does
+  not cover the redirects that the library follows by itself: turn them off
+  and check before each request, or use `httpx.AsyncClient` with the hook.
+  A client that MEHO builds (the one of `HttpConnector`) needs nothing. Outside
+  a running call the check does nothing. The template's test cannot see
+  clients that are not `httpx`: cover those with a test that runs them.
 
 The steps, with code, are in
 [connector-packages.md, "Writing the connector"](https://github.com/evoila/meho/blob/main/docs/codebase/connector-packages.md#writing-the-connector).
@@ -212,6 +235,59 @@ The inputs of `register_typed_operation`:
   `destructive`. Every operation that is not `safe` must set
   `requires_approval=True`: MEHO then waits until a person approves the
   call.
+- **What a call does that is hard to undo** (kit 1.7 or higher):
+  - `hard_to_undo` is `"deletes"`, `"stops"` or `"overwrites"` when a
+    call can delete, stop or overwrite something, and no later call of
+    your connector brings it back. Leave it out (`None`) otherwise. MEHO
+    refuses any other word.
+    MEHO leaves an operation out at registration when a mark in its code
+    is not allowed: a mark that does not fit its risk level, or a delete
+    with no `cannot_be_undone` answer. The log line names it. Every other operation
+    registers, and the start goes on. For example, an operation with
+    `hard_to_undo` on a `safe` level is left out: look for the log line
+    `operation_left_out`. MEHO writes and deletes no row for it, and a
+    call answers `operation_left_out`. Every other check of the operation
+    still runs. When you fix the mark, the next start uses the operation
+    again, with the settings an operator stored on it.
+  - `changes_rights=True` when a call gives or takes rights, a login or
+    an access policy in the target system. The default is `False`. MEHO
+    leaves an operation that sets `changes_rights` at the risk level
+    `safe` out at registration, and the log line names it. Every other
+    operation registers.
+
+  MEHO stores both on the operation. Set them from what the call does,
+  not from its name.
+- **Does a call read or change, and does it delete** (kit 1.9 or higher):
+  - `effect` is `"read"` or `"change"`. `read` means that with any
+    parameters the call changes nothing in the target system and nothing
+    in MEHO's stores. MEHO's own record of the call (audit row, stored
+    result, cache) does not count. Anything else is `change`. MEHO
+    refuses any other word.
+  - `deletes` is `True` when the call removes an object, an entry or a
+    membership, in the target system or in a MEHO store, and `False`
+    when it does not.
+
+  Both are optional: leave one out (`None`) and it is "not declared".
+  MEHO stores both on the operation. No rule of MEHO reads them yet.
+- **Four more yes/no facts** (kit 1.10 or higher). Each is `True`,
+  `False`, or left out (`None`, "not declared"). MEHO refuses any other
+  value.
+  - `cannot_be_undone`: after the call, no later call of your connector
+    brings the old state back with nothing lost (an overwrite that keeps
+    no copy, a wipe, a delete that loses data).
+  - `runs_caller_code`: a parameter is code, a command or a query that
+    the target runs as given (a shell command, a script, SQL). A host or
+    web address is not code.
+  - `turns_off_safeguard`: the call can turn off a protection, such as
+    logging, audit, a backup, a lock or a password rule. Who may reach
+    what is not a safeguard here (that is `changes_rights`).
+  - `interrupts_service`: the call stops, restarts or moves running work,
+    and a later call of your connector brings it back.
+
+  An operation with `deletes=True` must also set `cannot_be_undone` to
+  `True` or `False`. Without it, MEHO leaves the operation out at
+  registration, and the log line names it. MEHO stores all four on the
+  operation. No rule of MEHO reads them yet.
 - **Texts for agents:** `summary`, `description`, `group_key`,
   `when_to_use` and `llm_instructions`. An agent picks your operation
   from these texts, so write them with care.
@@ -384,10 +460,17 @@ The steps are in
 
 The kit version has two numbers:
 
-- the **first** number goes up when a name is removed or its inputs
-  change. Your package may break. Read the notes and change your code;
-- the **second** number goes up when names are only added, or a name is
-  marked as old. Your package keeps working.
+- the **first** number goes up when a name is removed, or its inputs
+  change in a way that can break a package: a new input that can be given
+  by its place, a new input with no default, a changed default, type or
+  meaning of an input that exists, a new input on a function with a `**`
+  input, or any other change of the name (for example its answer type).
+  Your package may break. Read the notes and change your code;
+- the **second** number goes up when names are only added, a name is
+  marked as old, or a function only gets new inputs that are given only by
+  name (after the `*` or after a `*args` input) and have a default. A
+  function with no such input before may get the `*` together with the
+  new inputs. Your package keeps working.
 
 When the kit changed, the MEHO release notes
 ([CHANGELOG](https://github.com/evoila/meho/blob/main/CHANGELOG.md)) have

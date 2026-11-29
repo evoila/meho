@@ -100,6 +100,7 @@ from meho_backplane.connectors.bind9._atomic import (
     atomic_apply,
     read_file_locked,
 )
+from meho_backplane.connectors.bind9._dns_name import dns_name_property, ensure_dns_name
 from meho_backplane.connectors.bind9.ops import Bind9Op
 
 if TYPE_CHECKING:
@@ -306,7 +307,7 @@ async def bind9_record_get(
     the agent surface should be able to assert "this record does not
     exist" without a structured error envelope.
     """
-    fqdn: str = params["fqdn"]
+    fqdn: str = ensure_dns_name(params["fqdn"], field="fqdn")
     record_type: str = params.get("type", "A").upper()
     # Schema constrains ``type`` to the supported set, but defensive
     # check stays here so an out-of-band caller (the dispatcher's
@@ -318,14 +319,13 @@ async def bind9_record_get(
             f"unsupported record type {record_type!r}; "
             f"expected one of {sorted(_SUPPORTED_RECORD_TYPES)}"
         )
-    # ``shlex.quote`` protects ``fqdn`` from shell-metacharacter
-    # injection -- the operator-typed value lands on the remote SSH
-    # command line. dig itself accepts the FQDN as a positional
-    # argument and would otherwise treat ``;`` / ``$()`` as shell
-    # specials when the SSH adapter spawns ``sh -c "<command>"``.
+    # ``ensure_dns_name`` above makes ``dig`` read ``fqdn`` as a name
+    # (never as a server or an option), and ``-q`` makes it the query
+    # name also when it is a class or type word such as ``IN``;
+    # ``shlex.quote`` keeps it one word for the shell the SSH adapter starts.
     # +noall +answer trims the wire output to only the answer
     # section so the parser sees a bounded payload.
-    cmd = f"dig @localhost {shlex.quote(fqdn)} {record_type} +noall +answer +nocomments"
+    cmd = f"dig @localhost -q {shlex.quote(fqdn)} {record_type} +noall +answer +nocomments"
     proc = await connector._run_command(target, cmd, operator=operator)
     stdout = (proc.stdout or "") if hasattr(proc, "stdout") else ""
     output = stdout if isinstance(stdout, str) else ""
@@ -346,18 +346,13 @@ async def bind9_record_get(
 BIND9_RECORD_GET_PARAMETER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "fqdn": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": "\\S",
-            "description": (
-                "Fully-qualified domain name to resolve, e.g. "
-                "``www.example.test`` or ``mail.example.test.``. Trailing dot "
-                "optional. Resolved by ``dig @localhost`` so views, "
-                "delegations, and cache hits all behave as the rest of "
-                "the world sees them."
-            ),
-        },
+        "fqdn": dns_name_property(
+            "Fully-qualified domain name to resolve, e.g. "
+            "``www.example.test`` or ``mail.example.test.``. Trailing dot "
+            "optional. Resolved by ``dig @localhost`` so views, "
+            "delegations, and cache hits all behave as the rest of "
+            "the world sees them."
+        ),
         "type": {
             "type": "string",
             "enum": sorted(_SUPPORTED_RECORD_TYPES),
@@ -991,7 +986,7 @@ def _dig_observe(var: str, quoted_fqdn: str, record_type: str) -> str:
     """
     return (
         f"{var}_RC=0; "
-        f"{var}=$(dig @localhost {quoted_fqdn} {record_type} {_DIG_POLL_FLAGS} 2>&1) "
+        f"{var}=$(dig @localhost -q {quoted_fqdn} {record_type} {_DIG_POLL_FLAGS} 2>&1) "
         f"|| {var}_RC=$?;"
     )
 
@@ -1068,7 +1063,8 @@ def _dig_add_verify(fqdn: str, ip: str, record_type: str) -> str:
     quoted_ip = shlex.quote(ip)
     return _poll_verify(
         observe=(
-            f"ANSWER=$(dig @localhost {quoted_fqdn} {record_type} {_DIG_POLL_FLAGS} 2>&1) || true;"
+            f"ANSWER=$(dig @localhost -q {quoted_fqdn} {record_type} {_DIG_POLL_FLAGS} 2>&1)"
+            " || true;"
         ),
         success_test=f'printf "%s\\n" "$ANSWER" | grep -qxF {quoted_ip}',
         diagnostic=(
@@ -1319,7 +1315,7 @@ async def bind9_record_add(
     past the ``named-checkconf -p`` lookup). Raises
     :class:`AtomicApplyError` on any rollback path.
     """
-    fqdn: str = params["fqdn"]
+    fqdn: str = ensure_dns_name(params["fqdn"], field="fqdn")
     ip: str = params["ip"]
     record_type: str = params.get("type", "A").upper()
     explicit_zone: str | None = params.get("zone")
@@ -1424,7 +1420,7 @@ async def bind9_record_remove(
     Returns the same envelope shape as ``record.add`` (minus ``ip`` /
     ``type``), including the resolved ``view``.
     """
-    fqdn: str = params["fqdn"]
+    fqdn: str = ensure_dns_name(params["fqdn"], field="fqdn")
     explicit_zone: str | None = params.get("zone")
     explicit_view: str | None = params.get("view")
 
@@ -1568,7 +1564,7 @@ async def bind9_record_delete(
     returned only after the record is confirmed gone; any verify miss rolls
     the zone back byte-identical and raises :class:`AtomicApplyError`.
     """
-    fqdn: str = params["fqdn"]
+    fqdn: str = ensure_dns_name(params["fqdn"], field="fqdn")
     record_type: str = params["type"].upper()
     rdata_param: str | None = params.get("rdata")
     explicit_zone: str | None = params.get("zone")
@@ -1751,18 +1747,13 @@ _WRITE_WARNING = (
 BIND9_RECORD_ADD_PARAMETER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "fqdn": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": "\\S",
-            "description": (
-                "Fully-qualified domain name to add, e.g. "
-                "``api.example.test``. Trailing dot optional. The handler "
-                "resolves the owning zone from ``named-checkconf -p`` "
-                "by longest-suffix match unless ``zone`` is set "
-                "explicitly."
-            ),
-        },
+        "fqdn": dns_name_property(
+            "Fully-qualified domain name to add, e.g. "
+            "``api.example.test``. Trailing dot optional. The handler "
+            "resolves the owning zone from ``named-checkconf -p`` "
+            "by longest-suffix match unless ``zone`` is set "
+            "explicitly."
+        ),
         "ip": {
             "type": "string",
             "minLength": 1,
@@ -1889,16 +1880,11 @@ BIND9_RECORD_ADD_LLM_INSTRUCTIONS: dict[str, Any] = {
 BIND9_RECORD_REMOVE_PARAMETER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "fqdn": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": "\\S",
-            "description": (
-                "Fully-qualified domain name to remove, e.g. "
-                "``api.example.test``. Removes the A and AAAA rdatasets "
-                "at that name (CNAME / MX / TXT are out of scope)."
-            ),
-        },
+        "fqdn": dns_name_property(
+            "Fully-qualified domain name to remove, e.g. "
+            "``api.example.test``. Removes the A and AAAA rdatasets "
+            "at that name (CNAME / MX / TXT are out of scope)."
+        ),
         "zone": {
             "type": "string",
             "minLength": 1,
@@ -2015,19 +2001,14 @@ _DELETE_WARNING = (
 BIND9_RECORD_DELETE_PARAMETER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "fqdn": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": "\\S",
-            "description": (
-                "Fully-qualified domain name of the record to delete, e.g. "
-                "``api.example.test``. Trailing dot optional. The handler "
-                "resolves the owning zone from ``named-checkconf -p`` by "
-                "longest-suffix match unless ``zone`` is set explicitly; an "
-                "FQDN outside every writable zone is refused "
-                "``unmanaged_zone``."
-            ),
-        },
+        "fqdn": dns_name_property(
+            "Fully-qualified domain name of the record to delete, e.g. "
+            "``api.example.test``. Trailing dot optional. The handler "
+            "resolves the owning zone from ``named-checkconf -p`` by "
+            "longest-suffix match unless ``zone`` is set explicitly; an "
+            "FQDN outside every writable zone is refused "
+            "``unmanaged_zone``."
+        ),
         "type": {
             "type": "string",
             "enum": sorted(_WRITE_SUPPORTED_TYPES),
@@ -2175,7 +2156,7 @@ RECORD_OPS: tuple[Bind9Op, ...] = (
         handler_attr="bind9_record_get",
         summary="Resolve a record via ``dig @localhost`` -- A / AAAA / CNAME / MX / TXT.",
         description=(
-            "Runs ``dig @localhost <fqdn> <type> +noall +answer "
+            "Runs ``dig @localhost -q <fqdn> <type> +noall +answer "
             "+nocomments`` against the local resolver and parses the "
             "ANSWER section into one row per record value. ``type`` "
             "defaults to A; supported types are A / AAAA / CNAME / MX "
@@ -2233,6 +2214,7 @@ RECORD_OPS: tuple[Bind9Op, ...] = (
         tags=("write", "record", "delete", "destructive", "atomic-apply"),
         safety_level="destructive",
         requires_approval=True,
+        hard_to_undo="deletes",
         llm_instructions=BIND9_RECORD_REMOVE_LLM_INSTRUCTIONS,
     ),
     Bind9Op(
@@ -2257,6 +2239,7 @@ RECORD_OPS: tuple[Bind9Op, ...] = (
         tags=("write", "record", "delete", "destructive", "atomic-apply"),
         safety_level="destructive",
         requires_approval=True,
+        hard_to_undo="deletes",
         llm_instructions=BIND9_RECORD_DELETE_LLM_INSTRUCTIONS,
     ),
 )

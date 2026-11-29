@@ -27,6 +27,7 @@ from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import OperationRun, OperationRunOrigin, OperationRunStatus
 from meho_backplane.operations.operation_run import TERMINAL_STATUSES
+from tests._time_limits import wallclock_limit
 from tests.test_ui_operations import (
     _OP_ADMIN,
     _OP_OPERATOR,
@@ -117,8 +118,8 @@ def _run(client: TestClient, csrf: str, **form: str) -> Any:
 
 
 def _ask_until_ended(client: TestClient, run_id: str) -> str:
-    """GET the run view until it stops asking again (at most 10 seconds)."""
-    deadline = time.monotonic() + 10
+    """GET the run view until it stops asking again (at most ``wallclock_limit(10)`` seconds)."""
+    deadline = time.monotonic() + wallclock_limit(10)
     while True:
         body = client.get(f"/ui/operations/runs/{run_id}").text
         if "hx-trigger" not in body or time.monotonic() > deadline:

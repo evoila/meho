@@ -81,7 +81,7 @@ class PolicyApprovalOperation(BaseModel):
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    op_id: Annotated[str, Field(min_length=1, max_length=200)]
+    op_id: Annotated[str, Field(min_length=1)]
     approver: Annotated[str, Field(min_length=1, max_length=63)]
     preview: StrictBool = False
 

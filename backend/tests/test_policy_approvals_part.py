@@ -99,6 +99,20 @@ def test_a_valid_part_is_stored_with_only_the_keys_set() -> None:
     assert check_document(document, scope="install", install_document=document, ops=_KNOWN) == []
 
 
+def test_an_entry_can_name_a_registered_op_id_of_201_characters() -> None:
+    long_id = "vm." + "a" * 198
+    known = [
+        KnownOp(
+            coords=OpCoordinates("vmware-rest-9.0", "vm", long_id),
+            safety_level="dangerous",
+            shows_secret=False,
+            caller_address=False,
+        )
+    ]
+    document = _document(f"approvals:\n  operations:\n    - {{op_id: {long_id}, approver: Admin}}\n")
+    assert check_document(document, scope="install", install_document=document, ops=known) == []
+
+
 def test_the_order_of_the_operations_does_not_count() -> None:
     one = "    - {op_id: kb.create, approver: Admin}\n"
     two = "    - {op_id: kb.delete, approver: Admin}\n"

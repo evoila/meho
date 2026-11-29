@@ -32,11 +32,12 @@ Collect your own values before you start, and use them in their place.
 | Example | What it is | Where you get it |
 |---|---|---|
 | `meho.example.com` | The DNS name of MEHO | You choose it, in your own domain. Your DNS team makes the record in [Step 1.6](#16-the-dns-name). |
-| `meho` | The namespace, and the name of the Helm release | Keep `meho`, or choose another name. |
+| `meho` | The namespace | Keep `meho`, or choose another name and use it in every command. |
+| `meho` | The name of the Helm release | Keep `meho`. `values-vks.yaml` (Step 3.1) and the names in Steps 5 to 8 expect it. |
 | `registry.example.com/meho` | Your own image registry, only with no internet | Your registry admin. |
 | `192.0.2.20` | The address of Traefik | A free address from the Supervisor's load balancer range. Ask your vSphere admin. Or leave it out, and the Supervisor picks one ([Step 1.4](#14-traefik-the-way-in)). |
 | `vsan-default-storage-policy` | A storage class of the cluster | The list from `kubectl get storageclass` ([Step 1.5](#15-a-default-storage-class)). |
-| `tls.crt`, `tls.key` | The certificate for the DNS name, and its key | Your certificate team, or cert-manager ([Step 1.7](#17-the-certificate)). |
+| `tls.crt`, `tls.key` | The certificate for the DNS name, and its key | Your certificate team. With cert-manager, you need no files ([Step 1.7](#17-the-certificate)). |
 | `192.0.2.10` | A vCenter that MEHO manages | Your vSphere admin. |
 
 **Tools on your laptop:**
@@ -141,10 +142,17 @@ this one. A token that never ends is possible with a Secret of type
 legacy way.
 
 **When the token has ended**, commands fail with
-`the server has asked for the client to provide credentials`. Then run
-`unset KUBECONFIG`, so that you use the cluster admin's login again,
-and run the commands of this step again. They make a new file with a
-new token.
+`the server has asked for the client to provide credentials`. Then:
+
+1. The installer asks the cluster admin for a new login file.
+2. The cluster admin checks that their own login points to this VKS
+   cluster: `kubectl config current-context` and `kubectl cluster-info`.
+   Not the installer's file: `KUBECONFIG` must not point to it.
+3. The cluster admin runs the commands of this step again. They make a
+   new file with a new token. The admin gives it to the installer.
+4. The installer puts the new file in place of the old one, selects it
+   with `export KUBECONFIG=$PWD/meho-installer.kubeconfig`, and runs
+   the two check commands above again.
 
 ### 1.4 Traefik, the way in
 
@@ -245,19 +253,37 @@ First list the classes of your cluster:
 kubectl get storageclass
 ```
 
-The names come from the storage policies of your vSphere. Pick one
-from the list. If you are not sure which, ask your vSphere admin which
-policy is meant for this cluster. Then mark it as the default. Use its
-name in place of `vsan-default-storage-policy`:
+The names come from the storage policies of your vSphere. If you are
+not sure which class suits MEHO, ask your vSphere admin which policy is
+meant for this cluster. Then pick one of three cases:
 
-```bash
-kubectl patch storageclass vsan-default-storage-policy \
-  -p '{"metadata": {"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
-kubectl get storageclass
-```
+- **A class shows `(default)` after its name, and it suits MEHO:** use
+  it. Do nothing here.
+- **A class shows `(default)`, but MEHO needs another class:** do not
+  change the default. Other workloads of the cluster get their new
+  disks from it. Name MEHO's class in your own `values.yaml` of
+  Step 3.2:
 
-After the patch, the class shows `(default)` after its name.
-`Error from server (NotFound)` means the name is not in the list.
+    ```yaml
+    corePostgres:
+      persistence:
+        storageClass: vsan-default-storage-policy
+    coreVault:
+      persistence:
+        storageClass: vsan-default-storage-policy
+    ```
+
+- **No class shows `(default)`:** mark the class you picked as the
+  default. Use its name in place of `vsan-default-storage-policy`:
+
+    ```bash
+    kubectl patch storageclass vsan-default-storage-policy \
+      -p '{"metadata": {"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
+    kubectl get storageclass
+    ```
+
+    After the patch, the class shows `(default)` after its name.
+    `Error from server (NotFound)` means the name is not in the list.
 
 ### 1.6 The DNS name
 
@@ -279,13 +305,24 @@ server. `dig` works on Linux and macOS. Do not use `getent hosts` on
 macOS: it prints nothing there, even when the name exists.
 
 If your cluster runs ExternalDNS (a tool that makes DNS records by
-itself), it can make this record for you. Ask your cluster admin.
+itself), it can make this record for you. Ask your cluster admin. When
+ExternalDNS reads the names from Ingress objects, it sees MEHO's name
+only when Step 4 makes the Ingress. Then do not wait here: skip the
+`dig` check now, and run it right after Step 4.
 
 ### 1.7 The certificate
 
 MEHO needs a certificate for its DNS name, and the key of that
-certificate. Get them from your certificate team, or from cert-manager
-if your cluster runs it. Ask for:
+certificate.
+
+**With cert-manager** (a tool in the cluster that gets and renews
+certificates): cert-manager keeps the certificate in a Secret in the
+namespace `meho` and renews it there. Ask your cluster admin for the
+name of that Secret. Put that name in `ingress.tls.secretName` in your
+`values.yaml` (Step 3.2). Skip the rest of this step: make no files and
+no Secret. A copy of the Secret would not get the renewed certificate.
+
+**Without cert-manager**, get them from your certificate team. Ask for:
 
 - the DNS name of Step 1.6 in the certificate;
 - the certificate in PEM format (text that starts with
@@ -737,5 +774,5 @@ install is left.
 | `https://meho.example.com/ui/` shows an error 503 | Your `values-vks.yaml` is an old copy without the web console. Take it again (Step 3.1) and run `helm upgrade` with the same command as Step 4. |
 | `http://meho.example.com` answers with a page, not 404 | Your `values-vks.yaml` is an old copy without the HTTPS-only setting. Same fix. |
 | The worker nodes are rebuilt every few minutes | A firewall rule, for example in NSX, blocks the traffic from the workers to the control plane. Remove that rule. |
-| `the server has asked for the client to provide credentials` | The installer's token has ended after 8 hours. Run `unset KUBECONFIG`, then Step 1.3 again. |
+| `the server has asked for the client to provide credentials` | The installer's token has ended after 8 hours. Ask the cluster admin for a new login file, as at the end of Step 1.3. |
 | Your login to another MEHO is gone | You ran `meho login` without its own folder. Log in to that MEHO again. |

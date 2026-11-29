@@ -224,8 +224,14 @@ def _write(
     response: dict[str, Any],
     guidance: dict[str, Any],
     *tags: str,
+    deletes: bool,
+    cannot_be_undone: bool,
 ) -> AzureTypedOp:
-    """One ``caution`` write of the ``migrate`` group. It waits for approval."""
+    """One ``caution`` write of the ``migrate`` group. It waits for approval.
+
+    No write here runs the caller's code, turns off a safeguard or stops running
+    work; ``deletes`` and ``cannot_be_undone`` differ per write.
+    """
     return AzureTypedOp(
         op_id=op_id,
         handler_attr=handler_attr,
@@ -237,6 +243,12 @@ def _write(
         tags=(*_WRITE_TAGS, *tags),
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=deletes,
+        cannot_be_undone=cannot_be_undone,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=guidance,
     )
 
@@ -255,6 +267,8 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         _IMPORT_GUIDANCE,
         "import",
         "csv",
+        deletes=True,
+        cannot_be_undone=True,
     ),
     AzureTypedOp(
         op_id="azure.migrate.job.list",
@@ -271,6 +285,12 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         tags=(*_READ_TAGS, "job", "import"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=_JOB_LIST_GUIDANCE,
     ),
     _write(
@@ -283,6 +303,8 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         GROUP_RESPONSE,
         _GROUP_CREATE_GUIDANCE,
         "group",
+        deletes=False,
+        cannot_be_undone=False,
     ),
     _write(
         "azure.migrate.group.update",
@@ -294,6 +316,8 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         GROUP_RESPONSE,
         _GROUP_UPDATE_GUIDANCE,
         "group",
+        deletes=True,
+        cannot_be_undone=False,
     ),
     _write(
         "azure.migrate.assessment.create",
@@ -307,6 +331,8 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         _ASSESSMENT_GUIDANCE,
         "assessment",
         "cost",
+        deletes=False,
+        cannot_be_undone=False,
     ),
 )
 

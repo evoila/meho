@@ -204,8 +204,14 @@ def _op(
     tags: tuple[str, ...],
     guidance: dict[str, Any],
     safety_level: Literal["safe", "caution"] = "safe",
+    *,
+    effect: Literal["read", "change"],
 ) -> AzureTypedOp:
-    """One operation of this family, in group ``arc``. Only ``safe`` needs no approval."""
+    """One operation of this family, in group ``arc``. Only ``safe`` needs no approval.
+
+    No operation of this family deletes, overwrites, runs the caller's code, turns
+    off a safeguard or stops running work; only ``effect`` differs.
+    """
     return AzureTypedOp(
         op_id=op_id,
         handler_attr=op_id.removeprefix("azure.").replace(".", "_"),
@@ -217,6 +223,12 @@ def _op(
         tags=tags,
         safety_level=safety_level,
         requires_approval=safety_level != "safe",
+        effect=effect,
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=guidance,
     )
 
@@ -233,6 +245,7 @@ OPS: tuple[AzureTypedOp, ...] = (
         MACHINE_LIST_RESPONSE,
         (*_READ_TAGS, "arc", "hybrid", "machine"),
         _MACHINE_LIST,
+        effect="read",
     ),
     _op(
         "azure.arc.machine.show",
@@ -244,6 +257,7 @@ OPS: tuple[AzureTypedOp, ...] = (
         MACHINE_SHOW_RESPONSE,
         (*_READ_TAGS, "arc", "hybrid", "machine"),
         _MACHINE_SHOW,
+        effect="read",
     ),
     _op(
         "azure.patching.assessment.list",
@@ -255,6 +269,7 @@ OPS: tuple[AzureTypedOp, ...] = (
         ASSESSMENT_LIST_RESPONSE,
         (*_READ_TAGS, "patching", "update-manager", "resource-graph"),
         _ASSESSMENT_LIST,
+        effect="read",
     ),
     _op(
         "azure.patching.installation.list",
@@ -266,6 +281,7 @@ OPS: tuple[AzureTypedOp, ...] = (
         INSTALLATION_LIST_RESPONSE,
         (*_READ_TAGS, "patching", "update-manager", "resource-graph"),
         _INSTALLATION_LIST,
+        effect="read",
     ),
     _op(
         "azure.patching.assessment.start",
@@ -278,6 +294,7 @@ OPS: tuple[AzureTypedOp, ...] = (
         ("azure", "patching", "update-manager", "long-running"),
         _ASSESSMENT_START,
         safety_level="caution",
+        effect="change",
     ),
 )
 

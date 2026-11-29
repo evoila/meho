@@ -108,8 +108,10 @@ opaque string.
    handler (the operator-context Vault read).
 2. `_load_credentials(target, operator)` acquires the per-instance
    `asyncio.Lock` and checks the `_creds_cache` dict. The cache key is the
-   tenant-unique `(tenant_id, target.id)` pair from `target_cache_key`, so
-   two targets with the same name in different tenants never share a token.
+   tenant-unique `(tenant_id, target.id)` pair plus the secret reference,
+   from `target_secret_cache_key`, so two targets with the same name in
+   different tenants never share a token, and a call uses only the token
+   of the secret reference its target names.
 3. A cached token is handed to a caller only after that caller's own Vault
    read of the target's secret passed once in this process
    (`SecretReaders`). Otherwise the connector calls the loader with
@@ -318,6 +320,19 @@ already defines, so they keep their rules: a standing grant still covers
 them. The approval card of `argocd.app.set` and `argocd.appproject.update`
 shows the spec before and after. The card of `argocd.app.sync` shows its
 params (the generic params echo), so a person reads the revision.
+
+**A sync or a rollback that deletes (switch `CUSTOM_POLICY` on).** A
+call of `argocd.app.sync` or `argocd.app.rollback` with `prune` `true`
+deletes the resources that the revision no longer holds. With the switch
+on, such a call has a delete sign: it waits for a person, and no standing
+grant and no run approval covers it. `op_classes.py` registers the checks
+`sync_prunes` and `rollback_prunes` with `declare_delete_check`. They use
+the same test as the handler: `prune` is sent as `bool(value)`. The
+approval card says why the call waits, for example "This sync deletes the
+resources that are no longer in Git." A call with `prune` `false` or
+without `prune` keeps its rules. With the switch off, MEHO does not ask
+the checks. See
+[policy-classification.md](policy-classification.md).
 
 Writes go through the connector's `_write_json` helper (POST/PUT/DELETE,
 **not** retried — a side-effecting verb must not silently re-fire on a 5xx),

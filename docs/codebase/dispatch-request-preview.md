@@ -76,7 +76,12 @@ sees, so it stays off until a before-and-after measurement shows it helps.
     builder's plan as `proposed_effect`. `redacted_body` is `null`: the
     params are never copied. `params_digest` (a keyed digest of every param
     value) keeps `preview_hash` bound to the params.
-  - A credential-class op with no builder of its own stays `unavailable`.
+  - A credential-class op with no builder of its own stays `unavailable`,
+    unless it is destructive. A destructive credential write without a
+    safe preview of its own previews too. It shows the redacted params and
+    a `preview_hash`.
+  - The plan (`proposed_effect`) shows only when the safe preview builds
+    one.
   - Destructive and approval-gated ops give the same answer and the same
     hash as with the switch off.
   - The `preview_operation` tool text says the new rule (full and short
@@ -230,7 +235,9 @@ connector lists for the operation (`governed_subops_for`, the list behind
 `GET /api/v1/operations/governed-subops`), in `_preview_steps.py`. It
 skips plain `GET` / `HEAD` reads and runs the same decide-only gate on
 each other step, with the step gate's facts (`dangerous`, no
-`requires_approval`). A denied step makes the verdict `deny`; a step that
+`requires_approval`). A `GET` / `HEAD` step whose declared class writes
+or makes a credential is checked too (`writes_a_credential`), because
+the step gate makes it wait (`apply_step_policy`). A denied step makes the verdict `deny`; a step that
 would wait makes it `needs-approval`, and the reason names those steps.
 A step that is itself a multi-step operation with its own list is
 checked the same way, at every level, and each operation only once, so
@@ -249,7 +256,7 @@ surfaces stay `OPERATOR`-gated at the route / tool layer.
 |---|---|---|
 | `ok` | request (or synthetic preview) resolved | `method`, `resolved_path`, `query` (object/null), `redacted_body` (object/null), `source_kind`, `preview_hash` (#3197 — SHA-256 over the resolved-request projection; the caller presents it on a `destructive`-tier `call_operation` and the dispatcher recomputes + matches it before parking the approval), and — on a governed-tier synthetic preview whose builder populated — `proposed_effect` (#3312, the reused park-time effect block; unhashed, so it never perturbs the `preview_hash` binding). Every synthetic preview also carries `plan_shown` (#4028): `true` with `proposed_effect`, or `false` with a plain `plan_note` when the builder needs the target and declined (both unhashed). Plus the four governance fields below |
 | `error` | structured failure | `error` (`"<code>: …"`), `extras.error_code` (`unknown_op` / `unknown_connector` / `target_required` / `unqualified_target_version` / `target_connector_mismatch` / `invalid_params` / `invalid_op_schema` / `no_connector` / `ambiguous_connector` / `refused_before_approval` / `dispatch_error`) + per-code detail (`invalid_op_schema` carries `extras.missing_ref`, #3095; `unknown_op` carries `extras.connectors_with_op`, #4031). Every code except `unknown_op` / `unknown_connector` / `target_required` / `target_connector_mismatch` / `unqualified_target_version` also carries the four governance fields below |
-| `unavailable` | not an HTTP-ingested op **and** not previewable in a governed tier (destructive, or non-credential-class requires_approval — a credential-class op like `vault.kv.put` stays here so its secret params never surface) | `source_kind`, `extras.error_code=preview_unavailable`, `extras.reason=not_ingested`, plus the four governance fields below |
+| `unavailable` | not an HTTP-ingested op **and** not previewable in a governed tier (destructive, or non-credential-class requires_approval — a credential-class op like `vault.kv.put` stays here so its secret params never surface). With `PREVIEW_TYPED_WRITES` on, a destructive credential write previews with the redacted params and a `preview_hash`, and the plan shows only when the safe preview builds one | `source_kind`, `extras.error_code=preview_unavailable`, `extras.reason=not_ingested`, plus the four governance fields below |
 
 An ingested operation whose path names licences, with any HTTP method,
 answers `error` with `extras.error_code=license_read_off` and no
@@ -388,6 +395,17 @@ shows, plus one schema rule:
    `api_key`, ...) is masked (`_scrub_secret_param_keys`, the broadcast
    name check).
 3. The connector-boundary value-shape engine runs on the result.
+4. A parameter with a registered **card echo** (`register_card_param_echo`
+   in `_preview.py`) is shown by its echo, in place of the value of
+   steps 1-3. The `manifest` of `k8s.apply` is a list with one entry per
+   document, and each entry holds only the document's identity:
+   `{"kind": ..., "metadata": {"namespace": ..., "name": ...}}`
+   (`_k8s_apply_manifest_identities`). The identity is read from the top
+   of each parsed document, so the rest of the document is not walked; a
+   field that is not a text is left out. The identity texts pass the
+   shared hiding of the approval card, so a name that looks like a secret
+   is the marker. When the echo cannot be built, the value is
+   `***REDACTED***`.
 
 The `preview_hash` still binds every value: the envelope carries
 `params_digest`, the keyed params hash of the approval queue

@@ -126,8 +126,11 @@ __all__ = [
     "AUDIENCE_NOT_CONFIGURED_REMEDIATION",
     "clear_jwks_cache",
     "keycloak_readiness_probe",
+    "mark_token_checked",
+    "refuse_blocked_principal",
     "verify_jwt",
     "verify_jwt_for_audience",
+    "verify_jwt_platform_admin_way_back",
 ]
 
 #: HTTP timeout for both the OIDC discovery hit and the JWKS hit. Keep
@@ -1880,6 +1883,40 @@ def _operator_from_claims(claims: Any, raw_jwt: str, settings: Settings) -> Oper
         raise _http_401("invalid_token") from exc
 
 
+async def refuse_blocked_principal(operator: Operator, *, check_tenant: bool = True) -> None:
+    """Raise 403 ``principal_blocked`` when an admin blocked this login.
+
+    A block in every tenant always counts. A block in one tenant counts
+    only when the login works in that tenant: the tenant is chosen
+    (``tenant_chosen``) and *check_tenant* is set. So a person with
+    several tenants can still sign in and pick a tenant where no block
+    holds; the pick itself checks the tenant it moves to.
+
+    Raises 503 ``principal_block_check_unavailable`` when the block list
+    cannot be read: an unknown state never lets the request through.
+    """
+    from meho_backplane.auth.principal_block import (
+        PRINCIPAL_BLOCKED_MESSAGE,
+        PrincipalBlockUnavailableError,
+        is_principal_blocked,
+    )
+
+    try:
+        tenant_id = operator.tenant_id if check_tenant and operator.tenant_chosen else None
+        blocked = await is_principal_blocked(operator.sub, tenant_id)
+    except PrincipalBlockUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="principal_block_check_unavailable",
+        ) from exc
+    if blocked:
+        structlog.get_logger(__name__).info("principal_blocked_refused", sub=operator.sub)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"principal_blocked: {PRINCIPAL_BLOCKED_MESSAGE}",
+        )
+
+
 async def verify_jwt_for_audience(
     authorization: str | None,
     *,
@@ -1887,6 +1924,8 @@ async def verify_jwt_for_audience(
     requested_tenant: str | None = None,
     allow_unchosen: bool = False,
     allow_mcp_profile: bool = False,
+    check_tenant_block: bool = True,
+    platform_admin_own_way_back: bool = False,
 ) -> Operator:
     """Validate a Bearer token against an explicit ``aud`` claim value.
 
@@ -1944,6 +1983,18 @@ async def verify_jwt_for_audience(
     login's groups against the bindings of that tenant. Two group kinds
     give 401 ``multiple_bound_kinds``. With the switch off it does nothing.
 
+    Block list: after the tenant is chosen, a login that an admin blocked
+    (everywhere or in that tenant) gets 403 ``principal_blocked``
+    (:mod:`meho_backplane.auth.principal_block`). Without a chosen tenant,
+    only a block in every tenant counts. *check_tenant_block* off does the
+    same for a chosen tenant: only the console's tenant picker and switch
+    set it, because they do not work in the session's tenant.
+
+    Way back: *platform_admin_own_way_back* is for the unblock route only.
+    A login whose own token says platform admin is then not refused for a
+    block in the current tenant, so that person can remove it. A block in
+    every tenant always counts.
+
     Profile tokens (#6099): a token with the ``mcp_profile`` claim gets 403
     ``mcp_profile_scope_violation`` unless *allow_mcp_profile* is set. Only
     the MCP route sets it. So a new entrance refuses such a token unless it
@@ -1964,6 +2015,8 @@ async def verify_jwt_for_audience(
     operator = await select_current_tenant(
         operator, requested_tenant, allow_unchosen=allow_unchosen
     )
+    way_back = platform_admin_own_way_back and operator.platform_admin
+    await refuse_blocked_principal(operator, check_tenant=check_tenant_block and not way_back)
     # Imported here: the policy package imports ``meho_backplane.auth``.
     from meho_backplane.policy.bindings import BoundKindConflictError, bind_current_tenant
 
@@ -1982,6 +2035,19 @@ def header_value(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def mark_token_checked(operator: Operator) -> Operator:
+    """*operator* with :attr:`~Operator.token_checked` set.
+
+    Only the four token checks of a REST or MCP call use it:
+    :func:`verify_jwt`, :func:`verify_jwt_allow_unchosen`,
+    :func:`verify_jwt_platform_admin_way_back` and
+    :func:`~meho_backplane.mcp.auth.verify_mcp_jwt`. The shared step
+    :func:`verify_jwt_for_audience` does not: it also serves the web
+    console session and the scheduled agent run.
+    """
+    return operator.model_copy(update={"token_checked": True})
+
+
 async def verify_jwt_allow_unchosen(
     authorization: str | None = Header(default=None),
     meho_tenant: str | None = Header(default=None, alias=TENANT_HEADER, include_in_schema=False),
@@ -1993,12 +2059,13 @@ async def verify_jwt_allow_unchosen(
     with the person's tenants and do no tenant work.
     """
     settings = get_settings()
-    return await verify_jwt_for_audience(
+    operator = await verify_jwt_for_audience(
         authorization,
         expected_audience=settings.keycloak_audience,
         requested_tenant=header_value(meho_tenant),
         allow_unchosen=True,
     )
+    return mark_token_checked(operator)
 
 
 async def verify_jwt(
@@ -2030,11 +2097,33 @@ async def verify_jwt(
     :mod:`meho_backplane.auth.current_tenant` for the rules.
     """
     settings = get_settings()
-    return await verify_jwt_for_audience(
+    operator = await verify_jwt_for_audience(
         authorization,
         expected_audience=settings.keycloak_audience,
         requested_tenant=header_value(meho_tenant),
     )
+    return mark_token_checked(operator)
+
+
+async def verify_jwt_platform_admin_way_back(
+    authorization: str | None = Header(default=None),
+    meho_tenant: str | None = Header(default=None, alias=TENANT_HEADER, include_in_schema=False),
+) -> Operator:
+    """Like :func:`verify_jwt`, but a platform admin may pass a tenant block.
+
+    Only for the unblock route. A platform admin who an admin blocked in
+    the current tenant gets through the token check, so the route can
+    let that person remove their own block. A block in every tenant still
+    refuses the request.
+    """
+    settings = get_settings()
+    operator = await verify_jwt_for_audience(
+        authorization,
+        expected_audience=settings.keycloak_audience,
+        requested_tenant=header_value(meho_tenant),
+        platform_admin_own_way_back=True,
+    )
+    return mark_token_checked(operator)
 
 
 async def keycloak_readiness_probe() -> ProbeResult:

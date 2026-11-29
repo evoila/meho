@@ -24,7 +24,7 @@ Two people take part. They can be the same person.
 | **The cluster admin** | Admin of the whole VKS cluster. `kubectl vsphere login` gives this. | [Step 1](#step-1-what-the-cluster-admin-does-first) and part of [Step 2](#step-2-with-no-internet-your-own-registry) |
 | **You, the installer** | Admin of one namespace only | Steps 2 to 8 |
 
-**Plan for two admins.** A change of rights (for example adding a person to a group or giving a role) needs a second admin to approve it. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin).
+**Plan for a second platform admin.** An admin makes most changes of rights alone in the web console. A few changes in MEHO's own login realm need a platform admin other than you, and MEHO refuses some changes there completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin).
 
 The page uses these example values. Use your own in their place.
 
@@ -89,20 +89,31 @@ that user or group (`--user` or `--group` in place of
 
 This makes a kubeconfig file (a login file for `kubectl` and Helm) with a
 token that lasts 8 hours. Give the file to the installer in a safe way.
+The step writes the token only into a new file that only you can read
+(mode 600). If it cannot remove an old file of that name or make the new
+file, it writes nothing and says so.
 
 ```bash
-umask 077
-SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
-kubectl config view --minify --raw \
-  -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > cluster-ca.crt
-TOKEN=$(kubectl -n meho create token meho-installer --duration=8h)
-KC=meho-installer.kubeconfig
-kubectl config --kubeconfig=$KC set-cluster vks --server="$SERVER" \
-  --certificate-authority=cluster-ca.crt --embed-certs=true
-kubectl config --kubeconfig=$KC set-credentials meho-installer --token="$TOKEN"
-kubectl config --kubeconfig=$KC set-context meho --cluster=vks --user=meho-installer --namespace=meho
-kubectl config --kubeconfig=$KC use-context meho
-unset TOKEN; rm -f cluster-ca.crt
+{
+  umask 077
+  KC=meho-installer.kubeconfig
+  TOKEN=$(kubectl -n meho create token meho-installer --duration=8h)
+  if [ -z "$TOKEN" ]; then
+    echo 'No token came back. No login file was made.'
+  elif rm -f $KC && (set -C; printf 'apiVersion: v1\nkind: Config\nusers:\n- name: meho-installer\n  user:\n    token: %s\n' "$TOKEN" > $KC); then
+    SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+    kubectl config view --minify --raw \
+      -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > cluster-ca.crt
+    kubectl config --kubeconfig=$KC set-cluster vks --server="$SERVER" \
+      --certificate-authority=cluster-ca.crt --embed-certs=true
+    kubectl config --kubeconfig=$KC set-context meho --cluster=vks --user=meho-installer --namespace=meho
+    kubectl config --kubeconfig=$KC use-context meho
+    rm -f cluster-ca.crt
+  else
+    echo 'The login file could not be made new. Nothing was written.'
+  fi
+  unset TOKEN
+}
 ```
 
 Check the file:
@@ -261,9 +272,20 @@ image has one layer of about 240 MB, and a slow or cut connection stops
 the upload.
 
 ```bash
-read -rsp "Password of the push login: " PUSH_PASSWORD; echo
-printf '%s' "$PUSH_PASSWORD" | crane auth login registry.example.com -u <push user> --password-stdin
-unset PUSH_PASSWORD
+{
+  printf 'Password of the push login: '; IFS= read -rs PUSH_PASSWORD; echo
+  if [ -n "$PUSH_PASSWORD" ]; then
+    printf '%s' "$PUSH_PASSWORD" | crane auth login registry.example.com -u <push user> --password-stdin
+  else
+    echo 'No password was typed. No login was made.'
+  fi
+  unset PUSH_PASSWORD
+}
+```
+
+Then copy the images:
+
+```bash
 while read -r source path; do
   crane copy "$source" "registry.example.com/meho/$path"
 done < meho-chart/images.txt
@@ -299,12 +321,18 @@ may only pull. `read -rs` keeps the password out of the screen and out
 of your shell history.
 
 ```bash
-read -rsp "Password of the pull login: " PULL_PASSWORD; echo
-kubectl -n meho create secret docker-registry registry-pull \
-  --docker-server=registry.example.com \
-  --docker-username=<pull user> \
-  --docker-password="$PULL_PASSWORD"
-unset PULL_PASSWORD
+{
+  printf 'Password of the pull login: '; IFS= read -rs PULL_PASSWORD; echo
+  if [ -n "$PULL_PASSWORD" ]; then
+    printf '{"auths":{"registry.example.com":{"auth":"%s"}}}' \
+      "$(printf '%s:%s' '<pull user>' "$PULL_PASSWORD" | base64 | tr -d '\n')" \
+      | kubectl -n meho create secret generic registry-pull \
+          --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/dev/stdin
+  else
+    echo 'No password was typed. Nothing was made.'
+  fi
+  unset PULL_PASSWORD
+}
 ```
 
 You should see `secret/registry-pull created`.
@@ -374,6 +402,19 @@ networkPolicy:
 MEHO may reach only its own parts and DNS. List here every system MEHO
 must reach, for example the vCenter and NSX. Without a rule, MEHO cannot
 reach the vCenter it runs on.
+
+MEHO also refuses a target on a private address by default. The vCenter
+and NSX are usually on one. List their networks in
+`config.targetSsrfAllowlist`, separated by commas:
+
+```yaml
+config:
+  # List only the networks of the systems MEHO manages. Never 0.0.0.0/0.
+  targetSsrfAllowlist: "192.0.2.0/24"
+```
+
+The network rule above decides what the pod may reach. This list decides
+which addresses MEHO accepts as a target. A target needs both.
 
 ## Step 4: Install
 
@@ -504,10 +545,12 @@ Log in with the command line:
 meho login https://meho.example.com
 ```
 
-The command prints an address and a code. Open the address in a
-browser, enter the code and sign in as `admin` with its temporary
-password. Keycloak asks for a new password, a name and an email. Then
-you should see `Logged in to https://meho.example.com`.
+The command prints an address and a short code. Open the address on
+any device with a browser, enter the code and sign in as `admin` with
+its temporary password. Keycloak asks for a new password, a name and an
+email. No browser opens on the machine where the CLI runs, and nothing
+comes back to it from the browser: the CLI sees the login by itself.
+Then you should see `Logged in to https://meho.example.com`.
 
 !!! warning "`meho login` changes your default MEHO"
 
@@ -533,7 +576,7 @@ Logged in as <your email> (sub: ...)
   Vault: reachable, read OK (version=1)
   DB:    migrated, revision 0137
   Readiness: ready (keycloak, vault, db, broadcast, docs_backends ok)
-  Approvals: a second person must approve; decisions on someone else's instruction are refused; approval key configured
+  Approvals: you may approve your own changes (a change of rights only with a click in the web console; in MEHO's own login realm a change of rights needs a platform admin, one you sent with a token needs a second person who is a platform admin, and so does one that can change the approval sign-in, which never runs alone, also not for a platform admin); MEHO refuses a change that resets or sets the password of your own login; decisions on someone else's instruction are refused; approval key configured
   Features: all configured
   Connector packages: none
 ```

@@ -31,11 +31,13 @@ import asyncio
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 import respx
+from cryptography.fernet import Fernet
 from httpx import ASGITransport
 from sqlalchemy import func, select
 
@@ -43,19 +45,25 @@ import meho_backplane.operations.approval_queue as approval_queue_module
 import meho_backplane.operations.meta_tools as meta_tools_module
 from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
 from meho_backplane.api.v1.approvals import _view
+from meho_backplane.audit_query import AuditQueryFilters
+from meho_backplane.audit_query.query import query_audit
+from meho_backplane.auth.delegation import actor_delegation
 from meho_backplane.auth.jwt import clear_jwks_cache
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus, AuditLog
 from meho_backplane.main import app
-from meho_backplane.operations import dispatch, reset_dispatcher_caches
-from meho_backplane.operations._audit import policy_rule_var, work_ref_var
+from meho_backplane.operations import dispatch, grant_approval, reset_dispatcher_caches
+from meho_backplane.operations._audit import agent_session_id_var, policy_rule_var, work_ref_var
 from meho_backplane.operations._preview import _PREVIEW_BUILDERS, register_preview_builder
-from meho_backplane.operations._validate import compute_params_hash
+from meho_backplane.operations._validate import compute_audit_params_hash, compute_params_hash
 from meho_backplane.operations.approval_queue import (
     ApprovalResultState,
     IdempotencyKeyConflictError,
+    ResumeRequester,
+    SelfApprovalForbiddenError,
+    UnknownRequesterApprovalError,
     approval_result_state,
     approve_request,
     create_pending_request,
@@ -66,6 +74,9 @@ from meho_backplane.operations.approved_reveal import fetch_approved_reveal
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
 from meho_backplane.policy.stamp import RuleStamp
 from meho_backplane.settings import get_settings
+from meho_backplane.ui.auth import SESSION_COOKIE_NAME
+from meho_backplane.ui.auth.session_store import create_session, reset_fernet_cache_for_testing
+from meho_backplane.ui.templating import reset_templating_for_testing
 from tests.test_destructive_preview_binding import (
     _CONNECTOR_ID,
     _OP_ID,
@@ -767,6 +778,601 @@ async def test_view_preview_hash_is_none_for_non_destructive_row() -> None:
     assert view.result_state is None
 
 
+# ---------------------------------------------------------------------------
+# The same call from the same login, with no key (APPROVAL_SAME_CALL_REUSE)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def same_call_reuse_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("APPROVAL_SAME_CALL_REUSE", "true")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+async def _park_same_call(
+    *,
+    sub: str = "op-requester",
+    tenant_id: uuid.UUID = _TENANT,
+    key: str | None = None,
+    params: dict[str, Any] | None = None,
+    target_id: uuid.UUID | None = None,
+    preview_hash: str | None = None,
+    run_id: uuid.UUID | None = None,
+    resume_parent: dict[str, Any] | None = None,
+    op_id: str = "POST:/vms",
+    connector_id: str = "gh-rest-3",
+    reveal_secret: bool = False,
+    requester: ResumeRequester | None = None,
+) -> ApprovalRequest:
+    operator = _operator(sub=sub).model_copy(update={"tenant_id": tenant_id})
+    call_params = params if params is not None else {"name": "web-01"}
+    target = SimpleNamespace(id=target_id) if target_id is not None else None
+    async with get_sessionmaker()() as s:
+        request = await create_pending_request(
+            s,
+            operator=operator,
+            connector_id=connector_id,
+            op_id=op_id,
+            target=target,
+            params=call_params,
+            params_hash=compute_params_hash(call_params),
+            idempotency_key=key,
+            preview_hash=preview_hash,
+            run_id=run_id,
+            resume_parent=resume_parent,
+            reveal_secret=reveal_secret,
+            requester=requester,
+            proposed_effect={"safety_level": "caution"},
+        )
+        await s.commit()
+    return request
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_same_call_without_a_key_gets_the_waiting_request() -> None:
+    a = await _park_same_call()
+    b = await _park_same_call()
+    assert b.id == a.id
+    assert getattr(b, "_reused", False) is True
+    assert await _approval_row_count() == 1
+    assert await _request_audit_count() == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_same_call_with_another_key_gets_the_waiting_request() -> None:
+    a = await _park_same_call(key="key-a")
+    b = await _park_same_call(key="key-b")
+    assert b.id == a.id
+    assert await _approval_row_count() == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_a_retry_with_the_second_key_gets_the_request_after_approval() -> None:
+    a = await _park_same_call(key="key-a")
+    b = await _park_same_call(key="key-b")
+    assert b.id == a.id
+    async with get_sessionmaker()() as s:
+        await approve_request(s, a.id, operator=_operator(sub="op-approver"))
+        await s.commit()
+
+    retry_b = await _park_same_call(key="key-b")
+    retry_a = await _park_same_call(key="key-a")
+
+    assert retry_b.id == a.id
+    assert getattr(retry_b, "_reused", False) is True
+    assert retry_a.id == a.id
+    assert await _approval_row_count() == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_the_second_key_still_refuses_a_different_call() -> None:
+    a = await _park_same_call(key="key-a")
+    await _park_same_call(key="key-b")
+    with pytest.raises(IdempotencyKeyConflictError) as exc:
+        await _park_same_call(key="key-b", params={"name": "web-02"})
+    assert exc.value.request_id == a.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_the_second_key_of_another_login_gets_its_own_request() -> None:
+    a = await _park_same_call(sub="login-a", key="key-a")
+    await _park_same_call(sub="login-a", key="key-b")
+    other = await _park_same_call(sub="login-b", key="key-b")
+    assert other.id != a.id
+    assert getattr(other, "_reused", False) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"run_id": uuid.UUID("00000000-0000-0000-0000-000000006797")},
+        {"resume_parent": {"op_id": "composite.op", "params": {}}},
+    ],
+)
+async def test_a_direct_call_never_gets_a_stored_run_or_multi_step_request(
+    stored: dict[str, Any],
+) -> None:
+    first = await _park_same_call(**stored)
+    direct = await _park_same_call()
+    assert direct.id != first.id
+    assert getattr(direct, "_reused", False) is False
+    assert await _approval_row_count() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"params": {"name": "web-02"}},
+        {"target_id": uuid.UUID("00000000-0000-0000-0000-000000006794")},
+        {"preview_hash": "sha256:other"},
+    ],
+)
+async def test_a_different_call_gets_its_own_request(change: dict[str, Any]) -> None:
+    a = await _park_same_call()
+    b = await _park_same_call(**change)
+    assert b.id != a.id
+    assert await _approval_row_count() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_a_different_work_ref_gets_its_own_request() -> None:
+    token = work_ref_var.set("gh:example/repo#1")
+    try:
+        a = await _park_same_call()
+    finally:
+        work_ref_var.reset(token)
+    token = work_ref_var.set("gh:example/repo#2")
+    try:
+        b = await _park_same_call()
+    finally:
+        work_ref_var.reset(token)
+    assert b.id != a.id
+    assert await _approval_row_count() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_another_login_in_the_same_tenant_gets_its_own_request() -> None:
+    a = await _park_same_call(sub="login-a")
+    b = await _park_same_call(sub="login-b")
+    assert b.id != a.id
+    assert getattr(b, "_reused", False) is False
+    assert await _approval_row_count() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_another_tenant_gets_its_own_request() -> None:
+    other_tenant = uuid.UUID("00000000-0000-0000-0000-000000006795")
+    a = await _park_same_call()
+    b = await _park_same_call(tenant_id=other_tenant)
+    assert b.id != a.id
+    assert await _approval_row_count() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+@pytest.mark.parametrize("closing", ["rejected", "withdrawn", "expired", "overdue", "approved"])
+async def test_a_request_that_no_longer_waits_is_not_reused(
+    closing: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = await _park_same_call()
+    async with get_sessionmaker()() as s:
+        if closing == "rejected":
+            await reject_request(s, first.id, operator=_operator(sub="op-approver"), reason="no")
+        elif closing == "withdrawn":
+            await approval_queue_module.withdraw_request(
+                s, first.id, operator=_operator(sub="op-requester")
+            )
+        elif closing == "approved":
+            await approve_request(s, first.id, operator=_operator(sub="op-approver"))
+        elif closing == "expired":
+            row = await s.get(ApprovalRequest, first.id)
+            assert row is not None
+            row.status = ApprovalRequestStatus.EXPIRED.value
+        await s.commit()
+    if closing == "overdue":
+        assert first.expires_at is not None
+        late = first.expires_at + timedelta(seconds=1)
+        monkeypatch.setattr(approval_queue_module, "_now", lambda: late)
+
+    second = await _park_same_call()
+
+    assert second.id != first.id
+    assert getattr(second, "_reused", False) is False
+    assert await _approval_row_count() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_a_call_in_an_agent_run_or_a_multi_step_step_parks_again() -> None:
+    first = await _park_same_call()
+    in_run = await _park_same_call(run_id=uuid.uuid4())
+    step = await _park_same_call(resume_parent={"op_id": "composite.op", "params": {}})
+    assert len({first.id, in_run.id, step.id}) == 3
+    assert await _approval_row_count() == 3
+
+
+def _person_behind(sub: str) -> list[dict[str, Any]]:
+    return [{"sub": sub, "name": None, "why": "agent_owner"}]
+
+
+async def _park_machine_call(
+    monkeypatch: pytest.MonkeyPatch, people_behind: list[dict[str, Any]]
+) -> ApprovalRequest:
+    """Park the same call of one agent login, with *people_behind* behind it."""
+
+    async def _find(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        return people_behind
+
+    monkeypatch.setattr(approval_queue_module, "find_people_behind", _find)
+    operator = _operator(sub="agent-login", principal_kind=PrincipalKind.AGENT)
+    call_params = {"name": "web-01"}
+    async with get_sessionmaker()() as s:
+        request = await create_pending_request(
+            s,
+            operator=operator,
+            connector_id="gh-rest-3",
+            op_id="POST:/vms",
+            target=None,
+            params=call_params,
+            params_hash=compute_params_hash(call_params),
+            proposed_effect={"safety_level": "caution"},
+        )
+        await s.commit()
+    return request
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_a_call_with_other_people_behind_the_login_gets_its_own_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = await _park_machine_call(monkeypatch, _person_behind("person-a"))
+    second = await _park_machine_call(monkeypatch, _person_behind("person-b"))
+
+    assert second.id != first.id
+    assert getattr(second, "_reused", False) is False
+    assert await _approval_row_count() == 2
+    async with get_sessionmaker()() as s:
+        with pytest.raises(SelfApprovalForbiddenError):
+            await approve_request(s, second.id, operator=_operator(sub="person-b"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_a_call_with_the_same_people_behind_the_login_gets_the_waiting_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = await _park_machine_call(monkeypatch, _person_behind("Person-A"))
+    second = await _park_machine_call(monkeypatch, _person_behind("person-a"))
+
+    assert second.id == first.id
+    assert getattr(second, "_reused", False) is True
+    assert await _approval_row_count() == 1
+
+
+async def _park_as_kind(monkeypatch: pytest.MonkeyPatch, kind: PrincipalKind) -> ApprovalRequest:
+    """Park the same call of one login id, signed in as *kind*.
+
+    A person has no people behind (``None``). An agent login has nobody known
+    behind it (``[]``).
+    """
+
+    async def _find(*_args: Any, **kwargs: Any) -> list[dict[str, Any]] | None:
+        return None if kwargs["kind"] == PrincipalKind.USER.value else []
+
+    monkeypatch.setattr(approval_queue_module, "find_people_behind", _find)
+    operator = _operator(sub="shared-login", principal_kind=kind)
+    call_params = {"name": "web-01"}
+    async with get_sessionmaker()() as s:
+        request = await create_pending_request(
+            s,
+            operator=operator,
+            connector_id="gh-rest-3",
+            op_id="POST:/vms",
+            target=None,
+            params=call_params,
+            params_hash=compute_params_hash(call_params),
+            proposed_effect={"safety_level": "caution"},
+        )
+        await s.commit()
+    return request
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_the_same_login_as_another_kind_gets_its_own_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    as_person = await _park_as_kind(monkeypatch, PrincipalKind.USER)
+    as_agent = await _park_as_kind(monkeypatch, PrincipalKind.AGENT)
+
+    assert as_agent.id != as_person.id
+    assert getattr(as_agent, "_reused", False) is False
+    assert as_agent.principal_kind == PrincipalKind.AGENT.value
+    assert await _approval_row_count() == 2
+    async with get_sessionmaker()() as s:
+        with pytest.raises(UnknownRequesterApprovalError):
+            await approve_request(s, as_agent.id, operator=_operator(sub="other-person"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+@pytest.mark.parametrize("kind", [PrincipalKind.USER, PrincipalKind.AGENT])
+async def test_the_same_login_as_the_same_kind_gets_the_waiting_request(
+    monkeypatch: pytest.MonkeyPatch, kind: PrincipalKind
+) -> None:
+    first = await _park_as_kind(monkeypatch, kind)
+    second = await _park_as_kind(monkeypatch, kind)
+
+    assert second.id == first.id
+    assert getattr(second, "_reused", False) is True
+    assert await _approval_row_count() == 1
+
+
+@pytest.mark.asyncio
+async def test_same_call_without_a_key_parks_again_with_the_switch_off() -> None:
+    a = await _park_same_call()
+    b = await _park_same_call()
+    assert a.id != b.id
+    assert await _approval_row_count() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"reveal_secret": True},
+        {"op_id": "POST:/vms/other"},
+        {"connector_id": "gh-rest-4"},
+    ],
+)
+async def test_the_same_params_with_another_choice_or_operation_get_their_own_request(
+    change: dict[str, Any],
+) -> None:
+    a = await _park_same_call()
+    b = await _park_same_call(**change)
+    assert b.id != a.id
+    assert getattr(b, "_reused", False) is False
+    assert await _approval_row_count() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_a_rerun_for_an_earlier_requester_gets_its_own_request() -> None:
+    a = await _park_same_call()
+    rerun = await _park_same_call(
+        requester=ResumeRequester(sub="op-requester", act=None, name=None)
+    )
+    assert rerun.id != a.id
+    assert getattr(rerun, "_reused", False) is False
+    assert await _approval_row_count() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_the_second_key_of_the_same_login_in_another_tenant_gets_its_own_request() -> None:
+    other_tenant = uuid.UUID("00000000-0000-0000-0000-000000006796")
+    a = await _park_same_call(key="key-a")
+    assert (await _park_same_call(key="key-b")).id == a.id
+
+    other = await _park_same_call(tenant_id=other_tenant, key="key-b")
+
+    assert other.id != a.id
+    assert other.tenant_id == other_tenant
+    assert getattr(other, "_reused", False) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_the_second_key_does_not_get_a_rejected_request() -> None:
+    a = await _park_same_call(key="key-a")
+    assert (await _park_same_call(key="key-b")).id == a.id
+    async with get_sessionmaker()() as s:
+        await reject_request(s, a.id, operator=_operator(sub="op-approver"), reason="no")
+        await s.commit()
+
+    retry_b = await _park_same_call(key="key-b")
+
+    assert retry_b.id != a.id
+    assert retry_b.status == ApprovalRequestStatus.PENDING.value
+    assert getattr(retry_b, "_reused", False) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_a_call_that_gets_the_waiting_request_writes_its_own_audit_row(
+    embedding: list[float],
+) -> None:
+    _register_recording_connector()
+    register_preview_builder(_OP_ID, _blast_radius_builder)
+    await _seed_target(name="gh-prod")
+    await _insert_destructive_descriptor(embedding=embedding)
+    requester = _operator(sub="op-requester")
+    args = {"connector_id": _CONNECTOR_ID, "op_id": _OP_ID, "target": "gh-prod", "params": _PARAMS}
+    preview = await preview_operation(requester, args)
+    bound = {**args, "preview_hash": preview["preview_hash"]}
+    first_session, second_session = uuid.uuid4(), uuid.uuid4()
+
+    token = agent_session_id_var.set(first_session)
+    try:
+        first = await call_operation(requester, bound)
+    finally:
+        agent_session_id_var.reset(token)
+    token = agent_session_id_var.set(second_session)
+    try:
+        second = await call_operation(requester, bound)
+    finally:
+        agent_session_id_var.reset(token)
+
+    request_id = first["extras"]["approval_request_id"]
+    assert second["extras"]["approval_request_id"] == request_id
+    assert second["extras"]["approval_request_reused"] is True
+    async with get_sessionmaker()() as s:
+        rows = (
+            (
+                await s.execute(
+                    select(AuditLog)
+                    .where(AuditLog.method == "APPROVAL")
+                    .order_by(AuditLog.occurred_at)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert [row.path for row in rows] == ["approval.request", "approval.reuse"]
+    request_row, reuse_row = rows
+    assert first["audit_id"] == str(request_row.id)
+    assert second["audit_id"] == str(reuse_row.id)
+    assert reuse_row.payload["approval_request_id"] == request_id
+    assert reuse_row.payload["params_hash"] == compute_audit_params_hash(_PARAMS)
+    assert "request_state" not in reuse_row.payload
+    assert request_row.agent_session_id == first_session
+    assert reuse_row.agent_session_id == second_session
+    assert reuse_row.parent_audit_id == request_row.id
+    assert reuse_row.status_code == 202
+    assert await _approval_row_count() == 1
+
+
+@pytest.fixture
+def console_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("UI_SESSION_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("UI_KEYCLOAK_CLIENT_ID", "meho-web")
+    monkeypatch.setenv("UI_KEYCLOAK_CLIENT_SECRET", "test-client-secret")
+    get_settings.cache_clear()
+    reset_fernet_cache_for_testing()
+    reset_templating_for_testing()
+    yield
+    get_settings.cache_clear()
+    reset_fernet_cache_for_testing()
+    reset_templating_for_testing()
+
+
+async def _drawer_html(audit_id: str) -> str:
+    """The console drawer ``/ui/audit/show/{id}`` of one audit row, as an operator."""
+    key = make_rsa_keypair("kid-drawer")
+    async with get_sessionmaker()() as s, s.begin():
+        web_session = await create_session(
+            s,
+            operator_sub="op-viewer",
+            tenant_id=_TENANT,
+            access_token=mint_token(
+                key,
+                sub="op-viewer",
+                tenant_role=TenantRole.OPERATOR.value,
+                tenant_id=str(_TENANT),
+            ),
+            refresh_token="refresh-token",
+            lifetime=timedelta(hours=1),
+        )
+    with respx.mock(assert_all_called=False) as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="https://testserver",
+            cookies={SESSION_COOKIE_NAME: str(web_session.id)},
+        ) as ac:
+            response = await ac.get(f"/ui/audit/show/{audit_id}", follow_redirects=False)
+    assert response.status_code == 200, response.text
+    return response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on", "console_env")
+@pytest.mark.parametrize(("first_key", "second_key"), [(None, None), ("first-key", "second-key")])
+async def test_the_drawer_of_a_same_call_row_says_it_got_the_waiting_request(
+    embedding: list[float], first_key: str | None, second_key: str | None
+) -> None:
+    """The drawer of a same-call row says the call got the waiting request, not "ran"."""
+    _register_recording_connector()
+    register_preview_builder(_OP_ID, _blast_radius_builder)
+    await _seed_target(name="gh-prod")
+    await _insert_destructive_descriptor(embedding=embedding)
+    requester = _operator(sub="op-requester")
+    args = {"connector_id": _CONNECTOR_ID, "op_id": _OP_ID, "target": "gh-prod", "params": _PARAMS}
+    preview = await preview_operation(requester, args)
+    bound = {**args, "preview_hash": preview["preview_hash"]}
+
+    first = await call_operation(requester, {**bound, "idempotency_key": first_key})
+    second = await call_operation(requester, {**bound, "idempotency_key": second_key})
+
+    assert second["extras"]["approval_request_id"] == first["extras"]["approval_request_id"]
+    rows = await _approval_audit_rows()
+    assert [row.path for row in rows] == ["approval.request", "approval.reuse"]
+    assert "request_state" not in rows[1].payload
+    body = await _drawer_html(second["audit_id"])
+    assert "Awaiting approval" in body
+    assert "badge-warning" in body
+    assert (
+        "asked again for Destroy a VM. on gh-prod. At that time the same call was waiting for "
+        "approval, and this call got that request."
+    ) in body
+    assert " ran " not in body
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_a_late_retry_that_gets_another_waiting_request_sends_the_old_expiry(
+    embedding: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Key A passes its deadline, key B makes B, a retry with key A expires A and gets B."""
+    _register_recording_connector()
+    register_preview_builder(_OP_ID, _blast_radius_builder)
+    await _seed_target(name="gh-prod")
+    await _insert_destructive_descriptor(embedding=embedding)
+    recorded: list[tuple[str, uuid.UUID]] = []
+
+    async def _record(**kwargs: Any) -> None:
+        recorded.append((kwargs["decision"], kwargs["request"].id))
+
+    monkeypatch.setattr(approval_queue_module, "record_approval_step_event", _record)
+
+    requester = _operator(sub="op-requester")
+    args = {"connector_id": _CONNECTOR_ID, "op_id": _OP_ID, "target": "gh-prod", "params": _PARAMS}
+    preview = await preview_operation(requester, args)
+    bound = {**args, "preview_hash": preview["preview_hash"]}
+    first = await call_operation(requester, {**bound, "idempotency_key": "key-a"})
+    first_id = uuid.UUID(first["extras"]["approval_request_id"])
+
+    async with get_sessionmaker()() as s:
+        row = await s.get(ApprovalRequest, first_id)
+        assert row is not None and row.expires_at is not None
+        late = row.expires_at + timedelta(seconds=1)
+    monkeypatch.setattr(approval_queue_module, "_now", lambda: late)
+
+    second = await call_operation(requester, {**bound, "idempotency_key": "key-b"})
+    second_id = uuid.UUID(second["extras"]["approval_request_id"])
+    assert second_id != first_id
+
+    retry = await call_operation(requester, {**bound, "idempotency_key": "key-a"})
+    assert retry["status"] == "awaiting_approval", retry
+    assert uuid.UUID(retry["extras"]["approval_request_id"]) == second_id
+    assert retry["extras"]["approval_request_reused"] is True
+    assert recorded == [
+        ("pending", first_id),
+        ("pending", second_id),
+        ("expired", first_id),
+    ]
+    async with get_sessionmaker()() as s:
+        expired = await s.get(ApprovalRequest, first_id)
+        assert expired is not None
+        assert expired.status == ApprovalRequestStatus.EXPIRED.value
+
+
 @pytest.mark.asyncio
 async def test_retry_of_an_approved_request_says_it_is_approved(embedding: list[float]) -> None:
     """Approved, not yet run: the retry gets the same request and a true text."""
@@ -797,6 +1403,144 @@ async def test_retry_of_an_approved_request_says_it_is_approved(embedding: list[
     )
     assert await _approval_row_count() == 1
     assert connector.calls == []
+
+
+_GUIDE_LINK = (
+    "https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/"
+    "#changes-of-rights-need-another-admin"
+)
+#: The whole rights note, word for word: who must approve the change and why,
+#: then the two parts that stay true after an approval.
+_FULL_NOTE = (
+    "A platform admin must approve this change. It is in MEHO's own login realm, in "
+    "`master` or in the target's admin realm, or MEHO could not make sure that it is not. "
+    "You can approve it yourself only if you are a platform admin and asked for it in the "
+    f"web console. MEHO found no other admin in this tenant. See {_GUIDE_LINK}"
+)
+_WAITING_ERROR = f"awaiting_approval: {_OP_ID!r} requires approval before execution. {_FULL_NOTE}"
+
+
+def _only_admin_is_requester(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the test op a change of rights in MEHO's own login realm.
+
+    The tenant's only admin is the requester. The op is registered like a
+    Keycloak write; its card has no realm fact, which counts as the login realm.
+    """
+    from meho_backplane.auth import tenant_admins
+
+    async def _read(*_args: object) -> frozenset[str] | None:
+        return frozenset({"op-requester"})
+
+    monkeypatch.setattr(grant_approval, "_RIGHTS_CHANGE_OPS", {_OP_ID})
+    monkeypatch.setattr(grant_approval, "_GRANT_OPS", {_OP_ID: grant_approval._GrantOp((), ())})
+    monkeypatch.setattr(tenant_admins, "_read", _read)
+
+
+@pytest.mark.asyncio
+async def test_retry_of_an_approved_rights_change_keeps_only_the_true_part_of_the_note(
+    monkeypatch: pytest.MonkeyPatch, embedding: list[float]
+) -> None:
+    """One admin, change of rights: waiting has the full note, approved only its true part."""
+    _only_admin_is_requester(monkeypatch)
+    _register_recording_connector()
+    register_preview_builder(_OP_ID, _blast_radius_builder)
+    await _seed_target(name="gh-prod")
+    await _insert_destructive_descriptor(embedding=embedding)
+
+    requester = _operator(sub="op-requester")
+    args = {"connector_id": _CONNECTOR_ID, "op_id": _OP_ID, "target": "gh-prod", "params": _PARAMS}
+    preview = await preview_operation(requester, args)
+    bound = {**args, "preview_hash": preview["preview_hash"], "idempotency_key": _KEY}
+    first = await call_operation(requester, bound)
+    request_id = first["extras"]["approval_request_id"]
+    assert first["extras"]["approval_note"] == _FULL_NOTE
+    assert first["error"] == _WAITING_ERROR
+
+    approver = _operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN, "web_session": True, "platform_admin": True}
+    )
+    async with get_sessionmaker()() as s:
+        await approve_request(s, uuid.UUID(request_id), operator=approver, params=None)
+        await s.commit()
+
+    retry = await call_operation(requester, bound)
+    assert retry["status"] == "awaiting_approval", retry
+    assert retry["extras"]["approval_request_id"] == request_id
+    note = retry["extras"]["approval_note"]
+    assert note == f"MEHO found no other admin in this tenant. See {_GUIDE_LINK}"
+    assert retry["error"] == (
+        f"awaiting_approval: the approval request {request_id} is already approved. "
+        f"MEHO found no other admin in this tenant. See {_GUIDE_LINK}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_retry_of_an_approved_request_whose_run_failed_says_it_is_approved(
+    monkeypatch: pytest.MonkeyPatch, embedding: list[float]
+) -> None:
+    """The approved run failed: the retry gets the same request, no new row, no new run."""
+    connector = _register_recording_connector()
+    register_preview_builder(_OP_ID, _blast_radius_builder)
+    await _seed_target(name="gh-prod")
+    await _insert_destructive_descriptor(embedding=embedding)
+
+    requester = _operator(sub="op-requester")
+    args = {"connector_id": _CONNECTOR_ID, "op_id": _OP_ID, "target": "gh-prod", "params": _PARAMS}
+    preview = await preview_operation(requester, args)
+    bound = {**args, "preview_hash": preview["preview_hash"], "idempotency_key": _KEY}
+    first = await call_operation(requester, bound)
+    request_id = first["extras"]["approval_request_id"]
+
+    approver = _operator(sub="op-approver").model_copy(update={"self_approver": True})
+    async with get_sessionmaker()() as s:
+        await approve_request(s, uuid.UUID(request_id), operator=approver, params=None)
+        await s.commit()
+
+    async def _failed_run(
+        _operator: Any, _arguments: dict[str, Any], **_kwargs: Any
+    ) -> dict[str, Any]:
+        return {"status": "error", "op_id": _OP_ID, "error": "upstream 500"}
+
+    monkeypatch.setattr(meta_tools_module, "call_operation_with_approval", _failed_run)
+    await _resume_approved_or_already_resumed(
+        operator=requester,
+        call_arguments=args,
+        awaiting_envelope={"op_id": _OP_ID, "extras": {}},
+        approval_request_id=uuid.UUID(request_id),
+    )
+
+    retry = await call_operation(requester, bound)
+    assert retry["status"] == "awaiting_approval", retry
+    assert retry["extras"]["approval_request_id"] == request_id
+    assert retry["extras"]["approval_request_reused"] is True
+    assert retry["error"] == (
+        f"awaiting_approval: the approval request {request_id} is already approved"
+    )
+    assert await _approval_row_count() == 1
+    assert connector.calls == []
+
+
+@pytest.mark.asyncio
+async def test_retry_of_a_waiting_rights_change_keeps_the_login_realm_note(
+    monkeypatch: pytest.MonkeyPatch, embedding: list[float]
+) -> None:
+    _only_admin_is_requester(monkeypatch)
+    _register_recording_connector()
+    register_preview_builder(_OP_ID, _blast_radius_builder)
+    await _seed_target(name="gh-prod")
+    await _insert_destructive_descriptor(embedding=embedding)
+
+    requester = _operator(sub="op-requester")
+    args = {"connector_id": _CONNECTOR_ID, "op_id": _OP_ID, "target": "gh-prod", "params": _PARAMS}
+    preview = await preview_operation(requester, args)
+    bound = {**args, "preview_hash": preview["preview_hash"], "idempotency_key": _KEY}
+    first = await call_operation(requester, bound)
+    retry = await call_operation(requester, bound)
+    assert retry["extras"]["approval_request_reused"] is True
+    for answer in (first, retry):
+        assert answer["extras"]["approval_note"] == _FULL_NOTE
+        assert answer["error"] == _WAITING_ERROR
+    assert await _approval_row_count() == 1
 
 
 #: The reads of the secret value, made by :func:`_counting_read`.
@@ -853,3 +1597,336 @@ async def test_retry_of_an_approved_secret_request_says_only_it_is_approved(
     assert fetched.status == "ok", fetched.error
     assert reveal_helpers.SECRET_VALUE in fetched.model_dump_json()
     assert len(_secret_reads) == 1
+
+
+# ---------------------------------------------------------------------------
+# A retry with the same key writes its own audit row (APPROVAL_RETRY_OWN_AUDIT_ROW)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def retry_own_row_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("APPROVAL_RETRY_OWN_AUDIT_ROW", "true")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+async def _approval_audit_rows() -> list[AuditLog]:
+    async with get_sessionmaker()() as s:
+        return list(
+            (
+                await s.execute(
+                    select(AuditLog)
+                    .where(AuditLog.method == "APPROVAL")
+                    .order_by(AuditLog.occurred_at)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+async def _call_twice_with_one_key(
+    embedding: list[float], monkeypatch: pytest.MonkeyPatch
+) -> tuple[dict[str, Any], dict[str, Any], list[str], tuple[uuid.UUID, uuid.UUID]]:
+    _register_recording_connector()
+    register_preview_builder(_OP_ID, _blast_radius_builder)
+    await _seed_target(name="gh-prod")
+    await _insert_destructive_descriptor(embedding=embedding)
+    events: list[str] = []
+
+    async def _record(**kwargs: Any) -> None:
+        events.append(kwargs["decision"])
+
+    monkeypatch.setattr(approval_queue_module, "record_approval_step_event", _record)
+    requester = _operator(sub="op-requester")
+    args = {"connector_id": _CONNECTOR_ID, "op_id": _OP_ID, "target": "gh-prod", "params": _PARAMS}
+    preview = await preview_operation(requester, args)
+    bound = {**args, "preview_hash": preview["preview_hash"], "idempotency_key": "retry-key"}
+    sessions = (uuid.uuid4(), uuid.uuid4())
+    answers = []
+    for session_id in sessions:
+        token = agent_session_id_var.set(session_id)
+        try:
+            answers.append(await call_operation(requester, bound))
+        finally:
+            agent_session_id_var.reset(token)
+    return answers[0], answers[1], events, sessions
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("retry_own_row_on")
+async def test_a_retry_with_the_same_key_writes_its_own_audit_row(
+    embedding: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second, events, (first_session, second_session) = await _call_twice_with_one_key(
+        embedding, monkeypatch
+    )
+
+    request_id = first["extras"]["approval_request_id"]
+    assert second["extras"]["approval_request_id"] == request_id
+    assert second["extras"]["approval_request_reused"] is True
+    rows = await _approval_audit_rows()
+    assert [row.path for row in rows] == ["approval.request", "approval.reuse"]
+    request_row, reuse_row = rows
+    assert first["audit_id"] == str(request_row.id)
+    assert second["audit_id"] == str(reuse_row.id)
+    assert reuse_row.payload["approval_request_id"] == request_id
+    assert reuse_row.payload["params_hash"] == compute_audit_params_hash(_PARAMS)
+    assert reuse_row.payload["request_state"] == "waiting"
+    assert reuse_row.status_code == 202
+    assert reuse_row.parent_audit_id == request_row.id
+    assert request_row.agent_session_id == first_session
+    assert reuse_row.agent_session_id == second_session
+    assert await _approval_row_count() == 1
+    assert events == ["pending"]
+
+
+@pytest.mark.asyncio
+async def test_a_retry_with_the_same_key_writes_no_row_with_the_switch_off(
+    embedding: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second, events, _ = await _call_twice_with_one_key(embedding, monkeypatch)
+
+    assert second["extras"]["approval_request_id"] == first["extras"]["approval_request_id"]
+    rows = await _approval_audit_rows()
+    assert [row.path for row in rows] == ["approval.request"]
+    assert second["audit_id"] == first["audit_id"] == str(rows[0].id)
+    assert events == ["pending"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("retry_own_row_on")
+async def test_a_retry_of_an_approved_request_writes_its_own_audit_row() -> None:
+    a = await _park_same_call(key="key-a")
+    async with get_sessionmaker()() as s:
+        await approve_request(s, a.id, operator=_operator(sub="op-approver"))
+        await s.commit()
+
+    session = uuid.uuid4()
+    token = agent_session_id_var.set(session)
+    try:
+        retry = await _park_same_call(key="key-a")
+    finally:
+        agent_session_id_var.reset(token)
+
+    assert retry.id == a.id
+    reuse_rows = [r for r in await _approval_audit_rows() if r.path == "approval.reuse"]
+    assert len(reuse_rows) == 1
+    assert reuse_rows[0].payload["params_hash"] == compute_audit_params_hash({"name": "web-01"})
+    assert reuse_rows[0].payload["approval_request_id"] == str(a.id)
+    assert reuse_rows[0].payload["request_state"] == "approved_not_started"
+    assert reuse_rows[0].status_code == 200
+    assert reuse_rows[0].agent_session_id == session
+    assert getattr(retry, "_reuse_audit_id", None) == reuse_rows[0].id
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("retry_own_row_on")
+async def test_the_retry_row_hashes_the_params_with_secret_values_masked() -> None:
+    params = {"name": "web-01", "password": "first-test-value"}
+    first = await _park_same_call(key="key-secret", params=params)
+    retry = await _park_same_call(key="key-secret", params=params)
+
+    assert retry.id == first.id
+    reuse_rows = [r for r in await _approval_audit_rows() if r.path == "approval.reuse"]
+    assert len(reuse_rows) == 1
+    stored = reuse_rows[0].payload["params_hash"]
+    assert stored == compute_audit_params_hash({"name": "web-01", "password": "other-test-value"})
+    assert stored != compute_params_hash(params)
+    assert "first-test-value" not in str(reuse_rows[0].payload)
+
+
+async def _park_with_actor(actor: str | None) -> ApprovalRequest:
+    """Park the same call, with *actor* bound as the acting agent (or none)."""
+    if actor is None:
+        return await _park_same_call()
+    with actor_delegation(actor):
+        return await _park_same_call()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_a_call_with_an_acting_agent_does_not_get_the_request_of_a_direct_call() -> None:
+    direct = await _park_with_actor(None)
+    acting = await _park_with_actor("agent:bot-a")
+
+    assert acting.id != direct.id
+    assert getattr(acting, "_reused", False) is False
+    assert acting.principal_act == "agent:bot-a"
+    assert direct.principal_act is None
+    assert await _approval_row_count() == 2
+    assert await _request_audit_count() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_a_direct_call_does_not_get_the_request_of_a_call_with_an_acting_agent() -> None:
+    acting = await _park_with_actor("agent:bot-a")
+    direct = await _park_with_actor(None)
+
+    assert direct.id != acting.id
+    assert await _approval_row_count() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_a_call_with_another_acting_agent_gets_its_own_request() -> None:
+    first = await _park_with_actor("agent:bot-a")
+    other = await _park_with_actor("agent:bot-b")
+
+    assert other.id != first.id
+    assert await _approval_row_count() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_a_call_with_the_same_acting_agent_gets_the_waiting_request() -> None:
+    first = await _park_with_actor("agent:bot-a")
+    again = await _park_with_actor("agent:bot-a")
+
+    assert again.id == first.id
+    assert getattr(again, "_reused", False) is True
+    assert await _approval_row_count() == 1
+    assert await _request_audit_count() == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("same_call_reuse_on")
+async def test_a_person_behind_a_call_with_another_acting_agent_cannot_approve_its_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = await _park_machine_call(monkeypatch, _person_behind("person-b"))
+    with actor_delegation("agent:bot-a"):
+        second = await _park_machine_call(monkeypatch, _person_behind("person-b"))
+
+    assert second.id != first.id
+    assert getattr(second, "_reused", False) is False
+    assert second.principal_act == "agent:bot-a"
+    assert await _approval_row_count() == 2
+    async with get_sessionmaker()() as s:
+        with pytest.raises(SelfApprovalForbiddenError):
+            await approve_request(s, second.id, operator=_operator(sub="person-b"))
+    async with get_sessionmaker()() as s:
+        approved = await approve_request(s, second.id, operator=_operator(sub="person-c"))
+    assert approved.status == ApprovalRequestStatus.APPROVED
+
+
+async def _approved_request_after_a_call(
+    embedding: list[float], run_result: dict[str, Any] | None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Park one call with a key, approve it, store *run_result*, then retry."""
+    _register_recording_connector()
+    register_preview_builder(_OP_ID, _blast_radius_builder)
+    await _seed_target(name="gh-prod")
+    await _insert_destructive_descriptor(embedding=embedding)
+    requester = _operator(sub="op-requester")
+    args = {"connector_id": _CONNECTOR_ID, "op_id": _OP_ID, "target": "gh-prod", "params": _PARAMS}
+    preview = await preview_operation(requester, args)
+    bound = {**args, "preview_hash": preview["preview_hash"], "idempotency_key": "state-key"}
+    first = await call_operation(requester, bound)
+    approver = _operator(sub="op-approver").model_copy(update={"self_approver": True})
+    async with get_sessionmaker()() as s:
+        await approve_request(
+            s, uuid.UUID(first["extras"]["approval_request_id"]), operator=approver, params=None
+        )
+        await s.commit()
+    if run_result is not None:
+        async with get_sessionmaker()() as s:
+            row = await s.get(ApprovalRequest, uuid.UUID(first["extras"]["approval_request_id"]))
+            assert row is not None
+            row.resumed_at = datetime.now(UTC)
+            row.resume_result = run_result
+            await s.commit()
+    return first, await call_operation(requester, bound)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("retry_own_row_on")
+@pytest.mark.parametrize(
+    ("run_result", "state", "code"),
+    [
+        (None, "approved_not_started", 200),
+        ({"status": "ok", "op_id": _OP_ID}, "approved_executed", 200),
+        ({"status": "error", "op_id": _OP_ID, "error": "upstream 500"}, "approved_failed", 200),
+    ],
+)
+async def test_the_retry_row_says_the_state_of_an_approved_request(
+    embedding: list[float], run_result: dict[str, Any] | None, state: str, code: int
+) -> None:
+    first, retry = await _approved_request_after_a_call(embedding, run_result)
+
+    rows = [r for r in await _approval_audit_rows() if r.path != "approval.decision"]
+    assert [row.path for row in rows] == ["approval.request", "approval.reuse"]
+    reuse_row = rows[1]
+    assert retry["audit_id"] == str(reuse_row.id)
+    assert reuse_row.payload["approval_request_id"] == first["extras"]["approval_request_id"]
+    assert reuse_row.payload["request_state"] == state
+    assert reuse_row.status_code == code
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("retry_own_row_on")
+async def test_a_retry_that_loses_the_insert_race_writes_one_reuse_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    winner = await _park_direct(key="race-key")
+    real_find = approval_queue_module._find_idempotent_request
+    calls = {"n": 0}
+
+    async def _miss_once(*args: Any, **kwargs: Any) -> ApprovalRequest | None:
+        calls["n"] += 1
+        return None if calls["n"] == 1 else await real_find(*args, **kwargs)
+
+    monkeypatch.setattr(approval_queue_module, "_find_idempotent_request", _miss_once)
+    session = uuid.uuid4()
+    token = agent_session_id_var.set(session)
+    try:
+        loser = await _park_direct(key="race-key")
+    finally:
+        agent_session_id_var.reset(token)
+
+    assert loser.id == winner.id
+    assert calls["n"] == 2
+    rows = await _approval_audit_rows()
+    assert [row.path for row in rows] == ["approval.request", "approval.reuse"]
+    assert getattr(loser, "_reuse_audit_id", None) == rows[1].id
+    assert rows[1].payload["request_state"] == "waiting"
+    assert rows[1].status_code == 202
+    assert rows[1].agent_session_id == session
+
+
+@pytest.mark.asyncio
+async def test_with_both_reuse_switches_off_a_retry_writes_no_row_and_keeps_the_first_receipt(
+    embedding: list[float],
+) -> None:
+    first, retry = await _approved_request_after_a_call(embedding, None)
+
+    rows = [r for r in await _approval_audit_rows() if r.path != "approval.decision"]
+    assert [row.path for row in rows] == ["approval.request"]
+    assert retry["audit_id"] == first["audit_id"] == str(rows[0].id)
+    assert rows[0].status_code == 202
+    assert "request_state" not in rows[0].payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("retry_own_row_on")
+async def test_the_audit_query_reads_a_retry_of_a_failed_run_as_error(
+    embedding: list[float],
+) -> None:
+    run_result = {"status": "error", "op_id": _OP_ID, "error": "upstream 500"}
+    _, retry = await _approved_request_after_a_call(embedding, run_result)
+
+    async with get_sessionmaker()() as s:
+        found = {
+            status: await query_audit(
+                AuditQueryFilters(result_status=status), tenant_id=_TENANT, session=s
+            )
+            for status in ("ok", "error")
+        }
+    assert [r.id for r in found["error"].rows if r.path == "approval.reuse"] == [
+        uuid.UUID(retry["audit_id"])
+    ]
+    assert found["error"].rows[0].status_code == 200
+    assert all(r.path != "approval.reuse" for r in found["ok"].rows)

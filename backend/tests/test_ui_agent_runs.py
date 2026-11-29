@@ -43,6 +43,7 @@ from meho_backplane.db.models import (
     AgentRunTrigger,
     Tenant,
 )
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
 from meho_backplane.ui.auth import build_router as build_ui_auth_router
@@ -99,6 +100,7 @@ def _bff_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 def _build_app() -> FastAPI:
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(

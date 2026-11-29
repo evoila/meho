@@ -25,6 +25,7 @@ from starlette.middleware import Middleware
 from meho_backplane.audit import AuditMiddleware
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog
+from meho_backplane.middleware import RequestContextMiddleware
 from tests import test_ui_agents
 from tests.test_ui_agent_starting_grants import (
     _CREATE,
@@ -53,6 +54,7 @@ def _audited_app(monkeypatch: pytest.MonkeyPatch) -> None:
     def _build() -> FastAPI:
         app = build()
         # ``add_middleware`` puts a middleware outermost; appending puts it innermost.
+        app.user_middleware.append(Middleware(RequestContextMiddleware))
         app.user_middleware.append(Middleware(AuditMiddleware))
         return app
 

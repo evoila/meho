@@ -915,7 +915,7 @@ def test_revoke_cross_tenant_is_404() -> None:
         ({"Sec-Fetch-Site": "same-site"}, 403),
         ({"Origin": "https://other.example"}, 403),
         ({"Sec-Fetch-Site": "same-origin"}, 204),
-        ({"Origin": "http://testserver"}, 204),
+        ({"Origin": "https://meho.test"}, 204),
         ({}, 204),
     ],
 )

@@ -19,6 +19,11 @@ def _scope(**headers: str) -> dict[str, object]:
 
 
 @pytest.fixture
+def no_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(csrf, "get_settings", lambda: SimpleNamespace(backplane_url=""))
+
+
+@pytest.fixture
 def own_url(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         csrf, "get_settings", lambda: SimpleNamespace(backplane_url="https://meho.example.test")
@@ -32,6 +37,10 @@ def own_url(monkeypatch: pytest.MonkeyPatch) -> None:
         ({"Origin": "https://MEHO.example.test"}, False),
         ({"Origin": "https://sibling.example.test"}, True),
         ({"Origin": "https://meho.example.test.evil.test"}, True),
+        ({"Origin": "http://meho.example.test", "Host": "meho.example.test"}, True),
+        ({"Origin": "https://meho.example.test:443"}, False),
+        ({"Origin": "https://meho.example.test:8443"}, True),
+        ({"Origin": "https://internal.example.test", "Host": "internal.example.test"}, True),
         ({"Origin": "https://sibling.example.test", "Sec-Fetch-Site": "same-origin"}, False),
         ({"Origin": "https://meho.example.test", "Sec-Fetch-Site": "cross-site"}, True),
         ({"Sec-Fetch-Site": "none"}, False),
@@ -44,6 +53,21 @@ def test_origin_is_compared_with_the_backplane_url(
     assert csrf._from_another_origin(_scope(**headers)) is refused
 
 
-def test_origin_of_the_request_host_is_own_origin(own_url: None) -> None:
+def test_origin_of_the_request_host_is_own_origin(no_url: None) -> None:
     scope = _scope(Origin="https://internal.example.test:8443", Host="internal.example.test:8443")
     assert csrf._from_another_origin(scope) is False
+
+
+@pytest.mark.parametrize(
+    ("origin", "refused"),
+    [
+        ("http://internal.example.test:8443", False),
+        ("https://internal.example.test", True),
+        ("https://other.test", True),
+    ],
+)
+def test_without_a_backplane_url_only_the_host_and_port_are_compared(
+    no_url: None, origin: str, refused: bool
+) -> None:
+    scope = _scope(Origin=origin, Host="internal.example.test:8443")
+    assert csrf._from_another_origin(scope) is refused

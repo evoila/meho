@@ -86,8 +86,9 @@ browser says it comes from another origin:
 
 * ``Sec-Fetch-Site`` is ``cross-site`` or ``same-site``; or
 * there is no ``Sec-Fetch-Site`` and the ``Origin`` header is present
-  and is not MEHO's own origin (the host of ``BACKPLANE_URL``, or the
-  host the request was sent to).
+  and is not MEHO's own origin. With ``BACKPLANE_URL`` set, that is the
+  scheme, host and port of ``BACKPLANE_URL``; with it empty, the host
+  and port of the request's ``Host`` header.
 
 A request with neither header goes on to the token check. A plain form
 (token in the form body, no ``Meho-Tenant`` header) that has no
@@ -545,6 +546,9 @@ async def _resolve_presented_token(
 _FOREIGN_FETCH_SITES: Final[frozenset[str]] = frozenset({"cross-site", "same-site"})
 
 
+_DEFAULT_PORTS: Final[dict[str, int]] = {"http": 80, "https": 443}
+
+
 def _origin_netloc(origin: str) -> str | None:
     """Return the lower-case ``host[:port]`` of an origin or URL, or ``None``."""
     try:
@@ -554,15 +558,34 @@ def _origin_netloc(origin: str) -> str | None:
     return netloc.lower() or None
 
 
+def _origin_parts(origin: str) -> tuple[str, str, int | None] | None:
+    """Return the scheme, lower-case host and port of an origin or URL, or ``None``.
+
+    A port that is not written counts as the default port of the scheme.
+    """
+    try:
+        parts = urlsplit(origin.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    if not parts.hostname:
+        return None
+    scheme = parts.scheme.lower()
+    return scheme, parts.hostname.lower(), port or _DEFAULT_PORTS.get(scheme)
+
+
 def _from_another_origin(scope: Scope) -> bool:
     """Return whether the browser says the request comes from another origin.
 
     ``Sec-Fetch-Site`` decides when it is there: ``cross-site`` and
     ``same-site`` are refused. Without it, an ``Origin`` header that is
-    present and does not name MEHO's own host is refused. Own hosts are the
-    one of ``BACKPLANE_URL`` and the ``Host`` header of the request. A
-    request with neither header (an old browser, a test client) is not
-    refused here.
+    present and is not MEHO's own origin is refused. With
+    ``BACKPLANE_URL`` set, MEHO's own origin has the scheme, host and
+    port of ``BACKPLANE_URL``. With it empty, the ``Origin`` must name
+    the host and port of the request's ``Host`` header; the scheme is
+    not compared, because behind a TLS proxy the request's own scheme is
+    not the browser's. A request with neither header (an old browser, a
+    test client) is not refused here.
     """
     fetch_site = _extract_header(scope, "sec-fetch-site")
     if fetch_site is not None:
@@ -573,15 +596,25 @@ def _from_another_origin(scope: Scope) -> bool:
     origin_host = _origin_netloc(origin)
     if origin_host is None:
         return True
-    own_hosts = {
-        host
-        for host in (
-            _origin_netloc(get_settings().backplane_url),
-            (_extract_header(scope, "host") or "").strip().lower() or None,
-        )
-        if host
-    }
-    return origin_host not in own_hosts
+    backplane_url = get_settings().backplane_url
+    if backplane_url:
+        own = _origin_parts(backplane_url)
+        return own is None or _origin_parts(origin) != own
+    request_host = (_extract_header(scope, "host") or "").strip().lower()
+    return origin_host != request_host
+
+
+def _origin_check_field(scope: Scope) -> dict[str, str]:
+    """Return the log field that names what a refused ``Origin`` was compared with.
+
+    A refusal by ``Sec-Fetch-Site`` gets no field. The text is fixed: it
+    holds no header value and no setting value.
+    """
+    if _extract_header(scope, "sec-fetch-site") is not None:
+        return {}
+    if get_settings().backplane_url:
+        return {"origin_check": "the Origin does not match BACKPLANE_URL"}
+    return {"origin_check": "the Origin does not match the Host header"}
 
 
 def _page_tenant_changed(
@@ -716,7 +749,13 @@ class CSRFMiddleware:
             return
 
         if _from_another_origin(scope):
-            log.info("ui_csrf_rejected", path=path, method=method, reason="other_origin")
+            log.info(
+                "ui_csrf_rejected",
+                path=path,
+                method=method,
+                reason="other_origin",
+                **_origin_check_field(scope),
+            )
             await _send_forbidden(send, "other_origin")
             return
 

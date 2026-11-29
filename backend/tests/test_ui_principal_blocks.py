@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 import respx
+import structlog.testing
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -609,7 +610,7 @@ def _block_form(csrf: str, **extra: str) -> dict[str, str]:
         ({"Sec-Fetch-Site": "same-origin"}, 303),
         ({"Origin": "https://other.example"}, 403),
         ({"Origin": "null"}, 403),
-        ({"Origin": "http://testserver"}, 303),
+        ({"Origin": "https://meho.test"}, 303),
         ({}, 303),
     ],
 )
@@ -672,3 +673,27 @@ def test_pages_load_from_a_link_on_another_site() -> None:
     finally:
         mock.stop()
     assert response.status_code == 200
+
+
+def test_an_origin_refusal_logs_which_setting_it_was_compared_with() -> None:
+    _tenants()
+    client, mock, csrf = _client()
+    posted_origin = "https://other.example"
+    form = _block_form(csrf, meho_tenant=str(_TENANT_A))
+    try:
+        with structlog.testing.capture_logs() as logs:
+            by_origin = client.post(_PAGE, data=form, headers={"Origin": posted_origin})
+            by_fetch_site = client.post(_PAGE, data=form, headers={"Sec-Fetch-Site": "cross-site"})
+    finally:
+        mock.stop()
+    assert by_origin.status_code == 403
+    assert by_origin.json() == {"detail": "csrf_token_invalid"}
+    refusals = [e for e in logs if e["event"] == "ui_csrf_rejected"]
+    assert len(refusals) == 2
+    assert refusals[0]["reason"] == "other_origin"
+    assert refusals[0]["origin_check"] == "the Origin does not match BACKPLANE_URL"
+    assert all(posted_origin not in str(value) for value in refusals[0].values())
+    assert refusals[1]["reason"] == "other_origin"
+    assert "origin_check" not in refusals[1]
+    assert by_fetch_site.status_code == 403
+    assert _block_rows() == []

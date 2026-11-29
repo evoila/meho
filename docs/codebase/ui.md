@@ -714,8 +714,13 @@ switch route is not checked.
 `/ui/`, `CSRFMiddleware` also checks the browser's own origin headers,
 before the token. `Sec-Fetch-Site` of `cross-site` or `same-site` gives
 `403 csrf_token_invalid`. Without `Sec-Fetch-Site`, an `Origin` header
-that is not MEHO's own host (the host of `BACKPLANE_URL`, or the `Host`
-of the request) gives the same `403`. A request with neither header
+that is not MEHO's own origin gives the same `403`. With `BACKPLANE_URL`
+set, MEHO's own origin has the scheme, host and port of `BACKPLANE_URL`
+(a port that is not written is the default port of the scheme). With it
+empty, the `Origin` must name the host and port of the request's `Host`
+header, with no scheme check. The log line `ui_csrf_rejected` of such a
+refusal has an `origin_check` field that names the setting it was
+compared with. A request with neither header
 goes on to the token check. GET, HEAD and OPTIONS are not checked, so a
 link from another site and the sign-in callback keep working.
 

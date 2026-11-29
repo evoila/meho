@@ -28,6 +28,8 @@ and password; both also take the known hosts text), Harbor (one way: user name a
 way: kubeconfig). Other SSH connectors declare nothing, and nothing is
 declared on the shared `SshConnector` class.
 
+The 14 API connector folders that `_FOLDERS` in `backend/tests/test_connector_declarations_api.py` lists declare the four attributes too.
+
 ## Key types
 
 All in `backend/src/meho_backplane/connectors/target_form.py`. They are

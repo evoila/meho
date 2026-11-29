@@ -231,6 +231,7 @@ from meho_backplane.policy.routing import (
 from meho_backplane.policy.routing_floor import load_install_floor
 from meho_backplane.version import running_release_id
 from meho_backplane.work_ref import work_ref_filter_values
+from meho_backplane.yolo_mode import TEST_MODE_ROBOT_RULE, is_test_mode_robot
 
 __all__ = [
     "EXPIRED_REASON_MESSAGES",
@@ -843,13 +844,13 @@ class DelegatedReasonInvalidError(ApprovalError):
 
 
 class DelegatedDecisionForbiddenError(ApprovalError):
-    """A delegated decision was made on a deployment that is not lab-class.
+    """A delegated decision was made on an install without test mode.
 
     Raised by :func:`approve_request` and :func:`reject_request` when the
-    decision ``reason`` carries a valid delegation block (#3692) and the
-    deployment has not set ``Settings.approval_allow_delegated_decision``
-    (#3693). On production an approve or reject must be the approver's own
-    call, not one made on another person's instruction. The switch is read
+    decision ``reason`` carries a valid delegation block (#3692) and test
+    mode (``YOLO_MODE``, :mod:`meho_backplane.yolo_mode`) is off. On
+    every other install an approve or reject must be the approver's own
+    call, not one made on another person's instruction. Test mode is read
     from the environment at boot, so no request field can change the
     outcome. The route layer maps this to 403.
     """
@@ -861,8 +862,8 @@ class DelegatedDecisionForbiddenError(ApprovalError):
         super().__init__(
             f"operator {operator_sub!r} may not decide approval_request "
             f"{request_id} on the instruction of {instructed_by!r}: delegated "
-            "decisions are allowed only on lab-class deployments "
-            "(APPROVAL_ALLOW_DELEGATED_DECISION=true). Decide on your own "
+            "decisions are allowed only while test mode is on "
+            "(YOLO_MODE=true). Decide on your own "
             "judgement, without the Instructed-by: block"
         )
 
@@ -1011,22 +1012,21 @@ def _check_delegated_allowed(
     operator: Operator,
     decision: str,
 ) -> None:
-    """Refuse a delegated decision unless the deployment is lab-class (#3693).
+    """Refuse a delegated decision unless test mode is on (#3693).
 
     An ordinary decision (*delegation* is ``None``) always passes. A
-    delegated one passes only when ``Settings.approval_allow_delegated_decision``
-    is set. Settings are imported lazily, like :func:`_check_self_approval`.
+    delegated one passes only while test mode (``YOLO_MODE``) is on.
 
     Raises:
-        DelegatedDecisionForbiddenError: Delegated decision on a deployment
-            without the lab-class switch.
+        DelegatedDecisionForbiddenError: Delegated decision on an install
+            with test mode off.
     """
     if delegation is None:
         return
 
-    from meho_backplane.settings import get_settings
+    from meho_backplane.yolo_mode import yolo_mode_active
 
-    if get_settings().approval_allow_delegated_decision:
+    if yolo_mode_active():
         return
     _log().warning(
         "approval_delegated_decision_refused",
@@ -2668,6 +2668,17 @@ async def _check_sign_in_use(
     return destructive
 
 
+def _is_test_mode_robot_proof(approval_auth: ApprovalAuth, operator: Operator) -> bool:
+    """Whether *approval_auth* is a test mode robot proof that still holds.
+
+    The console marks the proof of the robot login of test mode
+    (``YOLO_MODE``). It counts only while test mode is on and *operator*
+    is that login; then the sign-in age and one-use checks are not asked.
+    Any other proof keeps them.
+    """
+    return approval_auth.test_mode_robot and is_test_mode_robot(operator)
+
+
 #: The longest ``User-Agent`` value stored on a decision row.
 _USER_AGENT_MAX_LENGTH: Final[int] = 256
 
@@ -2805,7 +2816,7 @@ async def approve_request(
         DelegatedReasonInvalidError: *reason* names an instructing human
             (``Instructed-by:``) but its trailer block is incomplete (#3692).
         DelegatedDecisionForbiddenError: *reason* is a valid delegated
-            decision but the deployment is not lab-class (#3693).
+            decision but test mode is off (#3693).
         ApprovalSignInReusedError: The request is ``destructive`` and
             *approval_auth* names a sign-in that already approved something,
             or the sign-in already approved a ``destructive`` request (#5515).
@@ -2821,7 +2832,8 @@ async def approve_request(
     delegation = parse_delegation(reason)
     _check_delegated_allowed(delegation, request=request, operator=operator, decision="approved")
     single_use = False
-    if approval_auth is not None:
+    robot = approval_auth is not None and _is_test_mode_robot_proof(approval_auth, operator)
+    if approval_auth is not None and not robot:
         single_use = await _check_sign_in_use(session, request, operator, approval_auth)
 
     now = _now()
@@ -2854,6 +2866,8 @@ async def approve_request(
         extra["approver_floor"] = floor
     if approval_auth is not None:
         extra["approval_auth"] = approval_auth.audit_payload(operator.sub, single_use=single_use)
+    if robot:
+        extra["rule"] = TEST_MODE_ROBOT_RULE
     extra.update(_approver_client_fields(operator, user_agent))
     _record_delegation(extra, delegation, request=request, operator=operator, decision="approved")
 
@@ -2917,7 +2931,7 @@ async def reject_request(
         DelegatedReasonInvalidError: *reason* names an instructing human
             (``Instructed-by:``) but its trailer block is incomplete (#3692).
         DelegatedDecisionForbiddenError: *reason* is a valid delegated
-            decision but the deployment is not lab-class (#3693).
+            decision but test mode is off (#3693).
     """
     _check_reviewer_role(operator)
 

@@ -1,0 +1,5 @@
+## Note
+Test mode `YOLO_MODE` (Helm `config.yoloMode.enabled`, with `config.yoloMode.robotSub`) is the one switch for a test install, off by default. It replaces sandbox mode (`MEHO_SANDBOX_MODE`), which goes in a later step of this release. With test mode on, one robot login, named by `YOLO_MODE_ROBOT_SUB`, approves waiting requests in the web console without the approval sign-in. It keeps its role. Every other login keeps every sign-in rule. MEHO refuses to start when `YOLO_MODE` is on and `YOLO_MODE_ROBOT_SUB` is empty. The console shows a red banner, `meho status` and `meho login` print a warning, MCP sessions get a warning block, and `/api/v1/health` shows `yolo_mode`. See https://github.com/evoila/meho/blob/main/docs/codebase/test-mode.md.
+
+## Action
+None on an ordinary install: test mode is off. On a test install that used sandbox mode, set `config.yoloMode.enabled: true` and `config.yoloMode.robotSub` to the `sub` of the robot's Keycloak user.

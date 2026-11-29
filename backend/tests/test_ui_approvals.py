@@ -3304,7 +3304,8 @@ def test_delegated_reject_renders_delegation_on_outcome_and_detail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A delegated deny shows the delegation on the outcome card and the decided modal."""
-    monkeypatch.setenv("APPROVAL_ALLOW_DELEGATED_DECISION", "true")
+    monkeypatch.setenv("YOLO_MODE", "true")
+    monkeypatch.setenv("YOLO_MODE_ROBOT_SUB", "robot-sub")
     get_settings.cache_clear()
     _seed_tenant(_TENANT_A, "tenant-a")
     rid = _seed_request(tenant_id=_TENANT_A, principal_sub=_REQUESTER_SUB)

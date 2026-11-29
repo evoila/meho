@@ -662,17 +662,19 @@ config:
   # (docs-site "Do real work → Approvals and break-glass") and
   # `docs/codebase/approvals.md`.
   approvalAllowSelfApproval: "false"
-  # -- Lab-class switch for **delegated** approval decisions (#3693).
-  # Rendered into `APPROVAL_ALLOW_DELEGATED_DECISION`. A delegated decision
-  # is an approve or reject whose reason ends with an `Instructed-by:`
-  # block: the approver acts on another person's written instruction.
-  # Default `"false"` (fail-closed, production): MEHO refuses every
-  # delegated decision with 403 `delegated_decision_forbidden`, so an
-  # approve or reject is always the approver's own call. Set `"true"` ONLY
-  # on a lab-class deployment. Ordinary decisions are never affected.
-  # `GET /ready` → `features.approval_queue.delegated_decision_posture`
-  # shows the stance. See `docs/codebase/approvals.md`.
-  approvalAllowDelegatedDecision: "false"
+  # -- Test mode for a whole test install (`YOLO_MODE`). Off by default.
+  # With `enabled: true`, the one robot login named by `robotSub` (the
+  # `sub` of a person-like Keycloak user that a robot uses in the web
+  # console) approves waiting requests in the console without the
+  # approval sign-in, and a delegated decision (an `Instructed-by:` block
+  # in the reason) is allowed. Every other login keeps every sign-in rule.
+  # The console shows a red banner, and the CLI and MCP show a warning.
+  # Rendered into `YOLO_MODE` and `YOLO_MODE_ROBOT_SUB` only when enabled.
+  # `robotSub` is required then. Never turn it on for an install that
+  # reaches real systems. See `docs/codebase/test-mode.md`.
+  yoloMode:
+    enabled: false
+    robotSub: ""
   # -- The approval window, in seconds (#5515): how old a sign-in may be
   # to approve on the command line or REST (#3979). One fresh sign-in may
   # approve several waiting changes inside the window. The window counts

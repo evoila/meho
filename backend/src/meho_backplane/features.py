@@ -118,6 +118,7 @@ from meho_backplane.policy.switches import (
 )
 from meho_backplane.sandbox_mode import sandbox_mode_label
 from meho_backplane.settings import Settings
+from meho_backplane.yolo_mode import yolo_mode_label
 
 __all__ = [
     "CATEGORY_WITHOUT_CLASSIFICATION",
@@ -443,12 +444,10 @@ def _approval_queue_block(settings: Settings) -> dict[str, Any]:
     values file. The field reports posture, not health — it never
     affects ``configured``.
 
-    ``delegated_decision_posture`` does the same for delegated decisions
-    (#3693): ``"production_own_hand_only"`` when
-    :attr:`Settings.approval_allow_delegated_decision` is ``False`` (the
-    default — a decision made on someone else's ``Instructed-by:``
-    instruction is refused), ``"lab_class_delegation_allowed"`` when
-    ``APPROVAL_ALLOW_DELEGATED_DECISION=true`` is set.
+    ``yolo_mode`` is ``"on"`` or ``"off"``: whether test mode
+    (``YOLO_MODE``, :mod:`meho_backplane.yolo_mode`) is on. With it on, one
+    robot login approves waiting requests in the web console, and a
+    delegated decision (an ``Instructed-by:`` block) is allowed.
 
     ``sandbox_mode`` (#4622) is ``"on"`` or ``"off"``: whether a standing
     grant made in the web console may cover a delete by a service
@@ -474,11 +473,7 @@ def _approval_queue_block(settings: Settings) -> dict[str, Any]:
             if settings.approval_allow_self_approval
             else "four_eyes_enforced"
         ),
-        "delegated_decision_posture": (
-            "lab_class_delegation_allowed"
-            if settings.approval_allow_delegated_decision
-            else "production_own_hand_only"
-        ),
+        "yolo_mode": yolo_mode_label(settings),
         "sandbox_mode": sandbox_mode_label(),
         "fresh_sign_in_max_age_seconds": settings.fresh_sign_in_max_age_seconds,
         "per_action_sign_in_max_age_seconds": settings.per_action_sign_in_max_age_seconds,

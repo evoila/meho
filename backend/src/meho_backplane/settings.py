@@ -1388,18 +1388,20 @@ class Settings(BaseModel):
         there reads the binding of :attr:`ui_keycloak_approve_client_id`
         (``approvals.web_sign_in`` in ``/api/v1/health``), and only records
         when that setting is empty.
-    approval_allow_delegated_decision:
-        Lab-class switch for **delegated** approval decisions (#3693).
-        A delegated decision is an approve or reject whose ``reason``
-        ends with an ``Instructed-by:`` block (#3692): the approver acts
-        on another person's written instruction. Default ``False``
-        (fail-closed, production): every delegated decision is refused
-        with
-        :class:`~meho_backplane.operations.approval_queue.DelegatedDecisionForbiddenError`,
-        so on production an approve or reject is always the approver's
-        own call. Set ``APPROVAL_ALLOW_DELEGATED_DECISION=true`` only on
-        a lab-class deployment. Ordinary decisions are never affected.
-        Read at boot only; no request field can change it.
+    yolo_mode:
+        Test mode for a whole test install (``YOLO_MODE``). Default
+        ``False``. When on, the one robot login named by
+        :attr:`yolo_mode_robot_sub` approves waiting requests in the web
+        console without the approval sign-in, and a delegated decision
+        (an ``Instructed-by:`` block in the reason) is allowed. Every other
+        login keeps every sign-in rule. The console shows a red banner,
+        and the CLI and MCP show a warning. Read at boot only; see
+        :mod:`meho_backplane.yolo_mode`.
+    yolo_mode_robot_sub:
+        The ``sub`` of the robot login of test mode
+        (``YOLO_MODE_ROBOT_SUB``): a person-like Keycloak user that a robot
+        uses in the web console. MEHO refuses to start when
+        :attr:`yolo_mode` is on and this is empty.
     sandbox_mode:
         Sandbox mode (#4622, ``docs/decisions/sandbox-mode.md``). Only for
         an instance that holds disposable test systems. When on, a tenant
@@ -2173,10 +2175,10 @@ class Settings(BaseModel):
     # answer -- a single operator belongs in MEHO-Admins;
     # see docs/codebase/approvals.md "Single-operator tenants".
     approval_allow_self_approval: bool = False
-    # #3693 -- delegated approval decisions (an ``Instructed-by:`` block in
-    # the reason, #3692) are allowed only on lab-class deployments. Default
-    # False is fail-closed: production refuses them.
-    approval_allow_delegated_decision: bool = False
+    # Test mode for a test install: the named robot login approves in the
+    # console without the approval sign-in. Both read at boot only.
+    yolo_mode: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    yolo_mode_robot_sub: str = ""
     # #5515 -- the approval window: how old a sign-in may be for an approve
     # on the command line or REST (#3979). One sign-in, several approvals.
     fresh_sign_in_max_age_seconds: int = Field(default=900, ge=30, le=3600)
@@ -3674,11 +3676,10 @@ def get_settings() -> Settings:
         approval_allow_self_approval=parse_bool_env(
             os.environ.get("APPROVAL_ALLOW_SELF_APPROVAL", "false"),
         ),
-        # #3693 — fail-closed default: delegated decisions refused unless
-        # this lab-class switch is explicitly enabled.
-        approval_allow_delegated_decision=parse_bool_env(
-            os.environ.get("APPROVAL_ALLOW_DELEGATED_DECISION", "false"),
-        ),
+        # Test mode is off unless YOLO_MODE is set; the boot step in
+        # ``meho_backplane.yolo_mode`` refuses an empty robot login.
+        yolo_mode=parse_bool_env(os.environ.get("YOLO_MODE", "false")),
+        yolo_mode_robot_sub=os.environ.get("YOLO_MODE_ROBOT_SUB", "").strip(),
         # #5515 -- the approval window, and the limit for an action that
         # needs a fresh sign-in each time.
         fresh_sign_in_max_age_seconds=int(

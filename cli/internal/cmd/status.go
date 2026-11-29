@@ -198,6 +198,7 @@ func runOneShot(cmd *cobra.Command, backplaneURL string, jsonOut bool) error {
 	}
 
 	printVersionSkew(cmd.Context(), client.HTTPClient(), backplaneURL, cmd.ErrOrStderr())
+	printTestModeWarning(resp.JSON200, cmd.ErrOrStderr())
 
 	if jsonOut {
 		return output.PrintJSON(cmd.OutOrStdout(), resp.JSON200)
@@ -301,6 +302,37 @@ func printVersionSkew(ctx context.Context, client *http.Client, backplaneURL str
 	if msg := version.SkewWarning(version.Get().Version, bp); msg != "" {
 		fmt.Fprintln(w, msg)
 	}
+}
+
+// testModeWarning is the line `meho status` and `meho login` print when
+// the backplane runs in test mode (YOLO_MODE).
+const testModeWarning = "warning: test mode is on (YOLO_MODE). A robot login approves " +
+	"waiting requests on this install. Do not connect real systems."
+
+// printTestModeWarning writes testModeWarning to w when the health answer
+// says yolo_mode is on. An older backplane sends no field: no line then.
+func printTestModeWarning(health *api.HealthResponse, w io.Writer) {
+	if health != nil && health.YoloMode != nil && *health.YoloMode == "on" {
+		fmt.Fprintln(w, testModeWarning)
+	}
+}
+
+// checkTestMode asks the backplane's health with the stored login and
+// prints testModeWarning when test mode is on. Best effort: any error
+// (also a login that may not read the health) prints nothing, so the
+// check never makes login fail.
+func checkTestMode(ctx context.Context, httpClient *http.Client, store auth.TokenStore, backplaneURL string, w io.Writer) {
+	ctx, cancel := context.WithTimeout(ctx, versionCheckTimeout)
+	defer cancel()
+	client, err := api.NewAuthedClient(ctx, backplaneURL, api.AuthedClientOptions{HTTPClient: httpClient, Store: store})
+	if err != nil {
+		return
+	}
+	resp, err := client.GetHealth(ctx)
+	if err != nil || resp == nil {
+		return
+	}
+	printTestModeWarning(resp.JSON200, w)
 }
 
 // resolveBackplaneURL picks the backplane to talk to. Priority:

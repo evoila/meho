@@ -69,15 +69,17 @@ var (
 		// The two patterns of the CLI of v0.48.0, word for word and with
 		// their names, so the lines that it sent of an open session keep
 		// their bytes and the next push adds only the new lines. The other
-		// vendor token forms follow as vendor_token.
+		// vendor token forms follow as vendor_token, after api_key: a value
+		// after a secret-like label keeps the api_key marker that the
+		// earlier CLI wrote, as in the server's check.
 		{name: "github_token", re: regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})`)},
 		{name: "aws_access_key", re: regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)},
-		{name: "vendor_token", find: vendorTokenSpans},
 		{name: "api_key", re: regexp.MustCompile(
 			`(?i)(?:^|[^A-Za-z0-9])(?P<s>(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token` +
 				`|session[_-]?token|secret(?:[_-]?(?:key|id))?|private[_-]?key|password|passwd|pwd` +
 				`|client[_-]?secret|token)\s*[=:]\s*['"]?` + valueChars + `{8,}['"]?)`),
 			skip: alreadyMarker.MatchString},
+		{name: "vendor_token", find: vendorTokenSpans},
 	}
 
 	// A secret-like name, maybe quoted or escaped, then ":" or "=", then a

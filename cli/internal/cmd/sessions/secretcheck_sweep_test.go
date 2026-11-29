@@ -142,3 +142,66 @@ func TestCheckKeepsTheBytesThatTheEarlierCLISent(t *testing.T) {
 		t.Fatalf("got %q, unsure %v", got.Content, got.Unsure)
 	}
 }
+
+// earlierCLICheck checks data with the rules of the CLI of v0.48.0: the
+// rules of this CLI without vendor_token.
+func earlierCLICheck(t *testing.T, data []byte) []byte {
+	t.Helper()
+	saved := knownSecretPatterns
+	defer func() { knownSecretPatterns = saved }()
+	var earlier []secretPattern
+	for _, p := range saved {
+		if p.name != "vendor_token" {
+			earlier = append(earlier, p)
+		}
+	}
+	knownSecretPatterns = earlier
+	return checkFile(data).Content
+}
+
+// A value after a secret-like label, which the earlier CLI hid by its
+// label rule, keeps its bytes with this CLI. So a session that the earlier
+// CLI sent grows only at the end, and the server's upload plan finds no
+// conflict.
+func TestALineThatTheEarlierCLIHidKeepsItsBytes(t *testing.T) {
+	w := func(n int) string { return sweepWord(t, n, sweepAlnum) }
+	d := func(n int) string { return sweepWord(t, n, sweepDigits) }
+	values := []string{
+		"glpat-" + w(20),
+		"ghp_" + w(20),
+		"ghp_" + w(30),
+		"sk_live_" + w(24),
+		"rk_live_" + w(99),
+		"xoxb-" + d(11) + "-" + w(24),
+		"xoxp-" + d(4) + "-" + w(24),
+		"xoxe-1-" + w(140),
+		"xoxe.xoxp-1-" + w(140),
+		sweepCookie(t, 60, false),
+		sweepCookie(t, 60, true),
+		"xoxb-" + d(8) + "-" + w(19),
+	}
+	places := []func(string) string{
+		func(v string) string { return "export GITHUB_TOKEN=" + v + "\n" },
+		func(v string) string { return "token: " + v + "\n" },
+		func(v string) string { return "api_key=" + v + "\n" },
+		func(v string) string { return `{"type":"tool","text":"GITHUB_TOKEN=` + v + ` ok"}` + "\n" },
+	}
+	for i, value := range values {
+		for j, place := range places {
+			line := place(value)
+			earlier := earlierCLICheck(t, []byte(line))
+			if strings.Contains(string(earlier), value) {
+				t.Fatalf("value %d, place %d: the earlier CLI did not hide it", i, j)
+			}
+			now := checkFile([]byte(line))
+			if string(now.Content) != string(earlier) {
+				t.Errorf("value %d, place %d: got %q, the earlier CLI sent %q", i, j, now.Content, earlier)
+				continue
+			}
+			grown := checkFile([]byte(line + "one more line\n"))
+			if !strings.HasPrefix(string(grown.Content), string(earlier)) || len(grown.Unsure) != 0 {
+				t.Errorf("value %d, place %d: the grown file does not start with the sent bytes", i, j)
+			}
+		}
+	}
+}

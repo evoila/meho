@@ -71,6 +71,14 @@ func (b *tokenBox) snapshot() string {
 	return b.current.AccessToken
 }
 
+// sessionID returns the login session id of the stored token under the
+// mutex. It is empty for a token saved before login made one.
+func (b *tokenBox) sessionID() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.current.SessionID
+}
+
 // refresh performs a one-shot refresh exchange against the IdP.
 // Returns errNoRefreshToken when the stored token didn't carry a
 // refresh_token. Any other refresh failure (IdP rejected, network
@@ -113,8 +121,10 @@ func (b *tokenBox) refresh(ctx context.Context) error {
 	}
 
 	// Push httpClient into the oauth2 ctx so the refresh POST uses
-	// the same transport as everything else this CLI run does.
-	flowCtx := context.WithValue(ctx, oauth2.HTTPClient, b.httpClient)
+	// the same transport as everything else this CLI run does. The
+	// refresh follows a redirect only to https (or http on this
+	// machine), so the refresh token goes to no other kind of address.
+	flowCtx := context.WithValue(ctx, oauth2.HTTPClient, auth.WithRedirectCheck(b.httpClient))
 	stale := &oauth2.Token{
 		AccessToken:  b.current.AccessToken,
 		RefreshToken: b.current.RefreshToken,

@@ -24,9 +24,11 @@ This module hosts:
 
 The autouse sweep is deliberately conservative on its capture surface:
 it reads ``capfd`` (the file-descriptor-level stdout/stderr capture) and
-the stdlib ``caplog``. Tests that drive their own structlog capture into
-a private buffer (the ``test_observability.py`` / ``test_api_v1_health.py``
-pattern) are *also* expected to assert no leak on that buffer; the sweep
+the stdlib ``caplog``. Under ``pytest-xdist`` the fd scan is off; there
+the lines a structlog ``PrintLogger`` writes are recorded per test (see
+:func:`_record_structlog_prints`) and scanned too. Tests that drive their
+own structlog capture into a private buffer (the ``test_observability.py`` /
+``test_api_v1_health.py`` pattern) are *also* expected to assert no leak on that buffer; the sweep
 here is the safety net under the targeted assertion, not its replacement.
 Documented in :data:`SECRET_LEAK_PATTERNS` so contributors can extend the
 denylist without re-deriving the test contract.
@@ -36,6 +38,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import time
 import warnings
 from collections.abc import Iterator
@@ -44,6 +47,7 @@ from typing import Any, Final
 import httpx
 import pytest
 import respx
+import structlog
 from cryptography.fernet import Fernet
 
 from meho_backplane.settings import get_settings
@@ -268,6 +272,53 @@ def _default_database_url(
             warnings.warn(f"closing the test database engines failed: {exc!r}", stacklevel=1)
     reset_engine_for_testing()
     get_settings.cache_clear()
+    # Delete the copy now. The retention policy keeps tmp_path folders of
+    # failed tests, so a copy per test would fill the disk (a full run copied
+    # about 24 GB). A failed test's own files stay; only this copy goes.
+    db_path.unlink(missing_ok=True)
+    for sidecar in ("-wal", "-shm", "-journal"):
+        (tmp_path / f"default.db{sidecar}").unlink(missing_ok=True)
+
+
+@pytest.fixture(autouse=True)
+def _reset_structlog_logger_cache() -> Iterator[None]:
+    """Make every module-level structlog logger rebuild itself for each test.
+
+    With ``cache_logger_on_first_use=True`` a logger keeps the processors of
+    its first use. A test that captures log lines (``structlog.testing``)
+    would then miss a logger that an earlier test in the same process used
+    under another setup. Dropping the cached ``bind`` on each lazy proxy
+    makes it read the current setup again.
+    """
+    _drop_cached_structlog_loggers()
+    yield
+    _drop_cached_structlog_loggers()
+
+
+@pytest.fixture(autouse=True)
+def _clear_structlog_contextvars() -> Iterator[None]:
+    """Start and end every test with an empty log context.
+
+    A sync test that binds log context keys (for example through
+    ``mark_session_relogin``) binds them in the worker's own context. A test
+    app without ``RequestContextMiddleware`` then carries them into the
+    audit row of a later test. The clear after the test also runs when the
+    test fails.
+    """
+    structlog.contextvars.clear_contextvars()
+    yield
+    structlog.contextvars.clear_contextvars()
+
+
+def _drop_cached_structlog_loggers() -> None:
+    from structlog._config import BoundLoggerLazyProxy
+
+    for name, module in tuple(sys.modules.items()):
+        if module is None or not name.startswith(("meho_backplane", "meho_connector_kit")):
+            continue
+        for value in tuple(vars(module).values()):
+            if isinstance(value, BoundLoggerLazyProxy):
+                value.__dict__.pop("bind", None)
 
 
 @pytest.fixture(autouse=True)
@@ -417,6 +468,35 @@ def _reset_jwks_module_state() -> Iterator[None]:
     clear_jwks_cache()
 
 
+_MANAGED_REALM_CHECK: Final = "meho_backplane.connectors.keycloak.managed_realm_check"
+
+
+@pytest.fixture(autouse=True)
+def _keycloak_answers_the_managed_realm(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    """Keycloak answers with the managed realm of the target when MEHO checks it.
+
+    The connector reads the realm before it uses anything inside it. The
+    Keycloak tests mock only the requests of the operation they test, so this
+    read gets the expected answer here. The check itself runs. A test of the
+    check requests :func:`real_managed_realm_check` to opt out.
+    """
+    module = sys.modules.get(_MANAGED_REALM_CHECK)
+    if module is None or "real_managed_realm_check" in request.fixturenames:
+        return
+
+    async def _answer(_connector: Any, target: Any, _operator: Any, _path: str) -> dict[str, Any]:
+        return {"realm": module.resolve_realm_config(target).managed_realm}
+
+    monkeypatch.setattr(module, "_read_realm", _answer)
+
+
+@pytest.fixture
+def real_managed_realm_check() -> None:
+    """Opt out: the connector really reads the realm before it uses it."""
+
+
 @pytest.fixture(autouse=True)
 def _stub_descriptor_embedding(
     monkeypatch: pytest.MonkeyPatch,
@@ -551,7 +631,7 @@ def _default_backplane_url(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def _default_target_ssrf_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
     """Exempt the suite's fixture address space from the target SSRF guard.
 
-    evoila-bosnia/meho-internal#153 rejects targets whose ``host``/
+    The host check rejects targets whose ``host``/
     ``fqdn`` is — or resolves to — a private / loopback / link-local
     address at create/update *and* connect time, overridable only via
     ``MEHO_TARGET_SSRF_ALLOWLIST``. The suite predates that guard and
@@ -594,6 +674,36 @@ def _default_target_ssrf_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+_PRINT_LOGGER_METHODS: Final[tuple[str, ...]] = (
+    "msg", "log", "debug", "info", "warn", "warning",
+    "fatal", "failure", "err", "error", "critical", "exception",
+)  # fmt: skip
+
+
+def _record_structlog_prints(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Collect every line a structlog ``PrintLogger`` writes, for this test.
+
+    The fd scan cannot run under xdist, and a structured log line goes to
+    stdout only, so no other scan would see it (#6608). Each ``PrintLogger``
+    method is wrapped: the line is still printed, and a copy is added to the
+    returned list. ``monkeypatch`` puts the methods back after the test.
+    """
+    lines: list[str] = []
+
+    def _wrap(original: Any) -> Any:
+        def _method(self: Any, message: Any) -> None:
+            lines.append(str(message))
+            original(self, message)
+
+        return _method
+
+    for name in _PRINT_LOGGER_METHODS:
+        monkeypatch.setattr(
+            structlog.PrintLogger, name, _wrap(getattr(structlog.PrintLogger, name))
+        )
+    return lines
+
+
 @pytest.fixture(autouse=True)
 def _no_secret_leak_sweep(
     caplog: pytest.LogCaptureFixture,
@@ -621,17 +731,18 @@ def _no_secret_leak_sweep(
     ``tests/test_secret_leak_checks.py``; this fixture is the safety
     net for everything else.
 
-    **Capture surface depends on the runner (#585/#604).** The
+    **Capture surface depends on the runner (#585/#604, #6608).** The
     ``caplog`` (stdlib :mod:`logging`) scan is **always** active — it is
-    reliably per-test isolated even under ``pytest-xdist``. The
-    ``capfd`` (OS-fd-level) scan is active **only single-process**: fd
+    reliably per-test isolated even under ``pytest-xdist``. Under xdist
+    a second scan covers every line a structlog ``PrintLogger`` writes.
+    The ``capfd`` (OS-fd-level) scan is active **only single-process**: fd
     capture is not cleanly per-test under xdist, so a real ``Bearer``
     emitted by some test's late/async/500-path on a worker would be
     mis-attributed to whichever test's teardown sweep runs next — a
     non-deterministic false positive (not a real leak: production
     redacts ``SENSITIVE_HEADERS`` and the full serial suite is clean).
-    Under xdist the fd scan is skipped; coverage is preserved by the
-    always-on ``caplog`` scan, the explicit
+    Under xdist the fd scan is skipped; coverage is kept by the
+    always-on ``caplog`` scan, the structlog line scan, the explicit
     ``tests/test_secret_leak_checks.py`` assertions, and production-side
     redaction (defense in depth). The body details the gate.
 
@@ -648,22 +759,19 @@ def _no_secret_leak_sweep(
     # pytest-xdist it is NOT cleanly per-test isolated — a real
     # ``Bearer`` emitted by *some* test's late / async / 500-path on a
     # worker lands in whichever test's teardown sweep happens to run
-    # next, a non-deterministic FALSE POSITIVE. Proven not a production
-    # leak: ``RequestContextMiddleware`` redacts ``SENSITIVE_HEADERS``,
-    # this sweep is autouse serially too, and the full serial suite is
-    # clean (2007/0/0) while parallel runs flag different innocent
-    # tests run-to-run. So the fd-level scan runs ONLY single-process
-    # (local dev + any serial security context); under xdist we rely on
-    # the ``caplog`` scan below (stdlib ``logging`` IS reliably
-    # per-test under xdist) PLUS the explicit
-    # ``tests/test_secret_leak_checks.py`` assertions PLUS the
-    # production-side header redaction — defense in depth, no real
-    # coverage lost. A capfd-under-xdist redesign is tracked separately
-    # if an fd-only leak surface ever emerges.
+    # next, a non-deterministic FALSE POSITIVE. So the fd-level scan runs
+    # ONLY single-process. Under xdist the structlog lines that a
+    # ``PrintLogger`` writes to stdout (the production log path) are recorded
+    # as they are written (#6608) and scanned like the ``caplog`` records.
+    # What is still not seen under xdist: output that does not go through a
+    # ``PrintLogger`` or stdlib logging (a bare ``print``, a write to
+    # ``sys.stderr``, a subprocess).
     under_xdist = os.environ.get("PYTEST_XDIST_WORKER") is not None
 
     captured_chunks: list[tuple[str, str]] = []
     real_readouterr = capfd.readouterr
+
+    structlog_lines = _record_structlog_prints(monkeypatch) if under_xdist else []
 
     if not under_xdist:
         # Discard pre-test fd residue so the sweep inspects only what
@@ -687,7 +795,9 @@ def _no_secret_leak_sweep(
     out_parts = [out for out, _err in captured_chunks if out]
     err_parts = [err for _out, err in captured_chunks if err]
     log_records = "\n".join(record.getMessage() for record in caplog.records)
-    haystack = "\n".join(("\n".join(out_parts), "\n".join(err_parts), log_records))
+    haystack = "\n".join(
+        ("\n".join(out_parts), "\n".join(err_parts), log_records, "\n".join(structlog_lines))
+    )
 
     if not haystack.strip():
         return
@@ -797,10 +907,11 @@ def _isolate_global_registries() -> Iterator[None]:
     The backplane keeps mutable module-level registries that the app
     lifespan and ``@register_*`` decorators populate:
     ``mcp.registry._TOOLS`` / ``_RESOURCES``,
-    ``connectors.registry._REGISTRY`` / ``_REGISTRY_V2``,
+    ``connectors.registry._REGISTRY`` / ``_REGISTRY_V2`` / ``_TENANT_REGISTRY``,
     ``operations.typed_register._TYPED_OP_REGISTRARS``,
     ``operations._preview._PREVIEW_BUILDERS`` / ``_PERMISSION_PREFLIGHTS``,
     ``operations._park_check._PARK_CHECKS``,
+    ``operations.ingest.safety_floors._FLOORS``,
     and the dispatcher's per-process caches
     ``operations._handler_resolve._HANDLER_CACHE`` /
     ``_CONNECTOR_INSTANCE_CACHE``. None had a process-wide per-test
@@ -846,11 +957,13 @@ def _isolate_global_registries() -> Iterator[None]:
     from meho_backplane.operations import _preview as preview_reg
     from meho_backplane.operations import dispatcher, set_default_reducer
     from meho_backplane.operations import typed_register as typed_reg
+    from meho_backplane.operations.ingest import safety_floors as safety_floors_reg
 
     tools = dict(mcp_reg._TOOLS)
     resources = dict(mcp_reg._RESOURCES)
     connectors_v1 = dict(conn_reg._REGISTRY)
     connectors_v2 = dict(conn_reg._REGISTRY_V2)
+    tenant_connectors = dict(conn_reg._TENANT_REGISTRY)
     registrars = list(typed_reg._TYPED_OP_REGISTRARS)
     handler_cache = dict(handler_resolve._HANDLER_CACHE)
     instance_cache = dict(handler_resolve._CONNECTOR_INSTANCE_CACHE)
@@ -869,6 +982,10 @@ def _isolate_global_registries() -> Iterator[None]:
     preview_builders = dict(preview_reg._PREVIEW_BUILDERS)
     permission_preflights = dict(preview_reg._PERMISSION_PREFLIGHTS)
     park_checks = dict(park_check_reg._PARK_CHECKS)
+    # Connector safety floors register as an import side effect. A test that
+    # clears the connector registry and re-imports one connector leaves only
+    # that connector's floors behind; restore them like the other registries.
+    ingest_safety_floors = dict(safety_floors_reg._FLOORS)
     default_reducer = dispatcher._DEFAULT_REDUCER
     try:
         yield
@@ -881,6 +998,8 @@ def _isolate_global_registries() -> Iterator[None]:
         conn_reg._REGISTRY.update(connectors_v1)
         conn_reg._REGISTRY_V2.clear()
         conn_reg._REGISTRY_V2.update(connectors_v2)
+        conn_reg._TENANT_REGISTRY.clear()
+        conn_reg._TENANT_REGISTRY.update(tenant_connectors)
         typed_reg._TYPED_OP_REGISTRARS[:] = registrars
         handler_resolve._HANDLER_CACHE.clear()
         handler_resolve._HANDLER_CACHE.update(handler_cache)
@@ -892,6 +1011,8 @@ def _isolate_global_registries() -> Iterator[None]:
         preview_reg._PERMISSION_PREFLIGHTS.update(permission_preflights)
         park_check_reg._PARK_CHECKS.clear()
         park_check_reg._PARK_CHECKS.update(park_checks)
+        safety_floors_reg._FLOORS.clear()
+        safety_floors_reg._FLOORS.update(ingest_safety_floors)
         set_default_reducer(default_reducer)
 
 
@@ -1007,8 +1128,8 @@ def mint_token(
     private_key: Any,
     *,
     sub: str = "op-42",
-    name: str | None = "Damir",
-    email: str | None = "damir@example.com",
+    name: str | None = "Alice",
+    email: str | None = "alice@example.com",
     issuer: str = DEFAULT_ISSUER,
     audience: str = DEFAULT_AUDIENCE,
     expires_in: int = 3600,
@@ -1165,6 +1286,47 @@ def pytest_fixture_setup(fixturedef, request):
     _PERF_FIXTURE_TIMINGS.append(
         (round(time.perf_counter() - start, 3), fixturedef.argname, str(fixturedef.scope)),
     )
+
+
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> None:
+    """Write this process id and its running test to a progress file, in CI only.
+
+    ``MEHO_CI_PROGRESS_DIR`` is set by the CI test jobs. The memory sampler
+    (``scripts/ci/memory_sampler.sh``) reads these files: it looks up the
+    memory of each process id, so its log line names the pytest worker with
+    the most memory and the test each worker runs. This hook runs only in the
+    process that runs the test, so an xdist controller writes no file. A
+    killed runner loses its files, but the lines the sampler already printed
+    stay in the job log. A write error never fails a test. Returns None, so
+    pytest still runs the test.
+    """
+    directory = os.environ.get("MEHO_CI_PROGRESS_DIR")
+    if not directory:
+        return
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
+    try:
+        target = os.path.join(directory, f"{worker}.txt")
+        with open(f"{target}.tmp", "w") as fh:
+            fh.write(f"{os.getpid()} {item.nodeid}\n")
+        os.replace(f"{target}.tmp", target)
+    except OSError:
+        # The file only helps the memory sampler; a full or missing folder
+        # must never fail or stop a test.
+        return
+
+
+def pytest_itemcollected(item: pytest.Item) -> None:
+    """Name the xdist worker of each test in the junit file of the CI coverage job.
+
+    The coverage shards run three xdist workers, and each worker writes its
+    own coverage data file. The test map builder
+    (``tests/_unit_test_map.py build``) reads this property from the junit
+    file, so it can check that every worker saved its data, not only one
+    worker of the shard. Only in a coverage worker: other runs are unchanged.
+    """
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    if worker and os.environ.get("COVERAGE_PROCESS_START"):
+        item.user_properties.append(("xdist_worker", worker))
 
 
 def _save_worker_coverage_data() -> None:
@@ -1331,3 +1493,46 @@ def person_token_writes_run_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     from meho_backplane.operations import _validate
 
     monkeypatch.setattr(_validate, "_person_park_reason", lambda _operator, _descriptor: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_similar_kb_entries(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Let a new kb slug find no similar entries, unless a test asks for the real search.
+
+    With ``KB_SIMILAR_CHECK`` on, every kb create on MCP, REST and the
+    console first searches for similar entries (``kb/similar.py``). That
+    search needs PostgreSQL,
+    and the default test database is SQLite. So most tests get an empty
+    result; the other parts of the check (slug, header, existing slug)
+    still run. A test of the search itself requests
+    :func:`real_similar_check` and mocks ``retrieve`` there.
+    """
+    if "real_similar_check" in request.fixturenames:
+        return
+
+    async def _none(*_args: object, **_kwargs: object) -> list[object]:
+        return []
+
+    monkeypatch.setattr("meho_backplane.kb.similar.find_similar_entries", _none)
+
+
+@pytest.fixture
+def real_similar_check() -> None:
+    """Opt out of :func:`_no_similar_kb_entries`: run the real similar-entries search."""
+
+
+@pytest.fixture(autouse=True)
+def _clear_runner_refused_memory() -> Iterator[None]:
+    """Start every test with an empty memory of refused runner results.
+
+    The gateway remembers refused results for the whole process, so tests
+    that reuse a result id would otherwise depend on the order they run in.
+    """
+    from meho_backplane.gateway import runner_checks
+
+    runner_checks._refused_seen.clear()
+    yield
+    runner_checks._refused_seen.clear()

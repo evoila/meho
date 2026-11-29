@@ -64,7 +64,63 @@ from meho_backplane.mcp.registry import (
     register_mcp_tool,
 )
 from meho_backplane.mcp.server import McpInvalidParamsError
+from meho_backplane.mcp.short_texts import with_short_text
 from meho_backplane.mcp.tools._call_operation_async import poll_call, submit_async_call
+from meho_backplane.mcp.tools._call_operation_reveal import (
+    APPROVAL_REQUEST_ID,
+    fetch_reveal_over_mcp,
+    reveal_fetch_for_settings,
+)
+from meho_backplane.mcp.tools._call_operation_status import (
+    is_approved_reveal,
+    read_own_request_over_mcp,
+    status_for_settings,
+)
+from meho_backplane.mcp.tools._group_operations import (
+    GROUP_INPUT_PROPERTY,
+    GROUP_NOTE_OUTPUT_PROPERTY,
+    GROUP_OPERATIONS_OUTPUT_PROPERTIES,
+    group_operations_for_settings,
+)
+from meho_backplane.mcp.tools._include_raw import (
+    GROUPS_RAW_OUTPUT_PROPERTY,
+    INCLUDE_RAW_INPUT_PROPERTY,
+    SEARCH_RAW_OUTPUT_PROPERTY,
+    include_raw_for_settings,
+)
+from meho_backplane.mcp.tools._operation_recall import (
+    RECALL_OUTPUT_SCHEMA,
+    recall_schema_for_settings,
+    with_recall,
+)
+from meho_backplane.mcp.tools._preview_policy_fields import PREVIEW_POLICY_OUTPUT_SCHEMA
+from meho_backplane.mcp.tools._preview_typed_writes_text import preview_tool_for_settings
+from meho_backplane.mcp.tools._search_call_hints_schema import (
+    CALL_HINT_PROPERTIES,
+    call_hints_schema_for_settings,
+)
+from meho_backplane.mcp.tools._search_classification import (
+    CLASSIFICATION_PROPERTIES,
+    classification_schema_for_settings,
+)
+from meho_backplane.mcp.tools._short_tool_texts import (
+    CALL_OPERATION_SHORT,
+    LIST_OPERATION_GROUPS_SHORT,
+    SEARCH_OPERATIONS_SHORT,
+)
+from meho_backplane.operation_picks.recorder import (
+    recorded_background_call,
+    recorded_call,
+    recorded_search,
+)
+from meho_backplane.operations._contract_guidance import (
+    CUT_MARK,
+    GUIDANCE_MAX_CHARS,
+    GUIDANCE_VALUE_MAX_CHARS,
+)
+from meho_backplane.operations._group_listing_operations import GROUP_OPERATIONS_LINE
+from meho_backplane.operations._search_typed_first import INCLUDE_RAW_LINE
+from meho_backplane.operations._secret_values import REVEAL_NOT_IN_BACKGROUND, asks_reveal
 from meho_backplane.operations.meta_tools import (
     SEARCH_NARROWING_MAX,
     SEARCH_OUTCOMES,
@@ -77,7 +133,10 @@ from meho_backplane.operations.meta_tools import (
     search_operations,
 )
 from meho_backplane.operations.operation_run_service import MAX_RUN_WAIT_SECONDS
+from meho_backplane.recall import RECALL_KEY
+from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
+from meho_backplane.work_ref import WorkRefError, normalize_work_ref_input
 
 __all__: list[str] = []
 
@@ -140,14 +199,39 @@ async def _search_operations_handler(
     Shares :func:`_list_operation_groups_handler`'s connector-error
     mapping so both discovery meta-tools surface the same typed
     ``-32602`` taxonomy (#1482). An unknown ``op_id`` in exact-op mode
-    (#3668) maps the same way, with ``data.reason=unknown_op``.
+    (#3668) maps the same way, with ``data.reason=unknown_op``. Each call
+    writes one search record (:mod:`meho_backplane.operation_picks`).
     """
     try:
-        return with_data_notice(await search_operations(operator, arguments))
+        answer = await recorded_search(
+            operator,
+            arguments,
+            transport="mcp",
+            run=lambda: search_operations(operator, arguments),
+        )
+        return with_data_notice(answer)
     except (UnknownConnectorError, ConnectorNotIngestedError) as exc:
         raise _connector_error_to_invalid_params(exc) from exc
     except UnknownOperationError as exc:
         raise McpInvalidParamsError(str(exc), data=exc.as_error_data()) from exc
+
+
+def _clean_work_ref_argument(call_arguments: dict[str, Any]) -> None:
+    """Clean the ``work_ref`` input with the one shared rule, or refuse the call.
+
+    This runs before anything else happens with the call: no target is
+    resolved, no policy check runs, and no row is written.
+    """
+    if call_arguments.get("work_ref") is None:
+        return
+    try:
+        call_arguments["work_ref"] = normalize_work_ref_input(call_arguments["work_ref"])
+    except WorkRefError as exc:
+        raise McpInvalidParamsError(str(exc), data={"reason": "invalid_work_ref"}) from exc
+    if not isinstance(call_arguments["work_ref"], str):
+        raise McpInvalidParamsError(
+            "work_ref must be a string", data={"reason": "invalid_work_ref"}
+        )
 
 
 async def _call_operation_handler(
@@ -160,8 +244,29 @@ async def _call_operation_handler(
     dispatch arguments, so they are taken out before the call reaches
     :func:`call_operation`. Every answer carries ``data_notice``: the
     result holds text a vendor system returned, and that text is data.
+    With the ``TEAM_KNOWLEDGE_RECALL`` setting on (off by default), a call
+    that names a target also carries ``team_knowledge``
+    (:mod:`meho_backplane.mcp.tools._operation_recall`), also when it
+    starts in the background with ``async: true``. A check of a run with
+    ``run_id`` does not. Each call (not a check) writes one call record
+    (:mod:`meho_backplane.operation_picks`). With ``MCP_REVEAL_FETCH`` on,
+    ``approval_request_id`` fetches the value of the caller's approved
+    secret reveal instead (:mod:`._call_operation_reveal`); it writes no
+    call record. With ``MCP_OWN_REQUEST_STATUS`` on, any other
+    ``approval_request_id`` reads the state of the caller's own request
+    (:mod:`._call_operation_status`); nothing runs. A reveal call cannot run in the background:
+    ``reveal_secret: true`` with ``async: true`` is refused
+    (``reveal_secret_with_async``).
     """
+    if APPROVAL_REQUEST_ID in arguments:
+        settings = get_settings()
+        if settings.mcp_own_request_status and not (
+            settings.mcp_reveal_fetch and await is_approved_reveal(operator, arguments)
+        ):
+            return await read_own_request_over_mcp(operator, arguments)
+        return await fetch_reveal_over_mcp(operator, arguments)
     call_arguments = dict(arguments)
+    _clean_work_ref_argument(call_arguments)
     run_async = bool(call_arguments.pop("async", False))
     run_id = call_arguments.pop("run_id", None)
     wait_seconds = call_arguments.pop("wait_seconds", None)
@@ -179,22 +284,61 @@ async def _call_operation_handler(
         return with_data_notice(
             await poll_call(operator, call_arguments, str(run_id), wait_seconds=wait_seconds or 0)
         )
+    if run_async and asks_reveal(call_arguments.get("params")):
+        raise McpInvalidParamsError(
+            REVEAL_NOT_IN_BACKGROUND, data={"reason": "reveal_secret_with_async"}
+        )
     if run_async:
-        return with_data_notice(await submit_async_call(operator, call_arguments))
-    return with_data_notice(await call_operation(operator, call_arguments))
+        result = await recorded_background_call(
+            operator,
+            call_arguments,
+            transport="mcp",
+            submit=lambda wrap: submit_async_call(operator, call_arguments, wrap=wrap),
+        )
+    else:
+        result = await recorded_call(
+            operator,
+            call_arguments,
+            transport="mcp",
+            run=lambda: call_operation(operator, call_arguments),
+        )
+    answer = with_data_notice(result)
+    return await with_recall(
+        operator,
+        call_arguments,
+        answer,
+        max_wire_bytes=get_settings().result_complete_response_wire_max_bytes,
+    )
 
 
 async def _preview_operation_handler(
     operator: Operator,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
-    """Thin shim over :func:`preview_operation` (#1683)."""
-    return await preview_operation(operator, arguments)
+    """Shim over :func:`preview_operation` (#1683), plus ``team_knowledge`` when it is on."""
+    return await with_recall(operator, arguments, await preview_operation(operator, arguments))
 
 
 # ---------------------------------------------------------------------------
 # Tool registrations -- side effects run on module import
 # ---------------------------------------------------------------------------
+
+
+_list_operation_groups_short_text = with_short_text(LIST_OPERATION_GROUPS_SHORT)
+
+
+def _list_operation_groups_for_settings(
+    definition: ToolDefinition, operator: Operator
+) -> ToolDefinition:
+    """``list_operation_groups`` as shown under the current settings.
+
+    The ``group_operations`` and ``include_raw`` steps run after the short
+    text of ``MCP_SHORT_TOOL_TEXTS``, so it does not drop their description
+    lines.
+    """
+    return group_operations_for_settings(
+        include_raw_for_settings(_list_operation_groups_short_text(definition, operator))
+    )
 
 
 register_mcp_tool(
@@ -203,6 +347,7 @@ register_mcp_tool(
         name="list_operation_groups",
         annotations=READ_ONLY,
         surface=ToolSurface.WORKING,
+        for_settings=_list_operation_groups_for_settings,
         description=(
             "List enabled operation groups for a connector. Each group "
             "carries a `when_to_use` blurb explaining what the group is "
@@ -231,6 +376,8 @@ register_mcp_tool(
             "default `limit=100`, max 500; pass the response's "
             "`next_cursor` back as the next call's `cursor` to fetch "
             "the next page. A `null` `next_cursor` is the end."
+            + INCLUDE_RAW_LINE
+            + GROUP_OPERATIONS_LINE
         ),
         inputSchema={
             "type": "object",
@@ -268,6 +415,8 @@ register_mcp_tool(
                     ),
                     "maxLength": 256,
                 },
+                **INCLUDE_RAW_INPUT_PROPERTY,
+                **GROUP_INPUT_PROPERTY,
             },
             "required": ["connector_id"],
             "additionalProperties": False,
@@ -309,6 +458,7 @@ register_mcp_tool(
                                     "rest of the group is still staged."
                                 ),
                             },
+                            **GROUP_OPERATIONS_OUTPUT_PROPERTIES,
                         },
                         "required": [
                             "group_key",
@@ -328,6 +478,8 @@ register_mcp_tool(
                         "page is the end of the listing."
                     ),
                 },
+                **GROUPS_RAW_OUTPUT_PROPERTY,
+                **GROUP_NOTE_OUTPUT_PROPERTY,
             },
             "required": ["connector_id", "groups", "next_cursor"],
         },
@@ -344,7 +496,11 @@ _SAFETY_LEVEL_SCHEMA: dict[str, Any] = {
 }
 
 #: Ranked mode: slim hits. The three score fields appear only when a
-#: tenant_admin caller sets ``include_scores`` (#3668).
+#: tenant_admin caller sets ``include_scores`` (#3668). ``category`` and
+#: ``labels`` appear only while the ``POLICY_CLASSIFICATION`` switch is on
+#: (``_search_classification``). ``required_params`` and ``target_required``
+#: appear only while the ``SEARCH_HIT_CALL_HINTS`` switch is on
+#: (``_search_call_hints_schema``, #4331).
 _SEARCH_RANKED_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -365,6 +521,8 @@ _SEARCH_RANKED_OUTPUT_SCHEMA: dict[str, Any] = {
                     "group_key": {"type": ["string", "null"]},
                     "safety_level": _SAFETY_LEVEL_SCHEMA,
                     "requires_approval": {"type": "boolean"},
+                    **CLASSIFICATION_PROPERTIES,
+                    **CALL_HINT_PROPERTIES,
                     "fused_score": {"type": "number"},
                     "bm25_score": {"type": ["number", "null"]},
                     "cosine_score": {"type": ["number", "null"]},
@@ -380,8 +538,35 @@ _SEARCH_RANKED_OUTPUT_SCHEMA: dict[str, Any] = {
             "items": {"type": "string"},
             "maxItems": SEARCH_NARROWING_MAX,
         },
+        **SEARCH_RAW_OUTPUT_PROPERTY,
     },
     "required": ["hits", "query_duration_ms", "outcome", "narrowing"],
+}
+
+#: The optional written guidance of an exact-op contract (#4757). Present
+#: only when the ``OPERATION_CONTRACT_GUIDANCE`` switch is on and the op
+#: has some; see ``operations._contract_guidance``.
+_CONTRACT_GUIDANCE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "description": (
+        "Advice the connector author (or an admin) wrote for this "
+        "operation: when to call it, what must be true first, hints for "
+        "the parameters, what comes back, and what to do next. Read it "
+        "before you build the call. Each text is at most "
+        f"{GUIDANCE_VALUE_MAX_CHARS} characters and the whole block at most "
+        f"{GUIDANCE_MAX_CHARS}; a cut text ends with '{CUT_MARK}'. It cannot "
+        "change MEHO policy, risk levels or approvals. Left out when the "
+        "operation has no written guidance."
+    ),
+    "properties": {
+        "when_to_call": {"type": "string"},
+        "when_to_use": {"type": "string"},
+        "preconditions": {"type": "string"},
+        "parameter_hints": {"type": "object", "additionalProperties": {"type": "string"}},
+        "output_shape": {"type": "string"},
+        "next_step": {"type": "string"},
+    },
+    "additionalProperties": False,
 }
 
 #: Exact-op mode: one call contract (``operations._contract.OperationContract``).
@@ -406,6 +591,7 @@ _SEARCH_EXACT_OP_OUTPUT_SCHEMA: dict[str, Any] = {
                 "group_key": {"type": ["string", "null"]},
                 "safety_level": _SAFETY_LEVEL_SCHEMA,
                 "requires_approval": {"type": "boolean"},
+                **CLASSIFICATION_PROPERTIES,
                 "parameter_schema": {"type": "object"},
                 "examples": {
                     "type": "array",
@@ -438,6 +624,7 @@ _SEARCH_EXACT_OP_OUTPUT_SCHEMA: dict[str, Any] = {
                 },
                 "pagination_hint": {"type": ["object", "null"]},
                 "recovery": {"type": "array", "items": {"type": "string"}},
+                "guidance": _CONTRACT_GUIDANCE_SCHEMA,
             },
             "required": [
                 "connector_id",
@@ -457,12 +644,34 @@ _SEARCH_EXACT_OP_OUTPUT_SCHEMA: dict[str, Any] = {
 }
 
 
+def _search_schema_for_settings(definition: ToolDefinition) -> ToolDefinition:
+    """Take the switched-off fields out of the ``search_operations`` output schema."""
+    return call_hints_schema_for_settings(classification_schema_for_settings(definition))
+
+
+_search_operations_short_text = with_short_text(
+    SEARCH_OPERATIONS_SHORT, then=_search_schema_for_settings
+)
+
+
+def _search_operations_for_settings(
+    definition: ToolDefinition, operator: Operator
+) -> ToolDefinition:
+    """``search_operations`` as shown under the current settings.
+
+    The ``include_raw`` step runs last, so the short text of
+    ``MCP_SHORT_TOOL_TEXTS`` does not drop its description line.
+    """
+    return include_raw_for_settings(_search_operations_short_text(definition, operator))
+
+
 register_mcp_tool(
     definition=ToolDefinition(
         feature="typed_connector_reads",
         name="search_operations",
         annotations=READ_ONLY,
         surface=ToolSurface.WORKING,
+        for_settings=_search_operations_for_settings,
         description=(
             "Hybrid BM25 + cosine retrieval over a connector's enabled "
             "operations. Use this AFTER `list_operation_groups` has "
@@ -503,7 +712,7 @@ register_mcp_tool(
             "or `code_not_installed` (the code of this connector is not in "
             "this MEHO; do not call it; also the answer in exact-op mode). "
             "`advisory` explains any outcome other than "
-            "`matched`; `narrowing` lists next steps."
+            "`matched`; `narrowing` lists next steps." + INCLUDE_RAW_LINE
         ),
         inputSchema={
             "type": "object",
@@ -554,6 +763,7 @@ register_mcp_tool(
                         "picking an operation."
                     ),
                 },
+                **INCLUDE_RAW_INPUT_PROPERTY,
             },
             "required": ["connector_id"],
             # Either `query` (ranked mode) or `op_id` (exact-op mode) is
@@ -578,6 +788,21 @@ register_mcp_tool(
     ),
     handler=_search_operations_handler,
 )
+
+
+_call_operation_short_text = with_short_text(CALL_OPERATION_SHORT, then=recall_schema_for_settings)
+
+
+def _call_operation_for_settings(definition: ToolDefinition, operator: Operator) -> ToolDefinition:
+    """``call_operation`` as shown under the current settings.
+
+    The fetch text of ``MCP_REVEAL_FETCH`` and the status text of
+    ``MCP_OWN_REQUEST_STATUS`` are added last, so the short text of
+    ``MCP_SHORT_TOOL_TEXTS`` does not replace them.
+    """
+    return status_for_settings(
+        reveal_fetch_for_settings(_call_operation_short_text(definition, operator))
+    )
 
 
 register_mcp_tool(
@@ -643,8 +868,9 @@ register_mcp_tool(
                         "refused. Secret-named fields are hidden by default, "
                         "and a secret read hides every value. "
                         "`reveal_secret: true` returns the values to a "
-                        "person or a service login only (audited); an agent "
-                        "is refused."
+                        "person (audited). A service login's call, and a "
+                        "reveal on a secret read, waits for a person's "
+                        "approval first; an agent is refused."
                     ),
                 },
                 "work_ref": {
@@ -781,6 +1007,7 @@ register_mcp_tool(
                         "`extras.next_step` is MEHO guidance and still applies."
                     ),
                 },
+                RECALL_KEY: RECALL_OUTPUT_SCHEMA,
             },
             "required": ["status", "op_id", "duration_ms"],
         },
@@ -800,6 +1027,7 @@ register_mcp_tool(
         # full-detail shape for the envelope row — operators can still
         # see the request params on the SSE feed.
         op_class="tool_call",
+        for_settings=_call_operation_for_settings,
     ),
     handler=_call_operation_handler,
 )
@@ -831,10 +1059,11 @@ register_mcp_tool(
             "a `preview_hash`. It shows the plan as `proposed_effect` only "
             "when the plan can be built without contacting the target; "
             "otherwise `plan_shown` is false and `plan_note` says the plan "
-            "is shown on the approval request instead. An approval-gated op "
-            "that writes a credential (for example `vault.kv.put`) is NOT "
-            'previewable and stays `status="unavailable"`, so its secret '
-            "params never surface. Every preview whose op resolves (ok, "
+            "is shown on the approval request instead. An approval-gated "
+            "typed/composite op that writes a credential and is not "
+            "destructive (for example `vault.kv.put`) is NOT previewable and "
+            'stays `status="unavailable"`, so its secret params never '
+            "surface. Every preview whose op resolves (ok, "
             "unavailable, and the error statuses after the op lookup) also "
             "says the risk level and whether this call will wait for "
             "approval: `safety_level`, `requires_approval`, and "
@@ -980,6 +1209,7 @@ register_mcp_tool(
                         "it gives none (a person's call that runs at once)."
                     ),
                 },
+                **PREVIEW_POLICY_OUTPUT_SCHEMA,
                 "proposed_effect": {
                     "type": "object",
                     "description": (
@@ -1004,15 +1234,18 @@ register_mcp_tool(
                 },
                 "error": {"type": ["string", "null"]},
                 "extras": {"type": "object"},
+                RECALL_KEY: RECALL_OUTPUT_SCHEMA,
             },
             "required": ["status", "op_id", "connector_id"],
         },
         required_role=TenantRole.OPERATOR,
-        # A read-only request-shape inspection. No dispatch, no audit row,
-        # no mutation -- ``"read"`` matches the actual op-class (unlike
+        # A read-only request-shape inspection. No dispatch, no audit row
+        # for the operation, no mutation (the tool call itself gets the
+        # usual MCP request row) -- ``"read"`` matches the actual op-class (unlike
         # ``call_operation``'s ``"tool_call"`` envelope, which wraps a
         # dispatch whose true class lives on the inner DISPATCH row).
         op_class="read",
+        for_settings=preview_tool_for_settings,
     ),
     handler=_preview_operation_handler,
 )

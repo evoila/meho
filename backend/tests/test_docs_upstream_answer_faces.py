@@ -92,6 +92,7 @@ from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.templating import reset_templating_for_testing
 from meho_backplane.untrusted_text import BLOCK_START, wrap_untrusted_text
+from tests._ui_role_helpers import allow_ui_operator_role
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
@@ -106,6 +107,13 @@ from ._oidc_jwt_helpers import (
     mock_discovery_and_jwks,
     public_jwks,
 )
+
+
+@pytest.fixture(autouse=True)
+def _ui_operator_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The console pages under test sit behind the ``operator`` role check."""
+    allow_ui_operator_role(monkeypatch)
+
 
 _ASK_SEAM = "meho_backplane.docs_search.backends.corpus_http.ask_corpus"
 _SEARCH_SEAM = "meho_backplane.docs_search.backends.corpus_http.search_corpus"
@@ -137,6 +145,7 @@ _SEARCH_CHUNK = CorpusChunk(
 #: The opt-out flags of the background loops the app start runs (#4966).
 _BACKGROUND_LOOP_FLAGS = (
     "MEMORY_EXPIRY_ENABLED",
+    "KNOWLEDGE_UPKEEP_ENABLED",
     "TOPOLOGY_HISTORY_PRUNE_ENABLED",
     "BROADCAST_ANNOUNCEMENT_PRUNE_ENABLED",
     "CHECKS_EVIDENCE_PRUNE_ENABLED",
@@ -431,7 +440,8 @@ def test_three_faces_return_the_same_upstream_answer_and_citations() -> None:
     # REST: the mapped answer and citations, in the response shape of today.
     assert rest_body["answer"] == _EXPECTED_ANSWER
     assert [c["chunk_id"] for c in rest_body["citations"]] == _EXPECTED_CITATION_IDS
-    assert set(rest_body) == {"answer", "citations"}
+    assert set(rest_body) == {"answer", "citations", "answer_source"}
+    assert rest_body["answer_source"] == "upstream"
     # MCP: the same answer (wrapped) and the same citations.
     assert mcp_payload["answer"] == wrap_untrusted_text(rest_body["answer"])
     assert [c["chunk_id"] for c in mcp_payload["citations"]] == _EXPECTED_CITATION_IDS

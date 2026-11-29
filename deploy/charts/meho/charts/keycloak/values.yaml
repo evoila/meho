@@ -19,9 +19,9 @@
 
 # -- Turns the subchart on. The parent's dependency entry uses
 # `condition: coreKeycloak.enabled`. Off by default: the chart then renders
-# exactly what it rendered before the subchart existed. Needs the built-in
-# PostgreSQL (`corePostgres.enabled: true`) and the Secrets the install's
-# secrets Job creates.
+# exactly what it rendered before the subchart existed. Needs a
+# PostgreSQL: the built-in one, or your own (see `database`), and the Secrets
+# the install's secrets Job creates.
 enabled: false
 
 # -- Public DNS name of MEHO, for example `meho.example.com`. Set it to the
@@ -38,15 +38,14 @@ hostname: ""
 firstTenantId: ""
 
 # -- The first tenant's short name: lowercase letters, digits and dashes.
-# The five role groups carry it in the `meho_tenant` attribute
+# The three role groups carry it in the `meho_tenant` attribute
 # (`<tenant-uuid>:<name>:<Role>`), which the `meho-tenants` mapper copies
 # into the `meho_tenants` claim. See
 # docs/decisions/2026-10-28-several-tenants-per-person.md.
 tenantName: main
 
-# -- More tenants. The parent chart's bootstrap Job makes five groups for
-# each one: `MEHO-<name>-Readers`, `-Operators`, `-SA-Operators`, `-Admins`
-# and `-Approvers`. They carry only `meho_tenant`, so an older MEHO refuses
+# -- More tenants. The parent chart's bootstrap Job makes three groups for
+# each one: `MEHO-<name>-Readers`, `-Operators` and `-Admins`. They carry only `meho_tenant`, so an older MEHO refuses
 # a person who is only in these groups. Each entry is `{name, id}`: `name`
 # is a short name like `tenantName`, `id` a UUID you pick and keep. Empty
 # by default: a site with one tenant needs nothing here. The subchart only
@@ -96,10 +95,49 @@ waitForDatabase:
 
 database:
   # -- PostgreSQL host. Empty = `<release>-postgres`, the Service of the
-  # built-in PostgreSQL. Keycloak uses the database `keycloak` as the login
-  # role `keycloak`; the built-in PostgreSQL creates both.
+  # built-in PostgreSQL. With `corePostgres.enabled: false` it is required:
+  # name the host of your own PostgreSQL.
   host: ""
   port: 5432
+  # -- Name of the database Keycloak uses. With the built-in PostgreSQL it
+  # stays `keycloak` (the built-in PostgreSQL creates it). With your own
+  # PostgreSQL you may pick another name.
+  name: keycloak
+  # -- Login role Keycloak connects as. Same rule as `name`.
+  user: keycloak
+  passwordSecret:
+    # -- Secret with the password of that role. Empty = the Secret
+    # `<release>-core-postgres-keycloak`, which the install's secrets Job
+    # makes. With your own PostgreSQL and `create.enabled: false`, name your
+    # own Secret here: it is required then.
+    name: ""
+    # -- Key in that Secret that holds the password. Only for your own
+    # Secret: the made Secret has the key `password`.
+    key: password
+  # -- TLS mode of the connection to PostgreSQL: one of `disable`, `allow`,
+  # `prefer`, `require`, `verify-ca`, `verify-full`. Empty = the driver's
+  # default. It applies to Keycloak and to the `create` Job. `verify-ca`
+  # and `verify-full` check the server's certificate against `caBundle`,
+  # which is required then.
+  sslMode: ""
+  # -- Only with `sslMode: verify-ca` or `verify-full`: a ConfigMap in the
+  # release namespace with the CA certificate (PEM) of your PostgreSQL.
+  # Keycloak and the `create` Job trust it for the database connection.
+  caBundle:
+    configMapName: ""
+    key: ca.crt
+  create:
+    # -- Only with `corePostgres.enabled: false`. When true, a Job makes the
+    # role and the database on your PostgreSQL before Keycloak starts. It
+    # is safe to run twice: it makes only what is missing and sets the
+    # role's password to the one in `passwordSecret`. When false, your
+    # database team makes the role and the database.
+    enabled: false
+    adminSecret:
+      # -- Secret with a login that may create a role and a database (keys
+      # `username` and `password`). The Job uses it only to make the role
+      # and the database. Required when `create.enabled` is true.
+      name: ""
 
 # Keycloak reads five Secrets that the install's secrets Job creates:
 # `<release>-core-postgres-keycloak` (key `password`),
@@ -118,8 +156,8 @@ existingSecrets:
   # `<release>-core-keycloak-bootstrap`. The secrets Job reads the same key.
   bootstrap: ""
 
-# -- User names of the users the install makes at the first start: the
-# first admin and a second person who can approve (temporary passwords in
+# -- User names of the users the install makes at the first start: the one
+# Admin login (temporary password in
 # `<release>-core-first-login`), and the console admin, a user of realm
 # `master` who administers realm `meho` (every role of the master client
 # `meho-realm` except `impersonation`; temporary password in `<release>-core-console-admin`). The parent chart's
@@ -127,7 +165,6 @@ existingSecrets:
 # these values; set them under the parent's `coreKeycloak:` block.
 firstLogin:
   adminUsername: admin
-  approverUsername: approver
   consoleAdminUsername: console-admin
 
 # -- A login for automated install proofs (a service client `meho-ci` and a
@@ -158,6 +195,14 @@ companyLogin:
   caBundle:
     configMapName: ""
     key: ca.crt
+
+# -- A private CA that Keycloak trusts for every outgoing TLS call, for
+# example an LDAPS directory (AD or LDAP) or the company login. Set it under
+# the parent's `coreKeycloak.trustedCaBundle` block. Empty `configMapName` =
+# off. With `companyLogin.caBundle` too, `KC_TRUSTSTORE_PATHS` lists both.
+trustedCaBundle:
+  configMapName: ""
+  key: ca.crt
 
 ingress:
   # -- The parent chart's Ingress routes only `/auth/realms/meho` and

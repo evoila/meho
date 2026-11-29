@@ -302,6 +302,12 @@ def test_the_422_validation_errors_are_withheld_but_stay_a_list() -> None:
     assert out.extras["validation_errors"] == [VENDOR_TEXT_WITHHELD]
 
 
+def test_the_no_trace_body_tag_does_not_hide_the_vendor_text() -> None:
+    assert not sends_secret(_PLAIN_OP, ["accounts", "no-trace-body"])
+    built = result_connector_http_422("op", _http_error(422, _json_body()), 1.0)
+    assert withhold_vendor_text(built, op_id=_PLAIN_OP, tags=["no-trace-body"]) is built
+
+
 def test_an_op_that_sends_no_secret_keeps_the_result_as_it_is() -> None:
     built = result_connector_http_422("op", _http_error(422, _json_body()), 1.0)
     assert withhold_vendor_text(built, op_id=_PLAIN_OP, tags=["accounts"]) is built
@@ -341,6 +347,7 @@ class _FailingConnector(HttpConnector):
     """Every call fails with the error :attr:`fail` builds. Has the 401 re-login hook."""
 
     product = _PRODUCT
+    accepts_ingested_operations = True
     version = _VERSION
     impl_id = "secretdemo-rest"
     supported_version_range = ">=1,<2"
@@ -454,12 +461,15 @@ async def _dispatch(
         product=_PRODUCT, version=_VERSION, impl_id=_FailingConnector.impl_id, cls=_FailingConnector
     )
     await _seed(session, op_id, tags)
+    # A credential write waits for a person: this is the run after the
+    # approval (the approval-queue resume sets ``_approved``).
     result = await dispatch(
         operator=_operator(),
         connector_id=f"{_FailingConnector.impl_id}-{_VERSION}",
         op_id=op_id,
         target=_DispatchTarget(),
         params={},
+        _approved=True,
     )
     async with get_sessionmaker()() as fresh:
         rows = (await fresh.execute(select(AuditLog).where(AuditLog.path == op_id))).scalars().all()

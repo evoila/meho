@@ -56,6 +56,7 @@ from meho_backplane.redaction.bind_secret import BIND_KEY_SECRET
 from meho_backplane.redaction.url_secret import URL_SECRET
 
 __all__ = [
+    "MASK_CHARS",
     "NAMED_PATTERNS",
     "PATTERN_NAMES",
     "SecretFinder",
@@ -144,7 +145,8 @@ _JWT = re.compile(
 #   ``api[_-]?key``, ``access[_-]?token``, ``refresh[_-]?token``,
 #   ``auth[_-]?token``, ``session[_-]?token``, ``token`` (bare),
 #   ``secret(?:[_-]?(?:key|id))?``, ``private[_-]?key``,
-#   ``password``, ``passwd``, ``pwd``, ``client[_-]?secret``
+#   ``password``, ``passwd``, ``pwd``, ``client[_-]?secret``,
+#   and ``bindpw`` / ``rootpw`` as the first word of a line (see below)
 #
 # More-specific ``*_token`` / ``secret[_-]?id`` / ``private[_-]?key``
 # members are listed before the broad bare ``token`` member so that the
@@ -180,6 +182,30 @@ _JWT = re.compile(
 # and ``\b`` would see no boundary between ``DB_`` and ``PASSWORD``. A
 # label glued to letters (``mypassword=``) still does not match.
 _NOT_A_PLACEHOLDER: Final[str] = r"(?!\[REDACTED:[^\]\s'\"]+\](?!" + _VALUE_CHARS + "))"
+#: The characters a tool prints in place of a typed password: ``*``, the
+#: bullets ``\u2022`` and ``\u25cf``, and the middle dot ``\u00b7``. A value
+#: made only of them is not a secret. Safe inside a regex ``[...]`` class.
+MASK_CHARS: Final[str] = "*\u2022\u25cf\u00b7"
+# A value made only of mask characters is not a secret either. A tool that
+# reads a password prints just ``*`` for each key, and the label ends the
+# line before it (``Enter SYS user password:`` then ``*****``). The match
+# crosses that line break, so the prompt line was hidden. Only a value
+# that is mask characters to its end is skipped: ``****abc123`` goes on
+# after the masks and is redacted whole.
+_NOT_A_MASK: Final[str] = r"(?![" + MASK_CHARS + "]+(?!" + _VALUE_CHARS + "))"
+# A second form has no ``=`` or ``:``: the nslcd ``bindpw`` and the slapd
+# ``rootpw`` settings write the label, a space and the value. Only a line
+# whose first word (after spaces) is one of these labels matches, and the
+# rest of the line is the value, so a value with a space is hidden whole.
+# The label in the middle of a sentence does not match. A value that is a
+# placeholder or only mask characters to the end of the line is left
+# alone, like above.
+_LINE_LABEL_SECRET: Final[str] = (
+    r"(?m:^)[ \t]*(?:bindpw|rootpw)[ \t]+"
+    r"(?!\[REDACTED:[^\]\s'\"]+\][ \t]*\r?(?m:$))"
+    r"(?![" + MASK_CHARS + r"]+[ \t]*\r?(?m:$))"
+    r"\S[^\r\n]*"
+)
 _API_KEY = re.compile(
     r"(?<![A-Za-z0-9])(?:"
     r"api[_-]?key"
@@ -193,8 +219,47 @@ _API_KEY = re.compile(
     r"|client[_-]?secret"
     r"|token"
     r")"
-    r"\s*[=:]\s*['\"]?" + _NOT_A_PLACEHOLDER + _VALUE_CHARS + "{8," + str(_VALUE_MAX) + r"}['\"]?",
+    r"\s*[=:]\s*['\"]?"
+    + _NOT_A_PLACEHOLDER
+    + _NOT_A_MASK
+    + _VALUE_CHARS
+    + "{8,"
+    + str(_VALUE_MAX)
+    + r"}['\"]?"
+    + "|"
+    + _LINE_LABEL_SECRET,
     re.IGNORECASE,
+)
+
+# Vendor access tokens with a clear prefix. The prefix says what the text
+# is, so the token is hidden alone and inside a sentence, with no label in
+# front of it:
+#
+#   GitHub tokens (``ghp_``, ``gho_``, ``ghu_``, ``ghs_``, ``ghr_``, and
+#   ``github_pat_`` + 22 letters or digits + ``_`` + 59 letters or digits),
+#   cloud access key ids (``AKIA`` / ``ASIA`` and 16 capitals or digits),
+#   chat tokens (``xox`` + one letter + ``-``, then a number, up to three
+#   more numbers and a last part of 20 to 255 letters or digits, all joined
+#   by ``-``; the same after ``xoxe.``; and the cookie ``xoxd-`` + 40 to
+#   1000 letters, digits or ``%`` codes) and payment secret keys
+#   (``sk_live_``, ``rk_live_``). Every repeat has an upper bound, so the
+#   scan time grows in step with the length of the text.
+#
+# A text with no clear prefix stays visible unless a secret-like label
+# (``api_key``) or a secret-named key stands in front of it: a long hex
+# text, plain base64, three random parts with two dots. A long hex text is
+# also a commit id or a checksum, and a result shows those whole. A new
+# prefix of the same clear kind goes here, with its row in
+# ``tests/test_secret_shapes_table.py``.
+_VENDOR_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_])(?:"
+    r"gh[pousr]_[A-Za-z0-9]{36,255}"
+    r"|github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}"
+    r"|(?:AKIA|ASIA)[A-Z0-9]{16}"
+    r"|(?:xoxe\.)?xox[a-z]-[0-9]{1,20}(?:-[0-9]{1,20}){0,3}-[A-Za-z0-9]{20,255}"
+    r"|xoxd-(?:[A-Za-z0-9]|%[0-9A-Fa-f]{2}){40,1000}"
+    r"|[rs]k_live_[A-Za-z0-9]{24,255}"
+    r")(?![A-Za-z0-9_])",
 )
 
 # PEM private keys: the whole block from the ``BEGIN`` line to the
@@ -316,6 +381,7 @@ NAMED_PATTERNS: Final[dict[str, re.Pattern[str] | SecretFinder]] = {
     "bearer_token": _BEARER_TOKEN,
     "jwt": _JWT,
     "api_key": _API_KEY,
+    "vendor_token": _VENDOR_TOKEN,
     "kubeconfig": _KUBECONFIG,
     "pem_private_key": _PEM_PRIVATE_KEY,
     "password_hash": _PASSWORD_HASH,

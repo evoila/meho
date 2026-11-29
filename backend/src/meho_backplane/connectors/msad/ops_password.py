@@ -70,6 +70,8 @@ from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors._shared.vault_creds import (
     CredentialsReadError,
+    TargetSecretForbiddenError,
+    TargetSecretNotFoundError,
     check_param_secret_ref,
     strip_credential_value,
 )
@@ -244,6 +246,14 @@ async def _read_password(
     check_param_secret_ref(operator, path, param="password_ref")
     try:
         data = await connector._resolve_secret(stub, operator)
+    except TargetSecretNotFoundError as exc:
+        raise ValueError(
+            f"could not read password_ref {path}#{field}: Vault has no secret at that path"
+        ) from exc
+    except TargetSecretForbiddenError as exc:
+        raise ValueError(
+            f"could not read password_ref {path}#{field}: Vault refused to read that path"
+        ) from exc
     except (VaultClientError, CredentialsReadError) as exc:
         raise ValueError(f"could not read password_ref {path}#{field}: {exc}") from exc
     if not isinstance(data, dict) or field not in data:
@@ -502,6 +512,8 @@ PASSWORD_OPS: tuple[MsadOp, ...] = (
         tags=("write", "user", "password", "credential"),
         safety_level="caution",
         requires_approval=True,
+        hard_to_undo="overwrites",
+        changes_rights=True,
         llm_instructions={
             "when_to_call": (
                 "Call after msad.user.create, which makes a disabled account without a "

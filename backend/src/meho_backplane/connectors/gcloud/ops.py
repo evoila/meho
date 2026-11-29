@@ -46,6 +46,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from meho_backplane.connectors.gcloud.workload_identity import (
+    LOCATION_PATTERN,
+    SERVICE_ACCOUNT_PATTERN,
+)
+
 __all__ = ["GCLOUD_OPS", "GcloudOp"]
 
 
@@ -78,6 +83,10 @@ class GcloudOp:
     safety_level: Literal["safe", "caution", "dangerous", "destructive"]
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
+    #: What a call can do for good (``register_typed_operation``): delete,
+    #: stop or overwrite something, and whether it gives or takes rights.
+    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
+    changes_rights: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -358,10 +367,12 @@ _GCLOUD_COMPUTE_INSTANCES_LIST_OP = GcloudOp(
         "properties": {
             "zone": {
                 "type": "string",
+                "pattern": LOCATION_PATTERN,
                 "description": (
                     "Optional zone filter (e.g. 'europe-west3-a'). When set, only "
                     "instances in that zone are returned via the per-zone list API "
-                    "instead of aggregatedList. Omit to return all zones."
+                    "instead of aggregatedList. Omit to return all zones. Only "
+                    "lower-case letters, digits and '-', starting with a letter."
                 ),
             },
         },
@@ -505,10 +516,12 @@ _GCLOUD_COMPUTE_SUBNETWORKS_LIST_OP = GcloudOp(
         "properties": {
             "region": {
                 "type": "string",
+                "pattern": LOCATION_PATTERN,
                 "description": (
                     "Optional region filter (e.g. 'europe-west3'). When set, only "
                     "subnets in that region are returned via the per-region API "
-                    "instead of aggregatedList."
+                    "instead of aggregatedList. Only lower-case letters, digits and "
+                    "'-', starting with a letter."
                 ),
             },
         },
@@ -655,7 +668,7 @@ _GCLOUD_IAM_SERVICE_ACCOUNT_KEYS_LIST_OP = GcloudOp(
         "properties": {
             "service_account_email": {
                 "type": "string",
-                "minLength": 1,
+                "pattern": SERVICE_ACCOUNT_PATTERN,
                 "description": (
                     "Email (or unique numeric ID) of the service account whose "
                     "keys to list, e.g. 'svc@<project>.iam.gserviceaccount.com'. "
@@ -748,6 +761,7 @@ _GCLOUD_IAM_SERVICE_ACCOUNT_KEYS_LIST_OP = GcloudOp(
 def _gcloud_ops() -> tuple[GcloudOp, ...]:
     """Return the full registration tuple for all gcloud typed ops."""
     # Imported here: ops_workload_identity imports GcloudOp from this module.
+    from meho_backplane.connectors.gcloud.ops_backup_bucket import BACKUP_BUCKET_OPS
     from meho_backplane.connectors.gcloud.ops_workload_identity import WORKLOAD_IDENTITY_OPS
     from meho_backplane.connectors.gcloud.ops_workload_identity_write import (
         WORKLOAD_IDENTITY_WRITE_OPS,
@@ -765,6 +779,7 @@ def _gcloud_ops() -> tuple[GcloudOp, ...]:
         _GCLOUD_IAM_SERVICE_ACCOUNT_KEYS_LIST_OP,
         *WORKLOAD_IDENTITY_OPS,
         *WORKLOAD_IDENTITY_WRITE_OPS,
+        *BACKUP_BUCKET_OPS,
     )
 
 
@@ -782,4 +797,7 @@ def _gcloud_ops() -> tuple[GcloudOp, ...]:
 #: Four more come from :mod:`.ops_workload_identity_write`: create a pool,
 #: create an OIDC provider, replace its uploaded keys, and add one binding.
 #: All four wait for approval.
+#: Five more come from :mod:`.ops_backup_bucket`: create a bucket, change its
+#: settings, read it, add one member to its IAM policy, and create a service
+#: account. The read does not wait for approval; the four changes do.
 GCLOUD_OPS: tuple[GcloudOp, ...] = _gcloud_ops()

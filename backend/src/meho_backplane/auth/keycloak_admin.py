@@ -18,6 +18,12 @@ principal lifecycle service needs:
 * :meth:`delete_client` — DELETE the client outright. Used to roll back
   a created client when the DB row that records it cannot be written, so
   register never leaves an orphaned, unrevocable token-issuing identity.
+* :meth:`revoke_user_client_consent` — end one person's consent and
+  offline login for one login client (the "Sign out this tool" button of
+  the account page).
+* :meth:`list_user_sessions` / :meth:`delete_user_session` — read one
+  person's ordinary (online) logins and end one of them. The same button
+  uses them for logins that are not offline.
 
 Design decisions
 ----------------
@@ -51,7 +57,9 @@ without starving the request slot.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import structlog
@@ -65,6 +73,8 @@ __all__ = [
     "KeycloakAdminNotConfiguredError",
     "KeycloakClientConflictError",
     "KeycloakClientNotFoundError",
+    "KeycloakConsentNotFoundError",
+    "KeycloakForbiddenError",
 ]
 
 _ADMIN_HTTP_TIMEOUT_SECONDS: float = 10.0
@@ -115,6 +125,17 @@ class KeycloakClientConflictError(KeycloakAdminError):
 
 class KeycloakClientNotFoundError(KeycloakAdminError):
     """Raised when the target client does not exist (404 from Keycloak)."""
+
+
+class KeycloakConsentNotFoundError(KeycloakAdminError):
+    """Raised when Keycloak has no consent or offline login of the person for the client (404)."""
+
+
+class KeycloakForbiddenError(KeycloakAdminError):
+    """Raised when Keycloak answers 403 to a call on a person's logins.
+
+    The admin client lacks the realm role ``manage-users``.
+    """
 
 
 def _hardcoded_claim_mapper(name: str, claim_name: str, claim_value: str) -> dict[str, Any]:
@@ -360,8 +381,11 @@ class KeycloakAdminClient:
             raise KeycloakAdminError(
                 f"Keycloak admin auth unreachable: {type(exc).__name__}"
             ) from exc
-        data: Any = resp.json()
-        self._token = data.get("access_token", "")
+        try:
+            data: Any = resp.json()
+        except ValueError as exc:
+            raise KeycloakAdminError("Keycloak admin auth answered with no JSON body") from exc
+        self._token = data.get("access_token", "") if isinstance(data, dict) else ""
         if not self._token:
             raise KeycloakAdminError("Keycloak admin auth returned no access_token")
 
@@ -462,6 +486,57 @@ class KeycloakAdminClient:
                 "Keycloak create_client succeeded but returned no Location header"
             )
         return internal_id
+
+    async def client_exists(self, client_id: str) -> bool:
+        """Return ``True`` when the realm has a client with this ``clientId``.
+
+        Calls ``GET /clients?clientId=<id>``. Without ``search=true`` Keycloak
+        matches the id exactly and answers a list: one entry, or none. Any
+        other answer raises :class:`KeycloakAdminError`, so a failed lookup
+        never reads as "the client is missing".
+        """
+        assert self._http is not None
+        assert self._token
+        try:
+            resp = await self._http.get(
+                f"{self._admin_url}/clients",
+                params={"clientId": client_id},
+                headers=self._auth_headers(),
+            )
+        except httpx.HTTPError as exc:
+            raise KeycloakAdminError(
+                f"Keycloak client lookup network error: {type(exc).__name__}"
+            ) from exc
+        if resp.status_code != 200:
+            raise KeycloakAdminError(f"Keycloak client lookup failed: HTTP {resp.status_code}")
+        try:
+            found: Any = resp.json()
+        except ValueError as exc:
+            raise KeycloakAdminError("Keycloak client lookup returned no JSON") from exc
+        if not isinstance(found, list):
+            raise KeycloakAdminError("Keycloak client lookup returned no list")
+        return any(isinstance(c, dict) and c.get("clientId") == client_id for c in found)
+
+    async def read(self, path: str, params: dict[str, str] | None = None) -> tuple[int, Any]:
+        """GET *path* under the realm's admin URL: the status and the JSON body.
+
+        The body is ``None`` when the answer is not JSON. Used by the
+        approval sign-in check of ``/api/v1/health`` (#6280), which turns
+        each status into a state of its own.
+        """
+        assert self._http is not None
+        assert self._token
+        try:
+            resp = await self._http.get(
+                f"{self._admin_url}{path}", params=params, headers=self._auth_headers()
+            )
+        except httpx.HTTPError as exc:
+            raise KeycloakAdminError(f"Keycloak read network error: {type(exc).__name__}") from exc
+        try:
+            body: Any = resp.json()
+        except ValueError:
+            body = None
+        return resp.status_code, body
 
     async def get_client_secret(self, keycloak_internal_id: str) -> str:
         """Return the ``client_credentials`` secret for an existing client.
@@ -630,6 +705,73 @@ class KeycloakAdminClient:
                 f"Keycloak disable_client PUT failed: HTTP {put_resp.status_code}"
             )
 
+    async def set_client_signed_jwt_key(
+        self, keycloak_internal_id: str, *, jwks: dict[str, Any], signing_alg: str
+    ) -> None:
+        """Make the client log in with a signed JWT checked against *jwks*.
+
+        Sets ``clientAuthenticatorType=client-jwt`` and puts the public key set
+        in the client's ``jwks.string`` attribute, so the client's own private
+        key signs its login. Every other part of the client stays as it is:
+        this reads the client first and writes it back.
+
+        The write leaves out ``enabled``, and Keycloak keeps the current value
+        of a field that the ``PUT`` leaves out. So this write never turns a
+        client on again, also when Keycloak applies it after a revoke that
+        turned the client off.
+
+        Raises :class:`KeycloakClientNotFoundError` on an unknown id.
+        """
+
+        def _apply(representation: dict[str, Any]) -> None:
+            representation.pop("enabled", None)
+            representation["clientAuthenticatorType"] = "client-jwt"
+            attributes = dict(representation.get("attributes") or {})
+            attributes["use.jwks.url"] = "false"
+            attributes["use.jwks.string"] = "true"
+            attributes["jwks.string"] = json.dumps(jwks)
+            attributes["token.endpoint.auth.signing.alg"] = signing_alg
+            representation["attributes"] = attributes
+
+        await self._update_client(keycloak_internal_id, _apply, "set_client_signed_jwt_key")
+
+    async def _update_client(
+        self,
+        keycloak_internal_id: str,
+        apply: Callable[[dict[str, Any]], None],
+        what: str,
+    ) -> None:
+        """Read the client representation, change it with *apply*, write it back."""
+        assert self._http is not None
+        assert self._token
+        url = f"{self._admin_url}/clients/{keycloak_internal_id}"
+        try:
+            get_resp = await self._http.get(url, headers=self._auth_headers())
+        except httpx.HTTPError as exc:
+            raise KeycloakAdminError(
+                f"Keycloak {what} GET network error: {type(exc).__name__}"
+            ) from exc
+        if get_resp.status_code == 404:
+            raise KeycloakClientNotFoundError(f"Keycloak client {keycloak_internal_id!r} not found")
+        if get_resp.status_code != 200:
+            raise KeycloakAdminError(f"Keycloak {what} GET failed: HTTP {get_resp.status_code}")
+        representation: dict[str, Any] = get_resp.json()
+        apply(representation)
+        try:
+            put_resp = await self._http.put(
+                url,
+                content=json.dumps(representation),
+                headers={**self._auth_headers(), "Content-Type": "application/json"},
+            )
+        except httpx.HTTPError as exc:
+            raise KeycloakAdminError(
+                f"Keycloak {what} PUT network error: {type(exc).__name__}"
+            ) from exc
+        if put_resp.status_code == 404:
+            raise KeycloakClientNotFoundError(f"Keycloak client {keycloak_internal_id!r} not found")
+        if put_resp.status_code not in (200, 204):
+            raise KeycloakAdminError(f"Keycloak {what} PUT failed: HTTP {put_resp.status_code}")
+
     async def delete_client(self, keycloak_internal_id: str) -> None:
         """Delete the Keycloak client identified by *keycloak_internal_id*.
 
@@ -665,3 +807,135 @@ class KeycloakAdminClient:
                 status=resp.status_code,
             )
             raise KeycloakAdminError(f"Keycloak delete_client failed: HTTP {resp.status_code}")
+
+    async def revoke_user_client_consent(self, user_id: str, client_id: str) -> None:
+        """End the consent and offline login of user *user_id* for *client_id*.
+
+        Calls ``DELETE /users/{user id}/consents/{client id}``. *client_id*
+        is the OAuth ``clientId`` (for example ``meho-mcp-desktop``), not the
+        internal UUID. Keycloak removes the person's consent and offline
+        login for that one client; the person's logins in other clients keep
+        working. An ordinary (online) login of a client that asks for no
+        consent stays: end it with :meth:`delete_user_session`. The admin
+        client needs the realm role ``manage-users``.
+
+        Raises
+        ------
+        KeycloakConsentNotFoundError
+            Keycloak answered 404: no consent or offline login of this
+            person for this client, or no such client or person.
+        KeycloakForbiddenError
+            Keycloak answered 403: the admin client lacks ``manage-users``.
+        KeycloakAdminError
+            Any other failure (a network error, 5xx).
+        """
+        assert self._http is not None
+        assert self._token
+        log = structlog.get_logger(__name__)
+        url = (
+            f"{self._admin_url}/users/{quote(user_id, safe='')}"
+            f"/consents/{quote(client_id, safe='')}"
+        )
+        try:
+            resp = await self._http.delete(url, headers=self._auth_headers())
+        except httpx.HTTPError as exc:
+            raise KeycloakAdminError(
+                f"Keycloak revoke_user_client_consent network error: {type(exc).__name__}"
+            ) from exc
+        if resp.status_code == 404:
+            raise KeycloakConsentNotFoundError(
+                f"Keycloak has no consent or offline login of this person for client {client_id!r}"
+            )
+        if resp.status_code == 403:
+            raise KeycloakForbiddenError(
+                "Keycloak revoke_user_client_consent refused: HTTP 403 (needs manage-users)"
+            )
+        if resp.status_code not in (200, 204):
+            log.warning(
+                "keycloak_revoke_user_client_consent_failed",
+                client_id=client_id,
+                status=resp.status_code,
+            )
+            raise KeycloakAdminError(
+                f"Keycloak revoke_user_client_consent failed: HTTP {resp.status_code}"
+            )
+
+    async def list_user_sessions(self, user_id: str) -> list[dict[str, Any]]:
+        """Return the ordinary (online) logins of user *user_id*.
+
+        Calls ``GET /users/{user id}/sessions``. Each item is a Keycloak
+        ``UserSessionRepresentation``: ``id`` is the login, and ``clients``
+        maps the internal id of each login client in it to its
+        ``clientId``. One login can hold several clients when they signed
+        in through the same browser login.
+
+        Raises
+        ------
+        KeycloakForbiddenError
+            Keycloak answered 403: the admin client lacks ``manage-users``.
+        KeycloakAdminError
+            Any other failure (a network error, 404, 5xx) or an answer that
+            is not a JSON list.
+        """
+        assert self._http is not None
+        assert self._token
+        url = f"{self._admin_url}/users/{quote(user_id, safe='')}/sessions"
+        try:
+            resp = await self._http.get(url, headers=self._auth_headers())
+        except httpx.HTTPError as exc:
+            raise KeycloakAdminError(
+                f"Keycloak list_user_sessions network error: {type(exc).__name__}"
+            ) from exc
+        if resp.status_code == 403:
+            raise KeycloakForbiddenError(
+                "Keycloak list_user_sessions refused: HTTP 403 (needs manage-users)"
+            )
+        if resp.status_code != 200:
+            structlog.get_logger(__name__).warning(
+                "keycloak_list_user_sessions_failed", status=resp.status_code
+            )
+            raise KeycloakAdminError(f"Keycloak list_user_sessions failed: HTTP {resp.status_code}")
+        try:
+            sessions: Any = resp.json()
+        except ValueError as exc:
+            raise KeycloakAdminError("Keycloak list_user_sessions returned no JSON") from exc
+        if not isinstance(sessions, list):
+            raise KeycloakAdminError("Keycloak list_user_sessions returned no list")
+        return [s for s in sessions if isinstance(s, dict)]
+
+    async def delete_user_session(self, session_id: str) -> bool:
+        """End one ordinary (online) login, with every client in it.
+
+        Calls ``DELETE /sessions/{session id}``. Returns ``False`` when
+        Keycloak answers 404 (the login already ended), else ``True``.
+
+        Raises
+        ------
+        KeycloakForbiddenError
+            Keycloak answered 403: the admin client lacks ``manage-users``.
+        KeycloakAdminError
+            Any other failure (a network error, 5xx).
+        """
+        assert self._http is not None
+        assert self._token
+        url = f"{self._admin_url}/sessions/{quote(session_id, safe='')}"
+        try:
+            resp = await self._http.delete(url, headers=self._auth_headers())
+        except httpx.HTTPError as exc:
+            raise KeycloakAdminError(
+                f"Keycloak delete_user_session network error: {type(exc).__name__}"
+            ) from exc
+        if resp.status_code == 404:
+            return False
+        if resp.status_code == 403:
+            raise KeycloakForbiddenError(
+                "Keycloak delete_user_session refused: HTTP 403 (needs manage-users)"
+            )
+        if resp.status_code not in (200, 204):
+            structlog.get_logger(__name__).warning(
+                "keycloak_delete_user_session_failed", status=resp.status_code
+            )
+            raise KeycloakAdminError(
+                f"Keycloak delete_user_session failed: HTTP {resp.status_code}"
+            )
+        return True

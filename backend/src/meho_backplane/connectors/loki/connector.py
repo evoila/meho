@@ -73,6 +73,7 @@ from meho_backplane.connectors.adapters.http import (
     ResponseTooLargeError,
     _read_capped_json_response,
 )
+from meho_backplane.connectors.azure._http import NoRedirectClient
 from meho_backplane.connectors.loki.ops import LOKI_OPS, LOKI_WHEN_TO_USE_BY_GROUP
 from meho_backplane.connectors.loki.read_only import assert_loki_read_only
 from meho_backplane.connectors.schemas import (
@@ -136,6 +137,9 @@ class LokiConnector(HttpConnector):
     impl_id = "loki-api"
     supported_version_range = ">=2.9,<4.0"
     priority = 1
+    # Loki answers its read paths directly. A redirect answer fails the call,
+    # so no second request goes to a path the read-only gate did not check.
+    _client_class = NoRedirectClient
 
     # ------------------------------------------------------------------
     # Transport plumbing
@@ -512,6 +516,7 @@ class LokiConnector(HttpConnector):
             raw_jwt="",
             tenant_id=UUID(int=0),
             tenant_role=TenantRole.OPERATOR,
+            in_code_kind="system",
         )
         connector_id = f"{self.impl_id}-{self.version}"
         return await dispatch(

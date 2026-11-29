@@ -97,6 +97,9 @@ from meho_backplane.connectors.azure.compute import ComputeOps
 # cost (Task #5088)
 from meho_backplane.connectors.azure.cost import CostOps
 
+# dns (Task #5368)
+from meho_backplane.connectors.azure.dns import DnsOps
+
 # inventory (Task #5082)
 from meho_backplane.connectors.azure.inventory import InventoryOps
 
@@ -104,6 +107,7 @@ from meho_backplane.connectors.azure.inventory import InventoryOps
 from meho_backplane.connectors.azure.migrate import MigrateOps
 
 # monitor (Task #5090)
+from meho_backplane.connectors.azure.monitor import MonitorOps
 
 # network (Task #5085)
 from meho_backplane.connectors.azure.network import NetworkOps
@@ -148,7 +152,7 @@ TRACE_BODY_WITHHELD: Final[str] = "<response body left out: MEHO could not mask 
 _monotonic = time.monotonic
 
 _CredentialKey = tuple[str, str, str]
-_TokenKey = tuple[str, str, str, str, str]
+_TokenKey = tuple[str, str, str, str, str, str]
 
 
 @dataclass(frozen=True)
@@ -182,11 +186,14 @@ class AzureConnector(
     ComputeOps,
     # cost (Task #5088)
     CostOps,
+    # dns (Task #5368)
+    DnsOps,
     # inventory (Task #5082)
     InventoryOps,
     # migrate (Task #5093)
     MigrateOps,
     # monitor (Task #5090)
+    MonitorOps,
     # network (Task #5085)
     NetworkOps,
     # security (Task #5089)
@@ -200,13 +207,21 @@ class AzureConnector(
     Registered as ``("azure", "2026.10", "azure-arm")``, so the connector ID is
     ``azure-arm-2026.10``, plus the ``("azure", "", "")`` row that lets every
     ``azure`` target find it. Azure has no product version, so
-    ``supported_version_range`` stays ``None``.
+    ``supported_version_range`` stays ``None`` and ``version_range_reason``
+    says why.
     """
 
     product = "azure"
     version = "2026.10"
     impl_id = "azure-arm"
+    summary = (
+        "Reads Azure subscriptions (VMs, Kubernetes clusters, networks, storage, costs, security "
+        "and policy), changes tags and starts patch checks."
+    )
     supported_version_range: str | None = None
+    version_range_reason = (
+        "Azure has no product version. Each call names the API version of its resource type."
+    )
     priority = 1
     #: No redirect is followed: every subscription shares one host, so even a
     #: redirect on the same host could carry the token elsewhere.
@@ -273,14 +288,29 @@ class AzureConnector(
         check_tenant_match(target, config, credentials)
         login = (credentials.tenant_id, credentials.client_id)
         scope = config.cloud.arm_scope if scope is None else scope
-        key: _TokenKey = (*target_cache_key(target), *login, scope)
-        use_cache = _may_use_cache(operator) and self._readers.has_read(target, operator)
+        # With the secret reference: a token is used only by a caller who read the
+        # secret it was made from.
+        ref = str(target.secret_ref or "")
+        key: _TokenKey = (*target_cache_key(target), ref, *login, scope)
+        # ``has_read`` is asked last, only when a fresh token is there: a yes notes
+        # the caller's kept login for the audit row.
+        use_cache = _may_use_cache(operator)
         cached = self._tokens.get(key)
-        if use_cache and cached is not None and _monotonic() < cached.renew_at:
+        if (
+            use_cache
+            and cached is not None
+            and _monotonic() < cached.renew_at
+            and self._readers.has_read(target, operator)
+        ):
             return cached.token, login
         async with self._token_locks.setdefault(key, asyncio.Lock()):
             cached = self._tokens.get(key)
-            if use_cache and cached is not None and _monotonic() < cached.renew_at:
+            if (
+                use_cache
+                and cached is not None
+                and _monotonic() < cached.renew_at
+                and self._readers.has_read(target, operator)
+            ):
                 return cached.token, login
             token = await fetch_client_credentials_token(
                 credentials,
@@ -311,14 +341,15 @@ class AzureConnector(
         """Return the target's login, from the cache or from its secret."""
         key: _CredentialKey = (*target_cache_key(target), str(target.secret_ref or ""))
         checked = _may_use_cache(operator)
-        # A cached secret is used by a caller only after their own Vault read passed once.
-        use_cache = checked and self._readers.has_read(target, operator)
+        # A cached secret is used by a caller only after their own Vault read passed
+        # once. ``has_read`` is asked only when a cached secret is there, because a
+        # yes notes the caller's kept login.
         cached = self._credentials.get(key)
-        if use_cache and cached is not None:
+        if checked and cached is not None and self._readers.has_read(target, operator):
             return cached
         async with self._credential_locks.setdefault(key, asyncio.Lock()):
             cached = self._credentials.get(key)
-            if use_cache and cached is not None:
+            if checked and cached is not None and self._readers.has_read(target, operator):
                 return cached
             credentials = await self._credentials_loader(target, operator)
             self._credentials[key] = credentials
@@ -516,6 +547,7 @@ class AzureConnector(
             raw_jwt="",
             tenant_id=UUID(int=0),
             tenant_role=TenantRole.OPERATOR,
+            in_code_kind="system",
         )
         return await dispatch(
             operator=operator,

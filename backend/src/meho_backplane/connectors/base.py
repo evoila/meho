@@ -23,9 +23,11 @@ from meho_backplane.connectors.schemas import (
     ProbeResult,
     TopologyHints,
 )
+from meho_backplane.connectors.target_form import CredentialWay, TargetField
 
 __all__ = [
     "Connector",
+    "ConnectorOwnMessage",
     "ConnectorResourceNotFoundError",
     "ConnectorUpstreamError",
     "ShimKind",
@@ -35,6 +37,18 @@ __all__ = [
 # Forward declaration — replaced with `from meho_backplane.targets import Target`
 # in G0.2-T5 once G0.3 lands the Target model.
 type Target = Any
+
+
+class ConnectorOwnMessage:
+    """Mark an error whose message MEHO or the connector wrote itself.
+
+    Add it as a base class of an error type when the message is a fixed
+    sentence of the connector (for example "the account may not read
+    licences"). The message must hold no secret and no text from the vendor
+    system. For an operation that sends a secret, the dispatcher then shows
+    this message instead of hiding it. Never put vendor text, a value from
+    the call, or a secret into such a message.
+    """
 
 
 class ConnectorResourceNotFoundError(Exception):
@@ -109,7 +123,8 @@ class Connector(ABC):
     * :attr:`supported_version_range` — PEP 440-style version spec
       (e.g. ``">=8.5,<10.0"``) the connector advertises against a
       target's fingerprinted product version. ``None`` means "any
-      version" and preserves v1 behaviour.
+      version" and preserves v1 behaviour. A class that leaves it
+      ``None`` also sets :attr:`version_range_reason`.
     * :attr:`priority` — integer tie-break for the registry v2 resolver
       (#393) when two connectors match the same ``(product, version)``;
       higher wins.
@@ -130,6 +145,65 @@ class Connector(ABC):
     supported_version_range: str | None = None
     priority: int = 0
 
+    #: Why ``supported_version_range`` is ``None``, in one plain sentence
+    #: (for example "Microsoft Graph is called at API version 1.0"). A
+    #: connector class that leaves the range ``None`` must set this, or the
+    #: check in ``backend/tests/test_connector_version_ranges.py`` fails.
+    #: The generated connector page shows it in the "Built for" column.
+    #: Setting it means "any product version is fine, on purpose".
+    version_range_reason: str | None = None
+
+    #: Whether the fallback registration ``(product, "", "")`` of this class
+    #: also checks :attr:`supported_version_range`. ``False`` (the default):
+    #: the fallback serves a target of any version. ``True``: the fallback
+    #: still serves a target whose version is unknown, but the resolver
+    #: does not pick the class for a target whose known version is outside
+    #: the range, and its error names the range. A probe skips this check,
+    #: so a target can be probed again after its system is upgraded.
+    strict_version_range: bool = False
+
+    #: The products a probe must report for this class to serve a target
+    #: (the ``product`` of the target's fingerprint). ``None`` (the
+    #: default): any product, and a target that was never probed. When set,
+    #: the resolver picks the class only for a probed target whose product
+    #: is in the set. Use it when two products share one product slug and
+    #: overlapping version numbers, so the version range alone cannot tell
+    #: them apart.
+    fingerprint_products: frozenset[str] | None = None
+
+    #: One plain sentence on what the connector does, shown in the
+    #: "What it does" column of the generated connector list on the docs
+    #: site. ``None`` (the default) leaves the column empty for this row.
+    summary: str | None = None
+
+    #: Other names people and models use for :attr:`product`, for example
+    #: ``("vcenter", "vsphere")`` for a VMware connector. With the switch
+    #: ``CONNECTOR_LIST_PRODUCT_ALIASES`` on, a ``product`` filter of
+    #: ``meho_connector_list`` also matches these names (case is ignored).
+    #: The connector declares them; the core only reads them.
+    product_aliases: tuple[str, ...] = ()
+
+    #: The port a target of this product usually has, or ``None`` (not
+    #: declared). The connector declares it; the core only reads it.
+    default_port: int | None = None
+
+    #: The extra settings a target of this connector needs (keys in the
+    #: target's ``extras``). ``None`` (the default) means not declared. See
+    #: :mod:`meho_backplane.connectors.target_form`.
+    target_fields: tuple[TargetField, ...] | None = None
+
+    #: The ways to log in, each with the fields of the secret. ``None`` (the
+    #: default) means not declared; an empty tuple means "declared: no
+    #: credential needed". Two or more ways are for a connector with a choice,
+    #: for example a key or a password.
+    credential_ways: tuple[CredentialWay, ...] | None = None
+
+    #: The op id of one ``safe`` read of this connector that needs no input
+    #: beyond the target. It proves that the address, the login and the
+    #: rights work. ``None`` (the default) means not declared. MEHO checks it
+    #: at start.
+    test_operation: str | None = None
+
     # G0.28-T1 (#1967) — tri-state dispatchability classification. The
     # default ``"none"`` marks every connector a hand-coded class unless it
     # explicitly opts into a shim tier: ``GenericRestConnector`` sets
@@ -142,6 +216,16 @@ class Connector(ABC):
     #: descriptor with a resolved target before dispatch policy runs. The
     #: default keeps existing connectors and descriptor kinds unchanged.
     enforces_catalog_target_compatibility: bool = False
+
+    #: Whether operations ingested from an API file may run on this class.
+    #: An ingested operation sends the method and path of its file with the
+    #: connector's login, and runs none of the checks a hand-written
+    #: operation of the class runs. So the default is ``False``: the
+    #: dispatcher refuses such an operation with ``ingested_ops_not_accepted``
+    #: and the ingest pipeline refuses a file under the name of such a class.
+    #: The generic and profiled classes, and the hand-written classes built
+    #: to serve an ingested catalog, set it to ``True``.
+    accepts_ingested_operations: bool = False
 
     #: PEP 440 version spec (for example ``">=8.0,<9.0"``) of the target
     #: versions every composite (multi-step) operation of this connector's

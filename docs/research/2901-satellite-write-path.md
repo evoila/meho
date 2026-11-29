@@ -12,7 +12,7 @@ weakening the push-only/poll boundary ([#2877](https://github.com/evoila/meho/is
 or the defence-in-depth safe-only walls the read path relies on?**
 
 The write path is the reachability prerequisite of the management-plane-lockdown
-Goal (evoila-bosnia/meho-internal#234): its enforcement stages cannot deny
+Goal (an internal planning item): its enforcement stages cannot deny
 operator-direct reach anywhere the central instance does not dial directly until
 governed remote mutations exist. This design also composes with
 [#3183](https://github.com/evoila/meho/issues/3183) (delete-shaped operations
@@ -167,8 +167,9 @@ where the write path answers it (this is the empty-JWT gap).
 `operations/approval_queue.py`: a `NEEDS_APPROVAL` verdict parks the dispatch as
 a durable `ApprovalRequest` row instead of executing; two REST endpoints
 (`/api/v1/approvals/{id}/approve|reject`) let authorised humans decide; approval
-re-dispatches the original call with the gate bypassed (`dispatch(...,
-_approved=True)`) because the committed decision *is* the authorization. Key
+re-dispatches the original call without asking for the approval again
+(`dispatch(..., _approved=True)`), and the run checks again what can
+change while the call waits. Key
 properties the write path reuses:
 
 - **Params swap defence** — approve re-hashes caller params against the stored
@@ -239,7 +240,7 @@ execution point" and a satellite is the *second kind* of execution point
 resolved per-environment; a per-customer full backplane duplicates the entire
 control plane (Postgres, policy, approvals, audit, Keycloak) per customer and
 contradicts "no hand-managed satellite inventory at fleet scale." The
-management-plane-lockdown Goal (evoila-bosnia/meho-internal#234) names the
+management-plane-lockdown Goal names the
 satellite write path — not a per-customer install — as its keystone.
 Install-per-customer remains the *fallback* only if a given customer's risk
 posture judges the composed control set below insufficient; it is not the
@@ -259,7 +260,7 @@ re-dispatch as the authorization). Two new pieces:
 1. **Approval-bound minting.** For the write tier, `mint_gateway_command` mints
    **only** after a committed `ApprovalRequest` for the same `(op, target,
    params_hash)` — the mint's authorization becomes the committed approval
-   decision, exactly as `approve_request` re-dispatches with the gate bypassed.
+   decision, as `approve_request` re-dispatches without asking for the approval again.
    (Contrast today: mint requires a *live* `AUTO_EXECUTE`,
    `gateway_commands.py:389`.)
 2. **A real signature over the canonical work item.** The centre signs the

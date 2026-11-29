@@ -31,7 +31,10 @@ fake exercises the real credential loader. Mirrors
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
+import threading
+import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -43,6 +46,7 @@ import pytest
 import structlog
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog.testing import capture_logs
 
@@ -61,6 +65,7 @@ from meho_backplane.connectors.postgres.session import (
     ALLOWED_FIRST_KEYWORDS,
     DEFAULT_STATEMENT_TIMEOUT_MS,
     DEFAULT_TRUST_USER,
+    MAX_SQL_LENGTH,
     connect_read_only,
     first_significant_keyword,
 )
@@ -72,6 +77,7 @@ from meho_backplane.connectors.registry import (
 )
 from meho_backplane.connectors.resolver import resolve_connector
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._handler_resolve import reset_handler_cache
 from meho_backplane.settings import get_settings
@@ -282,23 +288,88 @@ def test_postgres_resolves_versioned_and_wildcard_and_appears_in_registry() -> N
     assert resolve_connector(fresh) is PostgresConnector
 
 
-def test_supported_version_range_excludes_eol_postgres_12() -> None:
-    """AC: the advertised range starts at 13, not the EOL 12.
+def test_supported_version_range_follows_vendor_support() -> None:
+    """AC: the range is 15 to 18, the releases the vendor still supports.
 
-    ``postgres.replication`` reads ``pg_stat_wal_receiver.written_lsn`` /
-    ``flushed_lsn`` -- the columns that replaced 12's single ``received_lsn`` in
-    PostgreSQL 13 (https://www.postgresql.org/docs/13/monitoring-stats.html) --
-    so advertising the (EOL) 12 would parse-error that op on a 12 standby.
-    Matched with the same ``SpecifierSet`` the resolver applies, 12 must fall
-    outside the range while the written_lsn/flushed_lsn-bearing releases stay in.
+    Matched with the same ``SpecifierSet`` the resolver applies. 13 and 14 are
+    out of vendor support, and 19 is not tested yet.
     """
     version_range = PostgresConnector.supported_version_range
     assert version_range is not None
     spec = SpecifierSet(version_range)
-    assert Version("12") not in spec
-    assert Version("13") in spec
-    assert Version("17") in spec
-    assert Version("18") not in spec
+    for version in ("12", "13", "14", "19"):
+        assert Version(version) not in spec, version
+    for version in ("15", "16", "17", "18"):
+        assert Version(version) in spec, version
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        "13",
+        "14.12",
+        "19",
+        "13.16 (Debian 13.16-1.pgdg120+1)",
+        "14.13 (Ubuntu 14.13-0ubuntu0.22.04.1)",
+    ],
+)
+def test_resolver_does_not_pick_postgres_outside_the_range(version: str) -> None:
+    """AC: a target with a detected version outside the range is not picked.
+
+    The fallback registration still serves an unknown version, and a probe
+    still finds the connector, so the target can be probed after an upgrade.
+    """
+    from meho_backplane.connectors.resolver import NoMatchingConnector
+
+    target = _PgTarget()
+    target.fingerprint = type("_FP", (), {"version": version})()
+    with pytest.raises(NoMatchingConnector, match=r"postgres-wire supports >=15,<19"):
+        resolve_connector(target)
+    assert resolve_connector(target, for_probe=True) is PostgresConnector
+
+
+@pytest.mark.parametrize("version", ["15", "18.1", "16.4 (Debian 16.4-1.pgdg120+2)"])
+def test_resolver_picks_postgres_inside_the_range(version: str) -> None:
+    """A detected version inside the range still resolves."""
+    target = _PgTarget()
+    target.fingerprint = type("_FP", (), {"version": version})()
+    assert resolve_connector(target) is PostgresConnector
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", ["13", "13.16 (Debian 13.16-1.pgdg120+1)"])
+async def test_dispatch_on_old_postgres_returns_no_connector_naming_the_range(
+    _stub_embedding: AsyncMock, session: AsyncSession, version: str
+) -> None:
+    """AC: a call on a PostgreSQL 13 target is refused; the error names the range.
+
+    The version as the probe stores it, with the distribution's build text,
+    is refused too.
+    """
+    await PostgresConnector.register_operations()
+    target = _PgTarget(secret_ref=None)
+    target.fingerprint = type("_FP", (), {"version": version})()
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id="postgres.databases",
+        target=target,
+        params={},
+    )
+    assert result.status == "error"
+    assert result.error.startswith("no_connector")
+    assert ">=15,<19" in str(result.extras["exception_message"])
+
+
+def test_connector_fit_names_the_range_for_an_old_postgres() -> None:
+    """AC: a target on PostgreSQL 13 is not served; the warning names the range."""
+    from meho_backplane.checks.connector_fit import connector_fit
+
+    target = _PgTarget()
+    target.fingerprint = type("_FP", (), {"version": "13"})()
+    fit = connector_fit("postgres-wire-16", target)
+    assert fit.warning is not None
+    assert PostgresConnector.supported_version_range in fit.warning
 
 
 def test_every_op_is_safe_read_only_with_closed_schema() -> None:
@@ -369,6 +440,199 @@ def test_read_only_gate_accepts_read_verbs(sql: str, keyword: str) -> None:
     assert first_significant_keyword(sql) == keyword
     assert keyword in ALLOWED_FIRST_KEYWORDS
     assert_read_only_sql(sql)  # returns None; raises on violation
+
+
+@pytest.mark.parametrize(
+    ("sql", "keyword"),
+    [
+        ("/* a /* b */ c */ SELECT 1", "SELECT"),
+        ("/* a /* b /* c */ d */ e */ SHOW all", "SHOW"),
+        ("/* a /* b */ SELECT */ DO $$ BEGIN END $$", "DO"),
+        ("/* a /* b /* c */ SELECT */ d */ SET x = 1", "SET"),
+        ("/* -- not a line comment\n */ SELECT 1", "SELECT"),
+        ("/* a -- b */ c */ VALUES (1)", "C"),
+        ("/**/ /*/ x */ TABLE t", "TABLE"),
+        ("/* a /* b */ SELECT 1", ""),
+        ("/* a /* b /* c */ d */ SELECT 1", ""),
+        ("-- x\rSELECT 1", "SELECT"),
+        ("-- x\rZAP a = 'x' /*\nSELECT */", "ZAP"),
+        ("-- x\rZAP $$BEGIN PERFORM 1; END$$ /*\nSELECT */", "ZAP"),
+        ("-- x\rZAP FROM t /*\nSELECT */", "ZAP"),
+    ],
+)
+def test_first_keyword_skips_nested_block_comments_like_the_server(sql: str, keyword: str) -> None:
+    """Block comments nest: the first word is the one PostgreSQL runs."""
+    assert first_significant_keyword(sql) == keyword
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r"])
+def test_first_keyword_reads_many_line_comments_in_one_pass(line_end: str) -> None:
+    """Many leading line comments are read in time that grows with the text length."""
+    sql = f"-- x{line_end}" * 300_000 + "SELECT 1"
+    started = time.perf_counter()
+    assert first_significant_keyword(sql) == "SELECT"
+    assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "/* a /* b */ SELECT */ DO $$ BEGIN PERFORM 1; END $$",
+        "/* a /* b */ SELECT */ SET work_mem = '1GB'",
+        "/* a /* b */ SELECT */ COPY t TO PROGRAM 'cat'",
+        "/* a /* b */ SELECT 1",
+        "-- x\rZAP a = 'x' /*\nSELECT */",
+        "-- x\rZAP $$BEGIN PERFORM 1; END$$ /*\nSELECT */",
+        "-- x\rZAP FROM t /*\nSELECT */",
+    ],
+)
+@pytest.mark.asyncio
+async def test_query_op_after_nested_comment_is_refused_before_connecting(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    sql: str,
+) -> None:
+    """postgres.query reads the first word after nested comments and opens no connection."""
+    await PostgresConnector.register_operations()
+    mock = _patch_connection(monkeypatch, _FakeConn())
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id="postgres.query",
+        target=_PgTarget(secret_ref=None),
+        params={"sql": sql},
+    )
+    assert result.status == "error"
+    assert "read-only" in str(result.extras.get("exception_message", result.error))
+    assert mock.await_count == 0
+
+
+@pytest.mark.parametrize(
+    "sql",
+    ["/* audit */ SELECT 1", "/* a /* b */ c */ SELECT 1", "-- x\rSELECT 1"],
+)
+@pytest.mark.asyncio
+async def test_query_op_after_closed_comments_reaches_the_connection(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    sql: str,
+) -> None:
+    """A read with a plain or nested comment in front runs on the connection."""
+    await PostgresConnector.register_operations()
+    conn = _FakeConn(cursor_records=[{"x": 1}], fetchval_result=False)
+    mock = _patch_connection(monkeypatch, conn)
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id="postgres.query",
+        target=_PgTarget(secret_ref=None),
+        params={"sql": sql},
+    )
+    assert result.status == "ok", result.error
+    assert mock.await_count == 1
+    assert conn.cursor_sql == sql
+
+
+async def _count_approval_requests(session: AsyncSession) -> int:
+    return int(
+        (await session.execute(select(func.count()).select_from(ApprovalRequest))).scalar_one()
+    )
+
+
+@pytest.mark.asyncio
+async def test_query_op_text_over_the_length_limit_returns_invalid_params(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A text one character over the limit gets invalid_params, opens nothing, stores nothing."""
+    await PostgresConnector.register_operations()
+    mock = _patch_connection(monkeypatch, _FakeConn())
+    sql = "SELECT 1" + " " * (MAX_SQL_LENGTH + 1 - len("SELECT 1"))
+    assert len(sql) == MAX_SQL_LENGTH + 1
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id="postgres.query",
+        target=_PgTarget(secret_ref=None),
+        params={"sql": sql},
+    )
+    assert result.status == "error"
+    assert result.error.startswith("invalid_params"), result.error
+    assert mock.await_count == 0
+    assert await _count_approval_requests(session) == 0
+
+
+@pytest.mark.asyncio
+async def test_query_op_text_at_the_length_limit_runs(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A text of exactly the limit passes the schema and runs on the connection."""
+    await PostgresConnector.register_operations()
+    conn = _FakeConn(cursor_records=[{"x": 1}], fetchval_result=False)
+    mock = _patch_connection(monkeypatch, conn)
+    sql = "SELECT 1" + " " * (MAX_SQL_LENGTH - len("SELECT 1"))
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id="postgres.query",
+        target=_PgTarget(secret_ref=None),
+        params={"sql": sql},
+    )
+    assert result.status == "ok", result.error
+    assert mock.await_count == 1
+    assert conn.cursor_sql == sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "/*" + "x" * (MAX_SQL_LENGTH - 2),
+        "--" + "x" * (MAX_SQL_LENGTH - 2),
+        "/* " + "a " * ((MAX_SQL_LENGTH - 3) // 2),
+    ],
+    ids=["one-block-comment", "one-line-comment", "block-comment-of-short-words"],
+)
+@pytest.mark.asyncio
+async def test_statement_checks_of_the_longest_text_end_quickly(
+    monkeypatch: pytest.MonkeyPatch, sql: str
+) -> None:
+    """The longest comment-only text is refused within a wide time bound."""
+    assert len(sql) <= MAX_SQL_LENGTH
+    mock = _patch_connection(monkeypatch, _FakeConn())
+    started = time.perf_counter()
+    with pytest.raises(PostgresReadOnlyError):
+        await PostgresConnector().run_query(_make_operator(), _PgTarget(), {"sql": sql})
+    assert time.perf_counter() - started < 5.0
+    mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_statement_checks_run_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While the statement checks run, the event loop keeps running other tasks."""
+    loop_ran = threading.Event()
+    seen_by_check: list[bool] = []
+
+    def _waiting_gate(sql: str) -> None:
+        seen_by_check.append(loop_ran.wait(timeout=5.0))
+        assert_read_only_sql(sql)
+
+    async def _mark_loop_ran() -> None:
+        loop_ran.set()
+
+    monkeypatch.setattr(connector_module, "assert_read_only_sql", _waiting_gate)
+    _patch_connection(monkeypatch, _FakeConn())
+    marker = asyncio.create_task(_mark_loop_ran())
+    with pytest.raises(PostgresReadOnlyError):
+        await PostgresConnector().run_query(_make_operator(), _PgTarget(), {"sql": "DELETE FROM t"})
+    await marker
+    assert seen_by_check == [True]
 
 
 @pytest.mark.asyncio

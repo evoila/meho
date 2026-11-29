@@ -52,7 +52,9 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.models import AgentRunStatus
 from meho_backplane.mcp.registry import ToolDefinition, ToolSurface, register_mcp_tool
 from meho_backplane.mcp.server import McpInvalidParamsError, McpPermissionDeniedError
+from meho_backplane.mcp.tools._work_ref_argument import work_ref_argument
 from meho_backplane.operations._audit import work_ref_var
+from meho_backplane.work_ref import WorkRefError, normalize_work_ref
 
 _log = structlog.get_logger(__name__)
 
@@ -157,8 +159,13 @@ async def _run_handler(
     user_input = _require_input(arguments)
     async_mode = bool(arguments.get("async", False))
     work_ref = arguments.get("work_ref")
-    if work_ref is not None and not isinstance(work_ref, str):
-        raise McpInvalidParamsError("work_ref must be a string when supplied")
+    if work_ref is not None:
+        if not isinstance(work_ref, str):
+            raise McpInvalidParamsError("work_ref must be a string when supplied")
+        try:
+            work_ref = normalize_work_ref(work_ref)
+        except WorkRefError as exc:
+            raise McpInvalidParamsError(str(exc)) from exc
     structlog.contextvars.bind_contextvars(
         audit_op_id=_RUN_OP_IDS["run"],
         audit_op_class="write",
@@ -167,7 +174,7 @@ async def _run_handler(
     invoker = get_agent_invoker()
     # work_ref I3-T2 (#1662): bind the change-ticket ref onto work_ref_var
     # for the run-create boundary so the durable run row inherits it.
-    cleaned_work_ref = work_ref.strip() if isinstance(work_ref, str) else None
+    cleaned_work_ref = work_ref
     work_ref_token = work_ref_var.set(cleaned_work_ref) if cleaned_work_ref else None
     try:
         outcome = await invoker.run(operator, name, user_input, async_mode=async_mode)
@@ -303,7 +310,10 @@ register_mcp_tool(
             "the run acts for and identity_act is the agent acting for "
             "them on a direct run (null when the agent is the subject). "
             "output/error are set once the run reaches a "
-            "terminal state. `turns` is the number of model-request turns "
+            "terminal state. On a direct run only the person who started "
+            "it gets output/error; a scheduled run, and each child run "
+            "under it, shows them to the whole tenant. `turns` is the "
+            "number of model-request turns "
             "the loop made; it is recorded only on success, so a succeeded "
             "run always reports `turns >= 1` while any non-succeeded run "
             "reports `0` regardless of how many requests it made (a "
@@ -342,9 +352,7 @@ async def _list_runs_handler(
     operator: Operator,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
-    work_ref = arguments.get("work_ref")
-    if work_ref is not None and not isinstance(work_ref, str):
-        raise McpInvalidParamsError("work_ref must be a string when supplied")
+    work_ref = work_ref_argument(arguments.get("work_ref"))
     agent_name = arguments.get("agent_name")
     if agent_name is not None and not isinstance(agent_name, str):
         raise McpInvalidParamsError("agent_name must be a string when supplied")
@@ -416,8 +424,8 @@ register_mcp_tool(
             "started_at, ended_at}]}; "
             "agent_definition_id / agent_name are null for an ad-hoc run "
             "or a definition deleted after the run. Filter by "
-            "work_ref (exact-match external change-ticket reference, e.g. "
-            "'gh:evoila/meho#11'), status, and/or agent_name (exact-match "
+            "work_ref (the whole ticket id, e.g. 'gh:evoila/meho#11'; white "
+            "space at both ends is ignored), status, and/or agent_name (exact-match "
             "agent definition name — an unknown name returns an empty "
             "list, not an error); page with limit (1..500, default 100) + "
             "offset. Tenant-isolated server-side — only your tenant's runs "
@@ -429,8 +437,11 @@ register_mcp_tool(
                 "work_ref": {
                     "type": "string",
                     "description": (
-                        "Exact-match external change-ticket reference filter, "
-                        "e.g. 'gh:evoila/meho#11'."
+                        "Filter by the whole ticket id (for example "
+                        "'gh:evoila/meho#11'). White space at both ends is "
+                        "ignored. A value with control or invisible "
+                        "characters, or longer than 256 characters, is "
+                        "refused."
                     ),
                 },
                 "agent_name": {

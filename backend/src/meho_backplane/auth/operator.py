@@ -56,9 +56,10 @@ Field choices reflect what G2.2 / G2.3 / G0.1 consumers actually need:
 * ``approver`` — whether this principal holds the **approve-only**
   capability: the right to decide (list / show / approve / reject /
   decide) parked approval requests, orthogonal to :class:`TenantRole`
-  and deliberately *decoupled from dispatch* (#3243). Lifted from a
-  configurable JWT claim (default ``approver``) and defaults to
-  ``False`` so every pre-existing token is unaffected (fail-closed).
+  and deliberately *decoupled from dispatch*. MEHO keeps the flag in
+  the code. No role gives it today; roles that customers define come
+  later. MEHO does not read the ``approver`` JWT claim. Defaults to
+  ``False``.
   The approvals plane admits a principal that is **either**
   ``operator``-or-higher **or** carries this flag
   (:func:`~meho_backplane.auth.rbac.require_approvals_access`), so a
@@ -126,12 +127,11 @@ Field choices reflect what G2.2 / G2.3 / G0.1 consumers actually need:
   :func:`~meho_backplane.auth.current_tenant.select_current_tenant`
   (#5239); the flat ``tenant_id`` / ``tenant_role`` / ``approver`` claims
   are not used.
-* ``self_approver`` — whether the person is in the ``MEHO-SA-Operators``
-  group of the current tenant (#3327). SA-Operators may approve their own
-  changes, at every risk level that waits for approval (#3325). Read by
-  :func:`~meho_backplane.auth.jwt._extract_self_approver`: from the
-  current tenant's ``meho_tenants`` entry when the token has that claim,
-  else from the ``groups`` claim (group name ``JWT_SELF_APPROVER_GROUP``).
+* ``self_approver`` — whether the login group of the current tenant gives
+  self-approval (:func:`group_grant`). No default group gives it:
+  ``MEHO-SA-Operators`` is read as Operators. It stays ``False`` for a
+  token without a ``meho_tenants`` claim. Read by
+  :func:`~meho_backplane.auth.jwt._extract_self_approver`.
   When the request names another tenant of the list,
   :func:`~meho_backplane.auth.current_tenant.with_membership` reads it
   again from that tenant's entry, the same as ``approver``. A platform
@@ -142,7 +142,8 @@ Field choices reflect what G2.2 / G2.3 / G0.1 consumers actually need:
   role) and from ``approver``. It gives no right to run operations.
   Never read from a request field, header or command-line flag. The
   approval checks ask :attr:`Operator.may_self_approve`, which also
-  refuses every machine login.
+  says yes for a person with the ``tenant_admin`` role (MEHO-Admins,
+  #5969) and refuses every machine login.
 * ``tenants_claim_malformed`` — ``True`` when the ``meho_tenants`` claim
   is there but is not a list, or has an entry MEHO could not read
   (:func:`~meho_backplane.auth.jwt._tenants_claim_malformed`). The good
@@ -167,13 +168,16 @@ the token stays valid.
 """
 
 from enum import StrEnum
-from typing import NamedTuple
+from typing import Final, Literal, NamedTuple
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
     "MACHINE_PRINCIPAL_KINDS",
+    "OLD_GROUPS",
+    "RUN_STOP_RULE",
+    "CallerKind",
     "GroupGrant",
     "Operator",
     "PrincipalKind",
@@ -182,6 +186,8 @@ __all__ = [
     "TenantRole",
     "group_grant",
     "is_human_principal",
+    "may_stop_run",
+    "old_group_of",
 ]
 
 
@@ -225,8 +231,10 @@ class PrincipalKind(StrEnum):
 
     Members:
 
-    * :attr:`USER` — a human operator authenticated via the interactive
-      device-code flow. Default when no claim is present.
+    * :attr:`USER` — a person who signed in. There are three ways: the
+      command line (``meho-cli`` client, device code), an MCP client
+      (``meho-mcp`` client, sign-in in the browser), and the web console
+      (``meho-web`` client). Default when no claim is present.
     * :attr:`SERVICE` — a non-interactive service account client that
       uses client-credentials flow but is not a MEHO-managed agent.
     * :attr:`AGENT` — a Keycloak client registered by
@@ -252,6 +260,14 @@ class PrincipalKind(StrEnum):
     RUNNER = "runner"
 
 
+#: The kind of caller, from
+#: :func:`~meho_backplane.auth.caller_kind.caller_kind`. ``person`` is a
+#: person in the web console; ``personal_agent`` a person's token used by a
+#: tool; ``service_agent`` an agent or service login and a hosted agent run;
+#: ``runner`` a runner login; ``system`` a login that MEHO's own code makes.
+CallerKind = Literal["person", "personal_agent", "service_agent", "runner", "system"]
+
+
 class RoleGroup(StrEnum):
     """The kind of login group a person is in, inside one tenant.
 
@@ -274,10 +290,12 @@ class GroupGrant(NamedTuple):
 
     * ``role`` — the :class:`TenantRole`.
     * ``approver`` — the person may decide approval requests
-      (the same meaning as :attr:`Operator.approver`).
-    * ``self_approval`` — the person may approve their own change. Only
-      ``SA-Operators`` sets it. It sets :attr:`Operator.self_approver`
-      for the current tenant (#3327).
+      (the same meaning as :attr:`Operator.approver`). No group sets it
+      today; roles that customers define come later.
+    * ``self_approval`` — the person may approve their own change. No
+      default group sets it: an Admin approves their own change through
+      the ``tenant_admin`` role (:attr:`Operator.may_self_approve`).
+      It sets :attr:`Operator.self_approver` for the current tenant.
     """
 
     role: TenantRole
@@ -286,14 +304,27 @@ class GroupGrant(NamedTuple):
 
 
 #: The one table from login group kind to role and flags. It must match
-#: the table in ``docs/decisions/login-role-groups.md``.
+#: the table in ``docs/decisions/login-role-groups.md``. The two old
+#: groups stay known: ``SA-Operators`` is read as Operators and
+#: ``Approvers`` is read as Readers.
 _GROUP_GRANTS: dict[RoleGroup, GroupGrant] = {
     RoleGroup.READERS: GroupGrant(TenantRole.READ_ONLY, approver=False, self_approval=False),
     RoleGroup.OPERATORS: GroupGrant(TenantRole.OPERATOR, approver=False, self_approval=False),
-    RoleGroup.SA_OPERATORS: GroupGrant(TenantRole.OPERATOR, approver=False, self_approval=True),
+    RoleGroup.SA_OPERATORS: GroupGrant(TenantRole.OPERATOR, approver=False, self_approval=False),
     RoleGroup.ADMINS: GroupGrant(TenantRole.TENANT_ADMIN, approver=False, self_approval=False),
-    RoleGroup.APPROVERS: GroupGrant(TenantRole.READ_ONLY, approver=True, self_approval=False),
+    RoleGroup.APPROVERS: GroupGrant(TenantRole.READ_ONLY, approver=False, self_approval=False),
 }
+
+
+#: The two old login group kinds. MEHO reads them as Operators and Readers.
+#: A routing entry that names one matches only the members of that group
+#: (:attr:`Operator.old_group`).
+OLD_GROUPS: frozenset[RoleGroup] = frozenset({RoleGroup.SA_OPERATORS, RoleGroup.APPROVERS})
+
+
+def old_group_of(group: RoleGroup) -> RoleGroup | None:
+    """*group* when it is one of the two old kinds, else ``None``."""
+    return group if group in OLD_GROUPS else None
 
 
 def group_grant(group: RoleGroup) -> GroupGrant:
@@ -357,6 +388,20 @@ class Operator(BaseModel):
     scopes: frozenset[str] = frozenset()
     platform_admin: bool = False
     approver: bool = False
+    #: The login may only import knowledge (``kb_import_only`` claim, #5728).
+    #: Such a token reaches ``POST /api/v1/kb/import`` and nothing else:
+    #: :func:`~meho_backplane.middleware.verify_jwt_and_bind` refuses it on
+    #: every other REST route, and the MCP seam refuses it on every call.
+    kb_import_only: bool = False
+    #: The login may only export knowledge (``kb_export_only`` claim, #5730).
+    #: Such a token reaches ``POST /api/v1/kb/export`` and nothing else, in
+    #: the same way as ``kb_import_only``.
+    kb_export_only: bool = False
+    #: The login may only run the conventions drift check
+    #: (``conventions_drift_only`` claim). Such a token reaches
+    #: ``POST /api/v1/settings/conventions-drift`` and nothing else, in the
+    #: same way as :attr:`kb_import_only`.
+    conventions_drift_only: bool = False
     runner_id: UUID | None = None
     check_runner_dispatch: bool = False
     #: The ``auth_time`` claim: when the person last entered their
@@ -365,17 +410,34 @@ class Operator(BaseModel):
     #: no such claim, which a service token never has. Read by the fresh
     #: sign-in check (:mod:`meho_backplane.auth.fresh_sign_in`).
     auth_time: int | None = None
+    #: The ``exp`` claim: when the token expires (seconds since the epoch).
+    #: ``None`` for an Operator that MEHO builds without a token. An open
+    #: ``GET /api/v1/feed`` stream ends at this time (plus the JWT leeway).
+    token_exp: int | None = None
     #: Every tenant the person is in, with the login group in each, in
     #: token order (#5236). Empty when the token has no ``meho_tenants``
     #: claim, and always empty for a machine login. The current tenant is
     #: picked from it per request (#5239).
     tenants: tuple[TenantMembership, ...] = ()
-    #: The person is in the SA-Operators group of the current tenant
-    #: (#3327). Off by default. Read it through :attr:`may_self_approve`.
+    #: The login group of the current tenant gives self-approval. No
+    #: default group does. Off by default. Read it through
+    #: :attr:`may_self_approve`.
     self_approver: bool = False
     #: The ``meho_tenants`` claim had a part MEHO could not read. Then
     #: ``self_approver`` stays off in every tenant (#3327).
     tenants_claim_malformed: bool = False
+    #: The old login group (SA-Operators or Approvers) the token names for the
+    #: current tenant, or ``None``. It gives no right. A routing entry that
+    #: names an old kind matches only the members of that group
+    #: (:func:`~meho_backplane.policy.routing.routing_refusal`).
+    old_group: RoleGroup | None = None
+    #: The group kind the bindings of the policy file give this login in the
+    #: current tenant (:mod:`meho_backplane.policy.bindings`). ``None`` when
+    #: the ``POLICY_APPROVER_ROUTING`` switch is off or no binding matched.
+    bound_kind: RoleGroup | None = None
+    #: The categories of the bindings that matched. ``"*"`` means every
+    #: category. Empty when :attr:`bound_kind` is ``None``.
+    bound_categories: frozenset[str] = frozenset()
     #: How the person signed in, from the ``acr`` claim. ``None`` when absent.
     acr: str | None = None
     #: The Keycloak sign-in session id, from the ``sid`` claim. ``None`` when
@@ -393,28 +455,109 @@ class Operator(BaseModel):
     tenant_chosen: bool = True
     #: The role comes from the platform admin group, not a role group (#5239).
     role_from_platform_admin: bool = False
+    #: The token's own tenant, when a platform admin works in another tenant
+    #: and the token has no ``meho_tenants`` list. ``None`` otherwise. With
+    #: a list, :attr:`tenants` already holds each tenant and its role. Only
+    #: :func:`~meho_backplane.auth.current_tenant.select_current_tenant`
+    #: sets it.
+    token_tenant_id: UUID | None = None
+    #: The role the token gives in :attr:`token_tenant_id`. ``None`` when
+    #: :attr:`token_tenant_id` is ``None``.
+    token_tenant_role: TenantRole | None = None
+    #: An agent token that says ``tenant_admin``. MEHO acts with the
+    #: ``operator`` role for it (:func:`~meho_backplane.auth.jwt._cap_agent_role`).
+    #: Vault reads the role from the token itself, so
+    #: :func:`~meho_backplane.auth.vault.vault_client_for_operator` refuses a
+    #: Vault login for such a token. Only the token check sets it.
+    agent_role_capped: bool = False
     #: This call came from a person's web interface session (#3980). Only
     #: :func:`~meho_backplane.ui.auth.refresh.verify_access_token_with_refresh`
     #: sets it. No token claim, header or request field can set it, and REST
     #: and MCP never do. Off means the call came with a token: it follows the
     #: agent rule, so only ``safe`` operations run at once.
     web_session: bool = False
+    #: The id of the web interface session of this call, set next to
+    #: :attr:`web_session` and only there. ``None`` for every other call.
+    #: The console's approval sign-in is kept on that session.
+    web_session_id: UUID | None = None
+    #: The MCP tool profile the client named with ``?profile=`` (#4172),
+    #: or ``None`` for the full tool list. Only the MCP route sets it, from
+    #: the URL; see :mod:`meho_backplane.mcp.profiles`. A built-in profile
+    #: only hides tools. A profile with a connector list (#6099) also limits
+    #: the connectors and, when read-only, the changes. It never gives a
+    #: right.
+    mcp_tool_profile: str | None = None
+    #: The profile named by the ``mcp_profile`` claim of the login token
+    #: (#6099), or ``None`` when the token has no such claim. Only the token
+    #: check sets it. MEHO takes such a token only at
+    #: ``/mcp?profile=<this name>``.
+    mcp_profile_claim: str | None = None
+    #: The MCP client asked for the short tool texts with ``?texts=short``
+    #: (#6293). Only the MCP route sets it, from the URL; see
+    #: :mod:`meho_backplane.mcp.short_texts`. It changes only tool texts.
+    mcp_short_tool_texts: bool = False
+    #: The MCP client asked for each result once, in ``structuredContent``,
+    #: with ``?results=structured`` (#4716). Only the MCP route sets it, from
+    #: the URL; see :mod:`meho_backplane.mcp.structured_results`.
+    mcp_structured_results: bool = False
+    #: The token of this call was checked by the REST or MCP token check,
+    #: for every kind of login, also on the status route. Only the four
+    #: token checks set it: :func:`~meho_backplane.auth.jwt.verify_jwt`,
+    #: :func:`~meho_backplane.auth.jwt.verify_jwt_allow_unchosen`,
+    #: :func:`~meho_backplane.auth.jwt.verify_jwt_platform_admin_way_back`
+    #: and :func:`~meho_backplane.mcp.auth.verify_mcp_jwt`. The web console
+    #: session, the scheduled agent run and every login that code builds
+    #: keep it ``False``.
+    token_checked: bool = False
+    #: The kind of caller that a login carries from where it was built.
+    #: Every place that builds an ``Operator`` itself sets it (a test scans
+    #: the source for them). The five console steps that check a person's
+    #: token with the shared token check set ``person``: the console
+    #: sign-in, the approval sign-in, the tenant choice, the reset of a
+    #: session whose tenant is gone, and the read of the approval sign-in.
+    in_code_kind: CallerKind | None = None
 
     @property
     def may_self_approve(self) -> bool:
         """Return ``True`` when this person may approve their own change.
 
         The one place the approval checks ask (#3328). True only for a
-        person (``principal_kind=user``) with :attr:`self_approver` set
-        in a chosen current tenant. A machine login (agent, service,
-        runner) always gets ``False``, even when its token carries the
-        group: agents never approve (#3325). A status answer without a
-        chosen tenant (:attr:`tenant_chosen` is ``False``) gets ``False``
-        too. The answer is the same for every risk level that waits for
-        approval. There are no per-system, per-connector or time-limited
-        exceptions.
+        person (``principal_kind=user``) in a chosen current tenant who
+        is an Admin there (the ``tenant_admin`` role, MEHO-Admins), or
+        whose group gives self-approval (:attr:`self_approver`, no
+        default group does). A platform admin who works in a tenant without a
+        role group there has the ``tenant_admin`` role
+        (:attr:`role_from_platform_admin`), so they count as an admin.
+        A machine login (agent, service, runner) always gets ``False``,
+        even when its token carries the group or the role: agents never
+        approve (#3325). A status answer without a chosen tenant
+        (:attr:`tenant_chosen` is ``False``) gets ``False`` too. The
+        answer is the same for every risk level that waits for approval.
+        There are no per-system, per-connector or time-limited
+        exceptions. It does not cover a change of rights: that is
+        :meth:`may_approve_rights_change`.
         """
-        return self.self_approver and self.tenant_chosen and is_human_principal(self)
+        in_a_self_approval_group = self.self_approver or self.tenant_role == TenantRole.TENANT_ADMIN
+        return in_a_self_approval_group and self.tenant_chosen and is_human_principal(self)
+
+    def may_approve_rights_change(self) -> bool:
+        """Return ``True`` when this person is an admin who may make a change of rights.
+
+        The one place that decides who is an admin for a change of rights,
+        for every path: the approve, the "may I approve?" sign, and a
+        change of rights that runs at once in the web console
+        (:mod:`~meho_backplane.operations.rights_change_console`). True
+        only for a person in a chosen current tenant who is an admin there
+        (the ``tenant_admin`` role or a platform admin). The admin may be
+        the person who asked, or a person behind the agent, service or
+        runner login that asked
+        (:mod:`~meho_backplane.operations.people_behind`). No group, no risk
+        level and no break-glass switch changes that. The approve also needs a click in the web
+        console
+        (:func:`~meho_backplane.operations.grant_approval.check_rights_change_approval`).
+        """
+        is_admin = self.tenant_role == TenantRole.TENANT_ADMIN or self.platform_admin
+        return is_admin and self.tenant_chosen and is_human_principal(self)
 
 
 #: Machine (non-human) principal kinds. A human operator authenticates as
@@ -424,7 +567,7 @@ class Operator(BaseModel):
 #: runner. The human-only governance verbs (approval decisions, agent-grant
 #: create / elevate, standing-grant create / revoke for service principals
 #: (#4616), agent-principal register) refuse these kinds on **every**
-#: transport (meho-internal#289): approval is a human decision (v0.1-spec §7).
+#: transport: approval is a human decision (v0.1-spec §7).
 MACHINE_PRINCIPAL_KINDS: frozenset[PrincipalKind] = frozenset(
     {PrincipalKind.AGENT, PrincipalKind.SERVICE, PrincipalKind.RUNNER}
 )
@@ -446,3 +589,28 @@ def is_human_principal(operator: Operator) -> bool:
     :mod:`meho_backplane.mcp.human_only` block.
     """
     return operator.principal_kind not in MACHINE_PRINCIPAL_KINDS
+
+
+#: Who may stop a hosted agent run or a background operation run. The 403
+#: text of a refused stop.
+RUN_STOP_RULE: Final[str] = (
+    "only the person or login that started this run, or a tenant admin or platform admin, "
+    "may stop it; an agent or service login may stop only its own runs"
+)
+
+
+def may_stop_run(operator: Operator, owner_sub: str) -> bool:
+    """Return ``True`` when *operator* may stop a run that *owner_sub* started.
+
+    The owner of the run (the run's ``identity_sub``) may stop it. A person
+    who is an admin in a chosen current tenant (the ``tenant_admin`` role or
+    a platform admin, and :attr:`Operator.tenant_chosen` is ``True``: the
+    same admin test as :meth:`Operator.may_approve_rights_change`) may stop
+    any run of the tenant. A machine login stops only its own runs, whatever
+    its role. A run that a login's own schedule or event trigger started
+    carries that login's ``sub``, so it is its own.
+    """
+    if operator.sub == owner_sub:
+        return True
+    is_admin = operator.tenant_role is TenantRole.TENANT_ADMIN or operator.platform_admin
+    return is_admin and operator.tenant_chosen and is_human_principal(operator)

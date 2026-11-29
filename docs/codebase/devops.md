@@ -18,7 +18,8 @@ resources that make up a running backplane:
   `config.forwardedAllowIps`, see
   [`docs/cross-repo/reverse-proxy-contract.md`](../cross-repo/reverse-proxy-contract.md)).
 - Service — ClusterIP front-door for the Deployment, target port `http`.
-- Ingress — TLS-enabled external entry with cert-manager annotations.
+- Ingress — TLS-enabled external entry. The chart adds no cert-manager
+  annotation itself; put one in `ingress.annotations` when you use it.
 - ConfigMap — non-secret env (Keycloak URLs, Vault address, pool sizes,
   `FORWARDED_ALLOW_IPS` for the uvicorn proxy-header trust list, and
   `MEHO_TARGET_SSRF_ALLOWLIST` — the operator-scoped opt-out for the
@@ -30,7 +31,9 @@ resources that make up a running backplane:
   #2318, see `docs/codebase/spec-ingestion.md`)).
 - ServiceAccount — Pod identity, `automountServiceAccountToken: false`.
 - NetworkPolicy — default-deny ingress + explicit egress allow-list to
-  Postgres, Vault, Keycloak, the broadcast subchart, and CoreDNS only.
+  Postgres, Vault, Keycloak, the broadcast subchart, the result-cache
+  subchart (when on), CoreDNS, and the operator's own
+  `networkPolicy.extraEgress` rules.
 - Database migration — `python -m meho_backplane.db.migrate`. With a
   bring-your-own PostgreSQL it is a `pre-install,pre-upgrade` Helm hook Job
   that runs before the Deployment rolls forward. With the built-in
@@ -40,11 +43,22 @@ resources that make up a running backplane:
   [Migration Job](#migration-job-templatesmigration-jobyaml)).
 - Broadcast subchart — in-tree Valkey 9.x Deployment + Service + ConfigMap
   per ADR 0005, plus its **own** ingress NetworkPolicy and a chart-managed
-  `requirepass` Secret (#276) so the store is ingress-isolated and
+  `requirepass` Secret so the store is ingress-isolated and
   authenticated regardless of the umbrella policy.
 - PostgreSQL subchart — the built-in PostgreSQL 17 with pgvector (#4039),
-  off by default (`corePostgres.enabled`); see
+  on by default (`corePostgres.enabled: true`); see
   [PostgreSQL subchart](#postgresql-subchart-chartspostgres-4039).
+- Keycloak and OpenBao subcharts — the built-in login server and password
+  safe, also on by default (`coreKeycloak.enabled: true`,
+  `coreVault.enabled: true`); see
+  [Built-in Keycloak subchart](#built-in-keycloak-subchart-chartskeycloak)
+  and [Built-in OpenBao subchart](#built-in-openbao-subchart-chartsopenbao-4044).
+
+Since v0.45.0 (chart 0.2.0) the three built-in parts are on by default. An
+install that brings its own PostgreSQL, Keycloak or Vault sets the
+matching key to `false` (`corePostgres.enabled`, `coreKeycloak.enabled`,
+`coreVault.enabled`). The steps are under "Breaking changes" of v0.45.0
+in `CHANGELOG.md`.
 
 ## Log shipping (stdout → collector)
 
@@ -72,10 +86,12 @@ exception that keeps uvicorn's own plain format.
 
 ```
 deploy/charts/meho/
-├── Chart.yaml              # apiVersion v2, kubeVersion >=1.28, dependencies: broadcast, result-cache, postgres (alias corePostgres), keycloak (alias coreKeycloak)
+├── Chart.yaml              # apiVersion v2, kubeVersion >=1.28, dependencies: broadcast, result-cache, postgres (alias corePostgres), keycloak (alias coreKeycloak), openbao (alias coreVault)
 ├── .helmignore             # standard exclusions
 ├── values.yaml             # safe-by-default; required fields are blank
 ├── values.schema.json      # draft-07 typed contract; rejects typos and empty required fields
+├── images.txt              # every image of the chart but MEHO's own, pinned by digest (install with no internet)
+├── files/openbao/policies/ # the OpenBao policies the vault-init Job writes
 ├── templates/
 │   ├── _helpers.tpl        # name / fullname / labels / SA helpers
 │   ├── deployment.yaml     # backplane Pod + probes (/healthz, /ready)
@@ -85,15 +101,25 @@ deploy/charts/meho/
 │   ├── serviceaccount.yaml # Pod identity
 │   ├── networkpolicy.yaml  # default-deny + explicit egress (broadcast / result-cache egress conditional)
 │   ├── migration-job.yaml  # pre-install/pre-upgrade Helm hook (alembic upgrade head)
+│   ├── update-strategy-job.yaml # pre-upgrade hook: removes an old rollingUpdate block before Recreate (#5962)
 │   ├── _core-secrets.tpl   # built-in core: hook account name, core Secret names, the secrets Job's plan
 │   ├── core-secrets-rbac.yaml # built-in core: hook ServiceAccount + Role + RoleBinding (weight -40)
 │   ├── core-secrets-job.yaml  # built-in core: makes missing <release>-core-* Secrets (weight -30)
 │   ├── _core-bootstrap.tpl    # built-in core: the bootstrap Job's realm-stage plan
 │   ├── core-bootstrap-job.yaml # built-in core: finishes the Keycloak realm after install/upgrade (weight 10)
+│   ├── core-keycloak-role-check.yaml # built-in core: pre-upgrade check that meho-admin has manage-realm (weight -28)
 │   ├── _core-postgres-helpers.tpl # shared core helpers: image triple, OpenShift-aware pod security context
 │   ├── tests/test-pgvector.yaml   # helm test pod on the chart's PostgreSQL image
 │   ├── _core-keycloak.tpl  # /auth paths for the Ingress + the hostname check (coreKeycloak.enabled only)
 │   ├── core-keycloak-checks.yaml # renders nothing; runs those checks
+│   ├── core-checks.yaml    # renders nothing; checks values for the built-in PostgreSQL and OpenBao
+│   ├── _core-wiring.tpl    # points the backplane at the built-in parts
+│   ├── _core-vault-init.tpl, core-vault-init.yaml # the OpenBao setup Job, its account and policies
+│   ├── externalsecrets.yaml # ExternalSecrets when `eso.enabled: true`
+│   ├── metrics-auth-secret.yaml # the `/metrics` bearer token Secret
+│   ├── servicemonitor.yaml, prometheusrule.yaml # optional Prometheus Operator objects
+│   ├── pvc-fastembed-cache.yaml # optional cache volume for the embedding model
+│   ├── tests/test-agent-openai-config.yaml, test-agent-runtime-config.yaml, test-ui-console-config.yaml # more helm test pods
 │   └── NOTES.txt           # post-install hints
 └── charts/
     ├── broadcast/          # in-tree Valkey 9.x subchart (ADR 0005)
@@ -104,17 +130,18 @@ deploy/charts/meho/
     │       ├── deployment.yaml    # single-replica Recreate; readonly rootfs + emptyDir /data
     │       ├── service.yaml       # ClusterIP :6379 (port name "redis")
     │       ├── configmap.yaml     # minimal valkey.conf (requirepass Secret-sourced, no persistence)
-    │       ├── secret.yaml        # chart-managed requirepass Secret (#276)
-    │       └── networkpolicy.yaml # own ingress policy: 6379 from backplane only (#276)
+    │       ├── secret.yaml        # chart-managed requirepass Secret
+    │       └── networkpolicy.yaml # own ingress policy: 6379 from backplane only
     ├── result-cache/       # dedicated Valkey for result handles (#3639), same file set
-    ├── postgres/           # built-in PostgreSQL 17 + pgvector (#4039), off by default
+    ├── postgres/           # built-in PostgreSQL 17 + pgvector (#4039), on by default
     │   └── templates/      # statefulset (server + reconcile sidecar), service, configmap (SQL + scripts), networkpolicy
-    └── keycloak/           # built-in Keycloak, off by default (#4040)
-        ├── Chart.yaml
-        ├── values.yaml
-        ├── values.schema.json     # checked only when coreKeycloak.enabled is true
-        ├── files/meho-realm.json  # the MEHO realm, imported at the first start
-        └── templates/             # statefulset, service, configmap-realm, networkpolicy
+    ├── keycloak/           # built-in Keycloak, on by default (#4040)
+    │   ├── Chart.yaml
+    │   ├── values.yaml
+    │   ├── values.schema.json     # checked only when coreKeycloak.enabled is true
+    │   ├── files/meho-realm.json  # the MEHO realm, imported at the first start
+    │   └── templates/             # statefulset, service, configmap-realm, networkpolicy
+    └── openbao/            # built-in OpenBao, on by default (#4044)
 ```
 
 ## Chart contract
@@ -138,7 +165,7 @@ deploy/charts/meho/
   being deployed. The values shipped in `Chart.yaml` are placeholders —
   they exist only so `helm lint` / `helm template` succeed on a fresh
   checkout.
-- `kubeVersion: ">=1.28.0-0"` — matches Goal #11's RKE2 target. The
+- `kubeVersion: ">=1.28.0-0"` — matches the RKE2 target of the v0.1 deploy goal. The
   manifests use only API versions that have been stable since 1.19; the
   floor is set higher than strictly required to align with the test bed.
 - `sources` + `maintainers` + `keywords` follow Artifact Hub norms for
@@ -149,12 +176,12 @@ deploy/charts/meho/
 The Deployment renders `{{ .Values.image.repository }}:{{ .Values.image.tag }}`
 with **no `.Chart.AppVersion` fallback**. `values.schema.json` rejects an
 empty `image.tag` (`minLength: 1`), so every install pins the tag
-operator-supplied at `helm install` / `helm upgrade` time. Goal #11's
-deploy discipline forbids moving references (including a chart-`appVersion`
+operator-supplied at `helm install` / `helm upgrade` time. The v0.1
+deploy rules forbid moving references (including a chart-`appVersion`
 shadow), and the chart enforces that contract at the schema layer rather
 than relying on consumers to remember to `--set image.tag`.
 
-**Digest pinning (`image.digest`, #284 / F15b).** An optional
+**Digest pinning (`image.digest`).** An optional
 `image.digest` (`sha256:<64 hex>`, schema-validated) makes the Deployment —
 and the migration Job, which the chart keeps byte-identical to the
 Deployment — render `repository@digest` instead of `repository:tag`. This
@@ -178,11 +205,10 @@ cosign verify "ghcr.io/evoila/meho@${DIGEST}" \
 ```
 
 (full recipes, including `cosign verify-attestation` for the SBOM, live in
-[`backend/README.md`](../../backend/README.md)). As of #284 **no live
-admission policy enforces this** — the cluster has no Sigstore
+[`backend/README.md`](../../backend/README.md)). **No live admission
+policy enforces this** — the cluster has no Sigstore
 policy-controller / Kyverno image-verification rule, and the lab installer
-(`rdc-hetzner-dc/manifests/meho/install.sh`, a separate repo) runs
-`helm upgrade` without a `cosign verify` step. Adding that gate to the
+in another repo runs `helm upgrade` without a `cosign verify` step. Adding that gate to the
 install path is the cross-repo follow-up; this chart supplies the digest pin
 it verifies against.
 
@@ -192,8 +218,8 @@ it verifies against.
 shape; the operator picks the value.
 
 `imagePullSecrets` is a values-configurable list, empty by default. The
-backplane image is pushed to **public GHCR** (Goal #11's locked artefact-
-distribution principle), so no pull secret is required in the default
+backplane image is pushed to **public GHCR** (the locked artefact-
+distribution rule of the v0.1 deploy goal), so no pull secret is required in the default
 deployment path. Consumers mirroring through a private registry override
 `image.repository` to point at their mirror and (if needed) populate
 `imagePullSecrets`.
@@ -225,7 +251,7 @@ The Deployment renders `startupProbe`, `livenessProbe`, and
 | --- | --- | --- | --- |
 | `startupProbe` | `/healthz` | Pod **restarts** once the budget is exhausted; disables liveness/readiness until it first passes | `periodSeconds: 10`, `timeoutSeconds: 1`, `failureThreshold: 90` (90 × 10s = 900s / 15-min first-boot budget) |
 | `livenessProbe` | `/healthz` (always 200 if the process is up) | Pod **restarts** on failure | `initialDelaySeconds: 30`, `periodSeconds: 10`, `timeoutSeconds: 1`, `failureThreshold: 3` |
-| `readinessProbe` | `/ready` (200 only when every registered probe in the readiness registry passes; 503 with an empty registry at the chassis stage) | Pod **removed from Service endpoints**, no restart | `initialDelaySeconds: 5`, `periodSeconds: 5`, `timeoutSeconds: 2`, `failureThreshold: 3` |
+| `readinessProbe` | `/ready` (200 only when every registered probe in the readiness registry passes: `keycloak`, `vault`, `db`, `broadcast` and `docs_backends`, registered in `main.py`) | Pod **removed from Service endpoints**, no restart | `initialDelaySeconds: 5`, `periodSeconds: 5`, `timeoutSeconds: 2`, `failureThreshold: 3` |
 
 The `startupProbe` (Issue #2393) exists because first boot registers the
 full typed-op catalog and preloads the fastembed embedding model inside the
@@ -271,11 +297,56 @@ guard so an operator on a fast cluster can opt out by clearing
 `probes.startup` (e.g. `--set probes.startup=null`); it ships defaulted-on
 because slow first boots are the common case.
 
-The `/ready` endpoint **returns 503 by design** until G2.2 (Vault /
-Keycloak probes) and G2.3 (Alembic migration probe) register concrete
-probes — that's the fail-closed chassis state, not a bug. During chassis-
-stage dev installs the readinessProbe will hold the Pod out of rotation
-until those probes land; that's the intended signal.
+`/ready` answers 503 while any registered probe fails, so a Pod whose
+Keycloak, Vault, database migration or broadcast store is not ready stays
+out of rotation. An install without Keycloak or Vault (for example the
+`helm-test` job in `chart.yml`) therefore points its readiness probe at
+`/healthz`.
+
+### Update strategy and pod stop (#5024)
+
+The Deployment sets `strategy` from `updateStrategy` (default `Recreate`),
+so the old pod has stopped before the new one starts: two releases never
+work on the shared database at the same time. The backplane container
+has a `preStop` hook that sleeps `shutdown.preStopSleepSeconds` (default
+5), so the Service and the ingress drop the pod before it closes; without
+it a request can reach the closing pod and get a short 502. The pod's
+`terminationGracePeriodSeconds` is `preStopSleepSeconds + drainSeconds +
+30`. Both drain limits get `shutdown.drainSeconds`: `SHUTDOWN_DRAIN_SECONDS`
+for MEHO and `UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN` for uvicorn's wait on open
+requests. What the backplane does in that time is in
+[shutdown-drain.md](shutdown-drain.md). Render tests:
+`backend/tests/test_chart_safe_updates.py`. The `helm-test` CI job proves
+the order on a kind cluster, and the rollback after a start that fails
+right after it wrote its operation rows (the test-only setting
+`MEHO_TEST_FAIL_START_AFTER_REGISTRATION`, see
+[rollback.md](../acceptance/rollback.md)).
+
+**Upgrade from a chart without a strategy (#5962).** A chart before #5024
+set no strategy, so Kubernetes filled in `RollingUpdate` and a
+`rollingUpdate` block on the live Deployment. Helm 4 upgrades with
+server-side apply. Helm never set that block, so the apply does not remove
+it, and Kubernetes refuses `Recreate` together with a `rollingUpdate`
+block (`spec.strategy.rollingUpdate: Forbidden`). Helm 3 (client-side
+apply) removes the block itself. So `templates/update-strategy-job.yaml`
+adds a `pre-upgrade` hook: a Job (weight -5, after the migration Job) that
+runs `python -m meho_backplane.update_strategy`. It sends one merge patch,
+`{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}`, with the
+field manager `meho-update-strategy`. The pod template does not change, so
+no pod restarts. Its own ServiceAccount, Role (`get` and `patch` on this one
+Deployment) and RoleBinding come at weight -6, and Helm removes all four
+objects once the Job succeeds. Their name is `<fullname>-update-strategy`,
+with the fullname cut to 47 characters first. So the name always keeps its
+suffix and never equals the backplane ServiceAccount, which the hook's
+delete policy would otherwise remove. The chart renders them only when
+`updateStrategy.type` is `Recreate` and `lookup` finds the live Deployment
+with a `rollingUpdate` block. So a new install, `helm template` and every
+later upgrade render nothing. Argo CD renders with `helm template`, so it
+never gets this Job. Render tests:
+`backend/tests/test_chart_update_strategy_job.py` (a copy of the chart in
+which `lookup` returns a fixed Deployment); Job tests:
+`backend/tests/test_update_strategy.py`. The CI check that upgrades from the
+last release with Helm 4 server-side apply is #5963.
 
 ### Security context
 
@@ -321,6 +392,16 @@ egress rules to:
   on `broadcast.enabled: true` and is omitted when the broadcast subchart
   is disabled
 - DNS — `udp/53` to the `k8s-app: kube-dns` selector (matches CoreDNS)
+- The console address — only when
+  `networkPolicy.ingressControllerEgress.podLabels` is set (default
+  `{}`, #6612): `tcp/<ingressControllerEgress.port>` (default 8443) to
+  the Pods with those labels in `ingressControllerNamespace`. The
+  first-start `certificate` check connects to the backplane's own
+  address, and the host port or Service in front of the ingress sends
+  that connection to the ingress Pod before the rule is checked. This is
+  a separate key, not an `extraEgress` item, because a later values file
+  that sets `extraEgress` replaces the whole list. Install form 2 sets it
+  for RKE2's Traefik (`app.kubernetes.io/name: rke2-traefik`)
 - Operator rules — every item of `networkPolicy.extraEgress` (default
   `[]`), added after the rules above, exactly as written (#3516)
 
@@ -340,11 +421,32 @@ port (Traefik `websecure` 8443), the fixed `tcp/8200` / `tcp/443` rules do
 not match, and the operator adds an `extraEgress` rule selecting the
 ingress Pods on that port.
 
+An OpenAI-compatible model endpoint (`agent.openai`, #5851) is reached
+the same way: there is no fixed rule for it. The operator adds one
+`extraEgress` rule, either an `ipBlock` with the endpoint's address range
+and port, or, for a model server in the cluster, a `namespaceSelector` +
+`podSelector` on the model server's Pods and the container port (for
+vLLM 8000), not the Service port. Both examples are in the
+`networkPolicy.extraEgress` comment in `values.yaml` and in
+`deploy/values-examples/README.md` ("OpenAI-compatible model endpoint").
+
+The `agent.openai` block itself renders `OPENAI_API_KEY` as a
+`secretKeyRef` (to `agent.openai.secretName`, or to the
+`<release>-agent-openai` Secret that `eso.agentOpenai.enabled` makes from
+`<vault.paths.kv>/agent-openai`), and `OPENAI_BASE_URL` /
+`OPENAI_DEFAULT_MODEL` as plain values only when they are set. The schema
+has no field for the key, so a plain key is refused. `agent.modelBackend`
+renders `AGENT_MODEL_BACKEND` (which backend every agent run uses) only
+when set; the schema accepts `anthropic`, `openai`, `bedrock` and
+`vcf-paif`. Both are off by default, and
+then the render is unchanged; `backend/tests/test_chart_openai_endpoint.py`
+and a step in `.github/workflows/chart.yml` check both.
+
 The broadcast clause above is an **egress** allowance on the backplane
 side. A Pod is ingress-isolated only when *some* NetworkPolicy selects it,
 and this policy selects the backplane Pods — not the broadcast store. The
 broadcast subchart therefore ships its **own** ingress NetworkPolicy
-(`charts/broadcast/templates/networkpolicy.yaml`, #276) selecting the
+(`charts/broadcast/templates/networkpolicy.yaml`) selecting the
 broadcast Pod and admitting `tcp/6379` only from the backplane Pods (and
 any `broadcast.networkPolicy.extraAllowedSelectors`), so the store's
 isolation does not depend on the umbrella policy alone.
@@ -370,12 +472,12 @@ section of the deploy guide. SaaS-origin senders and the satellite-runner
 inbound listener are out of scope — they reach the endpoint through the
 ingress hostname, not this rule.
 
-The three egress CIDR fields ship **empty** in `values.yaml` and are
-required-with-shape-validation in the schema **when
-`networkPolicy.enabled: true`**. The chart will not render with the
-default `enabled: true` without explicit per-environment CIDR overrides
-— defense-in-depth against accidentally allowing a wide subnet because
-a typo silently fell through.
+The three egress CIDR fields ship **empty** in `values.yaml`. With
+`networkPolicy.enabled: true`, the schema requires the CIDR of each part
+you bring yourself (PostgreSQL, Vault, Keycloak) and checks its shape. A
+built-in part needs no CIDR: the policy reaches its pod by `podSelector`
+(`allOf` rules in `values.schema.json`). So a typo can never quietly
+allow a wide subnet.
 
 Operators on clusters running an equivalent mesh-level policy (Istio
 `AuthorizationPolicy`, Cilium `CiliumNetworkPolicy`, etc.) can set
@@ -416,8 +518,10 @@ mode the chart renders no Job; the backplane Deployment
 - `migrationJob.backoffLimit` and `ttlSecondsAfterFinished` do not apply;
   the kubelet restarts a failed init container with back-off.
 - **Failure semantics.** A failed migration keeps the pod out of Ready.
-  `helm install --wait` / `helm upgrade --wait` fail at their timeout, and
-  on an upgrade the old pods keep serving. Without `--wait`, Helm reports
+  `helm install --wait` / `helm upgrade --wait` fail at their timeout. On
+  an upgrade with the default `Recreate` strategy (#5024) the old pod has
+  already stopped, so MEHO is down until `helm rollback`
+  ([rollback.md](../acceptance/rollback.md)). Without `--wait`, Helm reports
   success and only the pod status shows the failure, so install the
   built-in core with `--wait` (the form-2 installer does). Logs:
   `kubectl logs <pod> -c migrate`.
@@ -426,8 +530,8 @@ The rest of this section describes the bring-your-own Job.
 
 A Kubernetes `Job` runs as a Helm hook before the Deployment is created
 (install) or rolled forward (upgrade). The container executes
-`python -m meho_backplane.db.migrate` — the entrypoint shipped by Task
-#29 — which invokes `alembic upgrade head` against the same
+`python -m meho_backplane.db.migrate` — the migration runner entrypoint —
+which invokes `alembic upgrade head` against the same
 `DATABASE_URL` Secret the backplane Deployment consumes. The Job uses
 the same image as the backplane (`{{ .Values.image.repository }}:{{ .Values.image.tag }}`)
 so the migrations applied match exactly the revision the rolling-out
@@ -438,7 +542,7 @@ Hook semantics:
 | Annotation | Value | Meaning |
 | --- | --- | --- |
 | `helm.sh/hook` | `pre-install,pre-upgrade` | Runs the Job both on a fresh `helm install` and every `helm upgrade` |
-| `helm.sh/hook-weight` | `"-10"` | Runs ahead of any other hook resources (only documentary at the chassis stage — no other hooks ship yet) |
+| `helm.sh/hook-weight` | `"-10"` | Runs after the backplane ConfigMap hook (weight `-20`), which the Job reads, and after the core secrets hooks |
 | `helm.sh/hook-delete-policy` | `before-hook-creation,hook-succeeded` | Overwrites the previous Job on retry; GCs the Job once it exits 0. `hook-failed` is **intentionally absent** — failed Jobs stay in the namespace for `kubectl logs` forensics |
 
 Pod spec:
@@ -500,8 +604,8 @@ still run as a role that is not a superuser.
 
 ### Core secrets Job (`templates/core-secrets-*.yaml`)
 
-Rendered only when a built-in part is on (`corePostgres.enabled` or
-`coreKeycloak.enabled`); with every part off the chart renders none of these
+Rendered only when a built-in part is on (`corePostgres.enabled`,
+`coreKeycloak.enabled` or `coreVault.enabled`); with every part off the chart renders none of these
 objects. A pre-install and pre-upgrade hook Job (weight -30) runs
 `python -m meho_backplane.core.secrets` from the backplane image and makes
 every missing `<release>-core-*` Secret: database passwords, the Keycloak
@@ -524,7 +628,7 @@ is `meho.keycloakSettings` in `_core-keycloak.tpl` (#4591).
 | --- | --- | --- |
 | `corePostgres` | `DATABASE_URL` from `<release>-core-postgres-meho`, key `url` (`migrate` init container, helm test pod; the running backplane uses `<release>-core-postgres-meho-app`, #5699); NetworkPolicy egress by pod | `postgres.credentialsSecret` (or that name), `eso.enabled` |
 | `coreVault` | `VAULT_ADDR=http://<release>-vault:<coreVault.service.port>`, `VAULT_OIDC_ROLE=meho-mcp`, `VAULT_OIDC_MOUNT_PATH=jwt`, `VAULT_SCHEDULER_TOKEN_FILE` from `<release>-core-vault-scheduler` (an optional Secret volume, so the pod starts before the setup Job made it, and the file is read at every use); NetworkPolicy egress by pod | `vault.address`, `config.vaultAddr`; `config.credentialBackend` must be `vault`; `extraEnv` must not set `VAULT_KV_TENANT_SCOPE_PREFIX` empty |
-| any part | `APPROVAL_HANDOFF_ENCRYPTION_KEY` from `<release>-core-approval-handoff` while `approvalHandoff.enabled` is unset; the Ingress certificate `<release>-core-tls` while `ingress.tls.secretName` is empty | |
+| any part | `APPROVAL_HANDOFF_ENCRYPTION_KEY` from `<release>-core-approval-handoff` while `approvalHandoff.enabled` is unset; `PARAMS_HASH_KEY` from `<release>-core-params-hash` while `paramsHashKey.secretName` is empty; the Ingress certificate `<release>-core-tls` while `ingress.tls.secretName` is empty | |
 
 **Tenant separation.** The setup Job makes one login role, `meho-mcp`, for
 every tenant: it copies the token's `tenant_id` into the login, and the
@@ -568,8 +672,8 @@ implementation of that decision.
 | Slug | `broadcast` (not `redis`) | The protocol contract matters more than the brand |
 | Workload | `Deployment` (not `StatefulSet`), single replica | Streams are ephemeral in v0.1; HA via Sentinel/Cluster is v0.2+ |
 | Persistence | None (no PVC, `save ""`, `appendonly no`) | Restart-loss of stream history is acceptable in v0.1 |
-| Auth | `requirepass` (default on), Secret-sourced via `secretKeyRef` (#276) | Defense in depth alongside the ingress policy; `protected-mode` stays on |
-| Network isolation | Own ingress NetworkPolicy — `tcp/6379` from backplane Pods only (#276) | The parent policy selects the backplane, not the store; the store needs its own selector to be isolated |
+| Auth | `requirepass` (default on), Secret-sourced via `secretKeyRef` | Defense in depth alongside the ingress policy; `protected-mode` stays on |
+| Network isolation | Own ingress NetworkPolicy — `tcp/6379` from backplane Pods only | The parent policy selects the backplane, not the store; the store needs its own selector to be isolated |
 | Update strategy | `Recreate` | Single-replica + port-bind constraint makes RollingUpdate worse |
 | Probes | TCP `connect` on 6379 | Minimal — avoids coupling to `redis-cli` / `valkey-cli` binary naming variance |
 | Service | ClusterIP `<release>-broadcast:6379` (port name `redis`) | In-cluster only; backplane consumes via the operator-facing `BROADCAST_REDIS_URL` env |
@@ -608,7 +712,7 @@ locked `redis-py` as the driver — it parses `redis://` schemes against a
 Valkey endpoint unchanged (wire-protocol compatibility carries from
 Redis 7.2.4).
 
-**Valkey auth (#276).** `broadcast.auth.enabled: true` (the default)
+**Valkey auth.** `broadcast.auth.enabled: true` (the default)
 renders a chart-managed Secret (`<release>-broadcast-auth`, key
 `requirepass`) — the password is `broadcast.auth.password` when set, an
 operator's `broadcast.auth.existingSecret` when supplied, or a generated
@@ -697,9 +801,9 @@ central deploy and any GitOps-managed install) gains one result-cache pod.
 
 ### PostgreSQL subchart (`charts/postgres/`, #4039)
 
-The built-in PostgreSQL of the core. Off by default
-(`corePostgres.enabled: false`); it turns on by default once the existing
-bring-your-own installs set `corePostgres.enabled: false` in their values.
+The built-in PostgreSQL of the core. On by default
+(`corePostgres.enabled: true`, since chart 0.2.0); an install that brings
+its own PostgreSQL sets it to `false`.
 Design: the internal core design note, §2 (one database server) and §1
 (images, OpenShift).
 
@@ -827,15 +931,50 @@ stops a chart PR. The render tests (the golden render,
 `backend/tests/migrations/test_migrate_runner.py` still cover the Job's
 render and its runner.
 
+A third kind job, `rollback-drill`, runs only when a person starts it
+(`workflow_dispatch`, input `prior`, for example `v0.44.0`). It is the
+rollback drill of `docs/RELEASING.md` section 6b. It reuses the setup of
+`helm-test-byo` (kind, loaded images, the database outside the release),
+uses Helm 4, and passes one values file to every install and upgrade.
+It installs the prior release's published chart and image, then
+upgrades to the chart and image of the chosen commit with a readiness
+path that answers 404, so the hook Job migrates and
+`--rollback-on-failure` rolls the manifests back. It checks that the
+upgrade failed on that probe and not for another reason, that the
+database moved, that Helm rolled back, and that a new prior pod gets
+Ready with the `db` check `db_ahead=true`. Then it rolls forward and
+checks `revision=<head>`. On this event `changes` skips, so the other
+kind jobs and `helm-test-gate` skip too.
+
+A fourth kind job, `upgrade-from-release` (#5963), runs on every
+same-repo pull request that touches the chart. It answers one question:
+does an install made with the last release upgrade to this chart with
+Helm 4 and server-side apply? `helm-test` and `helm-test-byo` cannot see
+this, because they install and upgrade the same new chart with Helm 3.
+The job reuses the setup of `rollback-drill`. It finds the newest GitHub
+release, installs that release's published chart and image with a plain
+`helm install` (Helm 4), then upgrades to the chart of the pull request
+with a plain `helm upgrade`, and again with `--server-side=auto
+--force-conflicts=true`, which is how the Helm job of RKE2 and k3s runs
+it. Each upgrade must finish, the Deployment must run the new image and
+the pod must be Ready. The second upgrade starts from the already
+upgraded release, so it proves the flags work, not a second jump from the
+old chart. `helm-test-gate` needs this job, so a failed upgrade blocks
+the merge. The gate asks for it only on a same-repo pull request, because
+other events skip it on purpose. Both charts can pin different Valkey
+images under one tag, so the job loads the last release's Valkey under
+its own tag, `<tag>-prior`.
+
 ### Built-in Keycloak subchart (`charts/keycloak/`)
 
 The install can bring its own Keycloak, the login server, so nobody sets
-up a realm by hand. It is **off by default** (`coreKeycloak.enabled:
-false`). With it off, the chart renders exactly what it rendered before.
+up a realm by hand. It is **on by default** (`coreKeycloak.enabled:
+true`, since chart 0.2.0). An install that brings its own Keycloak sets it
+to `false`.
 
-**What it needs.** The built-in PostgreSQL (`corePostgres.enabled:
-true`; the schema refuses `coreKeycloak` without it) and five Secrets
-that the install's secrets Job creates. Keycloak only reads them:
+**What it needs.** A PostgreSQL (the built-in one, or your own: see
+"Your own PostgreSQL" below) and five Secrets that the install's secrets
+Job creates. Keycloak only reads them:
 
 | Secret (default name) | Keys | Used for |
 | --- | --- | --- |
@@ -858,6 +997,18 @@ secrets Job would check that Secret, not make the core one, and the
 Keycloak pod would wait for it forever. The render stops with one sentence
 that names the key and the expected Secret (#4591). The pod does not start
 until all five exist.
+
+**Your own PostgreSQL.** With `corePostgres.enabled: false`, Keycloak
+connects to the server in `coreKeycloak.database.host` and needs its own
+database and role there. Either `coreKeycloak.database.create.enabled`
+makes them (a `pre-install,pre-upgrade` hook Job, `database-job.yaml`, safe
+to run twice, with an admin login from `create.adminSecret.name`), or your
+database team makes them and you name them in `database.name`, `user` and
+`passwordSecret`. `database.sslMode` sets the TLS mode; `verify-ca` and
+`verify-full` also need `database.caBundle`, a ConfigMap with the CA
+certificate that both pods mount. The built-in PostgreSQL keeps the fixed
+names, so its render does not change. See
+[core-secrets.md](core-secrets.md).
 
 **What it renders.**
 
@@ -924,11 +1075,11 @@ The file holds **no secret and no host name**. Keycloak fills every
 | --- | --- | --- |
 | MEHO-Readers | `read_only` | |
 | MEHO-Operators | `operator` | |
-| MEHO-SA-Operators | `operator` | |
 | MEHO-Admins | `tenant_admin` | |
-| MEHO-Approvers | `read_only` | `approver` = `true` |
+| MEHO-Platform-Admins | (none, and no `tenant_id`) | `platform_admin` = `true` |
 
-**A person is in exactly one of these groups.** The mappers take the first
+**A person is in exactly one of the three role groups.** `MEHO-Platform-Admins`
+is not a role group; it only adds `platform_admin`. The mappers take the first
 group that has the attribute; with two groups the result is not
 predictable. The realm keeps Keycloak's default user profile, which does
 not accept attributes it does not declare, so nobody can put `tenant_role`
@@ -940,12 +1091,13 @@ on a person directly: the claim always comes from the group.
 | --- | --- | --- |
 | `meho-backplane` | confidential, no login flow | the token audience only |
 | `meho-cli` | public, device flow | `meho login`; optional scope `offline_access`; offline login idle limit 48 hours (as `bootstrap-clients` with its default `--cli-offline-access`) |
+| `meho-cli-approve` | public, authorization code + PKCE (S256) | redirect `http://127.0.0.1:*`; the approval sign-in: its own login flow `meho approval sign-in level` (password, then the one-time code; gives `acr` `meho-approve`), a 15-minute access token and no refresh token |
 | `meho-mcp` | public, authorization code + PKCE (S256) | redirect URIs `http://localhost:*`, `http://127.0.0.1:*`; optional scopes `offline_access`, `mcp:read`, `mcp:execute`, `mcp:admin`; offline login idle limit 48 hours |
 | `meho-web` | confidential, authorization code + PKCE (S256) | redirect `https://<host>/ui/auth/callback`, after logout `https://<host>/ui/auth/login` |
-| `meho-admin` | confidential, service account | realm-management roles `manage-clients` and `manage-users`; with the company login on, the chart adds `manage-identity-providers` and `manage-realm` (#4592) |
+| `meho-admin` | confidential, service account | realm-management roles `manage-clients`, `manage-realm` (the login flows, #6280) and `manage-users`; with the company login on, the chart adds `manage-identity-providers` (#4592) |
 | `meho-check-runner` | confidential, service account | its tokens carry the audience `meho-check-runner`, not `meho-backplane` |
 
-The three clients people log in with (`meho-cli`, `meho-mcp`, `meho-web`)
+The three main clients people log in with (`meho-cli`, `meho-mcp`, `meho-web`)
 have the default scopes `basic`, `roles`, `web-origins`, `acr`,
 `profile`, `email` and the eight mappers `meho admin keycloak
 bootstrap-clients` sets: `tenant_id`, `tenant_role`, `approver` and
@@ -954,13 +1106,16 @@ and `multivalued` false; into the access token and userinfo; `approver`
 and `platform_admin` as booleans), `meho-tenants` (the `meho_tenant`
 values of all the person's groups as the list `meho_tenants`;
 `aggregate.attrs` and `multivalued` true), the audience mappers for
-`meho-backplane` and `https://<host>/mcp`, and the `groups` claim. No client has a fixed-value tenant or role mapper. The group model is
+`meho-backplane` and `https://<host>/mcp`, and the `groups` claim.
+`meho-cli-approve` has the same default scopes and seven of these
+mappers: all but the `https://<host>/mcp` audience. No client has a fixed-value tenant or role mapper. The group model is
 the decision in `docs/decisions/login-role-groups.md`.
 
 **Realm settings.** Offline sessions end after 7 days at most
 (`offlineSessionMaxLifespanEnabled`). Brute-force detection is on.
-Registration is off. `identityProviders` is empty: the company login comes
-later. `attributes.CreateDefaultClientScopes: "true"` keeps Keycloak's
+Registration is off. `identityProviders` is empty in the file; with
+`coreKeycloak.companyLogin.enabled: true` the bootstrap Job adds the
+company login (see [core-bootstrap.md](core-bootstrap.md)). `attributes.CreateDefaultClientScopes: "true"` keeps Keycloak's
 built-in client scopes (`basic`, `profile`, `roles`, …) even though the
 file lists its own `mcp:*` scopes; this attribute needs Keycloak 26.6 or
 newer.
@@ -970,7 +1125,14 @@ newer.
 With `coreKeycloak.enabled` on, the chart sets every Keycloak setting of the
 backplane itself (helper `meho.keycloakSettings` in
 `templates/_core-keycloak.tpl`). The values come from the subchart and the
-realm file, not from `config.*` or `keycloakAdmin.*`:
+realm file, not from `config.*` or `keycloakAdmin.*`. The chart also
+fills in the Secret names and the check runner client id, so the web
+console, the check runner and the Keycloak admin each turn on with one
+switch (#4766): `uiConsole.enabled` (with `UI_KEYCLOAK_CLIENT_ID` and the
+Secret `<release>-core-ui-auth`), `checkRunner.enabled` (with
+`CHECK_RUNNER_CLIENT_ID=meho-check-runner` and the Secret
+`<release>-core-check-runner`). `keycloakAdmin.enabled` is not needed:
+
 
 | Setting | Value |
 | --- | --- |
@@ -1006,13 +1168,24 @@ Keycloak:
 - `corePostgres.existingSecrets.keycloak`,
   `keycloakAdmin.clientSecret.secretName`, `uiConsole.secretName` or
   `checkRunner.clientSecret.secretName` names a Secret other than the
-  matching `<release>-core-…` one, for example
+  matching `<release>-core-…` one;
+- `config.uiKeycloakClientId`, `checkRunner.clientId`, `keycloakAdmin.url`
+  or `keycloakAdmin.clientId` is set to anything but the value in the table
+  above (or `meho-check-runner` for the check runner). For example
   `uiConsole.secretName must be empty or "meho-core-ui-auth" while
-  coreKeycloak.enabled is on: the built-in Keycloak reads only that
-  Secret.`
+  coreKeycloak.enabled is on: the chart sets it itself.`
+
+Each of these keys is empty by default, so the operator sets none of them.
 
 The schema needs `keycloak.issuer`, `config.keycloakIssuerUrl` and
-`config.keycloakAudience` only while the built-in Keycloak is off.
+`config.keycloakAudience` only while the built-in Keycloak is off. It needs
+`uiConsole.secretName` and `config.uiKeycloakClientId` (with
+`uiConsole.enabled`), `checkRunner.clientId` and
+`checkRunner.clientSecret.secretName` (with `checkRunner.enabled`), and
+`keycloakAdmin.url` and `keycloakAdmin.clientId` (with
+`keycloakAdmin.enabled`) only while it is off. The helm test pod
+`test-agent-runtime-config` also runs with the built-in Keycloak and
+`agent.enabled`.
 
 **HTTPS inside the cluster.** The realm keeps `sslRequired: external`, and
 pods still call the Service over plain HTTP. That works for every pod
@@ -1073,6 +1246,11 @@ What an operator can do now:
               kubernetes.io/metadata.name: kube-system
   ```
 
+  `deploy/values-examples/values-vks.yaml` does this for Traefik in the
+  namespace `traefik`, and turns on the OpenBao rule too (#5833).
+  `deploy/values-examples/values-k3s.yaml` does the same for the Traefik of
+  k3s in `kube-system`.
+
 - Run a service mesh that encrypts traffic between pods (mutual TLS).
 
 A NetworkPolicy controls who can connect. It does not encrypt. Only
@@ -1091,8 +1269,9 @@ with OpenBao's port 8200.
 ### Built-in OpenBao subchart (`charts/openbao/`, #4044)
 
 The install can bring its own password safe, OpenBao (ADR 0008: OpenBao,
-not HashiCorp Vault). It is **off by default** (`coreVault.enabled:
-false`). With it off, the chart renders exactly what it rendered before.
+not HashiCorp Vault). It is **on by default** (`coreVault.enabled:
+true`, since chart 0.2.0). An install that brings its own Vault sets it to
+`false`.
 The `vault:` block stays for a Vault you bring yourself. MEHO's names stay
 `vault` (`coreVault`, `<release>-vault`, `VAULT_ADDR`): they name the job,
 not the product.
@@ -1107,7 +1286,7 @@ docs/codebase/core-vault-init.md.
 
 | Object | Shape |
 | --- | --- |
-| StatefulSet `<release>-vault` | one pod, `quay.io/openbao/openbao-ubi:2.7.1` pinned by digest, the image's start script with `server` and `SKIP_CHOWN=true`; a 10Gi disk (`persistence.size`) at `/openbao/data`; a second container `unseal` (below) |
+| StatefulSet `<release>-vault` | one pod, `quay.io/openbao/openbao:2.7.1` (the plain image, which runs on x86-64-v2 CPUs) pinned by digest, the image's start script with `server` and `SKIP_CHOWN=true`; a 10Gi disk (`persistence.size`) at `/openbao/data`; a second container `unseal` (below) |
 | ConfigMap `<release>-vault-config` | `server.hcl` at `/openbao/config`: raft storage, a plain-HTTP listener on 8200 (`tls_disable`), `ui = false`, the `file` audit device with `file_path = "stdout"`. A changed config restarts the pod (checksum annotation) |
 | Service `<release>-vault` | port 8200; `publishNotReadyAddresses: true` |
 | Service `<release>-vault-internal` | headless, ports 8200 and 8201; `publishNotReadyAddresses: true`. It gives the pod its DNS name, which sets `BAO_API_ADDR` and `BAO_CLUSTER_ADDR` |
@@ -1184,10 +1363,14 @@ network rule blocks other pods.
 
 ### Metrics scrape wiring (`templates/servicemonitor.yaml`, `templates/prometheusrule.yaml`)
 
-The backplane serves Prometheus exposition at an unauthenticated
-`/metrics` route (`backend/src/meho_backplane/metrics.py`, legacy
+The backplane serves Prometheus exposition at the `/metrics` route
+(`backend/src/meho_backplane/metrics.py`, legacy
 `0.0.4` content type for universal scraper support), but nothing scrapes
-it out of the box. Two **optional, disabled-by-default** Prometheus
+it out of the box. With the chart default `metricsAuth.enabled: true`,
+`/metrics` answers only a caller with the bearer token from the Secret
+`<release>-metrics-auth`, and the ServiceMonitor below sends that token
+([metrics-ready-access.md](metrics-ready-access.md)). Two **optional,
+disabled-by-default** Prometheus
 Operator resources close that gap (Initiative #2884, #2885):
 
 - `serviceMonitor` (`serviceMonitor.enabled`, default `false`) renders a
@@ -1210,7 +1393,7 @@ Operator resources close that gap (Initiative #2884, #2885):
     signal that the activity feed is silently losing events.
   - `MehoBackgroundLoopStalled` (#2888) —
     `(time() - background_loop_last_tick_timestamp_seconds) > (N * background_loop_interval_seconds)`;
-    every one of the 13 lifespan background loops stamps
+    every lifespan background loop stamps
     `background_loop_last_tick_timestamp_seconds{loop}` on each completed
     tick (via `metrics.note_loop_tick`, called at the end of every loop
     body incl. no-op/heartbeat ticks) and re-publishes its cadence as
@@ -1278,15 +1461,15 @@ values overlay:
 
 | Field | Why blank |
 | --- | --- |
-| `image.tag` | Goal #11 deploy discipline: every install pins an immutable tag, never a moving reference |
+| `image.tag` | v0.1 deploy rule: every install pins an immutable tag, never a moving reference |
 | `ingress.host` | Per-environment; no generic placeholder is correct. Required only when `ingress.enabled: true` (the default) — relaxed when ingress is disabled |
-| `ingress.tls.secretName` | Per-environment Secret name (cert-manager-managed or pre-provisioned). Required only when both `ingress.enabled` and `ingress.tls.enabled` are true |
-| `postgres.credentialsSecret` | Per-environment Secret holding `DATABASE_URL` (ESO-synced from Vault in production) |
+| `ingress.tls.secretName` | Per-environment Secret name (cert-manager-managed or pre-provisioned). Required only when both `ingress.enabled` and `ingress.tls.enabled` are true and no built-in part is on; with a built-in part an empty name means `<release>-core-tls`, which the install makes |
+| `postgres.credentialsSecret` | Per-environment Secret holding `DATABASE_URL` (ESO-synced from Vault in production). Bring-your-own PostgreSQL only; with the built-in PostgreSQL it stays empty or names `<release>-core-postgres-meho` |
 | `vault.address` | Per-environment Vault endpoint. Required only when `config.credentialBackend: vault` (the default) — a `gsm` install leaves it blank (#2231) |
 | `keycloak.issuer` | Per-environment Keycloak issuer URL. Not set with the built-in Keycloak (`coreKeycloak.enabled`): the chart derives the issuer and the render fails if one is set |
 | `config.keycloakIssuerUrl` / `config.keycloakAudience` / `config.vaultAddr` | ConfigMap env-var mirrors of the above (`backend/src/meho_backplane/settings.py` contract). `config.vaultAddr` is required-when-`credentialBackend: vault`, like `vault.address` |
 | `config.backplaneUrl` / `config.mcpResourceUri` | G0.8-T4 (#633). Blank by design: for the common ingress-fronted deploy the chart derives `BACKPLANE_URL=https://<ingress.host>` (scheme follows `ingress.tls.enabled`) and `MCP_RESOURCE_URI=${BACKPLANE_URL}/mcp` via the `meho.backplaneUrl` / `meho.mcpResourceUri` helpers, so the `/mcp` audience resolves without operator action. Set explicitly only when the public URL differs from the Ingress host, or for a non-default MCP mount. When neither resolves (no ingress / empty host, nothing set) the chart `fail`s at `helm template` / `helm install` time with an actionable message naming `config.backplaneUrl` / `config.mcpResourceUri` / `ingress.host` (#2394, in `templates/configmap.yaml`) instead of rendering an empty audience and letting the pod crash-loop at startup on `audience_not_configured` (`_assert_mcp_resource_uri_configured` in `main.py`, still the runtime backstop). There is no `allowNoMcpResourceUri` escape hatch — for a deliberate MCP-less bring-up before ingress/DNS exists, set a placeholder `config.backplaneUrl`; `/mcp` stays per-request fail-closed regardless. The operator must still add a matching Keycloak `oidc-audience-mapper` — see `docs/cross-repo/mcp-client-setup.md` Step 1 |
-| `networkPolicy.{postgres,vault,keycloak}CIDR` | Per-environment subnet for each upstream. Required only when `networkPolicy.enabled: true` (the default) — relaxed when networkPolicy is disabled. `keycloakCIDR` is not used with the built-in Keycloak |
+| `networkPolicy.{postgres,vault,keycloak}CIDR` | Per-environment subnet for each upstream you bring yourself. Required only when `networkPolicy.enabled: true` (the default) — relaxed when networkPolicy is disabled. Not used for a built-in part |
 
 A blank field falls into the typed-schema contract immediately — `helm
 install` fails before a single Kubernetes resource is created. The
@@ -1309,20 +1492,20 @@ them).
 | Path | Type | Notes |
 | --- | --- | --- |
 | `image.tag` | string | Immutable tag (`sha-<git-sha>` or `v<x.y.z>`); never `:latest`. |
-| `image.digest` | string | Optional `sha256:<64 hex>` digest pin (#284). When set, the Deployment + migration Job render `repository@digest` instead of `repository:tag`; empty (default) uses `image.tag`. |
+| `image.digest` | string | Optional `sha256:<64 hex>` digest pin. When set, the Deployment + migration Job render `repository@digest` instead of `repository:tag`; empty (default) uses `image.tag`. |
 | `ingress.host` | string (`hostname`) | External hostname the chart publishes. Required only when `ingress.enabled: true` (default); skipped when ingress is disabled. |
-| `ingress.tls.secretName` | string | TLS Secret (cert-manager-managed or pre-provisioned). Required only when both `ingress.enabled` and `ingress.tls.enabled` are true. |
-| `postgres.credentialsSecret` | string | Kubernetes Secret holding `DATABASE_URL` at key `url`. |
+| `ingress.tls.secretName` | string | TLS Secret (cert-manager-managed or pre-provisioned). Required only when both `ingress.enabled` and `ingress.tls.enabled` are true and no built-in part is on (then empty means `<release>-core-tls`). |
+| `postgres.credentialsSecret` | string | Kubernetes Secret holding `DATABASE_URL` at key `url`. Bring-your-own PostgreSQL only; with the built-in PostgreSQL it stays empty or names `<release>-core-postgres-meho`. |
 | `vault.address` | string (`uri`) | Vault endpoint, e.g. `https://vault.example.org`. Required only when `config.credentialBackend: vault` (the default); a `gsm` install leaves it blank (#2231). |
 | `keycloak.issuer` | string (`uri`) | Keycloak issuer URL (used for `iss` validation + JWKS discovery). Must stay empty with the built-in Keycloak, which sets it. |
 | `config.keycloakIssuerUrl` | string | ConfigMap mirror of the above; consumed by the backplane env. Must stay empty with the built-in Keycloak. |
 | `config.keycloakAudience` | string | Keycloak client ID fronting the backplane. Not needed with the built-in Keycloak (`meho-backplane`). |
 | `config.vaultAddr` | string (`uri`) | ConfigMap mirror of `vault.address`. Required-when-`credentialBackend: vault`, like `vault.address`. |
 | `config.credentialBackend` | enum `vault` \| `gsm` | Credential backend a schemeless target `secret_ref` and the `/api/v1/health` federation proof resolve through (#2227). Default `vault` (rendered `CREDENTIAL_BACKEND`). `vault` requires `vault.address` + `config.vaultAddr`; `gsm` requires `gsm.enabled: true` + `gsm.project` (root-level `allOf` conditional). |
-| `gsm.enabled` / `gsm.project` | boolean / string | GSM credential backend (#2227). Required (`enabled: true` + non-empty `project`) only when `config.credentialBackend: gsm`; inert on a Vault install. Runtime values the backplane reads are `config.gsmProject` (`GSM_PROJECT`) + optional `config.gsmImpersonateSa` (`GSM_IMPERSONATE_SA`). The `gsm.workloadIdentityFederation.*` keys render as `GSM_WIF_*` (#2642 — inert stubs before that); a non-empty `audience` switches credential reads onto the calling operator's identity, which makes *background* dispatch (Sensors, the topology-refresh scheduler, runbook verify dispatch — the callers that dispatch with no operator JWT at all) need an identity of its own — an ambient pod identity or `checkRunner.*`. Connector `probe()` / `fingerprint()` are **not** covered by either: they carry a non-empty placeholder JWT, so they take the WIF branch and fail the exchange regardless. See `docs/deploying.md` § GSM / Vault-free, `deploy/values-examples/values-gsm-example.yaml` (SA-direct), and `deploy/values-examples/values-gsm-wif-example.yaml` (per-operator WIF). |
+| `gsm.enabled` / `gsm.project` | boolean / string | GSM credential backend. Required (`enabled: true` + non-empty `project`) only when `config.credentialBackend: gsm`; inert on a Vault install. Runtime values the backplane reads are `config.gsmProject` (`GSM_PROJECT`) + optional `config.gsmImpersonateSa` (`GSM_IMPERSONATE_SA`). The `gsm.workloadIdentityFederation.*` keys render as `GSM_WIF_*`; a non-empty `audience` switches credential reads onto the calling operator's identity, which makes *background* dispatch (Sensors and the topology-refresh scheduler — the callers that dispatch with no operator JWT at all) need an identity of its own — an ambient pod identity or `checkRunner.*`. A runbook check step is not background dispatch: it runs with the token of the caller who advances the run. Connector `probe()` / `fingerprint()` are **not** covered by either: they carry a non-empty placeholder JWT, so they take the WIF branch and fail the exchange regardless. See `docs/deploying.md` § GSM / Vault-free, `deploy/values-examples/values-gsm-example.yaml` (SA-direct), and `deploy/values-examples/values-gsm-wif-example.yaml` (per-operator WIF). |
 | `checkRunner.enabled` / `.clientId` / `.clientSecret.*` | boolean / string / object | In-process check-runner service principal (#2642). `enabled: true` requires a non-empty `clientId` + `clientSecret.secretName`, and wires `CHECK_RUNNER_CLIENT_ID` (plain env) + `CHECK_RUNNER_CLIENT_SECRET` (`secretKeyRef` only). Default `false` renders nothing: background dispatch carries no bearer token and a Sensor whose target needs an operator-context credential read evaluates `unknown`. |
-| `networkPolicy.postgresCIDR` | CIDR (IPv4) | Egress CIDR; pattern-validated. Required only when `networkPolicy.enabled: true` (default). |
-| `networkPolicy.vaultCIDR` | CIDR (IPv4) | Same. |
+| `networkPolicy.postgresCIDR` | CIDR (IPv4) | Egress CIDR; pattern-validated. Required only when `networkPolicy.enabled: true` (default) and the PostgreSQL is your own. |
+| `networkPolicy.vaultCIDR` | CIDR (IPv4) | Same, for a Vault you bring yourself (not used with the built-in OpenBao). |
 | `networkPolicy.keycloakCIDR` | CIDR (IPv4) | Same, but not used (and not required) with the built-in Keycloak, which the backplane reaches by podSelector. |
 
 **Common operator overrides** (safe defaults provided; tune as needed):
@@ -1330,6 +1513,8 @@ them).
 | Path | Default | Notes |
 | --- | --- | --- |
 | `replicaCount` | `1` | Single-replica baseline. |
+| `updateStrategy` | `{type: Recreate}` | The old pod stops before the new one starts (#5024). `RollingUpdate` only for installs with several pods. See [shutdown-drain.md](shutdown-drain.md). |
+| `shutdown.preStopSleepSeconds` / `shutdown.drainSeconds` | `5` / `60` | The `preStop` sleep and the drain limit (`SHUTDOWN_DRAIN_SECONDS`, `UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN`). The grace period is their sum plus 30 seconds. |
 | `image.repository` | `ghcr.io/evoila/meho` | OCI repo from the image pipeline. |
 | `image.pullPolicy` | `IfNotPresent` | `Always` \| `IfNotPresent` \| `Never`. |
 | `service.type` / `service.port` | `ClusterIP` / `8000` | Service shape. |
@@ -1338,11 +1523,12 @@ them).
 | `probes.startup.*` | `/healthz` httpGet + 15-min first-boot budget (#2393, #4102) | Operator-tunable; defaulted-on, opt-out by clearing `probes.startup`. Gates liveness/readiness through catalog registration + fastembed preload. |
 | `resources.requests` / `resources.limits` | `100m`/`256Mi` / `1000m`/`1Gi` | Conservative chassis baselines. |
 | `networkPolicy.ingressControllerNamespace` | `ingress-nginx` | RKE2 default; override per cluster. |
+| `networkPolicy.ingressControllerEgress.podLabels` / `.port` | `{}` / `8443` | Labels and Pod port of the ingress controller, so MEHO can reach its own console address (#6612). Empty labels: no rule. |
 | `audit.postgresOnly` | `true` | Postgres-only audit sink baseline. |
 | `broadcast.enabled` | `true` | Deploys the bundled Valkey broadcast subchart. |
-| `corePostgres.enabled` / `coreKeycloak.enabled` | `false` | Built-in core parts (#4041). When on, the core secrets Job makes the missing `<release>-core-*` Secrets; see [core-secrets.md](core-secrets.md). |
+| `corePostgres.enabled` / `coreKeycloak.enabled` / `coreVault.enabled` | `true` | Built-in core parts (#4041), on by default since chart 0.2.0. When on, the core secrets Job makes the missing `<release>-core-*` Secrets; see [core-secrets.md](core-secrets.md). A bring-your-own install sets all three to `false`. |
 | `corePostgres.existingSecrets.{superuser,keycloak}` / `coreKeycloak.existingSecrets.bootstrap` | `""` | Your own Secret instead of a made one; the Job only checks its keys. |
-| `coreKeycloak.enabled` | `false` | Also deploys the built-in Keycloak subchart (#4040). When true it needs `corePostgres.enabled: true`, `coreKeycloak.hostname` (equal to `ingress.host`) and `coreKeycloak.firstTenantId` (a UUID). See [Built-in Keycloak subchart](#built-in-keycloak-subchart-chartskeycloak). |
+| `coreKeycloak.enabled` | `true` | Also deploys the built-in Keycloak subchart (#4040). When true it needs `coreKeycloak.hostname` (equal to `ingress.host`) and `coreKeycloak.firstTenantId` (a UUID). With `corePostgres.enabled: false` it also needs `coreKeycloak.database.host` and a password Secret, or `coreKeycloak.database.create` (a Job makes the database). See [Built-in Keycloak subchart](#built-in-keycloak-subchart-chartskeycloak). |
 | `connectors.enabled` | `[]` | Opt-in list; pick from the shipped connector catalog (see [`docs/architecture/connectors.md`](../architecture/connectors.md) — VMware/VCF, NSX, Kubernetes, Vault, Harbor, Keycloak, ArgoCD, GCloud, BIND9, pfSense, and more). |
 | `config.ingestJobTimeoutSeconds` | `""` | Async ingest-job watchdog budget override, in seconds (#2318, hardens #2275). Empty (default) omits `INGEST_JOB_TIMEOUT_SECONDS` so the backend's built-in 30-min ceiling applies; set a positive number to raise it for a slow shared executor / large spec fleet. Set via a values file or `--set-string` (bare `--set` coerces to a number and fails the `type: string` schema — as with every `*Seconds` knob here). Non-finite (`inf`/`nan`), non-positive, or malformed values are rejected at the backend (warn + fall back to 30 min), so the watchdog can never be disabled. |
 
@@ -1381,17 +1567,16 @@ Three properties make this the right contract:
 `helm lint` against the unmodified `values.yaml` **deliberately fails**
 with the safe-by-default empty fields. The chart's `validate` job in
 [`.github/workflows/chart.yml`](../../.github/workflows/chart.yml) and
-[`deploy/values-examples/values-rdc-example.yaml`](../../deploy/values-examples/values-rdc-example.yaml)
+[`deploy/values-examples/values-example-lab.yaml`](../../deploy/values-examples/values-example-lab.yaml)
 both supply the required overrides; ad-hoc lint invocations pass them via
 `--set` or `-f`.
 
 ### Example values + ESO patterns
 
 A sanitized example values file lives at
-[`deploy/values-examples/values-rdc-example.yaml`](../../deploy/values-examples/values-rdc-example.yaml).
-It targets the RDC Hetzner dogfooding lab shape (cluster-internal
-Postgres + Vault + Keycloak on `*.evba.lab`, rke2-infra ingress-nginx) and
-is structured so that other Vault-+-Keycloak-+-Postgres-shaped labs can
+[`deploy/values-examples/values-example-lab.yaml`](../../deploy/values-examples/values-example-lab.yaml).
+It targets a lab with PostgreSQL, Vault and Keycloak inside the cluster
+and an ingress-nginx controller, and is structured so that other Vault-+-Keycloak-+-Postgres-shaped labs can
 copy it, substitute the `<REPLACE: ...>` placeholders, and apply it.
 
 The placeholders are deliberate: every site-specific field
@@ -1403,11 +1588,9 @@ forgotten substitution surfaces as `at '/networkPolicy/postgresCIDR':
 '<REPLACE: ...>' does not match pattern …` instead of silently rendering
 a NetworkPolicy that allows everything (or nothing).
 
-The actual `values-rdc.yaml` for the dogfooding consumer is environment-
-private and lives in
-`evoila-bosnia/claude-rdc-hetzner-dc`'s
-`manifests/meho/values-rdc.yaml` per Goal #11 cross-repo deps; the
-example here is the public template.
+The real values file of each consumer is environment-private and stays
+in that consumer's own deploy repo; the example here is the public
+template.
 
 **External Secrets Operator (ESO) sync patterns.** The chart references
 operator-provisioned Kubernetes Secrets *by name*
@@ -1415,7 +1598,7 @@ operator-provisioned Kubernetes Secrets *by name*
 Secret). It does not ship a `Secret` template or accept secret values
 via `--set`. The recommended sync mechanism is
 [ESO](https://external-secrets.io/) with the upstream store of the
-operator's choice (the RDC lab uses
+operator's choice (for example
 [HashiCorp Vault](https://external-secrets.io/latest/provider/hashicorp-vault/)).
 Two resources combine to materialise a chart-consumable Secret:
 
@@ -1427,7 +1610,7 @@ Two resources combine to materialise a chart-consumable Secret:
    upstream store into a target k8s Secret). Two ownership options:
     - **Default (consumer-managed):** the consumer's GitOps repo applies
       the ExternalSecret alongside or before the chart. The chart
-      references the resulting Secret by name. This is the RDC convention.
+      references the resulting Secret by name. This is the usual way.
     - **Opt-in (chart-managed):** flip `eso.enabled: true` in values and
       the chart renders the ExternalSecret(s) itself via
       `templates/externalsecrets.yaml`. The schema requires
@@ -1459,11 +1642,24 @@ helm upgrade --install meho ./deploy/charts/meho/ \
   --namespace meho \
   --create-namespace \
   --set image.tag=sha-<git-sha> \
-  -f values-rdc.yaml
+  -f my-values.yaml
 ```
 
-The bare-`--set` equivalent (no values file) — useful for CI smoke
-tests:
+With the default values (the built-in PostgreSQL, Keycloak and OpenBao
+on), four keys are enough:
+
+```bash
+helm install meho ./deploy/charts/meho/ \
+  --namespace meho \
+  --create-namespace \
+  --set image.tag=sha-<git-sha> \
+  --set ingress.host=meho.example.org \
+  --set coreKeycloak.hostname=meho.example.org \
+  --set coreKeycloak.firstTenantId=<a new UUID>
+```
+
+The bare-`--set` equivalent for a bring-your-own install (no values
+file) — the shape `ci.yml` renders:
 
 ```bash
 helm install meho ./deploy/charts/meho/ \
@@ -1472,6 +1668,9 @@ helm install meho ./deploy/charts/meho/ \
   --set image.tag=sha-<git-sha> \
   --set ingress.host=meho.example.org \
   --set ingress.tls.secretName=meho-tls \
+  --set corePostgres.enabled=false \
+  --set coreKeycloak.enabled=false \
+  --set coreVault.enabled=false \
   --set postgres.credentialsSecret=meho-postgres \
   --set vault.address=https://vault.example.org \
   --set keycloak.issuer=https://keycloak.example.org/realms/meho \
@@ -1492,11 +1691,15 @@ backplane never starts against a misconfigured set of values.
 
 ```bash
 # helm lint passes only with a values overlay or `--set` overrides for every
-# required-but-blank field; the bare chart deliberately fails-loud:
+# required-but-blank field; the bare chart deliberately fails-loud.
+# These are the bring-your-own flags of ci.yml's helm-lint-template job:
 helm lint deploy/charts/meho/ \
   --set image.tag=test \
   --set ingress.host=meho.test \
   --set ingress.tls.secretName=meho-tls \
+  --set corePostgres.enabled=false \
+  --set coreKeycloak.enabled=false \
+  --set coreVault.enabled=false \
   --set postgres.credentialsSecret=meho-postgres \
   --set vault.address=https://vault.test \
   --set keycloak.issuer=https://keycloak.test/realms/meho \
@@ -1512,6 +1715,9 @@ helm template test-release deploy/charts/meho/ \
   --set image.tag=test \
   --set ingress.host=meho.test \
   --set ingress.tls.secretName=meho-tls \
+  --set corePostgres.enabled=false \
+  --set coreKeycloak.enabled=false \
+  --set coreVault.enabled=false \
   --set postgres.credentialsSecret=meho-postgres \
   --set vault.address=https://vault.test \
   --set keycloak.issuer=https://keycloak.test/realms/meho \
@@ -1527,19 +1733,19 @@ grep -c '^kind:' /tmp/rendered.yaml  # expect >= 6
 
 # Negative tests — the chart fails-loud on the misuse cases the schema covers:
 helm template test deploy/charts/meho/ 2>&1 | grep -E "minLength|valid"
-helm template test deploy/charts/meho/ --set bogus.field=x 2>&1 | grep "additional properties"
+helm template test deploy/charts/meho/ --set bogus.field=x 2>&1 | grep -i "additional property"
 ```
 
 ## Publish workflow (`.github/workflows/chart.yml`)
 
 The chart is packaged, pushed to OCI, and cosign-signed by
-`.github/workflows/chart.yml`. The workflow targets `meho-runners-ci` (the
-project's self-hosted runner pool on the dedicated rke2-ci cluster,
-introduced by #160 + #167 on rke2-meho and migrated to rke2-ci via
-claude-rdc-hetzner-dc#610 / #715) and shares the
-hardening conventions of `image.yml` (Task #33): job-level fork-PR guard,
-SHA-pinned actions with `# vX.Y.Z` comments, minimum `permissions:` block
-(`contents: read`, `packages: write`, `id-token: write`), per-job
+`.github/workflows/chart.yml`. Its `publish` and `verify-anonymous-pull` jobs run on `meho-runners-ci`
+(the project's self-hosted runner pool on a dedicated CI cluster,
+introduced by #160 + #167). It shares the
+hardening conventions of `image.yml`: job-level fork-PR guard (the `validate` job runs on GitHub-hosted `ubuntu-latest`),
+SHA-pinned actions with `# vX.Y.Z` comments, a minimum `permissions:`
+block (the workflow default is `contents: read`; only the `publish` job
+adds `packages: write` and `id-token: write`), per-job
 `timeout-minutes`, and a `concurrency:` group (see "Every main commit gets
 its image and chart" below).
 
@@ -1568,6 +1774,11 @@ What it costs:
   the `meho-runners-ci` pool (the same pool as the integration test
   shards), so they take two or three of its runners for about 25
   minutes. The chart jobs on this pool take a few minutes.
+  Pull request image builds do not use this pool: since #4626 (step 3)
+  they run on GitHub-hosted `ubuntu-latest` runners. A pull request
+  build never logs in, pushes or signs, so it needs nothing from the
+  internal network. Publishing from `main` and from tags stays on
+  `meho-runners-ci`.
 - Runs can finish out of order. The moving `:main` image alias then
   points at an older commit for a short time, until the newer run
   finishes. `:main` is never a deploy target: deploys pin
@@ -1577,9 +1788,11 @@ What it costs:
 
 | Trigger | Jobs run | Side effects |
 | --- | --- | --- |
-| `pull_request` against `main` (same-repo PRs only) | `validate` | Lint + render + kubeconform; no push, no sign |
-| `push` to `main` (chart paths) | `validate` -> `publish` -> `verify-anonymous-pull` | Push at calver `0.1.YYYYMMDD-<short-sha>`, cosign-sign, anonymous-pull check |
+| `pull_request` against `main` (same-repo PRs only) | `changes`, `validate`, `helm-test`, `helm-test-byo`, `upgrade-from-release`, `helm-test-gate` (the kind jobs skip when no chart file changed) | Lint + render + kubeconform + kind install; no push, no sign |
+| `merge_group` | `changes`, `validate`, `helm-test`, `helm-test-byo`, `helm-test-gate` | Full kind install on the merge result; no push, no sign |
+| `push` to `main` (every commit) | `validate` -> `publish` -> `verify-anonymous-pull` | Push at calver `0.1.YYYYMMDD-<short-sha>`, cosign-sign, anonymous-pull check |
 | `push` of a `v*` tag | `validate` -> `publish` -> `verify-anonymous-pull` | Push at plain semver `<x.y.z>` (leading `v` stripped), cosign-sign, anonymous-pull check |
+| `workflow_dispatch` (started by hand) | `rollback-drill` | kind rollback drill (RELEASING section 6b); no push, no sign |
 | Fork PR | (skipped at job level) | None — `head.repo.full_name != github.repository` short-circuits |
 
 The `push:` block intentionally has no `paths:` filter — path filtering
@@ -1623,14 +1836,14 @@ operator-facing verification command shape is identical between the two
 packages (one workflow file path differs from the other, matched by the
 `--certificate-identity-regexp`).
 
-### Anonymous-pull verification (Goal #11 DoD)
+### Anonymous-pull verification
 
 A dedicated `verify-anonymous-pull` job runs after `publish` on main / tag
 pushes. It installs Helm in a fresh job context and intentionally does
-**not** call `helm registry login`. The job also scrubs any stale
-`HELM_REGISTRY_CONFIG` left over from a prior run on the same self-hosted
-runner. `helm pull oci://ghcr.io/evoila/meho-chart --version <ver>` from
-that scrubbed environment can only succeed if the GHCR package is public
+**not** call `helm registry login`. It runs Helm with a new, empty `HOME`
+folder (and XDG folders), so no login left on the self-hosted runner can
+be used. `helm pull oci://ghcr.io/evoila/meho-chart --version <ver>` from
+that empty environment can only succeed if the GHCR package is public
 — a successful pull is the DoD signal.
 
 ### First-time public-package step
@@ -1664,13 +1877,28 @@ into `GITHUB_STEP_SUMMARY` on every successful publish.
 ## PR-level CI (`.github/workflows/ci.yml`)
 
 `ci.yml` is the central per-PR test harness. Every PR targeting `main`
-runs the toolchain jobs in parallel and every push to `main` re-runs the
-same matrix as a regression catch. Branch protection consumes the
+runs the toolchain jobs in parallel, and so does every merge-queue run.
+A push to `main` starts no `ci.yml` run (#6387). Every pull request
+reaches `main` through the merge queue, except the advisory path in
+`docs/RELEASING.md`, which the nightly run covers. The queue run already ran
+the full matrix on exactly that code. A run on every push would only
+repeat it, take heavy runners and be cancelled by the next merge. The nightly run on
+`main` keeps the caches on `main` warm.
+
+`backend/tests/test_ci_main_push.py` pins this. Branch protection consumes the
 required jobs' status per
 `branches/main/protection.required_status_checks.contexts` —
 re-verified after the 2026-05-20 #698 promotion of the integration
 lane, the structural corrective to the v0.2 / G3.4 green-but-hollow
 incidents #634 / #697.
+
+A failed Docker Hub login does not fail a job. Every "Docker Hub login" step
+in `ci.yml` has `continue-on-error: true`. The test images come through the
+Harbor image proxy (the step "Read the CI repository secrets" sets the
+`MEHO_TEST_*_IMAGE` variables), so the login only
+adds pull headroom on Docker Hub. A short network problem on the way to Docker
+Hub then costs nothing, and cannot throw a pull request out of the merge queue.
+`backend/tests/test_ci_dockerhub_login_soft_fail.py` pins this.
 
 Since #3251 the required unit lane is **sharded**: the required context
 `Python (ruff + mypy + pytest)` no longer maps to one monolithic job but
@@ -1679,15 +1907,67 @@ to a **fan-in** (`python-unit-lane`) over a lint job (`python-lint`) and a
 _string_ is unchanged, so branch protection / the ruleset are untouched —
 see [Sharded unit lane (#3251)](#sharded-unit-lane-3251) below.
 
+### What runs on a pull request, in the merge queue and at night
+
+The full set of tests runs once before a merge: in the merge queue. A pull
+request run is lighter.
+
+| Run | What runs |
+| --- | --- |
+| Pull request | Lint and type checks, the unit shards (or the one-connector run, or the tests the test map picked), the timing tests, Go, Helm, the snapshot check, the template check, the compare job, and the migration tests when migrations change. The four integration shards do **not** run. The required check `Python (integration testcontainers)` still reports and passes, and its summary says: "The integration tests run in the merge queue." |
+| Merge queue group | Everything, with the four integration shards, for every group: a docs-only group and a group with no backend change too. The `changes` job reads no diff in the queue. |
+| Nightly run | Everything, always. The detector never reads a diff. |
+
+The four integration shards were 52 of the 175 runner minutes of a pull
+request run (30 percent), and the queue ran them again before every merge.
+The number to watch: merge queue runs that fail in an integration shard
+for a pull request whose own run did not run them. The goal is under 1 in
+25 merges.
+
+Tests: `backend/tests/test_ci_integration_in_merge_queue.py` checks the job
+gates for each event and runs the real fan-in step and the real detect step.
+
+### When a test runner dies (memory lines in the job log)
+
+Sometimes a test job ends with "lost communication with the server" and no
+failed test. The runner container was most likely killed because it ran out
+of memory. The files of the container are gone, but GitHub keeps the job log
+lines it already got.
+
+So the unit shards, the coverage shards and the integration shards print
+memory lines into the log of their pytest step. The sampler is
+`scripts/ci/memory_sampler.sh`:
+
+- One line every 15 seconds, starting with `[memory]`: the time, the
+  memory in use (without the file cache that the kernel frees first), the
+  limit, and the pytest worker with the most memory.
+- Each process that runs tests writes its process id and its running test
+  to a small file in `MEHO_CI_PROGRESS_DIR` (the hook
+  `pytest_runtest_protocol` in `backend/tests/conftest.py`). The sampler
+  reads the memory of only these processes, so a bigger process that is not
+  a pytest worker is never named.
+- Above 85 % of the limit, the line is followed by one line for each worker:
+  its memory and the test it runs at that moment. Without progress files
+  the line says so.
+- The lines are not in a log group: a group would also hide the test output
+  that comes between them. Search the log for `[memory]` instead.
+
+Where to look when a runner dies: open the log of the pytest step, go to
+the end, and read the last `[memory]` lines. If memory was high, the lines
+under it name the tests that ran. The "Print peak memory" step at the end
+of the job does not run when the runner dies, so these lines are the only
+trace. The integration shards have no "Print peak memory" step; a short
+"Stop memory sampling" step ends the sampler there.
+
 ### Merge queue (#769, #3253)
 
 Every workflow that owns a required status check triggers on
-`merge_group` in addition to `pull_request` and `push`: `ci.yml`,
+`merge_group` in addition to `pull_request`: `ci.yml`,
 `security-scan.yml`, `secret-scan.yml`, `dependency-license-check.yml`
 (all landed with #769), `chart.yml` (closed by #3253) and
-`migration-heads.yml` (#4204, see `docs/codebase/migrations.md`).
+`migration-heads.yml` (#4204, see `docs/codebase/migrations.md`). Except `ci.yml`, they also run on `push`.
 The `merge_group` event fires when a PR is admitted to the GitHub merge
-queue and runs the full check matrix against the **synthesised merge
+queue and runs the check matrix against the **synthesised merge
 commit** — PR head + current `main` tip + any PRs ahead in the queue. A
 merge that would break `main` fails in the queue and never reaches
 `main`, ending the inherited-red episodes from 2026-05-20/21 where
@@ -1707,8 +1987,7 @@ cancelled post-merge CI allowed broken combinations to land silently.
   many full laps it did not semantically change. The queue replaces that
   with a single batched rebase-test-merge against the queued tip: one
   authoritative lap per batch instead of N redundant laps per PR. This
-  is the code-side lever the lab-capacity Initiative
-  (claude-rdc-hetzner-dc#2777) leans on.
+  is the code-side lever for the CI capacity of the lab.
 
 **Required-check → workflow map** (branch protection on `main`,
 `branches/main/protection.required_status_checks.contexts`, 11
@@ -1728,13 +2007,15 @@ hangs the queue forever:
 | `Python License Check` | `dependency-license-check.yml` | yes — `changes` + job-level `if:` |
 | `NPM License Check` | `dependency-license-check.yml` | yes — same shape |
 | `helm install + helm test (pgvector preflight)` | `chart.yml` | **yes (#3253)** — the `helm-test-gate` aggregator (`if: always()`) is the required context and fails closed |
-| `Migration chain (single head)` | `migration-heads.yml` | yes (#4204) — no path filter; when a migration lands on `main`, the push run also posts a fresh check run under this name on every open PR that adds a migration (`scripts/ci/recheck_migration_prs.py`). The operator registered the context after #4204 landed. |
-| `DCO` | **external GitHub App** (`app_id 1861`), not a workflow | **operator must verify** — see caveat below |
+| `Migration chain (single head)` | `migration-heads.yml` | yes (#4204) — no path filter on `pull_request` and `merge_group`; when a migration lands on `main`, the `push` trigger of `migration-heads.yml` (the only run this check has on a push to `main`) also posts a fresh check run under this name on every open PR that adds a migration (`scripts/ci/recheck_migration_prs.py`). The operator registered the context after #4204 landed. |
 
 Two shapes are load-bearing for queue compatibility and appear across
 these workflows:
 
-- **No `on.*.paths` filter on a required-check workflow.** A workflow
+- **No `paths:` filter on the `pull_request` or `merge_group` trigger of a
+  required-check workflow.** (A filter on `push` to `main` is fine:
+  `migration-heads.yml` and `dependency-license-check.yml` have one there.)
+  A workflow
   skipped by a path filter leaves its required context stuck at
   "Expected — waiting for status" and blocks the merge (the #2140
   skipped-vs-pending trap). Instead each conditional workflow always
@@ -1755,13 +2036,11 @@ these workflows:
   `chart.yml` a push to `main` has its own group per commit, so nothing
   cancels it (see "Every main commit gets its image and chart").
 - **The runs of a dropped group are cancelled.** GitHub does not stop the
-  runs of a group that leaves the queue. Two helpers do it, so the runs
-  stop using our runners:
-  - The `merge-queue-watchdog` job in `ci.yml` (#4732) stops its own CI
-    run about a minute after the drop.
-  - `merge-queue-cleanup.yml` (#5292) runs
+  runs of a group that leaves the queue. `merge-queue-cleanup.yml` (#5292)
+  does it, so the runs stop using our runners. It runs
     `scripts/ci/merge_queue_cleanup.sh` every 5 minutes on a GitHub-hosted
-    runner and covers every workflow. It cancels an open merge-queue run
+    runner and covers every workflow. A dropped group's run goes on until
+    the next sweep cancels it. It cancels an open merge-queue run
     only when the run's commit is not in the queue (GraphQL `mergeQueue`),
     its queue branch is gone, and its commit is not on `main` (the merge
     base of the commit and `main` is not the commit itself). Right before
@@ -1770,6 +2049,12 @@ these workflows:
     sweep. The reads and the cancel are separate calls, so a wrong cancel
     is very unlikely, not impossible. Only the sweep job may cancel; the
     dry run on a pull request has a read-only token.
+  - No job of a merge-queue run waits on a runner only to watch the run.
+    Before, a `merge-queue-watchdog` job in `ci.yml` did that. It held a runner of the main pool for the whole queue run (about
+    1,040 runner-minutes a day), and once it cancelled a run whose other
+    jobs had passed, so the pull request fell out of the queue.
+    `test_no_merge_group_job_only_watches_the_run` in
+    `backend/tests/test_ci_merge_queue_cleanup.py` keeps it so.
 - **Third-party actions that derive their own scan range must be told
   the `merge_group` range explicitly.** A `merge_group` trigger makes the
   workflow *run*, but an action that computes its diff from the event
@@ -1785,11 +2070,10 @@ these workflows:
   queue, preserving PR/push behaviour. When adding any range-deriving
   action to a required-check workflow, check its `merge_group` handling —
   the trigger alone is not enough.
-- **The TruffleHog scanner container image is digest-pinned (#284 /
-  F15b).** The action shells out to `docker run "${IMAGE}:${VERSION}"`,
+- **The TruffleHog scanner container image is digest-pinned.** The action shells out to `docker run "${IMAGE}:${VERSION}"`,
   defaulting `VERSION` to the mutable `:latest` tag — so the required
   secret-scan gate would otherwise run whatever `:latest` resolves to at
-  pull time on the self-hosted `meho-runners-ci` pool. `secret-scan.yml`
+  pull time. `secret-scan.yml`
   now sets a job-level `TRUFFLEHOG_VERSION: <ver>@sha256:<digest>` and
   feeds it to both the warm-cache pre-pull and the action's `version`
   input, so both reference the same digest-pinned image. The action's
@@ -1804,50 +2088,13 @@ jobs to `github.event_name == 'push'` (was `!= 'pull_request'`), so a
 queue admission validates the merge result at full depth **without**
 packaging or pushing a chart to GHCR — the merge has not happened yet.
 
-**Enabling the queue is an operator action — a session never flips it.**
-Repo-settings / ruleset mutations are outside a session's remit (the
-park note on #769; restated in #3253). The code side is now complete;
-the operator performs:
-
-1. **Add a `merge_queue` rule to the `protect main` ruleset**
-   (id `14556458`). UI path: *Settings → Rules → Rulesets → protect
-   main → Add rule → Require merge queue*. API path — fetch the ruleset,
-   append the rule, and PUT it back (the endpoint replaces the whole
-   `rules` array, so a blind PUT would drop the existing
-   `pull_request` / `deletion` / `non_fast_forward` rules):
-
-   ```bash
-   gh api repos/evoila/meho/rulesets/14556458 > ruleset.json
-   # add {"type":"merge_queue","parameters":{ ...grouping/merge_method... }}
-   # to .rules, then:
-   gh api -X PUT repos/evoila/meho/rulesets/14556458 --input ruleset.json
-   ```
-
-2. **Verify the queue enforces the same 11 required contexts.** The
-   required checks currently live in *classic* branch protection
-   (`branches/main/protection`), not in the ruleset. Confirm the merge
-   queue waits on the same set against the merge ref — mirror the
-   contexts into a `required_status_checks` rule on the ruleset if the
-   queue does not pick up the classic set.
-
-3. **Verify the `DCO` context reports on `merge_group` refs before
-   enabling.** DCO is provided by an external GitHub App, not a workflow
-   in this repo — nothing in #3253 can make it report on queue refs. If
-   the DCO App does not post a status on the synthesised merge commit,
-   the required `DCO` context will hang the queue. Confirm on a canary
-   queue entry, or remove `DCO` from the queue's required set and keep it
-   as a PR-only gate, before turning the queue on for everyone.
-
-4. **DCO / `require_last_push_approval` /
-   `require_extra_approval_for_unattributed_changes` interplay.** The
-   `protect main` ruleset's `pull_request` rule has both approval
-   ratchets on. The merge queue rebases the PR onto the queued tip, which
-   can re-touch attribution; verify a queued PR still satisfies these on
-   the merge ref, or document the admin-merge fallback. (This is the
-   #769 AC item that was never closed out.)
-
-No repo setting is changed by the session that lands #3253 — only
-workflow files, this doc, and the changelog.
+**The queue is on.** The `protect main` ruleset has the `merge_queue`
+rule (squash, all checks green, up to 10 entries merged together;
+`gh api repos/evoila/meho/rules/branches/main`). The 11 required contexts
+above live in classic branch protection
+(`branches/main/protection.required_status_checks.contexts`), and the
+queue waits for them on the merge ref. Repo settings and rulesets are
+changed by a maintainer, never by a pull request.
 
 ### Matrix
 
@@ -1857,9 +2104,11 @@ workflow files, this doc, and the changelog.
 | `python-unit-shard` (`Python unit shard N/6`) | `backend/` unit + acceptance subtree, split 6 ways | `pytest -n 3 --dist loadscope --maxfail=1 --timeout=180 --timeout-method=signal` over a deterministic file set split by measured time (excludes `tests/integration/` and `tests/migrations/`; `-n 3` per shard for CPU/memory headroom — see [runner-CPU rule](#runner-cpu-rule)). Non-required matrix (#3251). A pull request that changes one connector runs one leg instead (`Python unit tests for connector <name>`, see [One-connector unit run](#one-connector-unit-run-5297)). Another pull request may run one leg with the tests the test map picked (`Python unit tests picked by the test map`, see [Test map run](#test-map-run-5642)). |
 | `python-outside-backend` (`Python tests that read files outside backend`) | the backend tests that read files outside `backend/` | Runs only on a PR with no `backend/` change (`backend_python=false`) that is not docs-only. `pytest -n 3` over the fixed list in `backend/tests/_outside_backend_tests.py`, on a GitHub-hosted runner. Non-required; the fan-in requires it on that path (#5296). See [No-backend path (#5296)](#no-backend-path-5296). |
 | `python-unit-lane` (`Python (ruff + mypy + pytest)`) | fan-in | `needs: [changes, python-lint, python-unit-shard, python-outside-backend]`; **required check** — fails iff lint or any shard failed (or the detector is not green). Carries the exact branch-protection required context so the ruleset is untouched (#3251); reports success-by-skip on a docs-only diff (#3252); on a no-backend diff it requires `python-outside-backend` to pass (#5296). |
-| `python-integration-shard` (`Python integration shard N/4`) | `backend/tests/integration/` + the G0.7 vSphere canary module, split 4 ways | `uv sync --locked --all-groups` -> `pytest -x -rs` over a file set split by measured time, against pgvector / valkey / k3d / vcsim / vault testcontainers via DinD. No xdist inside a shard. Non-required matrix (#5384). |
-| `python-integration` (`Python (integration testcontainers)`) | fan-in | `needs: [changes, python-integration-shard]`; **required check (#698)** so the lane that exercises real connector dispatch can no longer ship red. Fails when any shard failed or was cancelled, or the detector is not green; reports success-by-skip on a docs-only diff and on a no-backend diff (#5296). Same rules as `python-unit-lane` (#5384). |
-| `go-lint-test` (`Go (golangci-lint + go test)`) | `cli/` | `golangci-lint` (v6 action) -> `go build ./...` -> `go test -race -cover ./...` |
+| `python-integration-shard` (`Python integration shard N/4`) | `backend/tests/integration/`, split 4 ways | `uv sync --locked --all-groups` -> `pytest -x -rs` over a file set split by measured time, against pgvector / valkey / k3d / vcsim / vault testcontainers via DinD. No xdist inside a shard. Non-required matrix (#5384). Runs only in the merge queue and in the nightly run, never on a pull request. |
+| `python-integration` (`Python (integration testcontainers)`) | fan-in | `needs: [changes, python-integration-shard]`; **required check (#698)** so the lane that exercises real connector dispatch can no longer ship red. Runs on every event, also on a fork PR. On a pull request it passes with the summary line "The integration tests run in the merge queue." In the merge queue and at night it fails when any shard failed, was cancelled or skipped, or the detector is not green. |
+| `python-timing-tests` (`Python timing tests (non-blocking)`) | test files with a `slow_runner_tolerant` test | Runs only the tests that compare real elapsed time with a wide fixed limit (`tests/_time_limits.py`). The required unit and integration shards set `MEHO_SKIP_TIME_LIMITS=1`: those tests still run there, but their time limit does not fail the job. Not a required check, and `continue-on-error`, so a busy runner cannot block a merge with a time limit (#6270). |
+| `python-migration-tests` (`Python (database migrations)`) | `backend/tests/migrations/` | `pytest` over the migration suite, with a pgvector testcontainer. **Required check.** Runs in the merge queue and in the nightly run. On a pull request it runs only when the `changes` job gives `migrations=true`, else it skips and reports success. See [Migration test path rule](#migration-test-path-rule). |
+| `go-lint-test` (`Go (golangci-lint + go test)`) | `cli/` | `golangci-lint` (v9 action, golangci-lint v2) -> `go build ./...` -> `go test -race -cover ./...` |
 | `helm-lint-template` (`Helm (lint + template + kubeconform)`) | `deploy/charts/meho/` | `helm lint` -> `helm template` -> `kubeconform --strict --kubernetes-version 1.28.0` |
 
 The six `python-unit-shard` legs run on one of two heavy runner sets
@@ -1868,21 +2117,57 @@ repo, #761). The set depends on the event:
 
 - `merge_group` only: `meho-runners-ci-heavy-queue` (6 runners, enough
   for the six shards of one merge-queue run).
-- Every other event (pull requests, `push` to `main` and the nightly
-  run): `meho-runners-ci-heavy`.
+- Every other event (pull requests and the nightly run):
+  `meho-runners-ci-heavy`.
+
+Measured wait for a heavy runner, 16 Nov 2026, 16:32 to 18:32 UTC
+(#6590). The data is from the Actions jobs API, one row per job:
+
+- Merge-queue runs: 42 jobs on `meho-runners-ci-heavy-queue`, none on
+  `meho-runners-ci-heavy`. Middle wait 7.3 min, longest 14.7 min. The
+  `test_no_merge_group_job_uses_the_shared_heavy_pool` test keeps it so.
+- Pull request runs: 127 jobs on `meho-runners-ci-heavy`. Middle wait
+  45 min, 90th percentile 91 min, longest 118 min. 21 of 22 runs
+  started six heavy jobs. The test map gave a narrow run for none of
+  them. Reasons seen: a migration changed (6 runs), a new source file
+  the map did not know (11, fixed by #6597 after the window), the map
+  picked 2,000 tests or more (2), a workflow or test helper changed (3).
+- No heavy job of a replaced pull request run kept a runner: no
+  cancelled job had started.
+- Pool size, from replaying the same jobs through a first-come queue
+  (the fit to the 45 min middle wait is a pool of about 11 runners):
+  +2 runners give a middle wait of about 24 min, +4 give about 19 min.
+  Under 20 min needs about 4 more runners. A pool change is for the
+  owner to decide.
 
 Why two sets: GitHub gives queued jobs to runners in queue order, with
 no priority for the merge queue. When many pull requests ran at once,
 their shards filled the heavy runners and the merge queue's shards
-waited behind them. Pushes to `main` stay on `meho-runners-ci-heavy`:
-otherwise every merged commit would run its shards on the 6 queue
-runners twice (merge-queue run, then push run), and the queue would
-merge only about half as fast. The nightly `python-coverage` shards
+waited behind them. The nightly `python-coverage` shards
 stay on `meho-runners-ci-heavy`. The four
 `python-integration-shard` legs, `python-migration-tests` and the
 nightly `python-coverage-combine` run on the dense `meho-runners-ci` pool
 (4-core): they pull their test images from the internal image mirror or
 read the private vendor spec shelf.
+
+**The nightly run uses at most 6 heavy runners at a time (#7304).** The
+nightly run starts at 02:17 UTC and shares `meho-runners-ci-heavy` with
+pull request runs. It has two heavy matrices: the 6 `python-unit-shard`
+legs and the 10 `python-coverage` shards. On 28 Nov 2026 it took every
+heavy runner, and between 02:00 and 04:00 UTC a pull request job waited a
+median of about 40 minutes for one. So:
+
+- On a `schedule` run, each of the two matrices runs at most 3 legs at a
+  time (`strategy.max-parallel`), 6 heavy runners in total. The other
+  legs wait for a free place in their own matrix. The run still runs
+  every job; it takes longer.
+- On every other event the value is 256 (the largest matrix GitHub
+  allows), so pull request and merge queue runs do not change.
+- The number is set once, on the YAML anchor `nightly-heavy-max-parallel`
+  in `python-unit-shard`; `python-coverage` reuses it.
+  `backend/tests/test_ci_nightly_heavy_cap.py` checks the total, that the
+  other events have no cap, and that no other heavy job runs at night
+  without it.
 
 Since #4626 (step 1), the six small jobs that need nothing from the
 internal network run on GitHub-hosted `ubuntu-latest` runners. The
@@ -1909,11 +2194,21 @@ on the current plan, so a job on a hosted runner can still wait when many
 hosted jobs run at once — measure the hosted wait before moving a long
 job such as the image build (#4626, step 3).
 
-Each `python-unit-shard` carries a 20-minute
+Step 3 measured it first: on 2026-11-07, after steps 1 and 2, 172 hosted
+jobs of pull request runs waited a median of 0.9 minutes (90% under 3
+minutes). The pull request image build (`image.yml` `build` job) then
+moved to `ubuntu-latest`. On main and on tags it still runs on
+`meho-runners-ci`, because those runs push and sign the image. GitHub
+promises only 14 GB of disk on a hosted runner, so the pull request build
+prints `df -h /` right after the build step. On the first hosted run
+(#4626, step 3) the build waited 3 seconds, took 2 minutes 20 seconds
+with a warm cache, and left 85 GB free.
+
+Each `python-unit-shard` carries a 35-minute
 `timeout-minutes` (hang backstop only — the expected shard job wall is
-~8 min: ~2 min setup + ~6 min pytest, down from the pre-#3251
-monolithic lane's ~15-18 min serial pytest wall); a per-shard
-perf-budget-guard step (`budget_s=900`; 660 s until 2026-10-24, scaled
+~17-21 min: ~2 min setup + ~15-19 min pytest on busy runners; it was
+30 minutes until 2026-11-27); a per-shard
+perf-budget-guard step (`budget_s=1500` for all six shards; 1200 s until 2026-11-27; 900 s until 2026-11-18; 660 s until 2026-10-24, scaled
 from the old 1320 s whole-suite budget) is the PR-level early-warning
 gate that fires well below the cap. `python-lint` and the fan-in carry
 10 and 5 minutes.
@@ -1995,7 +2290,37 @@ shape (deterministic file-level matrix + fan-in):
   morning, and the count is 6. In the run that failed on time, the
   slowest shard carried 2,568 s of test time (933 s). Fresh file times
   with five shards would still leave 2,344 s (about 850 s); with six
-  shards it is 1,965 s (about 720 s). To change the count, edit the
+  shards it is 1,965 s (about 720 s). On 2026-11-17 shard 2 ran 915 s
+  in the merge queue, with every test passing (#6662). The file times
+  were refreshed again, and all six shards got a budget of 1200 s.
+  Measured in that merge-queue run: 765, 915, 873, 850, 805 and 854 s,
+  which is 64 to 76 percent of 1200 s, so every shard stays under 80
+  percent. The gate stays on. A seventh shard was not added: it changes
+  the required check names. On 2026-11-27 a merge-queue run failed only
+  on time: shard 3 took 1212 s, with every test passing (#7160). In four
+  green merge-queue runs the shards took 907-1123 s, and in five pull
+  request runs 827-1136 s, so every shard was near 1200 s. Fresh file
+  times do not help: they were refreshed on 2026-11-26 (#7033), and the
+  split already gives each shard about 2,248 s of test time. A seventh
+  shard needs a seventh runner in the merge-queue runner set, which is
+  sized outside this repository. So all six shards now have a budget of
+  1500 s. The slowest measured shard (1212 s) uses 81 percent of it,
+  and the average shard (about 1040 s) about 70 percent. The time check
+  stays on as an early warning: it still fails a shard that runs longer
+  than 1500 s. The job limit is 35 minutes, and setup plus 1500 s fits
+  under it. So a shard whose tests end after 1500 s but before the job
+  limit fails on the time check with its measured time. A shard whose
+  tests still run at the job limit is stopped by the job limit, and the
+  time check does not run. A fixture timing run of shard 3 of 6
+  (`MEHO_FIXTURE_TIMING_FILE` and `MEHO_LIFESPAN_TIMING`, `-n 3 --dist
+  loadscope`, a local run on 2026-11-27, all tests passed) shows the top
+  five fixtures: `kc` 334 setups 743.6 s, `_audit_db_url` 15 setups
+  351.3 s, `keycloak` 139 setups 232.4 s, `client_with_operator` 135
+  setups 215.8 s and `registered` 33 setups 108.8 s. The top three
+  start-up steps: `operation_catalog_write` 206 calls 47.1 s,
+  `_preload_embedding_model` 206 calls 6.9 s and
+  `_eager_import_connectors` 211 calls 0.3 s.
+  To change the count, edit the
   matrix and `TOTAL` in the pytest step together; `tests/test_unit_shard_split.py` checks that they match. File-level sharding is
   strictly coarser than what xdist `--dist loadscope` already does across
   workers (whole modules stay together, conftest semantics identical to a
@@ -2007,7 +2332,7 @@ shape (deterministic file-level matrix + fan-in):
   per-test hang guard, `--timeout=180 --timeout-method=signal` (#4270):
   a test that stops making progress fails on its own after 180 s with
   its name and a stack dump of every thread, instead of sitting silent
-  until the 20-minute job cap (the shards print one dot per test, so a
+  until the 35-minute job cap (the shards print one dot per test, so a
   hang left no test name in the log). `signal`, not `thread`, because
   the thread method calls `os._exit()`, which xdist reads as a worker
   crash. The `tests/integration` /
@@ -2015,18 +2340,54 @@ shape (deterministic file-level matrix + fan-in):
   installs Helm v3.16.4 (the same pinned `azure/setup-helm` step as
   `chart.yml`) and sets `MEHO_REQUIRE_HELM=1`, so the `tests/test_chart_*.py`
   render tests really run there and fail, not skip, if helm is missing.
+  In the same way, every shard installs node 22 (step "Install Node", the
+  same pinned `actions/setup-node` as `plugin-test.yml`) and sets
+  `MEHO_REQUIRE_NODE=1`, so the console script tests (they run the
+  JavaScript in node) fail, not skip, if node is missing.
+- **Skip limit check.** A skipped test shows as green. So after pytest,
+  each unit shard and each integration shard runs the step "Check the
+  skipped tests of this shard". The unit step runs
+  `uv run python tests/_skip_limit_check.py --lane unit --selection "${RUNNER_TEMP}/unit-files.txt" [--without-secrets] pytest-unit-shard.xml`,
+  and the integration step runs
+  `uv run python tests/_skip_limit_check.py --lane integration [--without-secrets] pytest-integration-shard.xml`.
+  `--without-secrets` is added only in a run without the repository
+  secrets (see below). The step counts the skipped tests (xfail too) per test file in the
+  shard's JUnit file. `backend/tests/_skip_limits.json` holds one allowed
+  number per test file and lane. A file that is not in it may skip 0
+  tests. The step fails when a file skips more than its number. A pull
+  request that adds a skip raises the number in the same pull request.
+  A file that ran whole and skips fewer tests gives only a notice to
+  lower the number, because some k3s skips depend on how fast pods start.
+  A file that a test map run picked by test id gives no such notice: the
+  unit step passes the list of what pytest ran (`--selection`).
+  A row is one number, or two numbers (`with_secrets` and
+  `without_secrets`). A run without the repository secrets takes the
+  second number: in the unit lane when `SPEC_SHELF_READY` is not `true`
+  (no vendor API files, so the spec tests skip), in the integration lane
+  when `MEHO_TEST_KEYCLOAK_IMAGE` is empty (no image proxy, so the live
+  Keycloak tests skip). The step runs in both kinds of run. A row names a
+  test file in the plain form `tests/<path>.py`. The step also fails
+  when the JUnit file or the count file is missing or broken, when a row
+  name is absolute or holds a `.` or `..` part, and when the count file
+  names a test file that is not in the repo. The count is per test file,
+  not per shard, so it holds for any shard split and for the short runs
+  (one connector, test map).
 - **`python-unit-lane`** — the **fan-in** carrying the exact
   branch-protection required context `Python (ruff + mypy + pytest)`. It
   `needs: [changes, python-lint, python-unit-shard, python-outside-backend]`
-  and, via `if: always()
-  && <fork guard>`, runs regardless of upstream results, then inspects
+  and, via `if: always()`, runs regardless of upstream results, then inspects
   `needs.*.result`. `always()` is load-bearing: a plain `needs:` gate would
   be *skipped* when a shard fails, and a skipped required check counts as
   Success (#2140) — i.e. a red shard would let the PR merge. A hung shard
   hits its own `timeout-minutes` → `cancelled` leg → aggregate
-  `cancelled`/`failure` → the gate FAILS (not open). On a fork PR the fork
-  guard skips this job (and the shards), reporting the required context as
-  Success exactly as the old single job did. Since #3252 the step first
+  `cancelled`/`failure` → the gate FAILS (not open). The job runs on a fork
+  PR too (#4835). There the shards skip, because they use our own pool.
+  The job passes when lint passed, or when lint skipped for a docs-only or
+  no-backend diff. A failed or cancelled lint or shard, a lint that did not
+  run for a diff with backend code, or a failed detector fails it. When it
+  passes, its step summary says that the unit tests did not run and gives
+  the maintainer the commands to start a full run on the exact commit (see
+  [Fork-PR guard](#fork-pr-guard)). Since #3252 the step first
   fails CLOSED if the `changes` detector did not itself succeed, then
   branches on `needs.changes.outputs.docs_only` (and, since #5296,
   `backend_python`): on the **docs-only fast
@@ -2048,6 +2409,45 @@ byte-identical). No escape-hatch label (the coverage lane's
 must be *forced* onto a PR, whereas the unit lane runs on every PR by default,
 so a sharding PR self-validates through its own `pull_request` run.
 
+### Temporary files of a unit run
+
+Every unit test gets its own copy of the migrated SQLite template database
+(about 1 MB) in its `tmp_path`. The suite has about 18,000 tests, so the
+copies of one full run would add up to about 20 GB. The autouse fixture
+`_default_database_url` in `backend/tests/conftest.py` now deletes the copy
+when the test ends. So the size during a run depends on the number of
+workers, not on the number of tests: one template and one live copy per
+worker, plus the other files of the tests that are running. A sample of
+1,052 tests with 4 workers peaked at 75 MB. Pass
+`-o tmp_path_retention_policy=failed` as well: when every test passes,
+pytest then removes the whole temporary folder at the end, so nothing is
+left. The full suite was not measured this way; its peak is an estimate
+from the sample.
+
+The autouse fixture `_reset_structlog_logger_cache` clears the cached bound
+logger of every module-level structlog logger in `meho_backplane` before and
+after each test. Without it, a test that captures log lines can miss a logger
+that an earlier test in the same process used under another setup.
+
+The autouse fixture `_clear_structlog_contextvars` empties the log context
+(the structlog context variables) before and after each test. A sync test
+that binds keys would otherwise leave them for the next test on the same
+worker. Test apps that store a row with a value from the log context (a row
+of `audit_log`, `approval_request`, `operation_search_record`,
+`operation_call_record` or `tenant_convention_history`) add
+`RequestContextMiddleware` outside any audit middleware, as `main.py` does, so
+each request starts with an empty log context.
+`tests/test_audited_test_apps_log_context.py` checks this for the shared app
+builders whose routes store such rows themselves. Two test apps have no such
+middleware on purpose:
+
+- `_drive_audit_middleware` in `tests/test_audit_work_ref_bind.py` binds
+  `operator_sub` and `tenant_id` itself and then calls `AuditMiddleware`
+  directly. A clear at the start of the request would remove the keys the
+  test checks.
+- `_app_with_middleware` in `tests/test_work_ref_rule.py` wraps a bare app for
+  the header refusal tests, and the file reads no audit row.
+
 ### Sharded integration lane (#5384)
 
 The integration tests ran as one serial job. By October 2026 its pytest
@@ -2058,8 +2458,7 @@ split it the same way as the unit lane:
 - **`python-integration-shard`** — a **4-way matrix** on
   `meho-runners-ci` (not the heavy pool: the tests run serially and
   mostly wait on containers). Each shard lists `find tests/integration
-  -name 'test_*.py'` plus `tests/acceptance/test_g07_vsphere_canary.py`,
-  sorts the list, and pipes it into `tests/_unit_shard_split.py
+  -name 'test_*.py'`, sorts the list, and pipes it into `tests/_unit_shard_split.py
   --durations tests/_integration_shard_durations.json --shard N --total
   4`. Same splitter as the unit shards, with its own measurements. Every
   file lands in exactly one shard; `tests/test_unit_shard_split.py` pins
@@ -2076,11 +2475,10 @@ split it the same way as the unit lane:
   green run with `--measure`, as for the unit file.
 - **`python-integration`** — the **fan-in** with the exact required
   name `Python (integration testcontainers)`, so branch protection and
-  the rulesets need no change. Same rules as `python-unit-lane`:
-  `if: always() && <fork guard>`, fails closed when `changes` did not
-  succeed, accepts `skipped` shards only on a docs-only diff or a
-  no-backend diff (#5296), and needs strict `success` on every other run.
-  It runs on `ubuntu-latest`.
+  the rulesets need no change. `if: always()`, fails closed when
+  `changes` did not succeed. On a pull request the shards never start
+  and it passes with one summary line. In the merge queue and at
+  night it needs strict `success`. It runs on `ubuntu-latest`.
 
 The first measurements (`tests/_integration_shard_durations.json`) are
 the median of four green merge-queue runs of the serial job (29 October
@@ -2126,16 +2524,17 @@ completes CI in minutes.
   line that says why. Tests: `backend/tests/test_ci_backend_python_skip.py`.
   `merge_group` and `push` NEVER fast-path (a queue batch may mix docs +
   code; a `main` push must always run the full matrix).
-- **What skips.** `python-lint`, the six `python-unit-shard` legs, and
-  the four `python-integration-shard` legs gain `needs: changes` and an
+- **What skips.** `python-lint` and the six `python-unit-shard` legs
+  gain `needs: changes` and an
   `if:` that skips them when `docs_only == 'true'` (same #2140 shape as the
   `python-migration-tests` gate). The required contexts `Python (ruff +
   mypy + pytest)` and `Python (integration testcontainers)` come from
-  fan-ins that still run and pass on these skips.
+  fan-ins that still run and pass on these skips. The integration shards
+  do not run on any pull request.
 - **What still runs.** `go-lint-test`, `helm-lint-template`, and the sibling
   workflows' required contexts (`Semgrep SAST`, `TruffleHog Secret Scan`,
-  `Python License Check`, `NPM License Check`, `helm install + helm test`,
-  `DCO`) are untouched — already fast, and docs can still leak a secret.
+  `Python License Check`, `NPM License Check`, `helm install + helm test`)
+  are untouched — already fast, and docs can still hold a secret.
 - **Why it cannot skip for code.** A required check that skipped on a *code*
   diff would let an untested change land green. Two independent guards prevent
   it: (1) the classifier is fail-safe, so a code path is never proven
@@ -2146,6 +2545,43 @@ completes CI in minutes.
   same guard. The integration shards stay on the plain `needs:`+`if:`
   shape (no `always()`) to keep cancel-in-progress on the heavy legs; if
   the detector crashes they skip-cascade, and the fan-in fails closed.
+
+### Migration test path rule
+
+The job `Python (database migrations)` runs the tests in
+`backend/tests/migrations/`. In the merge queue and in the nightly run it
+always runs. On a pull request it runs only when the `changes` job sets
+`migrations=true`. That happens when the pull request changes one of
+these files:
+
+- a file under `backend/alembic/` (the migration files) or under
+  `backend/tests/migrations/`,
+- a file under `backend/src/meho_backplane/`, except the console
+  templates (`ui/templates/`) and `.md` files,
+- a shared test file that the migration tests use from outside their
+  folder: `backend/tests/conftest.py` (its fixture runs
+  `alembic upgrade head` for them), `backend/tests/__init__.py`,
+  `backend/tests/_hashed_tokens.py`, `backend/tests/_oidc_jwt_helpers.py`,
+  `backend/tests/_pgvector_image.py`, `backend/tests/fixtures/__init__.py`
+  and `backend/tests/fixtures/synthetic_n_plus_1.py`,
+- `scripts/ci/check_migration_compat.py`,
+  `scripts/ci/check_migration_heads.py` or
+  `scripts/ci/recheck_migration_prs.py`,
+- `ci.yml`, `migration-compat.yml` or `migration-heads.yml`.
+
+Why backend source counts: backend code can change how a stored row is
+built, for example a hook that runs when an audit row object is made.
+Only the migration tests see such a change. Before this rule, the job
+ran on a pull request only for migration files, so this kind of change
+first failed in the merge queue.
+
+A pull request that changes only docs, the CLI, console templates or
+other tests outside `backend/tests/migrations/` skips the job. A skipped job
+reports success, so the required check is met. A fork pull request
+always skips it. The job takes about 17 minutes (median of ten merge
+queue runs, November 2026: 15.8 to 18.6 minutes) on the
+`meho-runners-ci` pool. Tests:
+`backend/tests/test_ci_backend_python_skip.py`.
 
 ### No-backend path (#5296)
 
@@ -2167,17 +2603,17 @@ runs one short job instead.
   quotes a path that holds a double quote, a backslash or a control
   character; such a line keeps every fail-safe default (full run and
   migration gate on).
-- **What skips.** `python-lint`, the six `python-unit-shard` legs and
-  the four `python-integration-shard` legs skip by their own `if:` when
-  `backend_python` is `false`, the same way as on a docs-only PR. The
-  `python-integration` fan-in accepts the skipped legs on this path.
+- **What skips.** `python-lint` and the six `python-unit-shard` legs skip
+  by their own `if:` when `backend_python` is `false`, the same way as on a
+  docs-only PR. The integration shards do not run on any pull request.
 - **What runs instead.** Some backend tests read files outside `backend/`:
   the Helm chart, the Go CLI, the workflows, the docs and the examples. A PR
   that changes no backend file can still break them. The job
   `python-outside-backend` runs exactly these test files. The list lives in
   `backend/tests/_outside_backend_tests.py`; the job reads it with
   `uv run python tests/_outside_backend_tests.py`. It runs on a GitHub-hosted
-  runner with Helm installed and `MEHO_REQUIRE_HELM=1`.
+  runner with Helm and node installed, `MEHO_REQUIRE_HELM=1` and
+  `MEHO_REQUIRE_NODE=1`.
 - **The list stays complete.** `backend/tests/test_outside_backend_tests.py`
   scans the unit test files (everything under `backend/tests/` except
   `integration/` and `migrations/`). A file reads outside `backend/` when it
@@ -2201,7 +2637,7 @@ runs one short job instead.
 A pull request that changes only one connector folder runs **one** unit
 job instead of the six `python-unit-shard` legs. The job is named
 `Python unit tests for connector <name>`. It runs that connector's tests
-plus a fixed contract set. The merge queue and pushes to `main` always run
+plus a fixed contract set. The merge queue and the nightly run always run
 the six shards, so every test still runs before a change lands on `main`.
 
 - **Who decides.** The `changes` job sets the output `single_connector`.
@@ -2218,7 +2654,7 @@ the six shards, so every test still runs before a change lands on `main`.
   connector (not `_shared`, `adapters` or `profiles`). And no code outside
   the connector folders uses the connector, directly or through another
   connector that uses it. Core code is shared by many tests, so a connector
-  that core code uses (for example `vault`, `kubernetes`, `vmware_rest`)
+  that core code uses (for example `vault` or `kubernetes`)
   always gets the full run. Anything else, including a change to `ci.yml`
   or to the tool itself, gives the full run.
 - **What runs.** The matrix of `python-unit-shard` becomes `[1]`. Its
@@ -2249,7 +2685,7 @@ the six shards, so every test still runs before a change lands on `main`.
 A pull request that would run all the `python-unit-shard` legs can run
 **one** unit job instead, with only the tests its change can break. The
 job is named `Python unit tests picked by the test map`. The merge queue
-and pushes to `main` always run all the shards, so every test still runs
+and the nightly run always run all the shards, so every test still runs
 before a change lands on `main`. A wrong pick costs one failed merge-queue
 run, not a broken `main`.
 
@@ -2257,19 +2693,26 @@ run, not a broken `main`.
   makes it. `backend/.coveragerc.ci` sets `dynamic_context = test_function`,
   so the coverage data records which test function ran each line. That
   needs the C tracer (`COVERAGE_CORE=ctrace`), which is slower, so the
-  coverage pytest step may take 45 minutes. Each coverage shard also writes
+  coverage pytest step may take 45 minutes. The sweep runs in 10 shards
+  with three test workers each (`-n 3`). `.coveragerc.ci` leaves out files
+  in pytest temp folders: some tests import a package from their temp
+  folder, and that folder is gone when the combine job writes
+  `coverage.xml`. Each coverage shard also writes
   a pytest junit file with every test id. The combine job runs
   `tests/_unit_test_map.py build` and uploads the artifact `unit-test-map`
   (kept 8 days). It does this only on the `schedule` run, and only when all
-  eight shards delivered their data. A crashed worker leaves a junit file
+  ten shards delivered their data. A crashed worker leaves a junit file
   but no coverage data (the worker writes its data only at the end of its
-  session), and the download of that shard still works. So the tool checks
-  each junit file: one that reports a crashed worker, or whose tests are
-  not in the coverage data, means no map that night. A pull request with
+  session), and the download of that shard still works. In the coverage
+  job, each test in the junit file names its xdist worker (property
+  `xdist_worker`, set in `tests/conftest.py`). So the tool checks each
+  junit file: one that reports a crashed worker, a test without its
+  worker, or a worker none of whose tests are in the coverage data, means
+  no map that night. A pull request with
   the `ci-coverage-validate` label never makes a map.
-- **Who decides.** The `changes` job, step `map`. It runs only on a pull
-  request that is not docs-only, has a backend change and is not a
-  one-connector run. It downloads the newest `unit-test-map` artifact of a
+- **Who decides.** The `changes` job, step `map`. It uses the map only on
+  a pull request of a branch of this repo that is not docs-only, has a
+  backend change and is not a one-connector run. It downloads the newest `unit-test-map` artifact of a
   run of this repo on `main` (the job has `actions: read` for that). It
   pipes the changed files into `python3 backend/tests/_unit_test_map.py pick`
   (standard library only). The step `upload-selection` stores the picked
@@ -2284,7 +2727,13 @@ run, not a broken `main`.
   imports the changed file itself, all the shards run. Docs pick nothing.
   Every other file means all the shards: a migration, a template or data
   file, a `conftest.py` or test helper, `pyproject.toml`, `uv.lock`, a
-  workflow, the Go CLI, a source file the map does not know (a new one).
+  workflow, the Go CLI, a source file the map does not know that is gone
+  from the tree. A new source file (in the tree, not in the map) is
+  handled by import analysis like a file no test ran, and picks nothing
+  of its own: the tests come from the files that import it. A new file
+  that no file imports means all the shards, because it may be loaded by
+  name at run time (#6590: on 16 Nov 2026 about a third of the pull request
+  runs with a backend change ran all six shards only for this reason).
   No map, a map older than 7 days, 2,000 or more picked tests, or any
   error also means all the shards. Every selected run also runs
   `CONTRACT_TESTS` from `backend/tests/_unit_connector_select.py`.
@@ -2312,9 +2761,35 @@ run, not a broken `main`.
 - **Old test ids.** The map can be a few days old. A test id whose file is
   gone is dropped. A test id that its file no longer defines picks the
   whole file, so pytest never gets an id it cannot find.
-- **The log.** The step prints one line, also as a notice, for example
+- **Old map.** A map older than 2 days (`STALE_DAYS`) means all the
+  shards too: the nightly run made no new map since then (#7103). The tool
+  still picks with such a map and keeps its 7-day limit; the step `map`
+  then drops the picked list.
+- **The log.** The step `report` of the `changes` job writes one
+  line on every pull request, as an annotation and in the step summary. It
+  runs after the upload of the picked tests, so it says what the unit
+  test jobs really do, for example
   `test map from 2026-11-01 (commit abc1234): 940 of 24,112 tests` or
   `full suite: a migration changed (backend/alembic/versions/0118_x.py)`.
+  A failed upload gives `full suite: could not store the picked tests`.
+  The line is a notice only when the unit tests run the tests the map
+  picked. Every pull request that skips the map gets a warning, so a
+  missing or old map is seen (#7103), with the reason: the full suite, one
+  connector's tests, a docs-only change, a pull request from a fork (the
+  unit test jobs need this repo's runners), one with no backend change
+  (only `python-outside-backend` runs), or an earlier failed step of the
+  `changes` job (then every unit test job skips). An old map gives one
+  more warning, `Old unit test map`.
+- **The alarm.** `.github/workflows/unit-test-map-check.yml` runs after
+  each nightly CI run. It is red when that run uploaded no `unit-test-map`
+  artifact, and its summary lists the coverage jobs that did not pass.
+  When it cannot read the artifacts of that run, it is red too, with the
+  title `Could not check the unit test map`. It
+  says only what it found in that run: pull requests may still use an
+  older map for 2 days. It
+  is a separate workflow, not a job in `ci.yml`: a red job would turn the
+  nightly run red, and `quality-gate.yml` runs SonarCloud only after a
+  green nightly run.
 - **The required check.** The fan-in `python-unit-lane` is unchanged; the
   required check `Python (ruff + mypy + pytest)` keeps its name and its
   strict rule. A selected run does not upload its per-test times.
@@ -2328,7 +2803,199 @@ run, not a broken `main`.
 - **Tests.** `tests/test_unit_test_map.py` checks the rules on a small fake
   tree, runs the real step script from `ci.yml` with a fake `gh`, and
   checks the wiring. `tests/test_ci_coverage_shards.py` checks that the map
-  step waits for every coverage shard.
+  step waits for every coverage shard, and runs the real step of the alarm
+  with a fake `gh`.
+
+### Second runner site
+
+**What it is for.** The heavy runner pool is often full, so pull request
+shards wait for a free runner. A second runner site adds room for unit test
+shards 4-6 of a pull request. Another team runs the site, on other
+machines. So a job there gets no secret of this repository, and a site that
+is down must not hold up CI.
+
+**Which jobs may use it.** Only the job `python-unit-shard-second-site` in
+`ci.yml` (shards 4-6 of a pull request) and the smoke check
+`second-site-smoke.yml`. Only these two name the label
+`meho-runners-ci-heavy-site2`. No workflow other than the smoke check, and
+no job other than `python-unit-shard-second-site`, runs on the site. So the
+merge queue, the nightly run, coverage, integration, migrations, image
+build, signing and release workflows, `pr-smoke.yml`, and every job with a
+registry or release secret never run there. The smoke check runs there on
+its schedule, and when a person starts it by hand.
+
+**When shards 4-6 go there.** The step "Pick the runner site for unit
+shards 4-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
+`second_site=on` only when all of these hold:
+
+- the repository variable `MEHO_CI_SECOND_SITE` is exactly `on` (lower
+  case; `ON` counts as off);
+- the event is `pull_request`, from this repository (not a fork);
+- the pull request does not have the label `ci-coverage-validate`. The
+  coverage job joins the coverage files of all shards and works in the
+  checked-out code, so all the files it joins come from the usual runners;
+- the actor is not Dependabot;
+- it is the first attempt of the run;
+- all six shards really run (not docs-only, a backend change, not a
+  one-connector run, not a test map run);
+- the newest passed run of `second-site-smoke.yml` on `main` of this
+  repository started at most 45 minutes ago. Both repository names of that
+  run must be this repository; a missing name does not count;
+- the job "Smoke check of the second runner site" passed in that same run
+  attempt. A run where the switch job skipped the smoke job also counts as
+  passed on GitHub, but no runner of the site took a job in it.
+
+Every doubt (an API error, an odd answer, no smoke run) gives empty, which
+means today's pool. The step never fails the job. Its notice says why.
+
+**What changes when it is on.** `python-unit-shard` runs shards 1-3, with
+its own runner, secrets and steps. `python-unit-shard-second-site`
+runs shards 4-6, under the same check names `Python unit shard N/6`:
+
+- its text names no secret, no `environment` and no `id-token`, and its
+  token is read-only. GitHub may send a job every secret its text names,
+  also when a condition makes the value empty, so a condition is not
+  enough;
+- the test images are the public `docker.io/` names, from the same image
+  lines as the other job. There is no Docker Hub login, and the spec-shelf
+  tests skip, as on a fork. So the skip limit check of the job takes the
+  `without_secrets` numbers;
+- its first step fails on the first attempt unless the runner has
+  `MEHO_CI_SITE=site2`;
+- its test steps are YAML aliases (`*unit-...`) of the steps of
+  `python-unit-shard`, so the two jobs cannot drift apart. Only the steps
+  that read a secret, the cache steps and the step "Hide the proxy name in
+  the test reports" differ. That step is the same as in
+  `python-unit-shard`, with no `env:` block, so it names no secret;
+- its time limit (`timeout-minutes`) is the same as in `python-unit-shard`;
+- the job sets `cache-mode: read`, so GitHub lets its token restore caches
+  and never save one;
+- it restores caches and never saves one: its cache steps use
+  `actions/cache/restore`, its `astral-sh/setup-uv` step has
+  `save-cache: false`, and it has no step that saves the PHP or the GBK
+  locale package files.
+
+The fan-in `Python (ruff + mypy + pytest)` needs both jobs to succeed when
+the site is on. When it is off, the second-site job must be skipped.
+
+**The smoke check.** `second-site-smoke.yml` runs by hand, and at minutes 7
+and 37 of each hour while the variable is exactly `on`. GitHub compares
+strings in an `if` without regard to case, so a small job on a GitHub-hosted
+runner checks the exact value in bash before the smoke job is queued on the
+site. It has no `pull_request` and no `pull_request_target` trigger.
+`scripts/ci/second_site_smoke.sh` fails unless the runner has
+`MEHO_CI_SITE=site2`, reaches the hosts a shard needs, and pulls one test
+image. Each host is checked on a file that exists, and only a 2xx answer
+counts: an error answer from a proxy (for example 502) fails the check.
+Every address in the private pod env `MEHO_CI_DENY_PROBE_HOSTS` (a comma or
+a line break ends an entry) must end in a timeout with no connection made. A
+refused connection, a certificate error, a success, a name that never
+resolved and an empty list all fail. The log shows only the position and
+the exit code of each address, never the address. The smoke job sets
+`cache-mode: none`, so GitHub gives it no cache access.
+
+**When the site dies.** The job `second-site-watchdog` runs on a
+GitHub-hosted runner when the site was picked. It stops the run only when a
+shard of the second-site job waited 30 minutes for a runner and the site
+started no job at all in those 30 minutes, in any run of the workflows that
+use it, or when it cannot read the jobs of those runs. When the site did
+start a job, it is busy, not down: the watchdog keeps waiting, at most 35
+minutes more (the time limit of a shard). Each cancel comes right after a
+fresh read that shows at least one shard with a waiting status (queued,
+waiting, requested or pending). A failed read of the run itself, or a shard
+with no status, never leads to a cancel. Only this job
+has `actions: write` in `ci.yml`.
+
+**Switch on.** Start "Second runner site smoke" by hand on `main` and check
+that it passes. Then set the repository variable `MEHO_CI_SECOND_SITE` to
+`on`.
+
+**Switch off.** Set `MEHO_CI_SECOND_SITE` to any other value, or delete it.
+The next run uses today's pool for all six shards. A scheduled smoke run
+then starts no job on the second site.
+
+**A re-run.** A re-run (attempt 2 or later) never uses the site. "Re-run all
+jobs" picks again, and the pick says today's pool. "Re-run failed jobs"
+keeps the old split, and the failed shards 4-6 run on today's pool, still
+with no secret and with the public images.
+
+**Forks.** A fork pull request never uses the site: the job-level guard on
+`head.repo`, the pick rule, and no `pull_request` trigger on the smoke
+workflow. The repository setting "Require approval for all external
+contributors" must stay on, because a fork can edit its own copy of a
+workflow.
+
+**Tests.** `tests/test_ci_second_runner_site.py`.
+
+### GitHub-hosted unit shards
+
+**What it does.** With the repository variable `MEHO_CI_PR_HOSTED` set to
+exactly `on`, unit shards 1-3 of a pull request run on GitHub-hosted
+`ubuntu-latest` runners, in the job `python-unit-shard-hosted`. When the
+second site is on too, shard 1 stays on our heavy pool and only shards 2-3
+go to GitHub-hosted runners. So a pull request uses fewer of our heavy
+runners, and that pool serves the merge queue and the nightly run. Shards
+4-6 still wait for our heavy pool when the second site is off. The check
+names stay `Python unit shard N/6`, and the required check `Python (ruff +
+mypy + pytest)` still needs all six shards to pass, wherever they ran.
+
+**One shard always stays on our pool.** Only the job `python-unit-shard`
+checks out the spec shelf and runs the step "Verify spec-shelf provisioned
+the pinned specs". So on every full pull request run from this repository,
+that job runs at least one shard, in every switch state. The required check
+fails when that job did not succeed on such a run.
+
+**When shards 1-3 go there.** The step "Pick the runners for unit shards
+1-3" in the `changes` job (`scripts/ci/pick_pr_hosted.sh`) writes
+`pr_hosted=on` only when all of these hold: the variable is exactly `on`,
+the event is `pull_request` from this repository (not a fork), it is the
+first attempt of the run, and all six shards really run (not docs-only, a
+backend change, not a one-connector run, not a test map run). Every doubt
+gives today's pool. Its notice says why.
+
+**Which shard runs where.**
+
+| Case | Shards 1-3 | Shards 4-6 |
+| --- | --- | --- |
+| switch off, second site off (or not set) | our heavy pool | our heavy pool |
+| switch off, second site on | our heavy pool | second site |
+| switch on, second site off | GitHub-hosted | our heavy pool |
+| switch on, second site on | shard 1: our heavy pool; shards 2-3: GitHub-hosted | second site |
+| merge queue | heavy queue pool | heavy queue pool |
+| nightly run | our heavy pool | our heavy pool |
+| fork pull request | skipped, as before | skipped, as before |
+| re-run (attempt 2 or later) | our heavy pool | our heavy pool |
+
+"Re-run all jobs" picks again and gets today's pool. "Re-run failed jobs"
+keeps the old split, and the job's `runs-on` sends the failed shards 1-3 to
+our heavy pool, so one click gets a run off a GitHub outage.
+
+**The job shape.** The same as `python-unit-shard-second-site`: its text
+names no secret, no `environment` and no `id-token`, its token is
+read-only, it uses the public `docker.io/` test images, and the spec-shelf
+tests skip. Its steps are YAML aliases of the steps of the second-site job,
+without the second-site check, the step "Hide the proxy name in the test
+reports" and the upload of the per-test times (times from other machines
+must not go into the shard split; refresh the split from a merge queue or
+nightly run). It uses only the free `ubuntu-latest` label.
+
+**Waits.** Standard GitHub-hosted runners are free for a public repository,
+but the organisation shares a limit of 20 GitHub-hosted jobs at the same
+time (GitHub Free plan). Above it, a job waits in the queue for a free slot;
+nothing fails. Some jobs of a merge queue run are GitHub-hosted too (for
+example the two `kind` jobs of the chart test), so they share these 20
+slots; this switch moves none of them. With the switch on, the shards that
+still run on our heavy pool wait for it as before: shards 4-6 when the
+second site is off, only shard 1 when it is on.
+
+**Switch on.** Set the repository variable `MEHO_CI_PR_HOSTED` to `on`.
+
+**Switch off (the way back).** Set it to any other value, or delete it. The
+next run puts shards 1-3 back on our heavy pool. Shards 4-6 run on our
+heavy pool, or on the second site when that site is on. No code change is
+needed.
+
+**Tests.** `tests/test_ci_pr_hosted_unit_shards.py`.
 
 ### Runner-CPU rule
 
@@ -2347,26 +3014,38 @@ failed to fix: reducing `-n` only shifts the throttle timeline by a few
 minutes against a hard cap.
 
 **The correct fix is burst headroom on the pod's CPU _limit_**, not a
-smaller `-n`. Target: request 4000m / limit 7000m (pending
-`evoila-bosnia/rdc-gitops#70`; tracked here as #1983). Until that lands,
+smaller `-n`. Target: request 4000m / limit 7000m (a change of the runner
+pool, outside this repo; tracked here as #1983). Until that lands,
 do not raise `-n` above the current value to chase wall-clock gains — the
 heartbeat failures will return.
 
-### Vendor vCenter spec-shelf in CI (#2949)
+### Runner allow list
 
-The five real-spec vCenter lanes (`test_g07_vsphere_canary.py`, the two
-`tests/integration/test_operations_ingest_*` lanes,
-`test_portgroup_audit_op_id_reconcile.py`,
-`test_connectors_vmware_rest_composites_l2_ingest_reconcile.py`) validate
-ingest + op_id reconciliation against the **real** Broadcom/VMware-licensed
-`vcenter.yaml` / `vi-json.yaml`, which are deliberately not in this public
-repo. `ci.yml` provisions them at runtime, gated on a secret:
+`backend/tests/test_ci_runner_allow_list.py` fails when a workflow job names a runner
+that is not on its short allow list (the standard GitHub-hosted runners we use and our
+own runner sets), because larger GitHub runners are billed also for a public repository.
+
+The test reads each workflow file as text. The list holds exact texts: every line with
+`runs-on` (outside a comment) must match one of them word for word, and the test names
+the file and line number of each line that does not. The test does not work out what an
+expression gives. `runs-on: ${{ matrix.runner }}` passes only with the one allowed
+`include:` line as the job's whole matrix. A new form, or a changed one, is added to the
+list on purpose, in the pull request that brings it.
+
+### Vendor spec shelf in CI (#2949)
+
+The real-spec lanes check ingest and op_id reconciliation against **real**
+vendor API files that are deliberately not in this public repo (often
+because of their licence). The lists in `ci/spec-shelf/` name the files
+(today Argo CD, Azure ARM, Harbor, Hetzner Robot, Keycloak, Loki, Proxmox
+and RabbitMQ). The vCenter files that started this wiring left with
+evoila's own connectors. `ci.yml` provisions the files at runtime, gated
+on a secret:
 
 - Both Python test jobs (`python-unit-shard` and
   `python-integration-shard` — every shard of each) carry a
   secret-gated "Checkout vendor vCenter spec-shelf" step: a cone-mode sparse
-  checkout of the listed shelf folders (for example `docs/vcenter-9.0/`) from the private
-  `evoila-bosnia/claude-rdc-hetzner-dc` shelf repo into
+  checkout of the listed shelf folders from a private shelf repo into
   `$GITHUB_WORKSPACE/spec-shelf`, authenticated by the **`SPEC_SHELF_TOKEN`**
   repo secret (fine-grained PAT, Contents read-only, that single repo).
 - `MEHO_CONSUMER_DOCS_ROOT` is set **unconditionally** to
@@ -2375,8 +3054,9 @@ repo. `ci.yml` provisions them at runtime, gated on a secret:
   skips, the directory doesn't exist, and the resolvers
   (`backend/tests/_spec_shelf.py`, the product-agnostic #2980 harness)
   return `None` → the lanes
-  `pytest.skip()` exactly as before the wiring. When the secret exists, all
-  five lanes run for real, and a fail-loud verify step turns any shelf-layout
+  `pytest.skip()`. The skip limit check then takes the `without_secrets`
+  numbers of `backend/tests/_skip_limits.json`, so such a run passes, and a
+  test file that skips more tests than its number fails. When the secret exists, the lanes run for real, and a fail-loud verify step turns any shelf-layout
   drift into a job failure instead of a silent regression to lane-skip.
 - Lane placement (#2980): the seconds-cheap reconcile lanes run armed in
   the unit sweep. Full-ingest tests of a real vendor spec (minutes per
@@ -2393,43 +3073,197 @@ repo. `ci.yml` provisions them at runtime, gated on a secret:
   "Spec-shelf layout drift" error; a missing, empty or bad list fails it
   too. `ci.yml` names no shelf file. Tests:
   `backend/tests/test_ci_spec_shelf_lists.py`.
-- Per-vendor reconcile lanes beyond vCenter (#2981-#2993) extend the same
+- Per-vendor reconcile lanes (#2981-#2993) extend the same
   wiring — one new list file per product version, no change in
   `ci.yml`, same `SPEC_SHELF_TOKEN`, never a new secret. Standard + extension
   mechanics + red-lane protocol:
   [`docs/decisions/spec-reconcile-guards-standard.md`](../decisions/spec-reconcile-guards-standard.md).
 - The `secrets` context is unavailable in step-level `if:`, so the gate is
-  the job-env boolean `SPEC_SHELF_TOKEN_PRESENT` — presence only, never the
-  token value.
+  the job-env boolean `SPEC_SHELF_READY` — `true` when the token and the
+  `SPEC_SHELF_REPOSITORY` secrets are both set; never the token value.
 
 Licensing record, signoff gate, and the full provisioning/rotation runbook:
 [`docs/decisions/vendor-spec-ci-provisioning.md`](../decisions/vendor-spec-ci-provisioning.md).
-**Do not provision `SPEC_SHELF_TOKEN` before that ADR's signoff-of-record
-section is completed AND its "Known findings" prerequisite is fixed on
-`main`** — the two reconcile lanes are known-red against the real shelf
-(real op_id findings, the guard working), and both live inside required
-merge-gate jobs, so premature provisioning turns CI red for every PR. The
-wiring is deliberately inert until then.
+The `SPEC_SHELF_TOKEN` secret is set on this repo (`gh secret list`), so
+the lanes run on same-repo pull requests and in the merge queue.
 
 ### Fail-loud posture
 
-No step in `ci.yml` carries `continue-on-error: true` except the Python
-coverage artefact upload. Linters, formatters, type checkers, tests,
-and the kubeconform schema validation are all allowed to fail the job.
-The artefact upload is the only soft-fail: losing it degrades the
-SonarCloud signal (no coverage for the run) but never invalidates the
-test outcome, and `quality-gate.yml` already guards its own
+No step in `ci.yml` that checks a rule carries `continue-on-error: true`.
+Linters, formatters, type checkers, tests, and the kubeconform schema
+validation are all allowed to fail the job. Only steps that store or
+measure something (artefact and junit uploads, timing and memory
+samples) and the two nightly coverage jobs (`python-coverage`,
+`python-coverage-combine`) soft-fail: losing them degrades a signal (for
+example SonarCloud gets no coverage for the run) but never invalidates
+the test outcome, and `quality-gate.yml` already guards its own
 `actions/download-artifact` with `continue-on-error` for the same
 reason.
+
+### Internal names come from repository secrets
+
+The workflows name no internal host, repository or CA. They read four
+repository secrets instead:
+
+| Secret | Holds | Read by |
+|---|---|---|
+| `CI_IMAGE_PROXY` | `<host>/<project>` of the image proxy cache of the CI cluster | `ci.yml` (test images), `security-scan.yml` (Semgrep image), `runner-smoke.yml` |
+| `SPEC_SHELF_REPOSITORY` | `<owner>/<name>` of the vendor spec shelf | `ci.yml` (shelf checkout) |
+| `CI_PROXY_CA_NAME` | the common name of the CA that signs the proxy certificate | `runner-smoke.yml` |
+| `RKE2_OIDC_AUDIENCE` | the OIDC audience the CI cluster API server trusts | `pr-smoke.yml` |
+
+- **Why secrets, not repository variables.** The run logs of this
+  public repository can be read by everyone. GitHub prints each step's
+  `env:` and inputs in the log before the step runs, and a container
+  image before any step runs. A variable shows there in clear, before an
+  `::add-mask::` can hide it. A secret shows as `***` everywhere.
+- **No `container:` with the proxy.** `container.image` cannot read a
+  secret, so the Semgrep job runs its image with `docker run` in a step.
+- **The first step checks them.** In the jobs that need them, the step
+  "Read the CI repository secrets" (`scripts/ci/repo_secrets.sh`) fails
+  with a message that names an empty secret, so no test skips quietly.
+  It also hides the parts of a value that GitHub does not hide on its
+  own (the proxy host, the shelf name without its owner) and sets the
+  test images. In another repository (a fork that runs the workflows
+  itself) the images come from Docker Hub instead.
+- **Dependabot runs** read only the Dependabot secret store, so
+  `CI_IMAGE_PROXY` and `SPEC_SHELF_REPOSITORY` must be set there too.
+- `backend/tests/test_ci_repo_secrets.py` checks all of this, and that
+  no workflow reads these names from `vars`.
+
+### Test images come through the image proxy
+
+A test must not pull from Docker Hub, quay.io or another outside registry
+while it runs. Docker Hub answers "429 Too Many Requests" when too many pulls
+come from one address, and the self-hosted runners share one address. A
+required check that fails this way can throw a ready pull request out of the
+merge queue.
+
+The rule:
+
+- A CI test job pulls or builds from an image only through the CI image proxy
+  cache (the secret `CI_IMAGE_PROXY`), or from the organisation's own
+  registry where a job cannot reach the proxy.
+- Each image that a test uses has a variable `MEHO_TEST_<NAME>_IMAGE` with a
+  public default in the test file (`os.environ.get("MEHO_TEST_X_IMAGE",
+  "<default>")`). A test never names an image in plain text.
+- A Dockerfile that a test builds takes its base image from a build argument
+  (`ARG DEBIAN_IMAGE=...` and `FROM ${DEBIAN_IMAGE}`). The test passes the
+  variable as the build argument.
+- CI sets each variable with `PROXY/<image>` (or `PROXY_ONLY/<image>` for a
+  large image) in the image block of the step "Read the CI repository
+  secrets", in every job that runs the test. Official Docker Hub images
+  need the `library/` part: `PROXY/library/mongo:8`.
+- The proxy serves Docker Hub images and quay.io images (Keycloak,
+  OpenBao).
+- The Docker daemon of a runner has no registry mirror. So the testcontainers
+  library would pull its Ryuk clean-up helper from Docker Hub.
+  `RYUK_CONTAINER_IMAGE` in the same block names it through the proxy.
+- The core Keycloak and OpenBao images (`MEHO_TEST_CORE_KEYCLOAK_IMAGE`,
+  `MEHO_TEST_CORE_OPENBAO_IMAGE`) name the digest that the chart pins in the
+  subchart's `values.yaml`, not the tag: a tag can move to another build. With
+  an empty variable the core tests use the chart's own image.
+- A test that runs several versions has one variable for each version
+  (`MEHO_TEST_POSTGRES_16_IMAGE`, `MEHO_TEST_MONGODB_8_IMAGE`). The single
+  name (`MEHO_TEST_POSTGRES_IMAGE`) runs one image by hand. Each version run
+  has a fixed test id (`postgres-16`, `mongo-8`). A step before each upload
+  of a test report replaces the proxy name in it.
+- The k3s node inside a test container has its own image store and does not
+  pull through the proxy. So the fixture of `test_connectors_k8s_k3d.py`
+  has the Docker daemon of the tests pull the images its pods need: busybox
+  (`MEHO_TEST_BUSYBOX_IMAGE`) and the pause image that every pod needs
+  before its containers start (`MEHO_TEST_K3S_PAUSE_IMAGE`). It copies both
+  into the node (`tests/integration/_k3s_node_images.py`) and starts k3s
+  with `--pause-image`. The node then pulls nothing for these pods. When a
+  copy fails, the test run gives a warning, and a pod test that cannot
+  start skips with the pod's warning events.
+- Packages that a Dockerfile installs at build time (the bind9 test images
+  run `apt-get`) come from the Debian package servers. They are a package
+  download, not an image pull, and stay outside the proxy.
+- When the proxy is down or has no copy of an image, the pull fails. CI does
+  not pull that image from Docker Hub instead. The test then fails, or skips
+  where its fixture skips when its container cannot start.
+- GitHub hides a secret in the job log only. So the unit shard jobs (also
+  `python-unit-shard-second-site`), the coverage job and the integration
+  shard jobs run the step "Hide the proxy name in the test reports" before
+  they upload their JUnit files and pytest log.
+  `scripts/ci/hide_proxy_name.py` replaces the proxy value and its host with
+  `PROXY`, also in URL-encoded form. Each upload of these reports runs only
+  when this step passed. The coverage data files stay as they are.
+
+`backend/tests/test_ci_test_images.py` pins the rule, with the reader in
+`backend/tests/_ci_image_check.py`. It finds the test jobs in `ci.yml` itself:
+each job with a pytest step (`uv run pytest`, `uv run python -m pytest` or
+`python -m pytest`), and the test files that step runs (its `find` and
+`grep -rl` lists, the list of `tests/_outside_backend_tests.py`, and the
+paths on the pytest command line). It fails:
+
+- when a test file names an image in plain text, or has a `FROM` line with a
+  fixed name. It reads every file under `tests/integration` and
+  `tests/migrations`, and every other file that imports testcontainers or
+  the Docker SDK. In the image place of a container start (the first
+  argument of a testcontainers class that the file calls by its imported
+  name, or `image=` of any call), of a pod spec (the
+  `image` key) or of a client model (`image=`), any fixed text counts: a
+  bare name, a name without a tag, an f-string, a joined string, or a
+  constant with `DEFAULT` in its name. A testcontainers class with no image
+  argument fails too, because it starts its own default image;
+- when a job runs a test that reads an image variable, and does not set the
+  variable with `PROXY/` or `PROXY_ONLY/`. A test counts with its
+  `conftest.py` files and every helper module under `tests/` that it
+  imports (for example `tests/_pgvector_image.py`);
+- when a command of a test job in `ci.yml` or `chart.yml` pulls or builds
+  from an image, and names no image variable that the job sets through the
+  proxy. Each command counts on its own: `docker pull`, `docker run`,
+  `docker create`, `docker build`, `docker buildx build`, `docker compose`,
+  `docker-compose`, `kind create cluster`, and the actions `docker://...`,
+  `setup-kind` and `docker/build-push-action`. Comment lines do not count.
+  The check reads pull request runs and merge-queue runs.
+
+**The exception list** is `backend/tests/ci_test_image_exceptions.json`. Each
+entry has a reason. The test fails when an entry no longer applies, so the
+list does not grow old. It holds:
+
+- `redaction-compare` in `ci.yml`, for its pull request runs only. They run
+  on a GitHub-hosted runner, which cannot reach the proxy, and pull one
+  pinned Python image by digest. A merge-queue run of the job runs on the
+  self-hosted pool and takes the same image, by the same digest, through the
+  proxy (`MEHO_TEST_PYTHON_IMAGE`). The check fails when a merge-queue run
+  of a job on the list pulls from outside.
+- `python-outside-backend` in `ci.yml`: a GitHub-hosted runner on pull
+  requests. The merge queue runs the same tests in the unit shards, through
+  the proxy.
+- `python-unit-shard-second-site` in `ci.yml`: the job names no secret, so
+  it reads no proxy name. Its step "Use the public test images" sets the
+  same image lines as `python-unit-shard`, with the public `docker.io/`
+  names, and `test_image_step_uses_the_same_image_lines_with_no_secret`
+  keeps the lines equal.
+- the four kind jobs in `chart.yml` (`helm-test`, `helm-test-byo`,
+  `rollback-drill`, `upgrade-from-release`): GitHub-hosted runners. kind
+  pulls its node image, and the jobs pull the images they load into kind.
+- variables that a job may leave unset, each with the jobs it holds for:
+  the single-image variables `MEHO_TEST_POSTGRES_IMAGE` and
+  `MEHO_TEST_MONGODB_IMAGE` in the integration shards (CI sets the
+  per-version ones), and `MEHO_TEST_KEYCLOAK_IMAGE` in the unit shards and
+  the coverage job (the acceptance tests import a helper from
+  `tests/integration/conftest.py` and never start Keycloak). Such an entry
+  fails when no listed job still runs a test that reads the variable, or
+  when the job sets it in the image block of the step "Read the CI
+  repository secrets".
+
+The jobs that set test images are `python-unit-shard`, `python-coverage`,
+`python-integration-shard`, `python-migration-tests`, `python-timing-tests`
+and, in merge-queue runs, `redaction-compare`.
 
 ### Why no image build job
 
 `ci.yml` deliberately does **not** build the backplane container image.
 [`image.yml`](../../.github/workflows/image.yml) runs on PRs that touch
-`backend/**`, `.github/workflows/image.yml` or `.trivyignore`
+`backend/**` or `.github/workflows/image.yml`
 (path-filtered, see `image.yml`'s `on.pull_request.paths`) with
-`push: false` — the Dockerfile + dep-resolution gate — plus a trivy scan
-of `backend/uv.lock` on a hosted runner (the `lock-scan` job; see
+`push: false` — the Dockerfile + dep-resolution gate. The trivy scan of
+`backend/uv.lock` is not in `image.yml`: it is the `python-deps` job of
+`security-scan.yml`, which runs on every PR (see
 `docs/codebase/backend.md`). PRs that don't touch the backend
 (chart-only, CLI-only, docs-only) skip the image build by design,
 because the gate's inputs haven't changed and rebuilding would add zero
@@ -2473,11 +3307,40 @@ number, so they stopped working when the value moved. When a value
 cannot carry a comment on its own line (for example a shell line that
 ends in `\`), move it to a line that can.
 
+### Private name check (`private-names-check.yml`)
+
+The job `Private name check` keeps internal names out of public text. It
+reads only the lines a pull request adds, in every file except
+`CHANGELOG.md`, and compares them with a list of patterns.
+Files that Git treats as binary are read as text too (`git diff --text`),
+so a NUL byte or a `-diff` attribute cannot hide an added line.
+
+- The list is the repository secret `PRIVATE_NAME_LIST`: one pattern per
+  line, case does not matter. It is not stored in this repository, and
+  the job never prints it.
+- On a hit the job prints the file and the line number and the sentence
+  "this line holds a word of the private name list". It never prints the
+  word, the pattern or the line.
+- It runs on `pull_request` and on `merge_group`, with no path filter.
+  A pull request from a fork gets no secrets, so the job prints a note
+  and passes. The merge queue checks the same lines before the merge.
+- With no secret set, a pull request gets a warning and passes, and so
+  does the CI of a fork. In the merge queue of this repository a missing
+  secret fails the job, so the check cannot go quiet unnoticed.
+- The logic is in `scripts/ci/check_private_names.py`. Its tests use made-up
+  words only (`backend/tests/test_ci_check_private_names.py`).
+- Why not hashes of the words in the repository: most names are short, so
+  anyone can guess them one by one from a list of hashes.
+- The source of the list is kept outside this repository. A maintainer
+  sets or changes the secret. To make the check required, register the
+  context `Private name check` in branch protection (a manual step, as for
+  the other required contexts).
+
 ### Coverage handoff to SonarCloud
 
 Coverage runs **once a night**, not after every merge (#4910). `ci.yml`
 has a `schedule` trigger (`cron: '17 2 * * *'`, 02:17 UTC). That run is a full
-CI run on `main`. The 8 `python-coverage` shards and the
+CI run on `main`. The 10 `python-coverage` shards and the
 `python-coverage-combine` job run only in that run, or on a PR that
 carries the `ci-coverage-validate` label; their `if:` conditions allow
 `schedule` and the label, never `push` or `merge_group`. The combine job
@@ -2492,13 +3355,16 @@ side without the other would silently lose coverage reporting in
 SonarCloud, or make SonarCloud import 0% backend coverage from a run
 that never produced the file.
 
-Why nightly: a push run on `main` used to start 8 coverage shards next
+Why nightly: before #6387 a push to `main` started 8 coverage shards next
 to the 4 unit shards, so every merge filled the 12-runner heavy pool.
 Coverage took about 3,000 heavy-runner minutes a day, and the next merge
 cancelled most of it. Meanwhile the merge queue's unit shards waited for
 a runner or ran over their time budget. Coverage is not a required
 check, so one analysis a day is enough. The nightly run has its own
-concurrency group, so a merge does not cancel it.
+concurrency group, so a merge does not cancel it. It runs at most 3
+coverage shards and 3 unit shards at a time, so it leaves heavy runners
+for pull requests (see "The nightly run uses at most 6 heavy runners at a
+time" above).
 
 History: #726 gated `--cov` to push-only on the belief that pytest-cov
 was the unit job's dominant cost; the #771 diagnostic (#793) disproved
@@ -2521,7 +3387,9 @@ the test map, and sysmon cannot record that (see
 
 ### Fork-PR guard
 
-Every job carries the same `if:` guard the publish workflows use:
+Every job that runs on a pull request, except the six hosted jobs named
+below, carries the same `if:` guard the publish workflows use (the integration fan-in wraps
+it in `always() && ...`):
 
 ```yaml
 if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -2531,16 +3399,25 @@ This is defence in depth on top of branch protection — the
 `meho-runners-ci` self-hosted runner pool is internal infrastructure, so
 arbitrary code from a forked PR (`go test`, `pytest`, `helm template`
 with custom values) is never allowed to execute on it. The OR
-short-circuits on `push` events so main-branch CI is unaffected.
+short-circuits on `merge_group` and nightly `schedule` events, so those
+runs are unaffected.
 
-The six jobs that moved to GitHub-hosted runners (#4626, step 1) keep the
-same guard. On a hosted runner the guard no longer protects internal
-infrastructure. It stays because the `python-unit-lane` fan-in expects
-`python-lint`, the shards and itself to skip together on a fork PR, and
-because one identical guard on every `ci.yml` job keeps the
-`test_ci_fork_runner_isolation.py` invariant simple to reason about. A
-fork PR still gets every `ci.yml` required context reported as
-success-by-skip, exactly as before.
+The six jobs that moved to GitHub-hosted runners (#4626, step 1) have no
+guard since #4835: `changes`, `python-lint`, `go-lint-test`,
+`cli-api-snapshot-freshness`, `helm-lint-template` and the fan-in
+`python-unit-lane`. On a pull request they run on GitHub-hosted runners
+with a read-only token and no secret, so a fork pull request runs them.
+The unit shards still skip on a fork PR. The `python-unit-lane` fan-in
+then passes when lint passed, or when lint skipped for a docs-only or
+no-backend diff, and its step summary says that the unit tests did not
+run. `test_ci_fork_runner_isolation.py` pins both sides:
+the six jobs have no guard, and every job on our own pool keeps it.
+`CONTRIBUTING.md`, "Pull requests from forks", has the maintainer steps
+to get a full CI run: push the exact commit the maintainer read, by its
+full SHA, to a branch here and open a draft pull request from it.
+Job results and change detector outputs reach a `run:` script only
+through `env:`, never as `${{ ... }}` text in the script. The same test
+file pins this for `ci.yml`.
 
 This guard is `ci.yml`'s arm of the repo-wide untrusted-PR isolation
 model — the full inventory, the disposable-runner routing pattern, and
@@ -2563,9 +3440,8 @@ in the correct subdir on its own.
 (cd backend && uv run ruff format --check src/ tests/)
 (cd backend && uv run mypy src/)
 (cd backend && uv run pytest -x --cov=meho_backplane --cov-report=term tests/)
-# To mirror the CI coverage run (both push and PR, Python 3.12+):
-# (cd backend && COVERAGE_CORE=sysmon uv run pytest -n 6 --dist loadscope --maxfail=1 \
-#     --ignore=tests/integration --cov=meho_backplane --cov-report=xml tests/)
+# The CI coverage run is nightly, in 10 shards, with COVERAGE_CORE=ctrace;
+# see "Coverage handoff to SonarCloud" above and sonarcloud.md.
 
 # Go
 # CGO_ENABLED=1 is required for `go test -race` — same reason ci.yml
@@ -2594,21 +3470,76 @@ the publish workflows use where the action overlaps
 `actions/upload-artifact`), so a single supply-chain audit covers all
 of CI. Two actions are unique to `ci.yml`:
 
-- `astral-sh/setup-uv@v10.1.0` — the uv installer, with
+- `astral-sh/setup-uv@v10.3.2` — the uv installer, with
   `enable-cache: true` keyed by `uv.lock`. Every setup-uv step (also in
-  `eval-gate.yml` and `docs-site.yml`) pins uv itself with `version:`,
+  `eval-gate.yml`, `docs-site.yml` and `connector-overlay.yml`) pins uv itself with `version:`,
   so a new uv release cannot change CI on its own. The Python version
   comes from `backend/.python-version` (3.14, the same as the image's
   `python:3.14-slim`). Raise the uv pin by hand, in all steps at once.
-- `golangci/golangci-lint-action@v6.5.2` — pinned to the **v6** major,
-  not v7+/v8+, because the in-tree
-  [`cli/.golangci.yml`](../../cli/.golangci.yml) is written in the
-  golangci-lint v1 config schema (`disable-all` + explicit `enable:`
-  list, v1 linter names like `gosimple` / `errcheck`).
-  golangci-lint-action v7.x+ defaults to the v2 binary which rejects
-  v1 configs; pinning the binary to `v1.64.8` keeps the existing
-  config valid. A future migration to the v2 schema flips both the
-  action major and the binary version together.
+- golangci-lint, kubeconform and kind are pinned in
+  [`scripts/ci/tool-versions.env`](../../scripts/ci/tool-versions.env), one
+  version and one sha256 per tool. The in-tree
+  [`cli/.golangci.yml`](../../cli/.golangci.yml) uses the golangci-lint
+  v2 config schema. Raise a tool by changing its two lines there.
+
+### Tools that CI downloads
+
+**Rule: no step of a merge queue run takes a file from an outside server
+without our proxy or cache.** A merge queue run must not fail for a
+reason outside its pull request. A file from an outside server (a tool,
+a package, a schema, an image) comes from the runner image, our image
+proxy, or a cache (`actions/cache`) that the runs on `main` fill. A
+download is only the last way, when the cache does not have the file
+yet. Then a retry is allowed around that one network step: three tries
+at most, and the log says each new try. Never retry a whole job, and
+never skip a test or mark it as expected to fail to hide a download
+problem.
+
+A job must not fail because a download failed once. The rules:
+
+- `scripts/ci/install_tool.sh` puts a pinned tool on the PATH. It uses the
+  tool already on the runner when the version matches, then the copy in
+  `~/.cache/meho-ci-tools` (restored with `actions/cache`, keyed by the
+  hash of `tool-versions.env`), and downloads last.
+- `scripts/ci/fetch_with_retry.sh` is the download. It tries three times
+  (pauses of 5 s and 15 s) and counts a wrong sha256 as a failed try.
+- `scripts/ci/install_spacy_model.sh` puts the spaCy model into the job's
+  Python environment. The model version and sha256 are pinned in
+  `tool-versions.env`. It uses the model when it is installed at that
+  version, then the model file in `~/.cache/meho-ci-tools`, and downloads
+  last.
+- `scripts/ci/retry.sh` runs any download command (the language model
+  warm-up) with the same three tries.
+- `scripts/ci/pull_test_images.sh` pulls the test images in the step
+  "Pull the test images", before pytest, in every job that starts test
+  containers. It pulls each `MEHO_TEST_*_IMAGE` and `RYUK_CONTAINER_IMAGE`
+  value the job sets (and the k3s image with each tag of
+  `MEHO_TEST_K3S_TAGS`). It looks on the runner first: an image that is
+  there is used, with no pull. Only a missing image is pulled: at most 3
+  tries, 10 s apart, each with the time limit `PULL_TIME_LIMIT` that the
+  step sets (50 s, and 150 s in the integration shards), so 3 tries and
+  2 pauses fit into the step's limit. Docker's own output is thrown away,
+  because the logs are public; the step prints only the image name, the
+  exit code and a line for each new try. When an image is still missing
+  after 3 tries, the step fails with a clear text. Under CI
+  (`GITHUB_ACTIONS` set) a container test whose container does not start
+  fails instead of skipping. `tests/test_ci_pull_test_images.py` checks
+  the step, the script and the fixtures.
+- `.github/actions/setup-kind` installs kind this way and starts the
+  cluster. It replaces `helm/kind-action`, which downloaded kind on every
+  run. It also installs kubectl (`azure/setup-kubectl`), yq (pinned in
+  `tool-versions.env`), and jq and openssl when they are missing. The kind
+  jobs need them, and the image of our own runner pools does not have
+  them, so the merge-queue runs on `meho-runners-ci-heavy-queue` would
+  fail without them.
+- Release-time workflows that cannot rely on the script (they check out a
+  tag) use `curl --retry 3 --retry-all-errors`.
+- `scripts/tests/test_ci_tool_scripts.py` tests these scripts with fake
+  commands and no network. The `linux-server-test` workflow runs it when
+  one of the scripts changes.
+- A runner image that carries the tools at the pinned versions makes the
+  download step a no-op. Change the pin in `tool-versions.env` and in the
+  image together.
 
 ## Untrusted pull-request isolation
 
@@ -2620,8 +3551,8 @@ pool. GitHub documents this as the primary self-hosted-runner risk; see
 the [secure-use reference](https://docs.github.com/en/actions/reference/security/secure-use).
 `ci.yml`, `image.yml`, `chart.yml`, `pr-smoke.yml`, `plugin-test.yml`,
 `eval-gate.yml`, `mcpb-bundle.yml` and `consumer-tool-name-check.yml`
-already carried the fork guard; the audit below (F06, meho-internal#268)
-closed the workflows that did not.
+already carried the fork guard; the audit below closed the workflows
+that did not.
 
 ### Inventory — every PR-triggered job
 
@@ -2630,19 +3561,22 @@ their isolation posture:
 
 | Workflow | Runs untrusted PR code? | Isolation mechanism |
 | --- | --- | --- |
-| `ci.yml` | yes (build/test/lint) | fork guard on every job (skip on fork PR) |
-| `image.yml` | yes (Docker build) | fork guard (skip on fork PR) on the `build` job; the `lock-scan` job runs on GitHub-hosted `ubuntu-latest` and only reads `backend/uv.lock` |
-| `chart.yml` | yes (helm template) | fork guard on the internal-pool PR job; publish/verify jobs are `push`-only |
+| `ci.yml` | yes (build/test/lint) | fork guard on every job that can use an own pool (skip on fork PR). Six jobs run on a fork PR (#4835): `changes`, `python-lint`, `go-lint-test`, `cli-api-snapshot-freshness`, `helm-lint-template` and the fan-in `python-unit-lane`. They use hosted runners on a pull request and read no secret. The fan-in says in its step summary that the unit shards did not run. `CONTRIBUTING.md`, "Pull requests from forks", has the maintainer steps |
+| `image.yml` | yes (Docker build) | fork guard (skip on fork PR) on the `build` job, which runs on GitHub-hosted `ubuntu-latest` for pull requests and on `meho-runners-ci` only for `main` and tag pushes |
+| `chart.yml` | yes (helm template) | fork guard on the `validate` job, which runs on GitHub-hosted `ubuntu-latest`; publish/verify jobs are `push`-only |
 | `pr-smoke.yml` | yes (`pull_request_target`) | fork guard + `environment: rke2-ci` + PR-head-SHA checkout + isolated `pr-smoke` cache scope |
 | `migration-compat.yml` | yes (runs `check_migration_compat.py`) | **route**: fork PR → disposable GitHub-hosted runner |
-| `migration-heads.yml` | yes (runs `check_migration_heads.py`) | **route**: fork PR → disposable GitHub-hosted runner; the `recheck-open-prs` job is `push`-only, runs on `ubuntu-latest` from a checkout of `main`, and only reads PR migration files (never runs PR code) |
-| `dependency-license-check.yml` | yes (`pip install -e ./backend` runs the build backend) | **route**: fork PR → disposable GitHub-hosted runner (all 3 jobs) |
-| `readme-version-check.yml` | yes (inline shell over PR content) | **route**: fork PR → disposable GitHub-hosted runner |
-| `plugin-version-check.yml` | yes (runs `check_plugin_version.py`) | **route**: fork PR → disposable GitHub-hosted runner |
+| `migration-heads.yml` | yes (runs `check_migration_heads.py`) | **hosted runner** for every event, also the merge queue (#6350); the `recheck-open-prs` job is `push`-only, runs on `ubuntu-latest` from a checkout of `main`, and only reads PR migration files (never runs PR code) |
+| `dependency-license-check.yml` | yes (`pip install -e ./backend` runs the build backend) | **route**, all 3 jobs (#6325); the jobs are skipped in the merge queue (#6350) |
+| `readme-version-check.yml` | yes (inline shell over PR content) | **route** (#6325); no merge-queue trigger (#6350) |
+| `plugin-version-check.yml` | yes (runs `check_plugin_version.py`) | **route** (#6325) for pull requests; the merge-queue run uses a hosted runner (#6350) |
 | `linux-server-test.yml` | yes (shellcheck, and the unit tests run `deploy/linux-server/install.sh` against stub commands) | **route**: fork PR → disposable GitHub-hosted runner |
-| `secret-scan.yml` | yes (`docker run` TruffleHog and the gitleaks binary over PR content) | **route**: fork PR → disposable GitHub-hosted runner |
-| `security-scan.yml` | yes (Semgrep over PR content) | **fork guard** (skip on fork PR — the job runs inside the internal Harbor-proxied container, which a GitHub-hosted runner cannot reach; the required context still runs on `merge_group` + `push`) |
-| `docs-site.yml`, `quality-gate.yml` | n/a | already on GitHub-hosted `ubuntu-latest` / `workflow_run` (trusted) |
+| `secret-scan.yml` | yes (`docker run` TruffleHog and a second scanner binary over PR content) | **hosted runner** for pull requests; both scanner jobs are skipped in the merge queue (#6350) |
+| `security-scan.yml` | yes (Semgrep over PR content) | **fork guard** on the Semgrep job (skip on fork PR — the job pulls its scan image from the internal image proxy, which a GitHub-hosted runner cannot reach; the required context still runs on `merge_group` + `push`); the `python-deps` job runs on GitHub-hosted `ubuntu-latest` for pull requests, is skipped in the merge queue (#6350), and only reads `backend/uv.lock` |
+| `private-names-check.yml` | yes (runs `scripts/ci/check_private_names.py` from the checkout of the pull request over its added lines) | **hosted runner** for every event, also the merge queue; a fork pull request gets no secrets, so the job prints a note and skips the checkout |
+| `security-weekly.yml` | no (`schedule` and `workflow_dispatch` only; trivy reads the lock files of `main`) | GitHub-hosted `ubuntu-latest`; built-in token is `contents: read`; the findings go to a private repo with a separate token (repository secrets `SECURITY_FINDINGS_REPO` and `SECURITY_FINDINGS_TOKEN`, so the log masks the repo name), so a finding is never public before its fix. all severities are reported. `scripts/ci/security_weekly_issue.py` opens one issue or comments only the new findings |
+| `unit-test-map-check.yml` | no (`workflow_run` after a nightly CI run; checks out nothing and only reads the API) | GitHub-hosted `ubuntu-latest`; job token `actions: read` only (the job's own `permissions` list replaces the workflow's `contents: read`) |
+| `docs-site.yml`, `quality-gate.yml` | n/a | already on GitHub-hosted `ubuntu-latest` / `workflow_run` (trusted); `docs-site.yml` `build` stays in the merge queue on a hosted runner (#6350) |
 
 ### Two in-repo isolation patterns
 
@@ -2655,9 +3589,9 @@ their isolation posture:
   A fork PR (`head.repo.full_name != github.repository`) skips the job;
   a skipped required job reports **Success**, so branch protection is
   satisfied while nothing executes on the internal pool. Used where the
-  job genuinely needs an internal resource — `security-scan.yml` runs in
-  a `harbor.evba.lab`-proxied container, so relocating it to a disposable
-  runner is impossible; the real scan runs on the trusted `merge_group`
+  job genuinely needs an internal resource — the Semgrep job of
+  `security-scan.yml` pulls its scan image through the internal image proxy
+  with `docker run`, so relocating it to a disposable runner is impossible; the real scan runs on the trusted `merge_group`
   (queue admission) and `push` refs instead.
 
 - **Route to a disposable runner.** Where the job needs no internal
@@ -2671,15 +3605,82 @@ their isolation posture:
   ```
 
   Trusted refs (same-repo PR, `push`, `merge_group`) stay on the internal
-  pool unchanged — this deliberately leaves the tuned `merge_group`
-  required-gate paths (e.g. `secret-scan.yml`'s ghcr warm-cache retry,
-  #3307/#3310) untouched and only relocates the untrusted fork-PR path.
+  pool. `migration-compat.yml`, `linux-server-test.yml`, `compat-gates.yml`,
+  `dependency-license-check.yml`, `migration-heads.yml`,
+  `plugin-version-check.yml` and `readme-version-check.yml` use this
+  expression. (#4626 step 2 had moved the last five to plain
+  `ubuntu-latest`; #6325 moved them back, so a busy evening of hosted jobs
+  does not stop them.)
+
+- **Merge-queue route.** For a job that must run for fork pull requests
+  on a hosted runner, but must never wait for one in the merge queue:
+
+  ```yaml
+  runs-on: ${{ github.event_name == 'merge_group' && 'meho-runners-ci' || 'ubuntu-latest' }}
+  ```
+
+  Pull requests, pushes and schedules get `ubuntu-latest`. A merge-queue
+  run gets the own pool. Jobs that need Docker or testcontainers name
+  `meho-runners-ci-heavy-queue` instead. Only this exact expression with
+  a known pool label passes `test_ci_fork_runner_isolation.py`.
+
+### The rule for the merge queue
+
+A merge-queue run starts as few jobs as it can, and none of them waits
+for a pool that is full. Three rules:
+
+1. **A job that only checks the pull request's own files does not run in
+   the queue.** The pull request run did it already. A required check
+   keeps its workflow trigger and skips with
+   `if: github.event_name != 'merge_group'`: a skipped job reports as
+   passed, so the required name still comes and no runner starts. A check
+   that is not required loses its `merge_group` trigger. This holds for
+   the licence checks, TruffleHog, Gitleaks, the Python dependency scan,
+   and the readme version check (#6350).
+2. **A job that can break only when two pull requests meet stays, on an
+   own pool.** These are the Python and Go test gates, the migration
+   checks, the compatibility checks and the chart jobs. Semgrep stays
+   too, because a fork pull request skips it. The plugin version check
+   and the strict docs build stay as well (on a hosted runner, rule 3):
+   two pull requests can raise the same plugin version, or break the
+   docs build together. A queue run starts about
+   12 jobs on `meho-runners-ci`, 6 on `meho-runners-ci-heavy-queue`
+   (the unit shards) and 12 hosted jobs (rule 3).
+3. **A short job that must stay and does not need a pool may use a
+   hosted runner.** It goes on `_HOSTED_ON_MERGE_GROUP_ALLOWED` in
+   `backend/tests/test_ci_fork_runner_isolation.py`, with its reason.
+   Today these are: `docs-site.yml` `deploy` and `build`,
+   `plugin-version-check.yml` `plugin-version`, `ci.yml` `changes`,
+   `python-unit-lane`, `python-integration` and `helm-lint-template`,
+   `chart.yml` `changes` and `helm-test-gate`, `migration-heads.yml`
+   `check`, and `private-names-check.yml` `check`. Each runs for seconds to about a minute, so it does not fill the
+   hosted limit. The two kind installs of `chart.yml` (`helm-test` and
+   `helm-test-byo`) are hosted too, for a different reason: they need
+   more CPU than the heavy queue pool has today (#6347).
+
+`test_no_merge_group_job_uses_a_hosted_label` fails when a job that can
+run on `merge_group` resolves to a hosted label and is not on the
+allowlist. It reads only the `runs-on` routes it knows. Any other
+expression fails the test, also when it names an own pool.
+
+A pull request from a fork never runs on an own runner. It runs on the
+hosted runner. Once a maintainer adds that pull request to the merge
+queue, its merge-queue run does use the own pool (the jobs that stay in
+the queue, such as the unit shards and Semgrep, run the code of the merged
+commit). So a fork pull request enters the queue only after review.
+Own pools have no `gh` program: a job that needs it installs it in a step.
+
+Every workflow that runs on `pull_request` also has `concurrency` with
+`cancel-in-progress`, so a new push cancels the run of the old commit.
+For `merge_group` it is always off, because a cancelled queue check
+fails the merge. `test_pull_request_workflows_cancel_old_runs_but_not_merge_group`
+checks this.
 
 ### Enforcement outside PR-editable YAML
 
 For a fork `pull_request`, GitHub runs the workflow body **from the PR
 head** — so the in-YAML arms above hold only while the fork does not also
-rewrite the workflow. They cover the exact exploit in the F06 finding (a
+rewrite the workflow. They cover the exact case the audit found (a
 fork PR touching *only* a checker script inherits `main`'s workflow and
 so routes off the internal pool), but the durable enforcement lives in
 GitHub settings, which a PR cannot edit. Effective settings recorded
@@ -2720,11 +3721,11 @@ could traverse is an infra check, tracked outside this repo.
 
 ## Per-PR ephemeral cluster smoke (`.github/workflows/pr-smoke.yml`)
 
-`pr-smoke.yml` is the per-PR ephemeral-cluster discipline Goal #11 DoD
-bullet 4 hangs off: every PR against `main` builds a PR-tagged
+`pr-smoke.yml` is the per-PR ephemeral-cluster discipline of the v0.1
+deploy goal: every PR against `main` builds a PR-tagged
 backplane image, deploys the chart into a fresh `meho-ci-<pr-number>`
-namespace on the consumer-operated `rke2-infra` Kubernetes cluster
-(claude-rdc-hetzner-dc), runs `scripts/ci/pr-smoke.sh`, and tears the
+namespace on a Kubernetes cluster that the consumer runs, runs
+`scripts/ci/pr-smoke.sh`, and tears the
 namespace down regardless of smoke outcome. It is the inversion of
 MEHO.X's failure mode — every code path that ships through G2.0–G2.6
 closes the real-target feedback loop on a real Kubernetes API before
@@ -2738,7 +3739,7 @@ merge, not against mocks.
 | Runner | `meho-runners-ci` (self-hosted) |
 | Concurrency group | `pr-smoke-${{ github.event.pull_request.number }}` with `cancel-in-progress: true` |
 | Permissions | `contents: read`, `packages: write`, `id-token: write`, `pull-requests: write` |
-| Job timeout | 12 min (8 min smoke budget + cold-cache headroom — Task #50 AC #5) |
+| Job timeout | 12 min (8 min smoke budget + cold-cache headroom) |
 
 `pull_request_target` (not `pull_request`) is the load-bearing choice:
 GitHub Actions executes the workflow file from `main`, not from the PR
@@ -2763,14 +3764,11 @@ smoke capacity scales linearly with PR throughput.
 
 ### Consumer-side auth (gated)
 
-Cluster auth + RBAC for `meho-ci-*` namespaces is provisioned on
-`evoila-bosnia/claude-rdc-hetzner-dc`,
-not in this repo — see
-[`docs/cross-repo/rke2-infra-coordination.md`](../cross-repo/rke2-infra-coordination.md)
+Cluster auth + RBAC for `meho-ci-*` namespaces is provisioned in the
+consumer's own repo, not in this repo — see
+[`docs/cross-repo/ci-cluster-coordination.md`](../cross-repo/ci-cluster-coordination.md)
 for the full contract (Section 1: auth options; Section 2: RBAC verb
-set; Verification: end-to-end check). The consumer-side tracker is
-`evoila-bosnia/meho-internal#53`
-(G2.7-T5).
+set; Verification: end-to-end check).
 
 The workflow ships now and **fails-skip** (skipped at job level, not
 red) while the consumer side is still being provisioned. Once auth
@@ -2787,13 +3785,15 @@ GitHub Actions does **not** expose the `secrets` context to job-level
 `if:` expressions (only `github`, `needs`, `vars`, and `inputs` are
 available — see the
 [GitHub Actions contexts reference](https://docs.github.com/en/actions/reference/contexts-reference)).
-A clause like `secrets.RDC_KUBECONFIG != ''` therefore collapses to
+A clause like `secrets.<kubeconfig secret> != ''` therefore collapses to
 undefined at evaluation time and the gate silently breaks. The single
 repository-scoped `vars.RKE2_SMOKE_ENABLED` is the documented gate;
-maintainers flip it to `'true'` after the consumer-side auth (Task
-\#53) lands. The "Build kubeconfig" step still inspects
-`env.RKE2_CA_CERT` / `env.RDC_KUBECONFIG` to pick Option A vs Option B
+maintainers flip it to `'true'` after the consumer-side auth lands. The "Build kubeconfig" step still inspects
+`env.RKE2_CA_CERT` / `env.<kubeconfig secret>` to pick Option A vs Option B
 at step level (where the env indirection makes `secrets.*` legal).
+
+The exact secret name is set in `.github/workflows/pr-smoke.yml` (the
+`env:` block of the smoke job).
 
 Two auth modes are supported, matching the cross-repo doc's Sections 1A
 and 1B:
@@ -2801,7 +3801,7 @@ and 1B:
 | Mode | Required from consumer | Selected when |
 | --- | --- | --- |
 | Option A (OIDC trust) | `RKE2_CA_CERT` secret + `RKE2_API_SERVER` var + apiserver `--oidc-issuer-url=https://token.actions.githubusercontent.com` (or `AuthenticationConfiguration`) | `RKE2_CA_CERT` is set AND `RKE2_API_SERVER` is set |
-| Option B (kubeconfig) | `RDC_KUBECONFIG` secret (base64-encoded SA kubeconfig) | Only `RDC_KUBECONFIG` is set |
+| Option B (kubeconfig) | the kubeconfig secret of the smoke cluster (base64-encoded SA kubeconfig) | Only the kubeconfig secret is set |
 
 When both are set, Option A wins (the cross-repo doc's preference
 order: short-lived OIDC tokens vs. a long-lived stored kubeconfig).
@@ -2814,7 +3814,7 @@ The repository-scoped `vars.RKE2_SMOKE_ENABLED == 'true'` clause is the
 **single enable knob** for maintainers: once the consumer side rolls
 out and the secrets are provisioned, set the variable to `true` and
 the gate flips on for every subsequent PR. Useful for the `5
-consecutive green smokes` Goal #11 window — flip the var, queue 5 PRs,
+consecutive green smokes` window of the v0.1 deploy goal — flip the var, queue 5 PRs,
 count. While the variable is unset (or `'false'`), the workflow is
 `skipped` at job level (not `failure`), so PRs are never blocked on
 the unrolled-out consumer side.
@@ -2831,23 +3831,24 @@ a single-job layout keeps the teardown invariant trivially correct
 
 Steps, in order:
 
-1. **Checkout PR head SHA** — `actions/checkout@v6.0.2` against
+1. **Checkout PR head SHA** — `actions/checkout@v7.0.1` against
    `${{ github.event.pull_request.head.sha }}` (not `head.ref`).
 2. **QEMU + buildx + GHCR login** — same action SHAs as `image.yml`.
-3. **Build + push PR-tagged image** — `docker/build-push-action@v7.1.0`
+3. **Build + push PR-tagged image** — `docker/build-push-action@v7.4.0`
    pushing `ghcr.io/evoila/meho:pr-<n>-<sha>`. The `<sha>` suffix
    makes the tag immutable per push: a force-push to the PR branch
    produces a NEW tag (new sha), so the deploy step always pulls the
    build the smoke is about to assert against. amd64-only — the
    per-PR feedback loop optimises for time, not for proving multi-arch
    (that invariant belongs to `image.yml` on main-push).
-4. **Install kubectl + Helm** — `azure/setup-kubectl@v5.1.0` (v1.28.15
+4. **Install kubectl + Helm** — `azure/setup-kubectl@v5.2.0` (v1.28.15
    tracking the chart's `kubeVersion: ">=1.28.0-0"` floor) +
-   `azure/setup-helm@v4.3.1` (same SHA as `chart.yml`).
+   `azure/setup-helm@v5.0.1` (same SHA as `chart.yml`).
 5. **Configure kubectl (OIDC mode)** — `actions/github-script@v9.0.0`
    mints an OIDC ID token via `core.getIDToken(audience)` against the
-   consumer-chosen audience (default `rke2-infra.evba.lab`, override
-   via `vars.RKE2_OIDC_AUDIENCE`). Skipped when Option A's inputs
+   consumer-chosen audience from the repository secret
+   `RKE2_OIDC_AUDIENCE`. There is no default: when the secret is empty,
+   the step fails with a message that names it. Skipped when Option A's inputs
    aren't set, so Option B's kubeconfig path takes over below.
 6. **Build kubeconfig** — assembles `$HOME/.kube/config` from either
    the OIDC token + CA cert (Option A) or the base64-decoded
@@ -2860,7 +3861,7 @@ Steps, in order:
    Labels the namespace with `meho.io/managed-by=pr-smoke` and
    `meho.io/pr-number=<n>` for consumer-side audit-log filtering.
 8. **Helm install** — `helm upgrade --install meho deploy/charts/meho/
-   -f deploy/values-examples/values-rdc-example.yaml
+   -f deploy/values-examples/values-example-lab.yaml
    --set image.tag=pr-<n>-<sha> --wait --timeout 5m`. Uses the
    in-tree example overlay as the base (real-target fixture layout)
    with the PR-tagged image as the only override.
@@ -2884,15 +3885,15 @@ operator surface** — four assertions, no Keycloak access token:
 | `/healthz` | HTTP 200 | Liveness probe contract; the in-cluster kubelet uses this exact path |
 | `/version` | `git_sha` present and not `"unknown"` | Confirms the deployed image carries build metadata (`image.yml` / `pr-smoke.yml` pass `GIT_SHA` as a Docker `build-arg`, #631) and isn't a fallback build |
 | `/version` | `chart_version` present, not `"unknown"`, non-empty | Confirms the helm-installed chart injected `CHART_VERSION` from `.Chart.Version` (#631) — the deployed-chart provenance the governance backplane exists to answer |
-| `/api/v1/health` | HTTP 401 unauthenticated | Negative auth test — a 200 here would mean auth middleware regressed open OR Keycloak realm is wired wrong; both are PR-blocking regressions Goal #11 considers non-negotiable |
+| `/api/v1/health` | HTTP 401 unauthenticated | Negative auth test — a 200 here would mean auth middleware regressed open OR Keycloak realm is wired wrong; both are PR-blocking regressions the v0.1 deploy goal treats as non-negotiable |
 
-The full authenticated federation-chain smoke
-(claude-rdc-hetzner-dc/manifests/meho/smoke.sh — operator-facing,
-real Keycloak + Vault credentials, against the persistent install) is
+The full authenticated federation-chain smoke (the consumer's own
+`smoke.sh` — operator-facing, real Keycloak + Vault credentials, against
+the persistent install) is
 **out of scope** for the per-PR ephemeral lane: every PR provisioning
 a Keycloak realm + Vault role would be both slow and a security
-liability. Goal #11 G2.8 covers the authenticated smoke against the
-production-style instance.
+liability. The acceptance contracts below cover the authenticated smoke
+against the production-style instance.
 
 Script invariants:
 
@@ -2914,20 +3915,20 @@ Script invariants:
 
 ### Acceptance-criterion verification
 
-| Criterion (Task #50 AC) | Verification path |
+| Criterion | Verification path |
 | --- | --- |
 | Workflow exists; runs after PR open/update | `gh workflow list --repo evoila/meho` shows `pr-smoke` |
 | Pushes image to `ghcr.io/evoila/meho:pr-<n>` | Verifiable on a live PR run once consumer-side auth is provisioned |
-| Deploys chart to `meho-ci-<n>` on rke2-infra | Same — deferred-AC pending consumer side |
+| Deploys chart to `meho-ci-<n>` on the consumer's cluster | Same — deferred-AC pending consumer side |
 | Tears down namespace regardless of smoke result | `if: always()` on teardown step; `cancel-in-progress: true` invariant covered in concurrency block above |
 | Smoke result posted as PR comment | `actions/github-script` step with `if: always()` gate |
 | Concurrency: PR update cancels prior smoke | `concurrency.cancel-in-progress: true` |
 | Wall-clock < 8min for green smoke | 12-min job timeout with 8-min headline budget; cold buildx cache is the typical worst case; main-push image.yml's cache fills shared layers |
 
 Deferred-AC: every criterion that requires a live run against
-rke2-infra (image-push verification, namespace-create-then-teardown
+the consumer's cluster (image-push verification, namespace-create-then-teardown
 verifiability) is gated on the consumer-side OIDC trust OR
-`RDC_KUBECONFIG` secret landing. Until then the workflow ships in
+kubeconfig secret of the smoke cluster landing. Until then the workflow ships in
 "skipped at job level" mode and the AC bullets stay open in the
 Task body's tracking checklist. The cross-repo doc's "Status" table
 is the source of truth for when these bullets close.
@@ -3026,11 +4027,12 @@ package, and only for that package:
 
 ## Dependencies
 
-- Image — `ghcr.io/evoila/meho:<tag>` from G2.4 (#31). Multi-arch
+- Image — `ghcr.io/evoila/meho:<tag>` from `image.yml`. Multi-arch
   (amd64 + arm64), cosign-signed, SBOM-attested.
-- Migration runner — invoked by the `pre-install,pre-upgrade` Job hook
-  defined in `templates/migration-job.yaml`; shells out to the
-  entrypoint added in G2.3-T3 (#29) — `python -m meho_backplane.db.migrate`.
+- Migration runner — `python -m meho_backplane.db.migrate`. With the
+  built-in PostgreSQL (the default) the backplane pod's `migrate` init
+  container runs it; with your own PostgreSQL the `pre-install,pre-upgrade`
+  Job hook in `templates/migration-job.yaml` runs it.
 - Broadcast subchart — in-tree at `charts/broadcast/`, Valkey 9.x per
   ADR 0005. Declared in `Chart.yaml`'s `dependencies:` block with
   `repository: ""` (local unpacked subchart; no
@@ -3044,36 +4046,32 @@ package, and only for that package:
 
 ## Known gaps (filled by sibling tasks)
 
-- HPA / PDB / topologySpreadConstraints — deferred to v0.2. v0.1 is
-  single-replica per Goal #11 scope. (ServiceMonitor + PrometheusRule
+- HPA / PDB / topologySpreadConstraints — not built yet. The chart is
+  single-replica. (ServiceMonitor + PrometheusRule
   shipped in #2885 — see "Metrics scrape wiring" under Chart contract.)
-- Broadcast subchart HA (Sentinel/Cluster) and persistence — deferred
-  to v0.2 per ADR 0005. (Valkey `requirepass` auth + the subchart's own
-  ingress NetworkPolicy shipped in #276 — see "Broadcast subchart" above.)
+- Broadcast subchart HA (Sentinel/Cluster) and persistence — not built
+  yet (ADR 0005). (Valkey `requirepass` auth + the subchart's own
+  ingress NetworkPolicy shipped — see "Broadcast subchart" above.)
 - `broadcast.externalEndpoint` opt-out for operators with a managed
-  Redis/Valkey already running — deferred to v0.2 (the
-  `broadcast.enabled: false` knob lands in v0.1 as the disable path).
+  Redis/Valkey already running — not built yet; the key is reserved in
+  `values.yaml`. `broadcast.enabled: false` is the disable path.
 
 ## Cross-repo handshake
 
 The v0.1 deploy contract crosses one repo boundary: `evoila/meho`
-produces the chart + image; the dogfooding consumer
-`evoila-bosnia/claude-rdc-hetzner-dc`
-operates the rke2-infra cluster the per-PR ephemeral smoke and
-post-merge deploy run against. The handshake spec — cluster auth
+produces the chart + image; the consumer, in its own repo,
+operates the cluster the per-PR ephemeral smoke and post-merge deploy
+run against. The handshake spec — cluster auth
 options (OIDC trust preferred over a long-lived kubeconfig secret),
 namespace-scoped RBAC for `meho-ci-*`, the `meho-image-pushed`
 `repository_dispatch` event shape, and the verification commands
 either side can run to prove the contract holds — lives in
-[`docs/cross-repo/rke2-infra-coordination.md`](../cross-repo/rke2-infra-coordination.md).
-The companion script
-[`scripts/cross-repo/verify-rke2-access.sh`](../../scripts/cross-repo/verify-rke2-access.sh)
-automates the kubectl portion of the check.
+[`docs/cross-repo/ci-cluster-coordination.md`](../cross-repo/ci-cluster-coordination.md).
 
-## Acceptance contracts (Goal #11 DoD)
+## Acceptance contracts (v0.1 deploy goal)
 
-Goal #11's Definition of Done is a deploy contract — it is satisfied
-when a `claude-rdc-hetzner-dc` operator can install, smoke, roll back,
+The Definition of Done of the v0.1 deploy goal is a deploy contract — it
+is satisfied when an operator of the consumer can install, smoke, roll back,
 and observe a MEHO instance against the real lab in bounded wall-clock
 time. The producer-side acceptance contracts that codify what
 "passing" looks like for each DoD bullet live in
@@ -3086,7 +4084,7 @@ companion verifier shell under
 | 1 — `install.sh` cold-deploy → working MEHO in <5 min | [`docs/acceptance/install.md`](../acceptance/install.md) | [`scripts/acceptance/install-verify.sh`](../../scripts/acceptance/install-verify.sh) |
 | 2 — `smoke.sh` passes (login + status + audit-row + Vault + DB-migration state) — federation chain end-to-end | [`docs/acceptance/smoke.md`](../acceptance/smoke.md) | [`scripts/acceptance/smoke.sh`](../../scripts/acceptance/smoke.sh) |
 | 3 — `helm rollback meho` end-to-end with a non-trivial schema diff (cluster-level forward-compat proof) | [`docs/acceptance/rollback.md`](../acceptance/rollback.md) | [`scripts/acceptance/rollback-verify.sh`](../../scripts/acceptance/rollback-verify.sh) (sample N+1 migration at [`scripts/acceptance/synthetic-n-plus-1.sql`](../../scripts/acceptance/synthetic-n-plus-1.sql)) |
-| 4 + 5 — 5-consecutive-merged-PR green-smoke counter + `targets.yaml` `rdc-meho` entry (deploy-stability proof + chassis registration) | [`docs/acceptance/green-counter.md`](../acceptance/green-counter.md) | producer-side contract only — counter implementation and the `targets.yaml` entry land on the consumer side per the cross-repo split. Schema for the `targets.yaml` entry lives at [`docs/cross-repo/targets-yaml.md`](../cross-repo/targets-yaml.md); the draft consumer-side issue body the maintainer files is at [`docs/cross-repo/issue-58-consumer-ticket-body.md`](../cross-repo/issue-58-consumer-ticket-body.md); the README ships a badge placeholder the maintainer swaps for the live Shields endpoint URL once the consumer-side counter is up |
+| 4 + 5 — 5-consecutive-merged-PR green-smoke counter + `targets.yaml` entry for the consumer's install (deploy-stability proof + chassis registration) | [`docs/acceptance/green-counter.md`](../acceptance/green-counter.md) | producer-side contract only — counter implementation and the `targets.yaml` entry land on the consumer side per the cross-repo split. Schema for the `targets.yaml` entry lives at [`docs/cross-repo/targets-yaml.md`](../cross-repo/targets-yaml.md); the draft consumer-side issue body the maintainer files is at [`docs/cross-repo/issue-58-consumer-ticket-body.md`](../cross-repo/issue-58-consumer-ticket-body.md); the README ships a badge placeholder the maintainer swaps for the live Shields endpoint URL once the consumer-side counter is up |
 
 The split between producer-owned contracts + verifiers and
 consumer-owned wrappers (`install.sh`, `smoke.sh`,
@@ -3097,31 +4095,44 @@ verifier is invoked as the last step of the consumer's wrapper, and
 the verifier's exit code becomes the wrapper's exit code.
 
 The rollback contract is the **cluster-level** half of the
-forward-compat assurance Goal #11 DoD bullet 3 promises; the
+forward-compat assurance DoD bullet 3 promises; the
 **unit-level** half lives at
 [`backend/tests/migrations/test_migration_rollback.py`](../../backend/tests/migrations/test_migration_rollback.py)
-(Task #30, Initiative #26) and runs on migration-touching PRs via the
+and runs on PRs from a branch of this repository that change, for
+example, a migration or backend source via the
 `python-migration-tests` job in
 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (relocated
 out of the every-PR unit lane by #2140; a broken chain still fails
-every PR via the unit lane's `alembic upgrade head` fixture, so only
-the deep per-migration assertions defer to migration PRs).
+every PR from a branch of this repository via the unit lane's `alembic upgrade head` fixture, so only
+the deep per-migration assertions wait for such a PR; for the full
+list of paths see
+[Migration test path rule](#migration-test-path-rule)).
 Together they assert "the N image runs cleanly against the N+1
-schema" at two layers: testcontainers in CI (fast, on migration-touching
-PRs) and real `helm rollback` against the lab (slow, Goal-closing milestone).
+schema" at two layers: testcontainers in CI (fast, on the PRs named
+above) and real `helm rollback` against the lab (slow, Goal-closing milestone).
+
+One more check in the same folder runs **before** an upgrade, not after
+it: [`scripts/acceptance/ssh-host-key-pins.sh`](../../scripts/acceptance/ssh-host-key-pins.sh).
+Since v0.34.0 the SSH connectors refuse a target whose secret has no
+`known_hosts` entry and no `known_hosts_insecure` setting. The script
+lists the SSH targets of the running release (`GET /api/v1/targets`),
+reads each secret with the `vault` CLI, applies the target's
+`secret_field_map` the way the connector does, and ends with exit code 1
+when a target has neither setting. Step 6 of [`RELEASING.md`](../RELEASING.md)
+runs it before the deploy. Its product list must match the
+`SshConnector` subclasses;
+[`backend/tests/test_ssh_host_key_pins_script.py`](../../backend/tests/test_ssh_host_key_pins_script.py)
+checks that and runs the script against fake `curl` and `vault`
+commands.
 
 ## References
 
-- Parent Goal: #11 — Deployable v0.1
-- Parent Initiative: #36 — G2.5 Helm chart
-- Parent Initiative: #48 — G2.7 CI/CD + per-PR ephemeral smoke
-- Task #50 (G2.7-T2) — Per-PR ephemeral cluster deploy + smoke + teardown
-- Task #53 (G2.7-T5) — Cross-repo coordination tracker (consumer-side kubeconfig + RBAC)
-- Task #55 (G2.8-T1) — `install.sh` cold-deploy acceptance contract + verifier (`docs/acceptance/install.md`, `scripts/acceptance/install-verify.sh`)
-- Task #56 (G2.8-T2) — `smoke.sh` federation-chain acceptance contract + verifier (`docs/acceptance/smoke.md`, `scripts/acceptance/smoke.sh`)
-- Task #57 (G2.8-T3) — `helm rollback` end-to-end acceptance contract + verifier (`docs/acceptance/rollback.md`, `scripts/acceptance/rollback-verify.sh`, `scripts/acceptance/synthetic-n-plus-1.sql`)
-- Task #58 (G2.8-T4) — 5-consecutive-merged-PR green-smoke counter contract + `targets.yaml` `rdc-meho` schema (`docs/acceptance/green-counter.md`, `docs/cross-repo/targets-yaml.md`, `docs/cross-repo/issue-58-consumer-ticket-body.md`, README badge placeholder); consumer-side counter implementation + `targets.yaml` entry tracked on `claude-rdc-hetzner-dc`
-- Task #30 (G2.3-T4) — unit-level forward-compat regression test (`backend/tests/migrations/test_migration_rollback.py`)
+- The acceptance contracts: `docs/acceptance/install.md`,
+  `docs/acceptance/smoke.md`, `docs/acceptance/rollback.md`,
+  `docs/acceptance/green-counter.md` and their verifiers under
+  `scripts/acceptance/`.
+- The unit-level forward-compat regression test:
+  `backend/tests/migrations/test_migration_rollback.py`.
 - Helm `helm rollback` reference: https://helm.sh/docs/helm/helm_rollback/
 - Helm chart hooks reference: https://helm.sh/docs/topics/charts_hooks/
 - GitHub Actions OIDC: https://docs.github.com/en/actions/concepts/security/openid-connect
@@ -3132,4 +4143,4 @@ PRs) and real `helm rollback` against the lab (slow, Goal-closing milestone).
 - External Secrets Operator: https://external-secrets.io/
 - ESO Vault provider: https://external-secrets.io/latest/provider/hashicorp-vault/
 - ESO ExternalSecret API: https://external-secrets.io/latest/api/externalsecret/
-- Cross-repo handshake spec: [`docs/cross-repo/rke2-infra-coordination.md`](../cross-repo/rke2-infra-coordination.md)
+- Cross-repo handshake spec: [`docs/cross-repo/ci-cluster-coordination.md`](../cross-repo/ci-cluster-coordination.md)

@@ -72,12 +72,14 @@ from meho_backplane.connectors._shared.vault_creds import (
 from meho_backplane.connectors.adapters.ssh import (
     SshConnector,
     _known_hosts_from_secret,
+    fingerprint_error_extras,
 )
 from meho_backplane.connectors.pfsense.ops import PFSENSE_OPS
 from meho_backplane.connectors.schemas import (
     FingerprintResult,
     OperationResult,
     ProbeResult,
+    TopologyHints,
 )
 
 __all__ = ["PfSenseConnector"]
@@ -106,6 +108,18 @@ _KERNEL_RE: re.Pattern[str] = re.compile(
     r"^(FreeBSD\s+\S+)",
     re.MULTILINE,
 )
+
+
+def _release_number(version: str | None) -> str | None:
+    """Drop the ``-RELEASE`` suffix so the resolver can compare the version.
+
+    The resolver reads the fingerprint version as a PEP 440 version, and
+    ``2.7.2-RELEASE`` is not one. The full ``/etc/version`` line stays in
+    ``build``.
+    """
+    if version is None:
+        return None
+    return version.removesuffix("-RELEASE")
 
 
 def parse_pfsense_version(content: str) -> dict[str, str | None]:
@@ -273,6 +287,14 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "prove that the path works. It is a ``safe`` read: no approval, no "
         "change on the firewall."
     ),
+    "openvpn": (
+        "Use for OpenVPN sessions on the firewall. ``pfsense.openvpn.clients`` "
+        "lists the clients that are connected now, per server, with addresses, "
+        "traffic and connect time. ``pfsense.openvpn.log`` reads the OpenVPN log "
+        "for one user in a time window and names each event (connect, "
+        "disconnect, restart, error). Both are ``safe`` reads that change "
+        "nothing. Start with the client list, then read the log for the user."
+    ),
     "users": (
         "Use for pfSense local-user questions: which local users exist, "
         "whether an account (for example a VPN user) is disabled, when it "
@@ -289,16 +311,31 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "only that user's ``disabled`` flag, a second person must approve, "
         "and the built-in admin account is refused."
     ),
+    "vpn": (
+        "Use to give a person VPN access on a pfSense firewall with OpenVPN "
+        "servers that log users in by name and password. Call "
+        "``pfsense.openvpn.address.next_free`` first: it finds the lowest tunnel "
+        "address that is free on every such server. Then create the user with "
+        "``pfsense.openvpn.user.create`` (the password goes to Vault and is never "
+        "shown; needs approval) and give the user a fixed address and routes with "
+        "``pfsense.openvpn.csc.sync`` (run it with ``compare_only`` first; "
+        "a ``compare_only`` call also waits for approval). "
+        "``pfsense.openvpn.rule.sync`` adds the tagged pass rules each user needs "
+        "(needs approval; also has ``compare_only``, which waits for approval too). "
+        "``pfsense.openvpn.user.delete`` removes a VPN user and its overrides "
+        "(needs approval; refused while the user is connected unless ``force``)."
+    ),
 }
 
 
 class PfSenseConnector(SshConnector):
-    """pfSense 2.7 connector built on the :class:`SshConnector` adapter.
+    """pfSense connector built on the :class:`SshConnector` adapter.
 
     Registry v2 triple: ``("pfsense", "2.7", "pfsense-ssh")``. The
-    ``2.7`` version targets the pfSense CE 2.7.x release series
-    (FreeBSD 14.1 base, as of 2.7.2). A future ``("pfsense", "3.0",
-    ...)`` entry can ship alongside without disturbing 2.7.x targets.
+    ``2.7`` label is kept so the connector id does not change. The
+    declared range ``>=2.7,<2.10`` covers pfSense CE 2.7.x to 2.9.x. A
+    future ``("pfsense", "3.0", ...)`` entry can ship alongside without
+    disturbing these targets.
 
     **Auth: key-only.** The base :class:`SshConnector` supports a
     password fallback; this override removes it. pfSense's ``admin``
@@ -314,6 +351,7 @@ class PfSenseConnector(SshConnector):
     product = "pfsense"
     version = "2.7"
     impl_id = "pfsense-ssh"
+    supported_version_range = ">=2.7,<2.10"
 
     def __init__(self) -> None:
         super().__init__()
@@ -434,7 +472,7 @@ class PfSenseConnector(SshConnector):
                 reachable=False,
                 probed_at=probed_at,
                 probe_method="ssh: cat /etc/version",
-                extras={"error": str(exc)},
+                extras=fingerprint_error_extras(exc),
             )
 
         stdout = (proc.stdout or "") if hasattr(proc, "stdout") else ""
@@ -444,7 +482,7 @@ class PfSenseConnector(SshConnector):
         return FingerprintResult(
             vendor="netgate",
             product="pfsense",
-            version=parsed["version"],
+            version=_release_number(parsed["version"]),
             build=parsed["build"],
             reachable=True,
             probed_at=probed_at,
@@ -731,6 +769,74 @@ class PfSenseConnector(SshConnector):
 
         return await _pfsense_dhcp_leases(self, target, params, operator)
 
+    async def discover_topology(
+        self,
+        target: Target,
+        *,
+        operator: Operator | None = None,
+    ) -> TopologyHints:
+        """Return the firewall's subnets and active DHCP leases for the map (#4131).
+
+        Runs the commands of ``pfsense.interface.list`` and
+        ``pfsense.dhcp.leases``, parses them with the same parsers, and
+        builds the map entries with
+        :func:`~meho_backplane.connectors.pfsense._topology.build_topology_hints`.
+        A command that exits with any status other than 0 raises
+        :class:`~meho_backplane.connectors.pfsense._topology.PfSenseTopologyReadError`,
+        also when it printed some output, so the refresh changes nothing
+        instead of removing the entries a partial list leaves out.
+        One exception: when the lease read fails because the lease file
+        surely does not exist (the DHCP server is off, or the firewall uses
+        the Kea DHCP server), there are no leases, and the subnets still go
+        on the map.
+
+        ``operator`` is keyword-only: the refresh service passes it when the
+        method accepts it (the same seam the Kubernetes connector uses). It
+        reaches the SSH login, which reads the target's key under the
+        operator's identity.
+        """
+        from meho_backplane.connectors.pfsense._topology import (
+            INTERFACE_COMMAND,
+            INTERFACE_SOURCE,
+            LEASE_COMMAND,
+            LEASE_FILE_MISSING_CHECK,
+            LEASE_SOURCE,
+            build_topology_hints,
+            output_or_raise,
+        )
+        from meho_backplane.connectors.pfsense.ops_read import (
+            parse_dhcp_leases,
+            parse_ifconfig,
+        )
+
+        name = str(getattr(target, "name", target))
+        ifconfig = await self._run_command(target, INTERFACE_COMMAND, operator=operator)
+        interfaces = parse_ifconfig(
+            output_or_raise(INTERFACE_SOURCE, name, INTERFACE_COMMAND, ifconfig)
+        )
+        lease_file = await self._run_command(target, LEASE_COMMAND, operator=operator)
+        leases: list[dict[str, Any]]
+        if lease_file.exit_status != 0 and await self._lease_file_missing(
+            target, LEASE_FILE_MISSING_CHECK, operator
+        ):
+            leases = []
+        else:
+            leases = parse_dhcp_leases(
+                output_or_raise(LEASE_SOURCE, name, LEASE_COMMAND, lease_file)
+            )
+        return build_topology_hints(name, interfaces, leases)
+
+    async def _lease_file_missing(
+        self, target: Target, check: str, operator: Operator | None
+    ) -> bool:
+        """Return ``True`` only when *check* exits 0: the lease file surely does not exist.
+
+        Any other answer (no access, an unknown error) means we do not know,
+        so the caller treats the read as failed.
+        """
+        proc = await self._run_command(target, check, operator=operator)
+        return proc.exit_status == 0
+
     async def user_list(
         self,
         target: Target,
@@ -748,6 +854,24 @@ class PfSenseConnector(SshConnector):
         )
 
         return await _pfsense_user_list(self, target, params, operator)
+
+    async def config_history(
+        self,
+        target: Target,
+        params: dict[str, Any],
+        operator: Operator | None = None,
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``pfsense.config.history`` (#4989).
+
+        Delegates to
+        :func:`~meho_backplane.connectors.pfsense.ops_config_history.pfsense_config_history`.
+        Secrets are removed before any diff leaves the handler.
+        """
+        from meho_backplane.connectors.pfsense.ops_config_history import (
+            pfsense_config_history as _pfsense_config_history,
+        )
+
+        return await _pfsense_config_history(self, target, params, operator)
 
     async def user_disable(
         self,
@@ -785,6 +909,96 @@ class PfSenseConnector(SshConnector):
 
         return await _pfsense_user_enable(self, target, params, operator)
 
+    async def openvpn_address_next_free(
+        self,
+        target: Target,
+        params: dict[str, Any],
+        operator: Operator | None = None,
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``pfsense.openvpn.address.next_free`` (#3993).
+
+        Delegates to
+        :func:`~meho_backplane.connectors.pfsense.ops_openvpn_csc.pfsense_openvpn_address_next_free`.
+        Reads the next VPN tunnel address that is free on every user-login server.
+        """
+        from meho_backplane.connectors.pfsense.ops_openvpn_csc import (
+            pfsense_openvpn_address_next_free as _pfsense_openvpn_address_next_free,
+        )
+
+        return await _pfsense_openvpn_address_next_free(self, target, params, operator)
+
+    async def openvpn_csc_sync(
+        self,
+        target: Target,
+        params: dict[str, Any],
+        operator: Operator | None = None,
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``pfsense.openvpn.csc.sync`` (#3993).
+
+        Delegates to
+        :func:`~meho_backplane.connectors.pfsense.ops_openvpn_csc.pfsense_openvpn_csc_sync`.
+        Creates or extends client overrides (can compare only).
+        """
+        from meho_backplane.connectors.pfsense.ops_openvpn_csc import (
+            pfsense_openvpn_csc_sync as _pfsense_openvpn_csc_sync,
+        )
+
+        return await _pfsense_openvpn_csc_sync(self, target, params, operator)
+
+    async def openvpn_rule_sync(
+        self,
+        target: Target,
+        params: dict[str, Any],
+        operator: Operator | None = None,
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``pfsense.openvpn.rule.sync`` (#3993).
+
+        Delegates to
+        :func:`~meho_backplane.connectors.pfsense.ops_openvpn_rule.pfsense_openvpn_rule_sync`.
+        Adds the missing tagged per-user VPN pass rules (can compare only).
+        """
+        from meho_backplane.connectors.pfsense.ops_openvpn_rule import (
+            pfsense_openvpn_rule_sync as _pfsense_openvpn_rule_sync,
+        )
+
+        return await _pfsense_openvpn_rule_sync(self, target, params, operator)
+
+    async def openvpn_user_create(
+        self,
+        target: Target,
+        params: dict[str, Any],
+        operator: Operator | None = None,
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``pfsense.openvpn.user.create`` (#3993).
+
+        Delegates to
+        :func:`~meho_backplane.connectors.pfsense.ops_openvpn_user.pfsense_openvpn_user_create`.
+        Makes a VPN user and stores its password in Vault (needs approval).
+        """
+        from meho_backplane.connectors.pfsense.ops_openvpn_user import (
+            pfsense_openvpn_user_create as _pfsense_openvpn_user_create,
+        )
+
+        return await _pfsense_openvpn_user_create(self, target, params, operator)
+
+    async def openvpn_user_delete(
+        self,
+        target: Target,
+        params: dict[str, Any],
+        operator: Operator | None = None,
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``pfsense.openvpn.user.delete`` (#3993).
+
+        Delegates to
+        :func:`~meho_backplane.connectors.pfsense.ops_openvpn_user.pfsense_openvpn_user_delete`.
+        Removes a VPN user and its overrides (needs approval).
+        """
+        from meho_backplane.connectors.pfsense.ops_openvpn_user import (
+            pfsense_openvpn_user_delete as _pfsense_openvpn_user_delete,
+        )
+
+        return await _pfsense_openvpn_user_delete(self, target, params, operator)
+
     async def route_static_list(
         self,
         target: Target,
@@ -820,13 +1034,47 @@ class PfSenseConnector(SshConnector):
 
         return await _pfsense_diag_ping(self, target, params, operator)
 
+    async def openvpn_clients(
+        self,
+        target: Target,
+        params: dict[str, Any],
+        operator: Operator | None = None,
+    ) -> dict[str, Any]:
+        """Handler shim for ``pfsense.openvpn.clients``.
+
+        Delegates to
+        :func:`~meho_backplane.connectors.pfsense.ops_openvpn.pfsense_openvpn_clients`.
+        """
+        from meho_backplane.connectors.pfsense.ops_openvpn import (
+            pfsense_openvpn_clients as _pfsense_openvpn_clients,
+        )
+
+        return await _pfsense_openvpn_clients(self, target, params, operator)
+
+    async def openvpn_log(
+        self,
+        target: Target,
+        params: dict[str, Any],
+        operator: Operator | None = None,
+    ) -> dict[str, Any]:
+        """Handler shim for ``pfsense.openvpn.log``.
+
+        Delegates to
+        :func:`~meho_backplane.connectors.pfsense.ops_openvpn.pfsense_openvpn_log`.
+        """
+        from meho_backplane.connectors.pfsense.ops_openvpn import (
+            pfsense_openvpn_log as _pfsense_openvpn_log,
+        )
+
+        return await _pfsense_openvpn_log(self, target, params, operator)
+
     async def mgmt_flow_summary(
         self,
         target: Target,
         params: dict[str, Any],
         operator: Operator | None = None,
     ) -> dict[str, Any]:
-        """Bound-method shim for ``pfsense.mgmt_flow.summary`` (meho-internal#252).
+        """Bound-method shim for ``pfsense.mgmt_flow.summary``.
 
         Delegates to
         :func:`~meho_backplane.connectors.pfsense.ops_mgmt_flow.pfsense_mgmt_flow_summary`.
@@ -1072,6 +1320,8 @@ class PfSenseConnector(SshConnector):
                 tags=list(op.tags),
                 safety_level=op.safety_level,
                 requires_approval=op.requires_approval,
+                hard_to_undo=op.hard_to_undo,
+                changes_rights=op.changes_rights,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(
@@ -1109,6 +1359,7 @@ class PfSenseConnector(SshConnector):
         from meho_backplane.db.models import EndpointDescriptor
         from meho_backplane.operations._errors import (
             result_connector_error,
+            result_if_left_out,
             result_invalid_params,
             result_unknown_op,
         )
@@ -1116,6 +1367,7 @@ class PfSenseConnector(SshConnector):
             import_handler,
             is_unbound_method,
         )
+        from meho_backplane.operations._left_out import left_out_row_clause
         from meho_backplane.operations._lookup import count_known_ops
         from meho_backplane.operations._validate import validate_params
 
@@ -1134,11 +1386,21 @@ class PfSenseConnector(SshConnector):
                     EndpointDescriptor.impl_id == self.impl_id,
                     EndpointDescriptor.op_id == op_id,
                     EndpointDescriptor.is_enabled.is_(True),
+                    left_out_row_clause(),
                 )
             )
             descriptor = result.scalar_one_or_none()
 
         if descriptor is None:
+            left_out = result_if_left_out(
+                product=self.product,
+                version=self.version,
+                impl_id=self.impl_id,
+                op_id=op_id,
+                duration_ms=_elapsed(),
+            )
+            if left_out is not None:
+                return left_out
             known_op_count = await count_known_ops(
                 tenant_id=None,  # operator-less chassis path: global rows only
                 product=self.product,

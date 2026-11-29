@@ -76,8 +76,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
-from meho_backplane.connectors.registry import all_connectors_v2, registered_product_tokens
+from meho_backplane.connectors.registry import connectors_for_tenant, registered_product_tokens
 from meho_backplane.connectors.resolver import resolve_connector_or_label
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.db.models import (
@@ -96,7 +97,7 @@ from meho_backplane.operations._lookup import (
 )
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
 from meho_backplane.targets.resolver import resolve_target
-from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
+from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.routes.connectors.operator import (
     OperatorRoleProbe,
@@ -171,7 +172,7 @@ def _build_connector_id(target: TargetORM) -> _ConnectorResolution:
     # descriptor rows the dispatcher would dispatch to.
     versioned: tuple[str, str, str] | None = None
     wildcard: tuple[str, str, str] | None = None
-    for key, registered_cls in all_connectors_v2().items():
+    for key, registered_cls in connectors_for_tenant(target.tenant_id).items():
         if registered_cls is not cls:
             continue
         product, version, impl_id = key
@@ -346,8 +347,7 @@ def _classify_no_connector_cause(target: TargetORM) -> str:
       Re-probing here re-dispatches through the same resolver with the
       same ``(product, version)`` tuple and fails the same way; the
       correct verbs are **Edit** (PATCH product to a valid value) or
-      **Delete**. This is the v0.7.0 dogfood signal #6 closure
-      (``claude-rdc-hetzner-dc#753``).
+      **Delete**. This is the v0.7.0 dogfood signal #6 closure.
 
     Returns one of the two literals above so the template can pick the
     right message + remediation hint. Returns ``"product_mismatch"`` as
@@ -390,6 +390,8 @@ async def _load_recent_ops(
         )
         .order_by(AuditLog.occurred_at.desc(), AuditLog.id.desc())
         .limit(limit)
+        # The card never shows the stored raw answer (#6818).
+        .options(defer(AuditLog.raw_payload, raiseload=True))
     )
     result = await db_session.execute(stmt)
     return list(result.scalars().all())
@@ -454,7 +456,7 @@ def _project_audit_rows(rows: Iterable[AuditLog]) -> list[dict[str, Any]]:
 
 
 #: Module-level :class:`fastapi.Depends` closures -- ruff B008 idiom.
-_require_ui_session_dep = Depends(require_ui_session)
+_require_ui_operator_dep = Depends(require_ui_operator)
 _get_raw_session_dep = Depends(get_raw_session)
 
 
@@ -629,7 +631,7 @@ def build_detail_router() -> APIRouter:
     async def _handler(
         request: Request,
         name: str,
-        session_ctx: UISessionContext = _require_ui_session_dep,
+        session_ctx: UISessionContext = _require_ui_operator_dep,
         db_session: AsyncSession = _get_raw_session_dep,
     ) -> HTMLResponse:
         """``GET /ui/connectors/{name}``."""
@@ -648,7 +650,7 @@ def build_detail_router() -> APIRouter:
     async def _recent_ops_handler(
         request: Request,
         name: str,
-        session_ctx: UISessionContext = _require_ui_session_dep,
+        session_ctx: UISessionContext = _require_ui_operator_dep,
         db_session: AsyncSession = _get_raw_session_dep,
     ) -> HTMLResponse:
         """``GET /ui/connectors/{name}/recent-operations``."""

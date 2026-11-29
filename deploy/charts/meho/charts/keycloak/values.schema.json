@@ -25,11 +25,11 @@
     "tenantName": {
       "type": "string",
       "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
-      "description": "The first tenant's short name (lowercase letters, digits and dashes). The five role groups carry it in the `meho_tenant` attribute."
+      "description": "The first tenant's short name (lowercase letters, digits and dashes). The three role groups carry it in the `meho_tenant` attribute."
     },
     "tenants": {
       "type": "array",
-      "description": "More tenants. The parent chart's bootstrap Job makes the five groups `MEHO-<name>-<Role>` for each one.",
+      "description": "More tenants. The parent chart's bootstrap Job makes the three groups `MEHO-<name>-<Role>` for each one.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -195,6 +195,74 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 65535
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z_][a-z0-9_]{0,62}$",
+          "description": "Name of the database Keycloak uses. Default `keycloak`."
+        },
+        "user": {
+          "type": "string",
+          "pattern": "^[a-z_][a-z0-9_]{0,62}$",
+          "description": "Login role Keycloak connects as. Default `keycloak`."
+        },
+        "passwordSecret": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$",
+              "description": "Secret with the role's password. Empty = `<release>-core-postgres-keycloak`."
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Key in that Secret that holds the password. Must stay `password` while the install makes the Secret."
+            }
+          }
+        },
+        "sslMode": {
+          "type": "string",
+          "enum": ["", "disable", "allow", "prefer", "require", "verify-ca", "verify-full"],
+          "description": "TLS mode of the connection to PostgreSQL. Empty = the driver's default. `verify-ca` and `verify-full` need `caBundle`."
+        },
+        "caBundle": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "configMapName": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$",
+              "description": "ConfigMap with the CA certificate (PEM) of your PostgreSQL. Required with `sslMode` `verify-ca` or `verify-full`."
+            },
+            "key": {
+              "type": "string",
+              "pattern": "^[-._a-zA-Z0-9]+$",
+              "description": "Key in that ConfigMap that holds the certificate."
+            }
+          }
+        },
+        "create": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "A Job makes the role and the database on your PostgreSQL before Keycloak starts."
+            },
+            "adminSecret": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$",
+                  "description": "Secret (keys `username` and `password`) of a login that may create a role and a database."
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -212,7 +280,7 @@
     "firstLogin": {
       "type": "object",
       "additionalProperties": false,
-      "description": "User names of the users the bootstrap Job makes at the first start: the first admin, the second person and the console admin (a user of realm master). The parent chart's Job reads them; the subchart only carries them.",
+      "description": "User names of the users the bootstrap Job makes at the first start: the one Admin login and the console admin (a user of realm master). The parent chart's Job reads them; the subchart only carries them.",
       "properties": {
         "adminUsername": {
           "type": "string",
@@ -222,6 +290,7 @@
         "approverUsername": {
           "type": "string",
           "minLength": 1,
+          "description": "Not used. The install makes one Admin login; the key is accepted and ignored.",
           "not": { "pattern": "^\\s*[Ss][Ee][Rr][Vv][Ii][Cc][Ee]-[Aa][Cc][Cc][Oo][Uu][Nn][Tt]-" }
         },
         "consoleAdminUsername": {
@@ -304,6 +373,20 @@
               "minLength": 1
             }
           }
+        }
+      }
+    },
+    "trustedCaBundle": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A private CA (PEM in a ConfigMap) that Keycloak trusts for every outgoing TLS call, for example an LDAPS directory. Empty `configMapName` = off.",
+      "properties": {
+        "configMapName": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },

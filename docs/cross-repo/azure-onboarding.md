@@ -21,13 +21,46 @@ The Azure connector has typed (hand-written) operations only. There is
 nothing to ingest and nothing to review: the operations are stored when
 MEHO starts.
 
+The connector has operations in 12 groups. These three in the group
+`account` are the ones to try first:
+
 | Group | Operation | What it does |
 | --- | --- | --- |
 | `account` | `azure.about` | Reads the subscription, its tenant and cloud, and the login MEHO uses |
 | `account` | `azure.location.list` | Lists the Azure regions of the subscription (a link to the stored result) |
 | `account` | `azure.operation.status` | Reads the state of a long-running Azure operation once |
 
-All three are reads (`safe`). They need no approval.
+The other groups are `inventory`, `compute`, `network`, `storage`, `aks`,
+`arc`, `automation`, `avs`, `cost`, `migrate` and `security`. To see their
+operations, run `meho operation groups azure-arm-2026.10` and
+`meho operation search azure-arm-2026.10 "<what you need>"`. The engineering
+page lists every operation.
+
+Most operations are reads (`safe`) and need no approval. The operations
+below change something in Azure. They are `caution`, and each one waits until
+a second person approves it:
+
+| Operation | What it does | What a repeated call does |
+| --- | --- | --- |
+| `azure.tag.update` | Changes the tags of one resource | sets the same tags again |
+| `azure.patching.assessment.start` | Checks one Azure VM or Arc machine for missing updates now (it installs nothing) | starts one more check |
+| `azure.migrate.import.start` | Imports a CSV file of servers into an Azure Migrate project (makes an import site and an import collector if they are missing) | uploads the same file only once: a tag on the import site records it, and a repeat follows the first import job |
+| `azure.migrate.group.create` | Makes a group of machines in a project and can add machines | makes no second group: the name is yours |
+| `azure.migrate.group.update` | Adds machines to a group or takes them out | adding a machine that is in the group, or removing one that is not, changes nothing |
+| `azure.migrate.assessment.create` | Makes an Azure VM assessment of a group | makes no second assessment: a same-named one with the same settings is followed, one with other settings is refused |
+
+If a step did not finish, the answer says so. Read the state first
+(`azure.migrate.job.list`, `azure.migrate.group.list`,
+`azure.migrate.assessment.list` or `azure.operation.status`) before you send
+the call again.
+
+Each file of `azure.migrate.import.start` keeps one tag on the import site.
+Azure allows at most 50 tags on a resource. When the site is full, MEHO
+removes its own tags of import jobs that ended at least a day ago, oldest
+first, to make room. When there is still no room, the call stops and uploads
+nothing. Then send the call again a day after the earlier jobs ended, use
+another `site` name, or remove tags that are not needed (MEHO's own tags
+start with `meho-csv-`).
 
 One target is one subscription. For two subscriptions, make two targets.
 They may share one login.
@@ -63,14 +96,18 @@ same display name. Pick a name that is not used yet.
 
 ## Step 2: give the login its roles
 
-| What MEHO reads | Role | Scope |
+| What MEHO does | Role | Scope |
 | --- | --- | --- |
-| `azure.about`, `azure.location.list`, `azure.operation.status` | `Reader` | the subscription |
+| most reads, also `azure.about`, `azure.location.list`, `azure.operation.status` | `Reader` | the subscription |
+| cost reads (`azure.cost.query`, `azure.cost.forecast`, `azure.cost.budget.list`) | `Reader` or `Cost Management Reader`; the billing account must also let the subscription see costs (the error names the setting) | the subscription |
+| blob list and file read (`azure.storage.blob.list`, `azure.storage.blob.read`) | `Storage Blob Data Reader` (`Reader` alone gives no access to files) | the storage account or the container |
+| `azure.tag.update` (only if you use it) | a role that may write tags, for example `Tag Contributor` | the resources to tag |
+| `azure.patching.assessment.start` (only if you use it) | a role that may check a machine for updates, for example `Virtual Machine Contributor` for a VM | the machines |
+| the Migrate writes (`azure.migrate.import.start`, `azure.migrate.group.create`, `azure.migrate.group.update`, `azure.migrate.assessment.create`; only if you use them) | `Azure Migrate Decide and Plan Expert`; the import also needs the right to make an import site and write its tags | the resource group of the Migrate project |
 
-The command in step 1 already gives `Reader` on the subscription. Later
-Azure reads may need more read-only roles (for example for costs or for
-Microsoft Defender). Their pages name the role when they ship. Never give
-the login `Contributor` or `Owner` for reads.
+The command in step 1 already gives `Reader` on the subscription. Never
+give the login `Contributor` or `Owner` for reads. The engineering page
+names the role of each operation family.
 
 ## Step 3: put the secret in Vault
 
@@ -130,6 +167,16 @@ meho targets probe example-subscription --json
 The probe reads the subscription. A good answer has `reachable: true`,
 vendor `microsoft`, product `azure`, and the subscription ID, tenant ID,
 cloud and state in `extras`.
+
+One login often sees several subscriptions. To make a target for each of
+them, list the ones that have no target yet. The command uses the login of
+an existing target:
+
+```bash
+meho targets discover azure --seed-target example-subscription --import-yaml > subscriptions.yaml
+# check the file, then:
+meho targets import subscriptions.yaml
+```
 
 ## Step 5: check it end to end
 

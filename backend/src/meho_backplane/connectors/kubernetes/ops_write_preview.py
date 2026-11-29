@@ -98,23 +98,43 @@ and the park then stores the ``preview_unavailable`` marker with the reason.
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import datetime
 import json
+import math
 import re
 from collections.abc import Callable
 from typing import Any
 
 from kubernetes_asyncio import client
 
-from meho_backplane.broadcast.events import is_secret_param_name
-from meho_backplane.connectors.kubernetes.ops_write_dangerous import _parse_manifest
+from meho_backplane.broadcast.events import is_secret_name_value_pair, is_secret_param_name
+from meho_backplane.connectors.kubernetes._apply_manifest import (
+    WRITTEN_OUT_LIMIT,
+    ApplyManifestError,
+    _parse_manifest,
+    manifest_size_problem,
+)
+from meho_backplane.connectors.kubernetes.op_classes import (
+    PLAIN_SETTINGS,
+    SECRET_VALUE_FIELDS,
+    hide_command_secrets,
+)
+from meho_backplane.connectors.kubernetes.ops_write_apply_summary import OBJECT_SUMMARY_KEY
+from meho_backplane.connectors.kubernetes.ops_write_dangerous import error_subject
+from meho_backplane.operations._park_check import register_park_check
 from meho_backplane.operations._preview import (
     PreviewContext,
     _redact_echoed_params,
+    register_person_only_preview_keys,
     register_preview_builder,
 )
+from meho_backplane.operations._validate import params_problem, register_params_check
+from meho_backplane.redaction.command_line import HIDDEN
 
 #: Put in place of a value the approver must not see.
-_HIDDEN = "***REDACTED***"
+_HIDDEN = HIDDEN
 
 #: This annotation holds a full JSON copy of an earlier object, Secret values included.
 _LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
@@ -183,248 +203,6 @@ def _parts_bytes(parts: list[Any]) -> int:
     return sum(len(str(part).encode("utf-8")) for part in parts)
 
 
-#: Words that make a variable or flag name secret-shaped on a command line,
-#: also inside a longer name (``PGPASSWORD``, ``AWS_SECRET_ACCESS_KEY``).
-_COMMAND_SECRET_WORDS = ("PASS", "PWD", "SECRET", "TOKEN", "KEY", "CREDENTIAL", "AUTH")
-
-#: Flags whose next word is ``user:password`` (``curl -u``, ``--user``).
-_USER_FLAGS = frozenset({"u", "user"})
-
-
-#: The characters that end a shell word when they are not quoted or escaped:
-#: the shell's operators (``;``, ``&&``, ``|``, ``2>&1``, ``( )``).
-_OPERATOR_CHARS = "|&;()<>"
-
-#: Regex for one shell word, read the way a POSIX shell reads it. A word is
-#: bare text up to whitespace or an operator, escaped characters (``\\ ``,
-#: ``\\;`` and ``\\"`` are part of the word, not an end of it), single-quoted
-#: parts and double-quoted parts in which ``\\"`` does not close the quote, in
-#: any mix. So ``"PGPASSWORD=x"suffix`` is one word and ``PGPASSWORD=x;id``
-#: is two, as for the shell. A quote that is never closed runs to the end of
-#: the string, as in a shell.
-_SHELL_WORD = (
-    rf"""(?:[^\s'"\\{_OPERATOR_CHARS}]+|\\(?:[\s\S]|\Z)|'[^']*(?:'|\Z)|"""
-    r""""(?:[^"\\]|\\[\s\S])*(?:"|\Z))+"""
-)
-
-#: One token of a shell command string: whitespace, a run of operator
-#: characters, or a shell word in which a quoted or escaped part may hold
-#: spaces (``--password 'my phrase'``, ``--password my\\ phrase``). Joined
-#: back, the tokens give the string as it was.
-_SHELL_TOKEN = re.compile(rf"""\s+|[{_OPERATOR_CHARS}]+|{_SHELL_WORD}|\S+""")
-
-#: One token of a direct argument (a list item no shell reads): whitespace
-#: or a run of other characters. Quotes and operators are plain text here.
-_ARGUMENT_TOKEN = re.compile(r"\s+|\S+")
-
-#: A shell word that is one quoted part and nothing else: a shell string, as
-#: the one after ``sh -c``, or a quoted value.
-_QUOTED_STRING = re.compile(r"'[^']*'|" r'"(?:[^"\\]|\\[\s\S])*"')
-
-#: The ``NAME=`` of a ``NAME=VALUE``, also as ``--name=``, where a word or a
-#: quoted part starts, or after another ``=`` (``--env=PGPASSWORD=x``).
-_ASSIGNMENT_NAME = re.compile(r"(?<![A-Za-z0-9_.-])(?P<name>-{0,2}[A-Za-z_][A-Za-z0-9_.-]*)=")
-
-#: The password in a URL that carries a user and password before the ``@``.
-_URL_PASSWORD = re.compile(r"(?P<head>[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]*:)[^\s/@]+@")
-
-#: Tokens with a known vendor prefix (GitHub, GitLab, Slack, AWS key id).
-_KNOWN_TOKEN = re.compile(
-    r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
-    r"|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b"
-)
-
-#: A command-line flag: ``-u``, ``--password``.
-_FLAG = re.compile(r"^--?(?P<name>[A-Za-z][A-Za-z0-9_-]*)$")
-
-#: The ``-c`` of a shell, alone or in a short option group (``-ec``, ``-lc``,
-#: ``-euc``): the argument after it is a shell command string.
-_SHELL_SCRIPT_OPTION = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
-
-
-def _reads_shell_script(word: str) -> bool:
-    """Whether the argument after *word* is a shell command string (``sh -c``, ``bash -lc``)."""
-    return _SHELL_SCRIPT_OPTION.match(word) is not None
-
-
-def _secret_shaped_name(name: str) -> bool:
-    """True when a variable or flag name on a command line can name a secret."""
-    upper = name.upper()
-    return is_secret_param_name(name) or any(word in upper for word in _COMMAND_SECRET_WORDS)
-
-
-def _hide_user_password(value: str) -> str:
-    """``user:password`` with the password hidden; other text as it is."""
-    user, sep, _ = value.partition(":")
-    return f"{user}:{_HIDDEN}" if sep else value
-
-
-def _hide_in_text(text: str) -> str:
-    """Hide the secret values with a shape of their own in one command-line string.
-
-    The password in a URL and tokens with a known vendor prefix are found
-    wherever they are. The other values are hidden word by word, by
-    :func:`_hide_command_text`.
-    """
-    text = _URL_PASSWORD.sub(lambda match: f"{match['head']}{_HIDDEN}@", text)
-    return _KNOWN_TOKEN.sub(_HIDDEN, text)
-
-
-def _secret_assignment(word: str) -> re.Match[str] | None:
-    """The first ``NAME=`` in a shell word whose value must be hidden, or ``None``.
-
-    That is a secret-shaped name, or ``-u`` / ``--user``, whose value holds
-    ``user:password``.
-    """
-    for match in _ASSIGNMENT_NAME.finditer(word):
-        name = match["name"]
-        if _secret_shaped_name(name) or name.lstrip("-") in _USER_FLAGS:
-            return match
-    return None
-
-
-def _hide_assignment(word: str, match: re.Match[str]) -> str:
-    """*word* with all that follows its ``NAME=`` at *match* hidden.
-
-    *word* is the whole value span: one shell word in a shell string
-    (``"PGPASSWORD=x"suffix`` is one word, and the shell gives the variable
-    ``xsuffix``, so ``suffix`` is hidden too), or the rest of a direct
-    argument. No quote is read. A quote right before the name is closed
-    after the marker, so the line still reads as a command line. After
-    ``-u`` or ``--user`` only the password of ``user:password`` is hidden.
-    """
-    rest = word[match.end() :]
-    hidden = _hide_user_password(rest) if match["name"].lstrip("-") in _USER_FLAGS else _HIDDEN
-    quote = word[match.start() - 1] if match.start() > 0 else ""
-    closing = quote if quote in "'\"" else ""
-    return f"{word[: match.end()]}{hidden}{closing}"
-
-
-def _hide_flag_value(pending: str, value: str) -> str:
-    """The value that follows a secret flag, hidden the way the flag asks."""
-    return _HIDDEN if pending == "secret" else _hide_user_password(value)
-
-
-def _hide_command_text(text: str, pending: str | None, *, shell: bool) -> tuple[str, str | None]:
-    """One command-line string with its secret values hidden.
-
-    *pending* is the secret flag that still waits for its value when the
-    string starts (``--password`` ended the item before). Returned with the
-    text is the flag that waits at its end, for the next item.
-
-    With *shell* the text is a shell command string, the one after ``-c``
-    (or ``-ec``, ``-lc``). It is split into shell words, in which a quoted or escaped part may hold
-    spaces. For each word, in this order:
-
-    * An unquoted shell operator (``;``, ``&&``, ``|``) ends the command
-      before it: a flag that still waits for its value gets none, and the
-      next word is a new command, shown.
-    * After a secret flag, the whole word is the value: hidden.
-    * A word that is one quoted part and starts with a secret-named
-      assignment (``"PGPASSWORD=a b"``) is that assignment: hidden whole.
-      Not after ``-c``: there it is a shell string.
-    * Any other word that is one quoted part is read on its own: as a
-      shell command string after ``-c`` (``sh -c "PGPASSWORD=x; id"``
-      keeps ``id``), else as a direct argument.
-    * A word that holds a secret-named assignment anywhere (``PGPASSWORD=x``,
-      ``"PGPASSWORD=x"suffix``, ``--env=PGPASSWORD=x``) is hidden from the
-      ``NAME=`` to its end.
-    * A secret flag makes the next word its value.
-
-    Without *shell* the text is a direct argument: one argument of the
-    program, which no shell splits. Its words are found at whitespace only,
-    quotes and operators are plain text, and the first secret value found
-    (after a secret flag, or after a secret-named ``NAME=``) runs to the end
-    of the argument: ``PGPASSWORD=x;tail`` and ``--password x y`` hide all
-    that follows the marker.
-    """
-    words = (_SHELL_TOKEN if shell else _ARGUMENT_TOKEN).findall(text)
-    previous = ""
-    for index, word in enumerate(words):
-        if word.isspace():
-            continue
-        if shell and word[0] in _OPERATOR_CHARS:
-            pending = None
-            previous = ""
-            continue
-        previous, before = word, previous
-        value = word if shell else "".join(words[index:])
-        hidden, pending = _hide_word(word, value, before=before, pending=pending, shell=shell)
-        if hidden is None:
-            continue
-        words[index] = hidden
-        if not shell:
-            return "".join(words[: index + 1]), pending
-    return "".join(words), pending
-
-
-def _hide_word(
-    word: str, value: str, *, before: str, pending: str | None, shell: bool
-) -> tuple[str | None, str | None]:
-    """One word of a command line: its hidden form, or ``None`` when it is shown.
-
-    *value* is the span a secret in *word* hides: the word itself in a shell
-    string, the rest of the argument in a direct one. *before* is the word
-    before it. Returned with the hidden form is the secret flag that waits
-    for the next word. The rules are those of :func:`_hide_command_text`.
-    """
-    if pending is not None and not word.startswith("-"):
-        return _hide_flag_value(pending, value), None
-    assignment = _secret_assignment(word)
-    script = _reads_shell_script(before)
-    quoted_assignment = assignment is not None and assignment.start() == 1 and not script
-    if shell and not quoted_assignment and _QUOTED_STRING.fullmatch(word):
-        inner, waiting = _hide_command_text(word[1:-1], None, shell=script)
-        return f"{word[0]}{inner}{word[0]}", waiting
-    if assignment is not None:
-        return _hide_assignment(value, assignment), None
-    flag = _FLAG.match(word)
-    if flag is None:
-        return None, None
-    name = flag["name"]
-    if name in _USER_FLAGS:
-        return None, "user"
-    return None, "secret" if name == "p" or _secret_shaped_name(name) else None
-
-
-def _hide_command_secrets(parts: list[Any]) -> list[Any]:
-    """Copy one command line (``command`` + ``args``) with its secret values hidden.
-
-    The words stay, so the approver still reads what runs. Hidden are: what
-    follows a ``NAME=`` (or ``--name=``) with a secret-shaped name, the
-    password in a URL, tokens with a known vendor prefix, the argument after
-    a secret-shaped flag (``--password x``, ``-p x``) and the password in
-    ``user:password`` after ``-u`` or ``--user``. A flag and its value may be
-    two list items or two words of one string.
-
-    Each list item is one argument of the program, so a secret value in it
-    runs to the end of the item, spaces and shell operators included
-    (``PGPASSWORD=x;tail`` is hidden whole). Only the item right after
-    ``-c``, alone or in a short option group (``sh -ec``, ``bash -lc``),
-    is a shell command string: there a value is one shell word, quotes and
-    backslash escapes included (``"a\\" b"``, ``a\\ b``), and an unquoted
-    shell operator ends it (``PGPASSWORD=x;id`` keeps ``id``).
-    """
-    hidden: list[Any] = []
-    pending: str | None = None
-    previous = ""
-    for part in parts:
-        if not isinstance(part, str):
-            hidden.append(part)
-            previous = ""
-            continue
-        if pending is not None and not part.startswith("-"):
-            hidden.append(_hide_flag_value(pending, part))
-            pending = None
-        else:
-            text, pending = _hide_command_text(
-                _hide_in_text(part), pending, shell=_reads_shell_script(previous)
-            )
-            hidden.append(text)
-        previous = part
-    return hidden
-
-
 def _job_spec_echo(ctx: PreviewContext, spec: Any) -> Any:
     """A Job spec safe to show the approver (see the module docstring).
 
@@ -449,7 +227,7 @@ async def _job_create_preview(ctx: PreviewContext) -> dict[str, Any] | None:
         "resource": "job",
         "name": ctx.params.get("name"),
         "namespace": ctx.params.get("namespace"),
-        "spec": _job_spec_echo(ctx, ctx.params.get("spec")),
+        "spec": await asyncio.to_thread(_job_spec_echo, ctx, ctx.params.get("spec")),
     }
 
 
@@ -480,7 +258,9 @@ async def _cronjob_run_preview(ctx: PreviewContext) -> dict[str, Any] | None:
         "suspend": bool(spec.suspend),
         "concurrency_policy": spec.concurrency_policy,
         "active_jobs": [ref.name for ref in active or [] if ref.name],
-        "job_spec": _job_spec_echo(ctx, model_to_json(spec.job_template.spec)),
+        "job_spec": await asyncio.to_thread(
+            _job_spec_echo, ctx, model_to_json(spec.job_template.spec)
+        ),
     }
 
 
@@ -494,15 +274,37 @@ _NAME_VALUE_LISTS = ("env", "httpHeaders")
 _COMMAND_LISTS = ("command", "args")
 
 
-def _hide_command_line(node: dict[str, Any]) -> dict[str, list[Any]]:
+def _join_hidden_item(raw: Any, preview: Any, storage: Any) -> Any:
+    """One command-line item of the ``k8s.apply`` card from its two hidden forms.
+
+    *preview* is the item as the Job previews hide it, *storage* as the
+    storage rule hides it. When only one of them changed the item, the card
+    shows that one. When both changed it in different ways, the whole item
+    is one hidden mark, so the card shows no value that either one hides.
+    """
+    if preview == storage or storage == raw:
+        return preview
+    if preview == raw:
+        return storage
+    return _HIDDEN
+
+
+def _hide_command_line(node: dict[str, Any], *, apply_card: bool = False) -> dict[str, list[Any]]:
     """The ``command`` and ``args`` lists of *node* with their secret values hidden.
 
     Both lists are read as one command line, so a secret flag that ends
     ``command`` hides the first argument of ``args``. Keys whose value is
-    not a list are left out.
+    not a list are left out. With *apply_card* (the ``k8s.apply`` card) an
+    item is hidden when the Job previews hide it or the storage rule
+    (:func:`~.op_classes.hide_command_secrets` with ``p_after_programs``)
+    counts it (:func:`_join_hidden_item`).
     """
     lists = {key: node[key] for key in _COMMAND_LISTS if isinstance(node.get(key), list)}
-    hidden = _hide_command_secrets([part for parts in lists.values() for part in parts])
+    line = [part for parts in lists.values() for part in parts]
+    hidden = hide_command_secrets(line)
+    if apply_card:
+        storage = hide_command_secrets(line, p_after_programs=True)
+        hidden = [_join_hidden_item(*item) for item in zip(line, hidden, storage, strict=True)]
     out: dict[str, list[Any]] = {}
     start = 0
     for key, parts in lists.items():
@@ -511,20 +313,37 @@ def _hide_command_line(node: dict[str, Any]) -> dict[str, list[Any]]:
     return out
 
 
-#: Fields of a Secret whose values are hidden; the key names stay.
-_SECRET_VALUE_FIELDS = ("data", "stringData")
-
-
 def _hide_secret_values(secret: dict[str, Any]) -> dict[str, Any]:
-    """Copy a ``kind: Secret`` dict with every ``data`` / ``stringData`` value hidden."""
+    """Copy a ``kind: Secret`` dict with every value of its value fields hidden.
+
+    The fields are :data:`~.op_classes.SECRET_VALUE_FIELDS`, the same ones
+    the check of the stored params reads (``data``, ``stringData`` and
+    ``binaryData``); the key names stay.
+    """
     out = dict(secret)
-    for field in _SECRET_VALUE_FIELDS:
+    for field in SECRET_VALUE_FIELDS:
         if field in out:
             value = out[field]
             out[field] = (
                 {str(key): _HIDDEN for key in value} if isinstance(value, dict) else _HIDDEN
             )
     return out
+
+
+def _is_secret_scalar(key: Any, item: Any, *, secret_pair: bool) -> bool:
+    """True for a value that is not a text, a map or a list, under a secret name.
+
+    YAML reads an unquoted ``password: 123456`` as a number and
+    ``password: yes`` as a yes/no value. A secret name is a key the name rule marks
+    (:func:`~meho_backplane.broadcast.events.is_secret_param_name`), or the
+    ``value`` of a ``{name, value}`` pair whose name it marks
+    (*secret_pair*). A field of :data:`~.op_classes.PLAIN_SETTINGS` keeps its value.
+    """
+    if item is None or isinstance(item, str | dict | list) or not isinstance(key, str):
+        return False
+    if key in PLAIN_SETTINGS:
+        return False
+    return is_secret_param_name(key) or (secret_pair and key == "value")
 
 
 def _hide_values(node: Any, *, hide_commands: bool = True) -> Any:
@@ -539,17 +358,23 @@ def _hide_values(node: Any, *, hide_commands: bool = True) -> Any:
       secret values on them are hidden, with ``command`` and ``args`` read
       as one command line (:func:`_hide_command_line`).
     * Every dict with ``kind: Secret`` keeps only the key names of its
-      ``data`` and ``stringData``. This catches a Secret nested in another
+      ``data``, ``stringData`` and ``binaryData``. This catches a Secret nested in another
       object, not only a top-level Secret document.
     * The last-applied annotation is hidden in every ``annotations`` map,
       so a pod template's copy is caught too.
+    * A number or a yes/no value under a secret name is hidden
+      (:func:`_is_secret_scalar`). The shared redaction that runs after
+      this hides a text under a secret name, but keeps such a value.
     """
     if isinstance(node, dict):
         out: dict[str, Any] = {}
         command_line = {} if hide_commands else _hide_command_line(node)
+        secret_pair = is_secret_name_value_pair(node)
         for key, item in node.items():
             if key in command_line:
                 out[key] = command_line[key]
+            elif _is_secret_scalar(key, item, secret_pair=secret_pair):
+                out[key] = _HIDDEN
             elif key in _NAME_VALUE_LISTS and isinstance(item, list):
                 out[key] = [
                     _hide_values({**entry, "value": _HIDDEN}, hide_commands=hide_commands)
@@ -601,7 +426,129 @@ def _entry_bytes(entry: dict[str, Any]) -> int:
     each entry adds a ``, `` separator, and the ``[`` and ``]`` of the list
     take the place of the separator the last entry does not need.
     """
-    return len(json.dumps(entry, default=str).encode("utf-8")) + 2
+    return len(json.dumps(entry).encode("utf-8")) + 2
+
+
+#: The text of a number YAML reads as not a number or as endless.
+_NOT_FINITE = {"nan": ".nan", "inf": ".inf", "-inf": "-.inf"}
+
+
+def _plain_scalar(value: Any) -> Any:
+    """*value* as a value the database can store as JSON.
+
+    YAML reads an unquoted date or time as a date object, ``.nan`` and
+    ``.inf`` as numbers that JSON cannot hold, and ``!!binary`` as bytes.
+    A date or time becomes its ISO text, as the client sends it; such a
+    number becomes its YAML text; bytes become their base64 text, as the
+    manifest has them. A null character in a text (``"\\0"`` in YAML)
+    becomes the two characters ``\\0``, as the database cannot store it.
+    Other text, a whole number, a finite number, a yes/no value and
+    ``None`` stay; any other value becomes its text.
+    """
+    if isinstance(value, str):
+        return value.replace("\x00", "\\0")
+    if value is None or isinstance(value, bool | int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else _NOT_FINITE[str(value)]
+    if isinstance(value, datetime.date):
+        return value.isoformat()
+    if isinstance(value, bytes):
+        return base64.b64encode(value).decode("ascii")
+    return str(value)
+
+
+def _plain(node: Any, done: dict[int, Any]) -> Any:
+    """A copy of *node* with each key and value made plain (:func:`_plain_scalar`).
+
+    A YAML alias names one object many times, or names an object inside
+    itself: *done* holds the copy of each dict and list already made, so
+    the copy keeps the same sharing and a loop ends.
+    """
+    if isinstance(node, dict):
+        if id(node) not in done:
+            out: dict[Any, Any] = {}
+            done[id(node)] = out
+            for key, item in node.items():
+                out[_plain_scalar(key)] = _plain(item, done)
+        return done[id(node)]
+    if isinstance(node, list):
+        if id(node) not in done:
+            items: list[Any] = []
+            done[id(node)] = items
+            items.extend(_plain(item, done) for item in node)
+        return done[id(node)]
+    return _plain_scalar(node)
+
+
+def card_documents(manifest: str) -> list[dict[str, Any]]:
+    """The documents of *manifest* for the approval card, each value made plain.
+
+    Every value is plain before anything is hidden or measured
+    (:func:`_plain`). So a date or a ``.nan`` is hidden as text by each
+    filter, and the stored request holds only values the database accepts.
+    """
+    done: dict[int, Any] = {}
+    return [_plain(doc, done) for doc in _parse_manifest(manifest)]
+
+
+def plain_copy(node: Any) -> Any:
+    """A copy of *node* that the database can store, each value made plain (:func:`_plain`)."""
+    return _plain(node, {})
+
+
+def _identity_texts(doc: Any) -> list[Any]:
+    """``apiVersion``, ``kind``, ``metadata.namespace`` and ``metadata.name`` of *doc*."""
+    if not isinstance(doc, dict):
+        return [None] * 4
+    metadata = doc.get("metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
+    return [doc.get("apiVersion"), doc.get("kind"), metadata.get("namespace"), metadata.get("name")]
+
+
+def names_as_on_card(manifest: str, message: str, *, redact: ManifestRedactor) -> str:
+    """*message* with each object of *manifest* named as the card names it.
+
+    The error of a failed dry run names the object it stopped at, with the
+    text of the manifest (:func:`~.ops_write_dangerous.error_subject`). The
+    card shows the ``apiVersion``, ``kind``, namespace and name of each
+    document after the card's own steps (:func:`card_documents`) and
+    *redact*: a redaction rule for a field path such as
+    ``manifest.*.metadata.name`` hides a name there. So in *message* each
+    object label is replaced by the label of the shown document, and each
+    of these texts that the card shows in another form by that form (a
+    message of the API server can name the object too), where no letter or
+    digit touches it. The longest text wins where two start at one place.
+    The HTTP status (``(HTTP 404 Not Found)``) stays as it is.
+    """
+    raw_docs = _parse_manifest(manifest)
+    shown_docs = redact(card_documents(manifest))
+    swaps: dict[str, str] = {}
+    for raw, shown in zip(raw_docs, shown_docs, strict=False):
+        for raw_text, shown_text in zip(_identity_texts(raw), _identity_texts(shown), strict=True):
+            if isinstance(raw_text, str) and raw_text and raw_text != shown_text:
+                swaps.setdefault(raw_text, _HIDDEN if shown_text is None else str(shown_text))
+    for raw, shown in zip(raw_docs, shown_docs, strict=False):
+        swaps[error_subject(raw)] = error_subject(shown)
+    changed = sorted((text for text, to in swaps.items() if text != to), key=len, reverse=True)
+    if not changed:
+        return message
+    # One pass, so a replaced text is not replaced again. A text is replaced
+    # only where no letter or digit touches it, so a name ``4`` stays out of
+    # ``8443``. The HTTP status of the error stays as it is.
+    pattern = re.compile(
+        "(?<![A-Za-z0-9])(?:" + "|".join(re.escape(text) for text in changed) + ")(?![A-Za-z0-9])"
+    )
+    parts = _HTTP_STATUS.split(message)
+    return "".join(
+        part if index % 2 else pattern.sub(lambda match: swaps[match.group(0)], part)
+        for index, part in enumerate(parts)
+    )
+
+
+#: The HTTP status of a refused apply (``(HTTP 404 Not Found)``, from
+#: ``ops_write_dangerous._reject``). :func:`names_as_on_card` keeps it.
+_HTTP_STATUS = re.compile(r"(\(HTTP [0-9]{3}(?: [A-Za-z][A-Za-z -]*)?\))")
 
 
 def apply_manifest_echo(manifest: str, *, redact: ManifestRedactor) -> list[dict[str, Any]]:
@@ -618,7 +565,7 @@ def apply_manifest_echo(manifest: str, *, redact: ManifestRedactor) -> list[dict
     keeps only its identity, and once not even an identity fits, one last
     entry counts the documents left out.
     """
-    docs = redact([_hide_values(doc) for doc in _parse_manifest(manifest)])
+    docs = redact([_hide_values(doc) for doc in card_documents(manifest)])
     # Room is kept for the closing summary while documents may still follow,
     # so the whole echo stays within the budget, summary included.
     summary_bytes = _entry_bytes(_omitted_summary(len(docs)))
@@ -663,11 +610,310 @@ def apply_subject(applied: Any) -> str | None:
     return f"{shown} and {rest} more" if rest > 0 else shown
 
 
+#: The container lists of a pod spec, in the order Kubernetes starts them.
+_CONTAINER_LISTS = ("initContainers", "containers", "ephemeralContainers")
+
+#: The key of the ``k8s.apply`` preview that names what each pod runs. Only a
+#: person reads it (:func:`apply_run_commands`).
+RUN_COMMANDS_KEY = "run_commands"
+
+
+def _object_label(doc: dict[str, Any]) -> str:
+    """``<Kind>/<namespace>/<name>`` of a manifest document; parts it lacks are left out."""
+    raw_metadata = doc.get("metadata")
+    metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+    parts = [doc.get("kind"), metadata.get("namespace"), metadata.get("name")]
+    return "/".join(str(part) for part in parts if part)
+
+
+def _runs_a_command(item: dict[str, Any]) -> bool:
+    """True when *item* has a ``command`` or ``args`` list: the echo shows those only by size."""
+    return any(isinstance(item.get(key), list) for key in _COMMAND_LISTS)
+
+
+def _containers_in(node: Any) -> list[dict[str, Any]]:
+    """Every container dict at any depth of *node*, each one once, in document order.
+
+    A container is an entry of a container list of a pod spec, or any other
+    dict with a ``command`` or ``args`` list, under any field: for example
+    the ``container``, ``script`` or ``steps`` of a custom kind. The ``exec``
+    of a hook or probe of a container is part of that container
+    (:func:`_exec_commands`), not one of its own. A YAML alias can name one
+    object many times or name itself, so each dict and list is walked once.
+    """
+    found: list[dict[str, Any]] = []
+    listed: set[int] = set()
+    walked: set[int] = set()
+    stack: list[Any] = [node]
+
+    def add(container: dict[str, Any]) -> None:
+        if id(container) in listed:
+            return
+        listed.add(id(container))
+        found.append(container)
+        listed.update(id(handler["exec"]) for handler in _exec_handlers(container).values())
+
+    while stack:
+        item = stack.pop()
+        if not isinstance(item, dict | list) or id(item) in walked:
+            continue
+        walked.add(id(item))
+        if isinstance(item, list):
+            stack.extend(reversed(item))
+            continue
+        if _runs_a_command(item):
+            add(item)
+        for key in _CONTAINER_LISTS:
+            entries = item.get(key)
+            for entry in entries if isinstance(entries, list) else []:
+                if isinstance(entry, dict):
+                    add(entry)
+        stack.extend(reversed(list(item.values())))
+    return found
+
+
+#: The lifecycle hooks and the probes of a container that can run a command.
+_EXEC_HOOKS = ("postStart", "preStop")
+_EXEC_PROBES = ("startupProbe", "livenessProbe", "readinessProbe")
+
+
+def _exec_handlers(container: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The hooks and probes of *container* that have an ``exec`` dict, keyed by where they run.
+
+    The keys are ``lifecycle.postStart``, ``lifecycle.preStop`` and the probe
+    names.
+    """
+    lifecycle = container.get("lifecycle")
+    handlers = {
+        f"lifecycle.{hook}": lifecycle.get(hook) if isinstance(lifecycle, dict) else None
+        for hook in _EXEC_HOOKS
+    }
+    handlers.update({probe: container.get(probe) for probe in _EXEC_PROBES})
+    return {
+        where: handler
+        for where, handler in handlers.items()
+        if isinstance(handler, dict) and isinstance(handler.get("exec"), dict)
+    }
+
+
+def _exec_commands(container: dict[str, Any]) -> dict[str, list[Any]]:
+    """The commands the hooks and probes of *container* run, keyed by where they run.
+
+    Secret values are hidden. A hook or probe without an ``exec`` command is
+    left out.
+    """
+    commands = {
+        where: _hide_command_line(handler["exec"], apply_card=True).get("command")
+        for where, handler in _exec_handlers(container).items()
+    }
+    return {where: command for where, command in commands.items() if command is not None}
+
+
+def _run_command_entry(label: str, container: dict[str, Any]) -> dict[str, Any]:
+    """What one container runs: its image, its command line and the commands of
+    its hooks and probes, secret values hidden."""
+    entry: dict[str, Any] = {"object": label, "container": container.get("name")}
+    if "image" in container:
+        entry["image"] = container.get("image")
+    entry.update(_hide_command_line(container, apply_card=True))
+    exec_commands = _exec_commands(container)
+    if exec_commands:
+        entry["exec_commands"] = exec_commands
+    return entry
+
+
+#: The keys of a :func:`apply_run_commands` entry that hold what it runs.
+_RUN_KEYS = ("command", "args", "exec_commands")
+
+
+def _command_text(entry: dict[str, Any]) -> str:
+    """What *entry* runs as one text: its command line and its hook and probe commands."""
+    parts = [f"{key}: {json.dumps(entry[key])}" for key in ("command", "args") if key in entry]
+    exec_commands = entry.get("exec_commands")
+    if isinstance(exec_commands, dict):
+        parts.extend(f"{where}: {json.dumps(cmd)}" for where, cmd in exec_commands.items())
+    return "; ".join(parts)
+
+
+def _name_only(entry: dict[str, Any], text: str) -> dict[str, Any]:
+    """*entry* without what it runs: the object, the container, the image and the ``cut`` note."""
+    cut = {key: value for key, value in entry.items() if key not in _RUN_KEYS}
+    cut["cut"] = (
+        f"what this container runs is {len(text.encode('utf-8'))} bytes; the card shows "
+        f"only its start, as the list keeps at most {MANIFEST_ECHO_MAX_BYTES} bytes"
+    )
+    cut["command_cut"] = ""
+    return cut
+
+
+def _cut_entry(entry: dict[str, Any], room: int) -> dict[str, Any] | None:
+    """*entry* with what it runs cut to fit in *room* bytes, or ``None`` when it cannot fit.
+
+    The object, the container and the image stay. What it runs becomes
+    one text (:func:`_command_text`) in ``command_cut``, cut at the end,
+    and ``cut`` says so.
+    """
+    text = _command_text(entry)
+    cut = _name_only(entry, text)
+    if _entry_bytes(cut) > room:
+        return None
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        cut["command_cut"] = text[:middle]
+        if _entry_bytes(cut) <= room:
+            low = middle
+        else:
+            high = middle - 1
+    cut["command_cut"] = text[:low]
+    return cut
+
+
+def _omitted_containers(count: int) -> dict[str, Any]:
+    """The closing entry that counts the containers the list has no room for."""
+    return {
+        "omitted_containers": count,
+        "echo_omitted": f"{count} more container(s) not shown; the list keeps "
+        f"at most {MANIFEST_ECHO_MAX_BYTES} bytes",
+    }
+
+
+def apply_run_commands(manifest: str, *, redact: ManifestRedactor) -> list[dict[str, Any]]:
+    """What each container of a ``k8s.apply`` manifest runs, safe to show a person.
+
+    One entry per container, at any depth of each document
+    (:func:`_containers_in`): the init, main and ephemeral containers of a
+    pod spec, and every other dict with a ``command`` or ``args`` list, so
+    each command line the echo shows only by size is named here. Each entry
+    has the object (named as the card shows the document), the container
+    name, the image, the
+    ``command`` and ``args``, and in ``exec_commands`` the ``exec`` command of
+    each lifecycle hook and probe (:func:`_exec_commands`). A value is hidden
+    when the Job previews hide it or the storage rule counts it
+    (:func:`_hide_command_line` with ``apply_card``). Then *redact*, the shared
+    params redaction, runs over the entries. An empty list when
+    no document runs a container.
+
+    The entries count toward :data:`MANIFEST_ECHO_MAX_BYTES`. Room is kept
+    for the name of every later container, so an entry that is too large
+    is cut (:func:`_cut_entry`) and the next ones are still named.
+    Only when the names alone do not fit does one closing entry count the
+    containers left out.
+
+    The ``manifest`` echo of the same preview shows only the size of each
+    command line. This list is for the person who approves: an agent never
+    reads it (:func:`_register_kubernetes_write_preview_builders`).
+    """
+    docs = card_documents(manifest)
+    # Each label is built from the document as the card shows it, after
+    # *redact*: a rule for a field path such as ``manifest.*.metadata.name``
+    # hides the name in the label too.
+    labels = [_object_label(doc) for doc in redact(docs)] if docs else []
+    if len(labels) != len(docs):
+        labels = [_HIDDEN] * len(docs)
+    entries = [
+        _run_command_entry(label, container)
+        for doc, label in zip(docs, labels, strict=True)
+        for container in _containers_in(doc)
+    ]
+    redacted = redact(entries) if entries else []
+    # The least room each entry needs: whole, or cut down to its name.
+    least = [
+        min(_entry_bytes(entry), _entry_bytes(_name_only(entry, _command_text(entry))))
+        for entry in redacted
+    ]
+    later_least = [0] * (len(least) + 1)
+    for index in range(len(least) - 1, -1, -1):
+        later_least[index] = later_least[index + 1] + least[index]
+    if later_least[0] > MANIFEST_ECHO_MAX_BYTES:
+        # The names do not all fit: keep room for the closing count instead.
+        closing = _entry_bytes(_omitted_containers(len(redacted)))
+        later_least = [closing] * len(redacted) + [0]
+    shown: list[dict[str, Any]] = []
+    used = 0
+    for index, entry in enumerate(redacted):
+        room = MANIFEST_ECHO_MAX_BYTES - used - later_least[index + 1]
+        fitted = entry if _entry_bytes(entry) <= room else _cut_entry(entry, room)
+        if fitted is None:
+            shown.append(_omitted_containers(len(redacted) - index))
+            break
+        shown.append(fitted)
+        used += _entry_bytes(fitted)
+    return shown
+
+
+def _run_commands_shown_to_agents() -> bool:
+    """The ``run_commands`` and ``object_summary`` keys of the preview are for a person only."""
+    return False
+
+
+_APPLY_FORM = (
+    "Send one text with the documents split by `---`. "
+    "Each document has `apiVersion`, `kind` and `metadata.name`"
+)
+
+
+async def _apply_park_check(ctx: PreviewContext) -> str | None:
+    """Refuse a ``k8s.apply`` manifest that the run cannot parse, before the wait.
+
+    Runs the same :func:`_parse_manifest` the run uses, on the text only:
+    nothing goes to the cluster. A manifest that passes here passes the
+    parse step of the run. The reason names the document by its number,
+    counted from 1, and shows only an ``apiVersion`` and ``kind`` of the
+    shape Kubernetes allows; it never repeats another value of the
+    manifest or a YAML error text. The form the caller must send always
+    fits in the reason. A param that is not a text is left to the params
+    check.
+    """
+    manifest = ctx.params.get("manifest")
+    if not isinstance(manifest, str):
+        return None
+    try:
+        _parse_manifest(manifest)
+    except ApplyManifestError as exc:
+        return exc.text(tail=f". {_APPLY_FORM}")
+    return None
+
+
+def _apply_size_check(params: dict[str, Any]) -> dict[str, Any] | None:
+    """Params check of ``k8s.apply``: refuse a manifest over the written-out size limit.
+
+    It also refuses a document with a list or a mapping with a tag other than its own.
+
+    Runs on every call and every preview, before the policy gate, so the
+    call never waits and nothing is sent or stored. Reads only the YAML
+    structure of the text (:func:`manifest_size_problem`): no document is
+    built, so no alias or merge key is written out. A param that is not a
+    text is left to the schema check; any other problem of the manifest
+    is left to :func:`_apply_park_check` and the run.
+    """
+    manifest = params.get("manifest")
+    if not isinstance(manifest, str):
+        return None
+    problem = manifest_size_problem(manifest)
+    if problem is None:
+        return None
+    return params_problem(
+        "manifest",
+        f"all documents together at most {WRITTEN_OUT_LIMIT} characters as JSON "
+        "with their YAML aliases written out, and no list or mapping with a tag "
+        "other than !!seq or !!map",
+        problem.text(),
+    )
+
+
 def _register_kubernetes_write_preview_builders() -> None:
     """Wire the Secret, Job create and CronJob run previews. Called at import time."""
     register_preview_builder("k8s.secret.create", _secret_create_preview)
     register_preview_builder("k8s.job.create", _job_create_preview)
     register_preview_builder("k8s.cronjob.run", _cronjob_run_preview)
+    register_park_check("k8s.apply", _apply_park_check)
+    register_params_check("k8s.apply", _apply_size_check)
+    register_person_only_preview_keys(
+        "k8s.apply",
+        _run_commands_shown_to_agents,
+        frozenset({RUN_COMMANDS_KEY, OBJECT_SUMMARY_KEY}),
+    )
 
 
 _register_kubernetes_write_preview_builders()

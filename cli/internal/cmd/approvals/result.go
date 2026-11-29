@@ -17,6 +17,7 @@ import (
 	"github.com/evoila/meho/cli/internal/api"
 	"github.com/evoila/meho/cli/internal/backplane"
 	"github.com/evoila/meho/cli/internal/cmd/operation"
+	"github.com/evoila/meho/cli/internal/dispatch"
 	"github.com/evoila/meho/cli/internal/output"
 )
 
@@ -162,14 +163,14 @@ func decodeRunResult(v *api.ApprovalResultView) (*operation.CallResult, error) {
 
 func printResult(w io.Writer, idArg string, v *api.ApprovalResultView, run *operation.CallResult) {
 	if run == nil {
-		fmt.Fprintf(w, "approval_request %s → %s\n", idArg, string(v.Status))
+		fmt.Fprintf(w, "approval_request %s → %s\n", idArg, output.SafeText(string(v.Status)))
 		fmt.Fprintln(w, noResultMessage(v))
 		return
 	}
 	operation.PrintCallResult(w, "Run:", run.OpID, run)
 	// A delivery=partial result already names the result-query command.
 	partial := run.Delivery != nil && *run.Delivery == "partial"
-	if id := operation.ResultHandleID(run.Handle); id != "" && !partial {
+	if id := dispatch.ResultHandleID(run.Handle); id != "" && !partial {
 		fmt.Fprintf(w, "read the full result with `meho operation result-query %s`.\n", id)
 	}
 }
@@ -186,7 +187,7 @@ func noResultMessage(v *api.ApprovalResultView) string {
 	case api.ApprovalRequestStatusRejected:
 		return "No output: the request was rejected, so the operation did not run."
 	case api.ApprovalRequestStatusExpired:
-		return "No output: the request expired before anyone decided, so the operation did not run."
+		return "No output: the request expired and the operation did not run."
 	case api.ApprovalRequestStatusWithdrawn:
 		return "No output: the sender withdrew the request, so the operation did not run."
 	default:

@@ -76,6 +76,10 @@ _log = structlog.get_logger(__name__)
 #: envelope (either an ``OperationResult`` or its ``model_dump`` dict).
 _DispatchCoro = Callable[[], Awaitable[Any]]
 
+#: Runs the background dispatch it is given and returns its answer. Lets a
+#: caller see the end of a background call (the operation pick records use it).
+DispatchWrapper = Callable[[Callable[[], Awaitable[dict[str, Any]]]], Awaitable[dict[str, Any]]]
+
 #: Upper limit for a run check that waits (#5264). It stays below the
 #: usual 60-second read limit of HTTP proxies, so a waiting check is not
 #: cut off on its way back to the caller.
@@ -163,7 +167,13 @@ class OperationRunService:
 
     # -- submit -----------------------------------------------------------
 
-    async def submit_call(self, operator: Operator, arguments: dict[str, Any]) -> uuid.UUID:
+    async def submit_call(
+        self,
+        operator: Operator,
+        arguments: dict[str, Any],
+        *,
+        wrap: DispatchWrapper | None = None,
+    ) -> uuid.UUID:
         """Create a durable run for an async ``/operations/call`` and launch it.
 
         Persists a ``pending`` row (origin ``direct``) with a lease claimed
@@ -175,7 +185,15 @@ class OperationRunService:
         "op_id", "target"?, "params"?, "work_ref"?}``. Only a ``params_hash``
         is persisted, never the raw params (the run never resumes, and a
         params blob would be a new secret surface).
+
+        ``wrap``, when given, runs the dispatch in the background task, so
+        the caller can act when the call ends.
+
+        The run keeps the MCP tool profile of the caller when that profile
+        has a connector list (#6099), so only a session of the same profile
+        reads it over MCP.
         """
+        from meho_backplane.connectors.result_handle_store import result_profile_scope
         from meho_backplane.operations._validate import compute_audit_params_hash
         from meho_backplane.operations.meta_tools import call_operation
 
@@ -194,12 +212,17 @@ class OperationRunService:
             target_name=_target_name(arguments.get("target")),
             params_hash=params_hash,
             approval_request_id=None,
+            mcp_profile=result_profile_scope(operator.mcp_tool_profile),
         )
+
+        def dispatch() -> Awaitable[dict[str, Any]]:
+            return call_operation(operator, arguments)
+
         self._launch(
             run_id,
             op_id=op_id,
             owner=owner,
-            coro_factory=lambda: call_operation(operator, arguments),
+            coro_factory=dispatch if wrap is None else lambda: wrap(dispatch),
         )
         return run_id
 
@@ -217,7 +240,7 @@ class OperationRunService:
         promptly with the handle instead of blocking for the resumed op's
         full duration. The resumed dispatch runs through the shared
         :func:`~meho_backplane.operations.approval_queue.resume_dispatch_after_approval`
-        (same policy bypass, same exactly-one-resumer claim, same audit) so
+        (same approved-run checks, same exactly-one-resumer claim, same audit) so
         the async path preserves every guarantee the inline path has.
 
         *request* is a (detached) row; ``expire_on_commit=False`` on the
@@ -265,6 +288,7 @@ class OperationRunService:
         target_name: str | None,
         params_hash: str | None,
         approval_request_id: uuid.UUID | None,
+        mcp_profile: str | None = None,
     ) -> uuid.UUID:
         """Insert a ``pending`` row + claim this worker's lease; commit; return id."""
         settings = get_settings()
@@ -280,6 +304,7 @@ class OperationRunService:
                 target_name=target_name,
                 params_hash=params_hash,
                 approval_request_id=approval_request_id,
+                mcp_profile=mcp_profile,
             )
             await run_lifecycle.claim_lease(
                 session,
@@ -541,9 +566,12 @@ class OperationRunService:
         :func:`~meho_backplane.operations.operation_run.cancel_run` service
         path. Tenant isolation is enforced here first (a cross-tenant /
         unknown handle raises ``OperationRunNotFoundError`` -> 404), matching
-        :meth:`poll`. The in-flight task is not torn down synchronously: it
-        loses its lease on the next heartbeat and its result is discarded
-        when it finalises against the now-terminal row (best-effort cancel).
+        :meth:`poll`. Only the run's owner, or a person with the
+        ``tenant_admin`` role or a platform admin in the tenant, may stop it
+        (``OperationRunNotOwnedCancellationError`` -> 403); the run goes on.
+        The in-flight task is not torn down synchronously: it loses its
+        lease on the next heartbeat and its result is discarded when it
+        finalises against the now-terminal row (best-effort cancel).
         """
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:

@@ -4,7 +4,7 @@
 """RBAC-split tests for the two authenticated health routes.
 
 The /health surface is split into two routes with different privilege
-requirements (least-privilege hardening, meho-internal#159):
+requirements (least-privilege hardening):
 
 * ``GET /api/v1/health`` — the federation-proof deep check. Every call
   federates a live per-operator Vault credential and reads a KV v2
@@ -35,6 +35,7 @@ needed.
 from __future__ import annotations
 
 import inspect
+import re
 from collections.abc import Iterator
 from unittest.mock import AsyncMock
 
@@ -126,7 +127,7 @@ def test_read_only_health_returns_403_before_any_vault_federation(
 ) -> None:
     """A ``read_only`` caller gets 403 and Vault is never approached.
 
-    The acceptance criterion of meho-internal#159: the RBAC gate must
+    The acceptance criterion: the RBAC gate must
     fire *before* ``_probe_vault_federation`` / the ``vault.kv.read``
     dispatch, so no per-operator Vault credential is federated and no
     secret is read on behalf of the lowest-trust role.
@@ -182,7 +183,12 @@ def test_operator_rank_health_reaches_federation_probe(
         "tenant_role": role,
         "tenants": [],
     }
-    assert body["vault"] == {"reachable": True, "read_ok": True, "detail": "version=7"}
+    assert body["vault"] == {
+        "reachable": True,
+        "read_ok": True,
+        "detail": "version=7",
+        "checked": True,
+    }
     head = ScriptDirectory.from_config(alembic_config()).get_current_head()
     assert body["db"] == {
         "migrated": True,
@@ -222,7 +228,12 @@ def test_read_only_liveness_returns_200_without_vault_touch(
 
     assert response.status_code == 200
     head = ScriptDirectory.from_config(alembic_config()).get_current_head()
-    assert response.json() == {
+    body = response.json()
+    # #5504: the server's time in UTC rides here too (a clock read, no
+    # Vault). Its value moves, so it is checked apart from the rest.
+    server_time = body.pop("server_time")
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", server_time)
+    assert body == {
         "operator": {
             "sub": "op-monitor",
             "name": "Monitor",

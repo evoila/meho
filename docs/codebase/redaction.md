@@ -11,8 +11,9 @@ slices:
   library.
 * The connector-boundary wiring
   ([#1071](https://github.com/evoila/meho/issues/1071)): the
-  middleware that sits in `dispatcher._reduce_or_error` and runs
-  capture-raw → audit-raw → redact → reduce on every dispatch.
+  middleware that `dispatcher._execute_and_audit_inner` calls before the
+  reducer (`_reduce_or_error`) and that runs capture-raw → audit-raw →
+  redact → reduce on every dispatch.
 * The round-trip CI gate + shadow mode
   ([#1073](https://github.com/evoila/meho/issues/1073)): fixture-pair
   enforcement of policy correctness in CI, plus a policy-level
@@ -37,8 +38,10 @@ known to the engine, e.g. `bearer_token`, `kubeconfig`, `uuid`) to an
 **action** (`redact` / `mask` / `hash`) and optionally a **scope**
 (connector_id, tenant, op) limiting which calls the rule fires on.
 
-The **engine** walks a nested dict / list / str payload, applies the
-rules in policy order, and returns:
+The **engine** walks a nested dict / list / str payload one time. At
+each string leaf (or list of rows) it runs the rules in policy order,
+each rule on the output of the rule before. So each node is visited
+once, however many rules the policy has. The engine returns:
 
 - `redacted` — same *nesting* as the input, but normalised to
   JSON-shaped containers: `Mapping` subtypes (e.g. `OrderedDict`,
@@ -57,7 +60,8 @@ rules in policy order, and returns:
   secrets in every row costs about the same as its rows one by one.
 - `manifest` — a tuple of `RedactionManifestEntry` records, one per
   rule firing per leaf, carrying `rule`, `pattern`, `action`,
-  `count`, `span`, `reason`, and `path`. C1-b will persist this
+  `count`, `span`, `reason`, and `path`. The entries of the first
+  rule come first, then those of the next rule, each in walk order. C1-b will persist this
   verbatim into the audit row.
 
 The engine is **pure and side-effect-free**: no I/O, no logging, no
@@ -82,6 +86,7 @@ All types are Pydantic v2 frozen models, defined in
 | `SecretFinder` | `patterns.py` | A named pattern written as code: `secret_spans(text)` returns the spans to replace. `patterns.secret_spans(pattern, text)` gives the spans of any named pattern, regex or finder |
 | `BindKeySecretFinder` | `bind_secret.py` | The `bind_key_secret` finder: reads BIND comments and quoted strings the way BIND does |
 | `UrlSecretFinder` | `url_secret.py` | The `url_secret` finder: reports the user part and the secret query values of each URL in a text |
+| `hide_command_text` / `hide_shell_script` | `command_line.py` | Hide secret values on a command line or in a shell script, word by word (`PGPASSWORD=...`, `--password x`, `curl -u user:...`). Used by the `k8s.job.create` / `k8s.cronjob.run` and `linux.script.run` approval previews. In a script, `-p` is a secret flag only for `sshpass`, `mysql*`, `mariadb*`, `mongo*` and a command with the word `login` (`docker login`) |
 
 `PATTERN_NAMES` (`patterns.py`) is the source of truth for the named
 catalogue; the policy schema validates `rule.pattern` against it at
@@ -105,13 +110,15 @@ parse time.
                                         connector_id, tenant, op)
                                           |
                                           v
-                              for each rule, in policy order:
-                                   1. scope.matches(...) — skip if no
-                                   2. walk dict/list/str leaves
-                                   3. at each str leaf:
-                                         pat.finditer(leaf)
-                                         pat.sub(replacement, leaf)
-                                         append RedactionManifestEntry
+                              1. keep the rules whose
+                                 scope.matches(...)
+                              2. walk dict/list/str leaves once
+                              3. at each str leaf, for each rule
+                                 in policy order:
+                                    pat.finditer(leaf)
+                                    pat.sub(replacement, leaf)
+                                    append RedactionManifestEntry
+                                    to the rule's own list
                                           |
                                           v
                               RedactionResult(redacted, manifest)
@@ -131,7 +138,8 @@ production traffic cannot reach that branch.
 | `authorization_header` | `Authorization: Bearer ...` / `Basic ...` header lines |
 | `bearer_token` | Bare `Bearer <opaque>` outside an Authorization header |
 | `jwt` | `ey<base64url>.<base64url>.<base64url>` three-segment tokens |
-| `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match |
+| `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match. A line whose first word (after spaces, any case) is `bindpw` or `rootpw` matches too, with no `=` or `:`: the nslcd and slapd configs write the label, a space and the value. The rest of that line is the value and is hidden whole; the label later in a line does not match |
+| `vendor_token` | A vendor access token with a clear prefix (in the default policy and in the flight recorder policy), alone or inside a sentence, with no label needed: GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, and `github_pat_` + 22 letters or digits + `_` + 59 letters or digits), cloud access key ids (`AKIA` / `ASIA` and 16 capitals or digits), chat tokens (`xox` + one letter + `-`, then a number, up to three more numbers and a last part of 20 to 255 letters or digits, all joined by `-`; the same after `xoxe.`; and the cookie `xoxd-` + 40 to 1000 letters, digits or `%` codes; every repeat has an upper bound) and payment secret keys (`sk_live_`, `rk_live_`). A text with no clear prefix (a long hex text, plain base64, three random parts with two dots) is hidden only after a secret-like label or under a secret-named key: a long hex text is also a commit id or a checksum, and results show those whole. Runs after `api_key` in the default policy, so a `token=ghp_...` pair keeps the `api_key` label |
 | `pem_private_key` | A PEM private key block, from the `BEGIN ... PRIVATE KEY` line to the matching `END` line (or to the end of the text when the `END` line is missing). Public keys and certificates do not match. Runs before `api_key` in the default policy, so a `private_key=-----BEGIN ...` pair loses the whole block |
 | `kubeconfig` | YAML kubeconfig blobs (`apiVersion: v1` + `kind: Config`) |
 | `password_hash` | A crypt(3) password hash as in `/etc/shadow`: `$1$`, `$2a$`/`$2b$`/`$2x$`/`$2y$`, `$5$`, `$6$`, `$7$`, `$y$`, `$gy$`, `$sha1$`, `$argon2id$`/`$argon2i$`/`$argon2d$`. The match stops at `:`, so the other `/etc/shadow` columns stay readable |
@@ -145,12 +153,18 @@ production traffic cannot reach that branch.
 
 The `api_key` rule skips a value that already is a complete
 `[REDACTED:...]` placeholder (`password: [REDACTED:param_name]`), so an
-earlier pass (the engine itself, or the shared API file check of
-`connectors-shared-api-file-secrets.md`) is not redacted a second time
-and loses its label. Only a complete placeholder is skipped: a name
+earlier pass (the engine itself, or a connector's own scrub) is not
+redacted a second time and loses its label. Only a complete placeholder is skipped: a name
 between `[REDACTED:` and `]`, and the value ends there. A value that
 only starts like one (`[REDACTED:made-up`) or goes on after the `]`
 (`[REDACTED:x]made-up`) is redacted whole.
+
+The `api_key` rule also skips a value made only of mask characters:
+`*`, `•`, `●` and `·` (`patterns.py::MASK_CHARS`). A tool that reads a
+password prints one of them for each key, and that is not a secret. A
+value that goes on after the masks (`****abc123`) is redacted whole.
+The upload check of the session store uses the same characters, so such
+a value does not send an upload to quarantine.
 
 The secret-*value* part of `authorization_header`, `bearer_token`,
 and `api_key` consumes any non-whitespace, non-quote byte
@@ -162,13 +176,14 @@ matched only partially (tail leaked) or not at all (whole value
 leaked). The labelled-context requirement, not the value alphabet, is
 what keeps opaque IDs (Git SHAs, build hashes) from false-positiving.
 
-The engine replaces the whole match of a regex pattern. One named
-pattern, `bind_key_secret`, is code instead of a regex: a
+The engine replaces the whole match of a regex pattern. Two named
+patterns, `bind_key_secret` and `url_secret`, are code instead of a regex: a
 `SecretFinder` (`patterns.py`) with one method, `secret_spans(text)`,
 that returns the `(start, end)` of every secret. The engine replaces
 only those spans and reports the first one in the manifest, so the
 `secret` keyword and any BIND comments around the value stay readable.
-`bind_secret.py` holds the finder. It keeps every scan linear: a
+`bind_secret.py` holds the BIND finder and `url_secret.py` the URL finder
+(`UrlSecretFinder`). The BIND finder keeps every scan linear: a
 comment or quote that never closes is looked for once, so a payload
 full of `/*` or `"` cannot keep the middleware busy.
 
@@ -193,6 +208,39 @@ cannot survive truncation as an unmatchable cleartext fragment.
 Since #5031 the same sanitizer first replaces the value of each quoted
 secret-named pair in the text (see "Errors, diagnostics and saved test
 captures" below).
+
+## One list of secret shapes
+
+The named patterns above, in the order of the default policy, are MEHO's
+one list of secret shapes. Three places use it:
+
+* the stored result of a call and the parameters on an approval card, through
+  the default policy;
+* the free-text check `contains_secret`, through `secret_shape` in
+  `redaction/secret_shapes.py`. The settings file import, the settings file
+  export and the reason of a policy edit use it.
+
+Each shape has two answers: is it hidden, and is it refused. The approval
+card and the stored result hide every shape of the list. The free-text check
+refuses only a shape that is surely a secret:
+
+* a vendor access token (`vendor_token`);
+* a link that holds a password (`url_secret`, only the `user:password@`
+  part of a link);
+* a full key block: a `BEGIN ... PRIVATE KEY` line and a later `END` line;
+* a JWT whose first part decodes to JSON with an `alg` field;
+* base64 that decodes to a key: a raw key of a usual size, a DER private
+  key, or a text that holds a full key block or such a JWT.
+
+Every other shape of the list is hidden only: it needs a label or a key
+name to be a secret, and normal text can look like it. `REFUSED_PATTERNS`
+in `secret_shapes.py` names the patterns of the list that are refused.
+
+A new shape is a named pattern here, a rule in `policies/default.yaml`, and
+one row of `tests/test_secret_shapes_table.py`. That test checks every shape
+in every place (hidden, and refused or not): alone, inside a sentence, and
+after a secret-like label. It also checks that every rule of the default
+policy has a row.
 
 ## Errors, diagnostics and saved test captures (#5031)
 
@@ -245,9 +293,97 @@ an error body, where a quote sits between the name and the `:`.
 The name rule is the shared `broadcast.events.is_secret_param_name`
 (`password`, `encryptedPassword`, `sessionToken`, `client_secret`,
 `licenseKey`, `psk`, `sharedKey`, `secret_key`, ...), the one the
-broadcast scrub and the approval echo use. The full word list is in
-[connectors-shared-api-file-secrets.md](connectors-shared-api-file-secrets.md#what-counts-as-a-secret-name).
-Numbers, booleans and `null` stay. A value an earlier step already masked
+broadcast scrub and the approval echo use. The full word list:
+
+- anywhere in the name: `password`, `passwords`, `passwd`, `pwd`,
+  `passphrase`, `passphrases` (also written `pass_phrase`), `apikey`,
+  `kubeconfig`;
+- at the end of the name: `secret`, `secrets`, `token`, `credential`,
+  `credentials`, `psk` (the pre-shared key of a VPN session);
+- the pairs `api_key`, `access_key`, `private_key`, `encryption_key`,
+  `license_key`, `licence_key`, `license_keys`, `licence_keys`,
+  `product_key`, `secret_id`, `secret_value`, `secret_data`, `pass_phrase`
+  anywhere in the name;
+- the pairs `secret_key`, `shared_key`, `preshared_key`,
+  `connection_string`, `connection_strings` only at the end of the name
+  (`secret_key_ref` is the name of a Kubernetes Secret and stays plain).
+  `pre_shared_key` ends in `shared_key`, and `license_key` counts
+  anywhere;
+- the device and protocol key pairs `authentication_key` and
+  `privacy_key` (the SNMP keys), `auth_key`, `priv_key`,
+  `community_string`, `community_strings`, `tacacs_key`, `radius_key`,
+  `hmac_key`, `signing_key`, `store_key`, `application_key`,
+  `snmp_community` at the end of the name, or right before a last word
+  `ref` (`auth_key_ref` is hidden; `auth_key_id` and
+  `authentication_key_id` stay plain). The list is
+  `_SECRET_KEY_FINAL_TOKEN_PAIRS`;
+- the pair `shared_secret` anywhere in the name (`shared_secret_ref`);
+- a name in capitals has no word boundary (`AUTHKEY`, `LICENSEKEY`), so a
+  pair written as one word counts too: a final pair as the last word, any
+  other pair as any word;
+- a bare `community` field in an SNMP place
+  (`broadcast.events.is_snmp_community_key`): next to a sibling field
+  whose name has an `snmp` word (`snmp_version`, `snmpPort`), or anywhere
+  under a key with an `snmp` word (`{"snmp": {"community": ...}}`,
+  `{"snmpCommunities": [{"community": ...}]}`). Every walk over data
+  asks it next to the name rule and carries the SNMP place down. The text
+  step sees no parent or sibling, so it hides `snmp_community` but not a
+  bare `community` key;
+- the `value` of a name/value pair named `community`
+  (`[{"name": "community", "value": ...}]`), in data and in text
+  (`broadcast.events.is_secret_pair_name`): such a list gives the pair no
+  SNMP sibling, and a setting named `community` there is the SNMP
+  community;
+- never hidden, whatever the rules say: `primary_key`, `partition_key`,
+  `sort_key`, `key_id`, `public_key` (plain identifiers that end in a key
+  word; the list is `_PLAIN_KEY_NAMES`).
+
+A name whose last word is `ref` has no rule of its own. It follows the
+rules above, so it is hidden when the rest of the name is a secret name
+(`password_ref`, `apiKeyRef`, `private_key_ref`) and stays when it is not
+(`secret_ref`). This change only hides more: every name that the rule
+hid before is still hidden.
+
+The rule is one table test, `test_secret_name_new_fields.py`: each secret
+name in four spellings and with an SNMP prefix, each name that ends in
+`ref` and is hidden (`_SECRET_REF_NAMES`) in four spellings, each plain
+name in four spellings, checked in every place below and in the Keycloak
+scrub. A new name is one new row.
+
+The same rule serves the places that had a list of their own:
+
+- The Keycloak approval previews and its trace
+  (`connectors/keycloak/redaction.py`, `redact_preview_fields` and
+  `redact_trace_fields`) hide the Keycloak field names and every name the
+  shared rule marks (a flag or a number stays).
+  One name is shown on purpose: `passwordPolicy`, the text of the realm's
+  password rules (for example `length(8) and digits(1)`). It holds no
+  password, and the approver needs to read it. `redact_preview_fields`
+  hides it like any other name. Then the realm create card and the realm
+  update card put it back with one shared helper
+  (`connectors/keycloak/ops_write_realm_smtp.py::show_password_policy`):
+  only a text value at the top level of the realm, and only after the
+  value-shape pass checked it for secret-shaped text. A `passwordPolicy`
+  deeper in the realm (for example in an identity provider config) stays
+  hidden. The group, account, SMTP and rights cards do not carry it and
+  still hide it. The trace hides it too.
+- The Keycloak read results (`redact_secret_fields`) hide only the Keycloak
+  field names. The dispatcher hides the shared names in the normal answer
+  and keeps their values, so `reveal_secret: true` still returns them.
+- The secret query names of a link (`redaction/url_secret.py::is_secret_query_name`)
+  are its own last words plus every name the shared rule marks.
+- The pfSense config read (`connectors/pfsense/redaction_names.py`)
+  checks the shared rule first, then its own lists for pfSense element
+  names. It keeps its own lists because pfSense writes many secrets
+  under names that no other place uses (`ipsecpsk`, `ldap_bindpw`).
+- The secret check of an uploaded session file
+  (`session_store/secret_check.py`) sends a file to quarantine when a
+  JSON field, a name/value pair or a quoted pair in text has a name the
+  shared rule marks, and also for its own words in `name=value` text.
+
+Names are read in snake, camel and kebab case.
+Numbers, booleans and `null` stay, except in the trace scrub: there a number
+under a secret name is hidden too, as in the normal answer. A value an earlier step already masked
 (`[REDACTED:...]`, a trace marker, `***`) stays, so its label is kept.
 
 **Where it runs.**
@@ -257,7 +393,7 @@ Numbers, booleans and `null` stay. A value an earlier step already masked
 | Error free text (`operations/_errors.py::_sanitize_free_text`) | the text step, then Tier-1, then the length cap |
 | Every error result (`dispatcher._audit_error_and_return` → `operations/_vendor_text.py::redact_error_result`) | the walk, then Tier-1 (default policy, pinned), over every string and field of `error`, `extras` and `result`; this covers the fields copied straight from the vendor (`validation_errors` of an HTTP 422, `permission_headers` of an HTTP 403), any field a connector adds, and the vendor's answer in `result` of an error a handler returns or of a multi-step operation's error envelope. If redaction fails, the result keeps only `error_code` and a fixed text: `result` and the result handle are dropped and `delivery` is `unavailable`. The audit row and the stored approval result get the cleaned copy. |
 | Multi-step error envelope (`dispatcher._reduce_and_audit_composite_error` → `redact_error_payload`) | the walk, then Tier-1 (default policy, pinned), **before** the reducer stores the full envelope behind a result handle, so the stored rows, the handle's sample rows and the inline summary are all clean. The envelope went through the operator's own policy first, and a shadow-mode policy leaves every secret in place; the cleanup of the inline result runs later and cannot reach the stored copy. The audit row's `raw_payload` gets a fingerprint for every value this cleanup hid (`_protect_secret_values`). If this cleanup fails, the envelope is withheld like a reducer failure (`delivery` is `unavailable`), nothing is stored, and `raw_payload` is one fingerprint of the whole envelope. |
-| Trace bodies and header values (`flight_recorder/_content.py::scrub_content`) | the walk, then the trace's credential-shape policy, for every recorded request and answer body |
+| Trace bodies and header values (`flight_recorder/_content.py::scrub_content`) | the walk (numbers under a secret name hidden too), then the trace's credential-shape policy, for every recorded request and answer body. That policy has the same patterns, in the same order, as the default policy of the normal answer (PEM private keys, password hashes, Ceph keys and BIND key secrets included), so a trace hides at least what the answer hides; `test_flight_recorder_trace_scrub_matches_answer.py` keeps the two lists equal |
 | Params of a waiting approval request (`approval_queue.claim_resume` / `end_run_input`) | the name rule (`scrub_secret_named_values`) over `approval_request.params`, as soon as the run claim is won or the request ends without a run; the row keeps the secret fields only while MEHO still needs them to run the approved call. See [approvals.md](approvals.md#the-params-hash-on-requests-and-audit-rows). |
 
 **The normal result path.** A secret-named field in a normal answer is
@@ -374,7 +510,8 @@ falls through to the packaged **default-safe** policy
 The default-safe policy is the load-bearing guarantee: a connector
 landing without a registered override **still gets credentials
 stripped** (`authorization_header`, `bearer_token`, `jwt`, `api_key`,
-`pem_private_key`, `kubeconfig`, `password_hash`, `ceph_key`, `bind_key_secret`, `url_secret`). Identifier patterns (`uuid` / `ipv4` / `ipv6` / `fqdn`)
+`vendor_token`, `pem_private_key`, `kubeconfig`, `password_hash`, `ceph_key`,
+`bind_key_secret`, `url_secret`). Identifier patterns (`uuid` / `ipv4` / `ipv6` / `fqdn`)
 are deliberately not in the default — most connector responses are
 mostly identifiers, and a global default that redacts them would
 blank operator-facing summaries. Operators wanting them at the global
@@ -391,7 +528,7 @@ policy authoring is a follow-on).
 
 ### Dispatcher integration
 
-`dispatcher._execute_and_audit` calls the middleware once per
+`dispatcher._execute_and_audit_inner` calls the middleware once per
 successful handler return, between "handler returned a raw response"
 and "JSONFlux reducer consumes it":
 
@@ -405,10 +542,10 @@ and "JSONFlux reducer consumes it":
           RedactionMiddlewareResult
             │ raw / redacted / manifest / policy_id
             ▼
-       _reduce_or_error(raw=redacted, raw_payload_for_audit=raw, …)
+       _reduce_and_audit_success → _reduce_or_error(raw=redacted, …)
                    │
                    ▼
-       audit_and_broadcast_safe(
+       audit_safe(
            …,
            raw_payload=redaction.raw,
            redaction_manifest=manifest_to_audit_payload(redaction.manifest),
@@ -454,7 +591,65 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
     numbers included; booleans and `None` stay. The name rule is
     `is_secret_param_name` ("One name rule for secret fields" above); the
     `value` of a name/value pair whose `name` is a secret name is hidden
-    too. The
+    too. The default view also hides secret-named fields inside text
+    values: a JSON or YAML file in a string, such as a ConfigMap entry or
+    the last-applied note of kubectl (`redaction/secret_text.py`: the
+    quoted-pair text step, then a YAML read that replaces each secret value
+    in place; a YAML file inside a JSON note is read too). Two more steps
+    (`redaction/secret_markup.py`) hide what the YAML read does not see:
+    a comment line such as `# dbPassword: ...` in a YAML text (with the
+    comment lines below it whose text after the `#` is indented deeper:
+    a commented-out block value or a value over more lines), every
+    `key: value` line of a text that does not read as YAML (the key bare
+    or in quotes; the lines below a secret-named key that are indented
+    deeper are hidden with the value; a quoted value ends at its closing
+    quote, also when it holds an escaped quote (`\"` or `''`); a note after
+    the value such as `# rotate monthly` stays, and so does a comment line
+    below the key that is not part of a block value or of a quoted value
+    that is still open, with its own secret-named value hidden; a byte
+    order mark at the start of the text is skipped), and XML text: the text of a secret-named
+    element (`<password>...</password>`, child elements and CDATA
+    included; a closing tag closes the nearest open element with its
+    name, tags inside CDATA are text, and the text of an XML comment is
+    read on its own, in one pass, as comments do not nest), a
+    secret-named attribute (`dbPassword="..."`), the `value` attribute and
+    the text of an element whose `name` or `key` attribute is a secret
+    name (`<add key="DbPassword" value="..."/>`), and the `<value>` child
+    of an element whose `<name>` child is a secret name (the name/value
+    form of many Java and Hadoop configuration files). The name of such a
+    pair is read as XML text first, so a name in CDATA or with a character
+    reference (`&#x50;`) is the same name. In a JSON text each
+    string is read on its own, and as text: its escapes (`\"`, `\u003c`)
+    are read before its XML. The XML step itself changes only the hidden
+    value and keeps the other escapes of the string. When the YAML step
+    also reads the JSON text, it writes the changed string back, and a
+    `\u` escape can then become the plain character; the JSON still
+    parses and means the same. A start tag and a closing tag in two
+    different strings are no element. In a YAML text each value (with
+    its key on the same entry) and each comment is read on its own in the
+    same way, so a start tag and a closing tag in two different YAML
+    values or comment lines are no element, and the keys and values
+    between them stay. A text that is one complete XML document (such as
+    one root element with `key: value` lines in it), or reads as neither
+    YAML nor JSON, is read as XML whole, so an element over more lines is
+    still hidden. These steps
+    write the marker without quotes. A step that is too deep to read hides
+    the whole text. An element with no closing tag is not touched, and
+    text without a secret-named field comes back unchanged. The YAML read
+    uses the same rules as the key-name walk: a bare `community` in an SNMP
+    place, and the `value` of a secret-named pair also when it is a list
+    or a map. A hidden value becomes `key: "[REDACTED:param_name]"` on one
+    line and keeps its anchor, so the text still reads as YAML. An alias
+    of an anchor inside a hidden value also becomes the marker. An alias
+    that a merge key uses (`<<: *name`, or each alias of a merge list
+    `<<: [*name]`) becomes an empty map `{}` when it names a hidden value
+    or a value inside one. A map an alias names in an SNMP place is
+    checked with the SNMP rule there. A text nested deeper than the
+    levels the pass reads, or too deep to parse, is hidden whole when it
+    may hold a secret name. The dispatcher builds this view in a
+    worker thread, like the redaction pass of a script, so a large text
+    value does not hold up other requests. The audit copy
+    then holds a fingerprint of the whole text. The
     reducer runs on this view, so the rows stored behind a result handle
     and its sample rows are clean too.
 - **Plain fields** (`register_plain_fields(op_id, names)`, exported by
@@ -467,13 +662,11 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   declared field with its whole value, at every depth of the answer. A
   field that is not declared stays hidden, so a forgotten declaration never
   shows a secret.
-  Declared today: the vCenter appliance local account reads and sets, the
-  Active Directory password and domain operations, the Windows local user
-  list, the Cloud Builder validation and bring-up operations
-  (`referenceToken`, the id of a vendor error), `sddc.license.list`
-  (`licenseKeyUsage`), `vault.auth.approle.read` (the SecretID settings),
-  `vrops.license.info` (the handler masks the key), `k8s.pod.info`,
-  `k8s.deployment.info` and `rke2.posture.show`. A generic (ingested)
+  Declared in this repo today: the Active Directory password and domain
+  operations, the Windows local user list (`winsrv.localuser.list`),
+  `vault.auth.approle.read` (the SecretID settings), `k8s.pod.info`,
+  `k8s.deployment.info` and `rke2.posture.show`. Connector packages
+  outside this repo declare their own fields through the same registrar. A generic (ingested)
   operation cannot declare fields: a plain field with a secret-shaped name
   in its answer stays hidden.
 - **`reveal_secret: true`.** `dispatch()` strips this reserved control
@@ -485,7 +678,14 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   redaction of the other fields stays). It works on every operation. An
   agent principal, or a person's hosted agent run (an RFC 8693 actor is
   bound), is refused before the policy gate: `status="denied"`, a
-  synchronous `POLICY_DECISION` audit row, and no value. The people's call
+  synchronous `POLICY_DECISION` audit row, and no value. A service
+  principal's call waits for a person's approval, also when the policy
+  gate would run it at once (`dispatcher._reveal_waits_for_approval` turns
+  the `auto-execute` verdict into `needs-approval`); a person's call keeps
+  the verdict of the gate. On a credential read that hides its values by
+  default (`vault.kv.read`) the flag also raises the call to at least
+  `caution` with approval (`operations/credential_read.py`), so a
+  person's reveal waits for a second person too. The people's call
   sites are the `/ui` Vault console (`ui/routes/vault/routes.py`,
   reveal-on-click) and CLI `meho secret read`
   (`cli/internal/cmd/secret/read.go`).
@@ -494,21 +694,35 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   `0131`), not with the params and not in the encrypted payload of a
   credential write, and outside `params_hash`, so the retry check and the
   approve surfaces compare the call without it. `resume_dispatch_after_approval`
-  and the rerun of a failed run read the choice from the row (also after the
-  first run deleted the encrypted payload of a credential write), take a
-  flag sent again with the params off before the hash and preview checks
-  (`_secret_values.split_reveal_secret`), and put the stored choice on the
+  reads the choice from the row, takes a flag sent again with the params
+  off before the hash and preview checks
+  (`_secret_values.split_reveal_secret`), and puts the stored choice on the
   params of the approved run, which answers with the values and stamps the
-  choice on its audit row.
+  choice on its audit row. For every such request, a read or an operation
+  that creates a credential, the approve runs nothing: the operation runs
+  once, when the person who asked fetches the value, the stored run result
+  has no value, and "run again" refuses it
+  ([approvals.md](approvals.md#an-approved-secret-reveal-runs-when-the-person-who-asked-fetches-it)).
 - **Audit stamp.** `reveal_secret_var` (bound with the same token/finally
   discipline as `policy_decision_var`) lands as `payload['reveal_secret']`
   on the audit row of every secret read (`True` = values asked for,
   `False` = default view) and on the row of any other operation when the
   values were asked for (`True`). Every other dispatch leaves it `None`,
-  so the key is absent.
+  so the key is absent. A short row (stored when the database refuses the
+  full row, [audit_query.md](audit_query.md#text-the-table-cannot-store-and-the-short-row-6452))
+  keeps `reveal_secret` too. Find such rows with
+  `meho audit query --full-row-lost`.
 - **Fail closed.** The success-path audit row is required
-  (`require_audit=True`): when it does not commit, the caller gets
-  `audit_commit_failed` and no value, also for a reveal.
+  (`require_audit=True`): when no row commits, the caller gets
+  `audit_commit_failed` and no value, also for a reveal. A short row
+  counts as a committed row: the call then returns its answer, also the
+  hidden values of a reveal, and the short row holds the reveal choice but
+  not the answer.
+  A short row has a small `error` object that MEHO builds itself. It holds
+  only `error_code` and, for a call that waits for approval or was refused,
+  `approval_request_id` (a UUID). It never holds an error text, so no text of
+  the target reaches it (`operations/audit_row_safe.py:236-252`; the full
+  list is in [audit_query.md](audit_query.md#text-the-table-cannot-store-and-the-short-row-6452)).
 - **Stored audit copy** (`fingerprint_hidden_values`). For **every** op,
   the dispatcher walks the raw answer and the default view side by side.
   Each leaf or subtree that the view hides (Tier-1 redaction, the name
@@ -549,7 +763,14 @@ Why two new columns rather than one `audit_log.payload` extension:
 - `raw_payload` is potentially **large** (a connector list response
   can be megabytes); keeping it in a dedicated column lets the
   audit-query surface skip it on list endpoints without parsing
-  JSON to find the field.
+  JSON to find the field. The list reads do skip it (#6818): the
+  audit list (`query_audit`, used by REST, CLI, MCP and the console)
+  and the recent-operations lists of the topology drawer and the
+  target page load every column except `raw_payload`
+  (`defer(AuditLog.raw_payload, raiseload=True)`, so a read of it on
+  such a row fails instead of running one more query). The row still
+  keeps the whole raw answer; the policy replay reads it with its own
+  query.
 - `redaction_manifest` is **structured** (a list of dicts with a
   fixed schema); a future GIN index on the JSONB column (e.g.
   "find every audit row where the `kubeconfig` rule fired in the
@@ -722,7 +943,8 @@ known-set in the error.
 
 ### Path-glob matcher
 
-The matcher (`_glob_to_regex` in `presidio.py`) supports two
+The matcher (`glob_to_regex` in `redaction/path_glob.py`, used through
+`path_matches`) supports two
 metacharacters:
 
 | Glob | Meaning |
@@ -813,7 +1035,7 @@ provisioned.
   `operations/_validate.py` (`hmac`), imported inside the function
   because the operations package reaches the engine through the
   broadcast events.
-- **presidio-analyzer 2.2.362** + **presidio-anonymizer 2.2.362**
+- **presidio-analyzer 2.2.364** + **presidio-anonymizer 2.2.362**
   (#1072) — the Tier-2 NER adapter. Imports are lazy so Tier-1-only
   deployments incur zero NER cost at runtime. The transitive
   dependency closure includes spaCy 3.x and supporting libraries;
@@ -824,6 +1046,184 @@ provisioned.
   `python -m spacy download <model>`.
 
 No new runtime dependencies were added by Task #1070, #1071, or #1073.
+
+## Compare with main
+
+A pull request that changes how MEHO hides secrets is compared with the
+base branch on a fixed set of made-up inputs. The author sees a fault
+before a reviewer reads the pull request.
+
+- **The inputs.** `backend/tests/redaction_compare/inputs.py` builds about
+  1,500 texts and structures from forms (`password=`, `--password`, a URL
+  with a login, JSON, YAML, XML, a command line, a shell script, a nested
+  result), value styles (plain, quoted, with a space, empty) and
+  containers. A fixed seed makes the same inputs on every run. Each
+  planted part has an id: `s...` is a secret value, `p...` is a plain word
+  that must stay visible.
+- **The steps.** `redact` with the default policy, `scrub_content`,
+  `scrub_broadcast_params`, `redact_error_payload`, the default view of an
+  answer, `hide_command_text` and `hide_shell_script`
+  (`backend/tests/redaction_compare/answers.py`).
+- **The snapshot.** `backend/tests/snapshots/redaction_compare.jsonl` has
+  one line for each input, sorted by id: the input id and one sha256
+  checksum (`sum`) over the full answers of all steps the input runs on.
+  It holds no lists of hidden and shown parts.
+  `backend/tests/test_redaction_compare_snapshot.py` fails on any change of
+  any answer, also when a step only starts or stops hiding a value, and
+  names the inputs that changed, are missing or are new. The same file
+  checks three properties on main: a text with no secret comes back
+  unchanged, hiding twice gives the answer of hiding once, and the time
+  grows in a straight line with the size. Each timed run gets its own copy
+  of the input.
+  The snapshot test file takes about 12 seconds of its own time, and
+  `test_redaction_compare_judge.py` about 3 seconds (measured on 12 cores).
+  Both are under 30 seconds in a unit shard. The first test of any shard
+  also pays a one-time session setup of about 33 seconds (it imports every
+  connector); that time belongs to the shard, not to these files.
+- **Write the snapshot again.** From `backend/`:
+  `uv run python ../scripts/ci/redaction_compare.py --write`. Commit the file.
+- **The records.** `redaction_compare.py --records FILE`, run from a
+  `backend/` folder, writes one record for each input and step: the parts
+  the step hides, the parts it shows, a hash of the whole answer (`sha`),
+  and a hash of the answer without its planted parts (`rest`). For `rest`,
+  each planted part (secret or plain) and each hiding marker becomes one
+  `<hidden>` token. A plain part counts as shown only where it stands
+  outside a hiding marker. So `--[REDACTED:password]` in place of
+  `--password <value>` hides the label `password` too, and the job sees it
+  as a plain part now hidden. `--password [REDACTED:password]` hides only
+  the value. A test checks that each planted part, labels too, stands in
+  its input with the same spelling. The records are never committed.
+- **The CI job** "Secret hiding compared with the base branch" makes a
+  second checkout of the base commit and builds the base records there,
+  with the base's own code and input set. It builds the pull request
+  records in a container with no mounted folder: the files go in on stdin
+  and the records come out on stdout. The input holds `backend/tests/`
+  from the base commit and every other file of `backend/` from the pull
+  request (so its `backend/src/` is the code that is compared). The
+  pull request's code can write only its own records. Both files stay in
+  the job's temporary folder. Then it runs
+  the rule of `scripts/ci/redaction_compare.py --judge` on the two record
+  files. It fails when a part that the base hides is now shown, when a
+  plain part that the base shows is now hidden, when the answer changed in
+  another way, or when an input of the base is missing from the pull request's
+  records. A secret part that the base showed and the pull request hides
+  passes: that is the purpose of a fix. When a part is hidden or shown,
+  the job still compares `rest`, so another change of the same answer
+  (lost quotes, a dropped field) fails as `text`, next to the part
+  difference. An approved entry for the part does not cover it: the other
+  change needs its own `text` entry.
+- **A wanted difference.** List it in
+  `backend/tests/snapshots/redaction_compare_approved.yaml`: the input id,
+  the step, the part id (or `text`, or `removed` for a dropped input) and
+  a one-line reason. Only the entries that the pull request adds count:
+  the job reads the base branch's approved file with `git show` too (no
+  file counts as empty). A new entry that matches no difference fails the
+  job. An entry that is already in the base's file approves nothing and
+  never fails the job, so it can stay after the merge. To approve the same
+  input, step and part again, add a new entry (for example with a new
+  reason).
+- **The rules come from the base branch.** The job reads the rule script
+  and the base's approved file of the base commit with `git show` and runs
+  the judge with `python3 -I`. The job definition itself is the pull
+  request's `ci.yml`. The job also lists, with `git diff --name-only --no-renames -z`, each
+  file that the pull request changes under `backend/tests/redaction_compare/`
+  (the input set and the code that reads the answers) and the file
+  `backend/tests/__init__.py` (it runs when the package is imported), and
+  passes the list with `--changed`. A moved file gives its old and its new
+  path. The judge reads the list as bytes and spells each path so that two
+  different paths never get the same spelling: a printable letter other than a space, a
+  quote or a backslash stays as it is (also a letter outside ASCII), a
+  backslash becomes `\\`, a byte that is not UTF-8 becomes `\xNN`, and any
+  other letter becomes `\uNNNN` (for example a line break is `\u000a`). The
+  job runs for any change in that folder, a `.md` file too. Each listed
+  file is a difference and needs its own reviewed entry: an approved entry
+  with `id: compare-package`, the path as the judge spells it as `path`,
+  and `part: changed`.
+  The approved file is the one that the pull request commits: it is the
+  open list that a reviewer reads. The job reads it, the base's approved
+  file and the rule script from git before any code of the pull request
+  runs. The job passes with "no compare on the base branch yet" only when
+  a git lookup of the base tree succeeds and finds no rule script. When
+  the lookup fails, or the base has the script, any failed step fails the
+  job: the lookup, the second checkout, either environment sync, either
+  record build, or the judge.
+- **The job log shows no names and no numbers, on purpose.** The log of
+  a public repo is public, so the judge prints only its summary by
+  default: no input id, no step, no part id and no number, only one
+  closing line, either "no difference is left that
+  is not approved" or "differences are left that are not approved". A
+  stale approved entry is still printed, because it is in the committed
+  approved file already. The exit code is the same with or without
+  `--full-list`. The judge refuses `--full-list` with one fixed message
+  when the variable `GITHUB_ACTIONS` is `true` (GitHub sets it on every
+  Actions runner, also on our own runner pool), and its option parser takes
+  only full option names. The job still passes `--summary-only`, which the
+  judge accepts and which changes nothing, because the job runs the judge
+  of the base commit. The test `test_ci_redaction_compare_summary_only.py`
+  checks the workflow text as a second guard. The error output of both
+  record builds goes to a file in the job's temporary folder that the job
+  never prints. When a record build fails, the job prints one fixed line
+  that says so and points to the local run below, and the job fails.
+- **See the differences locally.** With `--full-list` the judge
+  prints each difference that is not approved (input id, step, kind) and
+  the counts. From the repo root, with the pull request branch checked out
+  and its changes committed, run the block below. It compares the same two
+  trees as CI: it fetches `main` and stops when the branch does not hold
+  the newest `origin/main`, so merge it first. Like CI, it passes the
+  changed files of the compare package with `--changed` only when the
+  judge of `main` knows that option, so a change there needs its approved
+  entry here too. It passes `--full-list` only when the judge of `main`
+  knows that option. Like the job, it builds the pull request records from
+  `backend/tests/` of `origin/main` and every other file of `backend/` from
+  the branch. Like the job, it stops when `backend` or `backend/tests` of
+  the branch is a link and not a folder. It works in a new private folder from `mktemp -d`,
+  stops when a step fails (also either record build), and removes the
+  folder and the second checkout when it ends, so no record file is left
+  behind or read again by a later run.
+
+  ```bash
+  (
+    set -euo pipefail
+    git fetch -q origin main
+    if ! git merge-base --is-ancestor origin/main HEAD; then
+      echo "merge origin/main into this branch first, so the compare uses the trees of CI" >&2
+      exit 1
+    fi
+    tmp="$(mktemp -d)"
+    trap 'git worktree remove --force "$tmp/base" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+    git worktree add --detach "$tmp/base" origin/main
+    rules="$tmp/base/scripts/ci/redaction_compare.py"
+    (cd "$tmp/base/backend" && uv sync --frozen \
+      && uv run python "$rules" --records "$tmp/base.jsonl")
+    mkdir "$tmp/head"
+    git archive HEAD backend | tar -x -C "$tmp/head"
+    if [ -L "$tmp/head/backend" ] || [ ! -d "$tmp/head/backend" ] || [ -L "$tmp/head/backend/tests" ]; then
+      echo "backend or backend/tests of this branch is a link, not a folder: the compare stops" >&2
+      exit 1
+    fi
+    rm -rf "$tmp/head/backend/tests"
+    git archive origin/main backend/tests | tar -x -C "$tmp/head"
+    (cd "$tmp/head/backend" && uv sync --frozen \
+      && uv run python "$rules" --records "$tmp/head.jsonl")
+    git show origin/main:backend/tests/snapshots/redaction_compare_approved.yaml \
+      > "$tmp/base-approved.yaml"
+    changed_args=()
+    if grep -q -e '--changed' "$rules"; then
+      git diff --name-only --no-renames -z origin/main HEAD -- backend/tests/__init__.py backend/tests/redaction_compare > "$tmp/changed.txt"
+      changed_args=(--changed "$tmp/changed.txt")
+    fi
+    full_args=()
+    if grep -q -e '--full-list' "$rules"; then
+      full_args=(--full-list)
+    fi
+    python3 -I "$rules" \
+      --judge "$tmp/base.jsonl" "$tmp/head.jsonl" \
+      ${changed_args[@]+"${changed_args[@]}"} \
+      ${full_args[@]+"${full_args[@]}"} \
+      --approved backend/tests/snapshots/redaction_compare_approved.yaml \
+      --base-approved "$tmp/base-approved.yaml"
+  )
+  ```
 
 ## Known issues / future work
 
@@ -885,7 +1285,7 @@ The propagation hook is a pair of contextvars in
   of a direct MCP call (#4672), and to `None` for a chassis HTTP call
   with no session.
 - `agent_run_audit_meta_var` — carries `AgentRunAuditMeta(model,
-  provider, cost)`. The dispatcher's `_build_audit_payload` writes
+  provider, cost)`. `_build_audit_payload` in `operations/_audit.py` writes
   the three fields into the audit row's JSON payload under
   `agent_model` / `agent_provider` / `agent_cost`. Decimal costs are
   string-coerced (mirrors the `audit_log.duration_ms`
@@ -925,8 +1325,9 @@ audit_log row (raw_payload, redaction_manifest, payload.redaction_policy_id)
        PolicyReplayResult(status, missing, extra, replayed_redacted)
 ```
 
-A value the redaction hid is stored as a fingerprint (see "Secret
-reads"), so the replay cannot fire on it again. Recorded manifest entries
+A value the redaction hid is stored as a fingerprint (see "Secret-named
+fields in every answer, `reveal_secret` for people and service
+principals"), so the replay cannot fire on it again. Recorded manifest entries
 whose path holds a fingerprint (`_secret_values.fingerprinted_paths`) are
 left out of the comparison.
 
@@ -1061,9 +1462,11 @@ vendor answer that carries a secret in a field the shape net cannot place
 and the op family does not exclude: the HCX connector masks every
 secret-named field (`password`, `vcPassword`, `token`, ...) of every
 answer this way, so a stored pairing password never reaches the trace
-(`docs/codebase/connectors-hcx.md`). The Keycloak connector runs its
+(`docs/codebase/connectors-hcx.md`, in the private connectors repository). The Keycloak connector runs its
 result scrubber (`redact_secret_fields`) on every recorded Admin REST
-answer the same way (`docs/codebase/connectors-keycloak.md`). The hook
+answer the same way (`docs/codebase/connectors-keycloak.md`). The Azure
+connector masks key and password fields (`connectors/azure/trace_mask.py`),
+and the Entra and phpIPAM connectors mask their answers the same way. The hook
 runs only while a trace is being captured.
 
 **F2.3 — hard-excluded op families** (`families.py`). Some op families
@@ -1072,9 +1475,11 @@ issuance, password resets, key material — so their bodies are **never
 recorded**, regardless of the path config. The **primary** check is
 single-sourced: `classify_body_exclusion` delegates to the authoritative
 `broadcast.events.classify_op`, and any op it calls `credential_read` /
-`credential_mint` / `credential_write` (its curated `_CREDENTIAL_*_OPS`
-allowlists — `vault.kv.read`, `harbor.robot.create`, `vault.kv.put`,
-`k8s.secret.create`, …) never records a body here either. Those ops carry
+`credential_mint` / `credential_write` / `credential_use` (its curated `_CREDENTIAL_*_OPS`
+sets in `broadcast/events.py`, for example `vault.kv.read` and
+`vault.kv.put`, plus the ops a connector declares in its own
+`op_classes.py`, for example `harbor.robot.create` and
+`k8s.secret.create`) never records a body here either. Those ops carry
 structured secret bodies (`{"data": {"password": …}}`) whose opaque
 values have no in-leaf label the shape net could catch, so this
 delegation — not the pattern net — is what protects them, and the two
@@ -1211,6 +1616,67 @@ the span stores `BODY_OMITTED_MARKER`, and the trace is marked uncertain.
 This closes the case where the F2 cap cuts only a trailing newline, the cut
 body still parses, and an unmasked Secret value would otherwise be kept.
 
+### What an agent reads in the trace of a Kubernetes call
+
+The stored trace keeps the Kubernetes API answer with the whole object, for
+example the full pod definition of a pod list. Who reads what:
+
+- **A person** (the console, `meho audit trace`, `GET /api/v1/audit/{id}/trace`
+  and `GET /api/v1/audit/traces`) reads the stored trace as it is.
+- **A service login** (a paired add-on) reads the stored traces of its own
+  calls as they are, on the same REST routes.
+- **An agent login** reads a copy on the two REST trace routes.
+- **The trace handle** on a `call_operation` answer
+  (`flight_recorder_trace_handle`, paged with `result_query`) holds the copy
+  for every caller. A person and a service login read the stored trace on
+  the REST routes, in the console and with `meho audit trace`.
+
+In the agent's copy, each span of a Kubernetes call (connector product
+`k8s`, or an operation id that starts with `k8s.`) goes through
+`connectors/kubernetes/trace_agent_view.py::agent_view`, at any depth of the
+span (pods, Deployments, StatefulSets, DaemonSets, ReplicaSets, Jobs,
+CronJobs, pod templates in custom resources, the items of a list):
+
+- Each `env` list goes through the same secret rules as the direct answer
+  of an operation (`operations/_secret_values.py::hide_secret_values`):
+  `scrub_secret_named_values` with numbers hidden, then
+  `hide_secret_text_leaves`. So the value of an entry with a secret-shaped
+  name (`DB_PASSWORD`, `API_TOKEN`) becomes `[REDACTED:param_name]`, and a
+  secret field inside a text value is hidden. Plain values (`LOG_LEVEL`)
+  stay. The names, an entry with `valueFrom` and every `envFrom` entry stay.
+  `test_flight_recorder_k8s_agent_view_same_rules.py` runs the same Pod and
+  Deployment through both paths and checks that they hide the same env
+  values.
+- Each `command` and `args` pair goes through the command-line pass of the
+  `k8s.job.create` approval preview (`ops_write_preview._hide_command_line`).
+  The words stay. Hidden are the value of a secret-named `NAME=VALUE` or
+  `--name=value`, the argument after a secret flag (a password flag and its
+  value on a command line), the
+  password in `user:password` after `-u`, the password in a URL and tokens
+  with a known vendor prefix. The script after `sh -c` is read as a shell
+  script. On a container command line, the pass counts `-p` as a password
+  flag after any program. So the word after it is hidden in the copy, also
+  when it is not a password (for example the folder of `mkdir -p`).
+- An annotation value that is a JSON object or list (the
+  `kubectl.kubernetes.io/last-applied-configuration` annotation holds a
+  whole earlier object) is cleaned by the same walk. Each text inside it
+  also goes through `command_line.hide_in_text`. Then it is written back
+  as JSON. A last-applied value that is not such JSON becomes
+  `[MEHO-REDACTED:last-applied-configuration]`. Other annotation values go
+  through `command_line.hide_in_text` (the password in a URL, tokens with a
+  known vendor prefix).
+
+Nothing else in the span changes: `managedFields` and plain values stay as
+they are in the stored trace. The spans of every other connector
+are copied unchanged. The copy is made when the agent reads, so the stored
+trace stays as it is (`flight_recorder/agent_view.py`). When a trace holds
+a Kubernetes span, the walk runs in a worker thread (`asyncio.to_thread`),
+and its time grows in line with the size of the trace. When the copy cannot
+be made (a body nested too deep), the agent gets no trace. Tests:
+`test_flight_recorder_k8s_agent_view.py`,
+`test_flight_recorder_k8s_agent_view_reads.py`,
+`test_flight_recorder_k8s_agent_view_same_rules.py`.
+
 ## References
 
 - Parent goal: [#800](https://github.com/evoila/meho/issues/800)
@@ -1221,9 +1687,10 @@ body still parses, and an unmasked Secret value would otherwise be kept.
   [#1071](https://github.com/evoila/meho/issues/1071),
   [#1073](https://github.com/evoila/meho/issues/1073),
   [#1074](https://github.com/evoila/meho/issues/1074).
-- Seam: `dispatcher._reduce_or_error`
-  (`backend/src/meho_backplane/operations/dispatcher.py`) — the
-  C1-b middleware (#1071) sits here.
+- Seam: `dispatcher._execute_and_audit_inner`
+  (`backend/src/meho_backplane/operations/dispatcher.py`) calls the
+  C1-b middleware (#1071, `_apply_redaction_middleware`) before
+  `_reduce_or_error`.
 - YAML-as-package-data precedent:
   `backend/src/meho_backplane/operations/ingest/catalog.py` +
   `catalog.yaml`.

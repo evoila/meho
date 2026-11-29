@@ -64,7 +64,8 @@ Four things follow from a successful pairing:
   [approvals](approvals-and-break-glass.md) every operation obeys.
 
 Pairing and unpairing are reversible and audited, and a paired add-on's
-health shows in the backplane's `/status`.
+health shows in the `pairings` field of `GET /api/v1/health` and of
+`meho_status`.
 
 ## The two add-ons
 
@@ -120,6 +121,9 @@ same citation check, and with the answer itself marked as untrusted text
 for agents. The choice is per collection, off unless an administrator
 turns it on, and reversible with one collection update. With it on, the
 answer is written by the service's answer model, not the backplane's.
+
+`meho docs ask` shows where an answer came from (the service's own answer
+or the backplane's), so you can check a collection right after you switch it.
 
 **Reading around a passage.** A passage is one part of a page. When a
 collection is configured to allow it, each passage and each source of an

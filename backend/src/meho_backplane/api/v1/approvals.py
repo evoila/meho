@@ -17,6 +17,9 @@ Route inventory
   tenant. Optional ``?status=`` filter (default ``pending``) and
   ``?order=oldest|newest`` sort (default ``newest``). Access:
   approvals-plane (see below).
+* ``GET /api/v1/approvals/{request_id}/script?page=N`` — one page (64 KiB) of
+  the script of a waiting ``linux.script.run`` request. Access:
+  approvals-plane, same as ``GET /{request_id}``.
 * ``POST /api/v1/approvals/{request_id}/approve`` — approve a pending
   request and re-dispatch the original call with the original params.
   Body: :class:`ApproveRequestBody` (``params`` dict + optional
@@ -42,10 +45,11 @@ Every route above (plus ``/{id}`` show and ``/{id}/decide``) is gated by
 principal that is **either** ``operator``-or-higher on the linear tenant
 role lattice (``operator`` and ``tenant_admin`` retain access unchanged)
 **or** carries the orthogonal ``approver`` capability
-(``Operator.approver``). This decouples the *decide* right from the
-*dispatch* right: a dedicated approver provisioned as ``read_only`` role +
-``approver=true`` can clear a four-eyes gate here yet is denied
-``POST /api/v1/operations/call`` (still ``operator``-gated). The
+(``Operator.approver``). This keeps the *decide* right apart from the
+*dispatch* right: a principal with the flag may decide here but is denied
+``POST /api/v1/operations/call`` unless its role is ``operator`` or higher.
+MEHO does not set the flag from a token claim, and no role gives it today,
+so no ``read_only`` approver can be set up yet. The
 ``sub``-keyed self-approval refusal (#1401) is unchanged — an approver
 still cannot approve a request it parked. The principal-scoped
 ``GET /{id}/result`` read (#3209) is deliberately **not** on this gate: it
@@ -84,31 +88,54 @@ import uuid
 from typing import Annotated, Any
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi import status as http_status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.auth.approval_sign_in import (
     ApprovalAuth,
     check_fresh_approval_sign_in,
     fresh_sign_in_required,
 )
-from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.approval_sign_in_flow import sign_in_level_in_force
+from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.auth.rbac import (
+    HUMAN_ONLY_REST_REMEDIATION,
+    ensure_human_principal,
     require_approvals_access,
     require_fresh_approval_sign_in,
-    require_human_principal,
 )
+from meho_backplane.auth.role_refusal import RoleRefusedError
+from meho_backplane.connectors.linux.script_preview import ScriptPageOutOfRangeError
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.middleware import verify_jwt_and_bind
+from meho_backplane.operations._preview import (
+    proposed_effect_for_agent,
+    without_internal_effect_keys,
+    without_person_only_effect_keys,
+    without_switched_object_field,
+)
 from meho_backplane.operations.approval_context import (
     ReviewerContext,
     resolve_reviewer_context,
 )
 from meho_backplane.operations.approval_outcome import resume_outcome
+from meho_backplane.operations.approval_outcome_check import (
+    OutcomeAlreadyCheckedError,
+    OutcomeCheckVerdict,
+    OutcomeNotUnknownError,
+    OutcomeUnknownReason,
+    list_outcome_unknown,
+    mark_outcome_checked,
+    outcome_check,
+)
+from meho_backplane.operations.approval_outcome_check import (
+    outcome_unknown as outcome_unknown_of,
+)
 from meho_backplane.operations.approval_queue import (
     EXPIRED_REASON_MESSAGES,
     MAX_REASON_LENGTH,
@@ -125,9 +152,11 @@ from meho_backplane.operations.approval_queue import (
     DelegatedDecisionForbiddenError,
     DelegatedReasonInvalidError,
     Delegation,
+    NonHumanApprovalError,
     ParamsMismatchError,
     PreviewBindingMissingError,
     ResultAccessForbiddenError,
+    RightsChangeApprovalError,
     SelfApprovalForbiddenError,
     UnauthorizedApprovalError,
     WithdrawForbiddenError,
@@ -136,6 +165,7 @@ from meho_backplane.operations.approval_queue import (
     approve_request,
     get_decision_delegation,
     get_request,
+    is_self_approval,
     read_approval_result,
     record_approval_step_event,
     reject_request,
@@ -147,11 +177,31 @@ from meho_backplane.operations.approval_rerun import (
     RerunNeedsNewApprovalError,
     RerunNotAllowedError,
     RerunParamsRequiredError,
+    RerunRightsRefusedError,
+    RerunRoleTooLowError,
     rerun_failed_request,
 )
 from meho_backplane.operations.approval_rights import ApproveRight, approve_right
+from meho_backplane.operations.approval_script import (
+    ApprovalScriptGoneError,
+    ApprovalScriptMissingError,
+    ApprovalScriptUnreadableError,
+    read_script_page,
+)
+from meho_backplane.operations.approved_reveal import is_secret_reveal, is_write_reveal
+from meho_backplane.operations.grant_approval import is_rights_change
 from meho_backplane.operations.operation_run_service import get_operation_run_service
+from meho_backplane.operations.people_behind import entries_of, people_behind_line
+from meho_backplane.operations.platform_admin_card import card_for_reader
+from meho_backplane.operations.role_floors import READER_CHANGE_CODE, reader_change_refusal
+from meho_backplane.operations.uncertain_outcome import UNCERTAIN_OUTCOME, envelope_is_uncertain
+from meho_backplane.policy.routing_floor import current_install_floor, load_install_floor
 from meho_backplane.settings import get_settings
+from meho_backplane.work_ref import (
+    WORK_REF_FILTER_DESCRIPTION,
+    WorkRefFilter,
+    work_ref_filter_values,
+)
 
 __all__ = ["router"]
 
@@ -170,14 +220,24 @@ router = APIRouter(prefix="/api/v1/approvals", tags=["approvals"])
 #: :func:`~meho_backplane.auth.rbac.require_approvals_access`.
 _require_approvals_access = Depends(require_approvals_access)
 
-#: Human-only governance gate (meho-internal#289). Rejects a non-human
+
+def _require_human_approver(operator: Operator = Depends(verify_jwt_and_bind)) -> Operator:
+    """Refuse a machine login on a decision route; the answer names the fixed rule."""
+    ensure_human_principal(
+        operator,
+        remediation=f"{HUMAN_ONLY_REST_REMEDIATION} Rule: {NonHumanApprovalError.rule}.",
+    )
+    return operator
+
+
+#: Human-only governance gate. Rejects a non-human
 #: ``principal_kind`` (agent / service / runner) before the endpoint runs —
 #: the REST half of :mod:`meho_backplane.mcp.human_only`'s policy, so the
 #: approval **decision** verbs (approve / reject / decide) are human-only on
 #: every transport. Attached only to the decision routes; the read routes
 #: (list / show / result) keep ``require_approvals_access`` alone so a
 #: service principal's approval bridge can still list the queue.
-_require_human = Depends(require_human_principal)
+_require_human = Depends(_require_human_approver)
 
 #: Approve-only proof that a person is present (#3979, #5515): the token must
 #: come from a fresh approval sign-in, else ``401`` with the RFC 9470
@@ -274,6 +334,105 @@ class ApprovalResumeOutcomeView(BaseModel):
     #: (#5377), for example "The VM waits on question _vmx1: ...". ``None``
     #: for any other run, and always for an operation in a secret class.
     guidance: str | None
+    #: ``uncertain`` when MEHO does not know if the change happened (#5025):
+    #: do not run it again, check the target first. ``None`` for any other
+    #: run. Additive.
+    execution_outcome: str | None = None
+    #: Exit code of a finished command or script (for example
+    #: ``linux.script.run``). ``result_status`` can be ``ok`` (MEHO ran it)
+    #: while this is not 0 (the script failed). ``None`` when the result has
+    #: no exit code. Additive.
+    exit_code: int | None = None
+
+
+class OutcomeUnknownView(BaseModel):
+    """Why an approved request is on the "outcome unknown" list (#5026)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    #: ``uncertain`` (the stored result says MEHO does not know) or
+    #: ``started_no_result`` (the run started more than
+    #: ``APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES`` ago and stored no result).
+    reason: OutcomeUnknownReason
+    #: What to do: do not run it again, check the target first.
+    advice: str
+    #: When the latest run started (ISO 8601): the latest re-run, else the
+    #: first run (``resume_outcome.resumed_at``). The minutes of the list
+    #: count from this time.
+    run_started_at: str | None
+
+
+class OutcomeCheckView(BaseModel):
+    """What a person recorded after they checked the target (#5026)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    #: ``happened`` or ``did_not_happen``.
+    verdict: OutcomeCheckVerdict
+    #: What the person checked.
+    note: str
+    checked_by: str
+    #: Display name of the person, or ``None`` when the token had no name.
+    checked_by_name: str | None
+    checked_at: str
+
+
+class OutcomeCheckRequestBody(BaseModel):
+    """POST body for ``…/outcome-check`` (#5026)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    verdict: OutcomeCheckVerdict = Field(
+        description="What you found on the target: 'happened' or 'did_not_happen'.",
+    )
+    note: str = Field(
+        min_length=1,
+        max_length=_MAX_REASON_LENGTH,
+        description="What you checked, in your own words. Stored on the request and the audit row.",
+    )
+
+
+def _is_none(value: object) -> bool:
+    return value is None
+
+
+class PersonBehindView(BaseModel):
+    """One person behind the agent, service or runner login that asked."""
+
+    model_config = ConfigDict(frozen=True)
+
+    sub: str
+    #: The person's name from MEHO's records, or ``None`` when MEHO has none.
+    name: str | None = None
+    #: Why the person counts, as a code: ``registered``, ``owns``,
+    #: ``agent_definition``, ``changed_agent_definition``, ``gave_grant``,
+    #: ``made_schedule``, ``made_event_source``, ``started_run`` or
+    #: ``handed_over_run``.
+    why: str
+    #: The same reason in words, for example ``Set up by``.
+    why_text: str
+
+
+class ApprovalScriptPageView(BaseModel):
+    """One page of the script of a waiting ``linux.script.run`` request."""
+
+    model_config = ConfigDict(frozen=True)
+
+    approval_request_id: uuid.UUID
+    #: The page number, from 1.
+    page: int
+    #: How many pages the script has.
+    pages: int
+    #: The script text of this page. Values that look like secrets are hidden.
+    #: ``None`` when MEHO could not check the script for them.
+    script: str | None = None
+    #: The size of the whole script in UTF-8 bytes.
+    script_bytes: int
+    #: SHA-256 of the whole script. The same on every page. Left out when
+    #: values were hidden.
+    script_sha256: str | None = None
+    script_values_hidden: bool = False
+    script_unavailable: str | None = None
 
 
 class ApprovalRequestView(BaseModel):
@@ -291,6 +450,22 @@ class ApprovalRequestView(BaseModel):
     #: surface fails open to the ``principal_sub`` GUID. Additive; a client
     #: that ignores it is unaffected.
     principal_name: str | None = None
+    #: The requester's principal kind: ``user`` for a person, ``agent`` /
+    #: ``service`` / ``runner`` for a machine login (#3885). The console and
+    #: the CLI mark a machine requester with it. ``None`` on a request made
+    #: before MEHO saved it. Additive.
+    principal_kind: str | None = None
+    #: The people behind the agent, service or runner login that asked
+    #: (who set it up, changed it, gave its grants, made its schedules or
+    #: started its run). They count as the requester. Left out of the
+    #: answer for a person's request, and when an agent, service or runner
+    #: login reads the request. Additive.
+    people_behind: list[PersonBehindView] | None = Field(default=None, exclude_if=_is_none)
+    #: ``False`` when a machine login asked and MEHO knows nobody behind it:
+    #: then only an Admin may approve. Left out of the answer for a
+    #: person's request, and when an agent, service or runner login reads
+    #: it. Additive.
+    people_behind_known: bool | None = Field(default=None, exclude_if=_is_none)
     op_id: str
     connector_id: str
     target_id: uuid.UUID | None
@@ -300,9 +475,27 @@ class ApprovalRequestView(BaseModel):
     #: for a non-destructive request. Additive.
     preview_hash: str | None = None
     proposed_effect: dict[str, Any]
+    #: The requester asked for the hidden values of the answer
+    #: (``reveal_secret: true``). When ``True``, the run happens when the
+    #: requester fetches the value, and that fetch returns the secret values.
+    #: Read off the row. Additive.
+    reveal_secret: bool = False
+    #: ``True`` for every request with ``reveal_secret``: a read that shows
+    #: secret values, or an operation that creates a credential. Approving it
+    #: runs nothing: it runs only when the person who asked gets the value.
+    #: A client that lost the answer to its approve reads this instead of
+    #: waiting for a run. Additive.
+    waits_for_requester: bool = False
+    #: ``True`` when such a request also changes something when it runs
+    #: (for example it creates a token). Only an operation that only reads
+    #: (class ``read`` or ``credential_read``) gives ``False``; every other
+    #: class gives ``True``. Until the person who asked gets the value, the
+    #: change has not happened, so an approve in order stops at it. Additive.
+    reveal_changes_something: bool = False
     status: ApprovalRequestStatus
     #: Run phase of an approved request (#3486): ``not_started`` /
-    #: ``started`` / ``executed`` / ``failed``. ``None`` unless ``status`` is
+    #: ``started`` / ``executed`` / ``failed`` / ``uncertain`` (#5025, MEHO
+    #: does not know if the change happened). ``None`` unless ``status`` is
     #: ``approved``. Read off the row; ``status`` keeps its four values.
     #: Additive; a client that ignores it is unaffected.
     result_state: ApprovalResultState | None = None
@@ -310,6 +503,13 @@ class ApprovalRequestView(BaseModel):
     #: status, error code and the run's audit id. ``None`` until the run
     #: starts, and for a request that is not ``approved``. Additive.
     resume_outcome: ApprovalResumeOutcomeView | None = None
+    #: Set when the request is on the "outcome unknown" list (#5026): why,
+    #: and what to check. ``None`` for every other request. Additive.
+    outcome_unknown: OutcomeUnknownView | None = None
+    #: What a person recorded after they checked the target (#5026). The
+    #: stored result and ``result_state`` stay as they were. ``None`` until
+    #: someone marks the request as checked. Additive.
+    outcome_check: OutcomeCheckView | None = None
     #: Why an ``expired`` request expired (#5030): ``deadline_passed`` or
     #: ``release_changed`` (MEHO was updated while it waited). ``None``
     #: unless ``status`` is ``expired``. Read off the row. Additive.
@@ -336,6 +536,10 @@ class ApprovalRequestView(BaseModel):
     created_at: str
     expires_at: str | None
     work_ref: str | None
+    #: The session that parked the request: an agent run, an MCP session, or
+    #: the ``meho login`` session of a CLI call. ``None`` when the call had
+    #: none. Additive; a client that ignores it is unaffected.
+    agent_session_id: uuid.UUID | None = None
     #: Redacted reviewer context (#3353): resolved target name + product/
     #: version, the concrete subject of a path-variable op, the parent
     #: composite op for a child park, a blast-radius summary, and a
@@ -353,11 +557,15 @@ class ApprovalRequestView(BaseModel):
     #: Additive; a client that ignores it is unaffected.
     may_approve: bool | None = None
     #: Why the caller may or may not approve (#3329): ``ok``,
-    #: ``own_change``, ``wrong_group``, ``role_too_low``,
-    #: ``no_approval_access``, ``not_a_person`` or ``not_pending``. With
+    #: ``own_change``, ``wrong_group``, ``role_too_low``, ``rights_change``,
+    #: ``no_approval_access``, ``not_a_person``, ``not_pending`` or
+    #: ``not_routed`` (approver routing sends the request to other login
+    #: groups). With
     #: ``may_approve`` true, ``own_change`` means a self-approval is
     #: allowed. ``None`` when ``may_approve`` is ``None``.
     may_approve_reason: str | None = None
+    #: This is a change of rights: only an admin approves it, in the web console.
+    rights_change: bool = False
 
 
 class ApprovalResultView(BaseModel):
@@ -477,6 +685,11 @@ class RejectResponseBody(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _reads_whole_card(operator: Operator) -> bool:
+    """Whether *operator* is a person, who reads the card as stored."""
+    return is_human_principal(operator) and not is_agent_caller(operator)
+
+
 def _reviewer_context_view(ctx: ReviewerContext) -> ReviewerContextView:
     """Project the shared resolver's dataclass onto the REST view (#3353).
 
@@ -508,7 +721,101 @@ def _resume_outcome_view(row: ApprovalRequest) -> ApprovalResumeOutcomeView | No
         error_code=outcome.error_code,
         audit_id=outcome.audit_id,
         guidance=outcome.guidance,
+        execution_outcome=outcome.execution_outcome,
+        exit_code=outcome.exit_code,
     )
+
+
+def _outcome_unknown_view(row: ApprovalRequest) -> OutcomeUnknownView | None:
+    """Why *row* is on the "outcome unknown" list (#5026), or ``None``."""
+    unknown = outcome_unknown_of(row)
+    if unknown is None:
+        return None
+    return OutcomeUnknownView(
+        reason=unknown.reason, advice=unknown.advice, run_started_at=unknown.run_started_at
+    )
+
+
+def _outcome_check_view(row: ApprovalRequest) -> OutcomeCheckView | None:
+    """What a person recorded for *row* (#5026), or ``None``."""
+    check = outcome_check(row)
+    if check is None:
+        return None
+    return OutcomeCheckView(
+        verdict=check.verdict,
+        note=check.note,
+        checked_by=check.checked_by,
+        checked_by_name=check.checked_by_name,
+        checked_at=check.checked_at,
+    )
+
+
+def _execution_outcome(dispatch_result: Any) -> str | None:
+    """``uncertain`` when the run's result says MEHO does not know (#5025), else ``None``."""
+    envelope = {
+        "status": getattr(dispatch_result, "status", None),
+        "extras": getattr(dispatch_result, "extras", None),
+    }
+    return UNCERTAIN_OUTCOME if envelope_is_uncertain(envelope) else None
+
+
+def _people_behind_fields(row: ApprovalRequest, operator: Operator) -> dict[str, Any]:
+    """``people_behind`` and ``people_behind_known`` of *row* for *operator*.
+
+    Only a person reads them: for an agent, service or runner login that
+    calls the API, both fields stay ``None`` and the answer leaves them out.
+    """
+    if not is_human_principal(operator):
+        return {}
+    if people_behind_line(row.principal_kind, row.people_behind) is None:
+        return {}
+    people = [
+        PersonBehindView(sub=entry.sub, name=entry.name, why=entry.why, why_text=entry.why_text)
+        for entry in entries_of(row.people_behind)
+    ]
+    return {"people_behind": people, "people_behind_known": bool(people)}
+
+
+#: The ops whose REST card hides person-only fields from a caller that is not
+#: a person. Every other op's card comes back as stored, for every caller.
+_PERSON_ONLY_REST_CARD_OPS: frozenset[str] = frozenset({"k8s.apply", "linux.script.run"})
+
+
+def _proposed_effect_for(operator: Operator, row: ApprovalRequest) -> dict[str, Any]:
+    """The ``proposed_effect`` of *row* as *operator* may read it.
+
+    Only for the ops in :data:`_PERSON_ONLY_REST_CARD_OPS`: a person reads
+    the full card, as in the console, and an agent, service or runner login
+    reads what the MCP approval tools return (:func:`proposed_effect_for_agent`),
+    so the ``env`` values of ``linux.script.run`` and the ``run_commands``
+    of ``k8s.apply`` stay out. Every other card
+    is the stored one, without the person-only keys for a caller that is not
+    a person (:func:`without_person_only_effect_keys`). No caller reads the
+    internal keys (:func:`without_internal_effect_keys`). The view of the op
+    and the parts that only a platform admin reads shape the card for its
+    reader in one step
+    (:func:`~meho_backplane.operations.platform_admin_card.card_for_reader`).
+    """
+    effect = _effect_for_kind(operator, row)
+    whole = _reads_whole_card(operator)
+    shown: dict[str, Any] = card_for_reader(row.op_id, effect, reader=operator, whole=whole)
+    return shown
+
+
+def _effect_for_kind(operator: Operator, row: ApprovalRequest) -> dict[str, Any]:
+    """The ``proposed_effect`` of *row* for the kind of login *operator* is."""
+    if _reads_whole_card(operator):
+        return without_internal_effect_keys(row.proposed_effect)
+    if row.op_id not in _PERSON_ONLY_REST_CARD_OPS:
+        return without_person_only_effect_keys(row.proposed_effect)
+    shown = proposed_effect_for_agent(
+        row.op_id,
+        row.proposed_effect,
+        params=row.params,
+        connector_id=row.connector_id,
+        tenant=str(row.tenant_id),
+    )
+    return shown if shown is not None else row.proposed_effect
 
 
 def _view(
@@ -516,8 +823,10 @@ def _view(
     reviewer_context: ReviewerContextView | None = None,
     delegation: Delegation | None = None,
     right: ApproveRight | None = None,
+    *,
+    operator: Operator,
 ) -> ApprovalRequestView:
-    """Convert an ORM row to a response view.
+    """Convert an ORM row to a response view for *operator*.
 
     *reviewer_context* is the redacted, resolved judging context (#3353),
     supplied only on the single-request path (its resolution runs a few
@@ -525,6 +834,8 @@ def _view(
     simply absent there. *delegation* (#3692) is likewise single-request
     only -- it is read off the decision audit row. *right* (#3329) says
     whether the caller may approve the request; list and show pass it.
+    *operator* is the caller: the people behind a machine login are shown
+    only to a person.
     """
     expired_reason = approval_expired_reason(row)
     return ApprovalRequestView(
@@ -534,15 +845,22 @@ def _view(
         principal_sub=row.principal_sub,
         principal_act=row.principal_act,
         principal_name=row.principal_name,
+        principal_kind=row.principal_kind,
+        **_people_behind_fields(row, operator),
         op_id=row.op_id,
         connector_id=row.connector_id,
         target_id=row.target_id,
         params_hash=row.params_hash,
         preview_hash=row.preview_hash,
-        proposed_effect=row.proposed_effect,
+        proposed_effect=_proposed_effect_for(operator, row),
+        reveal_secret=bool(row.reveal_secret),
+        waits_for_requester=is_secret_reveal(row),
+        reveal_changes_something=is_write_reveal(row),
         status=ApprovalRequestStatus(row.status),
         result_state=approval_result_state(row),
         resume_outcome=_resume_outcome_view(row),
+        outcome_unknown=_outcome_unknown_view(row),
+        outcome_check=_outcome_check_view(row),
         expired_reason=expired_reason,
         expired_message=EXPIRED_REASON_MESSAGES[expired_reason] if expired_reason else None,
         release_id=row.release_id,
@@ -554,6 +872,7 @@ def _view(
         created_at=row.created_at.isoformat(),
         expires_at=row.expires_at.isoformat() if row.expires_at else None,
         work_ref=row.work_ref,
+        agent_session_id=row.agent_session_id,
         reviewer_context=reviewer_context,
         delegation=(
             DelegationView(
@@ -566,6 +885,7 @@ def _view(
         ),
         may_approve=right.may_approve if right is not None else None,
         may_approve_reason=right.reason.value if right is not None else None,
+        rights_change=is_rights_change(row),
     )
 
 
@@ -595,6 +915,11 @@ def _approval_role_floor_http_error(exc: ApprovalRoleFloorError) -> HTTPExceptio
     Caught before the generic ``insufficient_role`` mapping of its parent
     class, so the detail names the role the operation needs.
     """
+    if isinstance(exc, RightsChangeApprovalError):
+        return HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail=f"rights_change_required: {exc.reason_text}",
+        )
     return HTTPException(
         status_code=http_status.HTTP_403_FORBIDDEN,
         detail=f"role_floor_required: {exc}",
@@ -637,6 +962,7 @@ async def _capture_operator_decision(
     reason: str,
     operator: Operator,
     approval_auth: ApprovalAuth | None,
+    user_agent: str | None = None,
 ) -> ApprovalRequest:
     """Commit a ``/decide`` operator decision + publish, mapping errors to HTTP.
 
@@ -659,6 +985,7 @@ async def _capture_operator_decision(
                     params=None,
                     reason=reason,
                     approval_auth=approval_auth,
+                    user_agent=user_agent,
                 )
             else:
                 request = await reject_request(
@@ -687,9 +1014,8 @@ async def _capture_operator_decision(
             detail="insufficient_role",
         ) from exc
     except SelfApprovalForbiddenError as exc:
-        # Same token-prefix + ``str(exc)`` hint as the /approve path so
-        # /decide's self-approval rejection also names the
-        # ``APPROVAL_ALLOW_SELF_APPROVAL`` break-glass flag (#1483).
+        # Same token prefix + ``str(exc)`` as the /approve path: the text
+        # says who may approve the change and where to ask.
         raise HTTPException(
             status_code=http_status.HTTP_403_FORBIDDEN,
             detail=f"self_approval_forbidden: {exc}",
@@ -741,14 +1067,17 @@ async def list_approvals(
             "Defaults to 'pending'."
         ),
     ),
-    work_ref: str | None = Query(
-        default=None,
-        description=(
-            "Filter by external change-ticket reference (exact match), e.g. "
-            "'gh:evoila/meho#1' — the requests authorised by change ticket X "
-            "(work_ref I2-T1 #1659). Omit for no work_ref filter."
+    work_ref: Annotated[
+        WorkRefFilter | None,
+        Query(
+            description=(
+                "Filter by external change-ticket reference, e.g. "
+                "'gh:evoila/meho#1' — the requests authorised by change ticket X "
+                "(work_ref I2-T1 #1659). Omit for no work_ref filter. "
+                + WORK_REF_FILTER_DESCRIPTION
+            ),
         ),
-    ),
+    ] = None,
     limit: int | None = Query(
         default=None,
         ge=1,
@@ -768,6 +1097,16 @@ async def list_approvals(
             "of requests under one change ticket was sent in."
         ),
     ),
+    outcome_unknown: bool = Query(
+        default=False,
+        description=(
+            "List only approved requests whose outcome MEHO does not know and "
+            "that nobody marked as checked: the result says 'uncertain', or the "
+            "latest run started more than APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES "
+            "(default 15) ago and stored no result. When true, 'status' is "
+            "ignored. Defaults to false."
+        ),
+    ),
     operator: Operator = _require_approvals_access,
 ) -> list[ApprovalRequestView]:
     """List approval requests for the operator's tenant.
@@ -777,17 +1116,34 @@ async def list_approvals(
     ``?status=expired`` / ``?status=withdrawn``, ``?status=all`` for every
     state (the same sentinel ``meho_approvals_list`` accepts), and by
     change ticket via
-    ``?work_ref=gh:evoila/meho#1`` (exact match). Returns newest-first
+    ``?work_ref=gh:evoila/meho#1`` (whole id, see the work_ref parameter). Returns newest-first
     (``created_at DESC``) by default; ``?order=oldest`` returns
     oldest-first (``created_at ASC``, ties broken on ``id``) so a chain of
     requests under one change ticket reads in the order it was sent
     (#3596). ``limit`` / ``offset`` page through the result; no ``limit``
-    returns every match.
+    returns every match. ``?outcome_unknown=true`` lists the approved
+    requests whose outcome MEHO does not know (#5026), the same list the
+    console, the CLI and MCP show; ``status`` is then ignored.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.list",
         audit_op_class="read",
     )
+    if outcome_unknown:
+        async with get_sessionmaker()() as session:
+            unknown_rows = await list_outcome_unknown(
+                session,
+                tenant_id=operator.tenant_id,
+                work_ref=work_ref,
+                limit=limit,
+                offset=offset,
+                order=order,
+            )
+            floor = await load_install_floor(session)
+        return [
+            _view(r, right=approve_right(operator, r, floor=floor), operator=operator)
+            for r in unknown_rows
+        ]
     # Validate status value against the closed enum; "all" means no filter.
     status_filter: ApprovalRequestStatus | None = None
     if status != "all":
@@ -808,7 +1164,7 @@ async def list_approvals(
         if status_filter is not None:
             stmt = stmt.where(ApprovalRequest.status == status_filter.value)
         if work_ref is not None:
-            stmt = stmt.where(ApprovalRequest.work_ref == work_ref)
+            stmt = stmt.where(ApprovalRequest.work_ref.in_(work_ref_filter_values(work_ref)))
         if order == "oldest":
             stmt = stmt.order_by(ApprovalRequest.created_at.asc(), ApprovalRequest.id.asc())
         else:
@@ -818,8 +1174,11 @@ async def list_approvals(
             stmt = stmt.limit(limit)
         result = await session.execute(stmt)
         rows = list(result.scalars().all())
+        floor = await load_install_floor(session)
 
-    return [_view(r, right=approve_right(operator, r)) for r in rows]
+    return [
+        _view(r, right=approve_right(operator, r, floor=floor), operator=operator) for r in rows
+    ]
 
 
 @router.get("/{request_id}", response_model=ApprovalRequestView)
@@ -853,8 +1212,67 @@ async def get_approval_request(
         # subject / lineage for ``meho approvals show``. Fail-open: the
         # resolver never raises, so a resolution miss just omits the block.
         reviewer_context = _reviewer_context_view(await resolve_reviewer_context(session, row))
+        if not _reads_whole_card(operator):
+            shown = without_switched_object_field(row.op_id, reviewer_context.blast_radius)
+            reviewer_context = reviewer_context.model_copy(update={"blast_radius": shown})
         delegation = await get_decision_delegation(session, row)
-    return _view(row, reviewer_context, delegation, approve_right(operator, row))
+        floor = await load_install_floor(session)
+    return _view(
+        row,
+        reviewer_context,
+        delegation,
+        approve_right(operator, row, floor=floor),
+        operator=operator,
+    )
+
+
+@router.get("/{request_id}/script", response_model=ApprovalScriptPageView)
+async def get_approval_script_page(
+    request_id: Annotated[uuid.UUID, Path()],
+    page: Annotated[int, Query(ge=1, description="Page number, from 1.")] = 1,
+    operator: Operator = _require_approvals_access,
+) -> ApprovalScriptPageView:
+    """Read one page of the script of a ``linux.script.run`` request that waits for approval.
+
+    The pages are 64 KiB each, cut after values that look like secrets are
+    hidden over the whole script. Reading a page does not delete the stored
+    script. Same access as ``GET /{id}``. Only while the request waits for
+    approval: after the decision MEHO no longer keeps the script (410).
+    A request that has no script, and a page that does not exist, are 404.
+    A stored script that MEHO cannot read back (it cannot be decrypted) is
+    409 with a plain sentence.
+    """
+    async with get_sessionmaker()() as session:
+        try:
+            row = await get_request(session, tenant_id=operator.tenant_id, request_id=request_id)
+            fields = await read_script_page(session, row, page)
+        except ApprovalNotFoundError as exc:
+            raise HTTPException(
+                status_code=http_status.HTTP_404_NOT_FOUND,
+                detail="approval_request_not_found",
+            ) from exc
+        except ApprovalScriptGoneError as exc:
+            raise HTTPException(status_code=http_status.HTTP_410_GONE, detail=str(exc)) from exc
+        except ApprovalScriptUnreadableError as exc:
+            raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except ApprovalScriptMissingError as exc:
+            raise HTTPException(
+                status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)
+            ) from exc
+        except ScriptPageOutOfRangeError as exc:
+            raise HTTPException(
+                status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)
+            ) from exc
+    return ApprovalScriptPageView(
+        approval_request_id=row.id,
+        page=page,
+        pages=fields.get("script_pages", 1),
+        script=fields.get("script"),
+        script_bytes=fields["script_bytes"],
+        script_sha256=fields.get("script_sha256"),
+        script_values_hidden=bool(fields.get("script_values_hidden")),
+        script_unavailable=fields.get("script_unavailable"),
+    )
 
 
 @router.get("/{request_id}/result", response_model=ApprovalResultView)
@@ -924,6 +1342,7 @@ async def _record_approval_decision(
     operator: Operator,
     body: ApproveRequestBody,
     approval_auth: ApprovalAuth,
+    user_agent: str | None = None,
 ) -> ApprovalRequest:
     """Commit + audit the approval decision, publish the event, map errors.
 
@@ -944,6 +1363,7 @@ async def _record_approval_decision(
                 params=body.params,
                 reason=body.reason,
                 approval_auth=approval_auth,
+                user_agent=user_agent,
             )
             await session.commit()
         # Publish AFTER commit (G11.2-T5): a phantom event cannot
@@ -970,9 +1390,8 @@ async def _record_approval_decision(
         ) from exc
     except SelfApprovalForbiddenError as exc:
         # Keep the ``self_approval_forbidden`` token prefix (stable for
-        # clients matching on it) but append ``str(exc)``, which carries
-        # the ``APPROVAL_ALLOW_SELF_APPROVAL=true`` break-glass hint the
-        # exception already constructs (#1483).
+        # clients matching on it) and append ``str(exc)``, which says who
+        # may approve the change and where to ask.
         raise HTTPException(
             status_code=http_status.HTTP_403_FORBIDDEN,
             detail=f"self_approval_forbidden: {exc}",
@@ -1022,6 +1441,7 @@ async def _record_approval_decision(
 async def approve_approval_request(
     request_id: Annotated[uuid.UUID, Path()],
     body: ApproveRequestBody,
+    http_request: Request,
     operator: Operator = _require_approvals_access,
     approval_auth: ApprovalAuth = _require_fresh_sign_in,
 ) -> ApproveResponseBody | JSONResponse:
@@ -1036,7 +1456,7 @@ async def approve_approval_request(
     on a background task and the route returns HTTP 202 + a durable run
     handle (``{"run_id", "status": "pending", "async": true}``) instead of
     blocking for the resumed op's full duration. The resume runs through the
-    same exactly-one-resumer claim + policy bypass + audit path the inline
+    same exactly-one-resumer claim + approved-run checks + audit path the inline
     resume uses. Default (``async`` absent / false) is byte-identical to the
     pre-#3079 inline resume below.
 
@@ -1068,7 +1488,11 @@ async def approve_approval_request(
         audit_approval_request_id=str(request_id),
     )
     request = await _record_approval_decision(
-        request_id, operator=operator, body=body, approval_auth=approval_auth
+        request_id,
+        operator=operator,
+        body=body,
+        approval_auth=approval_auth,
+        user_agent=http_request.headers.get("user-agent"),
     )
 
     # Async governed dispatch (#3079): hand the resume to the background
@@ -1076,7 +1500,9 @@ async def approve_approval_request(
     # The decision is already committed + audited above; the exactly-one-
     # resumer claim (#2293) still guards the single execution, now won
     # inside the background task.
-    if body.async_:
+    # A secret reveal runs nothing on an approve (``approved_reveal``), so it
+    # needs no background run.
+    if body.async_ and not is_secret_reveal(request):
         run_id = await get_operation_run_service().submit_approval_resume(
             operator, request, params=body.params
         )
@@ -1241,7 +1667,74 @@ async def withdraw_approval_request(
         decision="withdrawn",
         audit_id=request._audit_id,  # type: ignore[attr-defined]
     )
-    return _view(request)
+    return _view(request, operator=operator)
+
+
+@router.post(
+    "/{request_id}/outcome-check",
+    response_model=ApprovalRequestView,
+    dependencies=[_require_human],
+)
+async def mark_approval_outcome_checked(
+    request_id: Annotated[uuid.UUID, Path()],
+    body: OutcomeCheckRequestBody,
+    operator: Operator = _require_approvals_access,
+) -> ApprovalRequestView:
+    """Record what you found on the target of a run with an unknown outcome (#5026).
+
+    For an approved request on the "outcome unknown" list. A person who may
+    decide approvals records "it happened" or "it did not happen" with a
+    note. MEHO writes one ``approval.outcome_check`` audit row and the
+    request leaves the list. The stored result stays as it was, and nothing
+    runs.
+
+    HTTP status codes:
+
+    * 200 — recorded.
+    * 403 — not a person, or a role that may not decide approvals.
+    * 404 — request not found (or belongs to another tenant).
+    * 409 — ``outcome_already_checked`` when a check already covers the
+      request, or ``outcome_not_unknown`` when its outcome is known or not
+      yet due (not approved, not run, a known result, or a latest run that
+      started less than the set minutes ago).
+    * 422 — an unknown verdict, or an empty or too long note.
+    """
+    structlog.contextvars.bind_contextvars(
+        audit_op_id="approval.outcome_check",
+        audit_op_class="write",
+        audit_approval_request_id=str(request_id),
+    )
+    try:
+        async with get_sessionmaker()() as session:
+            request = await mark_outcome_checked(
+                session, request_id, operator=operator, verdict=body.verdict, note=body.note
+            )
+            await session.commit()
+    except UnauthorizedApprovalError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN, detail="insufficient_role"
+        ) from exc
+    except ApprovalNotFoundError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_404_NOT_FOUND, detail="approval_request_not_found"
+        ) from exc
+    except OutcomeAlreadyCheckedError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT, detail="outcome_already_checked"
+        ) from exc
+    except OutcomeNotUnknownError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT, detail="outcome_not_unknown"
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT, detail="note_required"
+        ) from exc
+    return _view(
+        request,
+        right=approve_right(operator, request, floor=await current_install_floor()),
+        operator=operator,
+    )
 
 
 class RerunRequestBody(BaseModel):
@@ -1290,13 +1783,21 @@ async def rerun_approval_request(
     changed: same params, same target, same preview, same work reference
     (the ``Meho-Work-Ref`` header), the ``expires_at`` deadline has not
     passed, and MEHO was not updated since the request was made. Otherwise
-    the re-run is refused and the requester asks again. Each re-run, and each
-    refused re-run, writes an ``approval.rerun`` audit row.
+    the re-run is refused and the requester asks again. The re-run checks
+    what the first run checks (the grants of an agent that asked, a revoked
+    agent login, a blocked login and the risk level), and also the caller's
+    role and grants from the caller's token now, as for a new call: it
+    needs the ``operator`` role. A refused request stays approved and can
+    run again later. Each re-run, and each refused re-run, writes an
+    ``approval.rerun`` audit row.
 
     HTTP status codes:
 
     * 200 — the request ran again. ``dispatch_status`` is the run's status.
-    * 403 — the caller did not make the request.
+    * 403 — the caller did not make the request, the caller's role is too
+      low (``insufficient_role``; a Reader also gets the plain sentence in
+      ``message``), or a new call of the caller made now
+      would be refused (``approval_rerun_refused``).
     * 404 — request not found (or belongs to another tenant).
     * 409 — the last run did not fail, another re-run is running, or
       something changed and a new approval is needed.
@@ -1330,6 +1831,19 @@ async def rerun_approval_request(
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
             detail=f"approval_rerun_needs_new_approval: {exc}",
+        ) from exc
+    except RerunRoleTooLowError as exc:
+        sentence = reader_change_refusal(operator.tenant_role, is_change=True)
+        if sentence is not None:
+            raise RoleRefusedError(READER_CHANGE_CODE, sentence) from exc
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail="insufficient_role",
+        ) from exc
+    except RerunRightsRefusedError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail=f"approval_rerun_refused: {exc}",
         ) from exc
     except RerunParamsRequiredError as exc:
         raise HTTPException(
@@ -1369,7 +1883,7 @@ class DecideRequestBody(BaseModel):
     row the dispatcher stored at park time (#1503).
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     decision: str = Field(
         description="One of 'approved' / 'rejected'.",
@@ -1383,6 +1897,42 @@ class DecideRequestBody(BaseModel):
             "human instructed this decision."
         ),
     )
+    async_: bool = Field(
+        default=False,
+        alias="async",
+        description=(
+            "Answer at once (#5110). When true and the decision is "
+            "'approved', MEHO saves the decision, starts the operation in "
+            "the background and answers HTTP 202 with a run id. Read the "
+            "request with GET /api/v1/approvals/{id} to see the run end "
+            "(result_state). Ignored on a rejection. Default false: the "
+            "answer comes after the operation ends, as before."
+        ),
+    )
+
+
+class DecideAcceptedBody(BaseModel):
+    """Answer of ``/decide`` with ``async: true`` on an approval (HTTP 202, #5110).
+
+    The decision is saved and audited. The operation runs in the
+    background: ``run_id`` names that run. Read the request with
+    ``GET /api/v1/approvals/{id}`` until ``result_state`` is no longer
+    ``started`` or ``not_started``. The decision fields mean the same as
+    in :class:`DecideResponseBody`.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    approval_request_id: uuid.UUID
+    decision: str
+    reason: str
+    decided_by: str | None = None
+    decided_by_name: str | None = None
+    self_approved: bool | None = None
+    approval_rule: str | None = None
+    run_id: uuid.UUID
+    status: str = "pending"
+    async_: bool = Field(default=True, alias="async")
 
 
 class DecideResponseBody(BaseModel):
@@ -1415,6 +1965,13 @@ class DecideResponseBody(BaseModel):
     (``sa_operator_self_approval``, ``break_glass_self_approval``,
     ``sa_operator_or_admin`` or ``reviewer``). The command line prints a
     self-approval line from them. Both are ``None`` on a rejection.
+
+    ``dispatch_execution_outcome`` (#5025) is ``uncertain`` when the run
+    ended without MEHO knowing if the change happened (a lost vendor answer
+    after the request was sent, or a failed audit write): do not run it
+    again, check the target first. ``None`` for any other run, so a client
+    that reads it can tell this run from a plain failure without a second
+    read. Additive.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -1428,6 +1985,7 @@ class DecideResponseBody(BaseModel):
     dispatch_op_id: str | None = None
     dispatch_result: dict[str, Any] | list[Any] | None = None
     dispatch_error: str | None = None
+    dispatch_execution_outcome: str | None = None
     self_approved: bool | None = None
     approval_rule: str | None = None
 
@@ -1436,12 +1994,19 @@ class DecideResponseBody(BaseModel):
     "/{request_id}/decide",
     response_model=DecideResponseBody,
     dependencies=[_require_human],
+    responses={
+        http_status.HTTP_202_ACCEPTED: {
+            "model": DecideAcceptedBody,
+            "description": "Approved; the operation runs in the background (async: true).",
+        }
+    },
 )
 async def decide_approval_request(
     request_id: Annotated[uuid.UUID, Path()],
     body: DecideRequestBody,
+    http_request: Request,
     operator: Operator = _require_approvals_access,
-) -> DecideResponseBody:
+) -> DecideResponseBody | JSONResponse:
     """Capture an operator decision, re-dispatching a direct op (G11.2-T5, #1503).
 
     Flips the request to ``approved`` or ``rejected``, writes the
@@ -1469,6 +2034,11 @@ async def decide_approval_request(
     ``WWW-Authenticate: Bearer error="insufficient_user_authentication"``
     and ``max_age`` (RFC 9470), and the request stays pending. A rejection
     needs no fresh sign-in.
+
+    With ``async: true`` an approval answers at once (#5110): the decision
+    is saved and audited as above, the operation starts in the background
+    through the same resume path (same run claim, same audit), and the
+    answer is HTTP 202 with the run id (:class:`DecideAcceptedBody`).
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.decide",
@@ -1483,25 +2053,36 @@ async def decide_approval_request(
         )
 
     # Approve needs a fresh approval sign-in (#3979, #5515); reject does not.
-    approval_auth = (
-        check_fresh_approval_sign_in(operator, get_settings()) if decision == "approved" else None
-    )
+    approval_auth = None
+    if decision == "approved":
+        settings = get_settings()
+        level = await sign_in_level_in_force(settings)
+        approval_auth = check_fresh_approval_sign_in(
+            operator,
+            settings,
+            level_in_force=level.in_force,
+            level_check_failed=level.check_failed,
+        )
     request = await _capture_operator_decision(
         request_id=request_id,
         decision=decision,
         reason=body.reason,
         operator=operator,
         approval_auth=approval_auth,
+        user_agent=http_request.headers.get("user-agent"),
     )
 
     # Every approval drives the execute (#1503, #2293): stored params
-    # re-hydrate the dispatch; the committed approval is the authorization
-    # (``_approved=True``). The exactly-one-resumer claim inside
+    # re-hydrate the dispatch; the approval is not asked for again
+    # (``_approved=True``), and the run checks again what can change. The
+    # exactly-one-resumer claim inside
     # resume_dispatch_after_approval arbitrates against the in-process
     # agent waiter for a run-bound request — this path executes only when
     # the claim is free (waiter gone), else it no-ops already_resumed —
     # so the run_id-is-not-None skip guard is gone: it was the source of
     # the silent-non-execution seam when the waiter had died.
+    if decision == "approved" and body.async_ and not is_secret_reveal(request):
+        return await _decide_in_background(operator, request, body)
     if decision == "approved":
         dispatch_result = await _resume_dispatch_after_approval(
             operator=operator, request=request, params=None
@@ -1524,7 +2105,8 @@ async def decide_approval_request(
             dispatch_op_id=dispatch_result.op_id,
             dispatch_result=dispatch_result.result,
             dispatch_error=dispatch_result.error,
-            self_approved=request.principal_sub == operator.sub,
+            dispatch_execution_outcome=_execution_outcome(dispatch_result),
+            self_approved=is_self_approval(operator.sub, request),
             approval_rule=str(request._approval_rule),  # type: ignore[attr-defined]
         )
 
@@ -1534,4 +2116,41 @@ async def decide_approval_request(
         reason=body.reason,
         decided_by=operator.sub,
         decided_by_name=operator.name,
+    )
+
+
+async def _decide_in_background(
+    operator: Operator, request: ApprovalRequest, body: DecideRequestBody
+) -> JSONResponse:
+    """Start the approved operation in the background; answer 202 (#5110).
+
+    The decision is already saved and audited. The run goes through
+    :meth:`~meho_backplane.operations.operation_run_service.OperationRunService.submit_approval_resume`,
+    the same path ``/approve`` uses with ``async: true``, so the run claim
+    and the audit stay the same.
+    """
+    run_id = await get_operation_run_service().submit_approval_resume(
+        operator, request, params=None
+    )
+    _log.info(
+        "approval_request_resume_dispatched_async",
+        approval_request_id=str(request.id),
+        op_id=request.op_id,
+        operation_run_id=str(run_id),
+        operator_sub=operator.sub,
+        via="decide",
+    )
+    accepted = DecideAcceptedBody(
+        approval_request_id=request.id,
+        decision="approved",
+        reason=body.reason,
+        decided_by=operator.sub,
+        decided_by_name=operator.name,
+        self_approved=is_self_approval(operator.sub, request),
+        approval_rule=str(request._approval_rule),  # type: ignore[attr-defined]
+        run_id=run_id,
+    )
+    return JSONResponse(
+        content=accepted.model_dump(mode="json", by_alias=True),
+        status_code=http_status.HTTP_202_ACCEPTED,
     )

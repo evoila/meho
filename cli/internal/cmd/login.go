@@ -46,9 +46,11 @@ func newLoginCmd() *cobra.Command {
 		Short: "Authenticate against the MEHO backplane via Keycloak device-code flow",
 		Long: "login starts the OAuth 2.0 Device Authorization Grant (RFC 8628) " +
 			"against the backplane's configured Keycloak realm.\n\n" +
-			"The CLI prints a verification URL and a short user_code. " +
-			"Open the URL on any device with a browser, sign in, and approve " +
-			"the request. login then stores the resulting access token in the " +
+			"The CLI prints an address and a short code. " +
+			"Open the address on any device with a browser, enter the code, " +
+			"and sign in. If the page asks you to grant access, click Yes. " +
+			"No browser opens on the machine where the CLI runs. " +
+			"login then stores the resulting access token in the " +
 			"OS keyring (Keychain on macOS, Secret Service on Linux, Wincred " +
 			"on Windows) and falls back to a 0600-mode credentials file at " +
 			"$XDG_CONFIG_HOME/meho/credentials.json on headless hosts.\n\n" +
@@ -64,7 +66,9 @@ func newLoginCmd() *cobra.Command {
 			"login by itself. On MEHO's built-in login server it ends after " +
 			"48 hours without use, or after 7 days at most. Pass " +
 			"--offline=false for a short login that ends at the realm's SSO " +
-			"idle timeout (30 minutes on a default Keycloak). When the login " +
+			"idle timeout (1 hour on a realm the MEHO chart created new; an " +
+			"older realm or a realm made by hand keeps its own limit, and " +
+			"Keycloak's default is 30 minutes). When the login " +
 			"server does not offer `offline_access` to the meho-cli client " +
 			"(an older realm), login retries without it and prints one line " +
 			"that says how an admin fixes the realm.\n\n" +
@@ -192,7 +196,7 @@ func newLoginCmd() *cobra.Command {
 			}
 
 			stored := auth.ConvertOAuthToken(result.Token, backplaneURL, result.Issuer, cfg.ClientID)
-			service, user := auth.KeyForBackplane(backplaneURL)
+			service, user := auth.KeyForContext(parentCtx, backplaneURL)
 			if err := store.Save(service, user, stored); err != nil {
 				return fmt.Errorf("token obtained but storage failed: %w", err)
 			}
@@ -205,12 +209,16 @@ func newLoginCmd() *cobra.Command {
 			// hard error: the token is already safely stored, and
 			// the operator can supply --backplane explicitly on the
 			// next invocation.
+			printBackplaneChange(humanOut, backplaneURL)
 			if err := auth.SaveConfig(configAfterLogin(backplaneURL)); err != nil {
 				fmt.Fprintf(errOut,
 					"warning: failed to persist backplane URL to config file: %v\n", err)
 			}
 
 			fmt.Fprintf(humanOut, "Logged in to %s; token stored in %s.\n", backplaneURL, store.Describe())
+			if profile := auth.ProfileFrom(parentCtx); profile != auth.DefaultProfile {
+				fmt.Fprintf(humanOut, "Profile: %s. Use it with `meho --profile %s <command>` or MEHO_PROFILE=%s.\n", profile, profile, profile)
+			}
 			printVersionSkew(parentCtx, httpClient, backplaneURL, errOut)
 			printMigrationNudge(humanOut)
 
@@ -531,6 +539,22 @@ func humanWriter(stdout, stderr io.Writer, printToken bool) io.Writer {
 // scope so a unit test can pin the exact stdout shape.
 func printAccessToken(w io.Writer, tok string) {
 	fmt.Fprintln(w, tok)
+}
+
+// printBackplaneChange prints one line when this login replaces the
+// saved backplane URL with another one. All profiles share that URL,
+// so a login for one profile changes it for every profile, and the
+// tenant chosen for the old backplane is dropped.
+func printBackplaneChange(w io.Writer, backplaneURL string) {
+	prev, err := auth.LoadConfig()
+	if err != nil || prev.BackplaneURL == "" || sameBackplane(prev.BackplaneURL, backplaneURL) {
+		return
+	}
+	line := fmt.Sprintf("The saved backplane URL changes from %s to %s, for all profiles.", prev.BackplaneURL, backplaneURL)
+	if prev.Tenant != nil {
+		line += " The chosen tenant is cleared."
+	}
+	fmt.Fprintln(w, line)
 }
 
 // configAfterLogin is the config `meho login` writes: the backplane

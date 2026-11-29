@@ -68,7 +68,7 @@ import structlog
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
-from meho_backplane.connectors.adapters.ssh import SshConnector
+from meho_backplane.connectors.adapters.ssh import SshConnector, fingerprint_error_extras
 from meho_backplane.connectors.rke2.ops import RKE2_OPS
 from meho_backplane.connectors.rke2.ops_write import RKE2_WHEN_TO_USE_WRITE_BY_GROUP
 from meho_backplane.connectors.schemas import (
@@ -168,6 +168,9 @@ class Rke2SshConnector(SshConnector):
     product = "rke2"
     version = "1.x"
     impl_id = "rke2-ssh"
+    # RKE2 follows the Kubernetes minor lines. The token-rotate version check
+    # in ops_write.py is separate and stays as it is.
+    supported_version_range = ">=1.32,<1.38"
 
     async def fingerprint(
         self,
@@ -216,7 +219,7 @@ class Rke2SshConnector(SshConnector):
                 reachable=False,
                 probed_at=probed_at,
                 probe_method="ssh: rke2 --version",
-                extras={"error": str(exc)},
+                extras=fingerprint_error_extras(exc),
             )
 
         os_raw = (os_proc.stdout or "") if hasattr(os_proc, "stdout") else ""
@@ -533,6 +536,8 @@ class Rke2SshConnector(SshConnector):
                 tags=list(op.tags),
                 safety_level=op.safety_level,
                 requires_approval=op.requires_approval,
+                hard_to_undo=op.hard_to_undo,
+                changes_rights=op.changes_rights,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(
@@ -563,6 +568,7 @@ class Rke2SshConnector(SshConnector):
         from meho_backplane.db.models import EndpointDescriptor
         from meho_backplane.operations._errors import (
             result_connector_error,
+            result_if_left_out,
             result_invalid_params,
             result_unknown_op,
         )
@@ -570,6 +576,7 @@ class Rke2SshConnector(SshConnector):
             import_handler,
             is_unbound_method,
         )
+        from meho_backplane.operations._left_out import left_out_row_clause
         from meho_backplane.operations._lookup import count_known_ops
         from meho_backplane.operations._validate import validate_params
 
@@ -588,11 +595,21 @@ class Rke2SshConnector(SshConnector):
                     EndpointDescriptor.impl_id == self.impl_id,
                     EndpointDescriptor.op_id == op_id,
                     EndpointDescriptor.is_enabled.is_(True),
+                    left_out_row_clause(),
                 )
             )
             descriptor = result.scalar_one_or_none()
 
         if descriptor is None:
+            left_out = result_if_left_out(
+                product=self.product,
+                version=self.version,
+                impl_id=self.impl_id,
+                op_id=op_id,
+                duration_ms=_elapsed(),
+            )
+            if left_out is not None:
+                return left_out
             known_op_count = await count_known_ops(
                 tenant_id=None,  # operator-less chassis path: global rows only
                 product=self.product,

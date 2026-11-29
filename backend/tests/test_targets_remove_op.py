@@ -58,11 +58,11 @@ from meho_backplane.delete_names import DELETE_SHAPED_OP_ID_PATTERNS
 from meho_backplane.main import app
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations.approval_queue import (
-    SelfApprovalForbiddenError,
     approve_request,
     resume_dispatch_after_approval,
 )
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
+from meho_backplane.operations.role_floors import READER_CHANGE_SENTENCE
 from meho_backplane.settings import get_settings
 from tests._sandbox_mode_helpers import (
     grant_use_rows,
@@ -326,7 +326,17 @@ async def _ask_and_approve(asker: Operator, approver: Operator, target_id: uuid.
     return await resume_dispatch_after_approval(operator=approver, request=request)
 
 
-@pytest.mark.parametrize("asker_role", [TenantRole.OPERATOR, TenantRole.READ_ONLY])
+async def test_a_reader_cannot_ask_to_remove_a_target() -> None:
+    row = await _seed("asked-by-read_only")
+
+    call = await call_operation(_operator("op-asker", role=TenantRole.READ_ONLY), _args(row.id))
+
+    assert call["status"] == "denied", call
+    assert READER_CHANGE_SENTENCE in str(call.get("error"))
+    assert await _is_removed(row.id) is False
+
+
+@pytest.mark.parametrize("asker_role", [TenantRole.OPERATOR])
 async def test_the_target_stays_when_an_operator_approves(asker_role: TenantRole) -> None:
     row = await _seed(f"asked-by-{asker_role.value}")
     asker = _operator("op-asker", role=asker_role)
@@ -358,7 +368,8 @@ async def test_the_target_goes_when_a_tenant_admin_approves() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_a_person_waits_and_cannot_approve_the_own_request() -> None:
+async def test_a_person_waits_and_an_admin_may_approve_the_own_request() -> None:
+    """The change waits; an admin then approves their own request on purpose (#5969)."""
     row = await _seed("person-asks")
     asker = _operator("op-asker")
 
@@ -368,11 +379,7 @@ async def test_a_person_waits_and_cannot_approve_the_own_request() -> None:
     request_id = uuid.UUID(str(call["extras"]["approval_request_id"]))
 
     async with get_sessionmaker()() as session:
-        with pytest.raises(SelfApprovalForbiddenError):
-            await approve_request(session, request_id, operator=asker)
-
-    async with get_sessionmaker()() as session:
-        approved = await approve_request(session, request_id, operator=_operator("op-other"))
+        approved = await approve_request(session, request_id, operator=asker)
         await session.commit()
     assert approved.status == "approved"
     assert await _audit_rows()

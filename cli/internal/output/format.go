@@ -22,7 +22,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/evoila/meho/cli/internal/api"
 )
@@ -78,6 +80,10 @@ const (
 	// ExitInsufficientRole (both are "tenant_admin must act");
 	// callers branch on the error code string, not the integer.
 	ExitInsufficientBudget = 5
+	// ExitFirstStartFailed indicates `meho status --first-start`
+	// got the list and at least one line is red. The fix is on the
+	// site (DNS, certificate, clock or a system), not in the CLI.
+	ExitFirstStartFailed = 6
 )
 
 // Error codes (the "error" field in the JSON error envelope). The
@@ -111,6 +117,9 @@ const (
 	// splits an entry. Surfaced by `meho conventions list` per
 	// G7.1-T7 #1094.
 	ErrCodeInsufficientBudget = "insufficient_budget"
+	// ErrCodeFirstStartFailed pairs with ExitFirstStartFailed. At
+	// least one line of the first-start list is red.
+	ErrCodeFirstStartFailed = "first_start_failed"
 )
 
 // StructuredError is the error shape produced by every meho
@@ -253,7 +262,7 @@ func InsufficientBudget(detail string) *StructuredError {
 // also sets SilenceErrors=true: cobra sees a non-nil error and
 // flips to a non-zero return without re-emitting any text.
 func RenderError(stderrW io.Writer, err *StructuredError, jsonOut bool) error {
-	err = withTenantNotChosenHint(err)
+	err = withLoginProfile(withTenantNotChosenHint(err))
 	if jsonOut {
 		// JSON path: serialise the envelope to stderr ourselves.
 		body := jsonError{
@@ -283,7 +292,9 @@ func RenderError(stderrW io.Writer, err *StructuredError, jsonOut bool) error {
 	// rendering to stderr ourselves so we don't depend on cobra's
 	// default printer (status.go runs with SilenceErrors=true so
 	// the JSON envelope on the --json path stays uncontaminated).
-	fmt.Fprintln(stderrW, err.Error())
+	// The detail often carries text from the server; SafeLines shows its
+	// control characters as visible escapes and keeps the line breaks.
+	fmt.Fprintln(stderrW, SafeLines(err.Error()))
 	return &silentError{exit: err.Exit}
 }
 
@@ -339,6 +350,8 @@ func PrintHealth(stdoutW io.Writer, resp *api.HealthResponse) error {
 	if tenantNotChosen(resp.Operator) {
 		fmt.Fprintln(stdoutW, "  No tenant chosen. Choose one with `meho tenants use <name>`.")
 		fmt.Fprintf(stdoutW, "  DB:    %s\n", formatDB(resp.Db))
+		fmt.Fprint(stdoutW, formatServerTime(resp.ServerTime))
+		fmt.Fprintf(stdoutW, "  Approvals: %s\n", approvalsOther)
 		return nil
 	}
 
@@ -348,6 +361,10 @@ func PrintHealth(stdoutW io.Writer, resp *api.HealthResponse) error {
 	// DB subsystem. migrated is a tri-state (true, false, nil/unknown).
 	fmt.Fprintf(stdoutW, "  DB:    %s\n", formatDB(resp.Db))
 
+	// The server's time in UTC (#5504). An older backplane sends no
+	// field; the line is skipped then.
+	fmt.Fprint(stdoutW, formatServerTime(resp.ServerTime))
+
 	// Readiness checks, approval settings and gated features (#4830).
 	// An older backplane sends none of these; the lines are skipped
 	// then, so the output stays as it was.
@@ -355,7 +372,7 @@ func PrintHealth(stdoutW io.Writer, resp *api.HealthResponse) error {
 		fmt.Fprint(stdoutW, formatReadiness(*resp.Readiness))
 	}
 	if resp.Approvals != nil {
-		fmt.Fprintf(stdoutW, "  Approvals: %s\n", formatApprovals(*resp.Approvals))
+		fmt.Fprintf(stdoutW, "  Approvals: %s\n", formatApprovals(*resp.Approvals, resp.Operator))
 	}
 	if resp.Features != nil {
 		if line := formatFeatures(*resp.Features); line != "" {
@@ -403,6 +420,15 @@ func formatAgentModelSpend(s *api.AgentModelSpend) string {
 		"  Agent model: %s has no price in MEHO, so spend limits do not count its runs",
 		s.Model,
 	)
+}
+
+// formatServerTime renders the server's time line in UTC, to the
+// second. Empty when the backplane sends no time.
+func formatServerTime(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return fmt.Sprintf("  Server time: %s\n", t.UTC().Format(time.RFC3339))
 }
 
 // tenantNotChosen reports a status answer for a login with several
@@ -484,7 +510,16 @@ func formatOperatorIdentity(op api.OperatorIdentity) string {
 // formatVault renders a VaultStatus as "reachable, read ok",
 // "reachable, read failed (<detail>)", or "unreachable (<detail>)".
 // The exact phrasing matches the issue body's example output.
+//
+// When the backplane ran no check (checked=false), it prints
+// "not checked (<reason>)", for example "not checked (needs the
+// operator role)" for a caller below the operator role. An older
+// backplane sends no checked field; the line then shows the reachable
+// and read state.
 func formatVault(v api.VaultStatus) string {
+	if line, ok := VaultNotChecked(v); ok {
+		return line
+	}
 	if !v.Reachable {
 		return joinDetail("unreachable", v.Detail)
 	}
@@ -492,6 +527,19 @@ func formatVault(v api.VaultStatus) string {
 		return joinDetail("reachable, read failed", v.Detail)
 	}
 	return joinDetail("reachable, read OK", v.Detail)
+}
+
+// VaultNotChecked returns "not checked (<reason>)" and true when the
+// backplane ran no Vault check (checked=false), for example "not
+// checked (needs the operator role)". It returns false when the check
+// ran, or when an older backplane sends no checked field.
+func VaultNotChecked(v api.VaultStatus) (string, bool) {
+	if v.Checked == nil || *v.Checked {
+		return "", false
+	}
+	reason := strings.TrimPrefix(strings.TrimSpace(derefString(v.Detail)), "not checked:")
+	reason = strings.TrimSpace(reason)
+	return joinDetail("not checked", &reason), true
 }
 
 // formatDB renders a DbStatus. Migrated == nil ("unknown") happens
@@ -572,17 +620,89 @@ func formatReadiness(r api.ReadinessStatus) string {
 	return b.String()
 }
 
+// Role texts of the approvals line. They follow the table "Who may
+// approve" in docs-site/guides/approvals-and-break-glass.md.
+const (
+	approvalsAdmin = "you may approve your own changes " +
+		"(a change of rights only with a click in the web console; " +
+		"in MEHO's own login realm a change of rights needs a platform admin, " +
+		"one you sent with a token needs a second person who is a platform admin, " +
+		"and so does one that can change the approval sign-in, " +
+		"which never runs alone, also not for a platform admin); " +
+		"MEHO refuses a change that resets or sets the password of your own login"
+	approvalsOperatorOff = "a second person approves your changes; you may approve " +
+		"your own `caution` change that waited because you sent it with a token, " +
+		"with a click in the web console; a change of rights is not covered"
+	approvalsOperator = approvalsOperatorOff + "; " +
+		"a few operations, for example registering a target, need the Admin role: " +
+		"you cannot run them or approve them"
+	approvalsReader = "you cannot run changes"
+	approvalsOther  = "who may approve depends on your group in the current tenant " +
+		"(see Who may approve in the approvals guide)"
+
+	breakGlassOperatorOff = "break-glass is on: you may approve your own `safe` or " +
+		"`caution` change; `dangerous` and `destructive` changes still need a second person; " +
+		"a change of rights is not covered"
+	breakGlassOperator = breakGlassOperatorOff + "; " +
+		"a few operations, for example registering a target, need the Admin role: " +
+		"you cannot run them or approve them, also with break-glass on"
+	breakGlassAdmin = approvalsAdmin +
+		"; break-glass is on: anyone may approve their own `safe` or `caution` change; " +
+		"the switch does not cover a change of rights or an operation that needs the Admin role"
+	breakGlassOther = "break-glass is on: a person who may run changes may approve " +
+		"their own `safe` or `caution` change; a change of rights is not covered; " +
+		"a few operations need the Admin role, also with break-glass on; " +
+		"the group rules still apply"
+)
+
+// RoleFloorExampleEnv is the switch for the Operator text that names an
+// operation which needs the Admin role. It is off by default until it is
+// measured (#7007); "1" turns it on. Off, the Operator text is as before.
+const RoleFloorExampleEnv = "MEHO_STATUS_ROLE_FLOOR_EXAMPLE"
+
+func roleFloorExampleOn() bool { return os.Getenv(RoleFloorExampleEnv) == "1" }
+
+// approvalsPosture says who may approve what, for the caller's role in
+// the current tenant. With no current tenant, or a role the CLI does not
+// know, it says only what is true for every group.
+func approvalsPosture(op api.OperatorIdentity, breakGlass bool) string {
+	role := api.TenantRole("")
+	if op.TenantId != nil {
+		role = op.TenantRole
+	}
+	switch {
+	case role == api.TenantRoleTenantAdmin && breakGlass:
+		return breakGlassAdmin
+	case role == api.TenantRoleTenantAdmin:
+		return approvalsAdmin
+	case role == api.TenantRoleOperator && breakGlass && roleFloorExampleOn():
+		return breakGlassOperator
+	case role == api.TenantRoleOperator && breakGlass:
+		return breakGlassOperatorOff
+	case role == api.TenantRoleOperator && roleFloorExampleOn():
+		return approvalsOperator
+	case role == api.TenantRoleOperator:
+		return approvalsOperatorOff
+	case role == api.TenantRoleReadOnly:
+		return approvalsReader
+	case breakGlass:
+		return breakGlassOther
+	}
+	return approvalsOther
+}
+
 // formatApprovals renders the approval settings in force (#4830) in
-// plain words: who must approve, whether a decision made on someone
-// else's instruction is allowed, and the state of the approval key.
-// A value the CLI does not know is printed as the backplane sent it.
-func formatApprovals(a api.ApprovalsStatus) string {
+// plain words: who may approve what for the caller's role, whether a
+// decision made on someone else's instruction is allowed, and the state
+// of the approval key. A value the CLI does not know is printed as the
+// backplane sent it.
+func formatApprovals(a api.ApprovalsStatus, op api.OperatorIdentity) string {
 	var posture, delegated, custody string
 	switch a.EffectivePosture {
 	case "four_eyes_enforced":
-		posture = "a second person must approve"
+		posture = approvalsPosture(op, false)
 	case "single_operator_break_glass":
-		posture = "one operator may approve their own request (break-glass)"
+		posture = approvalsPosture(op, true)
 	default:
 		posture = "approval posture " + a.EffectivePosture
 	}

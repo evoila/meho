@@ -6,9 +6,10 @@ The `bind9` connector is the typed `Connector` subclass that dispatches
 operator-facing ISC bind9 operations over SSH. It is registered under
 the `(product="bind9", version="9.x", impl_id="bind9-ssh")` registry
 triple and is the first tier-1 child of the `SshConnector` adapter
-(G0.2-T4 #243). The `9.x` version range covers ISC bind9 9.18
-(current Extended Support Version) and 9.20 (current Stable Release);
-both expose `named -v` and `named-checkconf -p` with the same flags
+(G0.2-T4 #243). The connector declares the range `>=9.18,<9.21`. It
+covers ISC bind9 9.18 (end of life in June 2026) and 9.20 (current
+Stable Release); CI runs the connector against both (Debian bookworm
+and Debian trixie containers). Both expose `named -v` and `named-checkconf -p` with the same flags
 and the same banner format.
 
 The connector replaces the operator's `scripts/bind9-dns.sh` wrapper
@@ -26,27 +27,37 @@ Source: `backend/src/meho_backplane/connectors/bind9/`.
 
 - **`Bind9Connector`** (`connector.py`) -- `SshConnector` subclass.
   Class attributes: `product="bind9"`, `version="9.x"`,
-  `impl_id="bind9-ssh"`. Inherits the per-target asyncssh connection
-  pool, the key-or-password auth selection, and `aclose()` from the
-  adapter; overrides `fingerprint`, `probe`, `execute`, and adds the
+  `impl_id="bind9-ssh"`. It sets `supported_version_range=">=9.18,<9.21"` and keeps
+  the default `priority` of 0. Inherits the asyncssh connection
+  pool (one login per caller and target), the key-or-password auth
+  selection, and `aclose()` from the adapter; overrides `fingerprint`, `probe`, `execute`, and adds the
   `about` op handler.
 - **`_remote_bash_with_sudo()`** -- the load-bearing safety
   primitive. The only sudo-shell-construction path in the connector
-  layer. The constructed remote argv is the fixed string
-  `"sudo -S -p '' bash -s"`; the sudo password is streamed via
-  `input=` (stdin) as the first line, and the bash script body is
-  streamed as the remainder. The caller passes `script` and
+  layer. The remote command is a fixed template built by
+  `_build_sudo_bash_remote_cmd` (`connector.py`). Its only variable
+  part is the byte count of the script:
+  `set -e; umask 077; f=$(mktemp); trap "rm -f $f" EXIT; head -c <N> > "$f"; sudo -S -p "" bash "$f"`.
+  Stdin carries the script bytes first, then the sudo password and a
+  newline. `head -c <N>` copies the script into a private temp file,
+  `sudo -S` reads the password from the rest of stdin, and `bash`
+  runs the temp file. The caller passes `script` and
   `sudo_password` as separate arguments and cannot express a
   mis-ordered payload because the helper builds the stdin string
-  itself. The password never appears in the remote argv, the remote
-  shell-history file, or any local structured-log event.
+  itself. A password with a newline, carriage return or NUL is
+  refused with `ValueError` before any connection opens. The
+  password never appears in the remote argv, the remote
+  shell-history file, or any local structured-log event. The output
+  is read through the SSH adapter's `run_capped`, so a command whose
+  output passes 16 MiB fails with `SshOutputTooLargeError`.
 - **Op metadata** (`ops.py`) -- the `Bind9Op` dataclass plus the
   `BIND9_OPS` tuple the connector's `register_operations` walks at
   startup. T1 shipped a single-element tuple with `bind9.about`;
   T2 added the read op group via a `_bind9_ops()` composition
   function (mirrors K8s `_kubernetes_ops()`) that splats per-area
   tuples from `ops_zone.py`, `ops_record.py`, and `ops_config.py`.
-  T4 will follow the same shape.
+  T4's config writes use the same shape (`CONFIG_OPS` in
+  `ops_config.py`).
 - **`ops_zone.py`** -- T2 zone-read ops module. Pure parsers
   (`parse_named_checkconf_zones`, `parse_zonefile`), bound-method
   handler functions (`bind9_zone_list`, `bind9_zone_read`), and the
@@ -109,8 +120,9 @@ wrong position. The replacement encodes safety by construction:
 
 | Property | How the API enforces it |
 | -------- | ----------------------- |
-| Password not in remote argv | Constructed argv is a fixed constant (`sudo -S -p '' bash -s`); the password streams via `input=` |
-| Password not in shell history | `bash -s` reads from stdin; commands fed on stdin are not recorded |
+| Password not in remote argv | The remote command is a fixed template; its only variable part is the script's byte count. Script and password stream via stdin |
+| Password not in shell history | `bash` runs the script from a private temp file (`umask 077`, removed on exit); nothing is typed into an interactive shell |
+| Password is one line | A password with `\n`, `\r` or `\x00` is refused with `ValueError` before the connection opens |
 | Password not in local logs | The structured log event binds `cmd_len` / `script_len` / `exit_code` only |
 | Caller cannot mis-order the payload | `script` and `sudo_password` are separate arguments; the helper assembles the stdin string |
 | `sudo_password` cannot be passed positionally | The parameter is keyword-only (signature uses `*,` separator) |
@@ -145,8 +157,8 @@ both share one connection):
 
 `probe_method` is the fixed string `"ssh: named -v"`.
 `extras["named_conf_path"]` carries the Debian-family default
-(`/etc/bind/named.conf`); RHEL-family detection lands in a follow-up
-once T2 ships `bind9.config.show`.
+(`/etc/bind/named.conf`); the connector has no RHEL-family detection
+(`connector.py`, `fingerprint`).
 
 The `_run_command` calls are wrapped in a `(OSError, asyncssh.Error)`
 guard so a connection drop, an `asyncssh.Error`, or a timeout
@@ -157,13 +169,13 @@ from `about` (#986).
 
 ## `probe(target)`
 
-Five distinct failure-reason values:
+Six distinct failure-reason values:
 
 | Reason | Trigger |
 | ------ | ------- |
 | `tcp_unreachable` | `OSError` raised by `asyncssh.connect()` (host down, firewall, wrong port) |
 | `ssh_handshake_failed` | `asyncssh.DisconnectError` (host-key mismatch under a future pinning regime, protocol mismatch) |
-| `auth_failed` | `asyncssh.PermissionDenied` (credentials rejected) |
+| `auth_failed` | `asyncssh.PermissionDenied` (credentials rejected), or the credential read fails (`ValueError` / `VaultClientError` / `CredentialsReadError`) |
 | `named_not_running` | `pgrep -x named` exited non-zero |
 | `named_config_invalid` | `named-checkconf -p > /dev/null` exited non-zero |
 | `command_failed` | a post-connect command (`pgrep` / `named-checkconf`) raised after a successful connect (drop / `asyncssh.Error` / timeout) |
@@ -201,7 +213,7 @@ reason.
 | `bind9.record.delete` | `Bind9Connector.bind9_record_delete` | `destructive` | Governed-delete tier (#3231): deletes exactly ONE record scoped by `(zone, name, type, rdata?)` — never zone-wide, never a whole-rrset sweep. Mandatory human approval + preview-hash binding + blast-radius (the exact record + its siblings). Fail-closed structured refusals `not_found` / `ambiguous` (candidates named) / `unmanaged_zone`; verify predicate confirms the single deleted value is gone (view → `rndc zonestatus`) |
 | `bind9.config.show` | `Bind9Connector.bind9_config_show` | `safe` | Read one config file under the bind config root: `named.conf`, `named.conf.*` or `*.conf`. Runs at once, without approval (#5132), so a session can read a file before `bind9.config.apply_file` changes it. Key files (`rndc.key`, `*.key`, `*.private`), zone files (use `bind9.zone.read`) and paths outside the root are refused with `ConfigPathRejectedError` and no content. Declared `credential_read` in `bind9/op_classes.py` (summary-only broadcast, no body in the flight recorder), because a config file can hold TSIG / rndc key secrets; the value of every `secret` and `cookie-secret` line, with or without quotes, also in a commented-out key block, comes back as `[REDACTED:bind_key_secret]`; the rule reads BIND comments and quoted strings the way BIND does, so a `secret` word in a comment can never hide a real key (#4617, #5342 review) |
 | `bind9.config.apply_file` | `Bind9Connector.bind9_config_apply_file` | `dangerous` | Atomic single-fragment write via T3's primitive; validate = `named-checkconf -p`; verify = config still parses after live reload |
-| `bind9.config.apply_views` | `Bind9Connector.bind9_config_apply_views` | `dangerous` | Atomic multi-file tree write (tar mode of T3's primitive); validate = `named-checkconf -p`; verify = caller-supplied `dig` or fallback parse check |
+| `bind9.config.apply_views` | `Bind9Connector.bind9_config_apply_views` | `dangerous` | Atomic multi-file tree write (tar mode of T3's primitive); validate = `named-checkconf -p`; verify = parse check, then for every staged file that a configured zone uses, `rndc zonestatus` per view must show the serial that `named-checkzone` reads from the file (`_served_check.py`; a staged zone file that no zone uses fails), then the optional caller-supplied `dig` of `verify_fqdn`, sent from `verify_source` when given so it reaches one view; staged files carry the apply time, because BIND skips a zone whose file is not newer than its last load |
 | `bind9.config.backup` | `Bind9Connector.bind9_config_backup` | `caution` | `tar -czf` of `/etc/bind/` under `/var/backups/meho-bind9/`; returns backup ID + listing of existing backups |
 | `bind9.config.reload` | `Bind9Connector.bind9_config_reload` | `caution` | `rndc reload` with structured success/failure envelope; captures `rndc status` before/after for audit |
 
@@ -258,6 +270,15 @@ All refusal envelopes carry `status` / `deleted=False` / `guidance` — the
 `vm.destroy` structured-refusal shape. See the approvals-plane note in
 `approvals.md`.
 
+Right before an approved run of `record.delete` or `record.remove`, MEHO
+builds the preview card again against the nameserver and compares the
+record fields and the record values on it with the approved card
+(`operations/approval_object_check.py`). A delete with a pinned `rdata`
+compares only that value. If the fields or the values differ, if records
+appeared under a name the approved card showed as empty, or if the card
+does not build, the run is refused with `object_changed_since_approval`
+and nothing is changed on the nameserver.
+
 ### Governed whole-name clear (`bind9.record.remove`, #3247)
 
 `bind9.record.remove` clears **every** A + AAAA record at a name in one write
@@ -296,8 +317,9 @@ is directed to `record.delete` by the op's `llm_instructions`.
 
 ## Atomic-apply primitive (T3 #589)
 
-`_atomic.py` exposes one async `atomic_apply()` helper used by every
-mutating op (record-writes today, config-writes when T4 lands). The
+`_atomic.py` exposes one async `atomic_apply()` helper used by the
+record writes (`record.add`, `record.remove`, `record.delete`) and the
+two config apply ops (`config.apply_file`, `config.apply_views`). The
 discipline is the load-bearing safety contract Initiative #367 calls
 WI5 -- DNS is global; a half-applied zone change wedges every
 consumer of this nameserver. The primitive runs a fixed seven-step
@@ -311,13 +333,28 @@ pipeline inside one `_remote_bash_with_sudo` invocation:
    path with sentinel framing so the Python side can split the
    slice content out of the script's progress output.
 3. **Stage.** Write the caller's `staged_bytes` to the audit-slice
-   path. Staged bytes arrive base64-encoded via env var so arbitrary
-   bytes (control characters, embedded NULs) round-trip unchanged.
-4. **Validate.** `named-checkzone <zone> <file>` against the staged
-   file. Non-zero exit -> rollback + raise `AtomicApplyError("checkconf",
-   detail)`. (Per-zone, not the parent-config-tree `named-checkconf -p`,
-   so the validation gate matches the blast-radius of the operator's
-   change.)
+   path (or extract the tar of `config.apply_views`). Staged bytes
+   arrive base64-encoded via env var so arbitrary bytes (control
+   characters, embedded NULs) round-trip unchanged. A file that
+   exists keeps its mode and owner: the script reads them with
+   `stat` before the write (`save_modes`) and sets them back after
+   it (`restore_modes`). A new file gets mode 640 and owner
+   `root:bind`. A failed `chown` or `chmod` fails the stage, and the
+   write rolls back. The single-file write runs under `umask 077`, so a
+   new file is readable only by root until its final mode is set. The
+   tar of `config.apply_views` is unpacked in a private folder (mode
+   700) in the bind root; the script sets the final mode and owner of
+   each file there and only then moves it to its live path. A missing
+   folder on the way gets mode 750 and owner `root:bind`, so named can
+   reach the file in it. The member
+   names are read with `tar --quoting-style=literal`, so they are the
+   exact file names.
+4. **Validate.** Run the caller-supplied `BIND9_VALIDATE_CMD`. Record
+   writes use the default, `named-checkzone <zone> <file>` against the
+   staged file; the config apply ops pass `named-checkconf -p`.
+   Non-zero exit -> rollback + raise `AtomicApplyError("checkconf",
+   detail)`. (Per-zone for record writes, so the validation gate
+   matches the blast-radius of the operator's change.)
 5. **Reload.** `rndc reload`. Non-zero exit -> rollback + raise
    `AtomicApplyError("reload", detail)`.
 6. **Verify.** Run the caller-supplied verify command (e.g.
@@ -331,6 +368,55 @@ pipeline inside one `_remote_bash_with_sudo` invocation:
 The integration suite asserts byte-identical-tree rollback via
 `find /etc/bind -type f | xargs sha256sum | sha256sum` before / after
 each failure scenario (checkzone-fail + verify-fail both covered).
+
+### Reads as the SSH login, without sudo
+
+These reads run as the SSH login, without sudo:
+`bind9.config.show` (`realpath`, then `cat`); `bind9.zone.list`
+(`named-checkconf -p`); `bind9.zone.read` (`named-checkconf -p`, then
+`cat`); the zone lookup of `bind9.record.add`, `bind9.record.remove`
+and `bind9.record.delete` (`named-checkconf -p`); the preview of
+`bind9.record.delete` (`cat`); the topology read (`named-checkconf
+-p`, then `cat` of each zone file); and the health check
+(`named-checkconf -p`). A file that MEHO creates has mode 640 and owner
+`root:bind`, so these reads need the SSH login to be in the group
+`bind`.
+
+### Two writes at the same time
+
+Zone writes on one server never overlap, and a write never lands on a
+file it did not read. Two parts do this:
+
+- **A lock on the server.** The script takes an exclusive `flock` on
+  `/run/meho-bind9/apply.lock` before step 1 and holds it until the
+  script ends. Only root can change that folder: the script makes it with
+  mode 0700, and it refuses to go on (error step `lock`, nothing written)
+  when the folder or the lock file is a link, is not a plain folder or
+  file, or another user owns or can write to the folder. The snapshot, the write, the reload, the verify and a
+  rollback of one apply all finish before the next apply starts. So a
+  rollback can never restore the snapshot over a change that another
+  apply made in between. The lock covers every caller of
+  `atomic_apply`: `record.add`, `record.remove`, `record.delete`,
+  `config.apply_file` and `config.apply_views`. If the lock is not free
+  within 45 seconds, nothing is written and the error step is `lock`.
+- **A read that holds the lock.** The record ops read the zonefile
+  with `read_file_locked`, under a shared `flock` on the same lock file.
+  The write step cuts the file to zero length before it writes, and a
+  rollback deletes and restores it. A plain `cat` at that moment would
+  see an empty or half-written file. The locked read waits until the
+  write is done. Reads do not wait for each other.
+- **A check that the file did not change.** The record ops pass
+  `expected_sha256`, the hash of the zonefile text they read. Once the
+  lock is held, the script hashes the file again. If the hash differs,
+  nothing is written and the error step is `conflict`. The config apply
+  ops pass no hash: they replace the whole file on purpose.
+
+When a record op gets `conflict`, `_apply_zone_change` reads the zonefile
+again, works out the change again on the new content, and retries (up to
+6 retries). So two writes at the same time both land, and the serial goes
+up once for each. A `record.delete` that finds its record already gone on
+the new content answers `not_found`, as it does on any other read. After
+the last retry the `conflict` error is raised.
 
 ### Why one bash script vs N round-trips
 
@@ -354,11 +440,11 @@ emits and returns `(zone_name, zonefile_path, view)`:
   serves; otherwise (no `explicit_zone`, **or** an `explicit_zone` this
   server does not serve) longest-suffix match (`resolve_zone_for_fqdn`)
   over the **distinct** zone names. The FQDN's label sequence must end
-  with the zone's (`api.evba.lab` matches `evba.lab`, not `ba.lab`); the
+  with the zone's (`api.example.test` matches `example.test`, not `le.test`); the
   root zone (`.`) is excluded. Walking on an unserved `explicit_zone`
   (rather than refusing it verbatim) lets a record that lives flat in a
-  configured ancestor's zonefile -- e.g. `host.sub.evba.lab` written into
-  the `evba.lab` zone, where `sub.evba.lab` is not itself a zone --
+  configured ancestor's zonefile -- e.g. `host.sub.example.test` written into
+  the `example.test` zone, where `sub.example.test` is not itself a zone --
   resolve to that ancestor instead of failing closed (#3304); the FQDN is
   authoritative for a record op, so the walk can only land on a zone the
   FQDN belongs to. A genuinely-configured subzone still wins by longest
@@ -433,9 +519,10 @@ verify, not the reload.
 
 ### Audit integration
 
-Both write handlers emit `op_class="write"` plus
+The record write handlers (`record.add`, `record.remove`,
+`record.delete`) and the two config apply ops emit `op_class="write"` plus
 `result_state_before` / `result_state_after` (the full pre/post-op
-zonefile text captured by `atomic_apply`). These power the G8.2
+text of the changed file, captured by `atomic_apply`). These power the G8.2
 audit-replay path; the broadcast classifier's `_WRITE_SUFFIXES`
 tuple is extended to include `.add` / `.remove` so a future
 broadcast leak via `classify_op` falling through to `other` cannot
@@ -475,11 +562,12 @@ rationale is documented in
   doubles the spill-path implementation and locks the threshold at
   the connector boundary.
 
-The handlers ship raw row lists plus a `total` count so a future
-JSONFlux reducer has the inlined-sample-size + total-count signals to
-drive its threshold check. The `bind9.zone.read` `llm_instructions`
-mention the future handle-wrapping behaviour so the agent already
-expects a handle when the reducer ships.
+The handlers ship raw row lists plus a `total` count. The dispatcher's
+JSONFlux reducer (`operations/jsonflux_reducer.py`, installed at startup
+in `main.py`) turns a payload above 50 rows or 4 KB into a summary plus
+a result handle, which the agent pages with `result_query`. The
+`bind9.zone.read` `llm_instructions` tell the agent that large zones
+come back as a handle.
 
 ### Path-safety filter (`bind9.config.show`)
 
@@ -520,9 +608,64 @@ without approval since #5132, so the read has two more checks:
   refused; the file is never read. If `realpath` fails, the read is
   refused too.
 
-`bind9.config.apply_file` and `bind9.config.apply_views` still use
-only the lexical check: they wait for approval, and they write files
-instead of reading them.
+`bind9.config.apply_file` and `bind9.config.apply_views` also check
+the real path, before anything is written:
+
+* **Real path of a write.** The handler runs
+  `realpath -m -- <root> <path> [<path> ...]` on the nameserver, with
+  every file it will write (`-m`, so a file or folder the write makes
+  still gets a real path). When the real path of a file is outside the
+  real root, the write is refused with `ConfigPathRejectedError`, and
+  no write command is sent. If `realpath` fails, the write is refused
+  too. The writes do not use the file-name rule of the read. This check
+  runs as the SSH login and is an early refusal only.
+* **Real path in the write script.** The two config writes switch on
+  one more step of the write script (`check_real_paths=True` of
+  `atomic_apply`). It runs as root, after the write lock and before the
+  script reads or changes a file (also before the conflict check and
+  the snapshot). It runs `realpath -e` on the bind root and
+  `realpath -m` on each file the write changes (for `apply_views`, each
+  member of the tar). When a real path is outside the real root, or
+  cannot be found, the script stops with the failed step `path`, writes
+  nothing, and the handler raises `ConfigPathRejectedError`. This step
+  decides. The snapshot, the write and the rollback then use the real
+  root, so a bind root that is a symlink is still saved and restored.
+  Record writes do not have this step: their zone file can be outside
+  the bind folder.
+* **No space or tab at the end.** `ensure_path_under_root` refuses a
+  path that ends in a space or a tab (also after `normpath` took off a
+  final `/`), for `config.show`, `config.apply_file` and
+  `config.apply_views`. The write script reads back
+  `<mode> <owner> <path>` lines with `read`, which drops such a
+  character, so the mode is always set back on the same file.
+
+## DNS name rule
+
+Every BIND9 parameter that goes on a `dig` command line as a DNS name
+(`fqdn` of `bind9.record.get`, `record.add`, `record.remove` and
+`record.delete`, and `verify_fqdn` of `bind9.config.apply_views`)
+follows one rule, in `_dns_name.py`: the name holds only letters,
+digits, `-`, `_`, `.` and `*`, and does not start with `-`. A trailing
+`.` is allowed. So `dig` reads the value as the name to look up, never
+as a server (`@...`) or an option (`-...`). Every `dig` command puts the
+name right after `-q`, so a one-label name that is a class or type word
+(`IN`, `CH`, `A`) is read as the name too.
+
+The rule refuses two normal DNS forms: a reverse name with a `/` (a
+classless reverse zone such as `0/26.2.0.192.in-addr.arpa`), and an IDN
+in its Unicode form. Write an IDN in its `xn--` form (for example
+`xn--bcher-kva.test`).
+
+* The rule is the `pattern` of the schema property
+  (`dns_name_property`), so the dispatcher refuses another value with
+  `invalid_params` before it sends a command or stores an approval
+  request. The pattern ends in `$(?!\n)`, so it matches only at the
+  true end of the value (Python's `re.search` also lets `$` match
+  before a final newline). The schema check accepts exactly the values
+  the handler check accepts.
+* The handlers check it again (`ensure_dns_name`, with
+  `re.fullmatch`), so a direct call is refused before the SSH command
+  is built.
 
 ## Registration
 
@@ -531,7 +674,10 @@ Two phases, mirroring the `connectors/vault/__init__.py` and
 
 1. **Synchronous (import time)** -- `register_connector_v2(product="bind9",
    version="9.x", impl_id="bind9-ssh", cls=Bind9Connector)` runs at
-   `connectors/bind9/__init__.py` import time.
+   `connectors/bind9/__init__.py` import time. A second entry
+   (`version=""`, `impl_id=""`) is the wildcard fallback, so a target
+   with no version yet still resolves to `Bind9Connector`; the
+   versioned entry wins when both match.
 2. **Asynchronous (lifespan startup)** --
    `register_typed_op_registrar(register_bind9_typed_operations)`
    queues the typed-op upsert onto the lifespan-driven registrar
@@ -542,12 +688,78 @@ The connector does **not** call the v1 `register_connector` because
 bind9 has no v1 chassis history -- the deprecated chassis route was
 removed by G0.6-T11 (#412) and bind9 has never shipped behind it.
 
+## CLI
+
+`meho bind9` (`cli/internal/cmd/bind9/`, mounted in
+`cli/internal/cmd/root.go`) has one verb per op, except
+`bind9.record.delete`, which has no CLI verb (call it with
+`call_operation`):
+
+- `meho bind9 about`
+- `meho bind9 zone list`, `meho bind9 zone read <zone>`
+- `meho bind9 record get <fqdn>`, `record add <fqdn> <ip>`,
+  `record remove <fqdn>`
+- `meho bind9 config show <file>`, `config apply-file <name> <local-src>`,
+  `config apply-views <local-views.conf> <zones-dir>`, `config backup`,
+  `config reload`
+
+`record remove` sends a preview first and then the call with the
+`preview_hash`, so the result waits for a second person to approve it.
+If the preview fails, the command stops and sends nothing
+(`record.go`, `PreviewAndCall`). The operator guide is
+[`docs/cross-repo/bind9-onboarding.md`](../cross-repo/bind9-onboarding.md).
+
+## Topology map
+
+`Bind9Connector.discover_topology` (code: `bind9/topology.py`, snapshot
+builder: `_shared/dns_topology.py`) puts the A, AAAA and CNAME records on
+the topology map. It runs the reads of `bind9.zone.list` and
+`bind9.zone.read` (`named-checkconf -p`, then `cat` of each zone file)
+with their parsers, not the operations, so no result limit shortens a
+zone. Only reads run; no sudo (see
+[Reads as the SSH login, without sudo](#reads-as-the-ssh-login-without-sudo)).
+
+- **Zones.** Type `master` / `primary` / `slave` / `secondary` with a
+  `file`, not reverse (`in-addr.arpa`, `ip6.arpa`). Each view is read
+  on its own; the view is on each record. A relative `file` path is
+  read under the `directory` of the `options` block, where BIND
+  resolves it (`cat` over SSH runs from the login directory). Without
+  a `directory` option the path is read as it is.
+- **Skipped, not failed.** A zone file the SSH user may not read
+  (`Permission denied`) is skipped with reason `not_allowed`; a missing
+  file with `file_missing`; a file that is not a text zone file (for
+  example the `raw` format of a secondary zone) with `not_text`.
+- **Failed.** A failed `named-checkconf -p`, any other `cat` error or an
+  SSH error raises. The refresh then stores nothing, so a failed read
+  never looks like an empty zone.
+- **Nodes.** The DNS server's own `target` node carries `dns_source`,
+  `zones_read` and `zones_skipped` (zone, reason). Each DNS name becomes
+  one `dns-record` node (lower case, no trailing dot) with `source` and
+  `records` (type, value, zone, view). It is linked to the target with
+  `belongs-to`. A CNAME to a name the server also holds gets a
+  `resolves-to` edge to that name. Wildcard names and other record types
+  are left out.
+- **Links.** Each name asks the refresh for a `resolves-to` edge to an
+  existing `vm`, `host` or `node`: by the same full name, else by the
+  same address, else by the same first label (`matched_on` on the
+  edge). The first step that matches anything decides. Only a single
+  match links; several matches link nothing and the weaker steps are
+  not tried, so a name never gets two edges and no system node is ever
+  created. See `topology.md`, "Links to nodes of other targets".
+- **Time and source.** The map stores when a refresh first and last saw
+  each row; the target that found it is the row's target.
+- **Scheduled refresh.** As for Kubernetes: the scheduled refresh has no
+  person's login, so it cannot read an SSH secret kept in Vault. A
+  refresh that a logged-in operator runs works.
+
+Tests: `tests/test_connectors_dns_topology.py`.
+
 ## Tests
 
 - `backend/tests/test_connectors_bind9.py` -- T1 unit suite. Covers the
   registry-v2 class attrs, the package-import registration shape, the
   parse helpers, the safe-sudo primitive's argv / stdin / log-shape
-  contracts, the fingerprint version-and-OS parsing, the five probe
+  contracts, the fingerprint version-and-OS parsing, the six probe
   reason values, the register_operations upsert + idempotency loop,
   and the execute() dispatcher shim's unknown / valid / invalid
   branches.
@@ -563,6 +775,26 @@ removed by G0.6-T11 (#412) and bind9 has never shipped behind it.
   invocations, missing-zone errors, NXDOMAIN-as-empty-rows, and the
   path-rejection-leaks-no-content invariant through the dispatcher
   seam.
+- `backend/tests/test_connectors_bind9_write_lock.py` -- the server lock (with
+  unsafe lock folders and links refused), the locked read during a write, and the
+  "file changed since it was read" check, run on the real bash pipeline, and the
+  record ops redoing a change after a conflict. The real-server test for two
+  parallel adds is in `backend/tests/integration/test_connectors_bind9_container.py`.
+- `backend/tests/test_connectors_bind9_dns_name_rule.py` -- the DNS name
+  rule through the real dispatcher: a refused `fqdn` or `verify_fqdn` gives
+  `invalid_params`, sends no command and stores no approval request; plain
+  names (also with a trailing `.` or a `*`) run `dig`; the schema
+  accepts exactly what the handler accepts; the record write handlers
+  refuse a bad name before any command; every `dig` has the name after
+  `-q`.
+- `backend/tests/test_connectors_bind9_write_script.py` -- the write
+  script run for real under bash in a temp folder: modes and owners of
+  written files, the private stage folder of an archive write, a failed
+  `chown` rolling back, the real-path step of a config write (a file or
+  its folder outside the bind root, or a folder at a file's place, is
+  refused), the mode and owner set back on exactly the named file, new
+  folders with mode 750 and `root:bind`, and a failed write through a
+  symlinked bind root restoring the old bytes.
 - `backend/tests/test_connectors_bind9_atomic.py` -- T3 unit suite.
   Covers (1) the longest-suffix `resolve_zone_for_fqdn` resolver
   including label-boundary, root-zone-excluded, ambiguous, and
@@ -582,7 +814,7 @@ removed by G0.6-T11 (#412) and bind9 has never shipped behind it.
   `llm_instructions`, `additionalProperties=False`).
 - `backend/tests/test_connectors_bind9_config.py` -- T4 unit suite.
   Covers (1) `pack_views_tar` pure builder (absolute member names,
-  traversal rejection, mode-bit pinning, UTF-8 round-trip); (2)
+  traversal rejection, member mode 640, UTF-8 round-trip); (2)
   `_parse_reload_output` sentinel parser; (3) `bind9_config_apply_file`
   and `bind9_config_apply_views` route through `atomic_apply` with
   the expected validate command + staging shape (asserted by mocking
@@ -600,8 +832,8 @@ removed by G0.6-T11 (#412) and bind9 has never shipped behind it.
 - `backend/tests/integration/test_connectors_bind9_container.py` --
   containerised smoke test against a Debian-bookworm image with
   `bind9 bind9-host bind9utils dnsutils openssh-server` installed.
-  Builds the image inline from a Dockerfile fixture (T2 seeds an
-  `evba.lab` zone with each supported record type so the read-op
+  Builds the image inline from a Dockerfile fixture (T2 seeds a
+  test zone with each supported record type so the read-op
   tests assert against a real container). T3 extended with end-to-end
   add / remove tests, longest-suffix zone resolution against a real
   `named-checkconf -p`, and the two byte-identical-tree rollback
@@ -612,6 +844,13 @@ removed by G0.6-T11 (#412) and bind9 has never shipped behind it.
   assertions for the apply ops (invalid fragment / invalid views
   tree both refuse via `named-checkconf -p` and roll back cleanly).
   Skip-on-no-Docker matches the rest of `tests/integration/`.
+- `backend/tests/test_connectors_bind9_record_delete.py` and
+  `backend/tests/test_connectors_bind9_record_remove.py` -- the
+  governed `record.delete` and `record.remove`: registration metadata,
+  the refusals, the preview builders, and the check of the object
+  right before an approved run.
+- `backend/tests/integration/test_g3_4_bind9_e2e.py` -- end-to-end
+  acceptance suite for the connector.
 
 ## References
 

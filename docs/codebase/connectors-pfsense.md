@@ -6,8 +6,10 @@ The `pfsense` connector is the typed `Connector` subclass that dispatches
 operator-facing pfSense operations over SSH. It is registered under the
 `(product="pfsense", version="2.7", impl_id="pfsense-ssh")` registry triple
 and is the second typed-SSH tier child of the `SshConnector` adapter (G0.2-T4
-#243), after `Bind9Connector`. The `2.7` version targets the pfSense CE 2.7.x
-release series (FreeBSD 14.1 base, as of 2.7.2).
+#243), after `Bind9Connector`. The label `2.7` stays so the connector id
+`pfsense-ssh-2.7` does not change. The connector declares the range
+`>=2.7,<2.10`: pfSense CE 2.7.x, 2.8.x and 2.9.x. The vendor's supported
+releases are 2.8.1 and 2.9.0.
 
 The connector replaces the operator's `scripts/pfsense.sh` wrapper in the
 consumer repository. The G3.7-T1 (#844) skeleton ships
@@ -34,8 +36,12 @@ unless an operator gave a standing grant for it. #3937 adds
 `pfsense.user.disable` and `pfsense.user.enable`: they turn one local user off
 or on again, and a second person must approve each call. #3965 adds an
 optional `descr` to `pfsense.gateway.add` and `pfsense.route.static.add`, and
-the safe read `pfsense.diag.ping`: a short ping that runs on the firewall, from
+the read `pfsense.diag.ping`: a short ping that runs on the firewall, from
 one of the firewall's own addresses, to prove that a route carries traffic.
+#4131 puts the firewall's subnets and active DHCP leases on the topology map
+(see "Topology map" below). #4093 adds two reads for OpenVPN sessions:
+`pfsense.openvpn.clients` (who is connected now) and `pfsense.openvpn.log` (the
+log lines of one user in a time window, with an event type for each).
 
 Source: `backend/src/meho_backplane/connectors/pfsense/`.
 
@@ -43,7 +49,7 @@ Source: `backend/src/meho_backplane/connectors/pfsense/`.
 
 - **`PfSenseConnector`** (`connector.py`) — `SshConnector` subclass. Class
   attributes: `product="pfsense"`, `version="2.7"`, `impl_id="pfsense-ssh"`.
-  Inherits the per-target asyncssh connection pool and `aclose()` from the
+  Inherits the asyncssh connection pool (one login per caller and target) and `aclose()` from the
   adapter; overrides `_auth_config` to reject password auth, plus `fingerprint`,
   `probe`, `execute`, `about`, the read-op bound-method shims (the 7 T2 ops
   plus `dhcp_leases`, #2849), the write-op bound-method shims (`gateway_add`,
@@ -65,19 +71,25 @@ Source: `backend/src/meho_backplane/connectors/pfsense/`.
   REPL) instead of a POSIX shell, causing any subsequent command to hang.
 
 - **Op metadata** (`ops.py`) — the `PfSenseOp` dataclass, the `_pfsense_ops()`
-  composition function, and the `PFSENSE_OPS` tuple (21 ops total). T1 shipped
+  composition function, and the `PFSENSE_OPS` tuple (31 ops total). T1 shipped
   `pfsense.about`; T2 (#847) adds 7 read ops via the `ops_read` module; #2849
   appends `pfsense.dhcp.leases`; #3090 appends the two write ops via the
   `ops_write` module; #3232 appends the first two destructive deletes and #3313
   the three teardown-inverse deletes, both via the `ops_delete` module;
-  meho-internal#252 appends the parameterized management-plane flow classifier
+  a later change appends the parameterized management-plane flow classifier
   `pfsense.mgmt_flow.summary` via the `ops_mgmt_flow` module; #3954 appends
   `pfsense.user.list` and `pfsense.route.static.list` via the
   `ops_config_reads` module; #3850 appends `pfsense.filter.rule.add` and
   `pfsense.filter.rule.delete` via the `ops_filter_rule` module; #3937
   appends `pfsense.user.disable` and `pfsense.user.enable` via the
   `ops_user_write` module; #3965 appends `pfsense.diag.ping` via the
-  `ops_diag` module.
+  `ops_diag` module; #4093 appends `pfsense.openvpn.clients` and
+  `pfsense.openvpn.log` via the `ops_openvpn_meta` module; #3993 appends
+  the five VPN onboarding ops via the `ops_openvpn_csc`, `ops_openvpn_user`
+  and `ops_openvpn_rule` modules.
+
+- **OpenVPN reads** (`ops_openvpn.py` handlers, `ops_openvpn_meta.py`
+  schemas and `OPENVPN_OPS`, #4093) — see "OpenVPN reads" below.
 
 - **Diagnostics** (`ops_diag.py`, #3965) — the handler `pfsense_diag_ping`,
   the input checks (`_validate_host`, `_validate_source`, `_validate_count`),
@@ -101,6 +113,12 @@ Source: `backend/src/meho_backplane/connectors/pfsense/`.
   `looks_like_secret` shape check), the handlers `pfsense_user_list` / `pfsense_route_static_list`, the row-key
   allow-lists `USER_ROW_FIELDS` / `ROUTE_ROW_FIELDS`, and the `CONFIG_READ_OPS`
   tuple. See "`pfsense.user.list` and `pfsense.route.static.list`" below.
+
+- **Config change history** (`ops_config_history.py` and
+  `ops_config_history_meta.py`, #4989) — the listing parser
+  `parse_history_listing`, the section comparison `compare_revisions`, the
+  handler `pfsense_config_history`, and the `CONFIG_HISTORY_OPS` tuple. See
+  "`pfsense.config.history`" below.
 
 - **Destructive-delete handlers** (`ops_delete.py`, #3232 + #3313) — the
   connector's `safety_level="destructive"` ops. Config parsers
@@ -127,7 +145,10 @@ Source: `backend/src/meho_backplane/connectors/pfsense/`.
 
 - **Write op handlers** (`ops_write.py`, #3090) — input validators
   (`_validate_gateway_name` / `_validate_interface` / `_validate_gateway_ip` /
-  `_validate_network_cidr`), the `parse_static_routes_xml` config parser, the
+  `_validate_network_cidr`; `_validate_gateway_ip` refuses an IPv6 zone
+  (`%...`) and spaces, like the filter-rule address check, and the
+  `gateway` schema has a pattern for the same rule), the
+  `parse_static_routes_xml` config parser, the
   `pfSsh.php playback` fragment builders (`_build_gateway_playback` /
   `_build_route_playback`), the stage/playback/cleanup helper (`_apply_playback`),
   and the handler functions `pfsense_gateway_add` / `pfsense_route_static_add`
@@ -139,9 +160,8 @@ Source: `backend/src/meho_backplane/connectors/pfsense/`.
     output parsers. `parse_pfctl_states` reads the real `pfctl -ss` field
     order — **interface first, protocol second** (`<if> <proto> <ep1>
     <-|-> <ep2>  <state>`, pfSense 2.7 / pf state format, redmine #2121);
-    the `proto`/`iface` capture groups were transposed before #252, which
-    mislabelled every row (and, latently, `pfsense.firewall.state`'s
-    output). A NAT-translated first endpoint (`addr:port (xlate:port)`) does
+    `pfsense.firewall.state` and `pfsense.mgmt_flow.summary` both use
+    this parser. A NAT-translated first endpoint (`addr:port (xlate:port)`) does
     not match and is returned unparsed (`proto=None`) rather than misparsed.
   - `parse_ifconfig` / `_netmask_to_cidr` — ifconfig output parser.
   - `parse_gateways_xml` — XML parser for the `<gateways>` block.
@@ -154,6 +174,10 @@ Source: `backend/src/meho_backplane/connectors/pfsense/`.
   - Handler functions: `pfsense_version`, `pfsense_firewall_rules`,
     `pfsense_firewall_state`, `pfsense_nat_rules`, `pfsense_interface_list`,
     `pfsense_gateway_list`, `pfsense_config_show`, `pfsense_dhcp_leases`.
+- **Op classes** (`op_classes.py`) — declares `pfsense.user.disable` and
+  `pfsense.user.enable` as `write` for the broadcast classifier. Their names
+  do not end in a write suffix, so the pattern rules alone would not see
+  them as writes.
 - **Config secret removal** (`redaction.py`, with `redaction_names.py` and
   `redaction_shapes.py`) — `redact_config_xml` (returns the cleaned text and
   `redacted_count`), the name rule `is_secret_name` and its lists
@@ -172,7 +196,12 @@ method before opening any TCP connection. It resolves `target.secret_ref`
 adapter's `_resolve_secret` (operator-context Vault read, #2155), then:
 
 1. `ssh_private_key` present → parse via `asyncssh.import_private_key`, return
-   `{username, client_keys=[key]}`.
+   `{username, known_hosts, client_keys=[key]}`. `known_hosts` comes from
+   the shared SSH adapter helper `_known_hosts_from_secret`: the secret's
+   `known_hosts` pin, or no check when the secret sets
+   `known_hosts_insecure: true`. This host-key step runs first, also when
+   the key is missing: a secret with neither raises
+   `SshHostKeyUnpinnedError` (a `ValueError`) before any connection opens.
 2. No `ssh_private_key` (even if `password` is present) → `ValueError` naming
    the WebGUI break-glass credential. No password auth is attempted.
 
@@ -187,7 +216,11 @@ adapter's `_resolve_secret` (operator-context Vault read, #2155), then:
 
 `parse_pfsense_version()` extracts `version` (e.g. `"2.7.2-RELEASE"`), `build`
 (the full first line), and `kernel` (the first `FreeBSD <token>` fragment).
-Unreachable targets (OSError or asyncssh.Error from `_run_command`) return
+`fingerprint()` stores the version without the `-RELEASE` suffix (`2.7.2`),
+because the resolver compares it with the range as a PEP 440 version. The
+full first line stays in `build`.
+Unreachable targets (`OSError` or `asyncssh.Error` from `_run_command`), and
+credential failures (`ValueError`, `VaultClientError`, `CredentialsReadError`), return
 `reachable=False` with `extras["error"]` holding the exception message.
 
 ### Probe (shell-access assertion)
@@ -200,7 +233,7 @@ Unreachable targets (OSError or asyncssh.Error from `_run_command`) return
 | TCP socket refused / unreachable | `False` | `tcp_unreachable` |
 | SSH handshake failed (protocol error) | `False` | `ssh_handshake_failed` |
 | SSH auth rejected | `False` | `auth_failed` |
-| `ValueError` from `_auth_config` (missing key) | `False` | `auth_failed` |
+| `ValueError` from `_auth_config` (missing key or missing host-key pin), `VaultClientError`, `CredentialsReadError` | `False` | `auth_failed` |
 | `cat /etc/version` raises after a successful connect (drop / `asyncssh.Error` / timeout) | `False` | `command_failed` |
 | `cat /etc/version` stdout empty or non-zero exit | `False` | `no_shell_access` |
 | SSH connects + `/etc/version` returns content | `True` | `None` |
@@ -243,7 +276,10 @@ Two-phase registration, identical to the bind9 pattern:
 
 1. **Import-time (synchronous)**: `connectors/pfsense/__init__.py` calls
    `register_connector_v2(product="pfsense", version="2.7",
-   impl_id="pfsense-ssh", cls=PfSenseConnector)`.
+   impl_id="pfsense-ssh", cls=PfSenseConnector)`. It also registers a
+   wildcard entry (`version=""`, `impl_id=""`), so a target with no version
+   yet still resolves to this connector. The versioned entry wins when both
+   match.
 2. **Lifespan-time (asynchronous)**: `register_pfsense_typed_operations` is
    queued via `register_typed_op_registrar` and called by
    `run_typed_op_registrars` after `_eager_import_connectors`. It delegates to
@@ -256,12 +292,14 @@ Two-phase registration, identical to the bind9 pattern:
   No `py.typed` marker; mypy uses `ignore_missing_imports` per the existing
   project-wide mypy config.
 - **`SshConnector`** (`connectors/adapters/ssh.py`) — parent class providing
-  the per-target connection pool, `_connect`, `_run_command`, and `aclose`.
+  the connection pool (one login per caller and target), `_connect`, `_run_command`, and `aclose`.
+  `_connect` checks the target address again when it connects
+  (`connect_checked` in `connectors/_shared/dial_guard.py`).
 - **`register_connector_v2`** / **`register_typed_op_registrar`**
   (`connectors/registry.py`, `operations/typed_register.py`) — registration
   infrastructure.
 
-## Op surface (24 ops)
+## Op surface (26 ops)
 
 | Op ID | Command | Group | Safety |
 |---|---|---|---|
@@ -277,6 +315,7 @@ Two-phase registration, identical to the bind9 pattern:
 | `pfsense.dhcp.leases` | `cat /var/dhcpd/var/db/dhcpd.leases` (ISC dhcpd lease DB) | `dhcp` | `safe` |
 | `pfsense.user.list` | `cat /cf/conf/config.xml` (`<system><user>` + `<system><group>`, allow-listed fields only) | `users` | `safe` |
 | `pfsense.route.static.list` | `cat /cf/conf/config.xml` (`<staticroutes><route>`, allow-listed fields only) | `routing` | `safe` |
+| `pfsense.config.history` | one `sh` loop that reads only the `<revision>` block of `/cf/conf/config.xml` and each `/cf/conf/backup/config-<time>.xml`; with `revision`: `cat` of two revision files | `config` | `safe` |
 | `pfsense.gateway.add` | `cat /cf/conf/config.xml` guard + `pfSsh.php playback` fragment (append `gateway_item` + `write_config()`) | `routing` | `caution` |
 | `pfsense.route.static.add` | `cat /cf/conf/config.xml` guard + `pfSsh.php playback` fragment (append `staticroutes/route` + `write_config()` + `system_routing_configure()`) | `routing` | `caution` |
 | `pfsense.nat.delete` | `cat /cf/conf/config.xml` guard (match one `<nat><rule>` by `<tracker>`) + `pfSsh.php playback` fragment (delete-by-tracker + `write_config()` + `filter_configure()`) + read-back verify | `nat` | `destructive` |
@@ -288,33 +327,50 @@ Two-phase registration, identical to the bind9 pattern:
 | `pfsense.alias.member.remove` | `cat /cf/conf/config.xml` guard (match one `<aliases><alias>` by name + locate the member token) + `pfSsh.php playback` fragment (read-modify-write `<address>`/`<detail>` + `write_config()` + `filter_configure()`) + read-back verify | `alias` | `destructive` |
 | `pfsense.user.disable` | `cat /cf/conf/config.xml` guard (match one `<system><user>` by name, refuse the admin account) + `pfSsh.php playback` fragment (set `disabled` + `local_user_set()` + `write_config()`) + read-back verify | `users` | `dangerous` |
 | `pfsense.user.enable` | same as `pfsense.user.disable`, but clears `disabled` | `users` | `dangerous` |
-| `pfsense.diag.ping` | `ifconfig -a` (the source must be one of these addresses) + `ping -4\|-6 -n -c <1-5> -W 1000 -t <count+2> -S <source> <host>` | `diagnostics` | `safe` |
+| `pfsense.diag.ping` | `ifconfig -a` (the source must be one of these addresses) + `ping -4\|-6 -n -c <1-5> -W 1000 -t <count+2> -S <source> <host>` | `diagnostics` | `caution` |
+| `pfsense.openvpn.clients` | for each `/var/etc/openvpn/server*` with a socket: `grep` of `proto` / `port` in `config.ovpn` + `nc -U` to the management socket (`status 3`) | `openvpn` | `safe` |
+| `pfsense.openvpn.log` | `date` + `{ grep -E <whole common_name> /var/log/openvpn.log; echo <grep status>; } \| tail -n 5001` | `openvpn` | `safe` |
 
-The 11 read / identity ops plus the `pfsense.mgmt_flow.summary` classifier and
-`pfsense.diag.ping` are `safety_level="safe"`; the 2 write ops (#3090)
-are `safety_level="caution"` / `requires_approval=False` — the same posture
+The 11 read / identity ops plus the `pfsense.mgmt_flow.summary` classifier
+are `safety_level="safe"`. `pfsense.diag.ping` is `safety_level="caution"` /
+`requires_approval=True`, see "Diagnostics" below.
+The 2 write ops (`gateway.add`, `route.static.add`) are
+`safety_level="caution"` / `requires_approval=False` — the same posture
 `bind9.record.add` / `windns.record.add` carry for an additive, recoverable,
-idempotent config write. `pfsense.filter.rule.add` (#3850) is
+idempotent config write. A person's call made with a token (MCP, the command line,
+REST) still waits for an approval click for a `caution` op; in the web
+interface it runs at once. `pfsense.filter.rule.add` is
 `safety_level="dangerous"` / `requires_approval=True`: a firewall rule changes
 what traffic the whole firewall lets through, so every add waits for a human
 approval, unless an operator gave a standing grant for this op.
 The 6 destructive ops (#3232 nat/alias; #3313 the three teardown-inverse ops;
 #3850 `filter.rule.delete`) are `safety_level="destructive"` /
 `requires_approval=True` — the governed-delete tier: mandatory human approval
-(no agent path, no standing grant, no self-approval even under break-glass, no
+(no agent path, no standing grant except a delete grant on an instance in
+sandbox mode (`docs/decisions/sandbox-mode.md`), no self-approval even under
+break-glass, no
 satellite mint), a #3197 preview-hash binding, and a mandatory blast-radius
 statement naming the exact object. Each acts on exactly one object by stable
 identity (`<tracker>` for a NAT rule, exact name for an alias / gateway,
 canonical network for a route, exact member token for an alias member — never
-by position), refuses fail-closed on a missing (`not_found`) / duplicated
-(`ambiguous`) identity or a live reference (`referenced`, naming every
-referrer, for `alias.delete` and `gateway.delete`), and read-back-verifies the
-result. `pfsense.alias.member.remove` is the odd one out: it is a
+by position). A missing identity (`not_found`) is a normal `ok` answer: the
+wanted state is already true. A duplicated identity (`ambiguous`) or a live
+reference (`referenced`, naming every referrer, for `alias.delete` and
+`gateway.delete`) is a refusal. A refusal changes nothing and **fails the
+call** (#5138): it raises `PfSenseRefusedError`, so the call gets
+`status: error`, the audit record says it failed, and an approved request shows
+`result_state: failed`. The message reads
+`pfsense.alias.delete refused (<code>): <why>`. MEHO cuts that message to 256
+characters, so the error's `remediation` field carries the whole text, up to
+2048 characters. For `referenced` it lists every referrer; when the list is
+longer than that, it names the first ones and says how many more there are,
+and tells the caller to search the `config_xml` of `pfsense.config.show` for
+the name to find every one. Each delete is read-back-verified. `pfsense.alias.member.remove` is the odd one out: it is a
 **read-modify-write on a shared object**, not a delete — it removes ONE member
 from the alias's `<address>` (and its positionally-aligned `<detail>`) while
-keeping the alias and every other member, refuses `member_not_found` /
-`last_member` (never empties a shared alias into deletion — that is
-`alias.delete`'s job), and verifies the member is gone, the alias is retained,
+keeping the alias and every other member. `member_not_found` (the member is
+already gone) stays `ok`. `last_member` and `ambiguous` fail the call (never
+empties a shared alias into deletion — that is `alias.delete`'s job). It verifies the member is gone, the alias is retained,
 and the residual members survive. The 2 user writes (#3937) are
 `safety_level="dangerous"` / `requires_approval=True`: every call waits until a
 second person approves. See "User writes" below.
@@ -323,8 +379,8 @@ second person approves. See "User writes" below.
 and are the JSONFlux reduction candidates: connection-state tables and busy
 DHCP pools can each carry many rows. `pfsense.user.list` and
 `pfsense.route.static.list` return `{rows, total}` too, so a long user or
-route list also comes back as a handle. The reducer (key `pfsense_firewall_state`
-/ `pfsense_dhcp_leases`) wraps the payload in a `ResultHandle` when `total`
+route list also comes back as a handle. The dispatcher's default JSONFlux
+reducer (`JsonFluxReducer`) wraps the payload in a `ResultHandle` when the set
 exceeds its threshold; smaller payloads pass through inline. Handle-vs-inline
 is the reducer's job, not the connector's — every handler returns rows inline.
 
@@ -422,6 +478,12 @@ see the cleaned text.
   wrappers, entity references. Public certificates (`<crt>`), CSRs, SSH public
   keys (`authorizedkeys`) and WireGuard public keys stay. Plain free text is
   not checked for words, so a description that says "password" stays.
+- **The shared name rule.** A name that the shared rule of the other places
+  hides (`is_secret_param_name` in `broadcast/events.py`, see
+  `redaction.md`) is hidden here too, before the lists of this connector.
+  So this connector hides at least the names that every other place hides.
+  Only two plain settings skip it, by their exact lowercased name:
+  FRR `password_type` and WireGuard `hide_secrets`.
 - **Names that only look secret** (`_NOT_SECRET_NAMES` in
   `redaction_names.py`), checked against the package sources: the FRR
   route-map settings `community_set` / `community_match` / `community_action`
@@ -525,10 +587,72 @@ Two `safe` reads, with no approval. Each reads `config.xml` once and returns
   broken read never looks like "no users".
 - **CLI.** `meho pfsense user list` and `meho pfsense route list`.
 
-### `pfsense.mgmt_flow.summary` — management-plane flow classifier (meho-internal#252)
+### `pfsense.config.history` — who changed the configuration, and what (#4989)
 
-The enabling read op for the management-plane lockdown ratchet's **alert**
-stage (Goal meho-internal#234, Initiative #249, Task #252). It runs `pfctl -ss`
+pfSense keeps every saved configuration as a revision: the live
+`/cf/conf/config.xml` plus one file per older revision,
+`/cf/conf/backup/config-<unix time>.xml`. Each file has a top-level
+`<revision>` block with `time`, `description` and `username`. The firewall
+keeps `<system><backupcount>` backups (30 when it is not set).
+`pfsense.config.show` cannot answer "who changed this": it returns only the
+live file, so it has no older revisions to compare with.
+
+- **List (no `revision`).** One fixed `sh` loop prints, for each file, its
+  name, a read status (`0` when the file was read), its size and its first
+  `<revision>` block, then the read status and the stored `backupcount`.
+  Each read is checked by itself. A failed read of any file or of the backup
+  count, or an answer that stops before the backup count line, raises an
+  error. So a failed read never looks like a file without a `<revision>`
+  block. The answer is `{rows, total, kept, backup_count,
+  backup_count_is_default}`; each row is `{time, time_utc, user, description,
+  size, current}`, newest first, `current` true for the live file. `since` (a
+  unix time) keeps only revisions from that time on; `kept` still counts all
+  of them. A long list goes behind a result handle like any `rows` answer. A
+  file without a `<revision>` block takes its time from its name. When two
+  files have the same time, the live file wins. An empty or failed listing
+  raises; it is never an empty history. `user` and `description` go through
+  the same secret-shape check as the other config reads.
+- **Diff (`revision` = the `time` of a row).** The op reads that revision and
+  the next older one with `cat`, removes the known secrets from both with
+  `redact_config_xml` (the same rules as `pfsense.config.show`), and compares
+  them top-level section by section (`filter`, `system`, ...; the
+  `<revision>` block is left out). A section is changed when its raw text
+  differs, but its diff text is made from the cleaned text. So a changed
+  password does not show. A section that changed only in hidden values is
+  listed with `only_hidden_values_changed: true` and no diff lines. The raw
+  text is never returned. The answer is `{revision, user, description,
+  previous_revision, changed_sections: [{section, added, removed,
+  only_hidden_values_changed}], changed_total, diff, diff_omitted, note}`.
+  When the diff text is longer than 100000 characters, `diff` is `null` and
+  `diff_omitted` is true; the caller asks again with `section` for the diff of
+  one changed section (if that one is also longer, it is left out too).
+  The oldest kept revision has no previous one and says so.
+- **A save during the read.** Each file that is read must still hold the
+  revision the listing named (its `<revision><time>`). pfSense saves the old
+  live file as `backup/config-<its time>.xml` before it writes a new one. So
+  when the live file holds a newer revision, the op reads that backup
+  instead. Any other change raises an error that asks the caller to list
+  the history again. A diff is never labelled with the wrong revision or
+  user.
+- **Checks.** `revision`, `since` are whole unix times, `section` matches
+  `[A-Za-z0-9_.:#-]{1,64}` and needs `revision`; the file name that reaches
+  `cat` is one the listing printed and matches a fixed pattern. A failed read,
+  a file that cannot be parsed, and a failed secret removal raise an error
+  with fixed text that never quotes the file.
+- **The limit.** Only known secret fields and known secret shapes are
+  removed, the same as in `pfsense.config.show`. Free-text fields
+  (descriptions, notes, cron or shell commands, custom config text) can
+  still hold a secret that someone typed in. An older revision can still
+  hold such text after it was removed from the live file. `user` holds the
+  admin's name and source address (`admin@<address> (Local Database)`).
+  The op text, its `output_shape` and the `note` of a diff say this too.
+- **Not covered.** The created and updated stamps of single rules belong in a
+  rule-list read. There is no named CLI verb yet; call it through `call_operation`.
+
+### `pfsense.mgmt_flow.summary` — management-plane flow classifier
+
+The enabling read op for the **alert** stage of a management-plane
+lockdown. It runs `pfctl -ss`
 and classifies every live TCP connection state whose *server* side (resolved
 from the `pfctl -ss` direction arrow, then required to carry a management
 port) sits in a caller-supplied management network into **sanctioned** vs
@@ -557,6 +681,26 @@ Design notes:
   `mgmt_nets` (a list of `{cidr, leg}`) are **required** params; `mgmt_ports`
   defaults to the vendor-generic 443/22/902/5480 class; `baseline_src` is
   optional. The domain-specific values live in the pinning Sensor's `params`.
+- **`baseline_src` takes two kinds of entries in one list.** A string
+  (address or CIDR) marks the source as known for every management network and
+  port. An object `{"src", "dst", "ports"}` marks the source as known only for
+  connections to `dst`, on those `ports` (without `ports`, every management
+  port on `dst`). `src` and `dst` are required. The check runs per open
+  connection. A source that matches an object entry stays non-sanctioned, so
+  only `unexpected_sources` changes: its `ports` list the ports that no entry
+  covers. An entry that cannot be read (bad address, bad or empty `ports`)
+  hides nothing. Example:
+
+  ```json
+  "baseline_src": [
+    "203.0.113.0/24",
+    {"src": "192.0.2.10/32", "dst": "198.51.100.20/32", "ports": [443]}
+  ]
+  ```
+
+  With this list, `192.0.2.10` to `198.51.100.20` on 443 is known. The same
+  source to `198.51.100.20` on 22, or to `198.51.100.21` on 443, is
+  unexpected. Any source in `203.0.113.0/24` is known everywhere.
 - **Zero firewall change.** It classifies the live state table (the same
   zero-change source as the stage-1 report's `states` mode), so no counting /
   logging rule is required. The trade-off is snapshot semantics — a flow that
@@ -572,7 +716,7 @@ Design notes:
   port-based classifier) is counted in the result's `unparsed_lines` scalar and
   never classified. A Sensor pins `$.unparsed_lines <= 0` alongside the source
   assertion so an unrecognised state cannot be silently absorbed into a clean
-  summary (the second false-all-clear the field-order fix closed for #252).
+  summary.
 - **Server side is resolved from the direction arrow (#3471).** The `pfctl -ss`
   arrow points from the connection initiator (client) to the listener
   (server): `->` puts the server on the `dst` endpoint, `<-` on the `src`.
@@ -610,10 +754,13 @@ config libraries and `eval`s the text inside a function scope, so the config
 libraries populate the `$config` global and the fragment must pull it into
 scope (mirroring the shipped `gatewaystatus` script's `global $argv;`).
 
-**Guarded + idempotent.** A gateway whose `name` already exists, or a route
-whose canonical `network` already exists, is reported as
+**Guarded + idempotent.** A gateway whose `name` already exists with the same
+`interface` and address, or a route whose canonical `network` already exists
+with the same gateway, is reported as
 `{existed_before: true, applied: false, existing: <row>}` and stages **no**
-playback — never a duplicate. `pfsense.route.static.add` additionally requires
+playback — never a duplicate. When the existing gateway or route has other
+settings, the wanted state is not true: the add raises `PfSenseRefusedError`
+with code `conflict`, changes nothing, and the call fails (#5138). `pfsense.route.static.add` additionally requires
 the referenced gateway to already exist (pre-stage it with
 `pfsense.gateway.add`, whose `monitor_disable` flag suits a gateway whose
 upstream device is not up yet). A non-zero playback exit, or a silent
@@ -729,8 +876,8 @@ and no audit.
   this way.
 - **Safe to run twice.** If a rule with the id already exists and does the
   same thing, the add returns `already_present` and changes nothing. If it
-  does something different, the add returns `conflict` and changes nothing,
-  and `guidance` names the settings that differ. "The same thing" means every
+  does something different, the add refuses with `conflict` and changes
+  nothing, and the message names the settings that differ. "The same thing" means every
   setting the add can write is equal, the stored rule is not disabled, it
   does not negate its source or destination, and it has none of the settings
   the add never writes (a gateway, a schedule, a tag, a queue, a state
@@ -742,7 +889,10 @@ and no audit.
   `any`, an IP address or a CIDR, each with an optional port or port range
   (protocol `tcp`, `udp` or `tcp/udp` only). Aliases, `not`, gateways and
   schedules are not supported. The interface must exist in `<interfaces>` or
-  `<ifgroups>` (`unknown_interface` otherwise).
+  `<ifgroups>`, or be one of pfSense's built-in rule tabs: `openvpn`
+  (OpenVPN), `enc0` (IPsec), `l2tp` (L2TP VPN) or `pppoe` (PPPoE Server).
+  Those tabs have no `<interfaces>` entry, but their rules store these names
+  (#5136). Any other name is refused (`unknown_interface`).
 - **Order.** The first matching rule wins, so a block rule under a broad pass
   rule does nothing. `position` puts the rule at the `top` (default) or
   `bottom` of its interface's rules (or of the floating rules), the same way
@@ -758,6 +908,18 @@ and no audit.
   (`mgmt_path_unknown`). Only the SSH path is checked, not the web GUI.
 - **NAT rules.** The delete refuses a rule linked to a NAT port forward
   (`nat_associated`); remove it together with the NAT rule.
+- **A refusal fails the call (#5136).** Every refusal above (`conflict`,
+  `ambiguous`, `unknown_interface`, `mgmt_path`, `mgmt_path_unknown`,
+  `nat_associated`) changes nothing and raises
+  `PfSenseFilterRuleRefusedError`, a subclass of `PfSenseRefusedError`
+  (`refusal.py`), the error that every pfSense write raises (#5138). The call then ends with `status: error`,
+  the audit record says it failed, and an approved request shows
+  `result_state: failed`. The message reads
+  `pfsense.filter.rule.add refused (<code>): <why>`. Before #5136 the
+  handlers returned the refusal as a result, so an approver read "ran OK"
+  for a rule that was never added. Only the "safe to run twice" answers stay
+  results: `already_present` (add) and `not_found` (delete), because the
+  wanted state is already true.
 - **One edit at a time.** Both handlers hold the appliance's config-write
   lock (`serialized_config_write` in `ops_write.py`, one `asyncio.Lock` per
   SSH host on the connector) from the first read to the read-back. The
@@ -804,7 +966,9 @@ the account, its password, its groups and its certificates stay.
   egress-free `preview_operation` path) `current_state` is `null`.
 - **Refused before any change.** `not_found` (no user with this name),
   `ambiguous` (more than one), and `protected` (the built-in admin account:
-  `uid` 0 or `scope` `system`). The fragment checks "exactly one match, not
+  `uid` 0 or `scope` `system`). A refusal is a failed call (#5138): it raises
+  `PfSenseRefusedError`, so the call gets `status: error`, the audit record
+  says it failed, and an approved request shows `result_state: failed`. The fragment checks "exactly one match, not
   uid 0" again before it changes anything.
 - **Safe to run twice.** A user already in the wanted state returns
   `status: nothing_to_do`, `nothing_to_do: true`, and nothing is written.
@@ -838,6 +1002,40 @@ the account, its password, its groups and its certificates stay.
   other config writes use; they check only the user list. That is separate
   work.
 
+## OpenVPN reads (#4093)
+
+Two `safe` reads for the first step of a "the VPN is slow" or "the VPN keeps
+dropping" ticket. They change nothing.
+
+- **`pfsense.openvpn.clients`** takes no parameters. It finds each OpenVPN
+  server that has a management socket and reads `status 3`. The column names
+  come from the `HEADER` line, so a new column does not break the parser.
+  Answer: `{servers: [{server, proto, port, readable, clients: [{common_name,
+  real_address, virtual_address, virtual_ipv6_address, bytes_received,
+  bytes_sent, connected_since, username}]}], client_count}`. A server whose
+  status did not end with `END` is `readable: false`: its list is unknown, not
+  empty. `client_count` counts readable servers only. No server at all gives an
+  empty list.
+- **`pfsense.openvpn.log`** takes `common_name` (required; 2 to 64 characters of
+  letters, digits, `.`, `_`, `@`, `-`), `since` and `until` (ISO 8601 with a
+  zone; a time without a zone is refused) and `limit` (1 to 1000, default 200).
+  It greps the log for the whole name (quoted; `bob` does not match `bobby` or
+  `bob.smith`) and keeps the last 5000 matching lines. grep prints its exit
+  status after its lines, so a read error (status 2) raises an error instead
+  of an empty answer. No matching line (status 1) is an empty answer. Each line gets an event: `connect`, `disconnect` (with a
+  reason such as `remote-exit` or `inactivity-timeout`), `restart` (reason such
+  as `ping-restart`), `error` (TLS and auth errors) or `other`.
+- **Time.** A log stamp has no year and no zone. The op reads the firewall's
+  date and UTC offset in the same command, adds them, and compares the lines to
+  the window as exact moments. A stamp that would be in the future belongs to
+  the year before. The offset is the one at call time.
+- **`truncated: true`** means older lines may be missing (the 5000-line read
+  was full) or more events matched than `limit`. The newest events are kept.
+- **Known limit.** Lines are matched by the common name text. A line from
+  before the server knew the user (for example an early TLS error) has no name
+  and is not returned.
+- **Tests.** `backend/tests/test_connectors_pfsense_openvpn_ops.py`.
+
 ## Diagnostics: `pfsense.diag.ping` (#3965)
 
 A static route that `pfsense.route.static.add` wrote is only config. The
@@ -867,9 +1065,15 @@ packets take, without the user's own client.
   times out after `count + 15` seconds.
 - **Errors.** A ping that prints no summary (for example an unknown host
   name, exit 68) raises with the first line of ping's error output.
-- **Safety.** `safe`, no approval: it changes nothing on the firewall.
-  Unlike `net.ping`, it does not use MEHO's own probe allow-list, because the
-  packets leave from the firewall, not from MEHO.
+- **Safety.** `caution` with `requires_approval=True`. The op changes
+  nothing on the firewall. But the firewall sends packets to a `host` that
+  the caller gives, so the `host` field carries the caller-address marker
+  (`CALLER_ADDRESS_MARKER`). Every call waits for a person's approval. An
+  operator override or a standing grant of a service principal does not
+  remove this. A sensor runs only `safe` ops, so a sensor cannot use this op;
+  use `net.ping` for sensors. Unlike `net.ping`, it does not use MEHO's own
+  probe allow-list, because the packets leave from the firewall, not from
+  MEHO.
 - **Not included.** The issue also mentioned reading a service banner with
   `nc` as a stronger proof. That is left out: ping answers "does traffic
   pass", and a TCP check would need its own bounds (port, timeout, output
@@ -879,11 +1083,296 @@ FreeBSD `ping(8)` (pfSense 2.7 runs FreeBSD 14) accepts `-4` / `-6`, `-c`,
 `-n`, `-S`, `-t` and `-W` for IPv4 and IPv6 alike, and exits 0 (a reply came
 back), 2 (no reply) or another value (an error).
 
+## Topology map (`discover_topology`, #4131)
+
+`PfSenseConnector.discover_topology` fills the topology map from two reads
+the connector already has. Code: `connectors/pfsense/_topology.py`.
+
+| Map entry | Comes from | Name | Edge |
+|---|---|---|---|
+| `target` node: the firewall | the target | target name | — |
+| `network` node: one per IPv4 subnet the firewall has an address in | `pfsense.interface.list` | the subnet, for example `<subnet>/24` | `network` `routes-through` the firewall |
+| `host` node: one per **active** DHCP lease | `pfsense.dhcp.leases` | the lease's IP address | `host` `belongs-to` the subnet that holds the address; a lease outside every known subnet `routes-through` the firewall |
+
+- **Source and time.** Every node and edge has a `source` property: the
+  operation it came from. The time MEHO last saw an entry is the row's
+  `last_seen`. A `network` node lists its `interfaces` (device name, the
+  firewall's address, MAC address, link status). A `host` node has
+  `address`, `mac`, `hostname`, `binding_state`, and the lease's own times
+  `lease_starts` and `lease_ends` (ISO 8601, UTC, or `never`).
+- **Expired leases.** Only leases with `binding_state` `active` are added.
+  The lease parser already reports an active lease whose end time has passed
+  as `expired`. So when a lease expires, the next refresh leaves it out, and
+  the refresh service marks its `host` node as no longer seen
+  (`last_seen` empty).
+- **A failed read changes nothing.** `discover_topology` runs the same
+  commands as the two read operations and checks their exit status. When a
+  command exits with any status other than 0, it raises
+  `PfSenseTopologyReadError`, also when the command printed part of its
+  output. SSH errors pass through. The refresh then stops before it writes
+  anything. It never treats a failed read as an empty or full list, which
+  would mark the entries it leaves out as no longer seen. (The read
+  operations themselves still return the rows of partial output.)
+- **No lease file.** When the lease read fails, `discover_topology` checks
+  whether `/var/dhcpd/var/db/dhcpd.leases` surely does not exist
+  (`LEASE_FILE_MISSING_CHECK`). `test -e` alone is not enough: it also
+  fails when MEHO cannot search a folder on the path. So the check finds
+  the deepest folder on the path that exists and makes sure MEHO can search
+  it. The file is missing when the DHCP server is off or the firewall uses
+  the Kea DHCP server. Then there are no leases: the subnets still go on the
+  map, with no `host` nodes. If the file is there, a folder cannot be
+  searched, or the check gives any other answer, the read counts as failed
+  and the refresh changes nothing.
+- **Left out:** loopback addresses, single-address (`/32`) entries such as
+  virtual IPs, interfaces without an IPv4 address, and IPv6 (`ifconfig`
+  gives no IPv6 prefix length in the parsed rows, and the lease file holds
+  only DHCPv4 leases).
+- **Scheduled refresh.** The SSH key is read under the caller's identity. The
+  scheduled refresh has no person's token, so a target whose key is in Vault
+  is updated only by `meho topology refresh <target>` (see
+  `docs/codebase/topology.md`, "Scheduler").
+
+Tests: `backend/tests/test_connectors_pfsense_topology.py`.
+
 ## Known issues
 
-- `known_hosts=None` in the SSH adapter disables host-key verification for
-  v0.2. Key pinning is deferred to v0.2.next once a Vault-managed key store
-  is in place.
+- Host-key checks depend on the target's secret. The SSH adapter checks the
+  host key against the secret's `known_hosts` pin. A secret that sets
+  `known_hosts_insecure: true` turns the check off for that target, and MEHO
+  logs a warning.
+
+## VPN onboarding (#3993)
+
+Five ops give a person VPN access on a pfSense firewall with OpenVPN servers
+in the mode `server_user` (users log in with a local user name and password;
+the user has no certificate). They are in the group `vpn`.
+
+| Op | What it does | Risk level |
+|---|---|---|
+| `pfsense.openvpn.address.next_free` | Finds the lowest address offset that is free on every user-login server. Read only. | `safe` |
+| `pfsense.openvpn.user.create` | Makes the user. The password is made on the firewall and written to Vault. | `dangerous`, approval of each call |
+| `pfsense.openvpn.csc.sync` | Creates or extends client overrides (fixed address and pushed routes). Has a compare-only mode. | `caution`, approval |
+| `pfsense.openvpn.rule.sync` | Adds the missing tagged per-user pass rules on the OpenVPN rule tab. Has a compare-only mode. | `dangerous`, approval |
+| `pfsense.openvpn.user.delete` | Removes a VPN user and the overrides with its name. | `dangerous`, approval of each call |
+
+A call of `csc.sync` or `rule.sync` with `compare_only` also waits for
+approval, like any other call of these ops.
+
+`user.create` and `user.delete` give or take a login, so a person approves
+each call: a standing grant never covers them (`declare_per_call_approval` in
+`op_classes.py`). A platform admin can turn approval off for such an operation,
+for the whole install or for one tenant's own copy. Both the console and the
+REST API or CLI need a written reason; the REST API and the CLI also need a
+fresh sign-in. The edit is written to the audit log. `user.create` makes a
+credential, so it keeps its approval: the edit does not end its wait. `user.delete`
+is `dangerous`, so it still waits because of its risk level, and a standing
+grant or a run approval still does not cover it. None of the five ops makes a copy of `config.xml`: pfSense
+keeps its own history of the file (Diagnostics > Backup & Restore > Config
+History).
+
+Code: `openvpn_config.py` (parsers and the rendered-file read, shared),
+`ops_openvpn_csc.py` (next free address and the override sync),
+`ops_openvpn_user.py` (user create and delete), `ops_openvpn_rule.py` (the
+per-user rule sync), `ops_openvpn_user_rules.py` (which firewall rules still
+let a user's tunnel address in). Checked against the pfSense 2.7.2 sources
+`openvpn.inc`, `vpn_openvpn_csc.php` and `system_usermanager.php`. See
+"Versions read" below.
+
+- **Next free address.** Two sources hold a client's fixed address, and they do
+  not always agree: the overrides in `config.xml` (`<openvpn><openvpn-csc>`) and
+  the rendered files under `/var/etc/openvpn/server*/csc/`. An address is used
+  when either source holds it. The op returns the lowest offset (counted from
+  the network address, starting at 2) that is free on every server, and the
+  address it gives on each one. No free offset: `status: exhausted`. No
+  user-login server: `no_user_auth_server`. A read that fails raises an error;
+  it never returns an empty answer. An override with an alias as tunnel
+  network cannot be counted and shows up in `warnings`.
+- **Override sync.** One entry per user and server: `name`, `server_vpnid`,
+  `tunnel_address` (needed for a new entry), `routes`. All entries are checked
+  first (a local user with the name exists, server, address in range and
+  free, no other address on an existing entry); one refusal stops the whole
+  call. A name with no local user on the firewall is refused
+  (`user_not_found`), and the approval card shows it as "no such user". Without `compare_only` a refusal
+  fails the call: it raises `PfSenseRefusedError` (code `refused`) and the
+  error names each refused entry and why. With `compare_only` the call
+  returns the plan (`create`, `update`, `unchanged`, `refused` per entry) as a
+  normal answer and writes nothing. Otherwise it plays back one fragment, and
+  reads `config.xml` again: success
+  only when the entries hold the wanted values and nothing else changed. It
+  never deletes, never removes a route (routes are only added), never changes
+  the address of an existing entry, and does not restart OpenVPN. The
+  fragment calls `openvpn_resync_csc()` for each entry, like the web page, so
+  the override lives in the configuration and survives a resync. An override
+  shared by several servers is not changed (`shared_entry`). The plan comes
+  from one read of `config.xml` and the fragment runs later, so the fragment
+  first checks that the overrides are still as the plan saw them (same
+  number, no override yet for a new entry, same address and routes on an
+  entry it extends). When one changed, for example a route added in the web
+  page meanwhile, it writes nothing and the op fails with "run again". The
+  fragment also checks again, just before it writes, that a local user with
+  each name still exists. When one is gone, it prints `MEHO_CSC_NO_USER` and
+  writes nothing, and the op is refused (`user_not_found`).
+- **User names.** Every pfSense user operation uses one name rule
+  (`USER_NAME_RE` in `ops_user_write.py`): letters, digits, dot, dash and
+  underscore, at most 32 characters, and no leading dot or dash. This holds
+  for `pfsense.user.disable`, `pfsense.user.enable`, the VPN user ops and the
+  override and rule syncs. pfSense uses `/home/<name>` as the user's home
+  directory, and a delete removes it, so `.`, `..` and `.x` are refused. The
+  name pattern refuses it before the approval card is made. The fragments of
+  create, delete and the undo check it again: they print `MEHO_VPN_DOT_NAME`
+  and call neither `local_user_set()` nor `local_user_del()` (`dot_name`). The
+  fragments of `user.disable` and `user.enable` change nothing for such a
+  name.
+- **User create.** The handler checks the Vault path against the tenant path
+  first. This check is skipped when the tenant prefix setting
+  (`VAULT_KV_TENANT_SCOPE_PREFIX`) is empty. Then it reads `/etc/version`
+  and refuses any pfSense release other than 2.7.2 (`version_not_checked`;
+  see "Versions read" below). An existing user is left alone (`exists`, a normal answer: safe to
+  run twice). Two users with the name fail the call (`ambiguous`, raised as
+  `PfSenseRefusedError`). Before any change on the firewall, the Vault path
+  is checked: it must not be the credential path (`secret_ref`) of any
+  target (`vault_path_is_target_secret`), and the handler reads it with the
+  caller's Vault login. This target check reaches every target row of every
+  tenant, also a removed one, whose credential reference is a Vault path. It
+  compares the path alone (the mount is not part of a target's path) and only
+  for the same whole path: a path below or above a target's path, and a
+  credential held in another store, are not caught. When the field already holds a value, the call fails
+  (`vault_field_exists`). The handler first asks Vault for the mount
+  (`sys/internal/ui/mounts/<mount>`, which a token may read for any path it
+  has access to). The mount must be of type `kv` and say version 2. A mount
+  of another type, a mount that is version 1,
+  or whose version cannot be told, fails the call (`vault_version_unknown`)
+  before the firewall is changed: on a version 1 mount a read of a new path
+  looks like "nothing stored yet", so the read alone proves nothing. The
+  same happens when Vault answers without a whole-number `metadata.version`.
+  A mount whose info cannot be read fails the call and changes nothing. The
+  approval card says whether the path is `new`,
+  `holds_other_fields`, `field_exists`, `target_secret` or `outside_tenant`
+  (no value is shown). For a path outside the caller's tenant path it looks
+  up nothing, neither the targets nor Vault. The fragment refuses a name that is in `/etc/passwd` or
+  `/etc/group` on the firewall (`system_name`), like the pfSense web page,
+  and any name when it cannot read these files (`system_names_unreadable`):
+  it changes nothing. Else it makes a 24-character password (letters and
+  digits, `random_int`), sets it with `local_user_set_password()`, adds the
+  user to the group `all` and prints the new `uid` and the password once.
+  When the name was taken since the first read, it changes nothing and says
+  so; the op answers `exists` and touches that user in no way. The handler
+  writes the password to Vault first, with `cas` set to the version it read
+  (0 for a new path). The other fields of the secret stay, and a concurrent
+  writer makes the write fail instead of being overwritten. Only then does it
+  read `config.xml` again. So a failed or surprising read-back never leaves a
+  user whose password nobody has: the error says where the password is. The
+  password is never in the answer, the approval, an error or a log. When the
+  Vault write fails or the call is cancelled during it, the user is removed
+  again, by name and `uid` (overrides with the name stay), and a cancel is
+  raised again. The undo prints `MEHO_VPN_REMOVED` when it removed the user;
+  without it the error says the user was not removed. The Vault write runs
+  in a thread and can still finish after a cancel: the password may then be
+  stored at the path although the user was removed, and a new create at
+  this path stops with `vault_field_exists`. The error of the cancel says so.
+  A second cancel during the undo is raised again too, with the message that a
+  user with this name may exist and that its password is not stored. When the
+  playback itself fails or is cancelled, the error says that a user with this
+  name may exist and that its password is not stored. The broadcast class is `credential_mint`.
+- **User delete.** The op deletes only VPN users. A user that is already
+  gone is a normal answer (`not_found`). Every refusal below changes nothing
+  and fails the call: it raises `PfSenseRefusedError` with the reason as its
+  code. Refused for a duplicate name (`ambiguous`). Refused (`protected`)
+  for the built-in admin account, a user in any group other than `all`, a
+  user with any permission, and the user the target's SSH login uses. The
+  approval card shows the user's groups and permissions. It is refused
+  (`rules_remain`) while a firewall rule carries the user's tag
+  `meho-vpn-user:<name>`, or a rule has a source that holds the user's fixed
+  tunnel address, tagged or not; also with `force`. Such a rule grants access
+  by tunnel address, and the delete frees that address, so
+  `pfsense.openvpn.address.next_free` could give it to the next user. The
+  check reaches every rule in the `<filter>` section of `config.xml`, on any
+  interface tab: a normal interface, an interface group, a floating rule and
+  an OpenVPN server assigned as its own interface. A source holds the address
+  when it is the address, a network that contains it, an alias (host or
+  network type, also nested) with such an entry, or an interface network
+  (`lan`, `opt2`; or `lanip`) with a static address and subnet that hold it.
+  Not covered: a negated source (it does not grant by that address), a
+  destination and IPv6.
+  When MEHO cannot tell what a source holds, the rule counts as a rule that
+  may let the address in, and the delete is refused:
+  - an interface network or address (`wan`, `opt2`, `opt2ip`) of an
+    interface with no static IPv4 address in `config.xml`: no `ipaddr` or
+    `subnet`, `dhcp`, or an OpenVPN server assigned as its own interface
+    (for example `opt2` on `ovpns1`);
+  - a network keyword this code does not know (for example `pppoe`);
+  - a URL alias, whose contents `config.xml` does not hold;
+  - a host name in an alias: MEHO does not resolve it, so it cannot tell
+    what address it stands for.
+  `(self)` (the firewall itself) does not count. The Python check and the
+  fragment give the same answer.
+  A rule whose source is the whole tunnel network (as an address, an alias,
+  or the network of the OpenVPN server's own interface) holds every user's
+  address. It blocks the delete of every VPN user. Then change the rule
+  first: give it a source that does not hold the user's address (for example
+  an alias with only the addresses of the users who stay), or remove it with
+  `pfsense.filter.rule.delete`. Delete the user, then add the rule again if
+  it is still needed.
+  Remove the rules with `pfsense.filter.rule.delete` first; the error lists
+  their `ridentifier`. The fragment checks again on the config as it is at
+  that moment, and changes nothing when a check fails: it counts these rules
+  (also for an override address that changed since the first read), and it
+  refuses a user that got a group or a permission meanwhile (`protected`). It also refuses a name that is a system account
+  or group of the firewall (a line in `/etc/passwd` with another `uid`, or a
+  line in `/etc/group`; `system_name`), and any name when it cannot read
+  these files (`system_names_unreadable`): `local_user_del()` would remove
+  that system account. The undo of a create has the same guard. The handler
+  asks every enabled user-login server for its connected clients
+  (management socket, `status 2`). A session counts when the login name
+  (`Username` column) or the certificate name (`Common Name`) is the user,
+  so a server that also checks a certificate is covered. It refuses while
+  the user is connected (`connected`) or when that cannot be read
+  (`connection_unknown`), unless `force` is true. The approval card shows the
+  user and the overrides that go with it. Read-back checks that the user and
+  its overrides are gone and everything else is unchanged. The password in
+  Vault stays; remove it there when it is no longer needed.
+- **Per-user rule sync.** One `pass` rule per user, source and destination
+  on the OpenVPN rule tab (interface `openvpn`), tagged with the description
+  `meho-vpn-user:<name>`. Only tagged rules count. The source must be
+  exactly the user's own fixed tunnel address (one host): the address of a
+  client override of the user on a server that logs users in by name. Any
+  other source is `refused` (`source_not_user_address`). A wanted rule that a
+  tagged rule already does is `unchanged`; else `create`. A tagged rule of a
+  named user that nobody asked for is `not_wanted`: reported with its
+  `ridentifier`, never removed (use `pfsense.filter.rule.delete`). An unknown
+  user is `refused` (`user_not_found`). A refused rule stops the call:
+  without `compare_only` the call fails with `PfSenseRefusedError` (code
+  `refused`) that names each refused rule. With `compare_only` the plan is a
+  normal answer and it writes nothing. Otherwise one fragment checks that
+  the tagged rules are still as the plan saw them, adds the new rules at the
+  bottom of the OpenVPN tab (a new `pass` rule never goes above an existing
+  `block` rule there), then `filter_rules_sort()`, `write_config()` and
+  `filter_configure()`. The read-back checks each new rule and that nothing
+  else changed. Each new rule gets a new 9-digit `ridentifier`.
+- **Not covered here.** DNS host entries for VPN clients (the web page also
+  reloads the resolver) are not touched.
+
+### Versions read
+
+The connector declares pfSense 2.7 to below 2.10. The VPN fragments call
+`local_user_set()`, `local_user_set_password()`, `local_user_del()`,
+`index_users()`, `openvpn_resync_csc()` and `openvpn_delete_csc()`. The
+published pfSense CE sources have a tag up to 2.7.2 and the development
+branch (`2.9.0-DEVELOPMENT`); there is no published source for 2.8. So these
+two were read:
+
+- **2.7.2** (`RELENG_2_7_2`): the fragments match it. This is the version they
+  are written for.
+- **Development branch (2.9.0-DEVELOPMENT)**: `local_user_set()`,
+  `local_user_del()`, `index_users()` and `openvpn_delete_csc()` do the same
+  work as in 2.7.2 (only logging calls changed). `openvpn_resync_csc()` has
+  new override options but the same call. **`local_user_set_password()` takes
+  a different argument here**: an item wrapper (`['item' => &$user, 'idx' =>
+  ...]`) instead of the user array. The create fragment passes the user array,
+  as in 2.7.2. So `pfsense.openvpn.user.create` is checked only against
+  2.7.2. Before it changes anything, it reads `/etc/version` and refuses any
+  other release (`version_not_checked`), also 2.8.x and 2.9.x, and a
+  firewall whose version it cannot read.
 
 ## References
 
@@ -907,10 +1396,10 @@ back), 2 (no reply) or another value (an error).
 - Task #3313: `pfsense.route.static.delete` + `pfsense.gateway.delete` +
   `pfsense.alias.member.remove` — the three teardown-inverse governed deletes
   that reverse a bring-up (retire a route / gateway; trim one member out of a
-  shared alias without deleting it). `gateway.delete` refuses fail-closed while
+  shared alias without deleting it). `gateway.delete` fails the call while
   any static route / gateway group / default-gateway setting still uses the
-  gateway; `alias.member.remove` refuses `last_member` so a shared alias is
-  never emptied into deletion.
+  gateway; `alias.member.remove` fails the call on `last_member` so a shared
+  alias is never emptied into deletion.
 - Task #3954: `pfsense.user.list` + `pfsense.route.static.list` — safe reads
   with an allow-list of fields, so nobody needs `pfsense.config.show` to check
   a user or a static route.
@@ -919,8 +1408,11 @@ back), 2 (no reply) or another value (an error).
   management-path guard, and read-back. pfSense 2.7.2 sources used:
   `firewall_rules_edit.php`, `firewall_rules.php`, `filter.inc`, `util.inc`.
 - Task #3965: optional `descr` on `pfsense.gateway.add` /
-  `pfsense.route.static.add`, and the safe read `pfsense.diag.ping`.
+  `pfsense.route.static.add`, and the read `pfsense.diag.ping`.
   FreeBSD `ping(8)`: https://man.freebsd.org/cgi/man.cgi?query=ping&sektion=8.
+- Task #3993: the VPN onboarding ops (`pfsense.openvpn.address.next_free`,
+  `pfsense.openvpn.csc.sync`, `pfsense.openvpn.rule.sync`,
+  `pfsense.openvpn.user.create`, `pfsense.openvpn.user.delete`).
 - Parent initiative: #370 (G3.7 tier-3 standalone connectors).
 - Bind9 connector (canonical typed-SSH reference): `docs/codebase/connectors-bind9.md`.
 - `SshConnector` adapter: `backend/src/meho_backplane/connectors/adapters/ssh.py`.

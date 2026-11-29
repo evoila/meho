@@ -8,9 +8,11 @@ A kb entry has three parts:
 * The **head** -- one ``documents`` row (``source="kb"``). ``meho://kb/{slug}``
   reads it. A new body overwrites it.
 * The **revisions** -- ``kb_revision`` rows. Each write that changes
-  the body adds one, in the same transaction as the head update. A
-  revision is never updated, so an older body stays readable by its
-  revision id after the head changes.
+  the body or the metadata adds one, in the same transaction as the
+  head update. A revision keeps the body and the metadata it was
+  written with, and is never updated, so an older body stays readable
+  by its revision id after the head changes. One revision id names one
+  exact state of the entry.
 * The **passages** (#3761) -- ``documents`` rows with
   ``source="kb-passage"``, made by :mod:`meho_backplane.kb.passages`
   from the **current** revision only. Search ranks these. When the body
@@ -38,6 +40,14 @@ the unique natural key on ``documents`` are the last guards; a clash
 there also triggers a rerun. The id that is returned always names the
 body that was written.
 
+Every update names the revision it read (``expected``). The check runs
+on every try, against the state that try read, and the publish step
+verifies that state under the lock. A write that names an older
+revision, names none for an existing slug, or names one for a deleted
+entry raises :class:`~meho_backplane.kb.stale_revision.KbStaleRevisionError`
+and writes nothing. Directory ingest passes no expectation and keeps
+its own conflict rules.
+
 The metadata of a write is not fixed up front. :func:`write_entry`
 takes a function that builds it from the head's current metadata, and
 calls it on every try, after the read. So a caller's rule about the
@@ -57,7 +67,7 @@ from datetime import UTC, datetime
 from typing import Any, Final
 
 import structlog
-from sqlalchemy import ScalarSelect, delete, select
+from sqlalchemy import ScalarSelect, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -75,8 +85,15 @@ from meho_backplane.kb.schemas import (
     KB_PASSAGE_SOURCE,
     KB_SOURCE,
     META_KB_PASSAGE,
+    META_LAST_UPDATED_BY_SUB,
     META_PROVENANCE,
     KbEntryRevision,
+)
+from meho_backplane.kb.shared import visible_to
+from meho_backplane.kb.stale_revision import (
+    KbStaleRevisionError,
+    build_stale_detail,
+    metadata_changed_keys,
 )
 from meho_backplane.retrieval.indexer import (
     IndexItem,
@@ -89,10 +106,12 @@ from meho_backplane.settings import get_settings
 
 __all__ = [
     "CHUNKER_VERSION",
+    "ExpectedRevision",
     "MetadataForWrite",
     "current_revision_id",
     "delete_entry_rows",
     "get_revision",
+    "update_head_metadata",
     "write_entry",
 ]
 
@@ -104,6 +123,18 @@ _WRITE_ATTEMPTS: Final[int] = 3
 #: Builds the metadata to store from the head's current metadata
 #: (``None`` when the entry does not exist yet). Called on every try.
 MetadataForWrite = Callable[[dict[str, Any] | None], dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class ExpectedRevision:
+    """The revision a writer read; ``None`` means the writer read no entry.
+
+    A write with ``ExpectedRevision(None)`` only creates. Pass no
+    expectation at all (``expected=None`` to :func:`write_entry`) to skip
+    the check, as directory ingest does.
+    """
+
+    revision_id: uuid.UUID | None
 
 
 class _StaleHeadError(RuntimeError):
@@ -148,15 +179,19 @@ async def write_entry(
     slug: str,
     body: str,
     metadata_for: MetadataForWrite,
+    expected: ExpectedRevision | None = None,
+    keep_timestamps: bool = False,
 ) -> tuple[Document, uuid.UUID, bool]:
     """Publish the head, its current revision and its passages together.
 
     Three steps:
 
-    1. Read the entry as it is now (:class:`_Snapshot`), and call
+    1. Read the entry as it is now (:class:`_Snapshot`), call
        *metadata_for* with the head's metadata (``None`` for a new
-       entry) to get the metadata to store. An error it raises
-       propagates at once; nothing is written.
+       entry) to get the metadata to store, and check *expected*
+       against the snapshot. A refusal from *metadata_for* (the owner
+       rule) comes first. An error either raises propagates at once;
+       nothing is written.
     2. Prepare: split the body into passages and compute every
        embedding. No transaction is open, and nothing is written.
     3. Publish in one short transaction: lock the head, check it still
@@ -170,14 +205,24 @@ async def write_entry(
     :data:`_WRITE_ATTEMPTS` failed tries the last error propagates.
     Returns the head row, the id of the revision that holds its body,
     and whether the entry was new when this write read it.
+
+    *keep_timestamps* is for a write that only embeds again: the head
+    keeps its ``updated_at``. When the passages are rebuilt, the new
+    passages take the earliest ``created_at`` and the latest
+    ``updated_at`` of the passages they replace. Passages that are kept
+    are not touched, so each keeps its own times. Searches filter on
+    these times.
     """
     log = structlog.get_logger()
     for attempt in range(1, _WRITE_ATTEMPTS + 1):
         try:
             snapshot = await _read_snapshot(tenant_id, slug)
             metadata = metadata_for(snapshot.metadata)
+            await _check_expected(tenant_id, slug, snapshot, expected)
             plan = await _prepare(tenant_id, slug, body, metadata, snapshot)
-            doc, revision_id = await _publish(tenant_id, slug, body, metadata, snapshot, plan)
+            doc, revision_id = await _publish(
+                tenant_id, slug, body, metadata, snapshot, plan, keep_timestamps=keep_timestamps
+            )
             return doc, revision_id, snapshot.entry_id is None
         except (IntegrityError, _StaleHeadError) as exc:
             if attempt == _WRITE_ATTEMPTS:
@@ -190,6 +235,18 @@ async def write_entry(
                 reason=type(exc).__name__,
             )
     raise AssertionError("unreachable")  # pragma: no cover
+
+
+async def _check_expected(
+    tenant_id: uuid.UUID,
+    slug: str,
+    snapshot: _Snapshot,
+    expected: ExpectedRevision | None,
+) -> None:
+    """Raise :class:`KbStaleRevisionError` unless the writer read the current revision."""
+    if expected is None or expected.revision_id == snapshot.revision_id:
+        return
+    raise KbStaleRevisionError(await build_stale_detail(tenant_id, slug, expected.revision_id))
 
 
 async def _read_snapshot(tenant_id: uuid.UUID, slug: str) -> _Snapshot:
@@ -264,20 +321,27 @@ async def _prepare(
     """Decide what changes and compute its embeddings; write nothing.
 
     The head is re-embedded only when its body changed. A new revision
-    is stored only when the body differs from the latest revision. The
-    passages are rebuilt when they do not belong to the current
-    revision and the current chunker and model (a new indexing
-    generation); otherwise they are kept.
+    is stored when the body or the metadata differs from the entry as
+    it is. The passages are rebuilt only when the body changed or they
+    were made by another chunker or model (a new indexing generation).
+    A change to the metadata alone keeps them, so it costs no
+    embedding; they still point at the earlier revision that holds
+    the same body.
     """
     body_hash = compute_body_hash(body)
     model = get_settings().retrieval_embedding_model
     entry_id = snapshot.entry_id or uuid.uuid4()
     head_changed = snapshot.body_hash != body_hash
-    if snapshot.revision_id is not None and snapshot.revision_hash == body_hash:
-        revision_id, new_revision = snapshot.revision_id, False
-    else:
-        revision_id, new_revision = uuid.uuid4(), True
-    rebuild = snapshot.passage_key != (str(revision_id), index_generation(model))
+    body_changed = snapshot.revision_id is None or snapshot.revision_hash != body_hash
+    new_revision = body_changed or bool(metadata_changed_keys(snapshot.metadata, metadata))
+    revision_id = (
+        uuid.uuid4() if new_revision or snapshot.revision_id is None else snapshot.revision_id
+    )
+    rebuild = (
+        body_changed
+        or snapshot.passage_key is None
+        or snapshot.passage_key[1] != index_generation(model)
+    )
 
     items: list[IndexItem] = []
     if head_changed:
@@ -321,6 +385,8 @@ async def _publish(
     metadata: dict[str, Any],
     snapshot: _Snapshot,
     plan: _Plan,
+    *,
+    keep_timestamps: bool = False,
 ) -> tuple[Document, uuid.UUID]:
     """Write the prepared rows in one transaction; raise when the entry moved."""
     sessionmaker = get_sessionmaker()
@@ -328,6 +394,7 @@ async def _publish(
         await _lock_head(session, tenant_id, slug)
         if await _snapshot_in(session, tenant_id, slug) != snapshot:
             raise _StaleHeadError(f"kb entry {slug!r} changed during write")
+        kept = await _read_times(session, tenant_id, plan.entry_id) if keep_timestamps else None
         if plan.rebuild_passages:
             await session.execute(
                 delete(Document).where(*_passage_filter(tenant_id, plan.entry_id))
@@ -342,6 +409,10 @@ async def _publish(
         if plan.new_revision:
             _add_revision(session, doc, body, plan.revision_id, snapshot.revision_number + 1)
         await session.flush()
+        if kept is not None:
+            await _restore_times(
+                session, tenant_id, plan.entry_id, kept, passages=plan.rebuild_passages
+            )
         # Read back what this transaction now sees. On SQLite another
         # write can commit between the check above and this write's
         # first statement; then the head no longer holds this body.
@@ -358,6 +429,57 @@ async def _publish(
         passages_rebuilt=plan.rebuild_passages,
     )
     return doc, plan.revision_id
+
+
+@dataclass(frozen=True)
+class _Times:
+    """The times of an entry's head and passages before a write."""
+
+    head_updated_at: datetime | None
+    passage_created_at: datetime | None
+    passage_updated_at: datetime | None
+
+
+async def _read_times(session: AsyncSession, tenant_id: uuid.UUID, entry_id: uuid.UUID) -> _Times:
+    head = await session.scalar(select(Document.updated_at).where(Document.id == entry_id))
+    passages = (
+        await session.execute(
+            select(func.min(Document.created_at), func.max(Document.updated_at)).where(
+                *_passage_filter(tenant_id, entry_id)
+            )
+        )
+    ).one()
+    return _Times(head, passages[0], passages[1])
+
+
+async def _restore_times(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    entry_id: uuid.UUID,
+    kept: _Times,
+    *,
+    passages: bool,
+) -> None:
+    """Set the head time back to *kept*, and the passage times when *passages* were rebuilt.
+
+    Explicit values, so no update default runs. Kept passages are left
+    alone: they can have different times, and each keeps its own.
+    """
+    no_sync = {"synchronize_session": False}
+    if kept.head_updated_at is not None:
+        await session.execute(
+            update(Document)
+            .where(Document.id == entry_id)
+            .values(updated_at=kept.head_updated_at)
+            .execution_options(**no_sync)
+        )
+    if passages and kept.passage_created_at is not None and kept.passage_updated_at is not None:
+        await session.execute(
+            update(Document)
+            .where(*_passage_filter(tenant_id, entry_id))
+            .values(created_at=kept.passage_created_at, updated_at=kept.passage_updated_at)
+            .execution_options(**no_sync)
+        )
 
 
 async def _lock_head(session: AsyncSession, tenant_id: uuid.UUID, slug: str) -> list[uuid.UUID]:
@@ -397,6 +519,39 @@ async def _refresh_passage_metadata(
             row.doc_metadata = updated
 
 
+async def update_head_metadata(
+    session: AsyncSession,
+    doc: Document,
+    metadata: dict[str, Any],
+    actor_sub: str,
+) -> None:
+    """Replace the metadata of the head *doc* and of its passages; the body stays.
+
+    For a change of the metadata alone, such as a new ``status``. When
+    the metadata differs, *actor_sub* is recorded as the writer
+    (``last_updated_by_sub``; the creator stays as it is) and a new
+    revision is added with the same body, as for any write that changes
+    the metadata. So a write that names the revision read before this
+    change is refused as stale, and the refusal names *actor_sub*. The
+    caller holds the head row (``SELECT ... FOR UPDATE`` on PostgreSQL)
+    and commits.
+    """
+    changed = metadata_changed_keys(doc.doc_metadata or {}, metadata)
+    if changed:
+        metadata = {**metadata, META_LAST_UPDATED_BY_SUB: actor_sub}
+    doc.doc_metadata = metadata
+    doc.updated_at = datetime.now(UTC)
+    await _refresh_passage_metadata(session, doc.tenant_id, doc.id, metadata)
+    if changed:
+        latest = await session.scalar(
+            select(KbRevision.revision_number)
+            .where(KbRevision.entry_id == doc.id)
+            .order_by(KbRevision.revision_number.desc())
+            .limit(1)
+        )
+        _add_revision(session, doc, doc.body, uuid.uuid4(), (latest or 0) + 1)
+
+
 def _add_revision(
     session: AsyncSession,
     doc: Document,
@@ -415,6 +570,7 @@ def _add_revision(
             body=body,
             body_hash=compute_body_hash(body),
             provenance=dict(provenance) if isinstance(provenance, dict) else None,
+            entry_metadata=dict(doc.doc_metadata),
             origin="write",
             embedding_model=get_settings().retrieval_embedding_model,
             chunker_version=CHUNKER_VERSION,
@@ -443,7 +599,8 @@ async def get_revision(
     """Return one retained revision, or ``None`` when it is not visible.
 
     The revision must belong to *entry_id*, the entry must be a kb row,
-    and both must belong to *tenant_id*. Any mismatch, a deleted entry,
+    and both must belong to *tenant_id* or be a shared entry of another
+    tenant (:mod:`meho_backplane.kb.shared`). Any mismatch, a deleted entry,
     or an unknown id gives ``None``, so the caller cannot tell which
     case it was.
     """
@@ -456,8 +613,8 @@ async def get_revision(
                 .where(
                     KbRevision.id == revision_id,
                     KbRevision.entry_id == entry_id,
-                    KbRevision.tenant_id == tenant_id,
-                    Document.tenant_id == tenant_id,
+                    Document.tenant_id == KbRevision.tenant_id,
+                    visible_to(tenant_id),
                     Document.source == KB_SOURCE,
                 )
             )

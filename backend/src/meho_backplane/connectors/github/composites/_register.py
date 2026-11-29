@@ -133,6 +133,7 @@ from meho_backplane.connectors.github.composites.schemas_issues import (
     ISSUE_VIEW_PARAMETER_SCHEMA,
     ISSUE_VIEW_RESPONSE_SCHEMA,
 )
+from meho_backplane.operations.governed_subops import declare_no_governed_subops
 from meho_backplane.operations.typed_register import register_composite_operation
 from meho_backplane.retrieval.embedding import EmbeddingService
 
@@ -227,6 +228,8 @@ class _CompositeSpec(NamedTuple):
     safety_level: Literal["safe", "caution", "dangerous", "destructive"]
     requires_approval: bool
     llm_instructions: dict[str, Any] | None = None
+    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
+    changes_rights: bool = False
 
 
 _COMPOSITES: tuple[_CompositeSpec, ...] = (
@@ -465,6 +468,7 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "write", "repos"],
         safety_level="caution",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions={
             "when_to_call": (
                 "Call when a person asks for a new repository in a GitHub organisation. "
@@ -547,6 +551,21 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
     ),
 )
 
+#: The write composites. Each makes its change in calls on the connector's
+#: own session, with no step that MEHO checks on its own: MEHO checks policy
+#: once, for the whole call. Declared so the CI check of step lists passes.
+_WRITES_WITHOUT_CHECKED_STEPS: tuple[str, ...] = (
+    "gh.composite.repo_create",
+    "gh.composite.branch_commit_files",
+    "gh.composite.issue_create",
+    "gh.composite.issue_comment",
+    "gh.composite.sub_issue_add",
+    "gh.composite.project_item_add",
+    "gh.composite.project_item_set_field",
+)
+
+declare_no_governed_subops(_WRITES_WITHOUT_CHECKED_STEPS)
+
 
 async def register_github_composite_operations(
     *,
@@ -589,6 +608,8 @@ async def register_github_composite_operations(
             tags=spec.tags,
             safety_level=spec.safety_level,
             requires_approval=spec.requires_approval,
+            hard_to_undo=spec.hard_to_undo,
+            changes_rights=spec.changes_rights,
             llm_instructions=spec.llm_instructions,
             embedding_service=embedding_service,
         )

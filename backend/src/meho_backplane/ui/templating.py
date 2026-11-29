@@ -55,14 +55,23 @@ the candidate, but the factory below leaves the choice open).
 
 from __future__ import annotations
 
+import unicodedata
 from typing import Any, Final
 
 from fastapi.templating import Jinja2Templates
-from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
+from jinja2 import (
+    ChoiceLoader,
+    Environment,
+    FileSystemLoader,
+    StrictUndefined,
+    select_autoescape,
+)
 from starlette.requests import Request
 
 from meho_backplane.connector_packages import installed_connector_packages
+from meho_backplane.policy.switches import custom_policy_on
 from meho_backplane.sandbox_mode import sandbox_mode_active
+from meho_backplane.settings import get_settings
 from meho_backplane.ui.maturity import surface_maturity
 from meho_backplane.ui.paths import templates_dir
 from meho_backplane.version import deployed_version_label
@@ -84,6 +93,29 @@ _TEMPLATES: Jinja2Templates | None = None
 _AUTOESCAPE_EXTS: Final[tuple[str, ...]] = ("html", "htm", "xml")
 
 
+def _template_loader() -> ChoiceLoader:
+    """Resolve templates from this package first, then from ``meho-ui``.
+
+    The console's own templates win on a name clash. That ordering is
+    deliberate and not merely conventional: it is what lets a surface be
+    moved onto a shared component one at a time. A conversion of 232
+    templates cannot be atomic, and a shadowing escape hatch that exists
+    beforehand is better than one improvised mid-migration.
+
+    The shared directory is resolved from the installed package, so it
+    works from a wheel in site-packages and from a source checkout alike
+    -- the same reason :func:`templates_dir` resolves from ``__file__``.
+    """
+    from meho_ui.shell import templates_dir as shared_templates_dir
+
+    return ChoiceLoader(
+        [
+            FileSystemLoader(str(templates_dir())),
+            FileSystemLoader(str(shared_templates_dir())),
+        ]
+    )
+
+
 def get_jinja_env() -> Environment:
     """Return the lazily-constructed UI Jinja2 environment.
 
@@ -97,7 +129,7 @@ def get_jinja_env() -> Environment:
     global _ENV
     if _ENV is None:
         _ENV = Environment(
-            loader=FileSystemLoader(str(templates_dir())),
+            loader=_template_loader(),
             autoescape=select_autoescape(_AUTOESCAPE_EXTS),
             undefined=StrictUndefined,
             # ``trim_blocks`` + ``lstrip_blocks`` reduce the
@@ -126,7 +158,80 @@ def get_jinja_env() -> Environment:
         # Installed connector packages (#5036): the same list GET /version
         # shows, rendered next to the deployed version on the dashboard.
         _ENV.globals["connector_packages"] = installed_connector_packages
+        _ENV.filters["visible_marks"] = visible_marks
     return _ENV
+
+
+#: The kinds of characters a reader cannot see as text: control (C0, DEL,
+#: C1), format (bidi controls, zero-width characters), line and paragraph
+#: separators, and lone surrogates. The same set the CLI escapes.
+_UNSEEN_CATEGORIES: Final[frozenset[str]] = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs"})
+
+
+def visible_marks(text: str) -> str:
+    """*text* with each character a reader cannot see shown as a visible mark.
+
+    A new line and a tab stay. Any other control or format character is
+    shown as ``\\x1b`` (below U+0100) or ``\\u202e``, as ``meho approvals
+    show`` prints it. So a right-to-left override or an escape code cannot
+    change what an approver reads. The result is still escaped by autoescape.
+    """
+    if not any(unicodedata.category(ch) in _UNSEEN_CATEGORIES for ch in text):
+        return text
+    out: list[str] = []
+    for ch in text:
+        if ch in "\n\t" or unicodedata.category(ch) not in _UNSEEN_CATEGORIES:
+            out.append(ch)
+        elif ord(ch) < 0x100:
+            out.append(f"\\x{ord(ch):02x}")
+        else:
+            out.append(f"\\u{ord(ch):04x}")
+    return "".join(out)
+
+
+#: ASCII digits only: ``str.isdigit`` also accepts signs such as "²".
+_DIGITS: Final = frozenset("0123456789")
+
+
+def person_initials(name: str | None) -> str | None:
+    """Return the avatar initials for a person's *name*, or ``None``.
+
+    The first letter or digit (0-9) of the first and the last word,
+    upper-cased ("Ada King Lovelace" -> "AL", "Ada" -> "A"). One character
+    per word, so at most two: a letter whose upper case is two characters
+    keeps the first ("ßiggi" -> "S"), and signs such as "²" or "½" do not
+    count. Words with no letter or digit are skipped. ``None`` when *name*
+    is ``None`` or has no letter or digit at all; the user menu then shows
+    a person icon.
+
+    Only ever called with a display name. The initials are never
+    taken from the Keycloak ``sub``: letters of an identifier are the
+    identifier.
+    """
+    if name is None:
+        return None
+    firsts: list[str] = []
+    for word in name.split():
+        first = next((ch for ch in word if ch.isalpha() or ch in _DIGITS), None)
+        if first is not None:
+            firsts.append(first.upper()[0])
+    if not firsts:
+        return None
+    if len(firsts) == 1:
+        return firsts[0]
+    return firsts[0] + firsts[-1]
+
+
+def _session_is_menu_admin(session_ctx: Any) -> bool:
+    """Whether the last token check showed a person with ``tenant_admin`` here.
+
+    The menu shows the admin-only entries from it. It is read from the
+    server-side map, never from the request. The pages keep their own 403.
+    """
+    # Imported here: the auth package imports this module.
+    from meho_backplane.ui.auth.revalidation import session_is_tenant_admin
+
+    return session_is_tenant_admin(session_ctx.session_id, session_ctx.tenant_id)
 
 
 def _ui_session_context_processor(request: Request) -> dict[str, Any]:
@@ -141,7 +246,7 @@ def _ui_session_context_processor(request: Request) -> dict[str, Any]:
     auto-selected at session-create time, so by the time any UI route
     renders a page the tenant is already known.
 
-    The context processor exposes two variables to every Jinja render:
+    The context processor exposes these variables to every Jinja render:
 
     * ``session_tenant`` -- a ``dict`` carrying ``id`` / ``slug`` /
       ``name`` / ``can_switch``, or ``None`` when the request hit a surface where the
@@ -150,6 +255,11 @@ def _ui_session_context_processor(request: Request) -> dict[str, Any]:
       definition not signed in there). ``base.html``'s header chip
       conditionally renders the tenant name when this dict is present
       and falls back to a neutral "Sign in" link otherwise.
+    * ``session_display_name`` / ``session_initials`` -- the signed-in
+      person's name from the login token and its avatar initials
+      (:func:`person_initials`), or ``None``. There is no
+      ``sub`` variable: the pages that name the signed-in person show a
+      neutral label when the name is missing, never the identifier.
     * ``ready`` -- the live backplane readiness verdict that colours
       ``base.html``'s sidebar-footer pill (green "ready" vs yellow
       "starting"). Every ``/ui/*`` surface used to hardcode
@@ -195,8 +305,11 @@ def _ui_session_context_processor(request: Request) -> dict[str, Any]:
     if session_ctx is None:
         return {
             "session_tenant": None,
-            "session_operator_sub": None,
+            "session_display_name": None,
+            "session_initials": None,
+            "session_is_tenant_admin": False,
             "ready": ready,
+            "policy_menu": False,
             **sandbox,
         }
     return {
@@ -210,14 +323,20 @@ def _ui_session_context_processor(request: Request) -> dict[str, Any]:
             # admin.
             "can_switch": session_ctx.can_switch_tenant,
         },
-        # The Keycloak ``sub`` of the signed-in operator, surfaced into the
-        # sidebar account chip (G10.11-T1 #1892) to replace the hardcoded
-        # "OP / Operator" literal. Cheap (a frozen-field read off the
-        # already-bound session context). The chip links to ``/ui/account``,
-        # where the **live** role (a fresh JWT verify) is shown -- the chip
-        # itself does not pay a per-render token verify just to label a role.
-        "session_operator_sub": session_ctx.operator_sub,
+        # The signed-in person's name from the login token, for
+        # the user menu and the other places that name the signed-in
+        # person. ``None`` when the token had no name: the pages then
+        # show a neutral label. The Keycloak ``sub`` is deliberately not
+        # exposed here -- a page that names a person must not fall back
+        # to an identifier.
+        "session_display_name": session_ctx.display_name,
+        "session_initials": person_initials(session_ctx.display_name),
+        # Whether the menu shows the entries only a tenant admin can open.
+        "session_is_tenant_admin": _session_is_menu_admin(session_ctx),
         "ready": ready,
+        # The "Policy" menu entry: only with the switch CUSTOM_POLICY on.
+        # Read here, for a signed-in page, where the settings are loaded.
+        "policy_menu": custom_policy_on(get_settings()),
     }
 
 

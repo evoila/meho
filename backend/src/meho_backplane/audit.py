@@ -131,19 +131,29 @@ import asyncio
 import json
 import time
 import uuid
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, Final, Literal
+from typing import Any, Final
 
 import structlog
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from meho_backplane.audit_cutover import (
     classified_record_id,
     close_classified_record_scope,
+    note_request_record,
     open_classified_record_scope,
     rest_request_is_routine,
     wrapper_row_class,
+)
+from meho_backplane.auth.caller_record import reset_request_caller
+from meho_backplane.auth.client_identity import (
+    CLIENT_PAYLOAD_KEY,
+    request_client_block,
+    reset_request_client,
 )
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.broadcast import (
@@ -152,10 +162,22 @@ from meho_backplane.broadcast import (
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog
-from meho_backplane.operations._audit import work_ref_var
+from meho_backplane.operations._audit import (
+    client_command_var,
+    client_session_id_var,
+    decode_work_ref_header,
+    parse_command_header,
+    work_ref_var,
+)
 from meho_backplane.request_usage.collector import open_request_usage
+from meho_backplane.work_ref import WorkRefError
 
-__all__ = ["AuditMiddleware", "bind_preallocated_audit_id"]
+__all__ = [
+    "AuditMiddleware",
+    "bind_preallocated_audit_id",
+    "commit_with_request_audit_row",
+    "unbind_preallocated_audit_id",
+]
 
 #: Body returned when the audit insert fails (fail-closed 500). Pinned
 #: as a module constant so the contract is greppable from tests.
@@ -181,6 +203,20 @@ _RESPONSE_BODY: Final[str] = "http.response.body"
 #: field (a real body field) moves the documented schema.
 _WORK_REF_HEADER: Final[bytes] = b"meho-work-ref"
 
+#: Lower-cased name of the request header in which the ``meho`` CLI sends the
+#: id of its login session. Bound onto
+#: :data:`~meho_backplane.operations._audit.client_session_id_var` for the whole
+#: request, so the operation rows of a CLI dispatch carry it as
+#: ``audit_log.agent_session_id``. Like ``Meho-Work-Ref`` it is read off the
+#: raw scope and is not part of the OpenAPI schema.
+_SESSION_ID_HEADER: Final[bytes] = b"meho-session-id"
+
+#: Lower-cased name of the request header in which the ``meho`` CLI sends the
+#: path of the running command (``vmware vm list``). Bound onto
+#: :data:`~meho_backplane.operations._audit.client_command_var` for the whole
+#: request. Like ``Meho-Session-Id`` it is not part of the OpenAPI schema.
+_COMMAND_HEADER: Final[bytes] = b"meho-command"
+
 #: Lower-cased response-header name carrying the id of the request's
 #: audit record (#4976). See "Audit receipt header" in the module docstring.
 _AUDIT_ID_HEADER: Final[bytes] = b"meho-audit-id"
@@ -195,6 +231,10 @@ _AUDIT_ID_HEADER: Final[bytes] = b"meho-audit-id"
 #: send messages until the inner app returns delivers zero bytes to the
 #: client for the life of the connection (#1389).
 _EVENT_STREAM_MEDIA_TYPE: Final[bytes] = b"text/event-stream"
+
+#: When the audited request started (``time.monotonic``), for the
+#: ``duration_ms`` of a row the route commits itself.
+_request_started_var: ContextVar[float | None] = ContextVar("audit_request_started", default=None)
 
 
 def _is_event_stream_start(message: Message) -> bool:
@@ -333,6 +373,15 @@ def bind_preallocated_audit_id(audit_id: uuid.UUID) -> None:
     )
 
 
+def unbind_preallocated_audit_id() -> None:
+    """Drop the id bound by :func:`bind_preallocated_audit_id`.
+
+    The middleware then allocates its own id, so it writes no second row
+    with the id of a row that was already committed.
+    """
+    structlog.contextvars.unbind_contextvars(_PREALLOCATED_AUDIT_ID_KEY)
+
+
 def _resolve_preallocated_audit_id() -> uuid.UUID | None:
     """Pull the pre-allocated audit_id out of the contextvar, if any.
 
@@ -392,6 +441,51 @@ def _resolve_target_id() -> uuid.UUID | None:
         return None
 
 
+def _build_audit_row(
+    *,
+    audit_id: uuid.UUID,
+    event_class: AuditEventClass,
+    operator_sub: str,
+    tenant_id: uuid.UUID | None,
+    target_id: uuid.UUID | None,
+    method: str,
+    path: str,
+    status_code: int,
+    request_id: uuid.UUID | None,
+    duration_ms: float,
+    payload: dict[str, Any],
+) -> AuditLog:
+    """Build the request's ``AuditLog`` row. See :func:`_write_audit_row`."""
+    client = request_client_block()
+    if client is not None:
+        payload[CLIENT_PAYLOAD_KEY] = client
+    # Read the external change-ticket reference
+    # off the contextvar. The ``work_ref`` column is added by migration
+    # ``0039``; guard on the attribute so the writer stays
+    # forward-compatible if the model predates the migration (the same
+    # discipline the dispatcher writer uses for the runbook columns).
+    soft_fk_kwargs: dict[str, Any] = {}
+    if hasattr(AuditLog, "work_ref"):
+        soft_fk_kwargs["work_ref"] = work_ref_var.get()
+    return AuditLog(
+        id=audit_id,
+        event_class=event_class,
+        occurred_at=datetime.now(UTC),
+        operator_sub=operator_sub,
+        actor_sub=resolve_actor_sub(),
+        agent_session_id=client_session_id_var.get(),
+        tenant_id=tenant_id,
+        target_id=target_id,
+        method=method,
+        path=path,
+        status_code=status_code,
+        request_id=request_id,
+        duration_ms=Decimal(str(duration_ms)),
+        payload=payload,
+        **soft_fk_kwargs,
+    )
+
+
 async def _write_audit_row(
     *,
     audit_id: uuid.UUID,
@@ -427,36 +521,115 @@ async def _write_audit_row(
     *event_class* comes from :func:`~meho_backplane.audit_cutover.wrapper_row_class`:
     ``legacy_request`` before the cutover (#3733), a decision or execution
     class after it (#3757).
+
+    With ``AUDIT_CLIENT_IDENTITY`` on, the ``client`` block the login check
+    bound for this request (:mod:`meho_backplane.auth.client_identity`) is
+    added to *payload*. A request without a checked login has none.
     """
-    sessionmaker = get_sessionmaker()
-    # work_ref I1-T1 #1655 -- read the external change-ticket reference
-    # off the contextvar. The ``work_ref`` column is added by migration
-    # ``0039``; guard on the attribute so the writer stays
-    # forward-compatible if the model predates the migration (the same
-    # discipline the dispatcher writer uses for the runbook columns).
-    # ``None`` until the bind source (I1-T2) lands.
-    soft_fk_kwargs: dict[str, Any] = {}
-    if hasattr(AuditLog, "work_ref"):
-        soft_fk_kwargs["work_ref"] = work_ref_var.get()
-    async with sessionmaker() as session:
-        row = AuditLog(
-            id=audit_id,
+    row = _build_audit_row(
+        audit_id=audit_id,
+        event_class=event_class,
+        operator_sub=operator_sub,
+        tenant_id=tenant_id,
+        target_id=target_id,
+        method=method,
+        path=path,
+        status_code=status_code,
+        request_id=request_id,
+        duration_ms=duration_ms,
+        payload=payload,
+    )
+    async with get_sessionmaker()() as session:
+        session.add(row)
+        await session.commit()
+
+
+async def _resolve_request_payload(
+    *, method: str, path: str, tenant_id: uuid.UUID | None
+) -> dict[str, Any]:
+    """The request row's payload: the ``audit_*`` keys plus the broadcast detail.
+
+    The broadcast detail is resolved BEFORE the audit row
+    commits so ``broadcast_detail_origin`` lands in the audit payload. The
+    resolver needs a tenant_id to consult its per-tenant cache -- for
+    malformed JWT-claim cases (tenant_id is None) the row has no origin
+    key. No Broadcast event is published: the feed carries
+    deliberate agent announcements only.
+    """
+    payload = _resolve_audit_payload()
+    if tenant_id is None:
+        return payload
+    broadcast_op_id, broadcast_op_class_override = _resolve_op_id_and_class_override(
+        method=method,
+        path=path,
+        payload=payload,
+    )
+    broadcast_decision = await compute_effective_broadcast_detail(
+        op_id=broadcast_op_id,
+        tenant_id=tenant_id,
+        raw_params=payload,
+        request_override=read_request_override(),
+        op_class_override=broadcast_op_class_override,
+    )
+    # A route-declared class goes through the same mapping as the other
+    # write paths (resolve_op_class). A row with no declared class keeps
+    # none: audit query derives it from the op id with the same mapping.
+    if "op_class" in payload:
+        payload["op_class"] = broadcast_decision[0]
+    payload["broadcast_detail_origin"] = broadcast_decision[2]
+    # Record the resolver's effective detail alongside the
+    # origin so ``meho audit query`` can answer both "who/what decided" and
+    # "what detail did they get".
+    payload["broadcast_detail_effective"] = broadcast_decision[1]
+    return payload
+
+
+async def commit_with_request_audit_row(
+    session: AsyncSession, scope: Scope, audit_id: uuid.UUID
+) -> None:
+    """Add the request's audit row to *session*, then commit both together.
+
+    For a route that owns its transaction, so its change and the audit row
+    commit together or not at all. The row is the one this middleware
+    would write for a 200 answer: the same class (``legacy_request``, or
+    ``operation_execution`` after the cutover), columns and payload,
+    including ``target_id``, the ``client`` block and the time since the
+    request started. After the commit the middleware writes no row of its
+    own and sends *audit_id* in the ``Meho-Audit-Id`` header. When the
+    commit raises, nothing is noted, and the middleware records the failed
+    request as for any other route.
+    """
+    operator_sub = structlog.contextvars.get_contextvars().get("operator_sub")
+    if not isinstance(operator_sub, str) or not operator_sub:
+        raise RuntimeError("commit_with_request_audit_row needs an authenticated request")
+    method, path, request_id = _resolve_request_metadata(scope)
+    status_code = 200
+    event_class = (
+        wrapper_row_class(status_code=status_code, routine=False, operator_sub=operator_sub)
+        or AuditEventClass.OPERATION_EXECUTION
+    )
+    tenant_id = _resolve_tenant_id(
+        operator_sub=operator_sub, method=method, path=path, log=structlog.get_logger()
+    )
+    started = _request_started_var.get()
+    duration_ms = 0.0 if started is None else round((time.monotonic() - started) * 1000, 2)
+    session.add(
+        _build_audit_row(
+            audit_id=audit_id,
             event_class=event_class,
-            occurred_at=datetime.now(UTC),
             operator_sub=operator_sub,
-            actor_sub=resolve_actor_sub(),
             tenant_id=tenant_id,
-            target_id=target_id,
+            target_id=_resolve_target_id(),
             method=method,
             path=path,
             status_code=status_code,
             request_id=request_id,
-            duration_ms=Decimal(str(duration_ms)),
-            payload=payload,
-            **soft_fk_kwargs,
+            duration_ms=duration_ms,
+            payload=await _resolve_request_payload(method=method, path=path, tenant_id=tenant_id),
         )
-        session.add(row)
-        await session.commit()
+    )
+    await session.commit()
+    note_request_record(audit_id)
 
 
 def _resolve_op_id_and_class_override(
@@ -620,15 +793,41 @@ def _extract_work_ref(scope: Scope) -> str | None:
     :func:`meho_backplane.middleware._extract_request_id` reads
     ``X-Request-Id``. Header names are case-insensitive per RFC 9110
     §5.1, so the comparison lower-cases the wire name; the value is
-    decoded ``latin-1`` (the byte range ASGI guarantees for header
-    values) and stripped. An absent header, or a present-but-empty
-    value, both return ``None`` so the audit row's ``work_ref`` lands
-    NULL -- the correct quiet path for a call carrying no ticket.
+    decoded as UTF-8 (latin-1 when it is not valid UTF-8) and stripped
+    by :func:`decode_work_ref_header`, so a non-ASCII ticket id lands as
+    the client sent it. An absent header returns ``None`` so the audit
+    row's ``work_ref`` lands NULL -- the quiet path for a call carrying no
+    ticket. A present header that is empty or blank breaks the rule and
+    raises :class:`~meho_backplane.work_ref.WorkRefError`, like any other
+    bad value.
     """
     for name, value in scope.get("headers", ()):
         if name.lower() == _WORK_REF_HEADER:
-            decoded = value.decode("latin-1").strip()
-            return decoded or None
+            return decode_work_ref_header(value)
+    return None
+
+
+def _extract_session_id(scope: Scope) -> uuid.UUID | None:
+    """Return the inbound ``Meho-Session-Id`` header as a UUID, or ``None``.
+
+    An absent header, or a value that is not a UUID, gives ``None``: the
+    request is then audited without a client session id, as for any other
+    caller.
+    """
+    for name, value in scope.get("headers", ()):
+        if name.lower() == _SESSION_ID_HEADER:
+            try:
+                return uuid.UUID(value.decode("ascii").strip())
+            except (ValueError, UnicodeDecodeError):
+                return None
+    return None
+
+
+def _extract_command(scope: Scope) -> str | None:
+    """Return the inbound ``Meho-Command`` header as a command path, or ``None``."""
+    for name, value in scope.get("headers", ()):
+        if name.lower() == _COMMAND_HEADER:
+            return parse_command_header(value)
     return None
 
 
@@ -817,6 +1016,11 @@ class AuditMiddleware:
     async def _handle_http(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Audit one HTTP request: bind the work-ref, run the inner app, write the row."""
         start = time.monotonic()
+        # The ``client`` block of an earlier request on this task must not
+        # reach this request's row (AUDIT_CLIENT_IDENTITY).
+        reset_request_client()
+        # Nor the login of an earlier request (the kind of caller, CUSTOM_POLICY).
+        reset_request_caller()
 
         # work_ref I1-T2 (#1657), widened by #3804: bind the inbound
         # ``Meho-Work-Ref`` header onto :data:`work_ref_var` for the WHOLE
@@ -836,9 +1040,32 @@ class AuditMiddleware:
         # carry the header too. A ``work_ref`` tool argument still wins:
         # ``call_operation`` binds it over this value for its dispatch.
         work_ref_token = None
-        work_ref_header = _extract_work_ref(scope)
+        try:
+            work_ref_header = _extract_work_ref(scope)
+        except WorkRefError as exc:
+            # A ticket id that breaks the rule is refused before anything
+            # else happens with the request: no policy check, no call, no
+            # row. The message names the rule. The log line names the rule
+            # code, the request id and the URL path, never the value, so an
+            # operator can find the client that sends a bad header.
+            method, path, request_id = _resolve_request_metadata(scope)
+            structlog.get_logger().warning(
+                "work_ref_header_refused",
+                request_id=str(request_id) if request_id is not None else None,
+                method=method,
+                path=path,
+                rule=exc.rule,
+            )
+            await JSONResponse(
+                {"detail": f"Meho-Work-Ref header: {exc}"},
+                status_code=400,
+            )(scope, receive, send)
+            return
         if work_ref_header is not None:
             work_ref_token = work_ref_var.set(work_ref_header)
+        session_token = client_session_id_var.set(_extract_session_id(scope))
+        command_token = client_command_var.set(_extract_command(scope))
+        started_token = _request_started_var.set(start)
         try:
             # G0.5-T5 (#250): MCP requests are audited at per-operation
             # granularity by the MCP handlers themselves, not at the
@@ -853,6 +1080,9 @@ class AuditMiddleware:
                 return
             await self._run_and_finalize(scope, receive, send, start)
         finally:
+            _request_started_var.reset(started_token)
+            client_command_var.reset(command_token)
+            client_session_id_var.reset(session_token)
             if work_ref_token is not None:
                 work_ref_var.reset(work_ref_token)
 
@@ -1023,39 +1253,7 @@ class AuditMiddleware:
         audit_id = _resolve_preallocated_audit_id() or uuid.uuid4()
         target_id = _resolve_target_id()
 
-        # G6.3-T2 (#379): resolve broadcast detail BEFORE the audit row
-        # commits so ``broadcast_detail_origin`` lands in the audit
-        # payload. The resolver needs a tenant_id to consult its
-        # per-tenant cache -- for malformed JWT-claim cases (tenant_id
-        # is None) the audit row commits with no origin key. No
-        # Broadcast event is published (#3758): the feed carries
-        # deliberate agent announcements only.
-        payload = _resolve_audit_payload()
-        broadcast_op_id, broadcast_op_class_override = _resolve_op_id_and_class_override(
-            method=method,
-            path=path,
-            payload=payload,
-        )
-        broadcast_decision: tuple[str, Literal["full", "aggregate"], str] | None = None
-        if tenant_id is not None:
-            broadcast_decision = await compute_effective_broadcast_detail(
-                op_id=broadcast_op_id,
-                tenant_id=tenant_id,
-                raw_params=payload,
-                request_override=read_request_override(),
-                op_class_override=broadcast_op_class_override,
-            )
-            # A route-declared class goes through the same mapping as the
-            # other write paths (resolve_op_class).
-            # A row with no declared class keeps none: audit query derives
-            # it from the op id with the same mapping.
-            if "op_class" in payload:
-                payload["op_class"] = broadcast_decision[0]
-            payload["broadcast_detail_origin"] = broadcast_decision[2]
-            # G6.3-T3 (#380): record the resolver's effective detail
-            # alongside the origin so ``meho audit query`` can answer
-            # both "who/what decided" and "what detail did they get".
-            payload["broadcast_detail_effective"] = broadcast_decision[1]
+        payload = await _resolve_request_payload(method=method, path=path, tenant_id=tenant_id)
 
         # ``work_ref_var`` is bound for the whole request by
         # ``_handle_http`` (#1657 / #3804); ``_write_audit_row`` reads it.

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -273,7 +274,7 @@ func TestDispatchOpBakesConnectorID(t *testing.T) {
 	defer srv.Close()
 	primeToken(t, srv.URL)
 
-	r, err := conn.Call(context.Background(), srv.URL, opKVRead, "rdc-vault", nil)
+	r, err := conn.Call(context.Background(), srv.URL, opKVRead, "vault-lab", nil)
 	if err != nil {
 		t.Fatalf("dispatchOp: %v", err)
 	}
@@ -320,7 +321,7 @@ func TestDispatchOpTargetSlugWrappedAsName(t *testing.T) {
 				return
 			}
 			tgt, _ := raw["target"].(map[string]any)
-			if tgt == nil || tgt["name"] != "rdc-vault" {
+			if tgt == nil || tgt["name"] != "vault-lab" {
 				t.Errorf("target should wrap slug as {name: ...}; got %v", raw["target"])
 			}
 			writeJSON(t, w, 200, CallResult{Status: "ok", OpID: "x"})
@@ -329,7 +330,7 @@ func TestDispatchOpTargetSlugWrappedAsName(t *testing.T) {
 	defer srv.Close()
 	primeToken(t, srv.URL)
 
-	if _, err := conn.Call(context.Background(), srv.URL, "x", "rdc-vault", nil); err != nil {
+	if _, err := conn.Call(context.Background(), srv.URL, "x", "vault-lab", nil); err != nil {
 		t.Fatalf("dispatchOp: %v", err)
 	}
 }
@@ -451,7 +452,7 @@ func TestKVReadE2E(t *testing.T) {
 			if body.Params["mount"] != "secret" || body.Params["path"] != "meho/test/fed" {
 				t.Errorf("params: got %v", body.Params)
 			}
-			if body.Target["name"] != "rdc-vault" {
+			if body.Target["name"] != "vault-lab" {
 				t.Errorf("target: got %v", body.Target)
 			}
 			writeJSON(t, w, 200, CallResult{
@@ -469,7 +470,7 @@ func TestKVReadE2E(t *testing.T) {
 	root.SetErr(&out)
 	root.SetArgs([]string{
 		"kv", "read", "secret", "meho/test/fed",
-		"--target", "rdc-vault", "--backplane", srv.URL,
+		"--target", "vault-lab", "--backplane", srv.URL,
 	})
 	if err := root.Execute(); err != nil {
 		t.Fatalf("kv read e2e: %v\noutput:\n%s", err, out.String())
@@ -516,7 +517,7 @@ func TestKVPutE2E(t *testing.T) {
 	root.SetArgs([]string{
 		"kv", "put", "secret", "app/db",
 		"--data", `{"password":"s3cr3t"}`, "--cas", "3",
-		"--target", "rdc-vault", "--backplane", srv.URL,
+		"--target", "vault-lab", "--backplane", srv.URL,
 	})
 	if err := root.Execute(); err != nil {
 		t.Fatalf("kv put e2e: %v\noutput:\n%s", err, out.String())
@@ -551,7 +552,7 @@ func TestKVPutOmitsCasWhenNotPassed(t *testing.T) {
 	root.SetArgs([]string{
 		"kv", "put", "secret", "app/db",
 		"--data", `{"k":"v"}`,
-		"--target", "rdc-vault", "--backplane", srv.URL,
+		"--target", "vault-lab", "--backplane", srv.URL,
 	})
 	if err := root.Execute(); err != nil {
 		t.Fatalf("kv put (no cas) e2e: %v\noutput:\n%s", err, out.String())
@@ -588,7 +589,7 @@ func TestKVDeleteE2E(t *testing.T) {
 	root.SetArgs([]string{
 		"kv", "delete", "secret", "app/db",
 		"--versions", "3,4,5",
-		"--target", "rdc-vault", "--backplane", srv.URL,
+		"--target", "vault-lab", "--backplane", srv.URL,
 	})
 	if err := root.Execute(); err != nil {
 		t.Fatalf("kv delete e2e: %v\noutput:\n%s", err, out.String())
@@ -625,7 +626,7 @@ func TestSysHealthE2E(t *testing.T) {
 	var out bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&out)
-	root.SetArgs([]string{"sys", "health", "--target", "rdc-vault", "--backplane", srv.URL})
+	root.SetArgs([]string{"sys", "health", "--target", "vault-lab", "--backplane", srv.URL})
 	if err := root.Execute(); err != nil {
 		t.Fatalf("sys health e2e: %v\noutput:\n%s", err, out.String())
 	}
@@ -663,7 +664,7 @@ func TestAuthUserpassReadE2E(t *testing.T) {
 	root.SetErr(&out)
 	root.SetArgs([]string{
 		"auth", "userpass-read", "svc-deploy",
-		"--target", "rdc-vault", "--backplane", srv.URL,
+		"--target", "vault-lab", "--backplane", srv.URL,
 	})
 	if err := root.Execute(); err != nil {
 		t.Fatalf("auth userpass-read e2e: %v\noutput:\n%s", err, out.String())
@@ -699,7 +700,7 @@ func TestAuthApproleReadMapsRoleNameParam(t *testing.T) {
 	root.SetErr(&out)
 	root.SetArgs([]string{
 		"auth", "approle-read", "ci-runner",
-		"--target", "rdc-vault", "--backplane", srv.URL,
+		"--target", "vault-lab", "--backplane", srv.URL,
 	})
 	if err := root.Execute(); err != nil {
 		t.Fatalf("auth approle-read e2e: %v\noutput:\n%s", err, out.String())
@@ -726,7 +727,7 @@ func TestErrorStatusExitsNonZero(t *testing.T) {
 	root.SetErr(&out)
 	root.SetArgs([]string{
 		"kv", "read", "secret", "x",
-		"--target", "rdc-vault", "--backplane", srv.URL,
+		"--target", "vault-lab", "--backplane", srv.URL,
 	})
 	if err := root.Execute(); err == nil {
 		t.Fatalf("status=error should propagate a non-nil RunE error")
@@ -748,5 +749,63 @@ func TestHelpListsTree(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("vault --help missing %q; got:\n%s", want, out.String())
 		}
+	}
+}
+
+// TestKVPutHelpNamesClassAndTenantPaths — the put help names the audit
+// class MEHO records and uses only paths under tenants/<tenant-id>/.
+func TestKVPutHelpNamesClassAndTenantPaths(t *testing.T) {
+	cmd := newKVPutCmd()
+	if !strings.Contains(cmd.Long, "op_class=credential_write") {
+		t.Errorf("put Long does not name op_class=credential_write:\n%s", cmd.Long)
+	}
+	if strings.Contains(cmd.Long, "op_class=write") {
+		t.Errorf("put Long still names op_class=write:\n%s", cmd.Long)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(cmd.Example), "\n") {
+		if !strings.Contains(line, " secret tenants/<tenant-id>/") {
+			t.Errorf("put example uses a path outside tenants/<tenant-id>/: %q", line)
+		}
+		if !strings.Contains(line, "--data @") {
+			t.Errorf("put example does not read --data from a file: %q", line)
+		}
+	}
+}
+
+// ---------- the backend's restage hint ----------
+
+// restageDataArgRe finds the one-line constant RESTAGE_KV_PUT_DATA_ARG in
+// the backend file that builds the connector_auth_failed hint.
+var restageDataArgRe = regexp.MustCompile(`(?m)^RESTAGE_KV_PUT_DATA_ARG: Final = "([^"]*)"$`)
+
+// TestRestageHintDataArgIsReadByLoadJSONFlag holds the backend's
+// connector_auth_failed hint equal to this CLI: the --data form the hint
+// names must be a file that loadJSONFlag reads. A backend test checks that
+// the hint uses this constant and no other --data form.
+func TestRestageHintDataArgIsReadByLoadJSONFlag(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "backend", "src",
+		"meho_backplane", "operations", "_errors.py"))
+	if err != nil {
+		t.Fatalf("read backend hint source: %v", err)
+	}
+	m := restageDataArgRe.FindSubmatch(src)
+	if m == nil {
+		t.Fatalf("RESTAGE_KV_PUT_DATA_ARG not found in the backend hint source")
+	}
+	form := string(m[1])
+	if !strings.HasPrefix(form, "@") || !strings.Contains(form, "<file>") {
+		t.Fatalf("hint --data form %q is not a file reference (@<file>)", form)
+	}
+
+	path := filepath.Join(t.TempDir(), "creds.json")
+	if err := os.WriteFile(path, []byte(`{"username":"u","password":"p"}`), 0o600); err != nil {
+		t.Fatalf("setup write: %v", err)
+	}
+	got, err := loadJSONFlag(strings.ReplaceAll(form, "<file>", path))
+	if err != nil {
+		t.Fatalf("loadJSONFlag does not read the hint's form %q: %v", form, err)
+	}
+	if got["username"] != "u" || got["password"] != "p" {
+		t.Fatalf("file JSON not parsed; got %v", got)
 	}
 }

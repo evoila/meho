@@ -38,7 +38,9 @@ from meho_backplane.redaction.flight_recorder import (
     redact_span,
 )
 from meho_backplane.redaction.flight_recorder import bodies as fr_bodies
+from meho_backplane.redaction.flight_recorder.families import secret_tag_tokens
 from meho_backplane.settings import get_settings
+from tests._secret_class_standins import STANDIN_OPS, standin_ops  # noqa: F401
 
 # --- Synthetic, PLACEHOLDER-shaped secrets ---------------------------------
 # Each is crafted to match a credential *shape* the underlying Tier-1
@@ -616,6 +618,17 @@ def test_real_credential_ops_never_record_body_via_classify_op(op_id: str) -> No
     assert result.uncertain is False
 
 
+@pytest.mark.usefixtures("standin_ops")
+@pytest.mark.parametrize("op_class", sorted(STANDIN_OPS))
+def test_declared_secret_request_class_never_records_body(op_class: str) -> None:
+    """A declared credential write or use records no body, by its class alone."""
+    op_id = STANDIN_OPS[op_class]
+    result = classify_body_exclusion(op_id)
+    assert result.excluded is True
+    assert result.family == "secret-bearing"
+    assert result.uncertain is False
+
+
 def test_vault_kv_read_secret_body_never_reaches_agent_view() -> None:
     """End-to-end: a vault.kv.read secret response is not agent-visible."""
     span = redact_span(
@@ -647,6 +660,47 @@ def test_hyphenated_secret_tags_are_matched(tag: str) -> None:
     result = classify_body_exclusion("acme.generic.op", tags=[tag])
     assert result.excluded is True
     assert result.family == "secret-bearing"
+
+
+@pytest.mark.parametrize("tag", ["no-trace-body", "No_Trace_Body", " NO-TRACE-BODY "])
+def test_no_trace_body_tag_excludes_body(tag: str) -> None:
+    result = classify_body_exclusion("acme.workflow.run", tags=["write", tag])
+    assert result.excluded is True
+    assert result.uncertain is False
+    assert result.family == "marked-no-body"
+
+
+@pytest.mark.parametrize("tags", [[], ["write"], ["no-trace"], ["trace-body"], ["no-trace-body-x"]])
+def test_untagged_op_is_unchanged_by_no_trace_body(tags: list[str]) -> None:
+    assert classify_body_exclusion("acme.workflow.run", tags=tags).excluded is False
+
+
+def test_no_trace_body_tag_with_delete_is_still_excluded() -> None:
+    result = classify_body_exclusion("acme.workflow.run", tags=["no-trace-body"], method="DELETE")
+    assert result.excluded is True
+
+
+def test_secret_family_comes_before_no_trace_body() -> None:
+    result = classify_body_exclusion("acme.workflow.run", tags=["no-trace-body", "secret"])
+    assert result.family == "secret-bearing"
+
+
+def test_no_trace_body_tag_is_not_a_secret_tag() -> None:
+    assert secret_tag_tokens(["no-trace-body"]) == set()
+
+
+def test_no_trace_body_tag_does_not_change_risk_level_or_grants() -> None:
+    from types import SimpleNamespace
+
+    from meho_backplane.operations.op_policy import effective_policy
+    from meho_backplane.operations.service_grants import _delete_shaped_reason_by_descriptor
+
+    policy = effective_policy("dangerous", True, [])
+    assert (policy.safety_level, policy.requires_approval) == ("dangerous", True)
+    descriptor = SimpleNamespace(
+        op_id="acme.workflow.run", safety_level="dangerous", method="POST", tags=["no-trace-body"]
+    )
+    assert _delete_shaped_reason_by_descriptor(descriptor) is None  # type: ignore[arg-type]
 
 
 def test_read_only_tag_is_not_secret_bearing() -> None:

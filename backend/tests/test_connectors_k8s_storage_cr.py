@@ -314,13 +314,17 @@ async def test_ls_forwards_persistentvolumeclaims_to_new_op() -> None:
     """``k8s.ls /<ns>/persistentvolumeclaims`` resolves to the new op, not unknown_op."""
     connector = _make_connector()
     forwarded = MagicMock()
+    forwarded.status = "ok"
     forwarded.model_dump.return_value = {"status": "ok"}
     connector.execute = AsyncMock(return_value=forwarded)  # type: ignore[method-assign]
 
-    result = await connector._k8s_ls_namespace_kind(_TARGET, "team-a", "persistentvolumeclaims")
+    operator = _make_operator()
+    result = await connector._k8s_ls_namespace_kind(
+        _TARGET, operator, "team-a", "persistentvolumeclaims"
+    )
 
     connector.execute.assert_awaited_once_with(
-        _TARGET, "k8s.persistentvolumeclaim.list", {"namespace": "team-a"}
+        _TARGET, "k8s.persistentvolumeclaim.list", {"namespace": "team-a"}, operator=operator
     )
     assert result["forwarded_to"] == "k8s.persistentvolumeclaim.list"
 
@@ -545,7 +549,7 @@ async def test_k8s_storageclass_list_returns_rows_and_total() -> None:
     connector = _make_connector()
     with (
         patch(
-            "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+            "kubernetes_asyncio.config.new_client_from_config_dict",
             new_callable=AsyncMock,
             return_value=MagicMock(close=AsyncMock()),
         ),
@@ -569,7 +573,7 @@ async def test_k8s_persistentvolume_list_returns_rows() -> None:
     connector = _make_connector()
     with (
         patch(
-            "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+            "kubernetes_asyncio.config.new_client_from_config_dict",
             new_callable=AsyncMock,
             return_value=MagicMock(close=AsyncMock()),
         ),
@@ -592,7 +596,7 @@ async def test_k8s_pvc_list_namespaced_forwards_namespace() -> None:
     connector = _make_connector()
     with (
         patch(
-            "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+            "kubernetes_asyncio.config.new_client_from_config_dict",
             new_callable=AsyncMock,
             return_value=MagicMock(close=AsyncMock()),
         ),
@@ -619,7 +623,7 @@ async def test_k8s_pvc_list_all_namespaces_uses_cluster_api() -> None:
     connector = _make_connector()
     with (
         patch(
-            "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+            "kubernetes_asyncio.config.new_client_from_config_dict",
             new_callable=AsyncMock,
             return_value=MagicMock(close=AsyncMock()),
         ),
@@ -652,7 +656,7 @@ async def test_k8s_crd_list_returns_rows() -> None:
     connector = _make_connector()
     with (
         patch(
-            "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+            "kubernetes_asyncio.config.new_client_from_config_dict",
             new_callable=AsyncMock,
             return_value=MagicMock(close=AsyncMock()),
         ),
@@ -674,7 +678,7 @@ async def test_k8s_cr_list_namespaced_forwards_gvp_and_namespace() -> None:
     connector = _make_connector()
     with (
         patch(
-            "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+            "kubernetes_asyncio.config.new_client_from_config_dict",
             new_callable=AsyncMock,
             return_value=MagicMock(close=AsyncMock()),
         ),
@@ -709,7 +713,7 @@ async def test_k8s_cr_list_without_namespace_uses_cluster_api() -> None:
     connector = _make_connector()
     with (
         patch(
-            "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+            "kubernetes_asyncio.config.new_client_from_config_dict",
             new_callable=AsyncMock,
             return_value=MagicMock(close=AsyncMock()),
         ),
@@ -735,7 +739,7 @@ async def test_k8s_cr_list_missing_items_key_yields_empty_rows() -> None:
     connector = _make_connector()
     with (
         patch(
-            "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+            "kubernetes_asyncio.config.new_client_from_config_dict",
             new_callable=AsyncMock,
             return_value=MagicMock(close=AsyncMock()),
         ),
@@ -756,7 +760,7 @@ async def test_k8s_cr_info_namespaced_returns_single_object() -> None:
     connector = _make_connector()
     with (
         patch(
-            "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+            "kubernetes_asyncio.config.new_client_from_config_dict",
             new_callable=AsyncMock,
             return_value=MagicMock(close=AsyncMock()),
         ),
@@ -793,7 +797,7 @@ async def test_k8s_cr_info_without_namespace_uses_cluster_api() -> None:
     connector = _make_connector()
     with (
         patch(
-            "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+            "kubernetes_asyncio.config.new_client_from_config_dict",
             new_callable=AsyncMock,
             return_value=MagicMock(close=AsyncMock()),
         ),
@@ -834,7 +838,7 @@ async def test_k8s_cr_list_rows_carry_annotations_and_status() -> None:
     connector = _make_connector()
     with (
         patch(
-            "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+            "kubernetes_asyncio.config.new_client_from_config_dict",
             new_callable=AsyncMock,
             return_value=MagicMock(close=AsyncMock()),
         ),
@@ -862,7 +866,7 @@ async def test_k8s_cr_info_returns_annotations_resource_version_uid_and_status()
     connector = _make_connector()
     with (
         patch(
-            "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+            "kubernetes_asyncio.config.new_client_from_config_dict",
             new_callable=AsyncMock,
             return_value=MagicMock(close=AsyncMock()),
         ),

@@ -405,7 +405,63 @@ OFFAZURE_IMPORT_SITES_PATH: Final[str] = f"{_OFFAZURE}/importSites"
 #: ``GET``: the master sites of a resource group (a master site links the other sites).
 OFFAZURE_MASTER_SITES_PATH: Final[str] = f"{_OFFAZURE}/masterSites"
 
+# ---- migrate writes (Task #5094) ----
+#
+# The Azure Migrate writes use the same two API versions as the reads above.
+# The import path: make an import site and an import collector (they link the
+# project to the site), ask the site for an upload link, upload the CSV file,
+# and follow the import job.
+
+#: ``GET``: one assessment project (AssessmentProjectsOperations_Get). The
+#: import reads its region from it.
+MIGRATE_PROJECT_PATH: Final[str] = _MIGRATE_PROJECT
+
+#: ``PUT``: one import collector, the link between a project and an import
+#: site (ImportCollectorsOperations_Create).
+MIGRATE_IMPORT_COLLECTOR_PATH: Final[str] = f"{_MIGRATE_PROJECT}/importcollectors/{{collector}}"
+
+#: ``GET`` and ``PUT``: one group (GroupsOperations_Get and _Create).
+MIGRATE_GROUP_PATH: Final[str] = f"{_MIGRATE_PROJECT}/groups/{{group}}"
+
+#: ``POST``: add machines to a group or take them out (GroupsOperations_UpdateMachines).
+MIGRATE_GROUP_UPDATE_MACHINES_PATH: Final[str] = f"{MIGRATE_GROUP_PATH}/updateMachines"
+
+#: ``PUT``: one Azure VM assessment (AssessmentsOperations_Create). The same
+#: path as ``MIGRATE_ASSESSMENT_PATH``, which the reads use with ``GET``.
+MIGRATE_ASSESSMENT_WRITE_PATH: Final[str] = f"{MIGRATE_GROUP_PATH}/assessments/{{assessment}}"
+
+#: ``GET``, ``PUT`` and ``PATCH``: one import site (ImportSitesController_Get,
+#: _Create and _Update). The import keeps its record of the file it uploaded in
+#: the site's tags.
+OFFAZURE_IMPORT_SITE_PATH: Final[str] = f"{_OFFAZURE}/importSites/{{site}}"
+
+#: ``POST``: ask an import site for an upload link (ImportSitesController_ImportUri).
+OFFAZURE_IMPORT_URI_PATH: Final[str] = f"{OFFAZURE_IMPORT_SITE_PATH}/importUri"
+
+#: ``GET``: the import jobs of one import site (ImportJobsController_ListImportjobs).
+OFFAZURE_IMPORT_JOBS_PATH: Final[str] = f"{OFFAZURE_IMPORT_SITE_PATH}/importJobs"
+
+#: ``GET``: one import job (ImportJobsController_GetImportjob).
+OFFAZURE_IMPORT_JOB_PATH: Final[str] = f"{OFFAZURE_IMPORT_JOBS_PATH}/{{job}}"
+
 # ---- monitor (Task #5090) ----
+
+#: ``GET /{resourceUri}/providers/Microsoft.Insights/metrics``: the metrics of
+#: one resource (Metrics - List). *resource_uri* is the resource ID without its
+#: leading ``/``.
+METRICS_PATH: Final[str] = "/{resource_uri}/providers/Microsoft.Insights/metrics"
+
+#: The API version of the metrics read of one resource (Microsoft.Insights).
+METRICS_API_VERSION: Final[str] = "2023-10-01"
+
+#: ``POST /subscriptions/{subscriptionId}/metrics:getBatch``: the metrics of up
+#: to 50 resources of one region and one type (Metrics Data Plane - Batch). A
+#: read, even though it is a POST. It is sent to the regional host
+#: ``{region}.metrics.monitor.azure.com``, not to Resource Manager.
+METRICS_BATCH_PATH: Final[str] = "/subscriptions/{subscription_id}/metrics:getBatch"
+
+#: The API version of the metrics batch read.
+METRICS_BATCH_API_VERSION: Final[str] = "2024-02-01"
 
 # ---- network (Task #5085) ----
 
@@ -564,6 +620,13 @@ POLICY_ASSIGNMENTS_API_VERSION: Final[str] = "2026-07-01"
 #: role assignments that apply to a scope (Role Assignments - List For Scope).
 ROLE_ASSIGNMENTS_PATH: Final[str] = "/{scope}/providers/Microsoft.Authorization/roleAssignments"
 
+#: ``PUT`` / ``DELETE /{scope}/providers/Microsoft.Authorization/roleAssignments/{name}``:
+#: create or remove one role assignment (Role Assignments - Create / Delete).
+#: ``name`` is a GUID; the storage writes derive it, so a retry sends the same one.
+ROLE_ASSIGNMENT_PATH: Final[str] = (
+    "/{scope}/providers/Microsoft.Authorization/roleAssignments/{name}"
+)
+
 #: ``GET /{scope}/providers/Microsoft.Authorization/roleDefinitions``: the
 #: roles that can be assigned at a scope, to turn role ids into role names
 #: (Role Definitions - List).
@@ -620,6 +683,38 @@ BLOB_PATH: Final[str] = "/{container}/{blob}"
 #: The pinned spec files also have 2026-12-06, a date after this code was
 #: written; the lab proof checks which version the lab account accepts.
 BLOB_API_VERSION: Final[str] = "2026-10-06"
+
+#: ``POST /?restype=service&comp=userdelegationkey`` on the account's blob host:
+#: a key, signed by Azure, that MEHO signs one download link with (Get User
+#: Delegation Key). Only an Entra ID login may ask for it. The query part is fixed.
+USER_DELEGATION_KEY_PATH: Final[str] = "/?restype=service&comp=userdelegationkey"
+
+
+# ---- dns (Task #5368) ----
+#
+# Public DNS zones (Microsoft.Network/dnsZones), not the private zones of the
+# network family. The record set paths take a record type and a relative name.
+
+#: The API version of the public DNS calls (Microsoft.Network/dnsZones).
+DNS_API_VERSION: Final[str] = "2018-05-01"
+
+#: ``GET .../providers/Microsoft.Network/dnsZones``: every public DNS zone of
+#: the subscription (Zones - List).
+DNS_ZONES_PATH: Final[str] = "/subscriptions/{subscription_id}/providers/Microsoft.Network/dnsZones"
+
+#: ``GET .../dnsZones/{zone}/recordsets``: every record set of one zone, of
+#: every type (Record Sets - List By Dns Zone).
+DNS_RECORD_SETS_PATH: Final[str] = (
+    "/subscriptions/{subscription_id}/resourceGroups/{resource_group}"
+    "/providers/Microsoft.Network/dnsZones/{zone}/recordsets"
+)
+
+#: ``/dnsZones/{zone}/{recordType}/{name}``: ``GET`` reads one record set,
+#: ``PUT`` creates or changes it, ``DELETE`` removes it.
+DNS_RECORD_SET_PATH: Final[str] = (
+    "/subscriptions/{subscription_id}/resourceGroups/{resource_group}"
+    "/providers/Microsoft.Network/dnsZones/{zone}/{record_type}/{name}"
+)
 
 
 def subscription_path(subscription_id: str) -> str:

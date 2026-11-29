@@ -193,15 +193,18 @@ def async_pg_url() -> Iterator[str]:
     except _DockerAPIError as exc:
         # Docker Hub rate-limit (429 / "too many requests") surfaces here
         # when CI runners exhaust the unauthenticated pull quota. Convert
-        # to a skip rather than a hard failure so the suite's pass/fail
-        # signal stays meaningful. Fix: set MEHO_TEST_PGVECTOR_IMAGE to a
+        # to a skip on a laptop. Under CI the test fails instead, so a
+        # missing image cannot hide. Fix: set MEHO_TEST_PGVECTOR_IMAGE to a
         # GHCR or Harbor mirror, or add Docker Hub credentials to CI.
         msg = str(exc).lower()
         if "rate limit" in msg or "too many requests" in msg or "429" in msg:
-            pytest.skip(
-                f"Docker Hub pull rate-limited for {image!r}; "
+            reason = (
+                "Docker Hub pull rate-limited for the pgvector image; "
                 "set MEHO_TEST_PGVECTOR_IMAGE to a GHCR/Harbor mirror to fix"
             )
+            if os.environ.get("GITHUB_ACTIONS"):
+                pytest.fail(reason)
+            pytest.skip(reason)
         raise
     try:
         sync_url = pg.get_connection_url()
@@ -440,6 +443,8 @@ async def pg_engine(integration_env: None, async_pg_url: str) -> AsyncIterator[N
         #   table referenced in a foreign key constraint``.
         # * ``sandbox_delete_grant`` — migration 0115 (#4622 sandbox mode delete
         #   grants) carries the same real ``REFERENCES tenant(id)`` FK.
+        # * ``run_approval`` — migration 0143 (#4126 run approvals) carries the
+        #   same real ``REFERENCES tenant(id)`` FK.
         # * ``service_principal_read_scope`` — migration 0117 (#4992 read scope)
         #   carries the same real ``REFERENCES tenant(id)`` FK.
         # * ``service_principal_grant`` — migration 0078 (#3151/#3152 standing
@@ -487,15 +492,15 @@ async def pg_engine(integration_env: None, async_pg_url: str) -> AsyncIterator[N
                 "approval_request, agent_permission, "
                 "agent_principal, runner_principal, runner_write_allowlist, "
                 "runner_assignments, runner_check_results, "
-                "scheduled_trigger, sensor_results, sensor, "
+                "scheduled_trigger, sensor_results, sensor_acknowledgements, sensor, "
                 "check_dashboard_sensors, check_dashboards, "
                 "event_outbox, event_source, gateway_command, runner_effect_chain, "
                 "service_principal_grant, sandbox_delete_grant, "
-                "service_principal_read_scope, addon_pairing, operation_run, "
+                "service_principal_read_scope, run_approval, addon_pairing, operation_run, "
                 "addon_capability, addon_orchestration_run, "
                 "service_principal_grant, sandbox_delete_grant, addon_pairing, addon_step_event, "
                 "agent_run, audit_log, identity_budget, "
-                "documents, kb_revision, graph_edge, "
+                "documents, kb_revision, memory_revision, graph_edge, "
                 "graph_edge_history, graph_node, graph_node_history, "
                 "broadcast_override, agent_definition, "
                 "dispatch_trace_span, dispatch_trace, tenant",
@@ -564,15 +569,15 @@ async def pg_engine_empty_tenant(
                 "approval_request, agent_permission, "
                 "agent_principal, runner_principal, runner_write_allowlist, "
                 "runner_assignments, runner_check_results, "
-                "scheduled_trigger, sensor_results, sensor, "
+                "scheduled_trigger, sensor_results, sensor_acknowledgements, sensor, "
                 "check_dashboard_sensors, check_dashboards, "
                 "event_outbox, event_source, gateway_command, runner_effect_chain, "
                 "service_principal_grant, sandbox_delete_grant, "
-                "service_principal_read_scope, addon_pairing, operation_run, "
+                "service_principal_read_scope, run_approval, addon_pairing, operation_run, "
                 "addon_capability, addon_orchestration_run, "
                 "service_principal_grant, sandbox_delete_grant, addon_pairing, addon_step_event, "
                 "agent_run, audit_log, identity_budget, "
-                "documents, kb_revision, graph_edge, "
+                "documents, kb_revision, memory_revision, graph_edge, "
                 "graph_edge_history, graph_node, graph_node_history, "
                 "broadcast_override, agent_definition, "
                 "dispatch_trace_span, dispatch_trace, tenant",
@@ -925,10 +930,14 @@ def keycloak_bootstrap() -> Iterator[KeycloakBootstrap]:
         # socket missing) under a heterogeneous set of exceptions; the
         # only useful response is "skip with the class name and
         # message" so the suite stays diagnosable without enumerating
-        # every transitive docker.errors subtype. Mirrors the same
+        # every transitive docker.errors subtype. Under CI the test fails
+        # instead of skipping, so a missing image cannot hide. Mirrors the same
         # pattern in :func:`vault_dev_addr` of
         # :mod:`tests.integration.test_connectors_vault_dev_e2e`.
-        pytest.skip(f"Keycloak container failed to start ({type(exc).__name__}): {exc}")
+        reason = f"Keycloak container failed to start ({type(exc).__name__}): {exc}"
+        if os.environ.get("GITHUB_ACTIONS"):
+            pytest.fail(reason)
+        pytest.skip(reason)
 
     try:
         # Quarkus logs ``started in <N>.<N>s. Listening on: http://...:8080``

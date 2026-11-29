@@ -75,6 +75,7 @@ import structlog
 from meho_backplane.auth.agent_admission import (
     AgentAdmission,
     AgentIdentityRequiredError,
+    require_agent_caller,
     resolve_agent_admission,
 )
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -88,12 +89,12 @@ from meho_backplane.broadcast import (
     TTL_DEFAULT_MINUTES,
     TTL_MAX_MINUTES,
     TTL_MIN_MINUTES,
-    WORK_REF_MAX_CHARS,
     AnnouncementClaimError,
     AnnouncementFilter,
     AnnounceRateLimitError,
     InvalidArchiveCursorError,
     PlannedOpClass,
+    announcement_text_problem,
     build_trusted_announcement,
     encode_watch_checkpoint,
     enforce_announce_rate_limit,
@@ -109,6 +110,14 @@ from meho_backplane.mcp.registry import (
     register_mcp_tool,
 )
 from meho_backplane.mcp.server import McpInvalidParamsError, McpRateLimitedError
+from meho_backplane.mcp.short_texts import with_short_text
+from meho_backplane.mcp.tools._short_tool_texts import (
+    BROADCAST_ANNOUNCE_SHORT,
+    BROADCAST_RECENT_SHORT,
+    BROADCAST_WATCH_SHORT,
+)
+from meho_backplane.mcp.tools._work_ref_argument import work_ref_argument
+from meho_backplane.work_ref import WorkRefError, normalize_work_ref
 
 __all__: list[str] = []
 
@@ -135,8 +144,8 @@ def _extract_filter(arguments: dict[str, Any]) -> AnnouncementFilter:
     RFC 8693 actor, distinct from ``principal`` which matches the human
     subject (T3 #2545); ``work_ref`` narrows to any event linked to
     that opaque change-ticket reference; ``active_only`` (default
-    ``False``) drops TTL'd claims whose ``expires_at`` has already
-    elapsed.
+    ``False``) keeps only active claim steps (see
+    :mod:`meho_backplane.broadcast.claim_state`).
     """
     filter_obj = arguments.get("filter") or {}
     if not isinstance(filter_obj, dict):
@@ -151,10 +160,10 @@ def _extract_filter(arguments: dict[str, Any]) -> AnnouncementFilter:
         ("principal", principal),
         ("target", target),
         ("actor_sub", actor_sub),
-        ("work_ref", work_ref),
     ):
         if value is not None and not isinstance(value, str):
             raise McpInvalidParamsError(f"filter.{name}: must be a string when provided")
+    work_ref = work_ref_argument(work_ref, name="filter.work_ref")
     active_only = filter_obj.get("active_only", False)
     if not isinstance(active_only, bool):
         raise McpInvalidParamsError("filter.active_only: must be a boolean when provided")
@@ -205,6 +214,7 @@ register_mcp_tool(
         name="meho_broadcast_recent",
         annotations=READ_ONLY,
         surface=ToolSurface.WORKING,
+        for_settings=with_short_text(BROADCAST_RECENT_SHORT),
         description=(
             "Read the agent announcements in your tenant: what other "
             "agents said they are starting, doing or have finished. "
@@ -254,7 +264,9 @@ register_mcp_tool(
                         "op_class": {
                             "type": "string",
                             "enum": list(OP_CLASS_ENUM),
-                            "description": ("Exact-match filter on event op_class."),
+                            "description": (
+                                "No announcement has an op_class, so any value returns no events."
+                            ),
                         },
                         "principal": {
                             "type": "string",
@@ -268,9 +280,8 @@ register_mcp_tool(
                             "maxLength": 256,
                             "description": (
                                 "Exact-match filter on target attribution. "
-                                "Matches a BroadcastEvent's target_name or "
-                                "an announcement's single 'target' OR any "
-                                "entry in its 'targets' list."
+                                "Matches an announcement's single 'target' "
+                                "OR any entry in its 'targets' list."
                             ),
                         },
                         "actor_sub": {
@@ -278,33 +289,28 @@ register_mcp_tool(
                             "minLength": 1,
                             "maxLength": 256,
                             "description": (
-                                "Exact-match filter on the RFC 8693 actor "
-                                "(the delegated agent that acted). Answers "
-                                "'what has this agent been doing' -- distinct "
-                                "from 'principal', which matches the human "
-                                "subject the agent acted for."
+                                "No announcement matches this filter, so "
+                                "any value returns no events."
                             ),
                         },
                         "work_ref": {
                             "type": "string",
                             "minLength": 1,
-                            "maxLength": WORK_REF_MAX_CHARS,
                             "description": (
-                                "Exact-match filter on an external "
-                                "change-ticket reference (e.g. "
-                                "'gh:evoila/meho#123'), grouping every event "
-                                "tied to one ticket -- an announcement's "
-                                "declared 'work_ref' OR an audit-driven "
-                                "operation's projected lineage 'work_ref'."
+                                "Filter by the whole ticket id (for example "
+                                "'gh:evoila/meho#123'). White space at both "
+                                "ends is ignored. A value with control or "
+                                "invisible characters, or longer than 256 "
+                                "characters, is refused. It matches the "
+                                "'work_ref' an announcement declared."
                             ),
                         },
                         "active_only": {
                             "type": "boolean",
                             "default": False,
                             "description": (
-                                "When true, drop TTL'd announcement claims "
-                                "whose expires_at (ts + ttl_minutes) has "
-                                "elapsed. Non-TTL events always pass."
+                                "When true, keep only active claims: "
+                                "trusted, not completed, TTL not run out."
                             ),
                         },
                     },
@@ -312,7 +318,9 @@ register_mcp_tool(
                     "description": (
                         "Filter narrows the result; all sub-keys "
                         "optional. Each non-null sub-key is exact-match "
-                        "(except 'active_only', a boolean mode)."
+                        "(except 'active_only', a boolean mode, and "
+                        "'work_ref', which ignores white space at both "
+                        "ends and refuses an invalid value)."
                     ),
                 },
                 "limit": {
@@ -428,8 +436,10 @@ def _parse_announce_claims(arguments: dict[str, Any]) -> _AnnounceClaims:
     if work_ref is not None:
         if not isinstance(work_ref, str):
             raise McpInvalidParamsError("work_ref: must be a string when provided")
-        if not 1 <= len(work_ref) <= WORK_REF_MAX_CHARS:
-            raise McpInvalidParamsError(f"work_ref: must be 1..{WORK_REF_MAX_CHARS} chars")
+        try:
+            work_ref = normalize_work_ref(work_ref)
+        except WorkRefError as exc:
+            raise McpInvalidParamsError(str(exc)) from exc
     return _AnnounceClaims(
         targets=_parse_targets(arguments.get("targets")),
         planned_op_class=cast("PlannedOpClass | None", planned),
@@ -439,6 +449,17 @@ def _parse_announce_claims(arguments: dict[str, Any]) -> _AnnounceClaims:
         claim_id=_parse_uuid_arg("claim_id", arguments.get("claim_id")),
         idempotency_key=_parse_idempotency_key(arguments.get("idempotency_key")),
     )
+
+
+def _check_announce_text(
+    activity: str, target: str | None, targets: list[str], scope: str | None
+) -> None:
+    """Refuse control characters in the announcement text fields; -32602."""
+    problem = announcement_text_problem(
+        activity=activity, target=target, targets=targets, scope=scope
+    )
+    if problem is not None:
+        raise McpInvalidParamsError(problem)
 
 
 async def _publish_agent_announcement_impl(
@@ -524,13 +545,36 @@ async def _publish_agent_announcement_impl(
     return ack
 
 
+def _identity_refusal(exc: AgentIdentityRequiredError) -> McpInvalidParamsError:
+    """Map an admission refusal to the ``-32602`` the announce tool returns."""
+    return McpInvalidParamsError(
+        str(exc),
+        data={"code": exc.code, "reason": exc.reason, "remediation": exc.remediation},
+    )
+
+
+def _announce_caller_check(operator: Operator) -> None:
+    """Refuse a caller that is not an agent before the input check (#5770).
+
+    The dispatcher runs this before it checks the arguments against the
+    input schema, so a person's login gets ``agent_identity_required`` on
+    the first try, not an input error first.
+    """
+    try:
+        require_agent_caller(operator)
+    except AgentIdentityRequiredError as exc:
+        raise _identity_refusal(exc) from exc
+
+
 async def _handler_announce(
     operator: Operator,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
     """``meho_broadcast_announce`` handler.
 
-    Validates the wire arguments belt-and-suspenders (the dispatcher's
+    Checks who calls first (#5770): a caller that is not a trusted agent
+    gets ``agent_identity_required`` before any argument check. Then
+    validates the wire arguments belt-and-suspenders (the dispatcher's
     JSON-Schema validator runs first, but the per-field re-checks here
     preserve the typed contract a direct ``_handler_announce`` call
     site -- e.g. a unit test -- would otherwise miss). Surfaces every
@@ -561,6 +605,14 @@ async def _handler_announce(
     contract (frontend escapes, Slack plain-text, downstream agents
     must not interpret prose as policy).
     """
+    # Trusted admission (#3736): only a checked agent identity publishes.
+    # It runs before the argument checks (#5770), so a caller that can
+    # never publish gets ``agent_identity_required`` first, not an input
+    # error.
+    try:
+        admission = await resolve_agent_admission(operator)
+    except AgentIdentityRequiredError as exc:
+        raise _identity_refusal(exc) from exc
     activity = arguments.get("activity")
     if not isinstance(activity, str):
         raise McpInvalidParamsError("activity: must be a string")
@@ -585,16 +637,7 @@ async def _handler_announce(
     # a malformed request from a looping caller still gets a clean
     # ``-32602`` rather than being masked by the rate-limit gate below.
     claims = _parse_announce_claims(arguments)
-    # Trusted admission (#3736): only a checked agent identity publishes.
-    # A person's own token gets the stable ``agent_identity_required``
-    # error with the way to get a trusted identity.
-    try:
-        admission = await resolve_agent_admission(operator)
-    except AgentIdentityRequiredError as exc:
-        raise McpInvalidParamsError(
-            str(exc),
-            data={"code": exc.code, "reason": exc.reason, "remediation": exc.remediation},
-        ) from exc
+    _check_announce_text(activity, target, claims.targets, scope)
     # Per-principal flood control BEFORE the publish (G6.5-T6 #2546): the
     # tenant stream is count-trimmed (``BROADCAST_MAXLEN`` = 10000), so a
     # looping principal could otherwise evict the whole tenant's
@@ -629,16 +672,17 @@ register_mcp_tool(
         feature="broadcast",
         name="meho_broadcast_announce",
         surface=ToolSurface.WORKING,
+        for_settings=with_short_text(BROADCAST_ANNOUNCE_SHORT),
         description=(
-            "Post a short note to your tenant's broadcast feed so other "
-            "operators and agents see what you are doing. Call it on your "
-            "own, not only when asked: before any operation that changes "
-            "infrastructure (check `safety_level` / `requires_approval` "
-            "from `search_operations`), and again when you finish. Others "
-            "read it with `meho_broadcast_recent`.\n\n"
-            "WHO CAN POST: only an agent: a MEHO-hosted agent run, or the "
-            "token of a registered agent principal. Any other caller gets "
-            "-32602 with error.data.code='agent_identity_required'.\n\n"
+            "Agents only: post a short note to your tenant's broadcast feed "
+            "so others see what you are doing. A person's login cannot post "
+            "here: skip this tool and read the feed with "
+            "`meho_broadcast_recent`. Only a MEHO-hosted agent run or a "
+            "registered agent principal's token can post; others get -32602 "
+            "with error.data.code='agent_identity_required'.\n\n"
+            "As an agent, call it on your own before any operation that "
+            "changes infrastructure (see `safety_level` / "
+            "`requires_approval`), and again when you finish.\n\n"
             "CLAIM STEPS: 'phase'='start' (the default) opens a claim and "
             "returns a 'claim_id'. 'update' and 'completion' need that "
             "'claim_id' and an 'idempotency_key'. Only the claim's owner can "
@@ -705,7 +749,6 @@ register_mcp_tool(
                 "work_ref": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": WORK_REF_MAX_CHARS,
                     "description": (
                         "Optional change-ticket reference, e.g. 'gh:org/repo#123'. "
                         "Set by the server inside a hosted run."
@@ -748,6 +791,7 @@ register_mcp_tool(
         },
         required_role=TenantRole.OPERATOR,
         op_class="write",
+        caller_check=_announce_caller_check,
     ),
     handler=_handler_announce,
 )
@@ -870,6 +914,7 @@ register_mcp_tool(
         name="meho_broadcast_watch",
         annotations=READ_ONLY,
         surface=ToolSurface.WORKING,
+        for_settings=with_short_text(BROADCAST_WATCH_SHORT),
         description=(
             "Wait for new agent announcements in your tenant after "
             "'cursor'. Get the first cursor from `meho_broadcast_recent`'s "
@@ -906,7 +951,9 @@ register_mcp_tool(
                         "op_class": {
                             "type": "string",
                             "enum": list(OP_CLASS_ENUM),
-                            "description": ("Exact-match filter on event op_class."),
+                            "description": (
+                                "No announcement has an op_class, so any value returns no events."
+                            ),
                         },
                         "principal": {
                             "type": "string",
@@ -920,9 +967,8 @@ register_mcp_tool(
                             "maxLength": 256,
                             "description": (
                                 "Exact-match filter on target attribution. "
-                                "Matches a BroadcastEvent's target_name or "
-                                "an announcement's single 'target' OR any "
-                                "entry in its 'targets' list."
+                                "Matches an announcement's single 'target' "
+                                "OR any entry in its 'targets' list."
                             ),
                         },
                         "actor_sub": {
@@ -930,33 +976,28 @@ register_mcp_tool(
                             "minLength": 1,
                             "maxLength": 256,
                             "description": (
-                                "Exact-match filter on the RFC 8693 actor "
-                                "(the delegated agent that acted). Answers "
-                                "'what has this agent been doing' -- distinct "
-                                "from 'principal', which matches the human "
-                                "subject the agent acted for."
+                                "No announcement matches this filter, so "
+                                "any value returns no events."
                             ),
                         },
                         "work_ref": {
                             "type": "string",
                             "minLength": 1,
-                            "maxLength": WORK_REF_MAX_CHARS,
                             "description": (
-                                "Exact-match filter on an external "
-                                "change-ticket reference (e.g. "
-                                "'gh:evoila/meho#123'), grouping every event "
-                                "tied to one ticket -- an announcement's "
-                                "declared 'work_ref' OR an audit-driven "
-                                "operation's projected lineage 'work_ref'."
+                                "Filter by the whole ticket id (for example "
+                                "'gh:evoila/meho#123'). White space at both "
+                                "ends is ignored. A value with control or "
+                                "invisible characters, or longer than 256 "
+                                "characters, is refused. It matches the "
+                                "'work_ref' an announcement declared."
                             ),
                         },
                         "active_only": {
                             "type": "boolean",
                             "default": False,
                             "description": (
-                                "When true, drop TTL'd announcement claims "
-                                "whose expires_at (ts + ttl_minutes) has "
-                                "elapsed. Non-TTL events always pass."
+                                "When true, keep only active claims: "
+                                "trusted, not completed, TTL not run out."
                             ),
                         },
                     },
@@ -964,7 +1005,9 @@ register_mcp_tool(
                     "description": (
                         "Filter narrows the result; all sub-keys "
                         "optional. Each non-null sub-key is exact-match "
-                        "(except 'active_only', a boolean mode)."
+                        "(except 'active_only', a boolean mode, and "
+                        "'work_ref', which ignores white space at both "
+                        "ends and refuses an invalid value)."
                     ),
                 },
                 "timeout_ms": {

@@ -20,6 +20,12 @@ evaluation plane:
 Both start and stop together behind `SENSOR_RUNNER_ENABLED`. The
 watchdog deliberately has no enable flag of its own.
 
+The loop runs only Sensors without a `runner_name`. A Sensor with a
+runner name runs at its site: `claim_due_sensors` skips it, and its results
+reach `record_sensor_result` through `POST /api/v1/checks/results`
+(`gateway/runner_checks.py`, switch `RUNNER_CHECKS_ENABLED`). See
+`docs/codebase/satellite-runner.md`.
+
 ## Key types
 
 - `run_one_sensor_tick()` (`checks/runner.py`) — one deterministic tick;
@@ -32,10 +38,10 @@ watchdog deliberately has no enable flag of its own.
 - `note_tick_completed(now=None, *, lock_acquired=True)`
   (`checks/watchdog.py`) — stamps the per-process "last tick completed
   at" unconditionally and "last claim at" only when the tick held the
-  lock; when a stall was flagged, emits the recovery log + events and
+  lock; when a stall was flagged, emits the recovery log line and
   re-arms the detector. Never raises.
 - `evaluate_stall_watchdog(now=None)` — one watchdog check: quiet time
-  past the threshold trips the stall edge (log + events, once per
+  past the threshold trips the stall edge (one log line per
   continuous stall) and returns `True` while stalled. Clock-injectable.
 - `sensor_runner_liveness(now=None)` → `SensorRunnerLiveness` — the
   read-only view the health surface renders: `seconds_since_last_tick`,
@@ -99,7 +105,8 @@ The tick therefore hosts the lock on a dedicated pinned connection via
 (one `engine.connect()` checked out for the whole locked region, work
 session commits freely, unlock provably on the acquiring connection).
 The same helper backs `scheduler/loop.py`, `events/drain.py`,
-`agent/reaper.py`, and `gateway/deadman.py`; the topology scheduler
+`agent/reaper.py`, `gateway/deadman.py`, `gateway/unreported_mint.py`
+and `operations/operation_run_reaper.py`; the topology scheduler
 already had the correct dedicated-lock-session shape. Regression tests:
 `backend/tests/integration/test_advisory_lock_pg.py` (real PG,
 `pg_locks` probes, cross-connection-commit shape).
@@ -128,12 +135,24 @@ tick interval)` — each confirming re-check waits its backoff plus up to
 one tick of grid quantization (the same fire-time contract shape #2245
 states for the scheduler's 30 s grid).
 
-**Satellite asymmetry:** the commit gate lives in
-`record_sensor_result`, so satellite-gateway batch-posted results are
-confirmation-counted identically — but the accelerated re-fire is
-runner-local (`next_fire_at` is the central runner's clock; a satellite
-re-checks at its own posting cadence, so remote confirmation is paced
-by that cadence instead of `retry_backoff_seconds`).
+**Remote runners:** results from a remote (satellite) runner do not go
+through `record_sensor_result`. They are stored in `runner_check_results`
+and nothing reads them yet: they do not change a check's state, do not
+count toward confirmation, and do not reach dashboards, mails or the
+investigator. This is not built yet.
+
+### Safe reads only
+
+Before each dispatch, `_run_evaluation` calls `_safe_tier_floor`
+(`checks/runner.py`). It reads the operation's current descriptor again.
+The runner records `unknown` and does not dispatch when the descriptor
+is gone (`op_descriptor_missing`), has a risk level above `safe`
+(`op_not_safe_at_dispatch`), or is a `safe` write
+(`op_is_write_at_dispatch`). So a Sensor runs only `safe` reads, also
+after a re-ingest changes the risk level. The runner's synthetic
+operator has no web session, so the policy gate would also hold any
+non-`safe` operation for approval. See `sensor.md`, step 4 of
+**Create**.
 
 ## Settings
 
@@ -145,6 +164,11 @@ by that cadence instead of `retry_backoff_seconds`).
   threshold is this × the tick interval (60 s by default). Scales with
   the tick grid; the minimum of 2 keeps the threshold above the ordinary
   sleep-then-tick gap.
+- `SENSOR_AUTH_FAILURE_PARK_THRESHOLD` (default 3, 1 to 1000) — after
+  this many evaluations in a row with a refused login, the runner pauses
+  the sensor (`status_reason='auth_failed:ConnectorAuthError'`). Only an
+  evaluation whose call to the target succeeded sets the count back to
+  0; a timeout or another failed call leaves it as it is.
 - `CHECK_RUNNER_CLIENT_ID` / `CHECK_RUNNER_CLIENT_SECRET` with
   `VAULT_ADDR` set — then `VAULT_CHECK_RUNNER_ROLE` must name a Vault
   role other than `VAULT_OIDC_ROLE`, or the runner does not start
@@ -152,6 +176,15 @@ by that cadence instead of `retry_backoff_seconds`).
   returns; the watchdog then reports the runner as stalled. Each Vault
   read the runner makes also passes the tenant path check for the
   sensor's tenant (`docs/codebase/connectors-vault-tenant-scope.md`).
+
+- `RUNNER_CHECKS_ENABLED` (default `false`) — results of a runner count
+  as check results (`docs/codebase/satellite-runner.md`).
+- `RUNNER_CHECK_RESULTS_RETENTION_DAYS` (default 7, `0` keeps) — while
+  `RUNNER_CHECKS_ENABLED` is on, the evidence prune tick
+  (`checks/evidence_retention.py`) also deletes raw `runner_check_results`
+  rows older than this. It runs while `CHECKS_EVIDENCE_PRUNE_ENABLED` is on,
+  also when `CHECKS_EVIDENCE_RETENTION_DAYS` is `0`. With
+  `RUNNER_CHECKS_ENABLED` off it deletes none.
 
 ## Log lines
 
@@ -213,13 +246,10 @@ external prober alerts on it (`stalled == true`,
   on a monitoring-plane stall would pull the API pod out of the load
   balancer — wrong blast radius. The facet is informational; reaction
   policy belongs to the prober.
-- **Recovery events go to the tenant set captured at detection.** A
-  tenant whose first sensor was created mid-stall receives neither the
-  stalled nor the recovered event of that episode.
 - **A stall costs notification latency, not notifications.** On resume,
   the first evaluations claim their CAS transition edges normally and
-  the notifier fires; the recovery event carries the stall window for
-  forensics (#2763 scoped retro-notification out).
+  the notifier fires; the `checks_scheduler_recovered` log line carries
+  the stall length (`stalled_for_seconds`) for forensics (retro-notification is out of scope).
 
 ## References
 

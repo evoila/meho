@@ -25,7 +25,7 @@ import (
 //	  (--interval-seconds N | --cron-expr E [--timezone TZ])
 //	  [--severity degraded|critical] [--for-seconds N]
 //	  [--target @file|<json>] [--params @file|<json>] [--identity-sub SUB]
-//	  [--tenant T] [--json] [--backplane <url>]
+//	  [--tenant T] [--force] [--json] [--backplane <url>]
 //
 // Role: tenant_admin.
 func newCreateCmd() *cobra.Command {
@@ -46,6 +46,8 @@ func newCreateCmd() *cobra.Command {
 		paramsArg           string
 		identitySub         string
 		tenant              string
+		force               bool
+		runner              string
 		jsonOut             bool
 		backplaneOverride   string
 	)
@@ -76,7 +78,17 @@ func newCreateCmd() *cobra.Command {
 			"(platform_admin cross-tenant).\n\nA non-safe op returns 422 " +
 			"sensor_requires_safe_operation; an unknown op 422 " +
 			"sensor_operation_not_found; a duplicate name 409 " +
-			"sensor_name_conflict.",
+			"sensor_name_conflict.\n\nWhen --target names a target whose " +
+			"detected product or version the connector does not support, " +
+			"the create is refused with 422 sensor_connector_mismatch and a " +
+			"warning that names the connector that fits, when there is one. " +
+			"--force creates the sensor anyway; the warning then shows in " +
+			"`meho sensor list`.\n\n--runner names a runner of the tenant " +
+			"that runs the check at its site instead of the central check " +
+			"loop. It needs RUNNER_CHECKS_ENABLED on the backplane (else 422 " +
+			"sensor_runner_checks_disabled), a runner of that name (else 422 " +
+			"sensor_runner_unknown) and an op the runner can run unattended " +
+			"(else 422 sensor_runner_op_unsupported).",
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -98,6 +110,8 @@ func newCreateCmd() *cobra.Command {
 				ParamsArg:           paramsArg,
 				IdentitySub:         identitySub,
 				Tenant:              tenant,
+				Force:               force,
+				Runner:              runner,
 				JSONOut:             jsonOut,
 				BackplaneOverride:   backplaneOverride,
 			})
@@ -132,6 +146,10 @@ func newCreateCmd() *cobra.Command {
 		"identity sub the runner dispatches under (default '__sensor__')")
 	cmd.Flags().StringVar(&tenant, "tenant", "",
 		"target tenant UUID (platform_admin cross-tenant create)")
+	cmd.Flags().BoolVar(&force, "force", false,
+		"create the sensor even when its connector does not fit the target's product and version")
+	cmd.Flags().StringVar(&runner, "runner", "",
+		"name of a runner that runs the check at its site (needs RUNNER_CHECKS_ENABLED)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit raw Sensor JSON instead of the human summary")
 	cmd.Flags().StringVar(&backplaneOverride, "backplane", "",
 		"backplane URL to query (defaults to the URL recorded by the most recent `meho login`)")
@@ -160,6 +178,8 @@ type createOptions struct {
 	ParamsArg           string
 	IdentitySub         string
 	Tenant              string
+	Force               bool
+	Runner              string
 	JSONOut             bool
 	BackplaneOverride   string
 }
@@ -349,6 +369,14 @@ func buildCreateBody(
 	}
 	if tenantID != nil {
 		body.TenantId = tenantID
+	}
+	if opts.Force {
+		force := true
+		body.Force = &force
+	}
+	if opts.Runner != "" {
+		runner := opts.Runner
+		body.RunnerName = &runner
 	}
 	return body
 }

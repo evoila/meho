@@ -15,7 +15,7 @@ of trailing-slash 307 redirects:
 ::
 
     GET /api/v1/connectors/k8s-1.x/operations  (no trailing slash)
-    → 307  Location: http://meho.evba.lab/api/v1/connectors/k8s-1.x/operations/
+    → 307  Location: http://meho.example.test/api/v1/connectors/k8s-1.x/operations/
                      ^^^^ HTTPS→HTTP downgrade
 
 That downgrade lets an on-path attacker observe (and tamper with) the
@@ -26,8 +26,8 @@ client's second hop. The fix has two halves:
    adds the flag; see ``backend/Dockerfile``.
 2. Restrict the trusted-proxies list to known in-cluster proxies via
    the ``FORWARDED_ALLOW_IPS`` env var. The Helm chart wires this via
-   ``config.forwardedAllowIps`` (default ``127.0.0.1``, operators
-   pin to their Ingress controller's pod CIDR). See
+   ``config.forwardedAllowIps`` (default ``127.0.0.1``; operators
+   set the ingress controller's own address). See
    ``deploy/charts/meho/values.yaml`` and
    ``docs/cross-repo/reverse-proxy-contract.md``.
 
@@ -93,10 +93,9 @@ def _make_redirect_app() -> FastAPI:
 def trusted_client() -> Iterator[TestClient]:
     """Driver for the trusted-upstream path.
 
-    ``trusted_hosts='*'`` mirrors the operator-configured
-    ``FORWARDED_ALLOW_IPS=*`` posture used by single-tenant labs /
-    ephemeral CI clusters; production overrides pin to the Ingress
-    controller's pod CIDR. The trust posture is documented in
+    ``trusted_hosts='*'`` is used here only to drive the trusted
+    path. Operators set ``FORWARDED_ALLOW_IPS`` to the ingress
+    controller's own address. The trust posture is documented in
     ``docs/cross-repo/reverse-proxy-contract.md``.
     """
     wrapped = ProxyHeadersMiddleware(_make_redirect_app(), trusted_hosts="*")
@@ -134,7 +133,7 @@ def test_trailing_slash_redirect_reflects_x_forwarded_proto_https(
         "/api/v1/widgets",
         headers={
             "X-Forwarded-Proto": "https",
-            "Host": "meho.evba.lab",
+            "Host": "meho.example.test",
         },
         follow_redirects=False,
     )
@@ -145,7 +144,7 @@ def test_trailing_slash_redirect_reflects_x_forwarded_proto_https(
         f"expected Location to reflect X-Forwarded-Proto=https, got {location!r} — "
         "the HTTPS→HTTP redirect downgrade (Issue #730) has regressed"
     )
-    assert location == "https://meho.evba.lab/api/v1/widgets/"
+    assert location == "https://meho.example.test/api/v1/widgets/"
 
 
 def test_trailing_slash_redirect_without_forwarded_proto_uses_request_scheme(
@@ -161,12 +160,12 @@ def test_trailing_slash_redirect_without_forwarded_proto_uses_request_scheme(
     """
     response = trusted_client.get(
         "/api/v1/widgets",
-        headers={"Host": "meho.evba.lab"},
+        headers={"Host": "meho.example.test"},
         follow_redirects=False,
     )
 
     assert response.status_code == 307, response.text
-    assert response.headers["location"] == "http://meho.evba.lab/api/v1/widgets/"
+    assert response.headers["location"] == "http://meho.example.test/api/v1/widgets/"
 
 
 def test_untrusted_upstream_ignores_x_forwarded_proto(
@@ -191,7 +190,7 @@ def test_untrusted_upstream_ignores_x_forwarded_proto(
         "/api/v1/widgets",
         headers={
             "X-Forwarded-Proto": "https",
-            "Host": "meho.evba.lab",
+            "Host": "meho.example.test",
         },
         follow_redirects=False,
     )

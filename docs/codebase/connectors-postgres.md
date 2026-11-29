@@ -1,4 +1,4 @@
-# Connector: postgres (PostgreSQL 13–17, read-only)
+# Connector: postgres (PostgreSQL 15–18, read-only)
 
 ## Overview
 
@@ -27,7 +27,7 @@ Source: `backend/src/meho_backplane/connectors/postgres/`.
 
 - **`PostgresConnector`** (`connector.py`) — `Connector` subclass. Class
   attributes: `product="postgres"`, `version="16"`, `impl_id="postgres-wire"`,
-  `supported_version_range=">=13,<18"`, `priority=1` (outranks a
+  `supported_version_range=">=15,<19"`, `priority=1` (outranks a
   `GenericRestConnector` auto-shim). Owns the connect/close lifecycle
   (`_connection` async context manager), `fingerprint`, `probe`, the eight op
   handlers, `register_operations`, and the `execute` dispatcher shim.
@@ -99,11 +99,28 @@ are per-database); tables/indexes accept an optional `schema` filter.
    `{SELECT, SHOW, EXPLAIN, WITH, TABLE, VALUES}` **before a connection is
    opened**. `WITH`/`EXPLAIN` are admitted at the keyword level; a
    data-modifying CTE or `EXPLAIN ANALYZE <write>` that slips past is still
-   caught by the server-side backstop.
+   caught by the server-side backstop. Leading comments are skipped the way
+   PostgreSQL reads them: block comments nest, so a `/*` inside a block
+   comment opens one more level and the comment ends only when every level is
+   closed. A block comment that never closes leaves no first word, and the
+   statement is refused.
 
 The two defences are independent: the allowlist is a fast, transport-free
 filter; the session flag is the authoritative backstop for the whole session
 (not just the free-form op).
+
+### Length of the `sql` text
+
+The `sql` parameter of `postgres.query` holds at most `MAX_SQL_LENGTH`
+characters (1,048,576, in `session.py`). The parameter schema carries it as
+`maxLength`, so the dispatcher answers `invalid_params` for a longer text
+before the policy check: no connection is opened and no approval request is
+stored. A real read query is a few kilobytes, so the limit only stops texts
+no query needs.
+
+`run_query` runs the first-keyword gate and the admin function deny list in
+a worker thread (`asyncio.to_thread`). So the event loop keeps serving other
+calls while the two checks read the text.
 
 ### Statement timeout
 
@@ -170,6 +187,18 @@ refused.
   credentialled target reached without an authenticated operator (the
   operator-less `execute` shim / `probe`) fails closed inside the loader.
 
+### Address check at connect time
+
+`connect_read_only` hands the dial to `connect_checked`
+(`connectors/_shared/dial_guard.py`). It checks the target address again
+with the same rules and allowlist as when the target is saved. A host name
+is looked up once, and asyncpg dials only the checked addresses, one after
+the other until one connects. A host name that does not resolve is refused,
+unless the exact name is on the allowlist. The refusal is a `ValueError`,
+so it shows as a normal connector error. `fingerprint()` and `probe()`
+report it as `auth_failed`, because both map every `ValueError` to that
+reason.
+
 ### Fingerprint / probe
 
 `fingerprint()` connects to the default maintenance database and reads
@@ -193,18 +222,18 @@ operator-less probe path resolves here), `tcp_unreachable` (`OSError`), and
   directly by a connector for the first time here) — the wire client.
 - `_shared/vault_creds.py` — `load_basic_credentials` for the optional
   operator-context credential read.
+- `_shared/dial_guard.py` — `connect_checked` for the connect-time address
+  check.
 - `operations/typed_register.py` — `register_typed_operation` and the registrar
   queue.
 - `operations.dispatch` — the `execute` shim delegates to it.
 
 ## Known issues / scope
 
-- **Lower bound is PostgreSQL 13, not 12.** `postgres.replication` reads
-  `pg_stat_wal_receiver.written_lsn` / `flushed_lsn`, the columns that replaced
-  12's single `received_lsn` in PostgreSQL 13
-  (<https://www.postgresql.org/docs/13/monitoring-stats.html>). PostgreSQL 12 is
-  EOL (2024-11-21), so `supported_version_range` starts at `13` rather than
-  carrying a version-branched wal_receiver query.
+- **Lower bound is PostgreSQL 15.** The range follows the releases the vendor
+  still supports (see "Supported versions"). `postgres.replication` reads
+  `pg_stat_wal_receiver.written_lsn` / `flushed_lsn`, which every release in
+  the range has.
 - **A user-defined function is not inspected.** The deny list matches names
   in the statement text. A function a database owner wrote that calls an
   admin function inside is not seen; what it can do is bounded by the login
@@ -240,3 +269,16 @@ operator-less probe path resolves here), `tcp_unreachable` (`OSError`), and
 - Sibling read-only connector: `docs/codebase/connectors-loki.md`.
 - Task #2236; Initiative #2228 (data-tier + hypervisor connector coverage);
   establishes the DB-connector shape for mongodb (#2237).
+
+## Supported versions
+
+The range is `>=15,<19`: the PostgreSQL releases the vendor still supports.
+CI runs the container tests on PostgreSQL 16, 17 and 18
+(`backend/tests/integration/test_connectors_postgres_container.py`). A target
+detected as PostgreSQL 13 or 14 is not picked; the error names the range.
+`strict_version_range = True` makes the fallback registration `("postgres",
+"", "")` check the range too. It still serves a target whose version is not
+known yet, and a probe still finds the connector.
+The probe stores `server_version` as PostgreSQL reports it, which can carry
+the distribution's build text (`13.16 (Debian 13.16-1.pgdg120+1)`). The
+resolver checks the range against the leading number (`13.16`).

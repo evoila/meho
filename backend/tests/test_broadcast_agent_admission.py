@@ -38,7 +38,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.agent.invoke import current_agent_run_id_var
 from meho_backplane.auth.agent_admission import (
+    AGENT_IDENTITY_REMEDIATION,
     AGENT_IDENTITY_REQUIRED,
+    NOT_AN_AGENT_REMEDIATION,
     AgentIdentityRequiredError,
     resolve_agent_admission,
 )
@@ -183,6 +185,17 @@ async def test_unregistered_agent_is_refused() -> None:
         await resolve_agent_admission(_operator(tenant_id))
 
 
+async def test_unregistered_agent_is_told_a_register_command_with_a_starting_grant() -> None:
+    """The register command in the text must work with every AGENT_GRANT_REQUIRED value."""
+    tenant_id = uuid4()
+    with pytest.raises(AgentIdentityRequiredError) as caught:
+        await resolve_agent_admission(_operator(tenant_id))
+    assert caught.value.remediation == AGENT_IDENTITY_REMEDIATION
+    assert "`meho agent-principal register <name> --grants none`" in AGENT_IDENTITY_REMEDIATION
+    assert "`--grants read-everything`" in AGENT_IDENTITY_REMEDIATION
+    assert "`--grants read-targets --target <target>`" in AGENT_IDENTITY_REMEDIATION
+
+
 async def test_agent_registered_in_another_tenant_is_refused() -> None:
     await seed_agent_principal(uuid4(), _AGENT_CLIENT)
     with pytest.raises(AgentIdentityRequiredError, match="not registered"):
@@ -290,8 +303,9 @@ def test_person_on_the_mcp_wire_gets_agent_identity_required(
     error = resp.json()["error"]
     assert error["code"] == INVALID_PARAMS
     assert error["data"]["code"] == AGENT_IDENTITY_REQUIRED
-    assert "meho agent-principal register" in error["data"]["remediation"]
-    assert "hosted agent run" in error["data"]["remediation"]
+    # #5770: a person cannot become an agent from their own session, so the
+    # remediation tells them to skip the step.
+    assert error["data"]["remediation"] == NOT_AN_AGENT_REMEDIATION
 
 
 # ---------------------------------------------------------------------------

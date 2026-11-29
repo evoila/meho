@@ -12,7 +12,32 @@ what to do in an emergency.
 The commands below are for an install on your own Kubernetes. Replace
 `<namespace>` and `<release>` with your Helm namespace and release name.
 Where MEHO's installer runs the cluster for you, the installer has its own
-commands for the same steps.
+commands for the same steps. On a Linux server installed with MEHO's
+`install.sh`, they are:
+
+| Step | Command on the Linux server |
+| --- | --- |
+| From self-unseal to keyholder at boot | `sudo meho-host keyholder on` |
+| From keyholder at boot to self-unseal | `sudo meho-host keyholder off` |
+| Unseal by hand (keyholder at boot) | `sudo meho-host unseal` |
+
+Each of them asks for the unseal key with a hidden prompt. The two
+`keyholder` commands then restart OpenBao. `keyholder on` deletes the
+Secret only after you gave the key that is in it, so the key is in your
+key store before it leaves the machine.
+
+## Which image, and which CPU
+
+The chart uses the plain OpenBao image (`quay.io/openbao/openbao`). It runs
+on any x86-64 CPU, also on a VM that shows only x86-64-v2, for example with
+a vSphere CPU compatibility mode (EVC).
+
+The UBI image (`quay.io/openbao/openbao-ubi`) needs x86-64-v3: the CPU must
+have the `avx2` and `bmi2` flags. On an older CPU it stops at once with
+`Fatal glibc error: CPU does not support x86-64-v3`. Use it only on newer
+CPUs. On OpenShift, where the pod gets any user id in group 0, set the UBI
+image in `coreVault.image` (the repository, the tag and the digest), and
+set `global.openshift: true`.
 
 ## Two modes
 
@@ -45,15 +70,22 @@ OpenBao after every restart, and MEHO waits until then.
 
 ## Save the key now
 
-Right after the install, copy the key to your key store (for example your
-password manager or a safe):
+Right after the install, copy the key to the clipboard, then paste it into
+your key store (for example your password manager or a safe). Use the
+last pipe for your desktop:
 
 ```bash
+# macOS
 kubectl -n <namespace> get secret <release>-core-vault-unseal \
-  -o jsonpath='{.data.key}' | base64 -d
+  -o jsonpath='{.data.key}' | base64 -d | pbcopy
+# Linux with X11: ... | base64 -d | xclip -selection clipboard
+# Linux with Wayland: ... | base64 -d | wl-copy
 ```
 
-The install notes print this command. The chart never shows the key itself,
+Do not run the command without the last pipe, because then the key shows
+on screen. Clear the clipboard after you save the key.
+
+The install notes show this command. The chart never shows the key itself,
 and no page in MEHO shows it. There is no root token after the install.
 
 ## Switch the mode
@@ -77,10 +109,16 @@ After the restart, OpenBao stays sealed until a keyholder unseals it.
    harm: the helper removes them before it unseals.
 
     ```bash
-    read -rs KEY    # paste the key, press Enter; it is not shown
-    printf %s "$KEY" | kubectl -n <namespace> create secret generic \
-      <release>-core-vault-unseal --from-file=key=/dev/stdin
-    unset KEY
+    {
+      printf 'Paste the key and press Enter (not shown): '; IFS= read -rs KEY; echo
+      if [ -n "$KEY" ]; then
+        printf %s "$KEY" | kubectl -n <namespace> create secret generic \
+          <release>-core-vault-unseal --from-file=key=/dev/stdin
+      else
+        echo 'No key was typed. Nothing was made.'
+      fi
+      unset KEY
+    }
     ```
 
 2. Restart OpenBao:

@@ -17,10 +17,10 @@ import (
 // needs. The cobra command fills this from flags + env vars; tests
 // fill it directly. Empty fields fall back to recipe defaults.
 type BootstrapOptions struct {
-	// KeycloakBaseURL is the realm-less root, e.g. "https://keycloak.evba.lab".
+	// KeycloakBaseURL is the realm-less root, e.g. "https://keycloak.example.test".
 	KeycloakBaseURL string
 
-	// Realm is the target realm where the clients land, e.g. "evba".
+	// Realm is the target realm where the clients land, e.g. "example".
 	Realm string
 
 	// AdminUsername / AdminPassword authenticate against the master
@@ -42,6 +42,18 @@ type BootstrapOptions struct {
 	// approve on the command line or REST.
 	CLIApproveClientID string
 
+	// WebClientID is the console's client (#6213); defaults to
+	// "meho-web". The bootstrap does not make it. When the realm has it,
+	// it gets the login flow with the passkey touch level and the `amr`
+	// mapper.
+	WebClientID string
+
+	// WebApproveClientID is the console's approval sign-in client
+	// (#6282); defaults to "meho-web-approve". Must match the backplane's
+	// UI_KEYCLOAK_APPROVE_CLIENT_ID. The bootstrap does not make it. When
+	// the realm has it, it is bound to the approval sign-in flow.
+	WebApproveClientID string
+
 	// MCPClientID is the public authorization-code+PKCE client name
 	// used by browser-flow MCP clients — the mcp-remote stdio shim
 	// (Claude Desktop), MCP Inspector, and Claude Code / Cursor
@@ -59,14 +71,14 @@ type BootstrapOptions struct {
 	MCPResourceURI string
 
 	// TenantID is the first tenant's UUID, written as the `tenant_id`
-	// attribute on the five MEHO role groups (see roleGroups).
+	// attribute on the three MEHO role groups (see roleGroups).
 	TenantID string
 
 	// TenantName is the first tenant's short name (default "main"). The
-	// five role groups carry it in `meho_tenant`.
+	// three role groups carry it in `meho_tenant`.
 	TenantName string
 
-	// AddTenantName / AddTenantID add one more tenant: its five groups
+	// AddTenantName / AddTenantID add one more tenant: its three groups
 	// `MEHO-<name>-<Role>` (see extraTenantGroups). Empty name = no extra
 	// tenant. Empty id = reuse the id the groups already carry, else make
 	// a new UUID.
@@ -77,7 +89,7 @@ type BootstrapOptions struct {
 	// the first admin user and put it in MEHO-Admins and
 	// MEHO-Platform-Admins. When
 	// SkipUserProvisioning is true the user step is skipped (people come
-	// from a directory or another login system). The five groups are
+	// from a directory or another login system). The three groups are
 	// created either way: they carry the tenant and the role.
 	AdminUserUsername    string
 	AdminUserEmail       string
@@ -112,6 +124,12 @@ type BootstrapOptions struct {
 	// which is 30 days on a default Keycloak realm.
 	MCPOfflineSessionIdleSeconds int
 
+	// MCPProfiles names the MCP tool profiles that get a login client of
+	// their own (`--mcp-profile`): `meho-mcp-profile-<name>`, with the
+	// settings of the MCP client plus a fixed `mcp_profile` claim. See
+	// profileclients.go.
+	MCPProfiles []string
+
 	// DryRun true → log in, read the realm, and print each change a
 	// real run would make, without changing anything: every request
 	// other than a read is answered in the process (dryRunTransport).
@@ -140,6 +158,12 @@ func (o BootstrapOptions) withDefaults() BootstrapOptions {
 	}
 	if o.MCPClientID == "" {
 		o.MCPClientID = "meho-mcp"
+	}
+	if o.WebClientID == "" {
+		o.WebClientID = "meho-web"
+	}
+	if o.WebApproveClientID == "" {
+		o.WebApproveClientID = "meho-web-approve"
 	}
 	if o.BackplaneAudience == "" {
 		o.BackplaneAudience = "meho-backplane"
@@ -202,6 +226,13 @@ func (o BootstrapOptions) validate() error {
 				"(MEHO normalises MCP_RESOURCE_URI server-side; the " +
 				"audience claim in the token must match the no-slash form)")
 	}
+	for _, t := range toolMCPClients {
+		if o.CLIClientID == t.ID || o.MCPClientID == t.ID || o.CLIApproveClientID == t.ID {
+			return fmt.Errorf(
+				"refusing client name %s: it is the client of %s, "+
+					"which this verb sets up by itself", t.ID, t.Tool)
+		}
+	}
 	if o.CLIClientID == "meho-backplane" || o.MCPClientID == "meho-backplane" ||
 		o.CLIApproveClientID == "meho-backplane" {
 		return errors.New(
@@ -235,30 +266,30 @@ func (o BootstrapOptions) validate() error {
 			"--mcp-offline-session-idle must be a positive number of " +
 				"seconds (omit the flag to use the 48h default)")
 	}
+	if err := o.validateProfiles(); err != nil {
+		return err
+	}
 	return o.validateTenants()
 }
 
-// roleGroup is one of the five MEHO role groups. A person is in exactly
+// roleGroup is one of the three MEHO role groups. A person is in exactly
 // one of them. The group's attributes give the person their tenant and
 // role: the User Attribute mappers below read them into the token.
 type roleGroup struct {
 	Name       string
 	Role       string // the role part of the name and of `meho_tenant`
 	TenantRole string
-	Approver   bool
 }
 
 // adminGroupName is the role group the first admin user joins.
 const adminGroupName = "MEHO-Admins"
 
-// roleGroups are the five MEHO role groups, see
+// roleGroups are the three MEHO role groups, see
 // docs/decisions/login-role-groups.md.
 var roleGroups = []roleGroup{
 	{Name: "MEHO-Readers", Role: "Readers", TenantRole: "read_only"},
 	{Name: "MEHO-Operators", Role: "Operators", TenantRole: "operator"},
-	{Name: "MEHO-SA-Operators", Role: "SA-Operators", TenantRole: "operator"},
 	{Name: adminGroupName, Role: "Admins", TenantRole: "tenant_admin"},
-	{Name: "MEHO-Approvers", Role: "Approvers", TenantRole: "read_only", Approver: true},
 }
 
 // roleGroupAttributeKeys are the role-group attributes this command owns.
@@ -269,20 +300,16 @@ var roleGroupAttributeKeys = []string{"tenant_id", "tenant_role", "approver", "m
 var attributeDisplayOrder = append(slices.Clone(roleGroupAttributeKeys), "platform_admin")
 
 // desiredAttributes returns the attributes the command owns on g.
-// `approver` is set only on MEHO-Approvers; on the other groups it must
-// be absent. `tenant_id` keeps the text of --tenant-id as given, since
+// `approver` is owned but never set: it is removed when a group has one.
+// `tenant_id` keeps the text of --tenant-id as given, since
 // the `tenant_id` claim must stay as it was; `meho_tenant` takes the
 // UUID's standard form, so its three colon-separated parts hold.
 func (g roleGroup) desiredAttributes(tenantID, tenantName string) map[string][]string {
-	attrs := map[string][]string{
+	return map[string][]string{
 		"tenant_id":   {tenantID},
 		"tenant_role": {g.TenantRole},
 		"meho_tenant": {mehoTenantValue(standardUUID(tenantID), tenantName, g.Role)},
 	}
-	if g.Approver {
-		attrs["approver"] = []string{"true"}
-	}
-	return attrs
 }
 
 // userAttributeMapper builds a stock "User Attribute" mapper that copies
@@ -480,7 +507,7 @@ func (o BootstrapOptions) desiredCLIClient() *clientRep {
 	c := &clientRep{
 		ClientID:                  o.CLIClientID,
 		Name:                      "MEHO CLI + MCP-OAuth-2.1 device-code public client",
-		Description:               "Public OAuth client for RFC 8628 device-code flow used by `meho login` and any MCP-OAuth-2.1 client targeting <backplane-url>/mcp. Audience-mapped to " + o.BackplaneAudience + ". Provisioned by `meho admin keycloak bootstrap-clients` (#791).",
+		Description:               "Public OAuth client for the RFC 8628 device-code flow of `meho login`. MCP clients sign in through `meho-mcp`, not this client. Audience-mapped to " + o.BackplaneAudience + ". Provisioned by `meho admin keycloak bootstrap-clients` (#791).",
 		Enabled:                   boolPtr(true),
 		PublicClient:              boolPtr(true),
 		StandardFlowEnabled:       boolPtr(true),
@@ -602,6 +629,34 @@ func (o BootstrapOptions) desiredMCPClient() *clientRep {
 	}
 }
 
+// toolMCPClients are the login clients of the AI tool kinds (#6210):
+// one for the Claude Code plugin and one for the Claude Desktop
+// extension. They have the same settings as the MCP browser-flow
+// client. With MCP_CLIENT_PER_TOOL_KIND on, MEHO lists them in
+// GET /api/v1/auth-config, and each tool signs in with its own one and
+// keeps a saved login of its own. The names match the backend list
+// (api/v1/auth_config.py MCP_TOOL_CLIENTS).
+var toolMCPClients = []struct{ ID, Name, Tool string }{
+	{"meho-mcp-code", "MEHO MCP for Claude Code", "the Claude Code plugin"},
+	{"meho-mcp-desktop", "MEHO MCP for Claude Desktop", "the Claude Desktop extension"},
+}
+
+// desiredToolMCPClients builds the client of each AI tool kind: a copy
+// of desiredMCPClient with its own id, name and description.
+func (o BootstrapOptions) desiredToolMCPClients() []*clientRep {
+	clients := make([]*clientRep, 0, len(toolMCPClients))
+	for _, t := range toolMCPClients {
+		c := o.desiredMCPClient()
+		c.ClientID = t.ID
+		c.Name = t.Name
+		c.Description = "Public OAuth client of " + t.Tool + " (authorization code + PKCE). " +
+			"Same settings as " + o.MCPClientID + "; a login of its own. " +
+			"Provisioned by `meho admin keycloak bootstrap-clients`."
+		clients = append(clients, c)
+	}
+	return clients
+}
+
 // Result captures the IDs of the resources the bootstrap touched.
 // Used by the cobra command to print the "set these in your chart"
 // summary, and by tests for assertions.
@@ -612,7 +667,8 @@ type Result struct {
 	ApproveClientUUID string
 	MCPClientID       string // clientId of the MCP browser-flow client
 	MCPClientUUID     string
-	AdminGroupUUID    string // UUID of MEHO-Admins
+	ToolMCPClientIDs  []string // clientIds of the clients of the AI tool kinds
+	AdminGroupUUID    string   // UUID of MEHO-Admins
 	AdminUserCreated  bool
 	AdminUserJoined   bool // this run added the user to MEHO-Admins or MEHO-Platform-Admins
 	// AddedTenantID is the id of the --add-tenant tenant; AddedTenantIDNew
@@ -622,6 +678,9 @@ type Result struct {
 	AdminUserUUID    string
 	MapperEventsLog  []string // human-readable bullet list (one line per client / mapper / scope / group event)
 	ConfigKeysToSet  []string // chart values + env vars the operator must set
+
+	// ProfileMCPClientIDs are the clientIds of the clients of --mcp-profile.
+	ProfileMCPClientIDs []string
 }
 
 // Bootstrap is the public entry point. It mints an admin token, then
@@ -634,10 +693,15 @@ type Result struct {
 //  3. 4 default client scopes (basic / roles / web-origins / acr)
 //     3a. Public approval sign-in client (`meho-cli-approve`, #5515) with
 //     the same mappers minus `meho-mcp-audience` and the same 4 default
-//     scopes, bound to its own login flow `meho approval sign-in`
+//     scopes, bound to its own login flow `meho approval sign-in level`
 //     (password form, then the one-time code when the person has one;
-//     made when missing)
-//  4. Public MCP browser-flow client (`meho-mcp`)
+//     made when missing). The flow gives the approval level, named
+//     `meho-approve` in the realm's acr.loa.map (#6281). The console's
+//     approval client (`meho-web-approve`, #6282) is bound to the same
+//     flow when the realm has it
+//  4. Public MCP browser-flow client (`meho-mcp`), and the clients of
+//     the AI tool kinds (`meho-mcp-code`, `meho-mcp-desktop`, #6210)
+//     with the same settings as `meho-mcp` (steps 4 and 5)
 //  5. Same 8 mappers + 4 default scopes on the MCP client, **plus**
 //     `offline_access`, `mcp:read`, `mcp:execute` and `mcp:admin` as
 //     *optional* client scopes (the three `mcp:*` scopes are created in
@@ -646,8 +710,8 @@ type Result struct {
 //     limit, unless --cli-offline-access=0, which removes the scope.
 //     The MCP client also gets `client.offline.session.idle.timeout`
 //     (48h unless --mcp-offline-session-idle says otherwise).
-//  6. The five MEHO role groups with their attributes (roleGroups),
-//     MEHO-Platform-Admins, and the five groups of --add-tenant
+//  6. The three MEHO role groups with their attributes (roleGroups),
+//     MEHO-Platform-Admins, and the three groups of --add-tenant
 //  7. Admin user, set password, join MEHO-Admins and
 //     MEHO-Platform-Admins (skipped with SkipUserProvisioning)
 //
@@ -747,11 +811,21 @@ func Bootstrap(
 
 	// --- Approval sign-in client (#5515) ------------------------------------
 
+	for _, clientID := range []string{opts.CLIApproveClientID, opts.WebApproveClientID} {
+		if err := checkApprovalLevel(ctx, c, clientID); err != nil {
+			return nil, fmt.Errorf("name sign-in level %q: %w", approvalLevelName, err)
+		}
+	}
 	flowID, flowEvents, err := reconcileApprovalFlow(ctx, c)
 	if err != nil {
 		return nil, fmt.Errorf("reconcile login flow %q: %w", approvalFlowAlias, err)
 	}
 	res.MapperEventsLog = append(res.MapperEventsLog, flowEvents...)
+	levelEvents, err := ensureApprovalLevel(ctx, c)
+	if err != nil {
+		return nil, fmt.Errorf("name sign-in level %q: %w", approvalLevelName, err)
+	}
+	res.MapperEventsLog = append(res.MapperEventsLog, levelEvents...)
 	desiredApprove := opts.desiredCLIApproveClient()
 	if flowID != "" {
 		desiredApprove.AuthenticationFlowBindingOverrides = map[string]string{"browser": flowID}
@@ -776,6 +850,11 @@ func Bootstrap(
 		return nil, fmt.Errorf("reconcile approval client default scopes: %w", err)
 	}
 	res.MapperEventsLog = append(res.MapperEventsLog, approveScopeEvents...)
+	webApproveEvents, err := bindWebApproveClient(ctx, c, opts.WebApproveClientID, flowID)
+	if err != nil {
+		return nil, fmt.Errorf("bind console approval client %q: %w", opts.WebApproveClientID, err)
+	}
+	res.MapperEventsLog = append(res.MapperEventsLog, webApproveEvents...)
 
 	// --- MCP browser-flow client --------------------------------------------
 
@@ -812,6 +891,31 @@ func Bootstrap(
 		return nil, fmt.Errorf("reconcile MCP optional scopes: %w", err)
 	}
 	res.MapperEventsLog = append(res.MapperEventsLog, mcpOptionalEvents...)
+
+	// --- Clients of the AI tool kinds (#6210) -------------------------------
+
+	for _, desired := range opts.desiredToolMCPClients() {
+		events, terr := reconcileToolMCPClient(ctx, c, opts, desired, createdScopes)
+		if terr != nil {
+			return nil, fmt.Errorf("reconcile MCP client %q: %w", desired.ClientID, terr)
+		}
+		res.ToolMCPClientIDs = append(res.ToolMCPClientIDs, desired.ClientID)
+		res.MapperEventsLog = append(res.MapperEventsLog, events...)
+	}
+
+	// --- Clients of the MCP tool profiles (--mcp-profile) -------------------
+
+	if err := reconcileProfileMCPClients(ctx, c, opts, createdScopes, res); err != nil {
+		return nil, err
+	}
+
+	// --- Console login flow with the passkey touch level (#6213) -----------
+
+	touchEvents, err := reconcileTouch(ctx, c, opts.WebClientID)
+	if err != nil {
+		return nil, fmt.Errorf("reconcile login flow %q: %w", touchFlowAlias, err)
+	}
+	res.MapperEventsLog = append(res.MapperEventsLog, touchEvents...)
 
 	// --- Role groups + first admin user ------------------------------------
 
@@ -850,7 +954,7 @@ func Bootstrap(
 		res.AdminUserUUID = userUUID
 	} else {
 		fmt.Fprintln(out, "==> --skip-user-provisioning: no admin user "+
-			"created; put people in the five groups yourself")
+			"created; put people in the three groups yourself")
 	}
 
 	res.ConfigKeysToSet = buildConfigKeySummary(opts)
@@ -860,6 +964,36 @@ func Bootstrap(
 		}
 	}
 	return res, nil
+}
+
+// reconcileToolMCPClient sets up the client of one AI tool kind the
+// same way as the MCP browser-flow client: the client, the mappers, the
+// default scopes and the optional scopes. The realm client scopes exist
+// already (or, in a dry run, are in createdScopes).
+func reconcileToolMCPClient(
+	ctx context.Context, c *adminClient, opts BootstrapOptions,
+	desired *clientRep, createdScopes []string,
+) ([]string, error) {
+	uuid, events, err := reconcileClient(ctx, c, desired)
+	if err != nil {
+		return nil, err
+	}
+	mapperEvents, err := reconcileMappers(ctx, c, uuid, opts.desiredMappers())
+	if err != nil {
+		return nil, fmt.Errorf("mappers: %w", err)
+	}
+	events = append(events, mapperEvents...)
+	scopeEvents, err := reconcileDefaultScopes(ctx, c, uuid, requiredDefaultScopes())
+	if err != nil {
+		return nil, fmt.Errorf("default scopes: %w", err)
+	}
+	events = append(events, scopeEvents...)
+	optionalEvents, err := reconcileOptionalScopes(
+		ctx, c, uuid, requiredMCPOptionalScopes(), createdScopes)
+	if err != nil {
+		return nil, fmt.Errorf("optional scopes: %w", err)
+	}
+	return append(events, optionalEvents...), nil
 }
 
 // dryRunSummary prints the shape a run sets up. The changes against
@@ -872,8 +1006,16 @@ func dryRunSummary(opts BootstrapOptions, out io.Writer) {
 		"without meho-mcp-audience; no device flow, no offline_access)\n",
 		opts.CLIApproveClientID)
 	fmt.Fprintf(out, "==> login flow of the approval sign-in client: %q "+
-		"(always asks for the password; made if missing)\n", approvalFlowAlias)
+		"(always asks for the password; gives the approval level %q; made if missing)\n",
+		approvalFlowAlias, approvalLevelName)
 	fmt.Fprintf(out, "==> MCP browser-flow client: %s\n", opts.MCPClientID)
+	for _, t := range toolMCPClients {
+		fmt.Fprintf(out, "==> MCP client of %s: %s (same settings as %s)\n",
+			t.Tool, t.ID, opts.MCPClientID)
+	}
+	dryRunProfileSummary(opts, out)
+	fmt.Fprintf(out, "==> login flow of the console client %s (when the realm has it): %q "+
+		"(level %s asks for a passkey touch; made if missing)\n", opts.WebClientID, touchFlowAlias, touchACR)
 	fmt.Fprintln(out, "==> protocol mappers (each on the CLI and MCP clients):")
 	for _, m := range opts.desiredMappers() {
 		fmt.Fprintf(out, "    - %s (%s)\n", m.Name, m.ProtocolMapper)
@@ -1390,7 +1532,7 @@ func reconcileUser(
 // operator must set on the backplane side to match the realm config
 // this verb just provisioned. Printed at the end of the bootstrap.
 func buildConfigKeySummary(opts BootstrapOptions) []string {
-	return []string{
+	return append([]string{
 		"config.keycloakCliClientId: " + opts.CLIClientID,
 		"  (env: KEYCLOAK_CLI_CLIENT_ID=" + opts.CLIClientID + ")",
 		"# Surfaced via GET /api/v1/auth-config as `cli_client_id`;",
@@ -1400,5 +1542,9 @@ func buildConfigKeySummary(opts BootstrapOptions) []string {
 		"# Surfaced as `cli_approve_client_id`; `meho approvals approve` signs in with it.",
 		"",
 		"MCP browser-flow client_id (paste into your MCP client config — mcp-remote shim / MCP Inspector / Claude Code): " + opts.MCPClientID,
-	}
+		"",
+		"Clients of the AI tool kinds: meho-mcp-code (Claude Code), meho-mcp-desktop (Claude Desktop).",
+		"# Set MCP_CLIENT_PER_TOOL_KIND=true on the backplane to list them in GET /api/v1/auth-config;",
+		"# then each tool signs in with its own client and keeps a saved login of its own.",
+	}, profileConfigKeySummary(opts)...)
 }

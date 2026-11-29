@@ -146,7 +146,7 @@ router = APIRouter(prefix="/api/v1", tags=["docs"])
 #: once at import time (rather than inline) to satisfy ruff's B008 rule,
 #: matching the convention :mod:`meho_backplane.api.v1.retrieve`
 #: established.
-_require_operator = Depends(require_role(TenantRole.OPERATOR))
+_require_operator = Depends(require_role(TenantRole.OPERATOR, reads_only=True))
 
 
 class SearchDocsRequest(BaseModel):
@@ -212,7 +212,7 @@ class SearchDocsResponse(BaseModel):
     relevance-judged: a query that retrieves topically-irrelevant chunks at
     high scores still reports ``grounded=True``. Distinguishing that case
     needs a calibrated per-collection score floor, deferred as the Option-A
-    follow-on (evoila-bosnia/meho-internal#133); it will refine
+    follow-on; it will refine
     ``retrieval_is_grounded`` in one place for both surfaces.
     """
 

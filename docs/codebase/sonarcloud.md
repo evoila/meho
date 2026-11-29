@@ -52,7 +52,7 @@ health. #2865 is why in-process is primary: on the v0.28.0 cut a pytest hang
 outlived the step `timeout-minutes` because the runner itself was wedged (step 9
 still `in_progress` at the ~60-min job kill, run 31199593016 cancelled 2×), so a
 runner-enforced timeout is not a reliable backstop for a pytest hang. `signal`
-(not `thread`) is deliberate under `-n 1` xdist: thread's `os._exit()` reads as a
+(not `thread`) is deliberate under xdist: thread's `os._exit()` reads as a
 worker crash that xdist re-runs up to `--max-worker-restart` times (~5×, one 300 s
 hang ballooning into a job-cap cancel) and whose stack dump xdist swallows;
 `--max-worker-restart=0` caps any *other* worker death (segfault / OOM-kill) at
@@ -163,13 +163,13 @@ dedicated job was the sole coverage producer and nothing else caught the gap.
 3. The artifact list on the CI run — a present `python-coverage` artifact rules
    out this failure mode.
 
-**The durable fix landed 2026-08-27 (#3172 / rdc-gitops#115).** The coverage
+**The durable fix landed 2026-08-27 (#3172).** The coverage
 tax is intrinsic (~12.5 GiB peak at `-n 1`) and barely moves with parallelism —
 and the "~1.2 GiB under the pod limit" this section used to claim was fiction:
 the live heavy-pool runner limit was **8Gi** (13.67 GiB was #1982's measured
 local peak, mistaken for the cap), so the sweep never fit and every main-push
 coverage run since ~2026-06-20 died as an OOM runner-loss or a memory-thrash
-wedge. rdc-gitops#115 resized the pool in place to **14Gi** (request==limit,
+wedge. The runner pool was resized in place to **14Gi** (request==limit,
 node-exclusive by memory on the 15.62-GiB-allocatable workers) — the job's
 `runs-on:` stays. Real headroom is now ~1.5 GiB; if the suite outgrows
 ~13 GiB serial, the next lever is sharding the sweep into sequential pytest
@@ -187,13 +187,13 @@ the `python-coverage` artifact **is** there, every shard job is green, and the
 Quality Gate run shows no error annotation.
 
 **What it means.** One or more coverage shards uploaded data without the
-file of their test worker. Each shard's pytest runs with `-n 1`: the pytest
-main process only starts a worker and prints results; the worker runs the
-tests. Coverage measures every process through `COVERAGE_PROCESS_START` and
-writes a process's data file when that process exits. If the worker never
-exits normally, its file is never written, and the shard only contributes
-the code that runs at start-up (about 400 source files instead of about
-1,000). The combine job merges whatever is there and reports a low number.
+file of a test worker. Each shard's pytest runs with `-n 3`: the pytest
+main process only starts the workers and prints results;
+the workers run the tests. Coverage measures every process through `COVERAGE_PROCESS_START` and
+writes a process's data file when that process exits. If a worker never
+exits normally, its file is never written, and the shard loses the coverage
+of the tests that this worker ran. The shard keeps the data of its other
+workers. The combine job merges whatever is there and reports a low number.
 Nothing turns red because the coverage jobs are non-blocking by design.
 
 **Why the worker does not exit normally.** Two causes, seen in October 2026
@@ -210,21 +210,27 @@ Nothing turns red because the coverage jobs are non-blocking by design.
    reports "finished". Pinned by `backend/tests/test_ci_coverage_shards.py`.
 2. **The shard hits its pytest step limit (45 minutes since #5642).** Then all of its processes are
    killed and every data file of that shard is lost (the shard uploads an
-   empty or missing artifact). With 5 shards on the 7 GiB heavy runner, a
-   shard with about 4,500 tests ran up to 29 minutes. **Fix:** the sweep runs
-   as 8 shards (about 2,700 tests each). Raise the shard count again before
-   any shard gets near the limit; the matrix, `TOTAL`, and the combine job's
-   download steps must move together, and the same test pins that lockstep.
+   empty or missing artifact). The sweep runs as 10 shards, each with
+   three test workers (`-n 3`), like the unit shards. The heavy runner has
+   a limit of 7 CPUs and 7 GiB. The C tracer of the test map makes each
+   test slower. Measured in November 2026: a serial shard ran 35 to more
+   than 45 minutes and used about 2 GiB of program memory. With three
+   workers and 8 shards, pytest took 17 to 37 minutes and 3.4 to 3.8 GiB
+   of program memory. A fourth worker would leave too little memory, so
+   10 shards give room below the 45-minute limit. Raise the shard count
+   before any shard gets near the limit; the matrix, `TOTAL`, and the
+   combine job's download steps must move together, and the same test
+   pins that lockstep.
 
 **Where to look.**
 
 1. Download `python-coverage-data-shard-N` from the CI run (kept 1 day). The
-   shard must hold one file of about 250 KB for the worker; the pytest main
-   process file is about 230 KB, and helper processes leave files of about
-   50 KB. To check one file, run in `backend/`:
+   shard must hold one data file for each of its three workers. It also
+   holds smaller files of the pytest main process and of helper processes.
+   To check one file, run in `backend/`:
    `uv run coverage report --rcfile=.coveragerc.ci --data-file=<file>`.
-   The worker file alone reports about 60% for its shard; the main process
-   file reports under 20%.
+   A worker file reports much more than the main process file, because only
+   the workers run the tests.
 2. The shard's `coverage-pytest-log-shard-N` artifact (kept 7 days): a
    `KeyboardInterrupt` after the last test, or a step that stopped at the
    45-minute limit, means the shard lost its worker data.
@@ -254,15 +260,15 @@ analyzed commit SHA — see `quality-gate.yml`'s `SonarCloud Scan` step), which 
 > setting is applied.
 
 **Scan trigger = the nightly run only.** `quality-gate.yml`'s job carries
-`if: … && github.event.workflow_run.event == 'schedule'`. CI runs on `push`,
+`if: … && github.event.workflow_run.event == 'schedule'`. CI runs on
 `pull_request`, `merge_group` and once a night on `schedule` (`cron: '17 2 * * *'`
 in `ci.yml`, #4910). SonarCloud stores a single analysis per project keyed by
 branch — so before the event filter, every PR-branch CI completion triggered a
 scan that **overwrote** the main-branch analysis, churning the activity history
 and misaligning the new-code window with real merges. Since #4910 only the
-nightly run produces the `python-coverage` artifact, so a scan of a push run
-would import 0% backend coverage. With the filter, only the nightly run is
-analyzed; push, PR and merge-queue completions are skipped (the job shows as
+nightly run produces the `python-coverage` artifact, so a scan of any other
+run would import 0% backend coverage. With the filter, only the nightly run is
+analyzed; PR and merge-queue completions are skipped (the job shows as
 skipped in the Actions run). PR-level decoration is therefore not produced — an
 accepted trade-off while the gate is advisory.
 
@@ -288,11 +294,10 @@ The only smell bucket worth actively chasing is **`S3776` cognitive complexity**
 ## Security hotspots — accepted false positives
 
 28 hotspots; 25 are `S5332` clear-text-HTTP in **test** fixtures (bulk-mark *Safe*).
-The three that touch production are all reviewed and **accepted**:
+The ones that touch production are all reviewed and **accepted**:
 
 | Finding | Verdict |
 |---|---|
-| `go:S4036` PATH-exec of `gh` — `cli/internal/cmd/retrieval/retire_checklist.go` | **Safe.** Bounded-context `gh` invocation, already `//nolint:gosec`. You can't hardcode the path to `gh`. |
 | `python:S5852` ReDoS — `backend/src/meho_backplane/operations/ingest/_llm_grouping_internals.py` | **Low risk.** ```` ```json ```` fence-stripper over bounded LLM output, not adversarial input. |
 | `docker:S6504` group-write — `backend/Dockerfile` (`chmod -R g=u /opt/meho`) | **Safe.** Deliberate OpenShift / arbitrary-UID pattern: the container runs as any UID in group 0, and fastembed must *write* the model cache at runtime. Required, not gratuitous. |
 
@@ -303,21 +308,23 @@ Other accepted issue-level false positives: `go:S4830`/`S5527` on
 shell script). Mark these *Accepted* / *Won't fix* in SonarCloud with the rationale
 above so the ratings reflect real risk.
 
-The 8 production CRITICAL TLS findings are **by-design and suppressed in code**
+The 5 production CRITICAL TLS findings are **by-design and suppressed in code**
 via rule-scoped `# NOSONAR(Sxxxx)` comments (rule-scoped so only the named rule is
 muted, not every issue on the line), each pointing at the module docstring that
 carries the justification:
 
 | Line | Rule | Why by-design |
 |---|---|---|
-| `connectors/net/tls.py:439` | S4423 | probe negotiates whatever the appliance offers; protocol version is *reported* output |
-| `connectors/net/tls.py:440` | S4830 | inspection-only handshake; verification-off is the operation's purpose |
-| `connectors/net/tls.py:441` | S5527 | hostname match is computed and *reported* by the handler, not enforced |
-| `connectors/adapters/http.py:125` | S5527 | per-target `verify_tls=false` opt-out (default `True`); WARN-logged + audited; `tls_ca_pin` is the secure supersession |
-| `connectors/adapters/http.py:127` | S4830 | same justification; see the module docstring's TLS-trust precedence |
-| `connectors/vmware_rest/ovf_transfer.py:271` | S4830 | pre-flight cert-fetch handshake to the device host builds an unverified context; the lease `sslThumbprint` pin (`verify_device_thumbprint`) is the identity control (module docstring #3229/#3284) |
-| `connectors/vmware_rest/ovf_transfer.py:272` | S5527 | same handshake; the device host is self-signed, so hostname match is not the control — the pin fails closed on a cert mismatch |
-| `connectors/vmware_rest/ovf_transfer.py:273` | S4830 | same handshake; `CERT_NONE` fetches the cert to hash for the pin, it is not the trust decision |
+| `connectors/net/tls.py:518` | S4423 | probe negotiates whatever the appliance offers; protocol version is *reported* output |
+| `connectors/net/tls.py:519` | S4830 | inspection-only handshake; verification-off is the operation's purpose |
+| `connectors/net/tls.py:520` | S5527 | hostname match is computed and *reported* by the handler, not enforced |
+| `connectors/adapters/http.py:177` | S5527 | per-target `verify_tls=false` opt-out (default `True`); WARN-logged + audited; `tls_ca_pin` is the secure supersession |
+| `connectors/adapters/http.py:179` | S4830 | same justification; see the module docstring's TLS-trust precedence |
+
+One more TLS comment, `# NOSONAR S4830` without brackets, is on the
+reachability probe of the Kubernetes connector
+(`connectors/kubernetes/connector.py`, `probe`): it checks `/readyz` without
+a kubeconfig, and its docstring gives the reason.
 
 These are deliberately **not** muted project-wide (no source-tree multicriteria on
 the TLS rules) so future genuinely-insecure TLS code still gets flagged.

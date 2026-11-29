@@ -33,6 +33,13 @@ The pipeline is broken into work items per Initiative #389:
   embed pass runs inside that transaction, and the process-local
   auto-shim (not part of the DB transaction) survives the rollback as
   an idempotent zero-op stub.
+  An import never writes over a row that no import made. When an
+  imported operation has the same key as a typed or composite row (for
+  example a typed operation with an id of the form `GET:/path`), the
+  import writes nothing for that operation. Its answer lists it in
+  `refused_ops`, with a sentence that names the id. The other
+  operations of the spec are imported as usual
+  (`ingest/_upsert.py`, `upsert_one_operation`).
 * **T3 — LLM-summarised grouping** (`ingest/llm_groups.py` +
   `ingest/_llm_grouping_internals.py` + `ingest/prompts/`). Two-pass
   LLM run: (1) propose 8–15 groups from the full op list, (2) assign
@@ -72,29 +79,15 @@ The pipeline is broken into work items per Initiative #389:
     write verbs, operator for `list` / `review`. Enable/disable
     routes return HTTP 204 No Content — the CLI skips JSON decode
     on 204 and prints a success line.
-  * **T7 (#407)** — admin MCP tools (`meho.connector.*`) that wrap
+  * **T7** — admin MCP tools (`meho_connector_*`) that wrap
     the same canonical service layer — no parallel service class, no
-    parallel Pydantic models. The agent's daily tool list stays
-    unchanged; the seven admin tools live under the
-    `meho.connector.*` namespace and only `tenant_admin` operators
-    (plus the two read tools at `operator` role) see them in
-    `tools/list`.
-* **T8 — vSphere canary** (`tests/acceptance/test_g07_vsphere_canary.py`).
-  Acceptance test that drives the full pipeline against the consumer's
-  vCenter REST spec (~1,275 ops): parse → register → group → review →
-  enable → 10-query govc-parity benchmark over `search_operations`.
-  Ships with `vcenter.yaml` only; `vi-json.yaml` parses end-to-end
-  after T11 (#501) extended the parser to resolve
-  `$ref: "#/components/parameters/*"` (the load-bearing rejection
-  in `refs.py` is gone), and the parser smoke test at
-  `tests/integration/test_operations_ingest_vi_json.py` proves it.
-  Full vi-json ingestion (~2,195 rows persisted + LLM grouping +
-  operator review + benchmark expansion) is tracked under #227 G3.1
-  T3 — out of scope for the canary itself. Three of 10 queries
-  currently `xfail` pending a T3 per-op `llm_instructions`
-  enhancement. See the vSphere canary
-  runbook for the operator
-  procedure.
+    parallel Pydantic models. `meho_connector_list` is on the default
+    agent surface. The other connector tools are operator tools. A
+    session lists them only when it asked for the `mcp:admin` scope
+    and its role meets the tool's `required_role`.
+* **T8 — vSphere canary.** This acceptance test ran the full pipeline
+  against the vCenter REST spec. It left this repository with the VMware
+  connectors in v0.44.0, and it ships with the VMware connector package.
 * **T9 — Docs** (#409). Two new docs:
   [docs/architecture/spec-ingestion.md](../architecture/spec-ingestion.md)
   (canonical architecture reference) and
@@ -130,46 +123,36 @@ catalog-driven body shape directly — one canonical resolution
 path, no client-side catalog cache to drift against the server's
 package data.
 
-The four pre-fetch catalog-side validation outcomes
+There are four pre-fetch catalog-side validation outcomes
 (`catalog_entry_malformed`, `catalog_entry_not_found`,
-`catalog_entry_typed_connector`, `catalog_entry_templated_upstream`)
-ship through `build_catalog_entry_*_detail` helpers in
-`error_envelopes.py` so the REST 422 envelope can't drift from any
-future MCP equivalent (same shared-builder pattern G0.9.1-T5 / #777
-used for `VersionMismatchError`).
+`catalog_entry_typed_connector`, `catalog_entry_templated_upstream`).
+Three of them use `build_catalog_entry_*_detail` helpers in
+`error_envelopes.py`, so the REST 422 envelope can't drift from a
+future MCP equivalent. The fourth, `catalog_entry_templated_upstream`,
+builds its detail inline in `_reject_unusable_entry`
+(`api/v1/connectors_ingest.py`).
 
 The fifth catalog-side outcome surfaces at fetch time:
-`catalog_entry_upstream_not_spec` (G0.15-T2 / #1211). The catalog's
-`vmware/9.0` and `sddc-manager/9.0` upstream URLs point at Broadcom
-Developer Portal landing pages -- HTML, not raw OpenAPI YAML/JSON --
-so the route's `httpx.get` succeeds with a 2xx response whose
-`Content-Type` is `text/html`. Before #1211 the bytes fell through to
-the YAML decoder and surfaced as `could not decode spec: while
-scanning for the next token found character that cannot start any
-token in '<file>', line 33, column 1` (HTML doctype at line 1,
-opening tags around line 33) -- a true statement about the bytes but
-a useless one for the operator. `_load_spec_bytes` in `openapi.py`
-now inspects `Content-Type` against an allow-list
+`catalog_entry_upstream_not_spec`. A catalog upstream URL can serve an
+HTML page instead of a spec: the fetch succeeds with a 2xx response whose
+`Content-Type` is `text/html`. `_load_spec_bytes` in `openapi.py`
+checks `Content-Type` against an allow-list
 (`application/json`, `application/yaml`,
 `application/x-yaml`, `text/yaml`, `text/x-yaml`, `text/plain` for
 `raw.githubusercontent.com` mirrors) and raises
-`UpstreamNotSpecError` -- caught in the route and mapped to HTTP 422
-with the `build_catalog_entry_upstream_not_spec_detail` envelope
+`UpstreamNotSpecError`. The route maps it to HTTP 422 with the
+`build_catalog_entry_upstream_not_spec_detail` envelope
 (catalog reference, upstream URL, Content-Type, remediation: fetch
 the spec manually, pass via the explicit-quadruple shape).
 Explicit-quadruple requests that hit the same trap get the bare
 `build_upstream_not_spec_detail` envelope without the
 `catalog_entry` field.
 
-The catalog's `notes` on the two affected entries carry the
-"HTML-portal upstream; manual ingest required" warning, mirroring
-the `harbor/2.x` Swagger-2.0 precedent. The only other
-`spec_info_version: null` catalog entries (`nsx/4.2`, `vault/1.x`,
-`k8s/1.x`, `bind9/9.x`) refuse the catalog-driven shape earlier --
-NSX via `catalog_entry_templated_upstream` (the URL is FQDN-templated),
-the three typed connectors via `catalog_entry_typed_connector`
-(`upstream: null`) -- so they never reach the fetch path that
-`UpstreamNotSpecError` guards.
+In the public catalog, the typed rows (`vault/1.x`, `k8s/1.x`,
+`bind9/9.x`) have no upstream. They are refused earlier with
+`catalog_entry_typed_connector`, so they never reach the fetch path
+that `UpstreamNotSpecError` guards. A connector package can bring its
+own catalog rows (see below).
 
 T1 produces the proto shape every other stage consumes; T2 is the
 single write path into `endpoint_descriptor` for ingested rows; T3
@@ -205,9 +188,9 @@ kind of row (`entry.source_package` says which package brought it;
 `None` is a built-in row). See
 [connector-packages.md](connector-packages.md), "Bring catalog rows".
 
-**Why:** `vmware/9.0` and `sddc/9.0` have an `upstream` the backend
-can't dereference (HTML developer portal / fqdn-templated appliance
-URL) — the `catalog_entry_upstream_not_spec` /
+**Why:** some products have an `upstream` the backend can't
+dereference (an HTML developer portal, or an appliance URL with the
+host name in a template) — the `catalog_entry_upstream_not_spec` /
 `catalog_entry_templated_upstream` 422s above. The on-ramp ships a
 MEHO-authored spec as package data so catalog-driven ingest works
 end to end without an operator hand-fetch.
@@ -217,7 +200,7 @@ when a row carries `spec_resource`, the route reads the bytes via
 `load_spec_resource()` and builds a single
 `SpecSource(uri="spec:<resource>", content=<bytes>)`. Because
 `content` is set, the ingest pipeline uses the bytes verbatim
-(size-capped) and skips the fetch + https/SSRF guard entirely — the
+(size-capped) and skips the fetch and its https and address checks — the
 bytes are trusted MEHO package data, not a remote URL. A
 `spec_resource` row is exempt from `_reject_unusable_entry`'s
 typed-/templated-upstream 422s for the same reason (the whole point is
@@ -254,50 +237,19 @@ table is for trees *outside* the package, like `backend/alembic` —
 re-including an in-package path there is a duplicate-archive build
 error).
 
-T1 (#1975) ships the mechanism plus a `_fixture/1.0` profile-backed
-row pointing at `_fixture_minimal.yaml` in each resource package, so
-the boot validator and the catalog-driven ingest path are exercised
-end to end.
+The public catalog ships no spec-and-profile row. The `mehoauto/0.1.0`
+row ships a profile only (`meho_automation_minimal.yaml`) and is
+`catalog_ingest: spec-only`. The VMware rows, specs and profiles ship
+in the VMware connector package. They use the same on-ramp through
+`register_connector_catalog`.
 
-T2 (#1976) authored the real artifacts:
-
-* `vmware/9.0` → `specs/vmware_rest_minimal.yaml` (9 vCenter inventory
-  read ops under `/api`) + `profiles/vmware_rest_minimal.yaml`
-  (`session_login` auth, `/api/about` fingerprint).
-* `vmware/8.0` → `specs/vmware_rest_8_0_minimal.yaml` +
-  `profiles/vmware_rest_8_0_minimal.yaml` (#3569). The 8.0 U3 sibling of
-  the 9.0 row: the same 9 inventory read ops (the 8.0 U3 and 9.0 REST read
-  shapes match) with `info.version: "8.0.3"`, dispatched by
-  `VmwareRest80Connector` — a second versioned catalog registered beside
-  `vmware/9.0` (dual-impl) so fingerprinted 8.0.x targets keep a governed
-  generic path after the 9.0 catalog's target guard. Same
-  `session_login` auth and `/api/about` fingerprint as 9.0.
-* `sddc/9.0` → `specs/sddc_manager_minimal.yaml` (9 SDDC Manager
-  inventory + lifecycle read ops under `/v1`) +
-  `profiles/sddc_manager_minimal.yaml` (`basic` auth,
-  `/v1/releases/system` fingerprint).
-
-Both are minimal, self-contained, `$ref`-local OpenAPI 3.0 documents
-carrying the SPDX `Apache-2.0` header — only the read ops MEHO surfaces,
-vendor-neutral descriptions, the vendor's verbatim path/param/field
-names (which the dispatcher must use). The rows flip from
-`catalog_ingest: spec-only` to `supported` and drop their `upstream`
-(now provenance pointers in `notes`), so `meho connector ingest
---catalog vmware/9.0` / `sddc/9.0` works without a forced `--spec`
-upload. The named auth schemes match `docs/codebase/
-connector-auth-coverage.md`; the typed `VmwareRestConnector` /
-`SddcManagerConnector` still own runtime dispatch. The full vendor
-specs stay the `upstream` provenance pointers for a full-surface
-re-ingest off the appliance.
-
-Known limitation: the `session_login` named extractor (#1970) is
-currently hardcoded to the vRLI login shape (`POST /api/v2/sessions`,
-JSON body, `sessionId` → Bearer), which differs from vCenter's
-`POST /api/session` (Basic, `vmware-api-session-id` header). The
-vmware profile ingests and passes the boot validator, but full profiled
-*dispatch* parity for vCenter needs the session extractor to grow a
-vCenter variant — owned by the profiled-dispatch wiring
-(#1971/#1972), not this data task.
+The tests check the path end to end with their own catalog in
+`backend/tests/fixtures/catalog/`: one `_fixture/1.0` row with a tiny
+spec (`fixture_spec.yaml`) and profile (`fixture_profile.yaml`).
+`load_fixture_catalog()` parses it with that folder as its package, so
+`load_entry_spec` / `load_entry_profile` read the files from there, the
+same way they read the files of a connector package row. Test data does
+not ship in the wheel, and a fresh start registers no connector for it.
 
 ### T3 (LLM grouping) at a glance
 
@@ -306,7 +258,7 @@ vCenter variant — owned by the profiled-dispatch wiring
 1. **Pass 1 (group derivation)** — when the connector triple has no
    `operation_group` row that can take ingested ops (none at all, or
    only typed groups). Sends every unassigned
-   op's `(op_id, summary, tags)` to the LLM and asks for an array of
+   imported op's `(op_id, summary, tags)` to the LLM and asks for an array of
    `{group_key, name, when_to_use}` proposals. Output is validated
    against `GroupProposal` (snake_case key, non-empty fields, bounded
    lengths, no duplicate keys) and persisted as
@@ -347,6 +299,10 @@ full count. Partial failure
 `LlmOutputInvalid`, rolls back the transaction, and leaves the
 connector in whatever state preceded the call — operator retries via
 the CLI verb T5 will ship.
+
+The "unassigned ops" are the rows of the connector with no group that
+an import made (`source_kind='ingested'`, `load_unassigned_ops`). The
+grouping step never sets the group of a typed or composite row.
 
 Idempotency:
 
@@ -405,8 +361,8 @@ budget:
 
 * `backend/src/meho_backplane/mcp/tools/connector_ingest.py` — the
   two ingest-pipeline tools (`ingest` + `ingest_status`).
-* `backend/src/meho_backplane/mcp/tools/connector_admin.py` — the six
-  review / edit / state-machine tools.
+* `backend/src/meho_backplane/mcp/tools/connector_admin.py` — the list
+  tool and the seven review / edit / enable / disable / delete tools.
 * `backend/src/meho_backplane/mcp/tools/_connector_shared.py` — the
   `connector_id` / `tenant_id` schema snippets, op-class strings, and
   the JSON-safe serialiser both tool modules import.
@@ -422,20 +378,23 @@ budget:
 | `meho_connector_enable` | `tenant_admin` | `ReviewService.enable_connector()` |
 | `meho_connector_enable_reads` | `tenant_admin` | `ReviewService.enable_reads()` |
 | `meho_connector_disable` | `tenant_admin` | `ReviewService.disable_connector()` |
+| `meho_connector_delete` | `tenant_admin` | `ReviewService.delete_connector()` |
 
 These are administrative tools per CLAUDE.md's "What MEHO is NOT"
-note — distinct from the agent-surface meta-tools (`search_connectors`,
-`call_operation`, etc.). The registry's
-`all_tools_for(operator)` filter hides them from `tools/list` for
-operators whose role doesn't meet the `required_role` rank, and the
-`handle_tools_call` dispatcher re-checks the rank at invocation time
-so a client that guesses a hidden name is still rejected.
+note — distinct from the agent-surface meta-tools (`meho_connector_list`,
+`call_operation`, and so on). `meho_connector_list` is on the default
+agent surface. The other connector tools are operator tools: a session
+lists them only when it asked for the `mcp:admin` scope and its role
+meets the tool's `required_role`. `handle_tools_call` checks both again
+when the tool is called, so a client that guesses a hidden name is still
+refused. Built-in-scope writes (ingest, edit, enable, disable, delete
+with no `tenant_id`) also need `platform_admin`.
 
 Each tool's handler is a thin shim that wraps the canonical service
 layer the REST routes (T6) and CLI verbs (T5) also consume:
 `IngestionPipelineService` for `ingest`, `list_ingested_connectors`
-for `list`, and `ReviewService` for the five review / edit / enable /
-disable verbs. There is **no parallel admin service class**; the
+for `list`, and `ReviewService` for the seven review / edit / enable /
+disable / delete tools. There is **no parallel admin service class**; the
 handler converts the JSON-Schema-validated `arguments` dict into the
 canonical `IngestRequest` Pydantic model (from `api_schemas`) and
 calls the service directly. Responses are `model_dump(mode="json")`-
@@ -477,14 +436,9 @@ passes it straight to `SpecSource(uri=…, content=…)`, so the pipeline
 uses the inline bytes verbatim and skips the fetch — the same
 `SpecSource.content` on-ramp the CLI upload uses (`meho connector ingest
 --spec file://… / docs:…` reads the file client-side and posts the bytes
-here, #1535). Before this, the MCP tool schema required a `uri`-only
-entry and a `file://` / `docs:` scheme was rejected by the fetch-path
-https guard, forcing agent-driven flows to publish private lab specs to
-a public gist purely to satisfy the fetcher. Inline content bypasses the
-fetcher entirely, so it adds no SSRF surface (strictly safer than the
-gist workaround it retires) and lets an appliance-served or
-hand-authored spec with no public https URL (NSX, VCFA) be ingested over
-a fully MCP-drivable flow. The `uri` stays the audit label the origin
+here). Inline content skips the fetcher, so it adds no new network
+fetch. It lets an appliance-served or hand-authored spec with no public
+https URL be ingested over a fully MCP-drivable flow. The `uri` stays the audit label the origin
 classification reads (a non-`spec:` label with inline content →
 `inline`), so the resulting L1/L2 rows match what the CLI upload of the
 same file produces. A `file://` on a **content-less** `uri` is still
@@ -540,9 +494,10 @@ Frozen Pydantic v2 model. One per operation. Maps 1:1 to a subset of
 | `description` | `description` | Verbatim from spec |
 | `tags` | `tags` | Spec tags + optional `spec:<source>` marker |
 | `parameter_schema` | `parameter_schema` | Flattened JSON Schema 2020-12 with `x-meho-param-loc`; `additionalProperties: false` (#293) |
-| `response_schema` | `response_schema` | Success-response schema or `None` |
+| `response_schema` | `response_schema` | Success-response schema or `None`. The shared schemas it uses are bundled under `components.schemas`, like in `parameter_schema` |
+| `op_class` | `op_class` | `None` from the parser; set only by a connector floor, to `credential_read` or `write` (see "A floor sees the answer and sets the op class") |
 | `safety_level` | `safety_level` | HTTP-verb heuristic, narrow VIM destructive-action hint, then any connector-owned minimum safety floor, then the catalog `safety_overlay`, then the op class floor (a `credential_read` is at least `caution`), then the caller-address floor (an op with a parameter marked `x-meho-caller-address: true` is at least `caution`) |
-| `requires_approval` | `requires_approval` | `False` for ordinary operations; `True` for every `DELETE`, destructive-action hints, a connector-owned minimum safety floor, a catalog `safety_overlay` rule, a `credential_read` op class, or a parameter marked `x-meho-caller-address: true` |
+| `requires_approval` | `requires_approval` | `False` for ordinary operations; `True` for every `DELETE`, destructive-action hints, a connector-owned minimum safety floor, a catalog `safety_overlay` rule, a `credential_read`, `credential_write` or `credential_mint` op class, or a parameter marked `x-meho-caller-address: true` |
 | `llm_instructions` | `llm_instructions` | `None` from the parser; set only by a connector-owned spec correction |
 
 Every `DELETE` lands `dangerous` with `requires_approval=True` (#3827). A
@@ -553,14 +508,10 @@ second person approves, on every seat. The parser does not use the
 from a preview builder before the op can wait for approval, and a generic
 ingested delete has no builder, so a `destructive` default would make every
 ingested delete un-runnable. A connector floor raises an op to
-`destructive` when it ships the builder: the VMware floor does this for the
-vCenter tagging removals and the content-library item delete (see the floor
-tables below, `connectors/vmware_rest/tagging_delete_preview.py`, and
-`connectors/vmware_rest/library_item_delete_preview.py`).
+`destructive` when the connector ships the builder. The VMware connector
+package does this for some vCenter deletes.
 `test_operations_ingest_delete_approval.py` checks that no `DELETE` in a
-shipped spec, or in the pinned vCenter and NSX specs, lands without
-approval, and that the pinned vCenter tagging removals and the library item
-delete land `destructive`.
+shipped spec, or in the pinned Keycloak spec, lands without approval.
 
 The parser treats a VIM-style operation whose `operationId` or final path
 method starts with `Destroy`, `Delete`, `Remove`, or `Unregister` as
@@ -582,15 +533,88 @@ counts as a delete everywhere MEHO makes that decision (#4632).
 
 The parser is vendor-neutral and assigns only its HTTP-verb baseline. Before
 registration, `ingest/safety_floors.py` applies the matching connector
-advertisement registered during connector startup. VMware's rules live in
-`connectors/vmware_rest/ingest_safety.py`, not in the generic parser.
-Hetzner Robot's floor (`connectors/hetzner_robot/ingest_safety.py`, #3973)
-makes every vSwitch write wait for approval and marks the vSwitch cancel
-`destructive`. Floors
+advertisement registered during connector startup
+(`register_ingest_safety_floor`). Vendor rules live in the connector, not
+in the generic parser. Hetzner Robot's floor
+(`connectors/hetzner_robot/ingest_safety.py`) makes every vSwitch write
+wait for approval and marks the vSwitch cancel `destructive`. The
+meho-automation floor (`connectors/meho_automation/ingest_safety.py`)
+pins its four write POSTs at `caution`. Connector packages register
+their own floors the same way. Floors
 are monotonic: they only raise the parsed tier and set approval; re-ingest keeps
-an already stricter safety tier and an existing approval requirement. Existing
+an already stricter safety tier and an existing approval requirement.
+An ingested operation declared as a credential write or mint (class
+`credential_write` or `credential_mint`) counts as governed by a floor
+(`has_safety_floor`), so a re-ingest only raises its stored risk level and
+approval flag and never lowers them. Existing
 enablement, review state, and other operator metadata are unchanged by this
 promotion. The dry-run path applies the same floor before reporting its result.
+
+#### A floor sees the answer and sets the op class
+
+A connector floor gets one operation at a time, with its full answer
+schema. The stored `response_schema` holds the shared schemas the answer
+uses, under `components.schemas`, the same way `parameter_schema` does. A
+`$ref` to a shared schema that the file does not define is left as it is
+and does not fail the ingest, because nothing validates an answer schema at
+dispatch. The shared schemas that the file does define are still bundled.
+So a floor must treat a `$ref` it cannot find as unknown: the field behind
+it may hold a secret.
+
+Example: an API has `GET /clients`. Its answer is a list of
+`#/components/schemas/Client`, and `Client` has a `password` field. The
+floor reads `proto.response_schema["components"]["schemas"]["Client"]`,
+finds the field, and returns a copy of the operation with
+`op_class="credential_read"`.
+
+- **Allowed values: `credential_read` and `write` only**
+  (`FLOOR_OP_CLASSES` in `ingest/safety_floors.py`). MEHO has a rule for
+  each of these two on every call. Any other value, also `credential_mint`
+  and `credential_write`, stops the ingest with `InvalidOpClassError`. The
+  message names the operation and the two allowed values, and nothing is
+  stored. `credential_mint` and `credential_write` come in a later Task,
+  when every place below that still reads the op id reads the stored class
+  too.
+- **Stored on the row.** `EndpointDescriptor.op_class` (nullable). A
+  re-ingest stores the class when the floor gives one. When the floor gives
+  none, the class of an earlier ingest stays: a floor never weakens a row.
+  A stored `credential_read` is never replaced by another class: a floor
+  that later gives `write` leaves it in place. A floor may still raise a
+  row from no class, or from `write`, to `credential_read`. A row with a
+  class also keeps its stored risk level and approval flag when they are
+  stricter: a re-ingest only raises them.
+- **Places that use the stored class.** A stored class never replaces a
+  credential or audit class that the op id already gives
+  (`resolve_op_class`). So it also holds in a process that has no floor
+  and no op class list.
+  - The credential read floor, at ingest and at lookup (`op_policy.py`):
+    a stored `credential_read` is at least `caution` and waits for a
+    person.
+  - The dispatcher's secret read flag (`dispatcher.py`). It is read from
+    the row that runs, after any switch to a sibling catalog, so the
+    audit row, the policy and the flag use the same row.
+  - The audit row of a call (`descriptor_op_class` in `_audit.py`) and the
+    audit row written when a call waits for approval (`approval_queue.py`).
+  - The approval request: the class in `proposed_effect`, and the preview,
+    which hides the parameters for a secret class (`_preview.py`).
+  - Standing grants (`service_grants.py`): grant create refuses an op with
+    a stored `credential_read`, and an existing grant row does not run it.
+    The shadow policy marks use the same check (`policy/shadow.py`).
+  - The call trace (`flight_recorder/capture.py` and `typed.py`, through
+    `classify_body_exclusion`): no request body and no answer body is
+    recorded.
+- **Places that still read the op id only.** The subject and outcome of
+  the approval card, the policy file check, the console drawers, the outer
+  MCP row, and the result reducer. A later Task makes them read the stored
+  class before a connector floor sets a class.
+- **Not a global list.** The class is not added to `op_classes.py`.
+  Ingested op ids such as `GET:/clients` are not unique across connectors.
+- **A two-argument floor** (version, operation) works as before.
+
+The bundle makes stored answer schemas bigger, because each operation
+stores the shared schemas it uses. The size is in the pull request that
+added it (#6485). Tests: `tests/test_ingest_floor_answer_schema_op_class.py`
+and `tests/test_ingest_floor_op_class_calls.py`.
 
 #### Connector spec corrections
 
@@ -610,16 +634,8 @@ A correction may also set `llm_instructions`. Registration stores it on a new
 row. On re-ingest it fills `llm_instructions` only when the row has none, so
 an operator's own edit is never replaced.
 
-VMware's corrections live in `connectors/vmware_rest/ingest_corrections.py`:
-
-- on the 8.0 catalog, `POST /cis/tasks?action=list` gets the
-  `{filter_spec, result_spec}` body;
-- an operation with no summary gets the first sentence of its description
-  (at most 120 characters);
-- a VI-JSON operation whose summary another operation of the same spec shares
-  gets its managed object type in front.
-
-See connectors-vmware-rest.md.
+No connector in the public tree registers a correction. The VMware
+connector package uses this hook.
 
 #### Catalog safety overlay (#3340)
 
@@ -636,21 +652,14 @@ catalog `(product, version)`, like `op_allowlist`. Operator guide:
 An ingested read whose answer holds credentials gets two guards, the same
 as its hand-written twin (#4617): a `safety_overlay` rule on its catalog
 row (`caution`, with approval) and a `credential_read` declaration in the
-connector's `op_classes.py` (`sddc_manager/op_classes.py`), so the dispatcher replaces every secret field in
+connector's `op_classes.py`, so the dispatcher replaces every secret field in
 the answer with `[REDACTED:param_name]`. That list stays the only list of
-secret reads. The SDDC Manager row `sddc` / `9.0` carries the first set:
-the `/v1/credentials` reads, the depot, backup and proxy settings, host
-prechecks, VASA providers, the management-component task spec, users and
-identity providers. The vCenter rows `vmware` / `9.0` and `vmware` / `8.0`
-share one set (a YAML anchor): proxy settings, content libraries, report
-download tokens, deployment and migration specs, guest customization specs,
-identity providers and broker clients, Supervisor image registries, and the
-older-API host config and precheck remediation result. Each REST path is on
-both guards twice: as the vendor file writes it and under the `/api` base,
+secret reads. A REST path must be on both guards in every spelling the
+parser makes: as the vendor file writes it and under the API base,
 because the parser folds a relative `servers.url` into every path
-(`_server_base_path` in `ingest/openapi.py`). The list also holds the VCF
-Installer bring-up spec read `GET:/v1/sddcs/{id}/spec`; it has no catalog
-row, so a manual ingest of it gets the redaction guard only. Stored rows
+(`_server_base_path` in `ingest/openapi.py`). No row in the public
+catalog carries an overlay today; connector packages bring their own
+rows and op classes (the VMware connector package does). Stored rows
 change at the next ingest (see "Applying corrected floors to existing
 rows" below).
 
@@ -664,10 +673,45 @@ connector floor and the catalog overlay, and it only raises. So the same
 marker that makes the dispatcher hide the values of the answer also sets
 the lowest risk level of the read. A catalog row and its `safety_overlay`
 can raise such a read further, but a product without a row, or a row
-without a list, no longer leaves a credential read at `safe`. A declared
+without a list, does not leave a credential read at `safe`. A declared
 credential read counts as governed in `has_safety_floor`, so a re-ingest
 never lowers a stricter stored row. Tests:
 `tests/test_credential_read_safety_floor.py`.
+
+The rule lives in one place, `operations/credential_read.py`
+(`raise_for_credential_read`), and holds for every connector kind:
+
+- **Where it runs.** At ingest (`apply_safety_floor`, above). At every
+  lookup: `effective_policy_map` in `op_policy.py` applies it last,
+  after the operator overrides, next to the caller-address floor. So
+  dispatch, the call contract, search, the operation read, the connector
+  review and the console page show the same values, for typed and
+  ingested reads, also when an override turned approval off and also for
+  a row stored before the floor. And for a call with
+  `reveal_secret: true` (below): in the dispatcher and in the preview
+  (`raise_descriptor_for_reveal`), so the preview reports the level and
+  the wait of the real call.
+- **Reads that return no secret value.** A connector marks such a read in
+  code with `declare_no_secret_value` (`op_classes.py`); the mark keeps
+  the read at its own level. A spec import and a tenant override cannot
+  set it. The marked built-in reads: `vault.kv.list` (key names),
+  `vault.kv.compare` and `k8s.secret.compare_to_ref` ("same" or
+  "different"), `bind9.config.show` (the redaction replaces every key
+  secret), and `vault.kv.read` without `reveal_secret` (every value is
+  hidden). The Vault marks sit in `credential_read.py`, because the Vault
+  reads get their class in core code too.
+- **`vault.kv.read` with `reveal_secret: true`.** The answer shows the
+  values, so the dispatcher raises the call to at least `caution` with
+  approval before the policy gate. A person's reveal waits for a second
+  person, the same as a service principal's. Approving runs nothing: the
+  read runs once when the person who asked fetches the value
+  (`POST /api/v1/approvals/{id}/reveal`, `operations/approved_reveal.py`),
+  and MEHO stores the result without the value. The Vault console's
+  secret view sends the flag, so it shows "waiting for approval" with a
+  link to the request and a "Show value" button
+  (`POST /ui/vault/read/reveal`). `meho secret read` prints the request
+  id and the command that gets the value after the approval:
+  `meho secret read --approval <id> --field <name>`.
 
 #### Caller-address floor
 
@@ -725,12 +769,18 @@ target for MEHO.
 - **The contract check.** Rule 13 (`caller_address`) of
   `tests/test_operation_contracts.py` fails for a parameter that looks
   like an address but has no marker. A field looks like an address by
-  its name (for example `url`, `host`, or a name that ends in `_url`,
-  `_host` or `_address`) or by its schema `format`. A field that only
+  its name (for example `url`, `host`, `fqdn`, `server`, `remote`,
+  `peer`, `endpoint`, or a name that ends in `_url`, `_host` or
+  `_address`) or by its schema `format` (for example `hostname`, `ipv4`
+  or `ipv6`). A field that only
   looks like an address is listed with its reason in
   `NOT_CALLER_ADDRESSES` (`tests/_operation_contract_addresses.py`): MEHO
   and the target never connect to it, MEHO connects to it only on the
   target's own host, or it is the address of a built-in network check.
+  Rule 14 (`stored_secret_address`) fails for an operation that takes a
+  reference to a stored secret (for example `secret_ref`) and an address
+  the caller gives, unless it is `caution` or higher with approval. The
+  gap list may not hold such an operation under either rule.
 
 Tests: `tests/test_caller_address_floor.py` (a fixture operation, no
 connector package), `tests/test_operation_contract_rules.py`, and
@@ -772,6 +822,44 @@ no list of vendor paths. Three places apply it:
 
 Tests: `tests/test_operations_license_reads_stay_off.py`.
 
+#### Which connector class ingested operations run on
+
+An ingested operation runs on the connector class that the target
+resolves to. It sends the method and path of its API file with that
+class's login, and it runs none of the checks of the class's
+hand-written operations. So a
+class says whether ingested operations may run on it:
+`Connector.accepts_ingested_operations` (`connectors/base.py`), default
+`False`.
+
+- `True` on `GenericRestConnector` (the shim), on
+  `ProfiledRestConnector`, and on the hand-written classes that serve an
+  ingested catalog: `GitHubRestConnector`, `HetznerRobotConnector`,
+  `HarborConnector` and `ArgoCdConnector`. A connector package sets it
+  on its own classes that serve an ingested catalog
+  ([connector-packages.md](connector-packages.md)).
+- **At ingest.** `IngestionPipelineService.ingest` refuses an API file
+  under the name of a class that does not accept ingested operations
+  (`assert_ingest_target_accepts` in `operations/_ingested_owner.py`):
+  the class registered for the `(product, version, impl_id)`, or the
+  hand-written class that serves the `(version, impl_id)`. It runs right
+  after the product check, before any file is read or row written, also
+  on a dry run. REST answers 422 and MCP `-32602`, both with the detail
+  `kind=ingested_ops_not_accepted`, the triple and `connector_class`. An
+  async ingest job fails with this error.
+- **At run time.** The ingest check cannot see every case: a file under
+  a new impl id gets a shim, but a target of the product can still
+  resolve to the hand-written class. So the dispatcher checks the class
+  it resolved (`_resolve_connector_instance`, and the class the catalog
+  guard picked). When the class does not accept ingested operations, the
+  call answers `ingested_ops_not_accepted`: before it waits for approval
+  (`_handle_needs_approval`), when an approved call runs, and in
+  `preview_operation`. Nothing reaches the vendor. A refused call writes
+  one `policy_decision` audit row with `result_status` `denied` and the
+  code under `payload["error"]`; a refused preview writes none.
+
+Tests: `tests/test_operations_ingested_ops_owner.py`.
+
 #### Applying corrected floors to existing rows
 
 Deploying a corrected connector floor or catalog safety overlay does not rewrite rows that were already
@@ -781,91 +869,9 @@ posture to existing `endpoint_descriptor` rows. That re-ingest is the
 operator action that performs the monotonic existing-row update; it does not
 change the floor mechanism or lower an already stricter row.
 
-`vmware-rest-9.0` has the following `dangerous` +
-`requires_approval=True` floor. It accepts every mutating HTTP verb so a future
-vendor spelling cannot bypass the contract; its current vCenter routes use the
-listed methods.
-
-| Family | Disposition |
-|---|---|
-| `POST` / `PUT` / `PATCH` / `DELETE` `/vcenter/vm/{vm}/hardware/**` | Promoted: device, boot, CPU, memory, and adapter changes alter a VM's hardware or L2 attachment. |
-| `POST` `/vcenter/vm` | Promoted: matches the governed `vmware.composite.vm.create` posture. |
-| `DELETE` `/vcenter/vm/{vm}` | Promoted: matches the governed VM-destroy posture. |
-| mutating `/vcenter/vm/{vm}/power` and `/power/**` | Promoted: matches the governed VM-power posture. |
-| VM reads and non-VMware connectors | Unchanged: no connector floor applies. |
-
-The same floor puts the vCenter **tagging removals** in the `destructive`
-tier with `requires_approval=True` (#3827), on the 8.0 and 9.0 catalogs and
-with or without the `/api` mount in the path:
-
-| Op | Why destructive | Preview lists |
-|---|---|---|
-| `DELETE` `/cis/tagging/category/{id}` | Removes every tag in the category and detaches them from every object. | The category, its tags, and the objects each tag is attached to. |
-| `DELETE` `/cis/tagging/tag/{id}` | Detaches the tag from every object. | The tag and its attached objects. |
-| `POST` `/cis/tagging/tag-association[/{id}]?action=detach*` (three actions) | Drops the association that governance (for example storage policy tags) relies on. | The tag and the objects named in the request; marked as reversible by attaching the tag again. |
-
-`destructive` means: every seat waits for a second person; a standing
-service-account grant can never satisfy the op (refused at grant creation
-and again at dispatch); and the caller must present a `preview_hash` from
-`preview_operation` so the park carries the blast radius above. The
-builders in `connectors/vmware_rest/tagging_delete_preview.py` are
-registered under every op_id spelling (`{categoryId}` / `{category_id}`,
-`{tagId}` / `{tag_id}`, with and without `/api`), because the vendor spec
-and an appliance-served spec spell the path parameter differently.
-A stored row can also spell a tag detach without the path parameter
-(`POST /api/cis/tagging/tag-association?action=detach`, the op_id the
-issue observed on a live connector); that spelling is registered too, and
-the builder takes the tag id from the request body.
-
-The builders follow three rules, because a detach request names tag ids
-in its body and the preview reads run before anyone approves:
-
-- Every id that enters a read path is escaped as one path segment, the
-  same way the dispatcher renders the write itself. A `..` traversal
-  segment, plain or percent-encoded, makes the builder raise, so the
-  removal is refused before it waits for approval and the refusal names
-  the reason.
-- Child lists are complete. The block carries `children_count`, the
-  exact number. Only the per-child detail reads (tag name, attached
-  objects) stop at 50 children; a child past that cap is listed by id
-  with `detail_omitted: true`.
-- A tag's attached-object list stops at 50 entries, next to the exact
-  `attached_object_count`; a cut list carries `attached_objects_omitted`.
-  When that list is the children of a tag delete, the block also carries
-  `children_omitted` and `children_full_list_op`, the read-only op that
-  lists every attached object.
-
-`test_connectors_vmware_rest_tagging_delete_dispatch.py` proves the
-dispatch contract: refusal without a bound preview, the park with the
-blast radius, a second operator's approval running the delete once, a
-service account's live grant never running a detach, the escaping and
-traversal refusal for body-supplied ids, and the complete lists above the
-detail cap.
-
-The same floor puts the **content-library item delete**
-(`DELETE /content/library/item/{id}`) in the `destructive` tier with
-`requires_approval=True` (#4058), on the 8.0 and 9.0 catalogs and with or
-without the `/api` mount. The item and its files cannot be brought back,
-like a deleted VM.
-
-The preview builder in `connectors/vmware_rest/library_item_delete_preview.py`
-is registered under every op_id spelling (`{libraryItemId}` /
-`{library_item_id}`, with and without `/api`). It reuses the read-only
-planner of the governed `vmware.composite.content_library.item.delete`, so
-the approver sees the item, its library, its files, and any VM that mounts
-it. Two rules:
-
-- The id must be a content-library id (a UUID). Any other id makes the
-  builder raise, so the delete is refused before it waits for approval.
-- The plain delete does not apply the composite's refusals (an item in a
-  subscribed library, an item a VM still mounts). When the composite would
-  refuse, the block carries a `warning` that names the composite, so the
-  approver can reject the plain delete and use the composite instead.
-
-`test_connectors_vmware_rest_composites_library_delete.py` covers the
-builder; `test_operations_ingest_delete_approval.py` covers the floor. Rows
-stored by an earlier ingest keep their old posture until the next ingest;
-`meho connector review` lists them as needing correction.
+The VMware connector floors (VM hardware, power, tagging removals, the
+content-library item delete) and their preview builders ship with the
+VMware connector package.
 
 T2 owns the rest of the ORM columns: `tenant_id`, `source_kind`
 (always `'ingested'`), `product`, `version`, `impl_id`, `embedding`,
@@ -954,7 +960,7 @@ overwrote only that tenant's descriptor rows, so it filters
 `Sensor.tenant_id` to match — other tenants' sensors resolve their
 own or the built-in rows (the tenant row is authoritative, see
 [Tenant connector row is authoritative](#tenant-connector-row-is-authoritative-3870)) and
-listing them would leak foreign sensor identities. Only a built-in /
+listing them would show other tenants' sensor identities. Only a built-in /
 global ingest (`tenant_id IS NULL`) is deliberately unfiltered,
 since the built-in rows serve every tenant's Sensors. One structlog
 warning `ingest_safety_class_changed` fires per change (keyed with
@@ -1013,9 +1019,12 @@ Two operator-facing surfaces flag an unreplaced shim:
 `GenericRestConnector` subclass — that a reviewed declarative
 `ExecutionProfile` plugs into to make an ingested REST connector
 dispatchable (Initiative #1965; the profile schema/machinery land in
-T3–T7). T1 ships the class + the classification only; its `auth_headers`
-/ `fingerprint` / `probe` / `execute` raise `NotImplementedError` until
-the profile machinery is wired.
+T3–T7). `ProfiledRestConnector` runs calls from its attached profile. Its login
+and request code raises `NotImplementedError` only when no profile is
+attached, or when the target asks for an auth model other than a shared
+service account. Its `execute` always raises `NotImplementedError`: like
+every typed connector's `execute`, it is an unused shim, because an
+ingested operation runs through the dispatcher from its stored row.
 
 The gate that makes this possible is the **tri-state dispatchability
 classifier** that replaces the binary `issubclass(GenericRestConnector)`
@@ -1058,19 +1067,22 @@ class-agnostic, so it still rejects a divergent profiled registration.
 
 Stamping an `ExecutionProfile` makes a connector **dispatchable** but must
 never **auto-enable** dispatch — that property is security-load-bearing.
-`ReviewService.record_profile_stamp(connector_id, *, tenant_id,
-connector_class)` (`ingest/service.py`) is the stamp seam:
+`ReviewService.record_login_setup(connector_id, *, tenant_id,
+connector_class)` (`ingest/service.py`) is the stamp seam;
+`record_profile_stamp` is a thin wrapper that returns `True` when the
+scope's calls use the new class:
 
 - It registers the `ProfiledRestConnector` (carrying the vetted profile)
-  under the connector's `(product, version, impl_id)` v2 key, making it
-  the resolved class for dispatch.
+  for the connector's `(product, version, impl_id)` key in the table of
+  its scope (see "Login setups are kept per tenant" below), making it the
+  resolved class for dispatch in that scope.
 - It does **not** touch any op's `is_enabled` or any group's
   `review_status`. Every ingested op stays `is_enabled=False` /
   `review_status='staged'` exactly as ingested.
 - It writes one `meho_connector_profile_stamp` (`OP_PROFILE_STAMP`) audit
-  row on the **first** stamp; a re-stamp of an already-registered triple
-  is idempotent (returns `False`, no duplicate row). Passing a non-profiled
-  class (`shim_kind != "profiled"`) raises `TypeError`.
+  row when the outcome is `registered` or `replaced`; a stamp of the same
+  login setup again is `unchanged` (no duplicate row). Passing a
+  non-profiled class (`shim_kind != "profiled"`) raises `TypeError`.
 
 The interlock that blocks dispatch is the same one that blocks a staged
 bare-shim op: `lookup_descriptor` (`operations/_lookup.py`) hard-filters
@@ -1106,14 +1118,13 @@ resolvable for every profile-backed row, with dispatch still behind the
 per-op review gate above (stamping never enables an op).
 
 The path is idempotent and gated by construction: a `(product, version,
-impl_id)` triple already served by a hand-coded class (vmware's
-`VmwareRestConnector`, sddc's `SddcManagerConnector`) — or an already-
-stamped profiled class — no-ops (logged at debug, not an error), because
-`record_profile_stamp` refuses to overwrite an occupied triple. The
+impl_id)` triple already served by a hand-coded class — or an already-
+stamped profiled class with the same profile — no-ops (logged at debug,
+not an error). A key of a shipped profile is never replaced. The
 synthesised class's triple is derived from the connector_id
 (`parse_connector_id`), not the catalog's raw `product`, so it agrees with
 the registry key `record_profile_stamp` lands it under even when the raw
-product does not round-trip (the `_fixture` mechanism row parses to
+product does not round-trip (a product `_fixture` parses to
 `fixture`). A malformed profile has already crashed the lifespan at
 `validate_shipped_artifacts()`; the stamp path re-parses with the same
 model, so it stays fail-closed as a second line of defence.
@@ -1260,6 +1271,18 @@ upgrade and a new ingest of the API description.
   `requires_approval=false` (see below). A destructive operation always
   requires approval.
 
+A write step of a multi-step operation uses the override rows of its
+operation the same way, at the step gate and in the step preview
+(`apply_step_policy`, see
+[policy-classification.md](policy-classification.md)). There an override
+only makes the step stricter: one with `requires_approval=false` leaves
+the step's own approval flag as it is.
+
+With the `POLICY_CLASSIFICATION` switch on, a classification entry for the
+connector, group or operation can raise the level further or add a wait,
+after the overrides and before the floors; see
+[policy-classification.md](policy-classification.md).
+
 `lookup_descriptor` (dispatch, preview, checks, gateway mint, governed
 sub-operations, service grants), the operation contract,
 `search_operations` hits, `describe_descriptor` (`GET
@@ -1274,6 +1297,15 @@ review payload also carries `classified_safety_level` /
 
 **Edit rules** (`apply_policy_edit`, called by `ReviewService.edit_op`):
 
+A reason never holds a secret. Before anything else, `apply_policy_edit` and
+`remove_override` check the reason with `reason_refusal`
+(`operations/change_reason.py`, which uses `contains_secret` from the
+settings schema). A reason that looks like a secret raises
+`OpPolicyEditError` with code `reason_looks_like_secret`: REST answers 400,
+MCP answers invalid params, and the console shows the refusal. MEHO writes
+nothing, and no audit row, answer or log line holds the reason. The check
+is in the service, so every way in gets it.
+
 | Edit | Who | Scope | Result |
 |---|---|---|---|
 | raise the risk level (any of the four levels) | tenant admin | own tenant | override; `destructive` also requires approval |
@@ -1285,6 +1317,19 @@ review payload also carries `classified_safety_level` /
 | `requires_approval=false` where the classification requires it | platform admin, with a non-empty `reason` and a person present | whole install (built-in) or the row's tenant | override `false`; listed in the reduced-approval report |
 | `requires_approval=false` on a destructive operation | anyone | - | always refused, `approval_off_destructive` |
 | `requires_approval=false` on an operation with a caller-address parameter | anyone | - | always refused, `approval_off_caller_address` |
+| `requires_approval=false` on an operation registered as a change of rights (`register_rights_change_op`, `register_grant_op`) | anyone | - | always refused, `approval_off_rights_change`; an older override row with approval off does not count either |
+
+For an operation that a connector marked with `declare_per_call_approval`,
+the edit "approval off" also ends the per-call wait. After it, a person in the
+web console runs a `caution` operation at once, and a `dangerous` operation
+still waits because of its risk level. A standing grant or a run approval still
+does not cover the operation. The edit is refused for a destructive operation
+(`approval_off_destructive`), for an operation with a caller-address parameter
+(`approval_off_caller_address`), and for a change of rights
+(`approval_off_rights_change`).
+An operation that writes or makes a credential, for example `harbor.robot.create`
+or `pfsense.openvpn.user.create`, keeps its approval: the edit does not end its
+wait.
 
 **Every edit that ends approval passes the same checks.** The rule looks
 at the result, not at the field in the request. When the effective
@@ -1389,10 +1434,38 @@ is really off, so an exception that a later raise to `destructive` made
 void drops out. A later edit that does not touch approval keeps the
 reason, author and time of an approval exception.
 
-**Upgrade.** Before this change an edit wrote the descriptor row, so it
-was lost at the next start (typed) or re-ingest (ingested). Existing
+**Upgrade.** An edit made with an older release wrote the descriptor row,
+so it is lost at the next start (typed) or re-ingest (ingested). Existing
 stricter edits on rows stay until then; re-apply them once with
 `edit-op` to make them stick.
+
+### What survives a start for a typed operation (#5321)
+
+Typed and composite operations are registered from code at every start
+(`operations/typed_register.py`). What happens to each field:
+
+| Field | After a start |
+|---|---|
+| `summary`, `description`, `tags`, schemas, `handler_ref`, group | Written from code. A change in code reaches the database. |
+| `safety_level`, `requires_approval` | Only move up on the row. An admin's choice is an override (see above). |
+| `is_enabled` | Kept. |
+| `custom_description`, `llm_instructions` | Kept when an admin edited them. Otherwise written from code. |
+
+An admin edit (`ReviewService.edit_op`) of `custom_description` or
+`llm_instructions` adds the field name to the row's
+`endpoint_descriptor.admin_edited_fields` (migration `0165`, a JSON list;
+NULL means no edit). At the next start the registration keeps the stored
+value of each listed field and does not write the value from code. The
+embedding text is built from the kept description, so search still finds
+the operation by the admin's words. The edit itself also rebuilds the
+search vector at once. So a start with unchanged code, which keeps the
+saved vector, keeps a vector that matches the admin's words. Clearing
+`custom_description` also counts as an edit: the field stays empty.
+Ingested operations ignore the list: a new ingest writes them as before.
+
+**Upgrade.** An edit made before migration `0165` has no mark. The next
+start writes the value from code, so edit it once more to make it stick.
+
 ### Each tenant turns built-in operations on or off (#5029)
 
 A built-in operation row (`endpoint_descriptor.tenant_id IS NULL`) is
@@ -1436,7 +1509,8 @@ itself only. Other tenants keep the install default.
   install default stays the `edit-op` / `enable` / `disable` paths,
   which need `platform_admin` for a built-in row (#3616).
 - **Audit.** Every change writes one audit row with path
-  `meho_connector_tenant_setting` in the same transaction. The payload
+  `meho_connector_tenant_setting` and event class `config_change`
+  (#5864) in the same transaction. The payload
   names the connector, the target tenant, the op or group, and the new
   value. A write that changes nothing writes no row.
 - **Showing both values.** `GET /api/v1/connectors/{id}/tenant-settings`
@@ -1496,8 +1570,10 @@ builds the profile via `ingest/ingest_profile.py::build_ingest_execution_profile
 fingerprint/`delegate`-probe/`none`-pagination defaults, since a non-catalog
 ingest names no version endpoint). The register phase then skips the bare shim
 (`register_ingested_operations(register_shim=False)`) so the triple is free, and
-`_stamp_profiled_connector` stamps the synthesised class through the same
-`record_profile_stamp` seam boot stamping uses. **Stamping never enables an
+`_stamp_profiled_connector` stamps the synthesised class through
+`record_ingested_login_setup`, which uses the same placement rules as the
+`record_login_setup` seam boot stamping uses, in the ingest's scope. The
+answer's `ingestion.login_setup` says what happened (see below). **Stamping never enables an
 op** — the `review_status='staged'` gate (#1971) stays the interlock, so the
 connector lands dispatchable-but-unreviewed (`kind="profiled-but-unreviewed"`)
 and the operator clears the gate per-op via the normal review/enable flow.
@@ -1508,37 +1584,94 @@ connector table in `connectors/registry.py` lives in memory. Before #5016 a
 restart dropped the stamped class: the ops stayed enabled, but every call
 failed with `no_connector` and the list showed `ingested-shim`. Now:
 
-* `_stamp_profiled_connector` first saves the choice through
+* `_stamp_profiled_connector` saves the choice through
+  `ReviewService.record_ingested_login_setup` and
   `ingest/ingest_auth_store.py::save_ingest_auth_profile` into the
-  `ingested_auth_profile` table (migration `0121`). One row per
+  `ingested_auth_profile` table (migration `0121`), in the same
+  transaction as the audit row. One row per
   `(tenant_id, product, version, impl_id)`. It holds the scheme name and the
   secret field **names** only, never values. A re-ingest with a login type
   replaces the row.
 * At start, `main.py` calls `restore_ingested_profiled_connectors()` right
   after the catalog stamp. It rebuilds the profile with
   `build_ingest_execution_profile` and stamps it through the same
-  `record_profile_stamp` step (audit sub `system:ingested-profile-restore`).
-  A key that already has a class is skipped, so a shipped profile or a
-  hand-written class keeps its key. A row that no longer builds a valid
-  profile is logged (`ingested_profile_restore_skipped`) and skipped.
+  `record_login_setup` step (audit sub `system:ingested-profile-restore`),
+  into the table of the row's own scope. A scope that already holds the
+  row's login type is skipped. A shipped profile or a hand-written class
+  keeps its key. A row that does not build a valid profile is logged
+  (`ingested_profile_restore_skipped`) and skipped.
 * A replica that was already running when another replica took the ingest
   catches up on the first call: before the dispatcher resolves the connector
   for an ingested op, it runs the same restore for the rows of the target's
-  product and builds any class it does not have yet. It does this before
+  product (the built-in rows and the rows of the target's tenant) and
+  builds any class it does not have yet. A scope whose saved login type
+  differs from the class in memory gets the saved one, with an audit row. It does this before
   the resolver runs, not only on a miss, so a replica that already holds
   another connector for the same product also loads the new one when the
   target prefers it (`preferred_impl_id`). A row whose key already has a
   class is skipped, so the read is one small query per call. Until the
   first call that replica's `meho connector list` still shows the old kind.
 * A connector delete removes the row, so the class does not come back.
+  After the commit it also removes the scope's class from memory: a
+  tenant's class from that tenant's table only.
   This also holds for a connector that has no operation rows (an API file
   with no paths, ingested with a login type): the delete removes the saved
   row and answers 204, instead of 404 for "nothing to delete".
 * Restoring never enables an op, lowers a risk level, or removes an
   approval; the review gate stays the interlock.
 
-A connector ingested before this change has no saved row. Ingest it once
+A connector ingested with an older release has no saved row. Ingest it once
 more with the same `--auth-scheme` to save it.
+
+### Login setups are kept per tenant
+
+A login setup is the `ProfiledRestConnector` class built from a login type.
+`ingest/login_setup.py::place_login_setup` decides where it goes:
+
+* **Built-in scope** (`tenant_id=None`): the shared v2 table
+  (`connectors/registry.py`), so it applies to every tenant. A bare
+  stand-in on the key is replaced by it.
+* **Tenant scope**: the tenant's own table
+  (`registry.set_tenant_connector`, keyed on `(tenant_id, product, version,
+  impl_id)`), so it applies only to that tenant's calls. When the shared key
+  is free, a bare stand-in goes there, so target checks still know the
+  product and implementation; the stand-in cannot call the vendor.
+* The resolver reads the table as the target's tenant sees it
+  (`registry.connectors_for_tenant(target.tenant_id)`): the tenant's class
+  takes a key that is free or holds only a bare stand-in. A hand-written
+  class or a built-in login setup keeps its key for every tenant. Another
+  tenant's class is never a candidate.
+* A second login setup for the same scope and key replaces the first when
+  it differs. The `meho_connector_profile_stamp` audit row then has
+  `replaced: true` and names both login types (`previous_auth_scheme`,
+  `previous_secret_fields`, `auth_scheme`, `secret_fields`; field names
+  only). Every stamp row also names its scope (`tenant_scope`).
+* An ingest decides `registered`, `replaced` or `unchanged` from the
+  scope's saved login type, not from the memory of the replica that takes
+  the ingest (`ReviewService.record_ingested_login_setup`). It locks the
+  saved row, writes the new login type and the audit row with the old one
+  in one transaction, and commits. Only then do the scope's calls use the
+  new class. So a replica that holds an old class, or none, still reports
+  and audits the change against the saved choice. When the saved row
+  already holds the same login type but the replica's table does not
+  hold that class (for example, the row was saved while a built-in login
+  setup served the key, and that connector was deleted since), the answer
+  is `registered` or `replaced` from the table, with an audit row. So a
+  class never goes into the table without one.
+* Every stamp commits its audit row before the class is put into the
+  table. A failed audit write changes nothing in memory, and a retry does
+  the whole step again.
+* The ingest answer has `ingestion.login_setup` (`IngestionResultModel`):
+  `registered`, `replaced`, `unchanged`, `served_by_connector_code` (a
+  hand-written class serves the key) or `served_by_builtin_login_setup` (a
+  shipped or built-in login setup serves it). With the last two the login
+  type is saved but not used. `null` for an ingest without a login type.
+  The CLI prints it as `login_setup:` with a short note.
+* A connector delete in one tenant removes only that tenant's class. The
+  list, review and enable-time probes (`resolve_authoring_kind`,
+  `resolved_profiled_connector_class`, `resolved_auto_shim_class`) read the
+  connector's own scope, so a tenant's connector with its own login setup
+  shows as `profiled`.
 
 ### Authoring-mode `kind` on the list / review surfaces (G0.28-T6 #1979)
 
@@ -1628,6 +1761,24 @@ rows. Three branches:
   signal. A genuinely novel `(product, version)` triple is
   unchanged by #1753.
 
+**Several versions under one name (#4728).** Only classes written by hand
+count in this check. A class made by an earlier ingest (the bare auto-shim,
+or the profiled class made when `--auth-scheme` is set; both are made in
+`connector_registration.py`) covers only the label it was made for, so
+`_find_class_covering_version()` skips it. So `networker-rest` 19.14 followed
+by `networker-rest` 19.12 works and makes `networker-rest-19.12`, the same
+way `vmware-rest-8.0` and `vmware-rest-9.0` coexist. A label outside the
+range of a hand-written class is still refused. The 422 `detail` is an
+object with `kind` (`uncovered_version_label`) and `message`; the CLI
+prints both.
+
+**Names that end in digits (#4728).** `IngestionPipelineService.ingest`
+refuses an `impl_id` that has a dash followed by a digit (for example
+`networker-rest-1912`) with `ImplIdEndsInDigitsError` (REST 422, MCP
+`-32602`, `kind` `impl_id_ends_in_digits`). The connector id
+`<impl_id>-<version>` is split at the first dash followed by a digit, so
+such a name would turn `1912-19.12` into the version.
+
 Called from `register_ingested_operations` (real path) and from
 `IngestionPipelineService._run_dry_run` (dry-run path) so an
 operator's `dry_run=True` validation sees the same 422 the real
@@ -1709,7 +1860,7 @@ these rows the catalog declares a compatibility range
 resolver in `api/v1/connectors_ingest.py` passes it through to
 `IngestionPipelineService.ingest(spec_info_versions_compatible=...)`,
 which forwards it to `_validate_spec_versions`. Per-spec
-classification then bypasses the verbatim/major-band check for any
+classification then skips the verbatim/major-band check for any
 spec whose `info.version` matches a pattern in the range, emitting
 `connector_ingest_version_label_decoupled` so the audit trail still
 records the decision. See
@@ -1721,9 +1872,8 @@ for the field definition and pattern syntax.
 an optional body field (`meho connector ingest
 --spec-info-versions-compatible <band>`, repeatable or comma-separated)
 so a self-versioning vendor spec ingests on the manual path too — no
-catalog row required. The motivating case
-(claude-rdc-hetzner-dc#1136): the version-stable vRLI `/api/v2`
-surface reports `info.version="v2"` while the seeded `VcfLogsConnector`
+catalog row required. The motivating case: a version-stable vendor
+`/api/v2` surface reports `info.version="v2"` while the connector
 label is `9.0`; ingesting under `--version 9.0
 --spec-info-versions-compatible 2.x` decouples the cross-check (`v2`
 normalizes to `2`, inside the `2.x` → `>=2,<3` band) while the
@@ -1766,7 +1916,7 @@ through `_spec_error_http_exception` (in
 `HTTPException(400, detail=<builder dict>)` — the same envelopes on
 the `detail` key; the 422-mapped siblings (`VersionMismatchError`,
 `UncoveredVersionLabel`, `UpstreamNotSpecError`) keep their earlier
-per-class `except` arms. The eight siblings and their builders:
+per-class `except` arms. The nine siblings and their builders:
 
 * `build_version_mismatch_detail(exc)` — `VersionMismatchError`.
   REST embeds the returned dict in the
@@ -1782,7 +1932,9 @@ per-class `except` arms. The eight siblings and their builders:
   explicit MCP path). Names the upstream URL and the detected
   `content_type` that wasn't a spec (e.g. an HTML login page).
 * `build_unsupported_spec_detail(exc)` — `UnsupportedSpecError`
-  (wrong OpenAPI flavour / unsupported dialect).
+  (wrong OpenAPI flavour / unsupported dialect, or a file whose paths
+  look like Kubernetes paths without the usual start; see
+  "Short Kubernetes paths" under `parse_openapi`).
 * `build_invalid_spec_detail(exc)` — `InvalidSpecError`
   (structurally invalid root document).
 * `build_invalid_schema_detail(exc)` — `InvalidSchemaError`
@@ -1795,8 +1947,10 @@ per-class `except` arms. The eight siblings and their builders:
   Surfaces `pass_name` (`propose_groups` / `assign_ops`) and
   deliberately omits the verbatim `raw_output` (debug-log material,
   not operator-facing).
+* `build_product_impl_id_mismatch_detail(exc)` — `ProductImplIdMismatch`
+  (the `product` does not match the first part of `impl_id`).
 
-The first two are the G0.9.1-T5 (#777) originals; the remaining six
+The first two are the G0.9.1-T5 (#777) originals; the remaining seven
 complete the pattern in #1534. Pre-#1534 the MCP path caught only
 `VersionMismatchError` / `UncoveredVersionLabel` — the other six
 fell through to the dispatcher's generic `except Exception` arm in
@@ -1826,7 +1980,7 @@ The op-count rollup counts every `source_kind` (`ingested`,
 `typed`, `composite`) — the visibility driver is the paired groups
 query, which has never filtered on `source_kind`. The earlier
 filter that excluded typed/composite rows from the count (G0.7-era
-artefact) was the cause of Signal #4 in the 2026-05-20 RDC dogfood:
+artefact) was the cause of the fourth finding of the 2026-05-20 dogfood run:
 typed connectors surfaced with `group_count > 0` but
 `operation_count: 0`, the asymmetry between the two paired queries.
 The renamer "list_*ingested*_connectors" is now misleading and is a
@@ -1887,13 +2041,10 @@ two shapes:
   registered with `product != impl_id.split("-")[0]` whose
   `connector_id` parses to a different `(version, impl_id)` than
   the registry advertises is dropped (impossible to recover from
-  inside the listing). The SDDC case — registry
-  `product="sddc-manager"`, parser derives `product="sddc"` — is
-  *not* dropped because `(version, impl_id)` survives the round-
-  trip and `SDDC_PRODUCT="sddc"` already writes DB rows the
-  dispatcher reaches via the parsed product; the listing emits
-  `product="sddc"` (parser-derived) so the wire shape is
-  consistent with what the dispatcher will derive.
+  inside the listing). An entry whose `(version, impl_id)` survives
+  the round trip is *not* dropped; the listing emits the
+  parser-derived product, so the wire shape matches what the
+  dispatcher will derive.
 
 Regression test:
 `tests/test_api_v1_connectors_ingest.py::test_list_every_connector_id_round_trips_through_dispatcher`
@@ -1903,9 +2054,9 @@ row and a class-side-only opless connector.
 #### `next_step` workflow-completion hint (G0.13-T3 / #1133, G0.18-T8 / #1361)
 
 `state="registered"` rows carry a `next_step: NextStep` object that
-points at the verb that closes the workflow gap surfaced by the
-v0.6.0 RDC dogfood (signal 11: half-registered connectors fail
-lookup with no in-product hint about what verb closes the workflow).
+points at the verb that finishes the workflow. Without it, a
+half-registered connector fails lookup with no hint about what to run
+next.
 `state="ingested"` rows set `next_step` to `null` because the
 dispatcher already resolves operations against them — there is no
 operator action remaining.
@@ -1914,8 +2065,8 @@ The hint comes from `_next_step_for_registered` in `list_connectors.py`.
 It consults the connector-spec catalog (`ingest/catalog.py`, #743) and
 branches on the catalog entry's declarative
 `catalog_ingest: "supported" | "spec-only"` field (default
-`"supported"`; the VCF-family rows opt into `"spec-only"` —
-G0.18-T8 / #1361, RDC #789 N8). Three branches:
+`"supported"`; a row whose spec MEHO cannot fetch opts into
+`"spec-only"`). Three branches:
 
 * **Catalog hit, `catalog_ingest="supported"`** — verb points at
   `meho connector ingest --catalog <product>/<version>`. Rationale
@@ -1930,17 +2081,18 @@ G0.18-T8 / #1361, RDC #789 N8). Three branches:
   is HTML-portal or fqdn-templated, so a `--catalog` POST would
   422 on the route's `catalog_entry_upstream_not_spec` /
   `catalog_entry_templated_upstream` branches — the operator must
-  fetch the raw OpenAPI spec from the appliance themselves. The
-  three VCF-family rows (`vmware/9.0`, `sddc-manager/9.0`, `nsx/4.2`)
-  ride this branch; the previous "spec available in catalog; run
-  ingest" hint over-promised for all three. The triple matches what
+  fetch the raw OpenAPI spec from the appliance themselves. In this
+  repository the meho-automation add-on row (`mehoauto/0.1.0`) rides
+  this branch: MEHO ships no spec for it, so the operator gives the
+  spec file with `--spec`. Rows that a connector package brings can
+  use it too. The triple matches what
   the operator would have used after a successful `--catalog`
   resolve, so the verb still copies-and-runs once the operator
   sources the spec URI.
 * **Catalog miss** — verb points at `meho connector ingest --product
   <p> --version <v> --impl <i> --spec <upstream-openapi-uri>` where
   `<p>` is the **registry** product (the spelling the connector class
-  registers under, e.g. `sddc`). Rationale calls out the missing catalog
+  registers under). Rationale calls out the missing catalog
   entry so the operator knows they need to source the OpenAPI spec
   themselves. Manual mode is the same path G0.7-T5 already supports for
   one-off / not-yet-curated specs (see `ingest.go`'s mode dispatch). The
@@ -1948,23 +2100,19 @@ G0.18-T8 / #1361, RDC #789 N8). Three branches:
   keys two safety steps on the supplied `--product` —
   `check_version_covered_by_registered_class` (the version-coverage
   pre-flight) and `ensure_connector_class_registered` — so it must find
-  the real `SddcManagerConnector`. Post-#1814 the registry product
-  *equals* the parser-derived product (the family was realigned to short,
-  dispatch-canonical tokens), so the emitted `--product` round-trips its
-  connector_id and the ingest is dispatchable directly — no register-time
-  reconciliation. (Before #1814 the registry product was a long token
-  like `sddc-manager` while rows reconciled down to `sddc`; #1817 retired
-  that bridge once the family realigned. A divergent `--product` is now
-  rejected at the ingest boundary with a `422`; see "Product identity at
-  the ingest boundary" below.)
+  the registered connector class. The registry product *equals* the
+  parser-derived product, so the emitted `--product` round-trips its
+  connector_id and the ingest is dispatchable directly. A divergent
+  `--product` is refused with a `422`; see "Product identity at the
+  ingest boundary" below.
 
 The **catalog lookup** uses the **registry's** `(product, version)`.
-Post-#1814 that equals the parser-derived product for every connector
-(the catalog stores `product="sddc"` and the listing emits `"sddc"`),
-so `--catalog sddc/9.0` resolves cleanly and the operator's ingest
-matches the registered class and dispatches without any reconciliation.
+That equals the parser-derived product for every connector, so
+`--catalog <product>/<version>` resolves cleanly and the operator's
+ingest matches the registered class and dispatches without any
+reconciliation.
 
-#### Product identity at the ingest boundary (claude-rdc-hetzner-dc#1136, Initiative #1810)
+#### Product identity at the ingest boundary
 
 The dispatch/query surface derives the product from the connector_id
 (`parse_connector_id("sddc-rest-9.0") -> "sddc"`), so the only product
@@ -1983,14 +2131,15 @@ That divergence is now **closed at the source**, not bridged:
 - #1798 realigned vRLI and #1814 (Initiative #1810) realigned the other
   five so every connector registers under its short, dispatch-canonical
   product directly.
-- #1816 promoted `register_connector_v2`'s product↔impl_id round-trip
-  check to a hard-fail, so a connector can no longer register under a
-  divergent product at all.
-- #1817 added a round-trip guard at the ingest route boundary
-  (`_assert_product_round_trips` in `api/v1/connectors_ingest.py`) that
-  rejects a supplied product not equal to the connector_id's
-  parser-derived product with a `422 product_impl_id_mismatch`, before
-  any spec is fetched or row written. With divergent ingests rejected
+- `register_connector_v2`'s product↔impl_id round-trip check is a
+  hard-fail, so a connector cannot register under a divergent product.
+- A round-trip check in the service layer,
+  `IngestionPipelineService._assert_product_round_trips` in
+  `operations/ingest/pipeline.py`, refuses a product that is not the
+  product the connector_id parses to, before any spec is fetched or any
+  row is written. Every ingest goes through it: REST, MCP and CLI. A
+  sync ingest gets `422 product_impl_id_mismatch`; an async ingest ends
+  as a failed job with this error. With divergent ingests rejected
   up front, the old register-time row reconciliation
   (`_reconciled_row_product` / `dispatch_product`) became dead and was
   retired: `register_ingested_operations` now persists rows under the
@@ -2037,7 +2186,7 @@ divergence above took:
 
 - **Cleanup, one-time.** Migration
   `0075_reap_epoch_versioned_connector_registrations` deletes the
-  epoch-versioned rows that leaked in before the guard, from
+  epoch-versioned rows that landed before the guard, from
   `endpoint_descriptor` (guarded on `source_kind = 'ingested'`) and
   `operation_group`. Unlike the `0049` / `0052` twin-retire migrations it
   is **tenant-scope-inclusive** — the epoch debris is a consumer-side
@@ -2045,16 +2194,15 @@ divergence above took:
   PG POSIX regex, SQLite `length` + `NOT GLOB`), not a product/impl_id
   allowlist. `downgrade()` is a documented no-op.
 
-The epoch can ride either coordinate — the #3061 follow-up
-----------------------------------------------------------
+##### The epoch can also sit in the impl_id
 
 `0075` and `_reject_epoch_version` both key on the **`version`** column,
-but the rows actually accreting on the lab carried the epoch in the
+but the rows that kept growing on a test install carried the epoch in the
 **`impl_id`** tail with a *legitimate* `version="9.0"`:
 `impl_id="fleet-rest-probe-<epoch>"`, rendering
 `connector_id="fleet-rest-probe-<epoch>-9.0"`. `"9.0"` is not an epoch, so
-the version-keyed reap matched nothing and a v0.29.0 lab deploy still
-returned 9 such rows post-`0075`. #3061 closes the sibling shape with the
+the version-keyed reap matched nothing and a v0.29.0 test install still
+returned 9 such rows after `0075`. A second pair closes the sibling shape with the
 same prevention-plus-cleanup pair, keyed on `impl_id` instead:
 
 - **Prevention.** `IngestRequest._reject_probe_epoch_impl_id` rejects an
@@ -2065,17 +2213,16 @@ same prevention-plus-cleanup pair, keyed on `impl_id` instead:
   (`net-probe` / `nsx-rest-probe` / `fleet-rest-probe` — bare `-probe`, no
   epoch) and every real impl_id (`fleet-rest` / `vmware-rest` / `vcd`).
 - **Cleanup.** Migration `0088_reap_probe_epoch_impl_id_registrations`
-  reaps the leaked rows keyed on the `impl_id` tail (PG `impl_id ~
-  '-probe-[0-9]{9,}$'`, SQLite `GLOB` + `NOT GLOB '*[^0-9]'`), same
+  removes those rows, keyed on the `impl_id` tail (PG `impl_id ~
+  '-probe-[0-9]{9,}$'`, SQLite `GLOB '*-probe-'` + nine digits + `'*'`
+  and `NOT GLOB '*-probe-*[^0-9]*'`), same
   `source_kind='ingested'` guard, tenant-inclusive, no-op `downgrade()`.
   It complements `0075` — the two predicates target disjoint row sets.
 
-The producer that mints the per-run epoch is the fingerprint/probe glue on
-the **consumer** side (a different repo, `claude-rdc-hetzner-dc`), not this
-backplane — the fleet connector's `fingerprint`/`probe` path returns a
-`FingerprintResult` and registers no epoch impl_id — so the ingest-boundary
-guard is the backplane's durable defence; the consumer separately switches
-to a stable impl_id (as `net-probe` does).
+The per-run epoch comes from probe code on the consumer side, not from
+this backplane. The check at the ingest boundary is the backplane's
+lasting guard. The consumer moves to a stable impl_id, as `net-probe`
+does.
 
 Regression coverage:
 `tests/test_api_v1_connectors_ingest.py::test_ingest_request_epoch_version_boundary`
@@ -2091,7 +2238,7 @@ symptom was mistaken for (documented semantics — `total` counts only
 rendered-group ops) in
 `tests/test_operations_ingest_review.py::test_review_counts_do_not_bleed_across_duplicate_scope_registrations`.
 
-#### Dispatchability postcondition on async jobs (claude-rdc-hetzner-dc#1136)
+#### Dispatchability postcondition on async jobs
 
 A background pipeline coroutine that returns without raising is **not**
 sufficient evidence the ingest succeeded: it can persist rows under a
@@ -2208,12 +2355,11 @@ path.
 
 Regression tests:
 `tests/test_api_v1_connectors_ingest.py::test_list_registered_row_carries_catalog_next_step_hint`
-(catalog-hit / `supported` branch incl. SDDC's registry-vs-parsed
-asymmetry),
+(catalog-hit / `supported` branch, tested with the Harbor row),
 `::test_list_registered_row_spec_only_catalog_entry_points_at_spec`
-(catalog-hit / `spec-only` branch — pins the explicit-quadruple
-`--spec` verb + the upstream-shape rationale for VCF-family rows;
-G0.18-T8 / #1361),
+(catalog-hit / `spec-only` branch, tested with the meho-automation
+add-on row: pins the explicit-quadruple `--spec` verb and its
+rationale),
 `::test_list_registered_row_without_catalog_entry_points_at_manual_mode`
 (catalog-miss branch), and
 `::test_list_ingested_row_omits_next_step_hint`
@@ -2265,25 +2411,27 @@ consume so the wire contract is defined once:
 ### REST routes (`api/v1/connectors_ingest.py`)
 
 The `/api/v1/connectors*` routes that wire the service layer to the
-operator-facing HTTP surface. RBAC: read paths (GET /, GET
-/{id}/review) require `operator` role minimum; write paths
-(`POST /ingest`, `PATCH /groups`, `PATCH /operations`, `POST
-/enable`, `POST /enable-reads`, `POST /disable`, `DELETE /{id}`)
-require `tenant_admin`. Tenant scoping derives from the JWT — there
-is no body / query parameter that can override the operator's tenant
-— with one deliberate exception: `POST /ingest` accepts an optional
-body `tenant_id` that selects the *write* scope (#2085; omitted /
-null = built-in / global, own tenant UUID = tenant-curated, any
-other UUID → 403 from the service-layer guard), so cross-tenant
-writes remain impossible.
+operator-facing HTTP surface. RBAC: read paths (`GET /`, `GET
+/catalog`, `GET /{id}/review`) require `operator` role minimum. All
+other routes require `tenant_admin`: `POST /ingest`, `GET
+/ingest/jobs/{job_id}`, `PATCH /groups`, `PATCH /operations`,
+`DELETE /{id}/operation-overrides/{op_id}`, `POST /enable`, `POST
+/enable-reads`, `POST /disable` and `DELETE /{id}`. Tenant scoping
+derives from the JWT — there is no body / query parameter that can
+override the operator's tenant — with one deliberate exception:
+`POST /ingest` accepts an optional body `tenant_id` that selects the
+*write* scope. Omitted or null means the built-in scope, which needs
+`platform_admin`. The operator's own tenant UUID means their tenant
+scope. Any other UUID gets a 403 from the service-layer guard, unless
+the caller has `platform_admin` (see "Platform-admin ingest into
+another tenant" below).
 
 Mutating an *existing* built-in (global, `tenant_id IS NULL`) row is
 a stricter case: `PATCH /groups`, `PATCH /operations`, `POST
 /enable`, `POST /enable-reads`, and `POST /disable` resolve the
 connector tenant-preferring (the operator's own tenant row wins;
-otherwise the built-in row — the #1135 global fall-back these write
-paths previously lacked, which made a built-in-only connector return
-404 on `/enable` to every tenant-scoped principal). Because a
+otherwise the built-in row, so a built-in-only connector is found
+instead of a 404). Because a
 built-in row is shared by every tenant, mutating it requires
 `platform_admin`, mirroring the doc-collection global-row seat
 (#3616): a `tenant_admin` without it gets a structured 403
@@ -2299,9 +2447,11 @@ operation whose HTTP `method` is `GET` or `HEAD`
 (`READ_HTTP_METHODS`), leaving every write-shaped verb
 (POST / PUT / PATCH / DELETE) and every typed / composite op
 (`method` NULL) default-deny — writes keep their per-op / composite
-curation by design (the governance boundary). The point is broad
-governed *read* coverage on big ingested surfaces (`vmware-rest-9.0`
-is 3000+ ops, mostly staged GETs) without a per-op death-march.
+curation by design (the governance boundary). A read whose path names
+licences stays off too: its answer carries licence keys (see "Ingested
+licence reads stay off" above). The point is broad governed *read*
+coverage on big ingested surfaces (thousands of ops, mostly GETs)
+without a per-op death-march.
 `EndpointDescriptor` carries no `op_class` column — the read/write
 taxonomy the MCP tool registry uses lives on `ToolDefinition`, not
 the descriptor row — so HTTP method *is* the per-row read-class
@@ -2427,7 +2577,7 @@ so they can never diverge on *which row* they act on. The resolver:
   - neither → 404 `ConnectorNotFoundError`.
 
 G0.13-T5 (#1135) first landed the fallback on the *read* route after
-the v0.6.0 RDC dogfood flagged that every global connector returned
+the v0.6.0 dogfood flagged that every global connector returned
 404 on review even though the listing surfaced them. G0.26-T1 (#1801)
 extended it to the write path and added the disambiguation after the
 v0.16.0 dogfood hit `POST /{id}/enable-reads` 404'ing on a label
@@ -2459,10 +2609,11 @@ the active factory via the `get_llm_client_factory` dependency — see
 [LLM-client wiring](#llm-client-wiring)
 for the operator-facing framing.
 
-### `parse_openapi(spec_path_or_uri, *, spec_source=None)` (`ingest/openapi.py`)
+### `parse_openapi(spec_path_or_uri, *, spec_source=None, content=None)` (`ingest/openapi.py`)
 
-The only public entry point for the full walk. Resolves the input
-(file path or `http(s)://` URL via `httpx`), sniffs YAML vs JSON via
+The only public entry point for the full walk. Gets the bytes from
+uploaded `content` (the CLI uploads `file://` and `docs:` sources), or
+fetches an `https://` URL with `httpx`. Sniffs YAML vs JSON via
 `detect_spec_format`, decodes, validates the OpenAPI version
 (3.0.x / 3.1.x), validates the document against the official OpenAPI
 metaschema (`_validate_openapi_structure`), and walks `paths`. Returns a
@@ -2527,6 +2678,48 @@ must be metaschema-valid or the backplane crashes on start — the guard
 that keeps a malformed shipped artifact from 500-ing the first ingest
 that touches it (Initiative #1966 boot-validation precedent).
 
+**Short Kubernetes paths.** Right after the server base is worked out,
+`_project_spec_bytes_to_protos` runs every check registered with
+`register_spec_path_refusal(check)`. A check gets each `paths` key that
+has at least one operation, with the relative server base in front. On
+the first refusal text the parser raises `UnsupportedSpecError` with that
+text, so the whole file is refused and nothing is stored. The dry run,
+the ingest and `validate_shipped_artifacts` all use this parser, so all
+three refuse the same file. The hook is modelled on
+`declare_credential_capable_match`.
+
+Today the Kubernetes connector registers one check
+(`connectors/kubernetes/short_paths.py`). It refuses a file when one of
+its paths looks like a Kubernetes path without `/api/v1` or
+`/apis/<group>/<version>`. MEHO reads a Kubernetes call by that start
+([connectors-kubernetes.md](connectors-kubernetes.md)), so it could not
+check these calls. A path with the start in front of the Kubernetes
+part is fine. A start after that part, for example in the rest of a
+pod's `proxy` path, does not count. The shapes, where `{x}` is one segment:
+
+* From any `/` of the path: `/namespaces/{x}/secrets` (with or without
+  `/{x}` after it, also with `/watch` in front), a pod's `exec`,
+  `attach`, `portforward` or `proxy`, and a ServiceAccount `token`.
+* Only at the start of the path, or after one leading `/v1`:
+  `/namespaces/{x}/<core plural>` (pods, services, configmaps, secrets,
+  serviceaccounts, persistentvolumeclaims, endpoints, events,
+  limitranges, resourcequotas, replicationcontrollers, podtemplates,
+  bindings), and `/<group>/<version>/namespaces/{x}/{x}` where the group
+  is `apps`, `batch`, `autoscaling`, `policy` or a name that ends in
+  `.k8s.io`.
+
+Not matched on purpose, so the API file of another product loads:
+cluster-wide paths such as `/nodes/{x}` (other APIs use them too), other
+plurals under `/namespaces/{x}/`, custom API groups, and the second shape
+when it does not start the path (for example
+`/api/namespaces/{x}/services` after a relative server base `/api`). The
+check reads only the path keys. The refusal text names up to three of the
+matched paths and says what to do: use the standard API file that the
+cluster serves, or write the start as a relative server address. There
+is no setting that turns it off.
+`tests/test_ingest_refuses_short_kubernetes_paths.py` also runs the check
+over every API file this repo ships.
+
 `read_spec_info_version(spec_path_or_uri)` is the companion helper
 the G0.9-T8 cross-check uses. It runs the same load / decode /
 version-gate steps but returns the spec's `info.version` string
@@ -2575,10 +2768,10 @@ fabricating a record. This is a spec-level table by design: a single
 spec fans out to hundreds of descriptor rows, so per-descriptor
 provenance columns would be the wrong shape.
 
-## Security: SSRF and local-file guard (G0.16-T8, #95)
+## Security: fetch address and local-file guard
 
 `_load_spec_bytes` (the fetch sink shared by `parse_openapi` and
-`read_spec_info_version`) enforces two invariants before any network
+`read_spec_info_version`) applies these rules before any network
 activity:
 
 1. **Scheme allowlist.** Only `https://` is accepted on the
@@ -2589,11 +2782,12 @@ activity:
 
 2. **Pre-connect destination guard (`_assert_fetchable_remote_url`).** Before
    opening any socket, the hostname is resolved with `socket.getaddrinfo`
-   and every returned address is checked against the private / loopback /
-   link-local / ULA / reserved ranges using `ipaddress`. Any candidate IP in
-   `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
-   `169.254.0.0/16` (cloud metadata), `::1`, `fc00::/7`, or `fe80::/10` is
-   rejected before the transport opens a connection.
+   and every returned address must be public. MEHO refuses the fetch when
+   any address is not globally routable (`_screen_fetch_host`). Examples
+   are private, loopback, link-local (`169.254.0.0/16`, cloud metadata),
+   ULA, carrier-grade NAT, multicast, reserved and unspecified addresses.
+   A name that does not resolve is refused too. All of this happens
+   before the transport opens a connection.
 
 3. **Per-hop redirect re-validation.** `_fetch_spec_bytes` (invoked by
    `_load_spec_bytes` when no content is uploaded) uses
@@ -2603,11 +2797,10 @@ activity:
    next request. A redirect from a public host to a private IP is rejected
    at the hop — the private-target socket is never opened.
 
-4. **Socket-boundary address pinning (`_pin_fetch_addresses`,
-   evoila-bosnia/meho-internal#275).** The pre-connect guard (#2) and the
-   per-hop guard (#3) screen the *name*, but httpx would re-resolve it at
-   connect time — a check/use gap a resolver flip (DNS rebinding) could
-   exploit. `_fetch_spec_bytes` runs its fetch over
+4. **Socket-boundary address pinning (`_pin_fetch_addresses`).** Items 2
+   and 3 check the *name*. httpx would resolve the name again when it
+   connects, and the answer can change in between. So `_fetch_spec_bytes`
+   runs its fetch over
    `build_pinned_sync_transport(_pin_fetch_addresses)`, so the socket
    `connect_tcp` re-screens the host via `_screen_fetch_host` (shared with
    the pre-fetch guard) and dials **only** a validated address from that
@@ -2642,8 +2835,8 @@ activity:
    additionally name the inline on-ramp generically
    (`_INLINE_SPEC_ONRAMP_REMEDIATION`): a spec inside the operator's own
    network is ingestable by passing it as a `file:///` / `docs:` source,
-   whose bytes the CLI uploads inline (bypassing this fetch guard — see
-   the shipped-spec on-ramp section and #1535) rather than publishing the
+   whose bytes the CLI uploads inline (no fetch, so this guard does not
+   apply — see the shipped-spec on-ramp section) rather than publishing the
    spec to the public internet to satisfy the `https`-public-fetch
    constraint.
 
@@ -2659,7 +2852,7 @@ parse_openapi
 ├─ _load_spec_bytes        # CLI-uploaded content (capped) OR https:// fetch
 │  ├─ content present       # docs:/file:// bytes uploaded by CLI; no fetch, no guard (#102)
 │  ├─ docs:<...> + no content rejected with UnsupportedSpecError (#1535)
-│  └─ _assert_fetchable_remote_url  # https-only SSRF guard; DNS resolve, IP allowlist
+│  └─ _assert_fetchable_remote_url  # https-only address guard; DNS resolve, IP allowlist
 ├─ _decode_spec            # YAML via _SpecYamlLoader (timestamp→str, #2272), stdlib JSON
 ├─ _validate_openapi_version
 ├─ _validate_openapi_structure  # metaschema gate: refuse invalid 3.x w/ JSON-pointer (#2292)
@@ -2675,7 +2868,8 @@ parse_openapi
       └─ _assert_parameter_schema_standalone  # fail-closed: every stored $ref must self-resolve (#3095)
 ```
 
-`_resolve_shallow_ref` is the load-bearing helper. It inlines exactly
+`resolve_shallow_ref` (`refs.py`; `openapi.py` imports it as
+`_resolve_shallow_ref`) is the load-bearing helper. It inlines exactly
 one level of `$ref` into the parameter / response / body schema and
 preserves any nested `$ref` strings verbatim. Since #3095,
 `_build_parameter_schema` then bundles every component those nested
@@ -2938,7 +3132,7 @@ register_ingested_operations
 │  ├─ type(cls_name, ...)       # synthesise GenericRestConnector subclass
 │  └─ register_connector_v2()   # G0.6-T2 entry point
 └─ _register_in_session         # caller-owned or helper-owned session
-   └─ _upsert_one_operation     # per proto
+   └─ upsert_one_operation      # per proto
       ├─ build_embedding_text   # canonical text per typed-register parity
       ├─ compute_embedding_text_hash
       ├─ natural-key lookup     # (product, version, impl_id, op_id)
@@ -3010,8 +3204,9 @@ run_llm_grouping
 │  ├─ candidates = groups with no typed member (composites allowed)
 │  ├─ if no candidates → _create_groups_and_assign(all unassigned ops)
 │  ├─ else
-│  │  ├─ _assign_and_apply(unassigned ops, candidates)   # Pass 2
-│  │  └─ if leftovers → _create_groups_and_assign(leftovers, extend)
+│  │  ├─ _project_persisted_groups(candidates)
+│  │  └─ _assign_and_apply(unassigned ops, candidates)   # Pass 2
+│  ├─ _extend_until_grouped        # extend rounds for leftovers, at most DEFAULT_MAX_EXTEND_ROUNDS (3)
 │  └─ _summarise_groups            # per-group GroupSummary
 │
 │  _create_groups_and_assign:
@@ -3042,7 +3237,7 @@ lives in the user-prompt body rendered from the Jinja templates.
   `yaml.load(..., Loader=CSafeLoader | SafeLoader)`. The C loader is
   ~5-10× faster on multi-MB specs; the pure-Python fallback works
   identically on platforms without LibYAML.
-* **httpx 0.27+** — fetch for `http(s)://` URLs. The chassis already
+* **httpx 0.27+** — fetch for `https://` URLs. The chassis already
   depends on httpx for Keycloak JWKS + connector adapters.
 * **Pydantic v2** — `EndpointDescriptorProto` uses `ConfigDict(frozen=True)`.
 * **Jinja2 3.1+** — renders the T3 prompt templates from `ingest/prompts/`.
@@ -3050,10 +3245,11 @@ lives in the user-prompt body rendered from the Jinja templates.
   immediately, and `autoescape` disabled because the rendered output
   goes to an LLM (not HTML).
 
-No spec-side validation library (e.g. `openapi-spec-validator`) is
-pulled in. The parser tolerates partial / underspecified docs and
-relies on T4's review queue to surface ambiguities to a human before
-operations go live.
+* **openapi-spec-validator 0.9+** — provides the OpenAPI metaschema
+  check (`_validate_openapi_structure`). Only the metaschema check runs;
+  its extra semantic checks do not. The parser tolerates
+  underspecified docs and relies on T4's review queue to surface
+  ambiguities to a human before operations go live.
 
 ## Async ingest mode (G0.16-T1 / #1303; MCP carry G3.5-T2 / #1531)
 
@@ -3081,6 +3277,8 @@ lifecycle timestamps, and -- on completion -- one of:
 
 * `status="succeeded"` + populated `ingestion` (+ optional `grouping`)
 * `status="failed"` + `error_class` + capped `error` message
+* `status="degraded"` + `error_class` (`ingested_not_dispatchable` or
+  `grouping_failed_after_register`) + the counts that landed
 
 `status="running"` leaves both clusters `None`. Clients branch on
 `status` rather than checking presence.
@@ -3112,7 +3310,7 @@ what they need and they're willing to handle vendor-shape responses.
 Real-world vendor specs are large: `vmware/9.0.0.0` is 7.55 MB / 1275
 typed REST ops, and a synchronous ingest call blocks the event loop
 for ~30 s in the register + LLM-grouping phases -- past the kubelet
-liveness probe deadline (default 25 s). RDC #771 Finding 20 caught
+liveness probe deadline (default 25 s). A consumer report caught
 the pod restart in production; G0.16-T1 (#1303) replaced the
 synchronous default with the 202 + job-handle shape so an operator
 reaching for the escape hatch doesn't kill the pod.
@@ -3202,7 +3400,7 @@ the raw poll URL.
 the request with `asyncio.create_task`, and returns an `IngestJobHandle`
 inside the agent's tool-call deadline; the agent polls
 `meho_connector_ingest_status` (which reads the registry through the
-same accessor) until the job is `succeeded` / `failed`. Because both
+same accessor) until the job is `succeeded`, `degraded` or `failed`. Because both
 surfaces resolve the one process-wide registry, a job started over MCP
 is poll-able over `GET /api/v1/connectors/ingest/jobs/{job_id}` and
 vice versa. The MCP path defaults `async=false` (inline) so existing
@@ -3275,7 +3473,9 @@ dispatch. The DELETE surface removes it:
 * **MCP** — `meho_connector_delete(connector_id, tenant_id=None)` →
   `{ok: true, deleted: {...}, warnings: [...]}`. `tenant_id` omitted
   targets the built-in / global scope (the only path that can remove
-  `tenant_id IS NULL` rows), mirroring `meho_connector_ingest`.
+  `tenant_id IS NULL` rows), mirroring `meho_connector_ingest`. This
+  needs `platform_admin`, because every tenant shares these rows. A
+  tenant admin without it gets `builtin_connector_write_forbidden`.
 
 All three delegate to `ReviewService.delete_connector`
 (`operations/ingest/delete_connector.py` is the engine). Semantics:
@@ -3319,7 +3519,7 @@ All three delegate to `ReviewService.delete_connector`
     an agent;
   * an **approval request** that waits, or that is approved and nobody
     has started it (`resumed_at IS NULL`). This is exactly the row that
-    `claim_resume` in `operations/approval_queue.py` could still claim
+    `claim_resume` in `operations/approval_queue.py` can claim
     and run. That claim has no time limit (the approval time limit
     expires waiting requests only), so an approved request that nobody
     ever started blocks the delete however old it is, until someone runs
@@ -3400,10 +3600,10 @@ All three delegate to `ReviewService.delete_connector`
   job rows in Postgres and resume on pod startup.
 * **Parameter name + location collision.** When an op has two params
   with the same `name` in different `in` locations (e.g. `cluster` as
-  path **and** as query), the flat-object representation loses one.
-  Real vendor specs in v0.2 scope (vCenter / NSX / SDDC Manager)
-  never use this combination. T2 will log a warning if it spots a
-  collision after upsert.
+  path **and** as query), the flat object keeps one property. The path
+  parameter always wins, so the path stays usable, and the twin is
+  dropped without a log line. Two path parameters with the same key
+  (`path` and `+path`) raise `InvalidSchemaError`.
 * **Other-bucket `$ref` rejected.** `$ref:
   "#/components/headers/X"`, `$ref: "#/components/securitySchemes/X"`,
   `$ref: "#/components/links/X"`, `$ref:
@@ -3416,8 +3616,8 @@ All three delegate to `ReviewService.delete_connector`
   G3.11-T7 #1241 landed the `#/components/responses/*` and
   `#/components/requestBodies/*` resolvers (unblocked the GitHub REST
   spec's live ingest); T11 #501 landed the
-  `#/components/parameters/*` resolver — see the T8 paragraph above
-  and `docs/architecture/spec-ingestion.md` §T1.
+  `#/components/parameters/*` resolver — see
+  `docs/architecture/spec-ingestion.md` §T1.
 * **Cross-document `$ref` rejected.** External files
   (`other.yaml#/...`) raise `UnsupportedSpecError`. Same v0.2.next
   note.
@@ -3483,10 +3683,11 @@ All three delegate to `ReviewService.delete_connector`
   The product-agnostic convert-then-ingest runbook lives at
   [`connector-ingestion.md` § "Product ships only Swagger 2.0"](../cross-repo/connector-ingestion.md#product-ships-only-swagger-20)
   (VCF Automation's vra-sdk-go fragments are the worked example);
-  the `harbor/2.x` catalog row and
-  [`harbor-onboarding.md`](../cross-repo/harbor-onboarding.md#spec-ingest-swagger-20--openapi-3x-conversion)
-  carry the Harbor-specific conversion runbook for the other exemplar
-  2.0-only surface.
+  Harbor's ops are hand-written in MEHO, so Harbor needs no spec
+  conversion (see [`harbor-onboarding.md`](../cross-repo/harbor-onboarding.md),
+  "No spec ingest or curation needed"). `HarborConnector` still accepts
+  ingested operations from a Harbor API file that an operator adds (see
+  "Which connector class ingested operations run on" above).
 * **`$ref` drill-down rejected.** Refs that walk into a component's
   sub-tree (`#/components/schemas/X/properties/y`,
   `#/components/parameters/X/schema`) raise `InvalidSchemaError`.
@@ -3525,8 +3726,6 @@ All three delegate to `ReviewService.delete_connector`
   canonical architecture doc; companion to this codebase map.
 * [docs/cross-repo/connector-ingestion.md](../cross-repo/connector-ingestion.md) —
   operator runbook for adding a new vendor surface end-to-end.
-* docs/cross-repo/g07-vsphere-canary.md —
-  the worked-example canary procedure operators reproduce locally.
 * `meho_backplane/db/models.py::EndpointDescriptor` — the ORM target.
 * `meho_backplane/operations/typed_register.py` — typed-connector
   parallel pathway; same body-hash skip-re-embed contract.

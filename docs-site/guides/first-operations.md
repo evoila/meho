@@ -1,25 +1,27 @@
 # Run your first operations
 
-MEHO does not expose one tool per vendor operation — a vCenter alone
-would be thousands. Instead, every connector publishes its operations
+MEHO does not expose one tool per vendor [operation](../reference/words.md#operation) — a vCenter alone
+would be thousands. Instead, every [connector](../reference/words.md#connector) publishes its operations
 into one searchable catalog, and you (or your agent) reach them
 through a small, stable set of meta-tools: **discover the connector,
-list its operation groups, search for the operation, preview it,
+list its [operation groups](../reference/words.md#operation-group), search for the operation, [preview](../reference/words.md#preview) it,
 call it**. This guide walks that ladder once, end to end, against a
 typed Kubernetes connector — the same flow applies to every connector,
 including ones ingested from an OpenAPI spec.
 
-Most rungs exist twice: as an MCP tool (for agents) and as a CLI verb
+Most rungs exist twice: as an [MCP](../reference/words.md#mcp) tool (for agents) and as a CLI verb
 (for operators), and where both surfaces exist they share one backplane
 rather than two implementations. The rung that *dispatches* — `call` —
 runs the full path: policy gate, credential resolution, result
 reduction, audit. Preview deliberately stops short of it: it resolves
-the request and hands it back, skipping the policy gate, sending
-nothing, and writing no audit row.
+the request and hands it back, sending nothing and writing no [audit row](../reference/words.md#audit-record).
+It also tells you the [risk level](../reference/words.md#risk-level) and what MEHO would do with the call
+for you — run it at once, wait for [approval](../reference/words.md#approval), or refuse it
+(`policy_verdict`, `policy_reason`).
 
 !!! note "Prerequisites"
 
-    - A registered, probe-green target —
+    - A registered, probe-green [target](../reference/words.md#target) —
       [Register targets and secrets](targets-and-secrets.md). The
       examples below use the `lab-rke2` Kubernetes target from that
       guide. On a GSM deployment with per-operator Workload Identity
@@ -38,7 +40,7 @@ nothing, and writing no audit row.
 | Search operations | `search_operations` | `meho operation search <connector_id> "<query>"` |
 | Preview the request | `preview_operation` | `meho operation preview <connector_id> <op_id>` |
 | Call | `call_operation` | `meho operation call <connector_id> <op_id>` |
-| Page a large result | `result_query` | `meho operation result-query <handle_id>` |
+| Page a large result | [`result_query`](../reference/words.md#result_query) | `meho operation result-query <handle_id>` |
 
 ## Step 0 — find your connector id
 
@@ -53,9 +55,9 @@ per target.
     A product with more than one implementation — a modern REST
     connector and a legacy one for older appliances — registers each as
     its own `connector_id`. Each target carries a product and version
-    (a probe-derived fingerprint); each implementation advertises the
+    (a probe-derived [fingerprint](../reference/words.md#detected-product-and-version)); each implementation advertises the
     version ranges it supports; and the resolver matches the target's
-    fingerprint to one implementation, with tenant or operator
+    fingerprint to one implementation, with [tenant](../reference/words.md#tenant) or operator
     preference breaking a tie. You address the operation by its
     `connector_id`, but you never hand-pick which implementation runs
     against a given target. The public connectors ship one
@@ -83,9 +85,12 @@ before searching.
 meho operation groups k8s-1.x
 ```
 
-Typical output shape: `inventory` (nodes, namespaces, versions),
-`workload` (pods, deployments, services), `logs`, `events`, `write`
-(mutating ops), each with an operation count.
+Typical output shape: `cluster`, `inventory` (nodes, namespaces),
+`workload` (pods, deployments, services), `network`, `config`,
+`storage`, `events`, `logs`, `exec`, `custom_resources` and `access`,
+each with an operation count. There is no separate write group: a write
+sits in the group of what it changes (for example `k8s.delete` in
+`workload`).
 
 A group flagged `partial: true` is only partly enabled — an operator
 enabled specific operations rather than the whole group. Only the
@@ -103,13 +108,30 @@ meho operation search k8s-1.x "pods that are not running" --group workload
 
 Each hit carries the fields that matter before you call anything:
 
-- **`op_id`** — the handle you pass to call, e.g. `k8s.pod.list`.
+- **[`op_id`](../reference/words.md#op_id)** — the handle you pass to call, e.g. `k8s.pod.list`.
 - **`safety_level`** — `safe`, `caution`, `dangerous`, or `destructive`.
 - **`requires_approval`** — whether a call parks for a second pair of
   eyes instead of executing.
 
 Read those two flags on every hit **before** calling — see
 [Safety flags at first contact](#safety-flags-at-first-contact).
+
+**Raw operations (optional setting).** An operator can turn on the
+backplane setting `SEARCH_TYPED_FIRST` (off by default). Then search and
+the group list show only typed and multi-step operations. Raw operations,
+made from the vendor API description, come back with `--include-raw`
+(`include_raw: true` on MCP and REST), or when the connector has no
+other operations. The answer's `raw_operations` part says what was left
+out. You can still call a raw operation by its `op_id`.
+
+**Operations in the group list (optional setting).** An operator can turn
+on the backplane setting `GROUP_LISTING_OPERATIONS` (off by default). Then
+each group in the group list also lists its typed and multi-step
+operations, each with a one-line summary and its safety flags. You can
+pick an operation from the list and get its full contract with
+`search_operations` and `op_id`, without a search query. `--group` lists
+one group. A long list comes in pages: pass `--cursor` with the
+`next_cursor` of the last answer.
 
 ## Step 3 — preview (when you want the wire truth)
 
@@ -131,9 +153,18 @@ Two honest limits:
   (`proposed_effect`) only when the plan does not need the target. When
   the plan needs the target, `plan_shown` is `false` and `plan_note`
   says the plan is shown on the approval request. An approval-gated
-  operation that writes a credential (for example `vault.kv.put`) is
-  not previewable. It stays `status: "unavailable"`, so its secret
-  params never surface.
+  typed or composite operation that writes a credential and is not
+  destructive (for example `vault.kv.put`) is not previewable. It stays
+  `status: "unavailable"`, so its secret params never surface.
+  With the backplane switch `PREVIEW_TYPED_WRITES` on (off by default),
+  every typed or composite write previews, also one that waits for
+  approval only for some callers. The exception is a typed or composite
+  credential write that is not destructive and has no safe preview of its
+  own: it stays `status: "unavailable"` and gives no `preview_hash`. A
+  typed or composite credential write with its own safe preview (for
+  example `keycloak.user.reset_password`) gives a `preview_hash` and never
+  copies the params. It shows the plan only when that preview builds one;
+  otherwise `plan_shown` is `false`.
 - It is available over MCP, REST (`POST /api/v1/operations/preview`),
   and the CLI (`meho operation preview <connector_id> <op_id>`).
 
@@ -162,7 +193,7 @@ plus a `total`:
     "rows": [
       {"name": "web-6f7d4b", "namespace": "demo", "status": "CrashLoopBackOff",
        "ready": "0/1", "restarts": 17, "age_seconds": 5520,
-       "node": "rke2-w1", "ip": "10.42.0.31"}
+       "node": "rke2-w1", "ip": "192.0.2.31"}
     ],
     "total": 1
   }
@@ -196,7 +227,7 @@ Two conveniences worth knowing:
 
 Set-shaped results are **automatically reduced server-side** above a
 threshold (more than 50 rows, or more than 4 KB serialized). You get
-a representative sample inline plus a **result handle** — never a
+a representative sample inline plus a **[result handle](../reference/words.md#result-link)** — never a
 multi-megabyte payload in your context. This is not opt-in and cannot
 be opted out of per call.
 
@@ -302,9 +333,12 @@ meho approvals approve <approval_request_id> --reason "verified blast radius"
 meho approvals reject  <approval_request_id> --reason "wrong target"
 ```
 
-In general you cannot approve your own request. Members of the
-`MEHO-SA-Operators` group may, on purpose. Parked requests expire on a
-TTL. Approve
+Members of the `MEHO-Admins` group may approve their own requests, on
+purpose. Everyone else needs another person to approve their request.
+MEHO reads the old group `MEHO-SA-Operators` as Operators: its members
+do not approve their own requests. The rules are in the
+[decision record on approval groups](https://github.com/evoila/meho/blob/main/docs/decisions/approval-groups-and-self-approval.md).
+Parked requests expire on a TTL. Approve
 in the web interface (the normal place), or on the command line after a
 fresh sign-in. The full story — who may approve, and how a single
 operator approves their own change — is the
@@ -329,11 +363,11 @@ a one-VM drill becomes a cluster-wide incident.
 | `-32602` with `data.reason: unknown_connector` | The `connector_id` names nothing registered — usually a bare product name (`k8s`) where `<impl_id>-<version>` (`k8s-1.x`) belongs. | Use an id from `data.did_you_mean` (close ids). If it is empty, run `meho connector list` and copy the id verbatim. |
 | `-32602` with `data.reason: connector_not_ingested` | The connector is registered but its spec has not been ingested, so it has no operations yet. Recoverable: the error's `data.next_step.verb` carries the exact `meho connector ingest …` command to run. | Run the named command, then retry. |
 | `meho operation groups` returns an empty list | The connector exists but nothing is enabled yet — operations ship default-deny until reviewed/enabled. | `meho connector review <id>`, then enable groups or single ops (`meho connector enable-reads <id>` bulk-enables the read class). |
-| Search cannot find an operation you know exists | Search only indexes **enabled** operations; a disabled op is invisible by design. An unknown `--group` also silently narrows to zero hits (that is not an error). | Check enablement via `meho connector review`; drop the group filter. |
+| Search cannot find an operation you know exists | Search only indexes **enabled** operations; a disabled op is invisible by design. An unknown `--group` is not an error: the answer has `outcome: unknown_group`, and `narrowing` lists the valid group keys. | Check enablement via `meho connector review`; drop the group filter. |
 | An operation works for another tenant but not for yours | Your tenant turned this built-in operation off for itself. A tenant setting changes only that tenant; the `en` column of `meho connector review` is the install default, the `ten` column is your tenant's own setting. | `meho connector tenant-setting show <id>`; a tenant admin turns it back with `meho connector tenant-setting set <id> <op_id> --on` (or `--default`). |
 | `status: "error"` with `invalid_params` | The params failed the operation's schema. **Do not retry the same arguments verbatim.** | Read `extras.validation_errors`, fix the shape (e.g. `k8s.pod.list` requires exactly one of `namespace` / `all_namespaces: true`), re-call. |
 | `status: "error"` with a `connector_error` / credential message | Dispatch reached the connector but the target's credential failed to resolve or was rejected. | Work the [targets & secrets failure table](targets-and-secrets.md#what-can-go-wrong-here) — the error strings there map one-to-one. |
-| `status: "denied"` | Policy refused the call for this principal — distinct from a missing approval. | Inspect the reason in `extras`; this is a grants/policy conversation, not a retry. |
+| `status: "denied"` | Policy refused the call for this principal — distinct from a missing approval. | Inspect the reason in `extras`; this is a [grants](../reference/words.md#grant)/policy conversation, not a retry. |
 | `status: "awaiting_approval"` on what you expected to just run | The op carries `requires_approval` — working as designed. | See [Safety flags](#safety-flags-at-first-contact). |
 | `handle_not_found` from `result_query` | Handle expired, or it belongs to another operator/tenant. | Re-run the producing operation; page promptly. |
 

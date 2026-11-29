@@ -35,6 +35,7 @@ import io
 import json
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -42,6 +43,7 @@ import structlog
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from sqlalchemy import select
+from structlog.tracebacks import ExceptionDictTransformer
 
 from meho_backplane.agent.invocation import AgentInvoker
 from meho_backplane.agent.run import PydanticAgentRun
@@ -57,7 +59,9 @@ from meho_backplane.db.models import (
     ScheduledTrigger,
     Tenant,
 )
+from meho_backplane.event_source.schemas import EventSourceAuthStrategy
 from meho_backplane.events.drain import run_one_drain_tick
+from meho_backplane.events.ingest.service import ResolvedSource, _normalise
 from meho_backplane.events.matcher import (
     _event_inputs,
     _payload_contains,
@@ -502,7 +506,8 @@ def _capture_loop_log_to_buffer(monkeypatch: pytest.MonkeyPatch) -> io.StringIO:
             structlog.contextvars.merge_contextvars,
             structlog.processors.add_log_level,
             structlog.processors.TimeStamper(fmt="iso", utc=True),
-            structlog.processors.dict_tracebacks,
+            # Same as production: no frame locals in the log line.
+            structlog.processors.ExceptionRenderer(ExceptionDictTransformer(show_locals=False)),
             structlog.processors.JSONRenderer(),
         ],
         wrapper_class=structlog.make_filtering_bound_logger(_stdlib_logging.INFO),
@@ -667,3 +672,242 @@ async def test_cross_agent_completion_event_still_fires() -> None:
     runs = await _wait_for_runs(1)
     assert len(runs) == 1
     assert runs[0].work_ref == f"event:{event_id}:{trigger.id}"
+
+
+# ---------------------------------------------------------------------------
+# Coalescing -- one unfinished run per (trigger, coalesce_key)
+# ---------------------------------------------------------------------------
+
+
+async def _fire(event_id: int, invoker: AgentInvoker | None = None) -> int:
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        event = await session.get(EventOutbox, event_id)
+        assert event is not None
+        return await fire_matching_triggers(event, invoker or _make_invoker())
+
+
+async def _set_all_run_status(status: AgentRunStatus) -> None:
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        for run in (await session.execute(select(AgentRun))).scalars().all():
+            run.status = status.value
+        await session.commit()
+
+
+async def _keyed_trigger() -> ScheduledTrigger:
+    def_id = await _seed_tenant_and_agent()
+    return await _create_event_trigger(
+        agent_definition_id=def_id,
+        event_filter={"agent_definition_id": str(_UPSTREAM_DEF_ID)},
+        inputs={"prompt": "follow up"},
+    )
+
+
+async def _keyed_event(key: object) -> int:
+    return await _publish_completed_event(
+        agent_definition_id=_UPSTREAM_DEF_ID, extra={"coalesce_key": key}
+    )
+
+
+async def test_same_key_while_first_run_works_starts_one_run() -> None:
+    """A second event with the same key is skipped while the first run is unfinished."""
+    trigger = await _keyed_trigger()
+    assert await _fire(await _keyed_event("host-1")) == 1
+    await _wait_for_runs(1)
+    await _set_all_run_status(AgentRunStatus.RUNNING)
+
+    with structlog.testing.capture_logs() as logs:
+        assert await _fire(await _keyed_event("host-1"), _make_no_call_invoker()) == 0
+
+    runs = await _all_runs()
+    assert len(runs) == 1
+    assert runs[0].work_ref == f"event:{trigger.id}:c:host-1"
+    coalesced = [entry for entry in logs if entry["event"] == "event_trigger_coalesced"]
+    assert len(coalesced) == 1
+    assert coalesced[0]["trigger_id"] == str(trigger.id)
+    assert coalesced[0]["coalesce_key"] == "host-1"
+
+
+async def test_awaiting_approval_run_still_blocks_same_key() -> None:
+    """A run that waits for approval is unfinished, so it blocks the same key."""
+    await _keyed_trigger()
+    assert await _fire(await _keyed_event("host-1")) == 1
+    await _wait_for_runs(1)
+    await _set_all_run_status(AgentRunStatus.AWAITING_APPROVAL)
+
+    assert await _fire(await _keyed_event("host-1"), _make_no_call_invoker()) == 0
+    assert len(await _all_runs()) == 1
+
+
+async def test_same_key_after_first_run_finished_starts_second_run() -> None:
+    """A finished run does not block: the next event for the cause starts a new run."""
+    await _keyed_trigger()
+    assert await _fire(await _keyed_event("host-1")) == 1
+    await _wait_for_runs(1)
+    await _set_all_run_status(AgentRunStatus.SUCCEEDED)
+
+    assert await _fire(await _keyed_event("host-1")) == 1
+    runs = await _wait_for_runs(2)
+    assert len(runs) == 2
+
+
+async def test_different_keys_start_two_runs() -> None:
+    """Events with different keys each start a run, even while the first works."""
+    await _keyed_trigger()
+    assert await _fire(await _keyed_event("host-1")) == 1
+    await _wait_for_runs(1)
+    await _set_all_run_status(AgentRunStatus.RUNNING)
+
+    assert await _fire(await _keyed_event("host-2")) == 1
+    runs = await _wait_for_runs(2)
+    assert len({r.work_ref for r in runs}) == 2
+
+
+async def test_redelivery_of_keyed_event_while_run_works_does_not_fire() -> None:
+    """The same keyed event delivered again while its run works starts nothing."""
+    await _keyed_trigger()
+    event_id = await _keyed_event("host-1")
+    assert await _fire(event_id) == 1
+    await _wait_for_runs(1)
+    await _set_all_run_status(AgentRunStatus.RUNNING)
+
+    assert await _fire(event_id, _make_no_call_invoker()) == 0
+    assert len(await _all_runs()) == 1
+
+
+async def test_long_key_is_replaced_by_a_stable_hash() -> None:
+    """A key over 200 characters gives a short, stable run key."""
+    trigger = await _keyed_trigger()
+    long_key = "x" * 500
+    assert await _fire(await _keyed_event(long_key)) == 1
+    runs = await _wait_for_runs(1)
+    ref = runs[0].work_ref
+    assert ref is not None
+    assert ref.startswith(f"event:{trigger.id}:c:")
+    assert long_key not in ref
+    assert len(ref) < 100
+    await _set_all_run_status(AgentRunStatus.RUNNING)
+
+    # The same long key maps to the same run key, so it coalesces.
+    assert await _fire(await _keyed_event(long_key), _make_no_call_invoker()) == 0
+    assert len(await _all_runs()) == 1
+
+
+async def test_key_at_limit_is_used_as_is() -> None:
+    """A key of exactly 200 characters is not hashed."""
+    trigger = await _keyed_trigger()
+    key = "k" * 200
+    assert await _fire(await _keyed_event(key)) == 1
+    runs = await _wait_for_runs(1)
+    assert runs[0].work_ref == f"event:{trigger.id}:c:{key}"
+
+
+async def test_key_with_outer_whitespace_coalesces() -> None:
+    """Spaces around the key are dropped, so a repeated event still finds its run."""
+    trigger = await _keyed_trigger()
+    assert await _fire(await _keyed_event("cause-a ")) == 1
+    runs = await _wait_for_runs(1)
+    assert runs[0].work_ref == f"event:{trigger.id}:c:cause-a"
+    await _set_all_run_status(AgentRunStatus.RUNNING)
+
+    assert await _fire(await _keyed_event("cause-a "), _make_no_call_invoker()) == 0
+    assert await _fire(await _keyed_event(" cause-a"), _make_no_call_invoker()) == 0
+    assert len(await _all_runs()) == 1
+
+
+@pytest.mark.parametrize("bad_key", ["", "   ", None, 7, ["a"]])
+async def test_empty_or_non_string_key_keeps_per_event_run_key(bad_key: object) -> None:
+    """An empty, blank or non-string key is ignored: the run key stays per event."""
+    trigger = await _keyed_trigger()
+    event_id = await _keyed_event(bad_key)
+    assert await _fire(event_id) == 1
+    runs = await _wait_for_runs(1)
+    assert runs[0].work_ref == f"event:{event_id}:{trigger.id}"
+
+
+# ---------------------------------------------------------------------------
+# External events fire only triggers whose filter names their source
+# ---------------------------------------------------------------------------
+
+_EXTERNAL_SOURCE_ID = uuid.UUID("33333333-3333-3333-3333-333333333333")
+
+
+async def _publish_generic_json_event(body: dict[str, object], *, slug: str = "hooks") -> int:
+    """Publish an event the way the webhook intake does for a generic-json source."""
+    source = ResolvedSource(
+        id=_EXTERNAL_SOURCE_ID,
+        tenant_id=_TENANT_A,
+        slug=slug,
+        kind="generic-json",
+        auth_strategy=EventSourceAuthStrategy.HMAC_SHA256,
+        secret_ref="tenants/t/event-sources/hooks",
+        extras={},
+    )
+    event_kind, envelope = _normalise(source, body, datetime.now(UTC))
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        row = await publish(session, tenant_id=_TENANT_A, event_kind=event_kind, payload=envelope)
+        await session.flush()
+        event_id = row.event_id
+        await session.commit()
+    return event_id
+
+
+async def test_external_body_shaped_like_a_run_completion_fires_nothing() -> None:
+    """A webhook body with the fields of ``agent_run.completed`` does not start a
+    trigger whose filter names no source; the real completion event still does."""
+    def_id = await _seed_tenant_and_agent()
+    event_filter = {"agent_definition_id": str(_UPSTREAM_DEF_ID), "status": "succeeded"}
+    await _create_event_trigger(
+        agent_definition_id=def_id, event_filter=event_filter, inputs={"prompt": "go"}
+    )
+
+    external_id = await _publish_generic_json_event(dict(event_filter))
+    assert await _fire(external_id, _make_no_call_invoker()) == 0
+    assert await _all_runs() == []
+
+    internal_id = await _publish_completed_event(status="succeeded")
+    assert await _fire(internal_id) == 1
+    assert len(await _wait_for_runs(1)) == 1
+
+
+async def test_external_event_fires_trigger_that_names_its_source() -> None:
+    """An external event starts a trigger whose filter names its source by slug or
+    id, and not one that names another source."""
+    def_id = await _seed_tenant_and_agent()
+    await _create_event_trigger(
+        agent_definition_id=def_id,
+        event_filter={"source": {"slug": "hooks"}, "severity": "high"},
+        inputs={"prompt": "go"},
+    )
+    await _create_event_trigger(
+        agent_definition_id=def_id,
+        event_filter={"source": {"id": str(_EXTERNAL_SOURCE_ID)}},
+        inputs={"prompt": "go"},
+    )
+    await _create_event_trigger(
+        agent_definition_id=def_id,
+        event_filter={"source": {"slug": "other"}, "severity": "high"},
+        inputs={"prompt": "go"},
+    )
+
+    event_id = await _publish_generic_json_event({"type": "alert", "severity": "high"})
+    assert await _fire(event_id) == 2
+
+
+@pytest.mark.parametrize(
+    "event_filter",
+    [{}, {"severity": "high"}, {"source": {"kind": "generic-json"}}, {"source": "hooks"}],
+)
+async def test_external_event_needs_a_source_slug_or_id_in_the_filter(
+    event_filter: dict[str, object],
+) -> None:
+    """An empty filter, a filter without a source, or a source named only by kind
+    (or as a bare string) does not match an external event."""
+    def_id = await _seed_tenant_and_agent()
+    await _create_event_trigger(
+        agent_definition_id=def_id, event_filter=event_filter, inputs={"prompt": "go"}
+    )
+    event_id = await _publish_generic_json_event({"type": "alert", "severity": "high"})
+    assert await _fire(event_id, _make_no_call_invoker()) == 0

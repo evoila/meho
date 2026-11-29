@@ -57,6 +57,7 @@ from meho_backplane.mcp.tools.broadcast import (
     _handler_announce,
     _handler_recent,
 )
+from meho_backplane.operations.role_floors import READER_CHANGE_SENTENCE
 from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import wrap_untrusted_text
 from tests.broadcast_admission_helpers import (
@@ -194,7 +195,7 @@ def test_tools_list_exposes_announce_for_operator(
     announce_def = next(
         t for t in body["result"]["tools"] if t["name"] == "meho_broadcast_announce"
     )
-    # MEHO-internal RBAC fields stripped from the wire shape.
+    # internal RBAC fields stripped from the wire shape.
     assert "required_role" not in announce_def
     assert "op_class" not in announce_def
 
@@ -239,7 +240,8 @@ def test_read_only_tools_call_announce_is_rejected(
     body = resp.json()
     assert "error" in body
     assert body["error"]["code"] == INVALID_PARAMS
-    assert "forbidden" in body["error"]["message"].lower()
+    # An announce is a write, so a Reader reads the plain sentence.
+    assert body["error"]["message"] == f"insufficient_role: {READER_CHANGE_SENTENCE}"
 
 
 # ---------------------------------------------------------------------------
@@ -747,6 +749,34 @@ def test_target_wrong_type_returns_invalid_params(
     body = resp.json()
     assert "error" in body
     assert body["error"]["code"] == INVALID_PARAMS
+
+
+@pytest.mark.parametrize(
+    "client_with_operator",
+    [TenantRole.OPERATOR],
+    indirect=True,
+)
+@pytest.mark.parametrize(
+    ("field", "arguments"),
+    [
+        ("activity", {"activity": "working\x1b[2K\rdone\x07"}),
+        ("target", {"activity": "x", "target": "\x1b]0;title\x07"}),
+        ("targets[0]", {"activity": "x", "targets": ["cluster\x9b"]}),
+        ("scope", {"activity": "x", "scope": "a\nb"}),
+    ],
+)
+def test_control_characters_in_text_fields_return_invalid_params(
+    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+    field: str,
+    arguments: dict[str, Any],
+) -> None:
+    """The four text fields of an announcement hold no control character."""
+    client, _op = client_with_operator
+    resp = post_mcp(client, _tools_call("meho_broadcast_announce", arguments))
+    body = resp.json()
+    assert "error" in body
+    assert body["error"]["code"] == INVALID_PARAMS
+    assert f"{field}: must not contain control characters" in body["error"]["message"]
 
 
 # ---------------------------------------------------------------------------

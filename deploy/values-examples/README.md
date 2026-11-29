@@ -17,7 +17,7 @@ Copyright (c) 2026 evoila Group
 
 This directory ships **sanitized example values files** for the MEHO Helm
 chart at [`deploy/charts/meho/`](../charts/meho/). Each file targets a
-specific deployment shape (today: the RDC Hetzner dogfooding lab) and is
+specific deployment shape (today: a single-cluster lab) and is
 designed to be copied into a private deploy repo, the placeholders
 substituted, and applied via `helm install` / `helm upgrade`.
 
@@ -27,32 +27,43 @@ credential-backend variants), see
 [`../../docs/deploying.md`](../../docs/deploying.md); this README is the
 values-level deep-dive it links into.
 
-The files here ship **no real secrets, no real CIDRs**. Every
-site-specific field uses a `<REPLACE: ...>` placeholder that fails
+The files here ship **no real secrets, no real CIDRs**. Most
+site-specific fields use a `<REPLACE: ...>` placeholder that fails
 `values.schema.json` validation at install time, so an operator who
 forgets to substitute one fails-loud at `helm install` rather than
 silently connecting to the wrong system or CrashLoopBackOff'ing at first
-request.
+request. Some fields have no marker: they hold example values that the
+chart accepts, for example `ingress.host`, the Vault and PostgreSQL
+addresses, `config.forwardedAllowIps` and the private ranges a target
+may use.
+So check every value before you install, not only the marked ones.
+Replace `config.forwardedAllowIps` with your ingress controller's own
+address.
 
 ## Files
 
-Every file here except `values-openshift.yaml` brings its own PostgreSQL,
+Every file here except `values-openshift.yaml`, `values-vks.yaml` and
+`values-k3s.yaml` brings
+its own PostgreSQL,
 Keycloak and Vault (or GSM), so each sets `corePostgres.enabled`,
 `coreKeycloak.enabled` and `coreVault.enabled` to `false`. Since chart
 0.2.0 the three built-in parts are on by default (#4047); a values file of
 your own that brings its own parts needs the same three lines. For the
 built-in core, start from `deploy/linux-server/values-single-node.yaml`
-instead, or from `values-openshift.yaml` on OpenShift.
+instead, from `values-openshift.yaml` on OpenShift, or from
+`values-vks.yaml` on VKS, or from `values-k3s.yaml` on k3s.
 
 | File | Targets | Backed by |
 | --- | --- | --- |
-| [`values-rdc-example.yaml`](./values-rdc-example.yaml) | The RDC Hetzner lab (`*.evba.lab` hosts, rke2-infra ingress-nginx, cluster-internal Postgres + Vault + Keycloak). | The actual, private file lives in `evoila-bosnia/claude-rdc-hetzner-dc`'s `manifests/meho/values-rdc.yaml`; this file is the sanitized template for other Vault-+-Keycloak-+-Postgres-shaped labs. |
+| [`values-example-lab.yaml`](./values-example-lab.yaml) | A lab with its own ingress-nginx and cluster-internal Postgres + Vault + Keycloak. | The actual file is private and lives in the operator's own repo as `values-site.yaml`; this file is the sanitized template for other Vault-+-Keycloak-+-Postgres-shaped labs. |
 | [`values-gsm-example.yaml`](./values-gsm-example.yaml) | A **Vault-free, GCP-native** install (Initiative #2227) — credentials + the `/api/v1/health` federation proof resolve through GCP Secret Manager (`config.credentialBackend: gsm`) instead of Vault. `vault.address` is left blank; the schema requires it only when `credentialBackend: vault`. | The GSM SA-direct backend (#2230, Phase 1). `gsm.workloadIdentityFederation.*` is left empty here — for the per-operator token-exchange (WIF) shape see `values-gsm-wif-example.yaml`. |
 | [`values-gsm-wif-example.yaml`](./values-gsm-wif-example.yaml) | The GSM backend with **per-operator Workload Identity Federation** (#2232, Phase 2) — credential reads run under the calling operator's Keycloak identity, and the `gsm.workloadIdentityFederation.*` keys render first-class as `GSM_WIF_*` (no `extraEnv`, #2667). Targets the on-prem/no-ambient-identity shape, so it also enables the `checkRunner` service principal (#2642) that background dispatch needs. | The GSM WIF path (#2232); the `GSM_WIF_*` chart rendering landed in #2659. |
 | [`values-openshift.yaml`](./values-openshift.yaml) | **OpenShift** with the built-in core, installed by an admin of one project under the default security rule `restricted-v2` (#4102). `global.openshift: true` lets OpenShift pick every pod's user id; the router turns the Ingress into Routes. The network rules stay off until the chart lets the router in (#4050). | Tested on a single-node OpenShift 4.22 in the lab on 2026-11-04. Your own values file adds `image.tag`, `ingress.host`, `coreKeycloak.hostname` and `coreKeycloak.firstTenantId`. |
+| [`values-vks.yaml`](./values-vks.yaml) | **VKS** (vSphere Kubernetes Service) with the built-in core, installed by an admin of one namespace under the enforced pod security rule `restricted` (#5833). VKS brings no ingress controller: the cluster admin installs Traefik into the namespace `traefik` first. VKS enforces network rules, so the file also turns on the rules of the built-in OpenBao and Keycloak (off by default) and lets Traefik into Keycloak. It turns on the web console (off by default) and keeps the Ingress on Traefik's HTTPS entry point, so nothing answers on plain HTTP. | Tested on a VKS cluster with Kubernetes v1.35.5 (VCF 9.1) in the lab on 2026-11-09. Your own values file adds `image.tag`, `ingress.host`, `coreKeycloak.hostname`, `coreKeycloak.firstTenantId` and `networkPolicy.extraEgress` (the vCenter and NSX networks). |
+| [`values-k3s.yaml`](./values-k3s.yaml) | **k3s** with its built-in Traefik and the built-in core. Traefik runs in `kube-system`, so the file lets that namespace into MEHO and names the Traefik pods, so MEHO can reach its own address (the first-start checks `dns` and `certificate` need it). It keeps the Ingress on Traefik's HTTPS entry point, turns on the web console (off by default), and turns on the network rules of the built-in OpenBao and Keycloak with the namespace `kube-system`, where Traefik runs, allowed into Keycloak. It has a commented example of `config.targetSsrfAllowlist`. | The Traefik labels and port come from the Traefik chart of k3s v1.37.2+k3s1, checked by `helm template`. A render test keeps the file valid: `backend/tests/test_chart_k3s.py`. Not yet run on a live k3s cluster. Your own values file adds `image.tag`, `ingress.host`, `coreKeycloak.hostname`, `coreKeycloak.firstTenantId` and `networkPolicy.extraEgress`. |
 | [`values-bring-your-own-fixture.yaml`](./values-bring-your-own-fixture.yaml) | **Not a template — a test fixture** (#4039). With the built-in core parts off, `helm template` of this file must stay the same from one chart version to the next; `backend/tests/test_chart_bring_your_own_render.py` compares it with a saved copy. | Built from the non-secret parts of the values file of our own bring-your-own install, with example host names and addresses. |
 
-## Using `values-rdc-example.yaml`
+## Using `values-example-lab.yaml`
 
 1. **Copy** the file into your private deploy repo. Do not put real
    CIDRs / hostnames / image tags into a public repo.
@@ -82,7 +93,7 @@ instead, or from `values-openshift.yaml` on OpenShift.
     ```bash
     helm upgrade --install meho ./deploy/charts/meho/ \
       --namespace meho --create-namespace \
-      -f values-rdc.yaml
+      -f values-site.yaml
     ```
 
 5. **Verify** the release came up clean:
@@ -95,7 +106,7 @@ instead, or from `values-openshift.yaml` on OpenShift.
 
 ### Security baseline these values carry
 
-`values-rdc-example.yaml` ships the hardened posture as its default; the
+`values-example-lab.yaml` ships the hardened posture as its default; the
 inline comments mark each control. When you copy it, keep these at their
 secure state (each is stated once, in full, on the published docs site's
 [deployment-shapes baseline table](https://evoila.github.io/meho/latest/deployment-shapes/#the-hardening-baseline-every-production-shape-inherits)):
@@ -129,7 +140,7 @@ chart expects the consumer to sync secrets from a backing store (Vault,
 1Password Connect, AWS Secrets Manager, …) into Kubernetes via
 [**External Secrets Operator (ESO)**](https://external-secrets.io/).
 
-The RDC lab uses ESO with **HashiCorp Vault** as the backend
+The example lab uses ESO with **HashiCorp Vault** as the backend
 ([provider docs](https://external-secrets.io/latest/provider/hashicorp-vault/)).
 Two resources combine to materialise a Secret the chart can consume:
 
@@ -148,7 +159,7 @@ Two resources combine to materialise a Secret the chart can consume:
     spec:
       provider:
         vault:
-          server: https://vault.evba.lab
+          server: https://vault.example.lab
           path: secret          # KV v2 mount
           version: v2
           auth:
@@ -166,7 +177,7 @@ Two resources combine to materialise a Secret the chart can consume:
 
     - **Default (consumer-managed):** the consumer's GitOps repo applies
       ExternalSecret manifests alongside (or before) the chart. The
-      chart references the resulting Secret by name. This is the RDC
+      chart references the resulting Secret by name. This is the example
       lab's convention and stays out of the chart entirely.
 
       ```yaml
@@ -227,6 +238,7 @@ Two resources combine to materialise a Secret the chart can consume:
 | `secret/meho/postgres` (property `url`) | The full `DATABASE_URL`: `postgresql+asyncpg://<user>:<pass>@<host>:<port>/<db>` | The Deployment env `DATABASE_URL` via `postgres.credentialsSecret` |
 | `secret/meho/keycloak/client_secret` (property `client_secret`) | The Keycloak OAuth client secret backing `keycloak.audience` | v0.2 federation wiring (rendered optionally today for end-to-end sync verification) |
 | `secret/meho/agent` (property `api_key`) | The Anthropic API key the G11.1 agent LLM loop authenticates with | The Deployment env `ANTHROPIC_API_KEY` via `agent.secretName` (resolved through `meho.agentSecretName`) when `agent.enabled: true` |
+| `secret/meho/agent-openai` (property `api_key`) | The API key of the OpenAI-compatible model endpoint | The Deployment env `OPENAI_API_KEY` via `agent.openai.secretName` (resolved through `meho.agentOpenaiSecretName`) when `agent.openai.enabled: true` |
 | `secret/meho/keycloak/admin_client_secret` (property `client_secret`) | The G11.2 Keycloak Admin client secret gating agent-principal registration | The Deployment env `KEYCLOAK_ADMIN_CLIENT_SECRET` via `keycloakAdmin.clientSecret.secretName` (resolved through `meho.keycloakAdminSecretName`) when `keycloakAdmin.enabled: true` |
 
 The `secret/meho` base is configurable via `vault.paths.kv` — adjust the
@@ -275,6 +287,90 @@ env vars resolve when both opt-ins are enabled. The
 chart with both opt-ins on and greps for the `secretKeyRef` shape so
 a regression flipping `ANTHROPIC_API_KEY` to plaintext is rejected
 before merge.
+
+## OpenAI-compatible model endpoint (#5851)
+
+MEHO's own agents can use a model server that accepts the same requests
+as OpenAI's API, for example vLLM, Ollama or OpenAI itself. The
+`agent.openai` block sets the three backplane settings for it:
+
+| Value | Env var | How it is passed |
+| --- | --- | --- |
+| `agent.openai.secretName` + `agent.openai.secretKey` (default `api_key`) | `OPENAI_API_KEY` | `secretKeyRef` only. There is no value for the key itself; the chart refuses one. |
+| `agent.openai.baseUrl` | `OPENAI_BASE_URL` | Plain value. Empty: not set, and the backplane uses OpenAI's own service. |
+| `agent.openai.defaultModel` | `OPENAI_DEFAULT_MODEL` | Plain value. Empty: not set, and the backplane uses its own default. |
+
+```yaml
+agent:
+  openai:
+    enabled: true
+    baseUrl: https://model.example.internal/v1
+    defaultModel: openai:meta-llama/Llama-3.1-8B-Instruct
+    secretName: model-endpoint-creds   # a Secret you make, key `api_key`
+  modelBackend: openai   # AGENT_MODEL_BACKEND: send agent runs to this endpoint
+```
+
+`agent.modelBackend` sets `AGENT_MODEL_BACKEND`, the backend every agent
+run uses: `anthropic`, `openai`, `bedrock` or `vcf-paif`. Empty (the
+default): the chart does not set it, and the backplane uses `anthropic`.
+
+- The block is separate from `agent.enabled` (the Anthropic key). Turn
+  on one of them or both.
+- Off by default. Then the chart renders exactly what it rendered before
+  this block existed.
+- The key comes from a Secret you make (`secretName`), or from Vault
+  through the External Secrets Operator: set
+  `eso.agentOpenai.enabled: true` and `eso.secretStore.name`, and leave
+  `secretName` empty. The chart then makes the `<release>-agent-openai`
+  Secret from `secret/meho/agent-openai`, property `api_key`
+  (`eso.agentOpenai.remoteKey` / `remoteProperty` change this).
+- A model server that needs no key still needs some value in the Secret.
+  The backplane refuses to start an agent with an empty key.
+- `enabled: true` with neither Secret path fails at `helm template` with
+  a message that names both.
+- `helm test <release>` runs a small Pod
+  (`templates/tests/test-agent-openai-config.yaml`) that checks the env
+  vars resolve. It never calls the model server.
+
+### Let the backplane reach the model server
+
+With `networkPolicy.enabled: true` (the default), the backplane cannot
+reach the model server until you open it in `networkPolicy.extraEgress`.
+Open only the address and port of the model server.
+
+A model server outside the cluster, by address range:
+
+```yaml
+networkPolicy:
+  extraEgress:
+    - to:
+        - ipBlock:
+            cidr: 198.51.100.0/28   # the model server's addresses
+      ports:
+        - port: 443
+          protocol: TCP
+```
+
+A model server in the same cluster, by its namespace and Pod labels:
+
+```yaml
+networkPolicy:
+  extraEgress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: model-server
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: vllm
+      ports:
+        - port: 8000      # the Pod's port, not the Service port
+          protocol: TCP
+```
+
+The rule is checked against the Pod the connection reaches, so use the
+port the model server's container listens on (vLLM uses 8000 by
+default), even when `baseUrl` names a Service on another port.
 
 ## Operator-console (browser BFF) OAuth wiring (#2594)
 
@@ -357,7 +453,9 @@ Credential-write approvals need a dedicated Fernet key. **This is REQUIRED**
 on any deployment where a credential-write operation may wait for approval:
 leaving `approvalHandoff` disabled (the chart default) means MEHO denies every
 such operation instead of letting it wait (#3712). `GET /ready` shows the state
-under `features.approval_custody`. Create the key with
+under `features.approval_custody`. With `metricsAuth.enabled` on (the default),
+it shows the state only to a caller that sends the metrics token. The command
+is in the part "The approval hand-off key" of the install guide. Create the key with
 `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
 It is unrelated to the optional browser-console session key, and the chart
 accepts only a Kubernetes `secretKeyRef`:
@@ -686,6 +784,11 @@ jq -n --rawfile pin /path/to/appliance-ca.pem \
     -H "Authorization: Bearer $TOKEN" \
     -H 'Content-Type: application/json' -d @-
 
+# A call made with a token waits for approval: the answer is 202 with an
+# approval_request_id, and nothing is written yet. Approve it before the
+# next step. Each PATCH below waits for approval the same way.
+meho approvals approve <approval_request_id>
+
 # Rotate the pin (e.g. the appliance cert was re-issued): PATCH the new
 # PEM. The pooled client is rebuilt — the pin digest is part of the
 # client-pool cache key, so the old client is never reused.
@@ -729,6 +832,11 @@ curl -sf -X POST https://meho.example.com/api/v1/targets \
         "auth_model": "shared_service_account",
         "verify_tls": false
       }'
+
+# A call made with a token waits for approval: the answer is 202 with an
+# approval_request_id, and nothing is written yet. Approve it before the
+# next step. Each PATCH below waits for approval the same way.
+meho approvals approve <approval_request_id>
 
 # Flip an existing target back to secure once its CA is in the bundle.
 curl -sf -X PATCH https://meho.example.com/api/v1/targets/harbor-lab \
@@ -821,12 +929,10 @@ addresses.
 
 > First-login auth-onramp for both `meho login` (CLI device-code) and
 > the MCP-client surface (`/mcp` over RFC 9728 + OAuth 2.1 + PKCE).
-> The 2026-05-21 RDC dogfood walked the realm from scratch and paid
-> ~2.5 hours hitting four sequential walls — none of them documented
-> in one place at the time; a follow-up 2026-05-22 dogfood added a
-> fifth (W7, `offline_access` for Claude Code's MCP refresh-token
-> request). This section is the consolidated 5-step recipe +
-> five-wall symptom→cause→fix matrix that closes that gap.
+> Setting up the realm from scratch hits five walls in a row (W1 to
+> W4 and W7; W7 is `offline_access` for Claude Code's MCP refresh-token
+> request). This section is the 5-step recipe and the five-wall
+> symptom→cause→fix matrix.
 > Companion to [`docs/cross-repo/mcp-client-setup.md`](../../docs/cross-repo/mcp-client-setup.md)
 > (MCP-client-side configuration) and
 > [`docs/acceptance/install.md`](../../docs/acceptance/install.md)
@@ -844,7 +950,7 @@ addresses.
 > The deployer creates two public clients (one for the CLI, one for
 > MCP) with the right mappers + scopes; the consolidated automation
 > verb that does this in one idempotent step ships under
-> [#791](https://github.com/evoila/meho/issues/791) (G0.9.1-T11).
+> [#791](https://github.com/evoila/meho/issues/791).
 > This recipe is the manual path the verb encodes.
 
 ### 5-step realm recipe
@@ -883,7 +989,7 @@ In the Keycloak realm that hosts `meho-backplane`, create a new
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| Client ID | `meho-cli` (suggested) | Matches the default in `values-rdc-example.yaml`. Any short identifier works — set `config.keycloakCliClientId` (`KEYCLOAK_CLI_CLIENT_ID`) to whatever you choose. |
+| Client ID | `meho-cli` (suggested) | Matches the default in `values-example-lab.yaml`. Any short identifier works — set `config.keycloakCliClientId` (`KEYCLOAK_CLI_CLIENT_ID`) to whatever you choose. |
 | Client authentication | **Off** (public client) | The device grant cannot be completed by a confidential client; the CLI has nowhere to store a secret. Confidential client + device-grant → `401 unauthorized_client` from Keycloak's device endpoint (Wall #1). |
 | Authentication flow → Standard flow | **On**, PKCE method empty (or `S256` once every person runs CLI 0.44.0 or later) | Older CLI versions use it for the fresh browser sign-in an approval needs (#3979); the current CLI uses `meho-cli-approve`. `meho login` uses the device grant. From CLI 0.44.0 it sends PKCE (`S256`) there; older versions send none. Keycloak checks PKCE at the device login too, so a required PKCE method refuses `meho login` of older versions. |
 | Authentication flow → Direct access grants | Off | Resource-owner password is explicitly out of scope. |
@@ -904,7 +1010,7 @@ rejected with `invalid_token` (Wall #2). The eight mappers:
 | `meho-mcp-audience` | `oidc-audience-mapper` | `aud` adds `<backplane-url>/mcp` | Required so a token minted via the CLI can also drive `/mcp` calls. Use **Included Custom Audience** (no client-mapper UI option exists for an arbitrary URI). Paste the URI **without** a trailing slash — MEHO normalises `MCP_RESOURCE_URI` server-side and the audience claim must match the no-trailing-slash form. |
 | `tenant-id` | `oidc-usermodel-attribute-mapper` | `tenant_id` | Reads the `tenant_id` attribute of the person's group (Step 5). Without this the backplane rejects with `missing_tenant_claim` (Wall #2). |
 | `tenant-role` | `oidc-usermodel-attribute-mapper` | `tenant_role` | Reads the `tenant_role` attribute of the person's group. Without this the backplane rejects with `missing_tenant_role_claim`. |
-| `approver` | `oidc-usermodel-attribute-mapper` (Claim JSON Type `boolean`) | `approver` | Reads `approver=true` from the `MEHO-Approvers` group. Without it a `read_only` approver cannot approve. |
+| `approver` | `oidc-usermodel-attribute-mapper` (Claim JSON Type `boolean`) | `approver` | Reads `approver=true` from the `MEHO-Approvers` group. MEHO does not read this claim for approval, so the mapper is not needed for approval. |
 | `platform-admin` | `oidc-usermodel-attribute-mapper` (User Attribute `platform_admin`, Claim JSON Type `boolean`) | `platform_admin` | Reads `platform_admin=true` from the `MEHO-Platform-Admins` group. Without it nobody gets rights across tenants. |
 | `meho-tenants` | `oidc-usermodel-attribute-mapper` (User Attribute `meho_tenant`, Claim JSON Type `String`, **Multivalued** on, **Aggregate attribute values** on) | `meho_tenants` | Lists the `meho_tenant` value of every group of the person. Without it the token does not list the person's tenants. One tenant still works. |
 | `groups-claim` | `oidc-group-membership-mapper` | `groups` | Emits the person's group names. Without this group-gated tools report empty results rather than failing — a softer failure than the above, but still misleading. |
@@ -923,7 +1029,7 @@ the decision is
 
 > **Security baseline — no hardcoded privileged `tenant_role` on a
 > shared client.** A hardcoded-claim mapper is safe only on a
-> **single-identity** client (the dogfood lab, where one operator
+> **single-identity** client (where one operator
 > authenticates). On any **shared, multi-user** public client, do **not**
 > hardcode a privileged `tenant_role` such as `tenant_admin`: every user
 > who can authenticate through that client would inherit it, and the
@@ -935,8 +1041,8 @@ the decision is
 > JWTs do not correct an over-privileged identity-provider mapper.
 
 Validator-side errors at the decode stage are made specific by
-[#797](https://github.com/evoila/meho/issues/797) (G0.9.1-T12) and
-[#1131](https://github.com/evoila/meho/issues/1131) (G0.13-T1):
+[#797](https://github.com/evoila/meho/issues/797) and
+[#1131](https://github.com/evoila/meho/issues/1131):
 `invalid_audience` / `missing_sub` / `token_expired` /
 `signature_verification_failed` / `invalid_issuer` /
 `token_not_yet_valid` / `malformed_jws` are distinguished in the
@@ -972,8 +1078,7 @@ If your realm mints **per-audience tokens with different claim sets** (the
 common case once the `meho-mcp-audience` mapper from Step 3 is in play —
 the MCP token and the REST/UI token are issued for different audiences),
 the `meho-docs:*` capability can land on the MCP token but **not** the
-REST/UI token. The symptom is the [#1802](https://github.com/evoila/meho/issues/1802)
-dogfood report: `search_docs` over MCP returns cited chunks, while the same
+REST/UI token. The symptom: `search_docs` over MCP returns cited chunks, while the same
 collection over REST 403s (`{"error":"not_entitled", ...}`) and `/ui/corpus`
 shows "Not entitled to the attached docs corpus". That is a **claim-mapper
 gap, not a backplane bug** — the entitlement check is identical across
@@ -1061,19 +1166,17 @@ must carry it for all three surfaces to agree.
 > at `scripts/keycloak-bootstrap-meho-cli.sh`
 > sets all four explicitly to be safe.
 
-#### Step 5 — Create the five groups and a user in `MEHO-Admins`
+#### Step 5 — Create the three groups and a user in `MEHO-Admins`
 
-A person gets their tenant and role from their group. Create five
+A person gets their tenant and role from their group. Create three
 top-level groups, each with a `tenant_id` attribute (your tenant UUID),
 a `tenant_role` attribute and a `meho_tenant` attribute:
 
-| Group | `tenant_role` | `meho_tenant` | Extra attribute |
-| --- | --- | --- | --- |
-| `MEHO-Readers` | `read_only` | `<uuid>:<name>:Readers` | – |
-| `MEHO-Operators` | `operator` | `<uuid>:<name>:Operators` | – |
-| `MEHO-SA-Operators` | `operator` | `<uuid>:<name>:SA-Operators` | – |
-| `MEHO-Admins` | `tenant_admin` | `<uuid>:<name>:Admins` | – |
-| `MEHO-Approvers` | `read_only` | `<uuid>:<name>:Approvers` | `approver` = `true` |
+| Group | `tenant_role` | `meho_tenant` |
+| --- | --- | --- |
+| `MEHO-Readers` | `read_only` | `<uuid>:<name>:Readers` |
+| `MEHO-Operators` | `operator` | `<uuid>:<name>:Operators` |
+| `MEHO-Admins` | `tenant_admin` | `<uuid>:<name>:Admins` |
 
 In `meho_tenant`, `<uuid>` is the same tenant UUID and `<name>` is the
 tenant's short name (lowercase letters, digits and dashes, for example
@@ -1082,9 +1185,9 @@ tenant's short name (lowercase letters, digits and dashes, for example
 Also create the group `MEHO-Platform-Admins` with one attribute,
 `platform_admin` = `true`. Its members get rights across all tenants.
 It is not a role group: it holds no tenant and no role, so a person in
-it is also in one of the five groups.
+it is also in one of the three groups.
 
-Each person is in **exactly one** of the five groups. A person in no
+Each person is in **exactly one** of the three groups. A person in no
 group gets `401 missing_tenant_claim`. Leave the person's own
 `tenant_id`, `tenant_role`, `approver` and `meho_tenant` attributes
 empty: a value on the person wins over the group, and a `meho_tenant`
@@ -1362,7 +1465,7 @@ proceeding.
 
 #### Step C5 — Verify against a CIMD-capable MCP client
 
-For the dogfood walkthrough, install Claude Code on a host
+To check it with Claude Code, install it on a host
 that has the deployment's TLS CA in its OS trust store (Step 1
 above), point an `.mcp.json` at `https://<backplane-host>/mcp`
 **without** a `client_id` field, and run a `tools/list`. The
@@ -1452,28 +1555,32 @@ After `helm install` / `helm upgrade` and the realm steps above:
 
 ```bash
 # 1. Auth-config endpoint carries cli_client_id.
-curl -sf https://meho.evba.lab/api/v1/auth-config | jq .
+curl -sf https://meho.example.lab/api/v1/auth-config | jq .
 # {
-#   "keycloak_issuer": "https://keycloak.evba.lab/realms/evba",
+#   "keycloak_issuer": "https://keycloak.example.lab/realms/meho",
 #   "audience": "meho-backplane",
 #   "cli_client_id": "meho-cli"
 # }
 
-# 2. CLI device-code flow completes.
-meho login https://meho.evba.lab
-# Logged in to https://meho.evba.lab; token stored in keyring.
+# 2. CLI device-code flow completes. The CLI prints an address and a
+#    short code. Open the address on any device with a browser, enter
+#    the code and log in. No browser opens on the CLI machine and the
+#    browser does not send you back to the CLI: the CLI waits and sees
+#    the login by itself.
+meho login https://meho.example.lab
+# Logged in to https://meho.example.lab; token stored in keyring.
 
 # 3. Authenticated REST call succeeds.
-TOKEN=$(meho login --print-token https://meho.evba.lab)
+TOKEN=$(meho login --print-token https://meho.example.lab)
 curl -sf -H "Authorization: Bearer $TOKEN" \
-  https://meho.evba.lab/api/v1/health
+  https://meho.example.lab/api/v1/health
 # {"status": "ok"}
 
 # 4. MCP RFC 9728 metadata document is reachable.
-curl -sf https://meho.evba.lab/.well-known/oauth-protected-resource | jq .
+curl -sf https://meho.example.lab/.well-known/oauth-protected-resource | jq .
 # {
-#   "resource": "https://meho.evba.lab/mcp",
-#   "authorization_servers": ["https://keycloak.evba.lab/realms/evba"],
+#   "resource": "https://meho.example.lab/mcp",
+#   "authorization_servers": ["https://keycloak.example.lab/realms/meho"],
 #   ...
 # }
 ```
@@ -1482,15 +1589,13 @@ curl -sf https://meho.evba.lab/.well-known/oauth-protected-resource | jq .
 
 The deployer's first-login walk hits these walls in sequence; each
 surfaces with a different symptom but the cause-and-fix chain is
-bounded. W1–W4 came out of the 2026-05-21 RDC dogfood; **W7** was
-added 2026-05-22 when the same operator's MCP client (Claude Code)
-hit `invalid_scope` after the W1–W4 fixes shipped. Walls are
-numbered for cross-reference with the originating dogfood reports.
+bounded. W7 shows up once the MCP client (Claude Code) is
+the one signing in: it hits `invalid_scope` after the W1–W4 fixes.
 
 | Wall | Symptom | Cause | Fix |
 | --- | --- | --- | --- |
 | **W1** | Device-code initiation 401s with `{"error":"unauthorized_client","error_description":"Invalid client or Invalid client credentials"}`. Or DCR 403s with `{"error":"insufficient_scope","error_description":"Policy 'Trusted Hosts' rejected request to client-registration service. Details: Host not trusted."}`. | The CLI / MCP client tried to drive the device or authorization-code grant against a **confidential** client (typically `meho-backplane`), or anonymous DCR against a realm whose Trusted Hosts policy ships with an empty whitelist. Confidential clients require a `client_secret` the CLI can't carry; DCR on a prod realm is closed by design ([Keycloak docs](https://www.keycloak.org/securing-apps/client-registration)). | Pre-create a **public** client per Step 2 (and Step 2-MCP for the MCP path). Set `config.keycloakCliClientId` to the CLI client's ID so `/api/v1/auth-config` surfaces it. Operators on older backplanes can pass `--client-id <id>` per-invocation. Don't open DCR — the right fix is a deployer-side public client. |
-| **W2** | Token issuance succeeds; every backend call 401s with a structured `detail` code (post-[#797](https://github.com/evoila/meho/issues/797) + [#1131](https://github.com/evoila/meho/issues/1131): `invalid_audience` / `missing_tenant_claim` / `missing_tenant_role_claim` / `malformed_jws` if the `Authorization` header carries a non-JWT value at all). | The public client mints tokens with a different claim shape than `meho-backplane` validates against — missing the `audience-meho-backplane` mapper (wrong `aud`), the `meho-mcp-audience` mapper (no MCP audience), the `tenant-id` mapper, or the `tenant-role` mapper. A `malformed_jws` instead means the `Authorization` header is not a JWT (typo, copy/paste truncation, or a probe like `Bearer not-a-real-jwt`). | Add all 8 mappers to the public client per Step 3, and put the person in one of the five groups (Step 5). After the fix, decode the issued token (`jwt.io` or `kcadm.sh evaluate-protocol-mappers`) and confirm `aud` is an array containing both `meho-backplane` and `<backplane-url>/mcp`, plus `tenant_id`, `tenant_role`, `groups` are present. For `malformed_jws`: paste the bearer into `jwt.io` — if it doesn't decode, the header was sent with the wrong value, not the issued token. |
+| **W2** | Token issuance succeeds; every backend call 401s with a structured `detail` code (post-[#797](https://github.com/evoila/meho/issues/797) + [#1131](https://github.com/evoila/meho/issues/1131): `invalid_audience` / `missing_tenant_claim` / `missing_tenant_role_claim` / `malformed_jws` if the `Authorization` header carries a non-JWT value at all). | The public client mints tokens with a different claim shape than `meho-backplane` validates against — missing the `audience-meho-backplane` mapper (wrong `aud`), the `meho-mcp-audience` mapper (no MCP audience), the `tenant-id` mapper, or the `tenant-role` mapper. A `malformed_jws` instead means the `Authorization` header is not a JWT (typo, copy/paste truncation, or a probe like `Bearer not-a-real-jwt`). | Add all 8 mappers to the public client per Step 3, and put the person in one of the three groups (Step 5). After the fix, decode the issued token (`jwt.io` or `kcadm.sh evaluate-protocol-mappers`) and confirm `aud` is an array containing both `meho-backplane` and `<backplane-url>/mcp`, plus `tenant_id`, `tenant_role`, `groups` are present. For `malformed_jws`: paste the bearer into `jwt.io` — if it doesn't decode, the header was sent with the wrong value, not the issued token. |
 | **W3** | Token issuance succeeds; every backend call 401s with `{"detail":"invalid_token"}` even after Wall #2 is closed; decoded token has `aud`, `tenant_id`, `tenant_role`, `groups` but **no `sub` claim**. | The `basic` client scope wasn't assigned. Keycloak 25 moved `sub` into the Subject (sub) protocol mapper inside the `basic` scope; clients created via the admin REST API don't auto-inherit realm default-default scopes the way the admin-console UI populates them. RFC 9068 §2.2.1 makes `sub` REQUIRED on JWT access tokens, so rejection is spec-correct — the diagnostic is the opaque part. | Add `basic`, `roles`, `web-origins`, `acr` to the public client's **default** client scopes per Step 4. Re-issue (logout and re-login; existing tokens are stale) and confirm `sub` is now present. After [#797](https://github.com/evoila/meho/issues/797) lands the symptom is `{"detail":"missing_sub"}` instead of the opaque form. |
 | **W4** | `meho login` fails with `meho: token exchange failed: context deadline exceeded`, often before the human has a chance to approve the verification URL. | Not the device-code TTL (which is already 10 minutes per `cli/internal/auth/devicecode.go:355`'s `PollTimeout = 10 * time.Minute` — longer than Keycloak's default 600 s `expires_in`). The real cause is an **ambient parent deadline** on `cmd.Context()` (CI step timeout, `claude` bash-tool timeout, IDE-task wrapper) that truncates the approval wait far below the device-code lifetime. | (Until [#798](https://github.com/evoila/meho/issues/798) lands) run `meho login` in a real interactive terminal without a short wrapper deadline; or raise the wrapper timeout to ≥ `expires_in` + headroom. After #798 lands the message distinguishes "parent deadline fired" from "device code expired" and the device-flow approval wait detaches from a too-short parent context. |
 | **W7** | Browser-flow MCP client (Claude Code, MCP Inspector) authorization request 400s with `{"error":"invalid_scope","error_description":"Invalid scopes: openid profile email offline_access"}` (or just `offline_access` in the failed-scopes list). Token endpoint never reached; the user never sees a Keycloak login page. | The MCP client requested `offline_access` to obtain a refresh token (Claude Code **always** includes it; OIDC Core §11 makes it the spec-defined signal for a refresh token), but the `meho-mcp` public client doesn't have `offline_access` in either its default or optional client-scope list. Keycloak rejects unknown / unassigned scopes per OAuth 2.0 [RFC 6749 §5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2). The realm-built-in `offline_access` scope exists; it just isn't attached to the public MCP client. | Assign the realm's built-in `offline_access` client scope to `meho-mcp` as an **optional** scope (not default — only flows that ask for a refresh token should mint one). In the Keycloak admin console: `meho-mcp` → Client scopes → Add client scope → pick `offline_access` → **Optional**. `meho admin keycloak bootstrap-clients` does this automatically from the next release after v0.6.0 ([#912](https://github.com/evoila/meho/issues/912)). The CLI device-code client (`meho-cli`) gets `offline_access` too, by default (`bootstrap-clients --cli-offline-access`; `=0` turns it off): the scope is **optional** and bounded with a 48h per-client offline-session idle timeout, so an idle long-lived CLI token expires far sooner than the gcloud/kubectl norm; `meho login` asks for it by default (#5516). |
@@ -1505,9 +1610,9 @@ numbered for cross-reference with the originating dogfood reports.
   authoritative deployer doc for the chart values + the auth-onramp
   recipe.
 - **Automation of the recipe.** [#791](https://github.com/evoila/meho/issues/791)
-  (G0.9.1-T11) ships `meho admin keycloak bootstrap-clients` — an
+  ships `meho admin keycloak bootstrap-clients` — an
   idempotent verb that creates the two public clients + 8 mappers +
-  4 default scopes + the five role groups + `MEHO-Platform-Admins` from
+  4 default scopes + the three role groups + `MEHO-Platform-Admins` from
   one invocation, plus (from the next release
   after v0.6.0 via [#912](https://github.com/evoila/meho/issues/912))
   the `offline_access` optional scope on the MCP client (W7). The recipe
@@ -1523,13 +1628,13 @@ numbered for cross-reference with the originating dogfood reports.
   notes it as future work.
 - **The CLI device-code client provisioning + auth-config endpoint
   completion.** [#789](https://github.com/evoila/meho/issues/789)
-  (G0.9.1-T9) — already landed in v0.3.2.
+  Already landed in v0.3.2.
 - **Token-validator error specificity at the decode stage.**
-  [#797](https://github.com/evoila/meho/issues/797) (G0.9.1-T12)
+  [#797](https://github.com/evoila/meho/issues/797)
   makes Wall #2 / Wall #3 symptoms specific (`invalid_audience` /
   `missing_sub` / …) instead of opaque `invalid_token`.
 - **The `meho login` context-deadline fix.**
-  [#798](https://github.com/evoila/meho/issues/798) (G0.9.1-T13)
+  [#798](https://github.com/evoila/meho/issues/798)
   closes Wall #4 in code.
 
 ## pgvector extension prerequisite
@@ -1647,12 +1752,12 @@ kubectl exec meho-db-1 -n meho -c postgres -- \
 # 4. Apply the chart.
 helm upgrade --install meho ./deploy/charts/meho/ \
   --namespace meho --create-namespace \
-  -f values-rdc.yaml
+  -f values-site.yaml
 ```
 
 ## Out of scope for v0.1
 
-- The actual `values-rdc.yaml` (private, lives in the consumer's repo).
+- The actual `values-site.yaml` (private, lives in the consumer's repo).
 - The `ClusterSecretStore` / `SecretStore` manifest itself — consumer-owned.
 - Multi-environment overlays (staging, prod) — v0.1 ships only the lab shape.
 - Helm `--values=secret://` plugin integration — v0.2 if the dual-source
@@ -1663,7 +1768,7 @@ helm upgrade --install meho ./deploy/charts/meho/ \
 
 - Parent Goal: #11 — Deployable v0.1
 - Parent Initiative: #36 — G2.5 Helm chart
-- This task: #40 — values-rdc-example.yaml + ESO sync patterns documented
+- This example: values-example-lab.yaml with ESO sync patterns documented
 - External Secrets Operator: <https://external-secrets.io/>
 - ESO Vault provider: <https://external-secrets.io/latest/provider/hashicorp-vault/>
 - ESO ExternalSecret API: <https://external-secrets.io/latest/api/externalsecret/>

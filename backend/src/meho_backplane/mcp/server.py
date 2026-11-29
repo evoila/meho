@@ -76,19 +76,29 @@ References
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ValidationError
 
+from meho_backplane.auth.caller_record import caller_record_on
 from meho_backplane.auth.current_tenant import tenant_not_chosen_detail
 from meho_backplane.auth.operator import Operator
+from meho_backplane.mcp.audit import write_mcp_session_open_row
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
+from meho_backplane.mcp.call_flow_guide import call_flow_guide
+from meho_backplane.mcp.caller_tool import bind_tool_name
 from meho_backplane.mcp.maturity import FEATURE_MATURITY_BAND
+from meho_backplane.mcp.profiles import (
+    UnknownToolProfileError,
+    parse_tool_profile,
+    profile_admits,
+)
 from meho_backplane.mcp.registry import all_tools_for
 from meho_backplane.mcp.schemas import (
     INTERNAL_ERROR,
@@ -110,15 +120,29 @@ from meho_backplane.mcp.session_limit import (
     check_mcp_session_cap,
     resolve_mcp_session_cap,
 )
+from meho_backplane.mcp.short_texts import (
+    SHORT_TEXTS_VALUE,
+    UnknownToolTextsError,
+    parse_tool_texts,
+)
+from meho_backplane.mcp.structured_results import (
+    UnknownToolResultsError,
+    parse_tool_results,
+)
 from meho_backplane.mcp.tenant_gate import allowed_without_tenant
+from meho_backplane.no_store import answer_scope, set_no_store
 from meho_backplane.operations.caller_gone import watch_caller
 from meho_backplane.request_usage.collector import (
     note_request_fallback_status,
     note_request_route,
+    note_request_tool_texts,
 )
 from meho_backplane.settings import Settings, get_settings
 from meho_backplane.untrusted_text import VENDOR_TEXT_BAND
 from meho_backplane.version import deployed_version_label
+
+if TYPE_CHECKING:
+    from meho_backplane.conventions.preamble import PreambleAssembly
 
 __all__ = [
     "RESOURCES_SUBSCRIBE_ENABLED",
@@ -165,12 +189,21 @@ RESOURCES_SUBSCRIBE_ENABLED: Final[bool] = False
 #: broadcast tools only when the session's tool list has this one (#4113).
 BROADCAST_ANNOUNCE_TOOL: Final[str] = "meho_broadcast_announce"
 
+#: A docs tool and a runbook tool. The ``initialize`` instructions keep
+#: the docs collection list and the runbook band only when the session's
+#: tool profile keeps these tools (#4172).
+DOCS_SEARCH_TOOL: Final[str] = "search_docs"
+RUNBOOK_NEXT_TOOL: Final[str] = "meho_runbook_next"
+
 
 #: Module-level structlog logger. Defined up here (rather than next to
 #: the router in the dispatch section below) because
 #: :func:`_initialize` references it for the over-budget warning the
 #: preamble assembler emits on dropped slugs.
 _log = structlog.get_logger()
+
+#: The form of an MCP protocol version (a date). Any other header value is not logged.
+_PROTOCOL_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 # A handler receives the validated :class:`Operator` (so it can apply
@@ -398,6 +431,54 @@ def _session_can_announce(operator: Operator) -> bool:
     return any(defn.name == BROADCAST_ANNOUNCE_TOOL for defn in all_tools_for(operator))
 
 
+async def _session_preamble(operator: Operator) -> PreambleAssembly:
+    """Assemble the tenant preamble bands that fit *operator*'s tool list.
+
+    ``sub`` (G12.4-T2 #1316) drives the per-run priming band;
+    ``capabilities`` (G4.6-T4 #1553) drives the doc-collection catalogue
+    band. An operator with no in-progress runs and no entitled collections
+    sees a byte-identical preamble to the pre-band shape (each band helper
+    returns ``text=""`` and the assembler omits that section).
+
+    #4172: the bands follow the session's tool profile. A profile without
+    the runbook tools gets no runbook band, and a profile without the docs
+    tools gets no docs collection list, because both bands tell the agent
+    to call tools it cannot see. The broadcast band follows the tool list
+    (#4113). Without a profile nothing changes.
+    """
+    # Imported here to break the import cycle (see _session_instructions).
+    from meho_backplane.auth.agent_admission import is_agent_caller
+    from meho_backplane.conventions.preamble import assemble_preamble_detailed
+
+    profile = operator.mcp_tool_profile
+    return await assemble_preamble_detailed(
+        operator.tenant_id,
+        operator.sub,
+        capabilities=operator.capabilities if profile_admits(profile, DOCS_SEARCH_TOOL) else None,
+        include_broadcast=_session_can_announce(operator),
+        broadcast_can_post=is_agent_caller(operator),
+        include_runbook_priming=profile_admits(profile, RUNBOOK_NEXT_TOOL),
+    )
+
+
+def _session_call_flow_guide(operator: Operator) -> str:
+    """Return the call flow guide for *operator*, or ``""`` (#4715).
+
+    Only with the ``MCP_CALL_FLOW_GUIDE`` switch on. The guide names only
+    tools on the session's tool list, read with the same filter as
+    :func:`_session_can_announce`. The guide names no add-on tools, so no
+    add-on families are passed. The ``MCP_REVEAL_FETCH`` switch picks how
+    the guide says to get the value of an approved ``reveal_secret`` call.
+    """
+    settings = get_settings()
+    if not settings.mcp_call_flow_guide:
+        return ""
+    return call_flow_guide(
+        {defn.name for defn in all_tools_for(operator)},
+        reveal_fetch=settings.mcp_reveal_fetch,
+    )
+
+
 async def _session_instructions(operator: Operator) -> str | None:
     """Assemble the ``initialize.instructions`` payload for *operator*.
 
@@ -436,28 +517,30 @@ async def _session_instructions(operator: Operator) -> str | None:
     session's tool list has ``meho_broadcast_announce`` (see
     :func:`_session_can_announce`). A ``read_only`` session cannot call
     the broadcast tools, so its instructions do not name them.
+
+    #5770: a session that is not an agent gets the reader form of that band
+    (read the feed, do not post), because MEHO refuses its announcements.
+
+    #5729: with the ``TEAM_KNOWLEDGE_RECALL`` setting on (off by default),
+    the caller's newest Memory notes follow the preamble
+    (:func:`meho_backplane.recall.memory_band`).
+
+    #4172: the bands follow the session's tool profile; see
+    :func:`_session_preamble`.
+
+    #4715: the call flow guide comes first; see :func:`_session_call_flow_guide`.
     """
     # Imported inside the function to break the import cycle (mcp.server
     # → conventions.preamble → db → ... → mcp.server). The cost of one
     # function-local import per ``initialize`` call is negligible (the
     # module is already loaded by the time any handshake arrives).
-    from meho_backplane.conventions.preamble import assemble_preamble_detailed
     from meho_backplane.conventions.schemas import (
         DEFAULT_MAX_PREAMBLE_TOKENS,
         estimate_tokens,
     )
+    from meho_backplane.recall import memory_band
 
-    # ``sub`` (G12.4-T2 #1316) drives the per-run priming band;
-    # ``capabilities`` (G4.6-T4 #1553) drives the doc-collection catalogue
-    # band. An operator with no in-progress runs and no entitled collections
-    # sees a byte-identical preamble to the pre-band shape (each band helper
-    # returns ``text=""`` and the assembler omits that section).
-    preamble = await assemble_preamble_detailed(
-        operator.tenant_id,
-        operator.sub,
-        capabilities=operator.capabilities,
-        include_broadcast=_session_can_announce(operator),
-    )
+    preamble = await _session_preamble(operator)
     if preamble.dropped_slugs:
         # Loud, not silent -- the dropped-slug list is part of the
         # contract per the issue body's acceptance criterion. WARNING
@@ -470,9 +553,10 @@ async def _session_instructions(operator: Operator) -> str | None:
             tenant_id=str(operator.tenant_id),
             dropped_slugs=preamble.dropped_slugs,
         )
-    joined = "\n\n".join(
-        band for band in (preamble.text, VENDOR_TEXT_BAND, FEATURE_MATURITY_BAND) if band
-    )
+    memory = await memory_band(operator)
+    guide = _session_call_flow_guide(operator)
+    bands = (guide, preamble.text, memory, VENDOR_TEXT_BAND, FEATURE_MATURITY_BAND)
+    joined = "\n\n".join(band for band in bands if band)
     _log.info(
         "mcp_preamble_receipt",
         tenant_id=str(operator.tenant_id),
@@ -827,6 +911,11 @@ def _parse_request_body(raw_body: bytes) -> dict[str, Any] | JSONResponse:
     return payload
 
 
+def _protocol_header_for_log(value: str) -> str:
+    """Return ``value`` when it has the date form of a protocol version, else ``"malformed"``."""
+    return value if _PROTOCOL_DATE.fullmatch(value) else "malformed"
+
+
 def _validate_protocol_version_header(
     request: Request,
     method: str,
@@ -856,7 +945,7 @@ def _validate_protocol_version_header(
     _log.warning(
         "mcp_unsupported_protocol_version",
         method=method,
-        header=protocol_header,
+        header=_protocol_header_for_log(protocol_header),
         supported=PROTOCOL_VERSION,
     )
     return _error_response(
@@ -948,8 +1037,8 @@ def _issue_mcp_session_id(response: Response) -> uuid.UUID:
     G0.15-T4 (#1213) closed the regression where MEHO's chain captured
     the inbound header into the structlog contextvar (and from there
     into ``audit_log.agent_session_id``) but never **issued** one to
-    begin with. The visible symptom on `claude-rdc-hetzner-dc#753`
-    finding 2 was eight Claude Code MCP rows with
+    begin with. The visible symptom in consumer
+    feedback finding 2 was eight Claude Code MCP rows with
     ``agent_session_id: null`` despite ``meho_status`` /
     ``/ready.features.audit_replay`` advertising a populated
     ``capture_mode`` — both surfaces correctly reported the **capture**
@@ -1098,7 +1187,7 @@ def _bind_mcp_session_id(
     try:
         session_id = uuid.UUID(session_header)
     except ValueError:
-        _log.warning("mcp_malformed_session_id", header=session_header)
+        _log.warning("mcp_malformed_session_id", header="malformed")
         return None
 
     structlog.contextvars.bind_contextvars(mcp_session_id=str(session_id))
@@ -1132,6 +1221,22 @@ def _build_success_response(
         )
     response = JsonRpcResponse(id=request_id, result=result_body)
     return JSONResponse(content=_serialize_response(response))
+
+
+async def _dispatch_no_store(
+    jrpc: JsonRpcRequest,
+    is_notification: bool,
+    operator: Operator,
+) -> Response:
+    """Run :func:`_dispatch_to_handler`; a revealed secret value is never cached.
+
+    A tool whose answer carries a revealed secret value marks it inside
+    :func:`~meho_backplane.no_store.answer_scope`; that answer then says
+    ``Cache-Control: no-store`` (:mod:`meho_backplane.no_store`).
+    """
+    with answer_scope() as mark:
+        response = await _dispatch_to_handler(jrpc, is_notification, operator)
+    return set_no_store(response) if mark.holds_secret else response
 
 
 async def _dispatch_to_handler(
@@ -1320,6 +1425,51 @@ async def mcp_dispatch(
     return response
 
 
+def _apply_url_options(request: Request, operator: Operator) -> Operator | JSONResponse:
+    """Return *operator* with the session's choices from the MCP URL, or a 400 error.
+
+    Tool profile (#4172): ``?profile=<name>``. Short tool texts for this
+    session only (#6293): ``?texts=short``. Each result once, in
+    ``structuredContent`` (#4716): ``?results=structured``. An unknown value is a bad URL,
+    refused before the body is read, so a typo is never quietly ignored.
+    The usage event of the request names the short texts choice, so it is
+    on record also when no audit row is written.
+
+    Profile token (#6099): a token with the ``mcp_profile`` claim works only
+    when ``?profile=`` names the same profile. Any other URL gets 403, not
+    401, so the client does not start a new login for it.
+    """
+    try:
+        profile = parse_tool_profile(request.query_params.getlist("profile"))
+        short_texts = parse_tool_texts(request.query_params.getlist("texts"))
+        structured_results = parse_tool_results(request.query_params.getlist("results"))
+    except (UnknownToolProfileError, UnknownToolTextsError, UnknownToolResultsError) as exc:
+        return _error_response(None, INVALID_REQUEST, str(exc), status_code=400)
+    if operator.mcp_profile_claim is not None and profile != operator.mcp_profile_claim:
+        _log.warning(
+            "mcp_profile_token_url_mismatch",
+            operator_sub=operator.sub,
+            token_profile=operator.mcp_profile_claim,
+            url_profile=profile,
+        )
+        return _error_response(
+            None,
+            INVALID_REQUEST,
+            f"forbidden: this login is only for the {operator.mcp_profile_claim!r} "
+            f"tool profile. Connect to /mcp?profile={operator.mcp_profile_claim}.",
+            status_code=403,
+        )
+    update: dict[str, Any] = {}
+    if profile is not None:
+        update["mcp_tool_profile"] = profile
+    if short_texts:
+        update["mcp_short_tool_texts"] = True
+        note_request_tool_texts(SHORT_TEXTS_VALUE)
+    if structured_results:
+        update["mcp_structured_results"] = True
+    return operator.model_copy(update=update) if update else operator
+
+
 async def _dispatch_mcp_request(request: Request, operator: Operator) -> Response:
     """Run the dispatch pipeline described on :func:`mcp_dispatch`."""
     # ``operator`` flows through to handlers — T3 registry handlers
@@ -1327,6 +1477,10 @@ async def _dispatch_mcp_request(request: Request, operator: Operator) -> Respons
     # and for the call-time role re-check on tools/call / resources/read.
     # Built-in lifecycle handlers (initialize, ping, notifications/
     # initialized) accept the parameter but don't read it.
+    session_operator = _apply_url_options(request, operator)
+    if isinstance(session_operator, JSONResponse):
+        return session_operator
+    operator = session_operator
     raw_body = await _read_body_capped(request)
     if isinstance(raw_body, JSONResponse):
         return raw_body
@@ -1373,6 +1527,8 @@ async def _dispatch_mcp_request(request: Request, operator: Operator) -> Respons
         if is_notification:
             return Response(status_code=202)
         return _error_response(jrpc.id, INVALID_REQUEST, tenant_not_chosen_detail(operator))
+    # The MCP client name for the rows of a personal agent (CUSTOM_POLICY).
+    await bind_tool_name(jrpc.method, jrpc.params, operator)
     # Request usage (#3734): label this request with its JSON-RPC method.
     # ``tools/call`` / ``resources/read`` narrow it to the tool or the
     # resource template once the handler has matched one. An unregistered
@@ -1381,8 +1537,47 @@ async def _dispatch_mcp_request(request: Request, operator: Operator) -> Respons
     # #3696: the body is fully read here, so the watcher can notice a
     # caller that disconnects while a long tool call runs.
     async with watch_caller(request.receive):
-        response = await _dispatch_to_handler(jrpc, is_notification, operator)
-    _maybe_issue_initialize_session_id(request, jrpc.method, is_notification, response)
+        response = await _dispatch_no_store(jrpc, is_notification, operator)
+    issued = _maybe_issue_initialize_session_id(request, jrpc.method, is_notification, response)
+    return await _audit_session_open(request, jrpc, operator, response, issued=issued)
+
+
+async def _audit_session_open(
+    request: Request,
+    jrpc: JsonRpcRequest,
+    operator: Operator,
+    response: Response,
+    *,
+    issued: uuid.UUID | None,
+) -> Response:
+    """Write the ``mcp.session_open`` row of a new session, or fail the ``initialize``.
+
+    Runs only with ``AUDIT_CLIENT_IDENTITY`` or ``CUSTOM_POLICY`` on (the
+    row keeps the MCP client name, :mod:`~meho_backplane.mcp.caller_tool`),
+    and only when this ``initialize`` got a new session id (*issued*,
+    #6209); otherwise
+    *response* is returned as it is. The row commits before the response
+    returns. If the write fails, the client gets a JSON-RPC internal error
+    with no session id, as for every other MCP audit write.
+
+    A session with no current tenant (#5239) writes no row: its tenant
+    fields hold only a placeholder, and no audit row may name it.
+    """
+    if issued is None or not operator.tenant_chosen:
+        return response
+    if not (get_settings().audit_client_identity or caller_record_on()):
+        return response
+    client_info = (jrpc.params or {}).get("clientInfo")
+    try:
+        await write_mcp_session_open_row(
+            operator=operator,
+            client_info=client_info if isinstance(client_info, dict) else {},
+            user_agent=request.headers.get("user-agent"),
+        )
+    except Exception as exc:
+        _log.exception("mcp_session_open_audit_failed")
+        structlog.contextvars.unbind_contextvars("mcp_session_id")
+        return _error_response(jrpc.id, INTERNAL_ERROR, f"internal error: {type(exc).__name__}")
     return response
 
 
@@ -1391,7 +1586,7 @@ def _maybe_issue_initialize_session_id(
     method: str,
     is_notification: bool,
     response: Response,
-) -> None:
+) -> uuid.UUID | None:
     """Stamp an ``Mcp-Session-Id`` response header on a successful initialize.
 
     G0.15-T4 (#1213): closes the regression on the v0.7.0 release-body's
@@ -1418,19 +1613,22 @@ def _maybe_issue_initialize_session_id(
     (e.g. the ``request_completed`` log from
     :class:`~meho_backplane.middleware.RequestContextMiddleware`)
     carries the same correlation key the client will echo on the next
-    request. The initialize call itself writes no audit row (chassis
-    ``AuditMiddleware`` skips ``/mcp`` and the MCP-side audit path only
-    fires for ``tools/call`` / ``resources/read``), so this binding is
-    purely log-side. See :func:`_issue_mcp_session_id` for the
-    issuance contract.
+    request. With ``AUDIT_CLIENT_IDENTITY`` on, the caller also writes
+    one ``mcp.session_open`` audit row for the issued id
+    (:func:`_audit_session_open`, #6209); otherwise ``initialize`` writes
+    no audit row. See :func:`_issue_mcp_session_id` for the issuance
+    contract.
+
+    Returns the issued id, or ``None`` when no id was issued.
     """
     if method != "initialize" or is_notification:
-        return
+        return None
     if not (200 <= response.status_code < 300):
-        return
+        return None
     if _response_is_jsonrpc_error(response):
-        return
+        return None
     if request.headers.get(_MCP_SESSION_HEADER) not in (None, ""):
-        return
+        return None
     issued = _issue_mcp_session_id(response)
     structlog.contextvars.bind_contextvars(mcp_session_id=str(issued))
+    return issued

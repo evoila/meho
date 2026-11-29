@@ -120,6 +120,10 @@ from meho_backplane.mcp.tools._connector_shared import (
     _model_dump_json_safe,
     raise_invalid_params_for_spec_error,
 )
+from meho_backplane.operations._ingested_owner import (
+    IngestedOperationsNotAccepted,
+    build_ingested_ops_not_accepted_detail,
+)
 from meho_backplane.operations.ingest import (
     IngestionPipelineResult,
     IngestionPipelineService,
@@ -340,6 +344,10 @@ async def _run_inline_ingest(
                 else None
             ),
         )
+    except IngestedOperationsNotAccepted as exc:
+        raise McpInvalidParamsError(
+            str(exc), data=build_ingested_ops_not_accepted_detail(exc)
+        ) from exc
     except SPEC_ERROR_TYPES as exc:
         # The whole typed SpecError sibling set maps onto JSON-RPC -32602
         # with the shared structured ``data`` envelope; the dispatch table
@@ -505,13 +513,14 @@ def _job_to_response(job: IngestJob) -> IngestJobStatusResponse:
     Mirrors the REST route's ``_job_to_response`` projection so the MCP
     poll response and the REST poll response carry an identical wire
     shape. A terminal success populates ``ingestion`` (+ optional
-    ``grouping``); a terminal failure populates ``error`` +
+    ``grouping``); a ``degraded`` terminal populates ``ingestion`` and
+    ``error`` + ``error_class``; a terminal failure populates ``error`` +
     ``error_class``; ``running`` leaves both clusters ``None`` so
     clients branch on ``status`` rather than presence-checking.
     """
     ingestion_model = None
     grouping_model = None
-    if job.status == "succeeded" and job.result is not None:
+    if job.status in ("succeeded", "degraded") and job.result is not None:
         ingestion_model, grouping_model = job.result.to_api_models()
     return IngestJobStatusResponse(
         job_id=job.job_id,

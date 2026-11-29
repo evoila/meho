@@ -95,9 +95,19 @@ from meho_backplane.audit_cutover import (
 from meho_backplane.auth.operator import Operator
 from meho_backplane.broadcast import compute_effective_broadcast_detail
 from meho_backplane.broadcast.events import resolve_op_class
+from meho_backplane.connectors.result_handle_store import (
+    result_profile_scope,
+    result_profile_var,
+)
 from meho_backplane.db.models import AuditEventClass
 from meho_backplane.mcp.audit import write_mcp_audit_row
+from meho_backplane.mcp.field_path import field_path
 from meho_backplane.mcp.human_only import human_only_remediation
+from meho_backplane.mcp.profiles import (
+    profile_admits,
+    profile_admits_connector,
+    profile_connectors,
+)
 from meho_backplane.mcp.registry import (
     ResourceTemplateDefinition,
     ToolDefinition,
@@ -109,9 +119,14 @@ from meho_backplane.mcp.registry import (
     get_resource_for_uri,
     get_tool,
     has_addon_gated_tools,
+    plain_role_refusal,
     redacted_audit_uri,
     role_at_least,
     surface_visible,
+    tool_for_settings,
+    tool_role_gate_met,
+    tool_role_refusal,
+    tool_surface,
 )
 from meho_backplane.mcp.server import (
     McpExecutionFailedError,
@@ -119,6 +134,7 @@ from meho_backplane.mcp.server import (
     McpPermissionDeniedError,
     register_method,
 )
+from meho_backplane.mcp.short_texts import SHORT_TEXTS_VALUE
 from meho_backplane.mcp.tenant_gate import STATUS_TOOL
 from meho_backplane.operations._errors import status_code_for_result
 from meho_backplane.operations._validate import compute_audit_params_hash
@@ -209,7 +225,7 @@ def _drop_empty_optional_text(arguments: dict[str, Any], schema: dict[str, Any])
     }
 
 
-def _schema_error_text(exc: jsonschema.ValidationError) -> str:
+def _schema_error_text(exc: jsonschema.ValidationError, *, with_path: bool = False) -> str:
     """Return the human-readable part of a schema-violation message.
 
     ``jsonschema``'s own ``maxLength`` message repeats the whole offending
@@ -217,10 +233,13 @@ def _schema_error_text(exc: jsonschema.ValidationError) -> str:
     free-text argument is the one case where that is both useless and
     costly — the value can be tens of kilobytes — so it is rendered as
     ``<field>: at most <n> characters`` instead. Every other violation keeps
-    the library's message.
+    the library's message. With *with_path* (the tool's
+    ``input_error_path``), that message starts with the path of the wrong
+    input, for example ``query.filter[0].op: ...`` (#4174).
     """
     if exc.validator != "maxLength":
-        return exc.message
+        path = field_path(exc.absolute_path) if with_path else ""
+        return f"{path}: {exc.message}" if path else exc.message
     field = ".".join(str(part) for part in exc.path) or "value"
     return f"{field}: at most {exc.validator_value} characters"
 
@@ -418,6 +437,10 @@ async def handle_tools_call(
         "params_hash": "",
         "op_class": "unknown",
     }
+    # #6293: name the session's choice of short tool texts, so a later
+    # measurement can tell these sessions apart.
+    if operator.mcp_short_tool_texts:
+        audit_payload["tool_texts"] = SHORT_TEXTS_VALUE
     status_code = 500
     audit_name = name if isinstance(name, str) and name else "<empty>"
     #: Argument keys the resolved tool keeps off the broadcast feed (#3948).
@@ -452,6 +475,9 @@ async def handle_tools_call(
             status_code = 404
             raise McpInvalidParamsError(f"unknown tool: {name!r}")
         defn, handler = entry
+        # The tool as tools/list shows it to this session under the current
+        # settings, so the input check below uses the listed schema.
+        defn = tool_for_settings(defn, operator)
         # Request usage (#3734): label the request with the registered tool.
         note_request_route(f"tool:{name}")
         audit_payload["op_class"] = resolve_op_class(name, defn.op_class)
@@ -469,7 +495,7 @@ async def handle_tools_call(
             )
             status_code = 403
             raise McpInvalidParamsError(
-                f"forbidden: {name!r} requires a higher role",
+                await _role_refusal_message(name, defn, operator, arguments)
             )
 
         # Capability gate (G4.5-T1): the tool's required_capability gates
@@ -497,17 +523,36 @@ async def handle_tools_call(
         # role-forbidden call still reports the role reason — so the
         # listing filter is enforced, not cosmetic: knowing the name of an
         # operator-plane tool can't bypass the mcp:admin elevation gate.
-        if not surface_visible(operator, defn.surface):
+        surface = tool_surface(defn)
+        if not surface_visible(operator, surface):
             _log.warning(
                 "mcp_tool_call_surface_forbidden",
                 tool=name,
-                surface=defn.surface,
+                surface=surface,
             )
             status_code = 403
             raise McpInvalidParamsError(
                 f"forbidden: {name!r} is on the operator surface and requires "
                 "an elevated (mcp:admin) MCP session",
             )
+
+        # Tool profile (#4172): a session that named a profile lists only
+        # that profile's tools, and a call to another tool is refused, so
+        # the smaller list is the real list.
+        if not profile_admits(operator.mcp_tool_profile, name):
+            _log.warning(
+                "mcp_tool_call_profile_forbidden",
+                tool=name,
+                profile=operator.mcp_tool_profile,
+            )
+            status_code = 403
+            raise McpInvalidParamsError(
+                f"forbidden: {name!r} is not in the {operator.mcp_tool_profile!r} "
+                "tool profile. Use a tool from your tool list, or connect "
+                "without the profile to get the full list.",
+                data={"reason": "not_in_profile", "profile": operator.mcp_tool_profile},
+            )
+        _refuse_connector_outside_profile(operator, name, arguments)
 
         # Add-on family gate (Initiative #2900, Task #3029): a tool bound to a
         # paired add-on's meta-tool family gates invocation too, not just
@@ -548,6 +593,12 @@ async def handle_tools_call(
         if defn.op_class == "read":
             arguments = _drop_empty_optional_text(arguments, defn.inputSchema)
 
+        # Who-calls check (#5770): a tool that always refuses some callers
+        # says so before the input check, so the caller gets the refusal on
+        # the first try instead of an input error first.
+        if defn.caller_check is not None:
+            defn.caller_check(operator)
+
         # Validate arguments against the tool's inputSchema. ``cls`` is
         # pinned to :class:`jsonschema.Draft202012Validator` to make the
         # "JSON Schema 2020-12" contract called out in :class:`ToolDefinition`
@@ -577,10 +628,17 @@ async def handle_tools_call(
         except jsonschema.ValidationError as exc:
             status_code = 400
             raise McpInvalidParamsError(
-                f"tools/call {name!r}: arguments failed inputSchema: {_schema_error_text(exc)}",
+                f"tools/call {name!r}: arguments failed inputSchema: "
+                f"{_schema_error_text(exc, with_path=defn.input_error_path)}",
             ) from exc
 
-        result = await handler(operator, arguments)
+        # #6099: a stored result keeps the session's profile when it has a
+        # connector list, so only a session of the same profile reads it.
+        profile_token = result_profile_var.set(result_profile_scope(operator.mcp_tool_profile))
+        try:
+            result = await handler(operator, arguments)
+        finally:
+            result_profile_var.reset(profile_token)
         status_code, result_fields = _operation_result_audit(name, result)
         audit_payload.update(result_fields)
 
@@ -591,12 +649,21 @@ async def handle_tools_call(
         # Schema; #2774) — Claude's frontend enforces this client-side, so
         # omitting it hard-fails every declaring tool in Claude Desktop
         # while the server logs 200. The text block is kept alongside per
-        # the spec's backwards-compatibility recommendation.
+        # the spec's backwards-compatibility recommendation. A session that
+        # asked for ``?results=structured`` (#4716) gets one short line as
+        # the text of a successful structured result, so the result is sent
+        # once. An error result keeps its text: some clients show the model
+        # only the text of an error.
+        is_error = _tool_result_is_error(name, result)
+        structured = defn.outputSchema is not None
+        structured_only = structured and operator.mcp_structured_results and not is_error
         response: dict[str, Any] = {
-            "content": [{"type": "text", "text": tool_result_text(result)}],
-            "isError": _tool_result_is_error(name, result),
+            "content": [
+                {"type": "text", "text": tool_result_text(result, structured_only=structured_only)}
+            ],
+            "isError": is_error,
         }
-        if defn.outputSchema is not None:
+        if structured:
             response["structuredContent"] = result
         return response
     except McpInvalidParamsError as exc:
@@ -656,6 +723,35 @@ async def handle_tools_call(
                 )
         finally:
             close_classified_record_scope(record_scope)
+
+
+def _refuse_connector_outside_profile(
+    operator: Operator, name: str, arguments: dict[str, Any]
+) -> None:
+    """Refuse a ``connector_id`` argument outside the session's profile (#6099).
+
+    Every tool that takes a ``connector_id`` is checked here, before the
+    input check, so a wrong type is refused too. A session without a
+    profile, or with a profile without a connector list, passes.
+    """
+    if "connector_id" not in arguments:
+        return
+    connector_id = arguments["connector_id"]
+    if profile_admits_connector(operator.mcp_tool_profile, connector_id):
+        return
+    profile = operator.mcp_tool_profile
+    families = ", ".join(profile_connectors(profile) or ())
+    _log.warning(
+        "mcp_tool_call_connector_not_in_profile",
+        tool=name,
+        profile=profile,
+        connector_id=str(connector_id)[:128],
+    )
+    raise McpPermissionDeniedError(
+        f"forbidden: connector {str(connector_id)[:128]!r} is not in your {profile!r} "
+        f"profile. Use a connector of: {families or 'none'}.",
+        data={"reason": "connector_not_in_profile", "profile": profile},
+    )
 
 
 # code-quality-allow: the ``tools/call`` audit tail moved here
@@ -834,6 +930,29 @@ def _decision_status(status_code: int, *, handler_rejected: bool) -> int:
     return 400 if handler_rejected else status_code
 
 
+async def _role_refusal_message(
+    name: str, defn: ToolDefinition, operator: Operator, arguments: dict[str, Any]
+) -> str:
+    """The error text when *operator*'s role is below the tool's role.
+
+    A Reader who calls a write tool gets the code and the plain sentence
+    (:func:`~meho_backplane.mcp.registry.tool_role_refusal`). For
+    ``call_operation`` the answer depends on the operation, so it is looked
+    up first (:func:`~meho_backplane.operations.reader_call.reader_call_refusal`):
+    a change gets the sentence; a plain read or an operation that cannot be
+    found gets ``forbidden: 'call_operation' requires a higher role``.
+    """
+    if name != "call_operation":
+        return tool_role_refusal(name, defn, operator)
+    from meho_backplane.operations.reader_call import reader_call_refusal
+    from meho_backplane.operations.role_floors import READER_CHANGE_CODE
+
+    sentence = await reader_call_refusal(operator, arguments)
+    if sentence is not None:
+        return f"{READER_CHANGE_CODE}: {sentence}"
+    return plain_role_refusal(name)
+
+
 def _operator_meets_required_role(
     operator: Operator,
     defn: ToolDefinition | ResourceTemplateDefinition,
@@ -847,6 +966,8 @@ def _operator_meets_required_role(
     the list-time RBAC filter. The shared rule lives in the registry
     module; this helper is a thin re-application at the call site.
     """
+    if isinstance(defn, ToolDefinition):
+        return tool_role_gate_met(operator, defn)
     return role_at_least(operator.tenant_role, defn.required_role)
 
 

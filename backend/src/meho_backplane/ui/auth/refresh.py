@@ -53,7 +53,7 @@ Cookie stability (CSRF-desync guard)
 
 A refresh mutates **only** the encrypted token columns and
 ``expires_at`` inside the existing ``web_session`` row. The
-``meho_session`` cookie value (the row id) and the ``meho_csrf``
+``__Host-meho_session`` cookie value (the row id) and the ``meho_csrf``
 token (HMAC-keyed on that same session id,
 :func:`meho_backplane.ui.csrf.mint_csrf_token`) are untouched -- the
 refresh path performs zero ``Set-Cookie`` operations. Pages rendered
@@ -103,6 +103,9 @@ from authlib.integrations.base_client.errors import OAuthError
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.auth.caller_record import bind_request_caller
+from meho_backplane.auth.client_identity import bind_request_client
+from meho_backplane.auth.current_tenant import bind_tenant_role_source
 from meho_backplane.auth.jwt import verify_jwt_for_audience
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
@@ -113,6 +116,7 @@ from meho_backplane.ui.auth.flow import (
     refresh_access_token,
 )
 from meho_backplane.ui.auth.routes import SESSION_TTL_MARGIN_SECONDS
+from meho_backplane.ui.auth.session_ref import session_ref
 from meho_backplane.ui.auth.session_store import (
     DecryptedSession,
     RefreshReplayError,
@@ -281,7 +285,7 @@ async def refresh_session_tokens(
             # the same either way.
             log.info(
                 "ui_auth_token_refresh_skipped_session_gone",
-                session_id=str(session_id),
+                session_ref=session_ref(session_id),
             )
             _raise_session_expired()
         if locked.access_token != stale_access_token:
@@ -291,7 +295,7 @@ async def refresh_session_tokens(
             # defences for no reason.
             log.info(
                 "ui_auth_token_refresh_skipped_concurrent_winner",
-                session_id=str(session_id),
+                session_ref=session_ref(session_id),
             )
             return locked
         old_expires_at = locked.expires_at
@@ -304,7 +308,7 @@ async def refresh_session_tokens(
     elapsed_ms = (time.monotonic() - started) * 1000.0
     log.info(
         "ui_auth_token_refresh_succeeded",
-        session_id=str(session_id),
+        session_ref=session_ref(session_id),
         old_expires_at=old_expires_at.isoformat(),
         new_expires_at=rotated.expires_at.isoformat(),
         time_cost_ms=round(elapsed_ms, 2),
@@ -338,7 +342,7 @@ async def _refresh_via_idp(
         reason, extra = _classify_refresh_failure(exc)
         log.warning(
             "ui_auth_token_refresh_failed",
-            session_id=str(session_id),
+            session_ref=session_ref(session_id),
             reason=reason,
             **extra,
         )
@@ -373,7 +377,7 @@ async def _rotate_or_fail(
         # round-trip.
         log.warning(
             "ui_auth_token_refresh_failed",
-            session_id=str(session_id),
+            session_ref=session_ref(session_id),
             reason="session_expired_during_refresh",
         )
         _raise_session_expired()
@@ -398,7 +402,7 @@ async def _rotate_or_fail(
         # closed as a 401 instead of a 500.
         log.warning(
             "ui_auth_token_refresh_failed",
-            session_id=str(session_id),
+            session_ref=session_ref(session_id),
             reason="rotation_replay",
             audit_id=str(exc.audit_id),
         )
@@ -459,7 +463,7 @@ def _assert_same_tenant(decrypted: DecryptedSession, request_tenant: uuid.UUID |
         return
     structlog.get_logger(__name__).info(
         "ui_session_tenant_changed_during_request",
-        session_id=str(decrypted.id),
+        session_ref=session_ref(decrypted.id),
         request_tenant_id=str(request_tenant),
         session_tenant_id=str(decrypted.tenant_id) if decrypted.tenant_chosen else None,
     )
@@ -481,6 +485,11 @@ async def _verify_session_token(
     is raised (:func:`~meho_backplane.ui.auth.tenant.fall_back_after_removal`).
     Before that, :func:`_assert_same_tenant` refuses a row whose tenant is
     no longer *request_tenant*.
+
+    A block of the person in the session's tenant counts only with a
+    *request_tenant*: a call without one (the tenant picker, the switch,
+    the read-path check) does not work in that tenant, and the session
+    middleware checks the block list on every other page itself.
     """
     _assert_same_tenant(decrypted, request_tenant)
     requested, allow_unchosen = session_tenant_request(decrypted)
@@ -490,6 +499,7 @@ async def _verify_session_token(
             expected_audience=expected_audience,
             requested_tenant=requested,
             allow_unchosen=allow_unchosen,
+            check_tenant_block=request_tenant is not None,
         )
     except HTTPException as exc:
         if requested is not None and lost_tenant(exc):
@@ -502,7 +512,18 @@ async def _verify_session_token(
     # #3980: this is the one place where a call counts as a person in the
     # web interface. Every other way in (REST, MCP, in-process callers)
     # leaves the field off, so the call follows the token rule.
-    return Operator(**operator.model_dump(exclude={"web_session"}), web_session=True)
+    web_operator = Operator(
+        **operator.model_dump(exclude={"web_session", "web_session_id"}),
+        web_session=True,
+        web_session_id=decrypted.id,
+    )
+    bind_request_client(web_operator)
+    bind_request_caller(web_operator)
+    # The console's bind step for the role note (the REST and MCP bind
+    # steps call the same helper): a platform admin outside their role
+    # groups leaves ``tenant_role_source: platform_admin`` on every row.
+    bind_tenant_role_source(web_operator)
+    return web_operator
 
 
 async def verify_access_token_with_refresh(
@@ -583,7 +604,7 @@ async def verify_access_token_with_refresh(
         if exc.status_code == status.HTTP_401_UNAUTHORIZED and exc.detail == _TOKEN_EXPIRED_DETAIL:
             log.warning(
                 "ui_auth_token_refresh_stale_after_rotation",
-                session_id=str(refreshed.id),
+                session_ref=session_ref(refreshed.id),
             )
             _raise_session_expired(exc)
         raise

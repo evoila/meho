@@ -213,7 +213,12 @@ async def _lookup_existing_descriptor(
     session: AsyncSession,
     ctx: UpsertContext,
 ) -> EndpointDescriptor | None:
-    """Find an existing row matching the natural key + tenant partial index."""
+    """Find an existing row matching the natural key + tenant partial index.
+
+    The natural key is unique across every ``source_kind``, so this returns
+    a typed or composite row too. :func:`upsert_one_operation` updates only
+    a row an import made and refuses the operation otherwise.
+    """
     stmt = select(EndpointDescriptor).where(
         EndpointDescriptor.product == ctx.product,
         EndpointDescriptor.version == ctx.version,
@@ -303,6 +308,15 @@ def _build_new_descriptor(
         llm_instructions=ctx.proto.llm_instructions,
         safety_level=ctx.proto.safety_level,
         requires_approval=ctx.proto.requires_approval,
+        op_class=ctx.proto.op_class,
+        hard_to_undo=None,
+        changes_rights=None,
+        effect=None,
+        deletes=None,
+        cannot_be_undone=None,
+        runs_caller_code=None,
+        turns_off_safeguard=None,
+        interrupts_service=None,
         is_enabled=False,
         needs_reingest=False,
         embedding=embedding,
@@ -323,14 +337,47 @@ def _seed_llm_instructions(existing: EndpointDescriptor, ctx: UpsertContext) -> 
         existing.llm_instructions = ctx.proto.llm_instructions
 
 
-def _apply_safety_metadata(existing: EndpointDescriptor, ctx: UpsertContext) -> None:
-    """Refresh safety metadata without weakening a connector-owned floor."""
-    if not has_safety_floor(
+def _keeps_stored_policy(existing: EndpointDescriptor, ctx: UpsertContext) -> bool:
+    """Return whether a re-ingest may only raise the stored risk level and approval flag.
+
+    True when a floor governs the operation, or when the row has a class
+    (the stored class stays when the floor gives none): the stricter
+    stored policy of such a row must not be lowered.
+    """
+    if existing.op_class is not None or ctx.proto.op_class is not None:
+        return True
+    return has_safety_floor(
         product=ctx.product,
         version=ctx.version,
         impl_id=ctx.impl_id,
         proto=ctx.proto,
-    ):
+    )
+
+
+def _apply_safety_metadata(existing: EndpointDescriptor, ctx: UpsertContext) -> None:
+    """Refresh safety metadata without weakening a connector-owned floor.
+
+    A class from the floor is stored. When the floor gives none, the stored
+    class stays, like the stored risk level: a re-ingest never weakens a row.
+    A stored ``credential_read`` is never replaced by another class.
+
+    An imported operation has no ``hard_to_undo``, ``changes_rights``,
+    ``effect``, ``deletes``, ``cannot_be_undone``, ``runs_caller_code``,
+    ``turns_off_safeguard`` or ``interrupts_service``: only the code of a
+    typed operation sets them. So each re-import clears all of them, also a
+    value stored on the row before.
+    """
+    existing.hard_to_undo = None
+    existing.changes_rights = None
+    existing.effect = None
+    existing.deletes = None
+    existing.cannot_be_undone = None
+    existing.runs_caller_code = None
+    existing.turns_off_safeguard = None
+    existing.interrupts_service = None
+    if ctx.proto.op_class is not None and existing.op_class != "credential_read":
+        existing.op_class = ctx.proto.op_class
+    if not _keeps_stored_policy(existing, ctx):
         existing.safety_level = ctx.proto.safety_level
         existing.requires_approval = ctx.proto.requires_approval
         return
@@ -353,12 +400,7 @@ def _capture_safety_change(
     with no trace anywhere.
     """
     incoming_safety: SafetyLevel = ctx.proto.safety_level
-    if has_safety_floor(
-        product=ctx.product,
-        version=ctx.version,
-        impl_id=ctx.impl_id,
-        proto=ctx.proto,
-    ):
+    if _keeps_stored_policy(existing, ctx):
         ranks = {"safe": 0, "caution": 1, "dangerous": 2, "destructive": 3}
         if ranks[existing.safety_level] > ranks[incoming_safety]:
             incoming_safety = cast(SafetyLevel, existing.safety_level)
@@ -380,7 +422,7 @@ async def upsert_one_operation(
     """Upsert one :class:`EndpointDescriptor` row from a parser proto.
 
     Returns ``(action, safety_change)``: *action* is one of
-    ``"inserted"`` / ``"updated"`` / ``"skipped"`` so the caller can
+    ``"inserted"`` / ``"updated"`` / ``"skipped"`` / ``"refused"`` so the caller can
     tally the counts for :class:`IngestionResult`; *safety_change* is a
     :class:`SafetyLevelChange` when an existing row's ``safety_level``
     was overwritten with a different value (#2702), ``None`` otherwise
@@ -388,8 +430,15 @@ async def upsert_one_operation(
     three branches (skip-re-embed / re-embed / first-register) live
     in dedicated helpers; this function is the orchestrator that
     chooses between them.
+
+    ``"refused"`` means a row that no import made (a typed or composite
+    operation) already has this natural key. Nothing is written for the
+    operation: an import never changes the row of a hand-written operation.
     """
     existing = await _lookup_existing_descriptor(session, ctx)
+
+    if existing is not None and existing.source_kind != "ingested":
+        return "refused", None
 
     if existing is not None:
         # Same-spec re-ingest falls through to the skip-re-embed /

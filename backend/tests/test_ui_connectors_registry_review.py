@@ -65,11 +65,14 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import (
+    AuditLog,
     EndpointDescriptor,
     OperationGroup,
     Tenant,
     TenantOperationSetting,
 )
+from meho_backplane.middleware import RequestContextMiddleware
+from meho_backplane.operations.change_reason import REASON_HOLDS_SECRET
 from meho_backplane.operations.ingest import ensure_connector_class_registered
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
@@ -94,6 +97,7 @@ from tests._oidc_jwt_helpers import mint_token as _mint_token
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
 from tests._oidc_jwt_helpers import public_jwks as _public_jwks
 from tests._route_tree_helpers import iter_routes
+from tests._secret_reason import assert_no_trace, made_up_key
 
 _BACKPLANE_URL = "https://meho.test"
 
@@ -133,6 +137,7 @@ def _bff_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("UI_SESSION_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("UI_KEYCLOAK_CLIENT_ID", "meho-web")
     monkeypatch.setenv("UI_KEYCLOAK_CLIENT_SECRET", "test-client-secret")
+    monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "observe")
     get_settings_cache_clear()
     reset_fernet_cache_for_testing()
     reset_verifier_store_for_testing()
@@ -253,6 +258,7 @@ def _seed_connector(
 
 def _build_app() -> FastAPI:
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(
@@ -309,6 +315,7 @@ def _client_with_role(
         tenant_id=str(tenant_id),
         tenant_role=role.value,
         platform_admin=platform_admin,
+        fresh_sign_in=True,
     )
     session_id = _seed_session_sync(
         tenant_id=tenant_id,
@@ -678,6 +685,57 @@ def test_op_edit_platform_admin_turns_approval_off_with_reason() -> None:
     assert "reason" in without_reason.text
     assert with_reason.status_code == 200, with_reason.text
     assert _read_op_governance() == ("caution", False, False)
+
+    async def _last_edit_reason() -> Any:
+        async with get_sessionmaker()() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(AuditLog).where(AuditLog.path == "meho_connector_edit_op")
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        return sorted(rows, key=lambda r: r.occurred_at)[-1].payload["reason"]
+
+    assert asyncio.run(_last_edit_reason()) == "read-only in practice"
+
+
+def test_op_edit_refuses_a_reason_that_looks_like_a_secret(
+    caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """A reason that looks like a secret is refused and nothing is stored."""
+    key = made_up_key()
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+        platform_admin=True,
+    )
+    url = f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}"
+    try:
+        with caplog.at_level("DEBUG"):
+            refused = client.patch(
+                url,
+                data={"requires_approval": "false", "reason": key},
+                headers=_edit_headers(csrf),
+            )
+    finally:
+        mock.stop()
+
+    assert refused.status_code == 400, refused.text
+    assert REASON_HOLDS_SECRET in refused.text
+    assert _read_op_governance() == ("caution", True, False)
+
+    async def _stored() -> list[Any]:
+        async with get_sessionmaker()() as session:
+            rows = (await session.execute(select(AuditLog))).scalars().all()
+            return [r.payload for r in rows]
+
+    assert_no_trace(key, refused.text, asyncio.run(_stored()), caplog.text, capfd.readouterr().out)
 
 
 @pytest.mark.parametrize(
@@ -1131,3 +1189,181 @@ def test_overrides_report_page_lists_reduced_approval() -> None:
     assert f'data-op-id="{_OP_ID}"' in report.text
     assert "read-only in practice" in report.text
     assert "turned off" in report.text
+    # The switch is off: no "Category" column; the page says what a whole-install row is.
+    assert "<th>Category</th>" not in report.text
+    assert "data-override-category" not in report.text
+    assert "data-overrides-install-note" in report.text
+
+
+def test_overrides_report_page_shows_the_category_with_the_switch_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _classification_on(monkeypatch)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+        platform_admin=True,
+    )
+    try:
+        client.patch(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
+            data={"safety_level": "dangerous"},
+            headers=_edit_headers(csrf),
+        )
+        report = client.get("/ui/connectors/overrides?show=all")
+    finally:
+        mock.stop()
+    assert report.status_code == 200, report.text
+    assert f'data-op-id="{_OP_ID}"' in report.text
+    assert "<th>Category</th>" in report.text
+    assert "data-override-category" in report.text
+
+
+# ---------------------------------------------------------------------------
+# #6038: the classify page and the category in the review drawer
+# ---------------------------------------------------------------------------
+
+
+def _classification_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from meho_backplane.connectors.policy.classify import register_policy_classify_operation
+
+    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
+    get_settings_cache_clear()
+    embedding = AsyncMock()
+    embedding.encode_one.return_value = [0.25] * 384
+    embedding.encode.return_value = [[0.25] * 384]
+    embedding.dimension = 384
+    asyncio.run(register_policy_classify_operation(embedding_service=embedding))
+
+
+def _approval_request_count() -> int:
+    from meho_backplane.db.models import ApprovalRequest
+
+    async def _do() -> int:
+        async with get_sessionmaker()() as session:
+            return len((await session.execute(select(ApprovalRequest))).scalars().all())
+
+    return asyncio.run(_do())
+
+
+def test_group_body_shows_the_category_and_classify_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the switch on, each op row shows its category and links to the classify page."""
+    _classification_on(monkeypatch)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        response = client.get(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/resources",
+            headers={"HX-Request": "true"},
+        )
+    finally:
+        mock.stop()
+    assert response.status_code == 200, response.text
+    assert "data-op-category" in response.text
+    assert ">other<" in response.text
+    assert "data-op-classify-link" in response.text
+    assert 'data-group-classify-link="resources"' in response.text
+
+
+def test_group_body_has_no_category_with_the_switch_off() -> None:
+    """With the switch off, the review drawer is as before."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        response = client.get(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/resources",
+            headers={"HX-Request": "true"},
+        )
+    finally:
+        mock.stop()
+    assert response.status_code == 200, response.text
+    assert "data-op-category" not in response.text
+    assert "classify" not in response.text
+
+
+def test_classify_page_says_when_the_switch_is_off() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        response = client.get("/ui/policy/classify")
+    finally:
+        mock.stop()
+    assert response.status_code == 200, response.text
+    assert "data-classify-off" in response.text
+    assert "data-classify-form" not in response.text
+
+
+def test_classify_page_needs_tenant_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+    _classification_on(monkeypatch)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+    )
+    try:
+        page = client.get("/ui/policy/classify")
+        preview = client.post(
+            "/ui/policy/classify/preview",
+            data={"connector": _CONNECTOR_ID, "category": "network"},
+            headers=_edit_headers(csrf),
+        )
+    finally:
+        mock.stop()
+    assert page.status_code == 403
+    assert preview.status_code == 403
+    assert "Classifying operations needs the tenant_admin role." in page.text
+    assert "re-probe" not in page.text
+
+
+def test_classify_page_dry_run_then_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dry run writes nothing; a tenant admin's change in the console runs at once."""
+    _classification_on(monkeypatch)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    form = {"connector": _CONNECTOR_ID, "group": "resources", "category": "network"}
+    try:
+        page = client.get(f"/ui/policy/classify?connector={_CONNECTOR_ID}&group=resources")
+        preview = client.post("/ui/policy/classify/preview", data=form, headers=_edit_headers(csrf))
+        count_after_preview = _approval_request_count()
+        requested = client.post(
+            "/ui/policy/classify/request", data=form, headers=_edit_headers(csrf)
+        )
+        bad = client.post(
+            "/ui/policy/classify/preview",
+            data={**form, "labels": "no-equals-sign"},
+            headers=_edit_headers(csrf),
+        )
+    finally:
+        mock.stop()
+    assert page.status_code == 200, page.text
+    assert "data-classify-form" in page.text
+    assert f'value="{_CONNECTOR_ID}"' in page.text
+    assert '<option value="network">' in page.text
+    assert preview.status_code == 200, preview.text
+    assert 'data-matched="1"' in preview.text
+    assert f'data-op-id="{_OP_ID}"' in preview.text
+    assert "data-classify-request" in preview.text
+    assert "data-classify-in-force" in preview.text
+    assert count_after_preview == 0
+    assert requested.status_code == 200, requested.text
+    assert "data-classify-done" in requested.text
+    assert _approval_request_count() == 0
+    assert "data-classify-error" in bad.text
+    assert "key=value" in bad.text

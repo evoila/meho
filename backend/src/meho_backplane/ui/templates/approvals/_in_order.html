@@ -18,6 +18,11 @@
   Every form here carries the CSRF token minted for this render; the route
   re-sets the cookie on the same response.
 
+  Every form also carries one hidden ``step_id`` per step in the list. The
+  POST approves nothing when the change ticket has a pending request that is
+  not among them; it renders the list again with those steps in ``unseen``
+  (shown in a banner and marked "new" on their rows), and a fresh Start.
+
   "May I approve this?" sign (#3329): each pending step shows whether this
   person may approve it (``right``, the same service checks as the approve).
   When a step the run has not reached says no, ``next_refused`` names where
@@ -29,7 +34,8 @@
     work_ref, steps (list of {step, request, safety_level, outcome, detail,
     right (ApproveRight | None), self_approval (str | None)}),
     total, pending, started, warnings, waiting, waiting_context, stopped,
-    next_refused (a step | None), sign_in_url (str | None), approved_now,
+    next_refused (a step | None), unseen (list of steps),
+    sign_in_url (str | None), approved_now,
     self_approved_now, reason, csrf_token, status_pill_class,
     result_state_pill
 -#}
@@ -41,7 +47,7 @@
   "stopped": ("stopped here", "badge-error"),
   "not_run": ("not run", "badge-ghost"),
 } -%}
-<dialog id="meho-approvals-modal" class="modal" aria-label="Approve change ticket in order">
+<dialog id="meho-approvals-modal" class="modal modal-bottom sm:modal-middle" aria-label="Approve change ticket in order">
   <div class="modal-box max-w-2xl" data-approval-in-order="{{ work_ref }}">
     <div class="flex items-start justify-between gap-4">
       <h3 class="text-lg font-semibold">
@@ -58,7 +64,7 @@
     </div>
 
     {% if not started %}
-      <p class="mt-2 text-sm text-base-content/70">
+      <p class="mt-2 text-sm text-muted">
         MEHO approves the pending steps one by one, oldest first. Each approval
         runs the operation at once. MEHO goes on only when the run was OK. It
         stops at the first step that fails or is refused. At a dangerous or
@@ -71,6 +77,17 @@
         {{ warning }}
       </div>
     {% endfor %}
+
+    {% set unseen_ids = unseen | map(attribute="request.id") | list %}
+    {% if unseen %}
+      <div role="alert" class="alert alert-warning mt-3 items-start text-sm" data-approval-in-order-unseen>
+        <div>
+          <p class="font-semibold">New steps joined this change ticket after the list was shown. MEHO approved nothing.</p>
+          <p class="[overflow-wrap:anywhere]">New: {% for u in unseen %}step {{ u.step }} ({{ u.request.op_id }}){{ ", " if not loop.last else "" }}{% endfor %}.
+            Check the list below, then start again.</p>
+        </div>
+      </div>
+    {% endif %}
 
     {% if stopped %}
       <div role="alert" class="alert alert-error mt-3 items-start text-sm" data-approval-in-order-stopped="{{ stopped.step }}">
@@ -106,13 +123,19 @@
           <div class="min-w-0 space-y-1">
             <div class="flex flex-wrap items-center gap-2">
               <span class="text-xs font-semibold">Step {{ s.step }}</span>
+              {% if s.request.id in unseen_ids %}
+                <span class="badge badge-sm badge-warning" data-approval-in-order-new>new</span>
+              {% endif %}
               <span class="truncate font-mono text-sm">{{ s.request.op_id }}</span>
               {% if s.safety_level %}
                 <span class="badge badge-sm {{ 'badge-error' if s.safety_level in ('dangerous', 'destructive') else 'badge-ghost' }}">{{ s.safety_level }}</span>
               {% endif %}
+              {% if s.request.reveal_secret %}
+                <span class="badge badge-sm badge-error" data-approval-in-order-reveal-secret title="Approving runs nothing. It runs once, when the requester gets the hidden values.">shows hidden values to the requester</span>
+              {% endif %}
             </div>
             {% if s.detail %}
-              <p class="text-xs text-base-content/60 [overflow-wrap:anywhere]">{{ s.detail }}</p>
+              <p class="text-xs text-subtle [overflow-wrap:anywhere]">{{ s.detail }}</p>
             {% endif %}
             {% if s.self_approval %}
               <p class="text-xs font-semibold [overflow-wrap:anywhere]" data-testid="approval-self-approved">{{ s.self_approval }}</p>
@@ -189,12 +212,15 @@
         hx-disabled-elt="find button"
       >
         <input type="hidden" name="work_ref" value="{{ work_ref }}" />
+        {% for s in steps %}
+          <input type="hidden" name="step_id" value="{{ s.request.id }}" />
+        {% endfor %}
         {% if waiting %}
           <input type="hidden" name="confirm_id" value="{{ waiting.request.id }}" />
           <input type="hidden" name="reason" value="{{ reason }}" />
         {% else %}
           <label class="form-control w-full">
-            <span class="label-text text-xs">Reason <span class="opacity-60">(optional, recorded on every step)</span></span>
+            <span class="label-text text-xs">Reason <span class="text-subtle">(optional, recorded on every step)</span></span>
             <textarea name="reason" rows="2" maxlength="2000" class="textarea textarea-bordered textarea-sm" aria-label="Decision reason"></textarea>
           </label>
         {% endif %}

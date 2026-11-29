@@ -52,6 +52,11 @@
     has_more          -- bool: whether a further page exists
     order             -- str: the order in use, "oldest" or "newest" (#3596)
     order_choice      -- str: the operator's explicit choice, "" when none
+    work_ref_error    -- str | None: why the work_ref filter was refused (no rows)
+    new_notice        -- bool: the list has a new-requests line (Pending and
+                         For you tabs only, #6932)
+    list_baseline     -- int | None: the bell's count, taken before the rows
+                         were read; drawn as ``data-baseline`` on that line
     in_order_work_ref -- str | None: the change ticket the "Approve group in
                          order" button runs (#3597); None hides the button
 -#}
@@ -65,8 +70,36 @@
   hx-trigger="meho:approval-bump from:body, meho:approval-decided from:body"
   hx-include="[name='work_ref']"
 >
+  {# ---------- New-requests line (#6932) ---------- #}
+  {#- ``data-baseline`` is the bell's count, taken before the rows were
+      read. ``approvals-bell.js`` shows the line when a later bell count
+      differs. A request that arrives between the count and the rows can
+      show the line once too often, never too seldom. "Show" fetches the
+      region again, like a tab. The poll does not fetch the region, so
+      "Load more" pages stay until the person clicks. -#}
+  {% if new_notice %}
+    <div hidden data-approvals-new-notice
+      {%- if list_baseline is not none %} data-baseline="{{ list_baseline }}"{% endif %}>
+      <div role="status" class="alert alert-info flex items-center gap-3 text-sm">
+        <span data-approvals-new-notice-text></span>
+        <button
+          type="button"
+          class="btn btn-sm"
+          hx-get="/ui/approvals/list?tab={{ active_tab }}{{ order_q }}"
+          hx-target="#approvals-history"
+          hx-swap="outerHTML"
+          hx-include="[name='work_ref']"
+        >
+          Show
+        </button>
+      </div>
+    </div>
+  {% endif %}
+
   {# ---------- Status tabs ---------- #}
-  <div role="tablist" class="tabs tabs-boxed w-fit" aria-label="Filter by status">
+  {#- ``tabs`` wraps its tabs (flex-wrap), so on a phone (#6000) the six
+      status tabs take two lines instead of pushing the page sideways. -#}
+  <div role="tablist" class="tabs tabs-boxed w-fit max-w-full" aria-label="Filter by status">
     {% for tab in tabs %}
       <button
         type="button"
@@ -79,7 +112,7 @@
         hx-include="[name='work_ref']"
         hx-push-url="/ui/approvals?tab={{ tab }}{% if work_ref %}&work_ref={{ work_ref | urlencode }}{% endif %}"
       >
-        {{ tab | capitalize }}
+        {{ {"outcome_unknown": "Outcome unknown", "for_you": "For you"}.get(tab, tab | capitalize) }}
       </button>
     {% endfor %}
   </div>
@@ -137,14 +170,16 @@
       >
         Approve group in order
       </button>
-      <span class="text-xs text-base-content/60">
+      <span class="text-xs text-subtle">
         Approves the steps oldest first and stops at the first failure.
       </span>
     </div>
   {% endif %}
 
   {# ---------- Rows ---------- #}
-  {% if requests %}
+  {% if work_ref_error %}
+    <div role="alert" class="alert alert-error text-sm" data-work-ref-refused>{{ work_ref_error }}</div>
+  {% elif requests %}
     <ul
       id="approvals-history-rows"
       class="divide-base-content/8 divide-y rounded-box border border-base-300 bg-base-100"
@@ -162,24 +197,29 @@
     <div class="card bg-base-100 border-base-300 border border-dashed shadow-sm">
       <div class="card-body items-center py-10 text-center">
         {% if work_ref %}
-          <p class="text-base opacity-60">
+          <p class="text-base text-subtle">
             No {{ active_tab if active_tab != "all" else "" }} requests for
             <span class="font-mono">{{ work_ref }}</span>.
           </p>
-          <p class="text-sm opacity-40">Clear the change-ticket filter or pick another tab.</p>
+          <p class="text-sm text-subtle">Clear the change-ticket filter or pick another tab.</p>
         {% elif active_tab == "pending" %}
-          <p class="text-base opacity-60">No pending approvals</p>
-          <p class="text-sm opacity-40">
+          <p class="text-base text-subtle">No pending approvals</p>
+          <p class="text-sm text-subtle">
             New requests appear here the moment an agent action needs your sign-off.
           </p>
+        {% elif active_tab == "outcome_unknown" %}
+          <p class="text-base text-subtle">No approved changes with an unknown outcome</p>
+          <p class="text-sm text-subtle">
+            An approved change shows here when MEHO does not know if it happened. Someone then checks the target.
+          </p>
         {% elif active_tab == "all" %}
-          <p class="text-base opacity-60">No approval requests yet</p>
-          <p class="text-sm opacity-40">
+          <p class="text-base text-subtle">No approval requests yet</p>
+          <p class="text-sm text-subtle">
             Requests appear here once an agent action requires approval.
           </p>
         {% else %}
-          <p class="text-base opacity-60">No {{ active_tab }} requests</p>
-          <p class="text-sm opacity-40">Nothing has been {{ active_tab }} in this tenant yet.</p>
+          <p class="text-base text-subtle">No {{ active_tab }} requests</p>
+          <p class="text-sm text-subtle">Nothing has been {{ active_tab }} in this tenant yet.</p>
         {% endif %}
       </div>
     </div>

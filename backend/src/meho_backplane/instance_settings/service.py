@@ -21,10 +21,18 @@ cannot: :mod:`meho_backplane.tenancy.policies` for the tenant columns,
 :class:`~meho_backplane.conventions.service.ConventionsService` for
 conventions, and the ``create_target`` / ``update_target`` handlers (with
 their product, impl-id, ``secret_ref`` scope and TLS checks) for targets.
+A file that adds or changes a target applies only for a person in the web
+console (:func:`~meho_backplane.api.v1._wait_for_approval.runs_at_once`), the
+same rule as the target routes; any other caller gets 403 and nothing is
+written. The same rule holds for a file that turns on
+``run_approval_target_kinds`` or turns off ``announce_gate_enabled``
+(:mod:`~meho_backplane.instance_settings.console_only`); the person also gives
+a reason for these two changes. The preview has no such limit.
 """
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import re
@@ -40,9 +48,11 @@ from pydantic import ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.api.v1._wait_for_approval import runs_at_once
 from meho_backplane.api.v1.targets import (
     _canonicalise_and_validate_product,
     _enforce_tls_trust_exclusion,
+    _require_keycloak_managed_realm,
     _resolve_create_secret_ref,
     _to_full,
     _validate_preferred_impl_id,
@@ -51,7 +61,7 @@ from meho_backplane.api.v1.targets import (
     update_target,
 )
 from meho_backplane.audit import bind_preallocated_audit_id
-from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.connectors.vault.tenant_paths import tenant_secret_ref
 from meho_backplane.conventions._internal import OverBudgetError, enforce_budget
 from meho_backplane.conventions.schemas import ConventionCreate, ConventionKind, ConventionUpdate
@@ -62,6 +72,13 @@ from meho_backplane.db.models import (
     TenantConvention,
 )
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.instance_settings.attempt_audit import attempt_values
+from meho_backplane.instance_settings.console_only import (
+    SETTINGS_PAGE,
+    console_only_changes,
+    console_only_warnings,
+    loosening_refusal,
+)
 from meho_backplane.instance_settings.diff import DEFAULT_POLICIES, diff_specs, is_empty, summarise
 from meho_backplane.instance_settings.schema import (
     API_VERSION,
@@ -71,27 +88,34 @@ from meho_backplane.instance_settings.schema import (
     SettingsTarget,
     SettingsTenant,
     contains_secret,
+    find_over_long_strings,
     find_secret_shaped_values,
     format_validation_errors,
     parse_settings_file,
 )
+from meho_backplane.operations.change_reason import reason_refusal
+from meho_backplane.targets.keycloak_realm_warnings import keycloak_realm_warnings
 from meho_backplane.targets.schemas import TargetCreate, TargetUpdate
 from meho_backplane.targets.secret_field_map import merge_secret_field_map
 from meho_backplane.tenancy.ensure import ensure_tenant
 from meho_backplane.tenancy.policies import (
     set_announce_gate_enabled,
     set_flight_recorder_policy,
+    set_knowledge_wiki_collection,
     set_mail_recipient_allowlist,
+    set_run_approval_target_kinds,
 )
 from meho_backplane.version import deployed_version_label
 
 __all__ = [
     "DEFAULT_POLICIES",
+    "TARGET_WRITES_NEED_CONSOLE",
     "ImportPlan",
     "ImportResult",
     "SettingsExportRefusedError",
     "SettingsForbiddenError",
     "apply_import",
+    "attempted_tenant_ids",
     "build_plan",
     "dump_settings_yaml",
     "export_settings",
@@ -125,16 +149,25 @@ TARGET_KEYS: Final[tuple[str, ...]] = (
 
 _conventions = ConventionsService()
 
+#: The 403 reason when a call with a token applies a file that adds or
+#: changes targets. Only a person in the web console writes targets at once,
+#: the same rule as ``POST`` and ``PATCH /api/v1/targets``.
+TARGET_WRITES_NEED_CONSOLE: Final[str] = (
+    "A settings file that adds or changes targets is applied on the settings file page "
+    f"of the web console ({SETTINGS_PAGE}). A call with a token cannot write targets at once."
+)
+
 
 class SettingsForbiddenError(Exception):
     """The caller may not import (or preview) this file. The route answers 403."""
 
 
 class SettingsExportRefusedError(Exception):
-    """Stored data holds a secret, so the file is not written. The route answers 409.
+    """Stored data holds a secret or over-long text, so the file is not written.
 
-    ``mistakes`` names each path (never the value), so an admin can move the
-    secret into OpenBao and export again.
+    The route answers 409. ``mistakes`` names each path (never the value), so
+    an admin can move the secret into OpenBao, or shorten the text, and export
+    again.
     """
 
     def __init__(self, mistakes: list[str]) -> None:
@@ -156,6 +189,8 @@ def _policies_block(tenant: Tenant) -> dict[str, Any]:
             "agent_readable": tenant.flight_recorder_agent_readable,
         },
         "mail_recipient_allowlist": tenant.mail_recipient_allowlist,
+        "run_approval_target_kinds": tenant.run_approval_target_kinds_enabled,
+        "knowledge_wiki_collection": tenant.knowledge_wiki_collection,
     }
 
 
@@ -194,15 +229,22 @@ def _target_block(row: TargetORM) -> dict[str, Any]:
 async def _load_state(
     session: AsyncSession,
     tenant_ids: list[uuid.UUID],
+    *,
+    lock: bool = False,
 ) -> tuple[
     dict[uuid.UUID, Tenant],
     dict[uuid.UUID, list[TenantConvention]],
     dict[uuid.UUID, list[TargetORM]],
 ]:
-    tenants = {
-        t.id: t
-        for t in (await session.execute(select(Tenant).where(Tenant.id.in_(tenant_ids)))).scalars()
-    }
+    query = select(Tenant).where(Tenant.id.in_(tenant_ids))
+    if lock:
+        # Held until the commit: a second import waits here and then reads the
+        # policies this one wrote, so its console-only check sees them. The id
+        # order keeps two imports of the same tenants from waiting on each other.
+        query = (
+            query.order_by(Tenant.id).with_for_update().execution_options(populate_existing=True)
+        )
+    tenants = {t.id: t for t in (await session.execute(query)).scalars()}
     conventions: dict[uuid.UUID, list[TenantConvention]] = {tid: [] for tid in tenant_ids}
     for row in (
         await session.execute(
@@ -280,11 +322,12 @@ async def export_settings(session: AsyncSession, tenant_ids: list[uuid.UUID]) ->
 
     Raises :class:`SettingsExportRefusedError` when stored data (a target's
     ``notes`` or ``extras``, a convention body, ...) holds something the import
-    would refuse as a secret: the file must never carry one.
+    would refuse: text longer than the import reads, or a secret. The file must
+    never carry a secret, and every file MEHO writes must import again.
     """
     blocks = await load_tenant_blocks(session, tenant_ids)
     spec = {"tenants": list(blocks.values())}
-    mistakes = find_secret_shaped_values(spec, ("spec",))
+    mistakes = find_over_long_strings(spec, ("spec",)) or find_secret_shaped_values(spec, ("spec",))
     if mistakes:
         raise SettingsExportRefusedError(mistakes)
     return {
@@ -301,11 +344,23 @@ async def export_settings(session: AsyncSession, tenant_ids: list[uuid.UUID]) ->
     }
 
 
+class _NoAliasDumper(yaml.SafeDumper):  # type: ignore[misc]  # yaml has no stubs here
+    """``SafeDumper`` that writes a value out each time it appears.
+
+    The import refuses anchors and aliases, so the export never writes one,
+    even when one object appears twice in the document.
+    """
+
+    def ignore_aliases(self, data: Any) -> bool:
+        return True
+
+
 def dump_settings_yaml(document: dict[str, Any]) -> str:
     """Render *document* as YAML; stable for equal input (key order kept)."""
     return str(
-        yaml.safe_dump(
+        yaml.dump(
             document,
+            Dumper=_NoAliasDumper,
             sort_keys=False,
             allow_unicode=True,
             default_flow_style=False,
@@ -324,6 +379,8 @@ class _TenantPlan:
     tenant_id: uuid.UUID
     index: int
     exists: bool
+    #: The file's block for this tenant (re-planned for a new tenant, see apply).
+    entry: SettingsTenant | None = None
     policies: dict[str, Any] | None = None
     #: (index, slug, ConventionCreate | ConventionUpdate)
     conventions: list[tuple[int, str, ConventionCreate | ConventionUpdate]] = field(
@@ -345,6 +402,8 @@ class ImportPlan:
     file_sha256: str = ""
     api_version: str = API_VERSION
     exported_from: dict[str, Any] | None = None
+    #: File paths of policy changes that apply only in the web console.
+    console_only: list[str] = field(default_factory=list)
 
 
 def _detail_sentence(path: str, detail: Any) -> str:
@@ -397,6 +456,18 @@ def _operator_for(operator: Operator, tenant_id: uuid.UUID) -> Operator:
     return operator.model_copy(update={"tenant_id": tenant_id})
 
 
+def _file_tenant_ids(model: SettingsFile, operator: Operator) -> list[uuid.UUID]:
+    return [t.id or operator.tenant_id for t in model.spec.tenants]
+
+
+async def attempted_tenant_ids(operator: Operator, content: bytes) -> list[str]:
+    """The ids of the tenants the file names; empty when the file does not parse."""
+    parsed = await asyncio.to_thread(parse_settings_file, content)
+    if parsed.model is None:
+        return []
+    return [str(tid) for tid in _file_tenant_ids(parsed.model, operator)]
+
+
 def _authorize(operator: Operator, tenant_ids: list[uuid.UUID]) -> None:
     """A tenant_admin may import only their own tenant; more needs platform_admin."""
     if operator.platform_admin:
@@ -432,6 +503,10 @@ def _plan_policies(
                 desired["flight_recorder"][key] = bool(value) if key == "enabled" else value
     if "mail_recipient_allowlist" in sent:
         desired["mail_recipient_allowlist"] = policies.mail_recipient_allowlist
+    if "run_approval_target_kinds" in sent:
+        desired["run_approval_target_kinds"] = bool(policies.run_approval_target_kinds)
+    if "knowledge_wiki_collection" in sent:
+        desired["knowledge_wiki_collection"] = policies.knowledge_wiki_collection
     return desired, desired
 
 
@@ -515,6 +590,7 @@ def _plan_new_target(
         return None
     try:
         product = _canonicalise_and_validate_product(body.product)
+        _require_keycloak_managed_realm(product, body.extras, body.name)
         _validate_preferred_impl_id(body.preferred_impl_id, product)
         secret_ref = _resolve_create_secret_ref(body, operator)
     except HTTPException as exc:
@@ -580,8 +656,9 @@ def _plan_targets(
     rows: list[TargetORM],
     operator: Operator,
     plan: _TenantPlan,
-    mistakes: list[str],
+    import_plan: ImportPlan,
 ) -> list[dict[str, Any]]:
+    mistakes, warnings = import_plan.mistakes, import_plan.warnings
     by_name = {row.name: row for row in rows}
     desired = {row.name: _target_block(row) for row in rows}
     for i, entry in enumerate(entries):
@@ -593,6 +670,7 @@ def _plan_targets(
             if planned_new is not None:
                 desired[entry.name], create_body = planned_new
                 plan.targets.append((i, entry.name, create_body))
+                _add_realm_warnings(path, desired[entry.name], warnings)
             continue
         planned = _plan_existing_target(path, loc_tuple, entry, row, operator, mistakes)
         if planned is None:
@@ -600,38 +678,26 @@ def _plan_targets(
         desired[entry.name], update_body = planned
         if update_body is not None:
             plan.targets.append((i, entry.name, update_body))
+            _add_realm_warnings(path, desired[entry.name], warnings)
     return [desired[name] for name in sorted(desired)]
 
 
-async def build_plan(
-    session: AsyncSession,
-    operator: Operator,
-    content: bytes,
-) -> ImportPlan:
-    """Check *content* and work out the diff. Reads the database; writes nothing.
+def _add_realm_warnings(path: str, block: dict[str, Any], warnings: list[str]) -> None:
+    """Add the warnings a target write would give (the same as REST) for the target at *path*."""
+    warnings.extend(
+        f"`{path}` ({block['name']}): {warning}"
+        for warning in keycloak_realm_warnings(block.get("product"), block.get("extras"))
+    )
 
-    Raises :class:`SettingsForbiddenError` when the caller may not import the
-    tenants the file names (the preview has the same rules as the apply).
-    """
-    plan = ImportPlan(file_sha256=hashlib.sha256(content).hexdigest())
-    parsed = parse_settings_file(content)
-    plan.mistakes.extend(parsed.mistakes)
-    model = parsed.model
-    if model is None:
-        return plan
-    plan.api_version = model.apiVersion
-    if model.metadata and model.metadata.exportedFrom:
-        plan.exported_from = model.metadata.exportedFrom.model_dump()
 
-    tenant_ids = [t.id or operator.tenant_id for t in model.spec.tenants]
-    _authorize(operator, tenant_ids)
-
-    warning = _newer_export_warning(model, await _migration_head(session))
-    if warning:
-        plan.warnings.append(warning)
-
-    tenants, conventions, targets = await _load_state(session, tenant_ids)
-    plan.before = {
+def _before_blocks(
+    tenant_ids: list[uuid.UUID],
+    tenants: dict[uuid.UUID, Tenant],
+    conventions: dict[uuid.UUID, list[TenantConvention]],
+    targets: dict[uuid.UUID, list[TargetORM]],
+) -> dict[str, dict[str, Any]]:
+    """The stored blocks of the file's tenants that exist, keyed by tenant id."""
+    return {
         str(tid): {
             "id": str(tid),
             "policies": _policies_block(tenants[tid]),
@@ -641,6 +707,43 @@ async def build_plan(
         for tid in tenant_ids
         if tid in tenants
     }
+
+
+async def build_plan(
+    session: AsyncSession,
+    operator: Operator,
+    content: bytes,
+    *,
+    lock: bool = False,
+) -> ImportPlan:
+    """Check *content* and work out the diff. Reads the database; writes nothing.
+
+    With *lock*, the tenant rows of the file stay locked until the caller's
+    transaction ends (the apply uses this; the preview does not).
+
+    Raises :class:`SettingsForbiddenError` when the caller may not import the
+    tenants the file names (the preview has the same rules as the apply).
+    """
+    plan = ImportPlan(file_sha256=hashlib.sha256(content).hexdigest())
+    # In a worker thread: parsing a large file must not hold up other requests.
+    parsed = await asyncio.to_thread(parse_settings_file, content)
+    plan.mistakes.extend(parsed.mistakes)
+    model = parsed.model
+    if model is None:
+        return plan
+    plan.api_version = model.apiVersion
+    if model.metadata and model.metadata.exportedFrom:
+        plan.exported_from = model.metadata.exportedFrom.model_dump()
+
+    tenant_ids = _file_tenant_ids(model, operator)
+    _authorize(operator, tenant_ids)
+
+    warning = _newer_export_warning(model, await _migration_head(session))
+    if warning:
+        plan.warnings.append(warning)
+
+    tenants, conventions, targets = await _load_state(session, tenant_ids, lock=lock)
+    plan.before = _before_blocks(tenant_ids, tenants, conventions, targets)
     stored = stored_secret_mistakes(plan.before)
     if stored:
         # A diff shows "before" values and a revision keeps them for good, so a
@@ -652,7 +755,7 @@ async def build_plan(
     desired_view: dict[str, dict[str, Any]] = {}
     in_file: dict[str, dict[str, set[str]]] = {}
     for ti, (entry, tid) in enumerate(zip(model.spec.tenants, tenant_ids, strict=True)):
-        tenant_plan = _TenantPlan(tenant_id=tid, index=ti, exists=tid in tenants)
+        tenant_plan = _TenantPlan(tenant_id=tid, index=ti, exists=tid in tenants, entry=entry)
         tenant_operator = _operator_for(operator, tid)
         current = plan.before.get(str(tid)) or {
             "id": str(tid),
@@ -663,6 +766,8 @@ async def build_plan(
         policies, tenant_plan.policies = _plan_policies(entry, current["policies"])
         if tenant_plan.policies == current["policies"]:
             tenant_plan.policies = None
+        else:
+            plan.console_only.extend(console_only_changes(ti, current["policies"], policies))
         desired_view[str(tid)] = {
             "id": str(tid),
             "policies": policies,
@@ -679,7 +784,7 @@ async def build_plan(
                 targets.get(tid, []),
                 tenant_operator,
                 tenant_plan,
-                plan.mistakes,
+                plan,
             ),
         }
         in_file[str(tid)] = {
@@ -690,18 +795,25 @@ async def build_plan(
 
     if plan.mistakes:
         return plan
+    plan.warnings.extend(console_only_warnings(operator, plan.console_only))
 
-    tenants_not_in_file: list[str] = []
-    if operator.platform_admin:
-        all_ids = (await session.execute(select(Tenant.id))).scalars()
-        tenants_not_in_file = sorted(str(t) for t in all_ids if t not in tenant_ids)
     plan.diff = diff_specs(
         plan.before,
         desired_view,
         in_file=in_file,
-        tenants_not_in_file=tenants_not_in_file,
+        tenants_not_in_file=await _tenants_not_in_file(session, operator, tenant_ids),
     )
     return plan
+
+
+async def _tenants_not_in_file(
+    session: AsyncSession, operator: Operator, tenant_ids: list[uuid.UUID]
+) -> list[str]:
+    """The other tenants' ids, for a platform_admin; an empty list for anyone else."""
+    if not operator.platform_admin:
+        return []
+    all_ids = (await session.execute(select(Tenant.id))).scalars()
+    return sorted(str(t) for t in all_ids if t not in tenant_ids)
 
 
 # ---------------------------------------------------------------------------
@@ -718,6 +830,8 @@ class ImportResult:
     revision_id: uuid.UUID | None = None
     diff: dict[str, Any] | None = None
     failed: list[str] = field(default_factory=list)
+    #: The id of the import's audit row; set once the import starts to write.
+    audit_id: uuid.UUID | None = None
 
 
 async def _apply_tenant_rows(
@@ -745,6 +859,38 @@ async def _apply_tenant_rows(
     return broken
 
 
+async def _replan_new_tenants(
+    session: AsyncSession, plan: ImportPlan, live: list[_TenantPlan]
+) -> list[str]:
+    """Plan the policies of each new tenant again from its row, under the lock.
+
+    The plan read no row for a new tenant, so it planned from the defaults.
+    Another import may have created the row since (the insert waits for its
+    commit). So lock the row, plan the file's policies again from what is
+    stored, and return the console-only paths of that plan. When the row holds
+    more than an empty new tenant, it becomes the tenant's "before".
+    """
+    new = [tp for tp in live if not tp.exists]
+    if not new:
+        return []
+    tenants, _, _ = await _load_state(session, [tp.tenant_id for tp in new], lock=True)
+    stored = await load_tenant_blocks(session, [tp.tenant_id for tp in new])
+    paths: list[str] = []
+    for tp in new:
+        if tp.entry is None:
+            continue
+        current = _policies_block(tenants[tp.tenant_id])
+        desired, tp.policies = _plan_policies(tp.entry, current)
+        if tp.policies == current:
+            tp.policies = None
+        else:
+            paths.extend(console_only_changes(tp.index, current, desired))
+        block = stored[str(tp.tenant_id)]
+        if block["policies"] != DEFAULT_POLICIES or block["conventions"] or block["targets"]:
+            plan.before[str(tp.tenant_id)] = block
+    return paths
+
+
 async def _apply_policies(
     session: AsyncSession, tenant_plan: _TenantPlan, failed: list[str]
 ) -> None:
@@ -767,6 +913,8 @@ async def _apply_policies(
                 },
             )
             set_mail_recipient_allowlist(tenant, policies["mail_recipient_allowlist"])
+            set_run_approval_target_kinds(tenant, policies["run_approval_target_kinds"])
+            set_knowledge_wiki_collection(tenant, policies["knowledge_wiki_collection"])
     except Exception as exc:
         _log.warning(
             "settings_import_policies_failed", tenant_id=str(tenant_plan.tenant_id), error=str(exc)
@@ -824,30 +972,60 @@ async def _apply_targets(
             failed.append(f"`{path}` ({name}) could not be written.")
 
 
+def _bind_plan_tenants(plan: ImportPlan) -> None:
+    """Bind the file hash and the tenants of *plan*, so the audit row names them."""
+    structlog.contextvars.bind_contextvars(
+        **attempt_values(plan.file_sha256, [str(tp.tenant_id) for tp in plan.tenants])
+    )
+
+
 async def apply_import(
     session: AsyncSession,
     operator: Operator,
     content: bytes,
+    *,
+    reason: str | None = None,
 ) -> ImportResult:
     """Apply *content*: add or update, never delete. See the module docstring.
 
     Writes nothing when the file has mistakes (``result.plan.mistakes``) or
-    changes nothing (empty diff, no revision). The caller's session dependency
-    commits the one transaction after the route returns.
+    changes nothing (empty diff, no revision). Raises
+    :class:`SettingsForbiddenError` and writes nothing when the file adds or
+    changes a target, turns on ``run_approval_target_kinds`` or turns off
+    ``announce_gate_enabled``, and the caller is not a person in the web
+    console (:func:`runs_at_once`). Raises it too when such a person makes one
+    of the two policy changes without a *reason*. The caller's session
+    dependency commits the one transaction after the route returns.
     """
-    plan = await build_plan(session, operator, content)
+    if (secret_refusal := reason_refusal(reason)) is not None:
+        raise SettingsForbiddenError(secret_refusal)
+    plan = await build_plan(session, operator, content, lock=True)
+    refusal = None if plan.mistakes else loosening_refusal(operator, plan.console_only, reason)
+    if refusal is not None:
+        _bind_plan_tenants(plan)
+        raise SettingsForbiddenError(refusal)
     result = ImportResult(plan=plan)
     if plan.mistakes or plan.diff is None or is_empty(plan.diff):
         result.diff = plan.diff
         return result
+    if not runs_at_once(operator) and any(tp.targets for tp in plan.tenants):
+        _bind_plan_tenants(plan)
+        raise SettingsForbiddenError(TARGET_WRITES_NEED_CONSOLE)
 
-    audit_id = uuid.uuid4()
-    bind_preallocated_audit_id(audit_id)
-    structlog.contextvars.bind_contextvars(audit_op_class="write")
     tenant_ids = [tp.tenant_id for tp in plan.tenants]
-
+    # Bound before the first write, so the row of an apply that stops names it.
+    _bind_plan_tenants(plan)
     broken = await _apply_tenant_rows(session, plan, result.failed)
     live = [tp for tp in plan.tenants if tp.tenant_id not in broken]
+    replanned = await _replan_new_tenants(session, plan, live)
+    refusal = loosening_refusal(operator, replanned, reason)
+    if refusal is not None:
+        raise SettingsForbiddenError(refusal)
+
+    audit_id = uuid.uuid4()
+    result.audit_id = audit_id
+    bind_preallocated_audit_id(audit_id)
+    structlog.contextvars.bind_contextvars(audit_op_class="write")
     for tenant_plan in live:
         await _apply_policies(session, tenant_plan, result.failed)
     for tenant_plan in live:
@@ -886,10 +1064,7 @@ async def apply_import(
         result.revision_id = revision.id
 
     structlog.contextvars.bind_contextvars(
-        audit_settings_import=True,
-        audit_settings_file_sha256=plan.file_sha256,
         audit_settings_revision_id=str(result.revision_id) if result.revision_id else "",
-        audit_settings_tenant_ids=[str(t) for t in tenant_ids],
         audit_settings_summary=summary,
         audit_settings_failed=len(result.failed),
     )
@@ -920,10 +1095,13 @@ async def list_history(
 ) -> list[dict[str, Any]]:
     """The revisions the caller may see, newest first, each with its diff.
 
-    A platform_admin sees every revision. A tenant_admin sees the revisions
-    that touched only their own tenant (a revision's spec holds every tenant it
-    touched, so a multi-tenant one would show other tenants' settings).
+    A platform_admin who is a person sees every revision. Everyone else, also
+    a machine principal whose token carries the platform-admin claim, sees the
+    revisions that touched only their own tenant (a revision's spec holds every
+    tenant it touched, so a multi-tenant one would show other tenants'
+    settings).
     """
+    every_tenant = operator.platform_admin and is_human_principal(operator)
     rows = (
         await session.execute(
             select(InstanceSettingsRevision).order_by(
@@ -935,7 +1113,7 @@ async def list_history(
     out: list[dict[str, Any]] = []
     for row in rows:
         before, after = _view(row.spec_before), _view(row.spec_after)
-        if not operator.platform_admin and set(before) | set(after) != {own}:
+        if not every_tenant and set(before) | set(after) != {own}:
             continue
         out.append(
             {

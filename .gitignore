@@ -1,9 +1,9 @@
 # =============================================================================
 # Private companion repo content — must NEVER land in public history.
 # Patterns intentionally have NO trailing slash so they match both real
-# directories AND symlinks-to-directories. The meho-init script in
-# evoila-bosnia/meho-internal creates `.claude` as a symlink into the
-# private repo; with a trailing-slash pattern, gitignore wouldn't catch
+# directories AND symlinks-to-directories. The meho-init script of the
+# private companion repo creates `.claude` as a symlink into that
+# repo; with a trailing-slash pattern, gitignore wouldn't catch
 # the symlink and the symlinked content could leak into public history.
 # =============================================================================
 .claude
@@ -63,6 +63,12 @@ venv/
 # before); CI writes the restored snapshot here and the Dockerfile COPYs it in.
 backend/.model-preseed/*
 !backend/.model-preseed/.gitkeep
+
+# Tailwind binary staged into the backend Docker build context by CI (see
+# .github/actions/stage-tailwind). Only the ``.gitkeep`` sentinel is tracked,
+# so a local ``docker build backend/`` downloads the binary as before.
+backend/.tool-preseed/*
+!backend/.tool-preseed/.gitkeep
 
 # =============================================================================
 # JavaScript / Frontend

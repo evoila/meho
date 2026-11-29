@@ -23,7 +23,7 @@ Why a session BFF and not the Bearer ``/api/v1/operations/*`` routes
 The REST operation routes (``api/v1/operations.py``) are Bearer-gated over
 a verified JWT. A browser carrying only the BFF session cookie cannot
 authenticate them. So this module adds ``/ui/operations`` sub-routes that
-are ``require_ui_session``-gated and call the operation meta-tools
+are ``require_ui_operator``-gated and call the operation meta-tools
 (:func:`~meho_backplane.operations.meta_tools.list_operation_groups` /
 :func:`~meho_backplane.operations.meta_tools.search_operations` /
 :func:`~meho_backplane.operations.meta_tools.describe_descriptor`) and the
@@ -58,7 +58,7 @@ Route inventory
   the chosen op + a target + params, it renders the literal would-be HTTP
   request (``method`` / ``resolved_path`` / ``query`` / ``redacted_body``)
   **without dispatching it**. CSRF-gated (it is a ``POST`` under ``/ui/``)
-  and ``require_ui_session``-gated; calls
+  and ``require_ui_operator``-gated; calls
   :func:`~meho_backplane.operations.meta_tools.preview_operation`
   in-process -- the same in-process BFF pattern the approvals decision
   POSTs use, because the Bearer-gated ``POST /api/v1/operations/preview``
@@ -77,7 +77,7 @@ Route inventory
 * ``POST /ui/operations/call`` (Task #1881, T3) -- the **dispatch** action,
   the highest-blast-radius surface the console gains: it executes a real
   connector op against a live target. CSRF-gated (a ``POST`` under ``/ui/``)
-  and ``require_ui_session``-gated; calls
+  and ``require_ui_operator_for_call``-gated; calls
   :func:`~meho_backplane.operations.meta_tools.call_operation` IN-PROCESS --
   the same BFF pattern the approvals decision POSTs use, because the
   Bearer-gated ``POST /api/v1/operations/call`` cannot be authenticated by a
@@ -192,8 +192,10 @@ from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.db.models import EndpointDescriptor, OperationRun, OperationRunOrigin
+from meho_backplane.no_store import answer_scope, set_no_store
 from meho_backplane.operations._lookup import enabled_for_tenant_clause, parse_connector_id
+from meho_backplane.operations._secret_values import asks_reveal
 from meho_backplane.operations.ingest.list_connectors import list_ingested_connectors
 from meho_backplane.operations.meta_tools import (
     ConnectorNotIngestedError,
@@ -204,11 +206,17 @@ from meho_backplane.operations.meta_tools import (
     preview_operation,
     search_operations,
 )
+from meho_backplane.operations.operation_run import OperationRunNotFoundError
+from meho_backplane.operations.operation_run_service import (
+    get_operation_run_service,
+    run_result_visible_to,
+)
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
     require_ui_operator,
-    require_ui_session,
+    require_ui_operator_for_call,
+    require_ui_operator_read,
 )
 from meho_backplane.ui.auth.refresh import (
     load_fresh_session,
@@ -220,6 +228,12 @@ from meho_backplane.ui.routes.connectors.operator import (
     OperatorRoleProbe,
     resolve_role_probe,
 )
+from meho_backplane.ui.routes.operations.run_view import (
+    ANSWER_WAIT_SECONDS,
+    POLL_SECONDS,
+    run_view,
+)
+from meho_backplane.ui.routes.work_ref_form import form_work_ref
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_operations_router"]
@@ -264,12 +278,6 @@ _MAX_TARGET_LENGTH: Final[int] = 256
 #: at 256 KiB; this is the surface-specific, friendlier-error bound.
 _MAX_PARAMS_LENGTH: Final[int] = 64 * 1024
 
-#: Maximum ``work_ref`` length accepted on the run form. The work_ref is an
-#: opaque external change-ticket reference (``gh:evoila/meho#7``); a short
-#: bound rejects an oversized paste while leaving room for a real URI. The
-#: meta-tool treats it as an opaque string (no validation, #1657).
-_MAX_WORK_REF_LENGTH: Final[int] = 512
-
 #: Maximum ``preview_hash`` length accepted on the run form. The hash is a
 #: SHA-256 hex string (64 characters) from a prior preview of the same call;
 #: a destructive op needs it to wait for approval (#5015).
@@ -277,10 +285,11 @@ _MAX_PREVIEW_HASH_LENGTH: Final[int] = 128
 
 #: Module-level ``Depends`` closures -- built once (rather than inline) to
 #: satisfy ruff B008, matching the approvals / kb / connectors routers.
-_require_session = Depends(require_ui_session)
 #: The ``operator`` role floor of the preview + call POSTs (the same floor
 #: as REST ``/api/v1/operations/call`` and the MCP ``call_operation`` tool).
 _require_operator = Depends(require_ui_operator)
+_require_operator_for_call = Depends(require_ui_operator_for_call)
+_require_operator_read = Depends(require_ui_operator_read)
 _role_probe_dep = Depends(resolve_role_probe)
 
 
@@ -424,7 +433,7 @@ def build_operations_router() -> APIRouter:
     @router.get("/ui/operations/search", response_class=HTMLResponse)
     async def operations_search(
         request: Request,
-        session: UISessionContext = _require_session,
+        session: UISessionContext = _require_operator,
         connector_id: str = Query(default="", max_length=_MAX_CONNECTOR_ID_LENGTH),
         q: str = Query(default="", max_length=_MAX_QUERY_LENGTH),
     ) -> HTMLResponse:
@@ -441,7 +450,7 @@ def build_operations_router() -> APIRouter:
     async def operations_descriptor(
         request: Request,
         descriptor_id: uuid.UUID,
-        session: UISessionContext = _require_session,
+        session: UISessionContext = _require_operator,
         role_probe: OperatorRoleProbe = _role_probe_dep,
     ) -> HTMLResponse:
         """Render the operation detail drawer fragment (read-only).
@@ -455,7 +464,7 @@ def build_operations_router() -> APIRouter:
     @router.post("/ui/operations/preview", response_class=HTMLResponse)
     async def operations_preview(
         request: Request,
-        session: UISessionContext = _require_operator,
+        session: UISessionContext = _require_operator_read,
         connector_id: str = Form(max_length=_MAX_CONNECTOR_ID_LENGTH),
         op_id: str = Form(max_length=_MAX_OP_ID_LENGTH),
         target: str = Form(default="", max_length=_MAX_TARGET_LENGTH),
@@ -479,7 +488,7 @@ def build_operations_router() -> APIRouter:
     async def operations_run(
         request: Request,
         descriptor_id: uuid.UUID,
-        session: UISessionContext = _require_session,
+        session: UISessionContext = _require_operator,
     ) -> HTMLResponse:
         """Render the run-confirm modal fragment for *descriptor_id* (T3).
 
@@ -492,29 +501,64 @@ def build_operations_router() -> APIRouter:
         """
         return await _render_run_modal(request, session, descriptor_id)
 
+    @router.get("/ui/operations/runs/{run_id}", response_class=HTMLResponse)
+    async def operations_run_state(
+        request: Request,
+        run_id: uuid.UUID,
+        session: UISessionContext = _require_operator,
+    ) -> HTMLResponse:
+        """Where a Run from this page is now (#5111): the dialog asks this until it ends.
+
+        Reads the stored run, so it works on every MEHO server process. Only
+        the person who started a run reads it, and only a run started from
+        this page. Any other id is 404, so no id is confirmed.
+        """
+        operator = await _resolve_operator(session)
+        try:
+            row = await get_operation_run_service().poll(operator, run_id)
+        except OperationRunNotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="operation_run_not_found"
+            ) from exc
+        if row.origin != OperationRunOrigin.DIRECT.value or not run_result_visible_to(
+            row, operator
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="operation_run_not_found"
+            )
+        return await _render_run_state(request, operator, row)
+
     @router.post("/ui/operations/call", response_class=HTMLResponse)
     async def operations_call(
         request: Request,
-        session: UISessionContext = _require_operator,
+        session: UISessionContext = _require_operator_for_call,
         connector_id: str = Form(max_length=_MAX_CONNECTOR_ID_LENGTH),
         op_id: str = Form(max_length=_MAX_OP_ID_LENGTH),
         target: str = Form(default="", max_length=_MAX_TARGET_LENGTH),
         params: str = Form(default="", max_length=_MAX_PARAMS_LENGTH),
-        work_ref: str = Form(default="", max_length=_MAX_WORK_REF_LENGTH),
+        work_ref: str = Form(default=""),
         preview_hash: str = Form(default="", max_length=_MAX_PREVIEW_HASH_LENGTH),
     ) -> HTMLResponse:
         """Dispatch the chosen op in-process; render the ``OperationResult`` inline.
 
         The highest-blast-radius action the console gains -- it executes a
         real connector op against a live target. CSRF-gated (a ``POST`` under
-        ``/ui/``) and ``require_ui_operator``-gated (``read_only`` gets 403
-        before anything is dispatched or queued, like on REST); calls
+        ``/ui/``) and ``require_ui_operator_for_call``-gated (``read_only``
+        gets 403 before anything is dispatched or queued, like on REST; the
+        answer depends on the operation, see that check); calls
         :func:`~meho_backplane.operations.meta_tools.call_operation`
         in-process (the same BFF pattern the approvals decision POSTs use).
         The structured envelope is surfaced verbatim
         (``ok`` / ``error`` / ``denied`` / ``awaiting_approval``); the one
         ``ValueError`` the meta-tool raises (a missing target name) is mapped
         to an inline ``400`` form error so the operator stays in the modal.
+
+        Background run (#5111): the call starts as a background run and the
+        route answers within about a second, however long the operation
+        takes. A quick run shows its result at once; a long one shows
+        "running", and the dialog asks ``GET /ui/operations/runs/{run_id}``
+        until it ends. A call with ``reveal_secret: true`` cannot run in
+        the background (its answer would be stored), so it runs inline.
 
         ``preview_hash`` comes from the run window's preview step. A
         ``destructive`` op needs it, or MEHO refuses to store the approval
@@ -527,7 +571,7 @@ def build_operations_router() -> APIRouter:
     @router.get("/ui/operations", response_class=HTMLResponse)
     async def operations_index(
         request: Request,
-        session: UISessionContext = _require_session,
+        session: UISessionContext = _require_operator,
         connector_id: str = Query(default="", max_length=_MAX_CONNECTOR_ID_LENGTH),
         q: str = Query(default="", max_length=_MAX_QUERY_LENGTH),
     ) -> HTMLResponse:
@@ -573,14 +617,25 @@ async def _build_results_context(
 
     product, version, impl_id = parse_connector_id(connector_id)
     try:
+        # The console shows every operation, raw ones too, and every group
+        # on one page: the ``SEARCH_TYPED_FIRST`` and
+        # ``GROUP_LISTING_OPERATIONS`` switches are about what an agent sees
+        # (#4712, #4713).
         groups_result = await list_operation_groups(
-            operator, {"connector_id": connector_id, "limit": _GROUPS_LIMIT}
+            operator,
+            {"connector_id": connector_id, "limit": _GROUPS_LIMIT, "include_raw": True},
+            list_operations=False,
         )
         context["groups"] = groups_result.get("groups", [])
         if query:
             search_result = await search_operations(
                 operator,
-                {"connector_id": connector_id, "query": query, "limit": _SEARCH_LIMIT},
+                {
+                    "connector_id": connector_id,
+                    "query": query,
+                    "limit": _SEARCH_LIMIT,
+                    "include_raw": True,
+                },
             )
             hits = search_result.get("hits", [])
             desc_ids = await _descriptor_ids_for_op_ids(
@@ -706,11 +761,9 @@ async def _render_preview(
     without-name case) is mapped to an inline ``400`` form error, replicating
     the REST route's ``try/except ValueError``.
 
-    The target is forwarded **verbatim** (whitespace-stripped, not coerced to
-    ``None``) so a blank field on an ingested op -- which always needs a
-    target to resolve its connector -- fails loud as that ``400`` ("supply a
-    target name") rather than as a confusing in-envelope ``no_connector``
-    fault.
+    A blank target field sends no target (see :func:`_form_target`), so a
+    target-less op previews; an op that needs a target answers
+    ``target_required``, shown as that inline ``400``.
 
     No dispatch, no audit row -- the meta-tool guarantees both.
     """
@@ -724,10 +777,7 @@ async def _render_preview(
     arguments: dict[str, Any] = {
         "connector_id": connector_id,
         "op_id": op_id,
-        # Bare-string target shape ``_normalize_target_arg`` accepts. An empty
-        # string (blank field) becomes the meta-tool's ``target_required``
-        # envelope -- surfaced inline below (#136).
-        "target": target.strip(),
+        "target": _form_target(target),
         "params": parsed_params,
     }
     envelope = await preview_operation(operator, arguments)
@@ -750,6 +800,17 @@ async def _render_preview(
         "params": params,
     }
     return get_templates().TemplateResponse(request, "operations/_preview.html", context)
+
+
+def _form_target(target: str) -> str | None:
+    """Return the target name of the form field, or ``None`` when it is blank.
+
+    A blank field means "no target", the same as the CLI and MCP with no
+    target. An empty string would make the meta-tool answer
+    ``target_required`` also for an op that needs no target (#5705). An op
+    that does need one still answers ``target_required`` for ``None``.
+    """
+    return target.strip() or None
 
 
 def _parse_params_field(params: str) -> dict[str, Any]:
@@ -906,9 +967,14 @@ async def _render_call_result(
     name -- the empty-string / dict-without-name case) is mapped to an inline
     ``400`` form error, replicating the REST route's ``try/except ValueError``.
 
-    The target is forwarded **verbatim** (whitespace-stripped, not coerced to
-    ``None``) so a blank field on an op that needs a target fails loud as that
-    ``400`` rather than as a confusing in-envelope fault.
+    A blank target field sends no target (see :func:`_form_target`), so a
+    target-less op runs; an op that needs a target answers
+    ``target_required``, shown as that inline ``400``.
+
+    A ``reveal_secret: true`` in ``params`` that shows the values at once
+    makes the page say ``Cache-Control: no-store`` and ``Pragma: no-cache``
+    (:mod:`meho_backplane.no_store`), so no browser or proxy keeps them.
+    Other pages keep the usual headers.
     """
     operator = await _resolve_operator(session)
 
@@ -920,15 +986,12 @@ async def _render_call_result(
     arguments: dict[str, Any] = {
         "connector_id": connector_id,
         "op_id": op_id,
-        # Bare-string target shape ``_normalize_target_arg`` accepts. An empty
-        # string (blank field) becomes the meta-tool's ``target_required``
-        # envelope -- surfaced inline below (#136).
-        "target": target.strip(),
+        "target": _form_target(target),
         "params": parsed_params,
     }
     # ``work_ref`` is an opaque per-op override; bind it only when non-empty so
     # a bare run does not clobber an ambient ``Meho-Work-Ref`` (#1657).
-    work_ref_value = work_ref.strip()
+    work_ref_value = form_work_ref(work_ref)
     if work_ref_value:
         arguments["work_ref"] = work_ref_value
     # The hash of the preview the run window showed. A destructive op needs it
@@ -938,7 +1001,13 @@ async def _render_call_result(
     if preview_hash_value:
         arguments["preview_hash"] = preview_hash_value
 
-    envelope = await call_operation(operator, arguments)
+    if not asks_reveal(parsed_params):
+        return await _start_background_run(request, operator, arguments)
+
+    # A call that shows secret values cannot run in the background: its
+    # answer would be stored on the run. It runs here and answers when it ends.
+    with answer_scope() as mark:
+        envelope = await call_operation(operator, arguments)
     # #136: target-resolution failures ride the envelope (``target_required`` /
     # ``no_target``) instead of raising; render them as the inline form error,
     # preserving the pre-#136 UX. Every other envelope status renders normally.
@@ -956,7 +1025,66 @@ async def _render_call_result(
         # the ticket's oldest-first view.
         "chain": await parked_request_chain(operator.tenant_id, envelope),
     }
-    return get_templates().TemplateResponse(request, "operations/_result.html", context)
+    response = get_templates().TemplateResponse(request, "operations/_result.html", context)
+    return set_no_store(response) if mark.holds_secret else response
+
+
+async def _start_background_run(
+    request: Request, operator: Operator, arguments: dict[str, Any]
+) -> HTMLResponse:
+    """Start the call as a background run and answer after a short wait (#5111).
+
+    The run has the same governed dispatch, claim and audit row as the
+    inline call. A quick run shows its result at once; a long one shows
+    "running", and the dialog asks :func:`_render_run_state` again until it
+    ends. Closing the dialog does not stop the run.
+    """
+    service = get_operation_run_service()
+    run_id = await service.submit_call(operator, arguments)
+    row = await service.poll(operator, run_id)
+    row = await service.wait_until_done(operator, row, wait_seconds=ANSWER_WAIT_SECONDS)
+    log.info(
+        "ui_operation_run_started",
+        operation_run_id=str(run_id),
+        op_id=row.op_id,
+        run_status=row.status,
+        operator_sub=operator.sub,
+    )
+    return await _render_run_state(request, operator, row)
+
+
+async def _render_run_state(
+    request: Request, operator: Operator, row: OperationRun
+) -> HTMLResponse:
+    """Draw the run in *row*: "running", or its end, in the result region.
+
+    A stored result shows in the same result view as an inline call. A
+    target that did not resolve is the inline form error (HTTP 400), as
+    before.
+    """
+    view = run_view(row)
+    context: dict[str, Any] = {
+        "run": view,
+        "poll_seconds": POLL_SECONDS,
+        "envelope": None,
+        "error_message": None,
+        "connector_id": row.connector_id,
+        "op_id": row.op_id,
+        "chain": None,
+    }
+    code = status.HTTP_200_OK
+    if view["state"] == "finished":
+        envelope = dict(row.result or {})  # run_view says ``finished`` only for a dict
+        resolution_error = _target_resolution_error_message(envelope)
+        if resolution_error is not None:
+            context["error_message"] = resolution_error
+            code = status.HTTP_400_BAD_REQUEST
+        else:
+            context["envelope"] = envelope
+            context["chain"] = await parked_request_chain(operator.tenant_id, envelope)
+    return get_templates().TemplateResponse(
+        request, "operations/_run_state.html", context, status_code=code
+    )
 
 
 def _render_call_form_error(

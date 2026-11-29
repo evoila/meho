@@ -10,7 +10,7 @@ Copyright (c) 2026 evoila Group
 > operator running the CLI — never observe the cleartext. The agent
 > submits only declarative `<kind>:<ref>` references; the backplane reads
 > the value, writes it to the sink, and returns only the move **status**,
-> the value's **SHA-256**, and its **byte length** — never the value. The
+> the value's keyed **fingerprint**, and its **byte length** — never the value. The
 > move is change-class (`safety_level="dangerous"`,
 > `requires_approval=True`): it routes through the existing approval
 > queue before it executes. This page is the operator/reviewer-facing
@@ -46,7 +46,7 @@ meho secret move \
   --from <kind>:<ref> \
   --to   <kind>:<ref> \
   --reason 'why this move is happening' \
-  [--json] [--backplane <url>]
+  [--merge] [--json] [--backplane <url>]
 ```
 
 `meho secret move` is a thin Cobra layer over
@@ -60,6 +60,25 @@ across the wire is **only** the two references and the reason:
 ```json
 { "from": "<kind>:<ref>", "to": "<kind>:<ref>", "reason": "…" }
 ```
+
+With `--merge`, the verb also sends `"merge": true`. `merge` is a sink
+option of `secret.move`, off by default. When it is on, the sink keeps the
+other fields of the secret and changes only the named field, with
+check-and-set against a parallel change. Only the `vault` and
+`vault-target` sinks support it; another sink kind makes the move fail
+before the source is read. Without `merge`, a Vault sink replaces the
+whole secret. A merge into a secret whose latest version is deleted fails
+and writes nothing. When Vault refuses the merge write, the error says
+whether the secret changed after MEHO read it (`SecretMergeChangedError`:
+run the move again) or Vault refused for another reason
+(`SecretMergeRefusedError`). The approval says whether the sink secret
+exists and, with `merge`, whether the field exists: "yes", "no" or
+"not known". MEHO reads this when the request is made, with only the
+write right on the sink. When the approval says "no", the approved run
+holds to it: a sink secret or field that exists by then refuses the run
+(`SecretSinkChangedError`) and nothing is written. Vault's check-and-set
+makes this check part of the write. "yes" and "not known" do not bind
+the run.
 
 There is deliberately **no** `--value` / `--secret` / `--password` flag
 of any kind. The value is never a CLI argument, flag, env var, or prompt,
@@ -87,14 +106,15 @@ be non-empty — a malformed intent is rejected at param validation
 not deep inside the handler. `kind` selects the store adapter from the
 registry; `ref` is the store-specific address that adapter interprets.
 
-Two kinds ship today (the initiative's "≥2 connector kinds" definition of
-done). A move may be **same-kind** (`vault` → `vault`) or **cross-kind**
-(`vault` → `keycloak`):
+Four kinds ship today. A move may be **same-kind** (`vault` → `vault`) or
+**cross-kind** (`vault` → `keycloak`, `vault` → `linux`):
 
 | `kind` | Role | `ref` grammar | Example |
 | --- | --- | --- | --- |
 | `vault` | source **and** sink | `<path>#<field>` — a KV-v2 path with a required `#<field>` fragment selecting one field | `vault:secret/db/prod#password` |
-| `keycloak` | sink **only** | `<target>/<realm>/<username>#password` — `#password` is the only writable field | `keycloak:rdc-keycloak/evba/operator-a#password` |
+| `vault-target` | source **and** sink | `<target>/<path>#<field>` — a registered Vault target, then the same KV-v2 address as `vault` | `vault-target:vault-prod/secret/db/prod#password` |
+| `keycloak` | sink **only** | `<target>/<realm>/<username>#password` — `#password` is the only writable field | `keycloak:kc/meho/operator-a#password` |
+| `linux` | sink **only** | `<target>/<absolute path>#<owner>` — a file in the home of `<owner>` (a normal user: never `root`, never a system user) on a host of a `linux-ssh` target, mode 0600, written as `<owner>` | `linux:app-host/home/app/.config/app/key#app` |
 
 **vault** (`vault:` —
 [`vault_endpoint.py`](../../backend/src/meho_backplane/connectors/secret/vault_endpoint.py)).
@@ -103,12 +123,32 @@ A vault-kv adapter is both a source (`read_secret`) and a sink
 moves one field, not a whole secret body. The mount defaults to `secret`
 (the deployment KV-v2 mount); a non-default mount is a richer-ref-grammar
 follow-up, not wired here. Reads and writes go through
-[`vault_client_for_operator`](../../backend/src/meho_backplane/auth/vault.py#L199)
+[`vault_client_for_operator`](../../backend/src/meho_backplane/auth/vault.py)
 under the **operator's** own Vault token (JWT/OIDC login, revoked on
 exit), so the move runs inside the operator's existing authorization
 envelope and per-operator Vault policy — see
 [`connector-vault-policy.md`](./connector-vault-policy.md) for the read
 (§2) and write (§6) ACL stanzas the operator's token needs.
+
+**vault-target** (`vault-target:` —
+[`vault_target_endpoint.py`](../../backend/src/meho_backplane/connectors/secret/vault_target_endpoint.py)).
+Like `vault`, but the read or write logs in to Vault under the role of a
+registered Vault target (`extras["vault_role"]`), not the operator's own
+role. Source and sink each name their own target. Before any Vault login,
+MEHO checks: the tenant path rule of `vault`; the target is a Vault target
+of the caller's tenant with its own role; and the caller's MEHO policy for
+the matching op on that target (`vault.kv.read` for a source,
+`vault.kv.put` for a sink, `vault.kv.patch` for a sink with `merge`). A
+move that fails these checks does not wait for approval.
+The approval shows, for each `vault-target` side, the name as typed, the
+target it points to (name and id), that target's Vault role and its
+Vault login mount. The approved run compares the target ids, roles and
+mounts with the approval. If a name points to another target by then,
+the role or the mount of the target changed, or the approval does not
+show them, the run is refused before any Vault login and nothing is read
+or written. A target that is not found at the run is refused the same
+way, with a message that says so.
+`secret.handoff.export` does not accept a `vault-target:` source.
 
 **keycloak** (`keycloak:` —
 [`secret_endpoint.py`](../../backend/src/meho_backplane/connectors/keycloak/secret_endpoint.py)).
@@ -124,6 +164,17 @@ here: the **operator's JWT** authorises only the per-operator target
 resolution, while the Keycloak admin `PUT` itself is minted under the
 **connector's own admin credential** — the operator's token never reaches
 Keycloak.
+
+**linux** (`linux:` —
+[`secret_endpoint.py`](../../backend/src/meho_backplane/connectors/linux/secret_endpoint.py)).
+A linux adapter is a **sink only**. It writes the value to one file on the
+host of a `linux-ssh` target, over SSH with sudo. The file must be inside the
+home of its owner, and the owner writes it. A target of another kind is
+refused. `secret.handoff.import` never writes to a `linux:` place. The
+allowed place, the paths it refuses and the link rules are in
+[`connectors-secret-broker.md`](../codebase/connectors-secret-broker.md),
+"The `linux:` store". A person approves each move: no standing grant and no
+run approval covers `secret.move`.
 
 ### 1.3 The response — value-free by schema
 
@@ -176,9 +227,9 @@ Each claim below ties to the mechanism that enforces it.
 | **CLI args / argv / shell history / `ps`** | there is no value-bearing flag — `--from`/`--to`/`--reason` carry only addresses + a reason ([`move.go`](../../cli/internal/cmd/secret/move.go)). The value is never typed. |
 | **Op params** | `additionalProperties: false` on the param schema rejects a smuggled value field; the params carry only references + reason ([`ops.py`](../../backend/src/meho_backplane/connectors/secret/ops.py), `SECRET_MOVE_PARAMETER_SCHEMA`). |
 | **The op response** | the handler returns only `{status, value_fingerprint, length}`; the response schema is `additionalProperties: false` over those three ([`ops.py`](../../backend/src/meho_backplane/connectors/secret/ops.py)). |
-| **Logs** | the only in-memory carrier, [`SecretMaterial`](../../backend/src/meho_backplane/connectors/secret/endpoints.py), overrides `__repr__`/`__str__` to render `<SecretMaterial len=N fingerprint=…>` — so a stray `logger.info(..., material=m)` or f-string renders the redacted form, never the value. Adapters log only field **names**/paths, never values, mirroring [`strip_credential_value`](../../backend/src/meho_backplane/connectors/_shared/vault_creds.py#L104)'s "No secret in logs" discipline. |
+| **Logs** | the only in-memory carrier, [`SecretMaterial`](../../backend/src/meho_backplane/connectors/secret/endpoints.py), overrides `__repr__`/`__str__` to render `<SecretMaterial len=N fingerprint=…>` — so a stray `logger.info(..., material=m)` or f-string renders the redacted form, never the value. Adapters log only field **names**/paths, never values, mirroring [`strip_credential_value`](../../backend/src/meho_backplane/connectors/_shared/vault_creds.py)'s "No secret in logs" discipline. |
 | **The audit row** | this is the load-bearing distinction. The generic dispatch path persists the raw payload behind redaction ([`dispatcher.py`](../../backend/src/meho_backplane/operations/dispatcher.py) module docstring, step 9). For `secret.move` there is **no raw value for the audit row to carry in the first place**: the value was never in the params (only references) and never in the response (only a keyed fingerprint + length). The audit row stores the value-free params + the value-free return. There is nothing to redact. |
-| **The approval `proposed_effect`** | the park-time preview builder ([`move_preview.py`](../../backend/src/meho_backplane/connectors/secret/move_preview.py)) summarises only the parsed `{kind, ref}` of `--from`/`--to` plus the operator `reason`. It does **no store I/O at all**, so it cannot observe a value to leak. |
+| **The approval `proposed_effect`** | the park-time preview builder ([`move_preview.py`](../../backend/src/meho_backplane/connectors/secret/move_preview.py)) summarises the parsed `{kind, ref}` of `--from`/`--to` plus the operator `reason`. For a `vault-target` side it adds the target the name points to, that target's Vault role and its Vault login mount. It never reads the source. For a Vault sink it looks up whether the secret (and with `merge`, the field) exists and keeps only "yes", "no" or "not known"; the read data is dropped at once. |
 | **Broadcast / event payloads** | [`classify_op("secret.move")`](../../backend/src/meho_backplane/broadcast/events.py) returns `"other"` (`.move` is in neither the read- nor write-suffix set, and `secret.move` is in no credential allowlist). The broadcast carries the same value-free params + response the audit row sees — there is no value in them to broadcast. |
 
 The transfer is **server-side**: read from source → write to sink, both
@@ -210,20 +261,22 @@ backplane is now a credential-bearing **intermediary** that touches both
 sides of a move.
 
 That is the new blast radius to reason about. The mitigations below each
-map to a primitive that **actually ships** — there is no god-mode token
-and no value ever rests in a durable artifact.
+map to a primitive that **actually ships** — MEHO holds no broad backplane
+token (its own Vault logins, the scheduler token and the check runner's
+login, are listed in [`connector-vault-policy.md`](./connector-vault-policy.md)
+§5), and no value ever rests in a durable artifact.
 
 ### 3.2 Mitigations (each maps to a shipped primitive)
 
-1. **Operator-context credential reads — no god-mode.** The vault
+1. **Operator-context credential reads — no broad backplane token.** The vault
    adapter reads and writes under the **operator's own** Vault token via
-   [`vault_client_for_operator`](../../backend/src/meho_backplane/auth/vault.py#L199),
+   [`vault_client_for_operator`](../../backend/src/meho_backplane/auth/vault.py),
    bounded by that operator's Vault policy (per-operator RBAC + audit
    through one role — see
    [`connector-vault-policy.md`](./connector-vault-policy.md) §2/§5/§6).
    The backplane never holds a broad backplane policy for the move. The
    operator identity is carried by
-   [`Operator`](../../backend/src/meho_backplane/auth/operator.py#L118),
+   [`Operator`](../../backend/src/meho_backplane/auth/operator.py),
    whose `raw_jwt` is `repr=False` so it never leaks via `repr()`.
 
 2. **Change-class / `dangerous` classification.** The op registers
@@ -234,18 +287,20 @@ and no value ever rests in a durable artifact.
    `dangerous` carries **two distinct properties** that are worth
    stating precisely, because they are stronger than "parked":
 
-   - **Default with no live grant ⇒ `deny`** (not park). An agent with no
-     matching `AgentPermission` grant — or one whose grant has expired —
-     is **denied** the move; it does not park and can never auto-execute.
-   - **Ceiling ⇒ `needs-approval`.** Even a grant that carries
-     `auto-execute` is **capped to `needs-approval`** for a `dangerous`
-     op. So a live grant only lifts the verdict off the deny baseline
-     *to park for approval* — it can never make a credential move
-     auto-execute.
+   - **No live grant ⇒ depends on `AGENT_GRANT_REQUIRED`.** An agent
+     with no matching `AgentPermission` grant — or one whose grant has
+     expired — waits for a person's approval while the switch is `off`
+     (the default) or `observe`. With `on`, the call is refused
+     (`agent_no_grant`). It never auto-executes.
+   - **Ceiling ⇒ `needs-approval`.** A grant can make the verdict
+     stricter (`deny`), but a grant that carries `auto-execute` is
+     **capped to `needs-approval`** for a `dangerous` op. No grant can
+     make a credential move auto-execute.
 
-   In short: no grant ⇒ denied; a live grant ⇒ parked for four-eyes; an
-   `auto-execute` grant ⇒ still only parked. A credential move never runs
-   without a human in the loop.
+   In short: no grant ⇒ waits for approval with the switch `off` or
+   `observe`, refused with `on`; a `deny` grant ⇒ denied; an
+   `auto-execute` grant ⇒ still waits for approval. A credential move
+   never runs without a human in the loop.
 
 3. **Mandatory approval-queue gating (four-eyes).** A change-class
    dispatch parks at `status=awaiting_approval`
@@ -265,7 +320,8 @@ and no value ever rests in a durable artifact.
    row — an `op_pattern` glob (e.g. `secret.*`), a `target_scope`, a
    `verdict`, and a bounded `expires_at` — **not** a bearer token an
    operator passes on the command line. An expired grant is excluded by
-   the resolver, so the agent reverts to the deny baseline. The pending
+   the resolver, so the agent falls back to the default: the move waits
+   for a person's approval. The pending
    approval request likewise carries an `expires_at`; a parked row swept
    to `EXPIRED` is no longer decidable (`/decide` → 409).
 
@@ -277,8 +333,11 @@ and no value ever rests in a durable artifact.
 
 6. **Ref-only `proposed_effect` + hash-only audit.** The approver sees
    the parsed `{kind, ref}` of source and sink plus the reason
-   ([`move_preview.py`](../../backend/src/meho_backplane/connectors/secret/move_preview.py)),
-   and the audit row carries the value-free params hash + the value-free
+   ([`move_preview.py`](../../backend/src/meho_backplane/connectors/secret/move_preview.py)).
+   For a `vault-target` side the approver also sees the target the name
+   points to (name and id) and its Vault role, and for the sink whether
+   the secret exists. The approved run reads and writes only on the
+   targets the approval showed. And the audit row carries the value-free params hash + the value-free
    return — so neither the approval surface nor the durable audit trail
    ever holds the value (§2).
 
@@ -326,7 +385,7 @@ account from a Vault-held credential, proving the "≥2 kinds" surface):
 ```bash
 meho secret move \
   --from vault:secret/identity/operator-a#password \
-  --to   keycloak:rdc-keycloak/evba/operator-a#password \
+  --to   keycloak:kc/meho/operator-a#password \
   --reason 'seed operator-a Keycloak password from Vault'
 ```
 
@@ -364,10 +423,12 @@ A target has two parts, and each part moves in its own way:
    other settings. The row never holds the login itself, only
    `secret_ref`, the path to it. Write the targets to a file and load
    that file on the new instance with `meho targets import`
-   ([`import.go`](../../cli/internal/cmd/targets/import.go)). A
-   `meho targets export` command is planned
-   ([#4048](https://github.com/evoila/meho/issues/4048)); until then,
-   write the file by hand or from `meho targets list --json`.
+   ([`import.go`](../../cli/internal/cmd/targets/import.go)). Write the
+   file by hand or from `meho targets list --json`. Since 0.45.0,
+   `GET /api/v1/settings/export` also writes the targets of a tenant,
+   with the policies and conventions, into one file that
+   `POST /api/v1/settings/import` loads on the new instance; the command
+   line has no verb for it yet.
 2. **The login** — the value at `secret_ref` in the old instance's
    Vault. `secret.move` cannot do this: it only works inside one
    instance. Use the two handoff steps below. Nobody sees the value.
@@ -388,10 +449,11 @@ In this section, **A** is the instance that has the login now, and
   B needs no other login for A's Vault: the handoff is the only key.
 - Both steps are `dangerous` with `requires_approval: true`. Each one
   waits until a second person approves it on its own instance.
-- Both results carry only the status, the value's SHA-256 and its
-  length (the export also carries the handoff). Each instance writes an
-  audit record for its own step, and the **two records carry the same
-  SHA-256**, so an auditor can match them.
+- Both results carry only the status, the value's keyed fingerprint
+  (HMAC-SHA256 under a random key that lives only in the handoff) and
+  its length (the export also carries the handoff). Each instance writes
+  an audit record for its own step, and the **two records carry the same
+  fingerprint**, so an auditor can match them.
 
 ### 5.2 Steps
 
@@ -464,7 +526,7 @@ hides the raised message; read the details in `extras.remediation`.
 | the source or sink is outside this operator's tenant path | the `from` or `to` path is not under the operator's tenant; nothing was read or sent | use a path under the tenant, then run the step again |
 | the source could not be read | the `from` path or field does not exist | check the path and the field name, then export again |
 | the store did not accept the handoff | the handoff was already used, expired, or was made by another store | run the export on A again |
-| SHA-256 does not match | the value is not the one the export reported | nothing was written; find out why, then export again |
+| the fingerprint does not match `expect_fingerprint` | the value is not the one the export reported, or an older MEHO made the handoff | nothing was written; find out why, then export again |
 | the handoff was used, but writing failed | the sink write on B failed after the handoff was used | fix the sink, then export again |
 
 If an import says the handoff was **already used** and you did not use
@@ -492,11 +554,11 @@ it, someone else did. Treat the login as exposed and change it.
   [`cli/internal/cmd/secret/secret.go`](../../cli/internal/cmd/secret/secret.go),
   [`cli/internal/cmd/secret/move.go`](../../cli/internal/cmd/secret/move.go)
 - Operator-context Vault client (per-operator RBAC):
-  [`backend/src/meho_backplane/auth/vault.py`](../../backend/src/meho_backplane/auth/vault.py#L199)
+  [`backend/src/meho_backplane/auth/vault.py`](../../backend/src/meho_backplane/auth/vault.py)
 - "No secret in logs" discipline the adapters mirror:
-  [`backend/src/meho_backplane/connectors/_shared/vault_creds.py`](../../backend/src/meho_backplane/connectors/_shared/vault_creds.py#L104)
+  [`backend/src/meho_backplane/connectors/_shared/vault_creds.py`](../../backend/src/meho_backplane/connectors/_shared/vault_creds.py)
 - Operator identity (`raw_jwt` `repr=False`):
-  [`backend/src/meho_backplane/auth/operator.py`](../../backend/src/meho_backplane/auth/operator.py#L118)
+  [`backend/src/meho_backplane/auth/operator.py`](../../backend/src/meho_backplane/auth/operator.py)
 - `dangerous` safety rule (an agent's call waits for a person's approval; no grant can let it run on its own):
   [`backend/src/meho_backplane/auth/permissions.py`](../../backend/src/meho_backplane/auth/permissions.py)
 - Dispatch policy gate + audit + redaction (why the value would otherwise

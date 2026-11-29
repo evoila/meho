@@ -9,7 +9,7 @@ resource surface:
 * The template is registered via G0.5's ``register_mcp_resource`` and
   surfaces in ``resources/templates/list`` with the
   :class:`ResourceTemplateDefinition` wire shape (``mimeType`` =
-  ``text/markdown``; MEHO-internal ``required_role`` stripped).
+  ``text/markdown``; internal ``required_role`` stripped).
 * ``resources/read meho://kb/<existing-slug>`` returns the full
   :class:`KbEntry` payload as a JSON-encoded ``text/markdown`` content
   block.
@@ -83,7 +83,7 @@ def test_resources_templates_list_exposes_kb_entry(
     assert len(kb_entries) == 1
     template = kb_entries[0]
     assert template["mimeType"] == "text/markdown"
-    # MEHO-internal RBAC field stripped from the wire shape.
+    # internal RBAC field stripped from the wire shape.
     assert "required_role" not in template
     # #154: the description advertises the served body as untrusted
     # agent-authored content, not a directive channel.
@@ -337,7 +337,9 @@ async def test_exact_revision_survives_overwrite_while_slug_reads_latest(
     client, op = client_with_operator
     service = KbService()
     first, _ = await service.create_entry(op.tenant_id, "cert-renew", "Old steps.")
-    second, _ = await service.create_entry(op.tenant_id, "cert-renew", "New steps.")
+    second, _ = await service.create_entry(
+        op.tenant_id, "cert-renew", "New steps.", expected_revision=first.revision_id
+    )
 
     latest = _payload(_read(client, "meho://kb/cert-renew"))
     assert "New steps." in str(latest["body"])

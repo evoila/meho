@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import Any, Final
 
 from meho_backplane.connectors.schemas import AuthModel
+from meho_backplane.targets.schemas import SECRET_FIELD_MAP_MAX_ENTRIES
 
 __all__ = [
     "TARGETS_REGISTER_PARAMETER_SCHEMA",
@@ -74,8 +75,10 @@ TARGETS_REGISTER_PARAMETER_SCHEMA: dict[str, Any] = {
                 "Dialable host or IP. Screened by the SSRF guard: a "
                 "non-public destination (private / loopback / link-local / "
                 "metadata / CGNAT) is rejected unless the operator "
-                "allowlist exempts it."
+                "allowlist exempts it. An address MEHO connects to, so every "
+                "call waits for a person's approval."
             ),
+            "x-meho-caller-address": True,
         },
         "aliases": {
             "type": "array",
@@ -103,13 +106,16 @@ TARGETS_REGISTER_PARAMETER_SCHEMA: dict[str, Any] = {
             "description": (
                 "Optional fully-qualified domain name. Screened by the same SSRF guard as `host`."
             ),
+            "x-meho-caller-address": True,
         },
         "secret_ref": {
             "type": ["string", "null"],
             "description": (
                 "Optional Vault path to the target's credential. Must lie "
                 "within the tenant's secret subtree — an out-of-scope ref "
-                "is rejected. Omitting it derives the per-tenant default."
+                "is rejected. Omitting it derives the per-tenant default. "
+                "An agent or service login whose call runs without a "
+                "person's approval may give only that default path."
             ),
         },
         "auth_model": {
@@ -155,7 +161,10 @@ TARGETS_REGISTER_PARAMETER_SCHEMA: dict[str, Any] = {
         },
         "extras": {
             "type": "object",
-            "description": "Optional free-form connector-specific metadata.",
+            "description": (
+                "Optional free-form connector-specific metadata. A connector can "
+                "read rules from it, so the approval card shows every key and value."
+            ),
         },
         "notes": {
             "type": ["string", "null"],
@@ -167,6 +176,23 @@ TARGETS_REGISTER_PARAMETER_SCHEMA: dict[str, Any] = {
             "description": (
                 "Optional connector-implementation override, validated "
                 "against the impls registered for `product`."
+            ),
+        },
+        "secret_field_map": {
+            "type": "object",
+            "maxProperties": SECRET_FIELD_MAP_MAX_ENTRIES,
+            "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 200},
+            "description": (
+                "Optional `{connector_field: secret_field}` map, for a secret "
+                "whose field names differ from the ones the connector reads. "
+                "Field names only, never values."
+            ),
+        },
+        "flight_recorder_capture": {
+            "type": ["boolean", "null"],
+            "description": (
+                "Optional capture setting for this target: `true` on, `false` "
+                "off, `null` or omitted follows the instance setting."
             ),
         },
     },
@@ -193,8 +219,51 @@ TARGETS_REGISTER_RESPONSE_SCHEMA: dict[str, Any] = {
                 "impossible)."
             ),
         },
+        "secret_ref": {
+            "type": ["string", "null"],
+            "description": (
+                "The secret_ref MEHO stored: the Vault path it reads the "
+                "target's credential from. `null` when the target has no "
+                "credential."
+            ),
+        },
+        "secret_ref_derived": {
+            "type": "boolean",
+            "description": (
+                "True when MEHO built secret_ref from the target name "
+                "(`tenants/<tenant_id>/<name>`), because no secret_ref was "
+                "given. Store the credential at that path, or set the path "
+                "where it is."
+            ),
+        },
+        "next_step": {
+            "type": "string",
+            "description": (
+                "What to do next. A new target is not probed yet: run "
+                "`targets.probe` with its name to detect the product and "
+                "version."
+            ),
+        },
+        "warnings": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "Only present when a setting is allowed but risky, for example a "
+                "Keycloak target that manages the realm MEHO itself signs in with. "
+                "Tell the person about each line."
+            ),
+        },
     },
-    "required": ["target_id", "name", "product", "host", "tenant_id"],
+    "required": [
+        "target_id",
+        "name",
+        "product",
+        "host",
+        "tenant_id",
+        "secret_ref",
+        "secret_ref_derived",
+        "next_step",
+    ],
 }
 
 

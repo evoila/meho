@@ -50,16 +50,19 @@ quoted string does not count. A value with no closing quote or bracket (a
 diagnostic cut by a length cap) is replaced up to the end of the text.
 
 Numbers, booleans and ``null`` under a secret name stay (``bind_secret_id:
-true`` is a flag, not a secret). A value that an earlier step already
-masked (``[REDACTED:...]``, a trace marker, ``***``) stays, so its label is
-kept.
+true`` is a flag, not a secret). With ``hide_numbers=True`` the walk also
+replaces a number under a secret name (a PIN or a password stored as a
+number), as the normal answer does; the flight-recorder trace scrub uses it.
+A value that an earlier step already masked (``[REDACTED:...]``, a trace
+marker, ``***``) stays, so its label is kept.
 
 Used by the dispatch error path (``operations/_errors.py`` and
 ``operations/_vendor_text.py``) and by the flight-recorder trace scrub
-(``flight_recorder/_content.py``). The normal result path does not use it:
-there ``operations/_secret_values.py`` hides a field like ``password`` in
-every answer, with the fields an operation declared as plain left in place
-(``docs/codebase/redaction.md``).
+(``flight_recorder/_content.py``). The normal result path uses only the text
+step, through :mod:`.secret_text`: there ``operations/_secret_values.py``
+hides a field like ``password`` in every answer, with the fields an
+operation declared as plain left in place, and then hides the secret-named
+fields inside each text value (``docs/codebase/redaction.md``).
 """
 
 from __future__ import annotations
@@ -160,6 +163,24 @@ def _is_secret_name(name: str) -> bool:
     from meho_backplane.broadcast.events import is_secret_param_name
 
     return is_secret_param_name(name)
+
+
+def _is_secret_pair_name(name: str) -> bool:
+    from meho_backplane.broadcast.events import is_secret_pair_name
+
+    return is_secret_pair_name(name)
+
+
+def _is_snmp_community(node: Mapping[Any, Any], key: Any, *, in_snmp: bool) -> bool:
+    from meho_backplane.broadcast.events import is_snmp_community_key
+
+    return is_snmp_community_key(node, key, in_snmp=in_snmp)
+
+
+def _has_snmp_word(name: Any) -> bool:
+    from meho_backplane.broadcast.events import has_snmp_word
+
+    return has_snmp_word(name)
 
 
 def _is_secret_pair(node: Mapping[Any, Any]) -> bool:
@@ -336,7 +357,7 @@ def _pair_name(text: str, match: re.Match[str], opener: str, *, escaped: bool) -
     if end == -1:
         return None
     name = _decode_name(text[match.end() : end], escaped=escaped)
-    return name if _is_secret_name(name) else None
+    return name if _is_secret_pair_name(name) else None
 
 
 def _pair_value_field(
@@ -442,16 +463,23 @@ def _is_empty(field: QuotedSecretField) -> bool:
     return field.value == ""
 
 
-def scrub_secret_fields(node: Any) -> Any:
+def scrub_secret_fields(node: Any, *, hide_numbers: bool = False) -> Any:
     """Return a copy of *node* with every secret-named value replaced.
 
     A dict entry whose key is a secret name and whose value is a string, a
     dict or a list gets :data:`SECRET_FIELD_MARKER`; so does the ``value``
     of a name/value pair whose ``name`` is a secret name
     (:func:`~meho_backplane.broadcast.events.is_secret_name_value_pair`).
-    Every other string goes through :func:`scrub_secret_fields_in_text`.
-    Other values stay as they are.
+    With *hide_numbers* a number there is replaced too; booleans and
+    ``None`` stay. Every other string goes through
+    :func:`scrub_secret_fields_in_text`. Other values stay as they are.
+    A bare ``community`` is hidden in an SNMP place
+    (:func:`~meho_backplane.broadcast.events.is_snmp_community_key`).
     """
+    return _scrub(node, hide_numbers=hide_numbers, in_snmp=False)
+
+
+def _scrub(node: Any, *, hide_numbers: bool, in_snmp: bool) -> Any:
     if isinstance(node, str):
         return scrub_secret_fields_in_text(node)
     if isinstance(node, Mapping):
@@ -459,18 +487,26 @@ def scrub_secret_fields(node: Any) -> Any:
         return {
             key: (
                 SECRET_FIELD_MARKER
-                if (_is_secret_name(str(key)) or (hide_pair_value and key == "value"))
-                and _can_hold_secret(value)
-                else scrub_secret_fields(value)
+                if (
+                    _is_secret_name(str(key))
+                    or _is_snmp_community(node, key, in_snmp=in_snmp)
+                    or (hide_pair_value and key == "value")
+                )
+                and _can_hold_secret(value, hide_numbers)
+                else _scrub(
+                    value, hide_numbers=hide_numbers, in_snmp=in_snmp or _has_snmp_word(key)
+                )
             )
             for key, value in node.items()
         }
     if isinstance(node, Sequence) and not isinstance(node, (bytes, bytearray)):
-        return [scrub_secret_fields(item) for item in node]
+        return [_scrub(item, hide_numbers=hide_numbers, in_snmp=in_snmp) for item in node]
     return node
 
 
-def _can_hold_secret(value: Any) -> bool:
+def _can_hold_secret(value: Any, hide_numbers: bool) -> bool:
     if isinstance(value, str):
         return not _is_placeholder(value)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return hide_numbers
     return isinstance(value, (Mapping, Sequence)) and not isinstance(value, (bytes, bytearray))

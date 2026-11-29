@@ -30,6 +30,7 @@ meaningful.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -42,7 +43,9 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.mongodb import MongoDbConnector
 from meho_backplane.settings import get_settings
 
+from .._container_ready import ping_mongodb, start_until_ready
 from .._vault_fakes import install_fake_client
+from ._image_tags import ImageRun, image_param, image_without_registry, major_of_image
 
 
 def _docker_socket_present() -> bool:
@@ -90,28 +93,68 @@ def _operator() -> Operator:
     )
 
 
+#: The MongoDB images the module runs against. The connector's range is
+#: ``>=7,<9``; CI covers 7 and 8, each from its own
+#: ``MEHO_TEST_MONGODB_<major>_IMAGE``. ``MEHO_TEST_MONGODB_IMAGE`` runs one
+#: image by hand. Each run has a fixed test id, whatever the variable holds.
+_MONGO_IMAGES = (
+    [image_param("mongo", os.environ["MEHO_TEST_MONGODB_IMAGE"])]
+    if os.environ.get("MEHO_TEST_MONGODB_IMAGE")
+    else [
+        image_param("mongo-7", os.environ.get("MEHO_TEST_MONGODB_7_IMAGE", "mongo:7")),
+        image_param("mongo-8", os.environ.get("MEHO_TEST_MONGODB_8_IMAGE", "mongo:8")),
+    ]
+)
+
+
 @dataclass
 class _Container:
     host: str
     port: int
     user: str
     password: str
+    major: str | None = None
 
 
-@pytest.fixture(scope="module")
-def mongo_container() -> Iterator[_Container]:
+@pytest.fixture(scope="module", params=_MONGO_IMAGES)
+def mongo_container(request: pytest.FixtureRequest) -> Iterator[_Container]:
     """Boot a stock Mongo (root auth), seed a collection + TTL index, yield coords."""
     from docker.errors import APIError as _DockerAPIError
     from testcontainers.mongodb import MongoDbContainer
 
-    image = os.environ.get("MEHO_TEST_MONGODB_IMAGE", "mongo:7")
-    mongo = MongoDbContainer(image)
+    run: ImageRun = request.param
+    image = run.image
+
+    def start() -> MongoDbContainer:
+        container = MongoDbContainer(image)
+        try:
+            container.start()
+        except BaseException:
+            # A start that times out leaves a running container behind.
+            with contextlib.suppress(Exception):
+                container.stop()
+            raise
+        return container
+
+    def ping(container: MongoDbContainer) -> None:
+        ping_mongodb(
+            container.get_container_host_ip(),
+            int(container.get_exposed_port(27017)),
+            username=container.username,
+            password=container.password,
+        )
+
     try:
-        mongo.start()
+        mongo = start_until_ready(
+            start, ping, what=f"mongodb ({run.label}, image {image_without_registry(image)})"
+        )
     except _DockerAPIError as exc:
         msg = str(exc).lower()
         if "rate limit" in msg or "too many requests" in msg or "429" in msg:
-            pytest.skip(f"Docker Hub pull rate-limited for {image!r}; set MEHO_TEST_MONGODB_IMAGE")
+            reason = f"image pull rate-limited for {run.label}; set MEHO_TEST_MONGODB_IMAGE"
+            if os.environ.get("GITHUB_ACTIONS"):
+                pytest.fail(reason)
+            pytest.skip(reason)
         raise
     try:
         coords = _Container(
@@ -119,6 +162,7 @@ def mongo_container() -> Iterator[_Container]:
             port=int(mongo.get_exposed_port(27017)),
             user=mongo.username,
             password=mongo.password,
+            major=major_of_image(image),
         )
         _seed(coords)
         yield coords
@@ -161,7 +205,9 @@ async def test_fingerprint_returns_identity_fields(
 
     assert fp.reachable is True, fp.extras
     assert fp.vendor == "mongodb"
-    assert fp.version is not None and fp.version.startswith("7")
+    assert fp.version is not None
+    if mongo_container.major is not None:
+        assert fp.version.startswith(mongo_container.major)
     assert fp.edition in {"community", "enterprise"}
     assert isinstance(fp.extras["max_wire_version"], int)
     assert fp.extras["auth_mode"] == "scram"

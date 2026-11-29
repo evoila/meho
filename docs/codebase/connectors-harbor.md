@@ -44,11 +44,12 @@ Source: `backend/src/meho_backplane/connectors/harbor/`.
   `repository_list` / `repository_info` / `artifact_list` / `artifact_info`
   / `robot_list`, each delegating to a `typed_reads` body), the two robot
   writes (`robot_create` / `robot_delete`), the standalone
-  `artifact_vulnerabilities` CVE-detail read (#2857), and the two standalone
-  storage-quota reads (`project_summary` / `quota_list`, #2858).
+  per-artifact CVE detail read, and the two standalone
+  storage-quota reads (`project_summary` / `quota_list`).
 - **`HarborTargetLike`** (`session.py`) — runtime-checkable Protocol capturing
-  the minimum target shape the connector reads: `name`, `host`, `port`,
-  `secret_ref`, and `auth_model`. No `sso_realm` field — Harbor sends
+  the minimum target shape the connector reads: `id`, `tenant_id`, `name`,
+  `host`, `port`, `secret_ref`, and `auth_model`. `id` and `tenant_id` form
+  the cache key for credentials and HTTP clients. No `sso_realm` field — Harbor sends
   `username:password` as-is; no realm suffix is appended.
 - **`HarborCredentialsLoader`** (`session.py`) — async callable type resolving
   a `(target, operator)` pair to `{"username": ..., "password": ...}`. The
@@ -87,8 +88,8 @@ Source: `backend/src/meho_backplane/connectors/harbor/`.
 - **`typed_reads.py`** — the read op bodies
   (`harbor_about_impl` … `harbor_robot_list_impl`), each an
   `async def f(connector, operator, target, params)` that builds the path
-  (percent-encoding each `{var}` segment with `_seg`, mirroring the retired
-  generic dispatch), forwards optional query params (`_query`, presence-based
+  from a `_paths.py` template with `fill_path` (each `{var}` segment is
+  percent-encoded with `encode_segment`), forwards optional query params (`_query`, presence-based
   so a `public=false` is not dropped), and calls `connector._get_json`. Also
   holds `HARBOR_READ_LLM_INSTRUCTIONS` — the per-op `llm_instructions` blobs
   co-located here (for the connector's file-length budget) and consumed by
@@ -108,6 +109,13 @@ Source: `backend/src/meho_backplane/connectors/harbor/`.
   approval). Same lifespan/idempotency contract as the robot registrar;
   queued separately in `__init__.py`.
 
+## Target form declarations
+
+`HarborConnector` declares one credential way, `basic`, with the fields
+`username` and `password` (both required, `password` hidden). The test read
+is `harbor.project.list`. See
+[connector-target-form.md](connector-target-form.md).
+
 ## Control flow
 
 ### Registration
@@ -117,11 +125,20 @@ Source: `backend/src/meho_backplane/connectors/harbor/`.
    `connectors/<product>/` subpackage in name-sorted order.
 2. Importing `meho_backplane.connectors.harbor` triggers the module-level
    `register_connector_v2(product="harbor", version="2.x", impl_id="harbor-rest", cls=HarborConnector)`
-   call (plus a `("harbor", "", "")` wildcard fallback, #1215), and queues both
-   typed-op registrars (`register_harbor_typed_operations` and
-   `register_harbor_robot_operations`) via `register_typed_op_registrar`.
+   call (plus a `("harbor", "", "")` wildcard fallback), and queues four
+   typed-op registrars via `register_typed_op_registrar`:
+   `register_harbor_typed_operations`, `register_harbor_robot_operations`,
+   `register_harbor_artifact_operations`, and
+   `register_harbor_project_quota_operations`.
+   The import also loads `op_classes.py`, which declares
+   `harbor.robot.create` as `credential_mint` for the broadcast classifier,
+   `ops_robot_create_preview.py`, which registers the approval card preview
+   of `harbor.robot.create`, `ops_robot_delete_preview.py`, which
+   registers the preview builder for `harbor.robot.delete`, and
+   `ops_robot_vault.py`, which registers the `vault_target` params check and
+   permission preflight of `harbor.robot.create`.
 3. At lifespan startup `run_typed_op_registrars` invokes the queued registrars,
-   landing the 9 read + 2 write descriptor rows before the first dispatch. No
+   landing the 12 read + 2 write descriptor rows before the first dispatch. No
    `meho connector ingest` is required — the read core dispatches on a fresh
    boot with zero catalog state.
 
@@ -152,8 +169,12 @@ connector passes the stored username through unchanged in the Basic auth header.
    `operator: Operator` is the dispatched identity threaded down from the op
    handler (the operator-context Vault read).
 2. `_load_credentials(target, operator)` acquires the per-instance
-   `asyncio.Lock`, checks the `_creds_cache` dict (keyed on `target.name`),
-   and calls the loader with `(target, operator)` on miss.
+   `asyncio.Lock` and checks the `_creds_cache` dict. The key is
+   `(tenant_id, id, secret_ref)` from `target_secret_cache_key`. A cached entry is used only
+   when this caller's own Vault read of the target's secret already passed
+   once in this process (`SecretReaders`). Otherwise it calls the loader
+   with `(target, operator)`. The synthesised system operator always runs
+   the loader.
 3. The loader (default: `load_credentials_from_vault`; injectable in tests)
    returns `{"username": ..., "password": ...}`.
 4. The result is cached and a `harbor_credentials_loaded` log event is emitted.
@@ -179,37 +200,83 @@ and `harbor.health` expose these same two reads as operator-callable typed ops.
 
 ### robot_create / robot_delete
 
-`robot_create` (op `harbor.robot.create`) is classified `credential_mint` by
-`classify_op` in `broadcast/events.py` — the broadcast collapses to
-aggregate-only so the minted secret never appears in the SSE stream, and the
-audit row's raw copy has the `secret` value replaced — and is
-registered `requires_approval=True` (#147): minting a robot credential is
-privilege issuance, so a human `tenant_admin` dispatch **parks** at
-`awaiting_approval` and a second operator must approve it before the mint
-executes. `robot_delete` (op `harbor.robot.delete`) was promoted to the
-governed **destructive** tier by the #3288 operator ruling (superseding the
-#147 "left ungated" posture): `safety_level="destructive"` +
-`requires_approval=True`, tagged `write`/`destructive`. Permanently removing a
-credential-bearing principal is not transparently reversible — re-creating the
-robot mints a BRAND-NEW secret, so every consumer still using the old
-credential breaks silently (the lab signal
-`bind9-harbor-dangerous-writes-bypass-approval-gate.yaml`). So the delete now
-runs only through preview → park (preview-hash-bound, blast-radius statement) →
-distinct-human approval → audited resume; a bare dispatch is refused
-`preview_binding_required`. The park-time blast radius
+Both robot writes register in the `robot` group (not `harbor-robots`).
+
+`robot_create` takes an optional `access` list (`pull`, `push`; default both,
+so old callers are unchanged). `["pull"]` makes a pull-only robot. Delete is not
+offered. A `credential_mint` op gets no plain parameter echo on the approval
+card, so `ops_robot_create_preview.py` builds its own card: robot name,
+project, level, duration and the effective `access` (the default shows as
+push and pull). It reads only the call params and holds no secret. The handler
+and the card use the same `robot_access_actions` helper, so the card shows
+what Harbor gets.
+
+`robot_create` (op `harbor.robot.create`) is classified `credential_mint`.
+The connector declares this class in `op_classes.py` with
+`declare_op_classes`, and `classify_op` in `broadcast/events.py` reads it
+first. The broadcast collapses to aggregate-only so the minted secret never
+appears in the SSE stream, and the audit row's raw copy has the `secret`
+value replaced. It registers `safety_level="caution"`, tagged
+`write`/`credential-mint`, with `requires_approval=True`: minting a robot
+credential gives out new access, so a human `tenant_admin` dispatch waits at
+`awaiting_approval` until a second person approves it. `op_classes.py` also
+marks it with `declare_per_call_approval`: a person approves each call, and
+no standing grant or run approval covers it.
+
+**`vault_target` (an agent must set it).** Harbor shows the robot secret
+only once, and MEHO hides secret fields from an agent. So `robot_create`
+takes an optional `vault_target` (`vault:<path>#<field>`, the form
+`secret.move` uses; the path is below the default KV v2 mount). The code is
+in `ops_robot_vault.py`:
+
+- Before the Harbor call, the handler checks the form and the tenant scope of
+  the path. A bad target stops the call before a robot exists.
+- The handler merges the secret into that Vault item (`vault.kv.patch`; when
+  the item is missing, `vault.kv.put` with `cas=0`). Other fields stay.
+- The answer holds `id`, `name`, `status="stored"`, `stored_to`,
+  `value_fingerprint` and `length`. It has no `secret`.
+- When the Vault write fails, or Harbor's answer has no secret, the handler
+  deletes the new robot, because its secret would be lost. It returns an
+  error result with `error_code="robot_secret_not_stored"`, `robot_id` and
+  `robot_deleted` (true or false). The caller's answer and the audit row both
+  hold these fields. The error names the exception class only, never the
+  secret.
+- The approval request shows `secret_goes_to`: the Vault mount, path and
+  field, and a note that an existing value in that field is replaced. Without
+  `vault_target` it says the secret is returned in the answer.
+- Park time: a params check refuses a wrong form as `invalid_params`, and a
+  permission preflight asks Vault (`sys/capabilities-self`) whether the write
+  will be denied. A check that fails (for example, Vault refuses the login)
+  counts as denied too. Then the call is refused with
+  `write_capability_denied` and no approval card is made.
+- Without `vault_target` the answer holds the secret, as before (for a person
+  at the CLI).
+
+`robot_delete` (op `harbor.robot.delete`) registers
+`safety_level="destructive"` + `requires_approval=True`, tagged
+`write`/`destructive`. Re-creating a deleted robot mints a new secret, so
+every consumer that still uses the old credential breaks. So the delete runs
+only through preview → wait for approval (bound to the preview hash, with a
+blast-radius statement) → approval by a different person → audited resume. A
+bare dispatch is refused with `preview_binding_required`. The park-time blast radius
 (`ops_robot_delete_preview._harbor_robot_delete_preview`, params-derived — no
 live call) names the robot `{id, project, level}` + its project association,
-with `irreversibility="recreatable_new_secret"`. `classify_op` is unchanged —
-`robot.delete` stays `write` (full-detail broadcast), the deliberate contrast
-with `credential_mint` `robot.create` — so the tier change is orthogonal to the
-broadcast redaction. Both forward the dispatched `operator`
+with `irreversibility="recreatable_new_secret"`. Right before the delete, the
+handler reads the robot (`GET /api/v2.0/robots/{robot_id}`) and checks it with
+`robot_scope.check_robot_in_project`: the robot must be `level=project` and
+every permission must be on the project named in the call. A system robot or a
+robot of another project raises `RobotOutsideProjectError`, and no `DELETE` is
+sent. So the delete removes only the robot of the project on the approval card.
+`classify_op` puts
+`robot.delete` in `write` (full-detail broadcast), unlike the `credential_mint`
+`robot.create`; the risk level does not change the broadcast redaction. Both forward the dispatched `operator`
 through `auth_headers` → `_load_credentials` for the operator-context Vault
 read and use non-retried HTTP calls (Harbor write endpoints are non-idempotent).
 
 ### artifact_vulnerabilities(operator, target, params)
 
 Typed op handler for `harbor.artifact.vulnerabilities` (#2857) — the per-CVE
-vulnerability list behind `harbor.artifact.info`'s `scan_overview` (which
+list behind `harbor.artifact.info`'s `scan_overview` (which
 carries severity **counts** only). Classified `read` (`classify_op`;
 `.vulnerabilities` is a `_READ_SUFFIXES` entry, so the broadcast sensitivity
 matches its `harbor.artifact.info` sibling rather than falling through to the
@@ -223,7 +290,7 @@ dispatched operator threads in and is forwarded to `auth_headers` →
    `quote(value, safe="")` — the OpenAPI simple-style encoding the generic
    dispatcher uses for `harbor.artifact.info`, so a nested `repository_name`
    slash (`team/nginx` → `team%2Fnginx`) and a `sha256:` reference colon
-   (`→ %3A`) never leak path structure.
+   (`→ %3A`) never change the path structure.
 2. Calls `_request_json(target, "GET", path, operator=operator,
    extra_headers={"X-Accept-Vulnerabilities": "application/vnd.security.vulnerability.report; version=1.1"})`.
    `_request_json` (not `_get_json`) is used because `_get_json` does not
@@ -251,9 +318,7 @@ Typed op handler for `harbor.project.summary` (#2858) — a project's
 storage-quota occupancy. Classified `read` (`classify_op`; `.summary` is a
 `_READ_SUFFIXES` entry, so its broadcast sensitivity matches the
 `harbor.project.info` sibling rather than falling through to the full-detail
-`other` class — the same edit also reclassifies
-`vmware.composite.performance.summary` `other`→`read`, a correctness
-improvement; neither class is sensitive, so redaction is unchanged).
+`other` class).
 `safety_level=safe`, no approval. Like the robot handlers, the `operator`
 signature threads the dispatched operator to `auth_headers` →
 `_load_credentials` for the operator-context Vault read.
@@ -298,7 +363,7 @@ suffix), `safety_level=safe`, no approval. `operator` threads the same way.
 `execute()` synthesises a system `Operator` and delegates to
 `meho_backplane.operations.dispatch(connector_id="harbor-rest-2.x", ...)`.
 Post-G0.6 callers (CLI verbs, MCP `call_operation`, `/api/v1/operations/call`)
-construct a real `Operator` and call `dispatch` directly — they bypass this shim.
+construct a real `Operator` and call `dispatch` directly — they do not use this shim.
 
 ## Dependencies
 
@@ -308,7 +373,7 @@ construct a real `Operator` and call `dispatch` directly — they bypass this sh
   `robot_delete`.
 - **tenacity 9.1.4** — retry logic for idempotent GET requests (3 retries,
   exponential backoff, 5xx + connection errors only). Robot lifecycle writes
-  bypass tenacity intentionally — those endpoints are non-idempotent.
+  do not use tenacity on purpose — those endpoints are not safe to run twice.
 - **structlog** — structured logging for credential load + registrar events.
 - **`meho_backplane.connectors.adapters.http.HttpConnector`** — base class
   providing `_get_json`, `_post_json`, `_http_client`, and `aclose`.
@@ -316,10 +381,10 @@ construct a real `Operator` and call `dispatch` directly — they bypass this sh
   `OperationResult`, `AuthModel`.
 - **`meho_backplane.operations.typed_register`** — `register_typed_operation`,
   `register_typed_op_registrar`, `run_typed_op_registrars`, `derive_handler_ref`.
-- **`meho_backplane.broadcast.events`** — `classify_op` returns `read` for the
-  9 read-core ops and `harbor.artifact.vulnerabilities` (via the `.about` /
-  `.health` / `.list` / `.info` read suffixes plus `.vulnerabilities`, #2857)
-  and `credential_mint` for `harbor.robot.create`.
+- **`meho_backplane.broadcast.events`** — `classify_op` returns `read` for
+  all 12 reads (via the `.about` / `.health` / `.list` / `.info` /
+  `.summary` read suffixes, plus the suffix of the artifact CVE read) and
+  `credential_mint` for `harbor.robot.create` (declared in `op_classes.py`).
 
 ## The read-only core ops
 
@@ -347,6 +412,28 @@ not one of the 9.
 | `harbor.artifact.vulnerabilities` *(standalone typed read, #2857)* | `harbor-artifacts` | `GET …/artifacts/{reference}/additions/vulnerabilities` |
 | `harbor.project.summary` *(standalone typed read, #2858)* | `harbor-projects` | `GET /api/v2.0/projects/{project_name_or_id}/summary` |
 | `harbor.quota.list` *(standalone typed read, #2858)* | `harbor-projects` | `GET /api/v2.0/quotas?reference=project` |
+| `harbor.project.create` *(typed write, `caution` + approval)* | `harbor-projects` | `POST /api/v2.0/projects` |
+| `harbor.artifact.copy` *(typed write, `caution` + approval)* | `harbor-artifacts` | `POST …/artifacts?from=` |
+
+`harbor.project.create` (`ops_project_create.py`) creates a project from
+`project_name`, `public` (default `false`, so private) and an optional
+`storage_limit` in bytes. It is safe to run twice: Harbor answers `409` for a
+taken name, and the handler returns `created: false` without a change. Any
+other HTTP error is raised. The result names `harbor.project.info` as the
+read back. Its tests are in `tests/test_connectors_harbor_project_create.py`.
+
+`harbor.artifact.copy` (`ops_artifact_copy.py`) copies an image inside Harbor
+from `from` (`<project>/<repository>@<digest>` or `:<tag>`) into `project` and
+`repository`. Nothing is uploaded. It is safe to run twice: it reads the source
+digest (for a tag), then reads the target by that digest. When the target holds
+that digest, under any tag or none, it returns `copied: false` and sends no
+copy. The copy itself names the source by digest (`from=<project>/<repository>@<digest>`),
+so a tag that moves after the read cannot change what is copied. Harbor copies
+the tags of the source image along with it. Only a
+`404` counts as "not there"; any other failed read, a missing source, and any
+copy error are raised. The result carries the `digest` and names
+`harbor.artifact.list` as the read back. Its tests are in
+`tests/test_connectors_harbor_artifact_copy.py`.
 
 **Quota lives on the summary endpoint, not on `Project`**: `harbor.project.info`
 (`GET /projects/{name}`) returns the vendor `Project` object, which has no
@@ -370,7 +457,7 @@ single `encode_segment` helper percent-encodes caller-controlled segments — so
 these constants ARE the dispatched surface. The lane
 [`test_connectors_harbor_spec_reconcile.py`](../../backend/tests/test_connectors_harbor_spec_reconcile.py)
 (parse-only, in the required unit sweep; uniform skip when the shelf is
-unconfigured) introspects those live constants and asserts all 14 hand-coded
+unconfigured) introspects those live constants and asserts all 16 hand-coded
 `METHOD:/path` op_ids are served by the pinned `harbor-2.12` shelf spec
 (`harbor-swagger.yaml` — `goharbor/harbor@v2.12.2` `api/v2.0/swagger.yaml`,
 Apache-2.0). The spec is Swagger 2.0 (ingest rejects it, #2090), so the lane
@@ -378,9 +465,36 @@ extracts its own served set and folds the document's `basePath: /api/v2.0`
 onto every path key; template placeholders carry the vendor's own parameter
 names (`{project_name_or_id}` on the project detail / `/summary` routes,
 `{project_name}` / `{repository_name}` / `{reference}` on the repository
-sub-tree, `{robot_id}` on robot-delete). All 14 were served on the first armed
-run — no repoints, no exclusions. Standard:
+sub-tree, `{robot_id}` on the robot read and delete). All 14 were served on the
+first armed run — no repoints, no exclusions. The robot read before the delete
+(`GET /api/v2.0/robots/{robot_id}`) is the 15th, the project create (`POST /api/v2.0/projects`) is the 16th, and the artifact copy (`POST …/artifacts`) is the 17th. Standard:
 [`docs/decisions/spec-reconcile-guards-standard.md`](../decisions/spec-reconcile-guards-standard.md).
+
+## CLI verbs
+
+`cli/internal/cmd/harbor/` holds the `meho harbor …` verb tree. Every verb
+calls `POST /api/v1/operations/call` with `connector_id="harbor-rest-2.x"`
+already set. These verbs are for operators only; they are not MCP tools.
+
+| Verb | Op id |
+|---|---|
+| `meho harbor about` | `harbor.about` |
+| `meho harbor health` | `harbor.health` |
+| `meho harbor project list` / `info <project_name>` | `harbor.project.list` / `harbor.project.info` |
+| `meho harbor repository list <project_name>` / `info <project_name> <repository_name>` | `harbor.repository.list` / `harbor.repository.info` |
+| `meho harbor artifact list <project_name> <repository_name>` / `info <project_name> <repository_name> <reference>` | `harbor.artifact.list` / `harbor.artifact.info` |
+| `meho harbor robot list` | `harbor.robot.list` |
+| `meho harbor robot create --name --project [--duration]` | `harbor.robot.create` |
+| `meho harbor robot delete --project --id` | `harbor.robot.delete` |
+| `meho harbor operation search <query>` / `call <op_id>` | any op of the connector |
+
+All verbs take `--target`, `--json`, and `--backplane`.
+`robot create` defaults `--duration` to `-1` (never expires).
+`robot delete` asks for a preview first and sends its hash, so the request
+waits until a second person approves. `operation call` takes `--params`
+(inline JSON or `@<file>`) and `--preview-hash`. The three standalone reads
+(the artifact CVE read, `harbor.project.summary` and
+`harbor.quota.list`) have no own verb; use `meho harbor operation call`.
 
 ## Tests
 
@@ -414,6 +528,18 @@ run — no repoints, no exclusions. Standard:
   `-used.storage` default query, `dispatch_typed` operator threading, `read`
   classification, and the `harbor.project.info` overpromise fix (no `quota` /
   `chart_count` in the op's `llm_instructions` or the `Project` fixtures).
+- `tests/test_connectors_harbor_auth.py` — HTTP Basic auth with admin and
+  robot username forms, per-target credential isolation, the `auth_model`
+  check, and the fingerprint / probe shapes.
+- `tests/test_connectors_harbor_credread.py` — the full dispatch chain with
+  the default (not injected) Vault loader, against an in-process fake Vault.
+- `tests/test_connectors_harbor_robot.py` — `harbor.robot.create` /
+  `harbor.robot.delete` handlers, operator threading into the Vault read,
+  their broadcast classes, and the aggregate-only `credential_mint` payload.
+- `tests/test_connectors_harbor_robot_create_preview.py` — the approval card
+  of `harbor.robot.create` shows the effective access.
+- `tests/test_connectors_harbor_robot_delete.py` — the `destructive` +
+  approval rules of `harbor.robot.delete` and its park-time blast radius.
 - `tests/integration/test_connectors_harbor_container.py` — env-gated real
   Harbor `v2.11.0` stack E2E: `harbor.about` + `harbor.robot.list` reads and
   the robot create/delete four-eyes flow, all `source_kind="typed"`.
@@ -433,7 +559,7 @@ run — no repoints, no exclusions. Standard:
 - Issues: #619 (G3.5-T7 skeleton), #621 (G3.5-T9 robot lifecycle +
   credential_mint classifier), #622 (G3.5-T10 CLI verbs + real-container E2E +
   harbor-onboarding.md), **#2856 (typed read-core conversion)**,
-  #2857 (wave-2 CVE-detail read `harbor.artifact.vulnerabilities`),
+  the wave-2 per-artifact CVE detail read,
   #2858 (wave-2 storage-quota reads `harbor.project.summary` /
   `harbor.quota.list` + `harbor.project.info` overpromise fix)
 - Precedent: Task #2358 / Goal #2247 — the NSX (#2302) and SDDC Manager (#2306)

@@ -84,6 +84,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.connector_usage_lock import lock_connector_usage_exclusive
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass
+from meho_backplane.operations.change_reason import reason_refusal
 from meho_backplane.operations.ingest._internals import (
     _UNSET,
     OP_DELETE_CONNECTOR,
@@ -94,6 +95,7 @@ from meho_backplane.operations.ingest._internals import (
     OP_ENABLE_GROUP,
     OP_ENABLE_READS,
     ConnectorScope,
+    LoginType,
     _UnsetType,
     apply_op_overrides,
     audit_profile_stamp,
@@ -109,7 +111,9 @@ from meho_backplane.operations.ingest._internals import (
     load_op,
     load_ops_in_groups,
     load_ops_outside_groups,
+    login_type_of,
     operator_disabled_op_ids,
+    refresh_op_embedding,
     scope_has_groups,
     scope_has_rows,
     select_groups,
@@ -117,7 +121,10 @@ from meho_backplane.operations.ingest._internals import (
     write_audit_row,
 )
 from meho_backplane.operations.ingest.api_schemas import EditOpWarning
-from meho_backplane.operations.ingest.connector_registration import resolve_authoring_kind
+from meho_backplane.operations.ingest.connector_registration import (
+    resolve_authoring_kind,
+    synthesise_profiled_class,
+)
 from meho_backplane.operations.ingest.delete_connector import (
     DeleteConnectorResult,
     deregister_staged_auto_shims,
@@ -133,6 +140,14 @@ from meho_backplane.operations.ingest.exceptions import (
     LegacyTenantConnectorCopyError,
 )
 from meho_backplane.operations.ingest.group_truth import build_group_advisory
+from meho_backplane.operations.ingest.ingest_auth_store import save_ingest_auth_profile
+from meho_backplane.operations.ingest.login_setup import (
+    LOGIN_SETUP_APPLIED,
+    LoginSetupChange,
+    LoginSetupOutcome,
+    apply_login_setup,
+    plan_login_setup,
+)
 from meho_backplane.operations.ingest.parser import parse_connector_id
 from meho_backplane.operations.ingest.payload import (
     ConnectorReviewGroup,
@@ -144,9 +159,13 @@ from meho_backplane.operations.ingest.spec_provenance import load_spec_provenanc
 from meho_backplane.operations.op_policy import (
     EffectivePolicy,
     OpKey,
+    OpPolicyEditError,
     PolicyEditResult,
+    _scope_descriptor,
     apply_policy_edit,
+    effective_policy,
     effective_policy_map,
+    load_overrides,
     remove_override,
 )
 from meho_backplane.operations.tenant_operation_settings import load_tenant_settings
@@ -156,6 +175,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
     from meho_backplane.connectors.base import Connector
+    from meho_backplane.connectors.profile import ExecutionProfile
     from meho_backplane.db.models import EndpointDescriptor
     from meho_backplane.operations.ingest.api_schemas import ConnectorAuthoringKind
 
@@ -196,6 +216,8 @@ def _review_op(
         tags=list(op.tags),
         needs_reingest=op.needs_reingest,
         tenant_enabled=(tenant_settings or {}).get(op.op_id),
+        category=policy.category if policy else None,
+        labels=dict(policy.labels) if policy else {},
     )
 
 
@@ -222,6 +244,7 @@ def _authoring_kind_for_payload(
         version=scope.version,
         enabled_operation_count=enabled_op_count,
         has_code_shipped_op=has_code_shipped_op,
+        tenant_id=scope.tenant_id,
     )
 
 
@@ -276,6 +299,42 @@ async def _reading_tenant_settings(
         version=scope.version,
         impl_id=scope.impl_id,
     )
+
+
+def _require_login_setup_class(connector_class: type[Connector]) -> None:
+    """Raise :class:`TypeError` unless *connector_class* is a login setup class."""
+    from meho_backplane.connectors.base import shim_kind
+
+    if shim_kind(connector_class) != "profiled":
+        raise TypeError(
+            f"record_profile_stamp requires a ProfiledRestConnector "
+            f"(shim_kind == 'profiled'); got {connector_class.__name__!r} "
+            f"(shim_kind == {shim_kind(connector_class)!r})"
+        )
+
+
+def _ingested_login_setup_outcome(
+    planned: LoginSetupChange,
+    previous: LoginType | None,
+    new_login_type: LoginType,
+) -> tuple[LoginSetupOutcome, LoginType | None]:
+    """Return the outcome of an ingest's login setup and the old login type for its audit row.
+
+    *planned* is what this replica's table would do, *previous* the
+    scope's saved login type before the ingest. A saved row with the same
+    login type is ``"unchanged"`` only when the table needs no change too;
+    else the table's outcome counts, so the class gets its audit row.
+    """
+    if planned.outcome in ("served_by_connector_code", "served_by_builtin_login_setup"):
+        return planned.outcome, None
+    if previous is None:
+        return "registered", None
+    if previous != new_login_type:
+        return "replaced", previous
+    if planned.outcome in LOGIN_SETUP_APPLIED:
+        old = login_type_of(planned.previous) if planned.previous is not None else None
+        return planned.outcome, old
+    return "unchanged", None
 
 
 class ReviewService:
@@ -983,20 +1042,19 @@ class ReviewService:
         reason: str | None = None,
         person_present: bool = False,
         tighten_only: bool = False,
+        policy_scope_tenant_id: UUID | _UnsetType | None = _UNSET,
+        card_check: Callable[[PolicyEditResult, UUID | None, UUID | None], None] | None = None,
     ) -> list[EditOpWarning]:
         """Update operator-controlled overrides on one :class:`EndpointDescriptor`.
 
-        ``safety_level`` / ``requires_approval`` are stored as an override,
-        not on the row (#4711); *reason*, *person_present* and
-        *tighten_only* feed its rules. See :meth:`_apply_policy_edit`.
-
-        Passing none of the five fields raises :class:`ValueError`.
-        Out-of-enum ``safety_level`` raises :class:`ValueError`.
+        ``safety_level`` / ``requires_approval`` go to an override (#4711): see
+        :meth:`_apply_policy_edit`, and :meth:`_write_op_edit` for *card_check*.
 
         ``custom_description`` also honours a clear (#2488): the
         :data:`_UNSET` default leaves it untouched, an explicit ``None``
         writes SQL NULL (the MCP tool's ``null`` arg), a string sets it.
         REST forwards it only when supplied (``EditOpBody`` min_length=1).
+        A change of it also rebuilds the op's search vector (#5321).
 
         Returns :class:`EditOpWarning` advisories — empty on the
         common path. ``is_enabled=True`` runs the enable-time
@@ -1019,9 +1077,11 @@ class ReviewService:
         ``register_typed_operation`` time (see e.g.
         :mod:`meho_backplane.connectors.vault.ops` and
         :mod:`meho_backplane.connectors.bind9.ops_zone`); for ingested connectors the
-        operator-review pass writes the same shape via this method so
-        :func:`search_operations` and the agent's ``call_operation`` see populated
-        guidance once the op is enabled. The argument is a plain ``dict`` (the model's
+        operator-review pass writes the same shape via this method. An agent sees
+        the prose keys only in the exact-op contract of :func:`search_operations`,
+        and only while the ``OPERATION_CONTRACT_GUIDANCE`` switch is on (#4757).
+        Ranked hits never carry it, and ``call_operation`` reads only the machine
+        keys (``pagination_hint``, ``result_*``). The argument is a plain ``dict`` (the model's
         ``llm_instructions`` column is ``JSON``); the helper persists it as-is. Passing
         ``{}`` clears the column to an empty mapping rather than re-deleting it —
         operators wanting to un-author the field should disable the op instead.
@@ -1059,6 +1119,8 @@ class ReviewService:
             reason=reason,
             person_present=person_present,
             tighten_only=tighten_only,
+            policy_scope_tenant_id=policy_scope_tenant_id,
+            card_check=card_check,
         )
         # Probe only after the write landed: a 404/400 path above must
         # never emit an advisory for an edit that didn't happen.
@@ -1080,8 +1142,15 @@ class ReviewService:
         reason: str | None,
         person_present: bool,
         tighten_only: bool,
+        policy_scope_tenant_id: UUID | _UnsetType | None,
+        card_check: Callable[[PolicyEditResult, UUID | None, UUID | None], None] | None,
     ) -> ConnectorScope:
-        """Apply one :meth:`edit_op` and its audit row in one transaction; return the scope."""
+        """Apply one :meth:`edit_op` and its audit row in one transaction; return the scope.
+
+        *card_check*, when given, gets the effect of the edit (both values,
+        the scope of the override, the tenant of the row) in this transaction,
+        before the commit; an error it raises writes nothing.
+        """
         row_edit = custom_description is not _UNSET or is_enabled is not None
         row_edit = row_edit or llm_instructions is not None
         sessionmaker = self._sessionmaker()
@@ -1094,6 +1163,8 @@ class ReviewService:
                 builtin_needs_platform_admin=row_edit,
             )
             op_row = await load_op(session, scope, connector_id, op_id)
+            if isinstance(policy_scope_tenant_id, _UnsetType):
+                policy_scope_tenant_id = self._policy_scope_tenant_id(scope)
             policy = await self._apply_policy_edit(
                 session,
                 op_row,
@@ -1103,7 +1174,16 @@ class ReviewService:
                 reason=reason,
                 person_present=person_present,
                 tighten_only=tighten_only,
+                scope_tenant_id=policy_scope_tenant_id,
             )
+            if card_check is not None:
+                card_check(
+                    await _with_both_values(
+                        session, policy, OpKey.of(op_row), policy_scope_tenant_id, op_row
+                    ),
+                    policy_scope_tenant_id,
+                    op_row.tenant_id,
+                )
             changes = dict(policy.changes)
             if is_enabled is not None:
                 changes["is_enabled"] = {"old": op_row.is_enabled, "new": is_enabled}
@@ -1114,6 +1194,8 @@ class ReviewService:
                 is_enabled=is_enabled,
                 llm_instructions=llm_instructions,
             )
+            if "custom_description" in fields_updated:
+                await refresh_op_embedding(op_row)
             payload: dict[str, Any] = {
                 "connector_id": connector_id,
                 "op_id": op_id,
@@ -1147,6 +1229,7 @@ class ReviewService:
         reason: str | None,
         person_present: bool,
         tighten_only: bool,
+        scope_tenant_id: UUID | _UnsetType | None = _UNSET,
     ) -> PolicyEditResult:
         """Store a risk level / approval edit as an override; return what changed.
 
@@ -1159,14 +1242,16 @@ class ReviewService:
         ``platform_admin``, a reason and *person_present* (a fresh sign-in on
         REST, the web session in the console) and is never allowed for a
         destructive operation; *tighten_only* (the MCP tool) refuses every
-        loosening.
+        loosening. *scope_tenant_id*, when given, replaces that choice of
+        scope: the approved run of ``policy.op_edit`` stores the override in
+        the scope its approval card names, not in the approver's scope.
         """
+        if (refusal := reason_refusal(reason)) is not None:
+            raise OpPolicyEditError("reason_looks_like_secret", refusal)
         if safety_level is None and requires_approval is None:
             return PolicyEditResult(changes={}, scope=_scope_name(scope.tenant_id))
-        if scope.tenant_id is not None:
-            scope_tenant_id: UUID | None = scope.tenant_id
-        else:
-            scope_tenant_id = None if self._operator.platform_admin else self._operator.tenant_id
+        if isinstance(scope_tenant_id, _UnsetType):
+            scope_tenant_id = self._policy_scope_tenant_id(scope)
         return await apply_policy_edit(
             session,
             row=op_row,
@@ -1180,6 +1265,115 @@ class ReviewService:
             max_age_seconds=get_settings().per_action_sign_in_max_age_seconds,
         )
 
+    def _policy_scope_tenant_id(self, scope: ConnectorScope) -> UUID | None:
+        """Where a risk level / approval override of a row in *scope* is stored.
+
+        The row's own tenant for a tenant row. For a built-in row: the whole
+        install (``None``) for a platform admin, the operator's tenant otherwise.
+        """
+        if scope.tenant_id is not None:
+            return scope.tenant_id
+        return None if self._operator.platform_admin else self._operator.tenant_id
+
+    async def check_op_edit(
+        self,
+        connector_id: str,
+        op_id: str,
+        *,
+        tenant_id: UUID | None,
+        safety_level: str | None,
+        requires_approval: bool | None,
+        reason: str | None,
+        row_edit: bool,
+        tighten_only: bool,
+        policy_scope_tenant_id: UUID | _UnsetType | None = _UNSET,
+    ) -> tuple[PolicyEditResult, UUID | None, UUID | None]:
+        """Run the checks of one :meth:`edit_op` and write nothing.
+
+        For an edit that waits for an admin's click in the web console
+        (``policy.op_edit``). The checks run as for a person with a fresh
+        sign-in, because the approved run is that click. *row_edit* says
+        whether the edit also sets ``custom_description`` or ``is_enabled``.
+        *policy_scope_tenant_id* is where the override goes; left out, it is
+        worked out from the operator, as :meth:`edit_op` does.
+
+        Returns what would change (always the old and new risk level and
+        approval), where the override would be stored (a tenant UUID, or
+        ``None`` for the whole install) and the tenant of the operation row
+        (``None`` for the install's row). Raises the errors of :meth:`edit_op`.
+        """
+        async with self._sessionmaker()() as session:
+            scope = await self._resolve_writable_scope(
+                connector_id,
+                tenant_id,
+                session,
+                probe=scope_has_rows,
+                builtin_needs_platform_admin=row_edit,
+            )
+            op_row = await load_op(session, scope, connector_id, op_id)
+            if isinstance(policy_scope_tenant_id, _UnsetType):
+                policy_scope_tenant_id = self._policy_scope_tenant_id(scope)
+            result = await self._apply_policy_edit(
+                session,
+                op_row,
+                scope,
+                safety_level=safety_level,
+                requires_approval=requires_approval,
+                reason=reason,
+                person_present=True,
+                tighten_only=tighten_only,
+                scope_tenant_id=policy_scope_tenant_id,
+            )
+            result = await _with_both_values(
+                session, result, OpKey.of(op_row), policy_scope_tenant_id, op_row
+            )
+            row_tenant_id = op_row.tenant_id
+            await session.rollback()
+        return result, policy_scope_tenant_id, row_tenant_id
+
+    def _override_key(
+        self, connector_id: str, op_id: str, override_tenant_id: UUID | None
+    ) -> OpKey:
+        """The key of the override that *override_tenant_id* names; checks who may act on it."""
+        scope = self._resolve_scope(
+            connector_id, override_tenant_id, allow_platform_admin_cross_tenant=True
+        )
+        self._require_platform_admin_for_builtin(connector_id, scope)
+        return OpKey(scope.product, scope.version, scope.impl_id, op_id)
+
+    async def check_override_removal(
+        self,
+        connector_id: str,
+        op_id: str,
+        *,
+        override_tenant_id: UUID | None,
+        reason: str | None,
+    ) -> tuple[PolicyEditResult, UUID | None]:
+        """Run the checks of one :meth:`remove_op_override` and write nothing.
+
+        Like :meth:`check_op_edit`: the checks run as for a person with a
+        fresh sign-in. Returns what would change (always the old and new
+        risk level and approval) and the tenant of the operation row that
+        the scope sees (``None`` for the install's row). Raises the errors
+        of :meth:`remove_op_override`.
+        """
+        key = self._override_key(connector_id, op_id, override_tenant_id)
+        async with self._sessionmaker()() as session:
+            row = await _scope_descriptor(session, key, override_tenant_id)
+            result = await remove_override(
+                session,
+                key=key,
+                scope_tenant_id=override_tenant_id,
+                operator=self._operator,
+                reason=reason,
+                person_present=True,
+                max_age_seconds=get_settings().per_action_sign_in_max_age_seconds,
+            )
+            result = await _with_both_values(session, result, key, override_tenant_id, row)
+            row_tenant_id = None if row is None else row.tenant_id
+            await session.rollback()
+        return result, row_tenant_id
+
     async def remove_op_override(
         self,
         connector_id: str,
@@ -1188,6 +1382,7 @@ class ReviewService:
         override_tenant_id: UUID | None,
         reason: str | None,
         person_present: bool,
+        card_check: Callable[[PolicyEditResult, UUID | None, UUID | None], None] | None = None,
     ) -> None:
         """Remove one stored risk level / approval override (#4711).
 
@@ -1207,14 +1402,13 @@ class ReviewService:
 
         Writes one ``meho_connector_edit_op`` audit row with
         ``override_removed=True``, ``override_tenant_id`` and
-        ``approval_ended_for_tenants``.
+        ``approval_ended_for_tenants``. *card_check* works as in :meth:`edit_op`.
         """
-        scope = self._resolve_scope(
-            connector_id, override_tenant_id, allow_platform_admin_cross_tenant=True
-        )
-        self._require_platform_admin_for_builtin(connector_id, scope)
-        key = OpKey(scope.product, scope.version, scope.impl_id, op_id)
+        key = self._override_key(connector_id, op_id, override_tenant_id)
         async with self._sessionmaker()() as session:
+            row = None
+            if card_check is not None:
+                row = await _scope_descriptor(session, key, override_tenant_id)
             result = await remove_override(
                 session,
                 key=key,
@@ -1224,6 +1418,12 @@ class ReviewService:
                 person_present=person_present,
                 max_age_seconds=get_settings().per_action_sign_in_max_age_seconds,
             )
+            if card_check is not None:
+                card_check(
+                    await _with_both_values(session, result, key, override_tenant_id, row),
+                    override_tenant_id,
+                    None if row is None else row.tenant_id,
+                )
             await write_audit_row(
                 session,
                 operator_sub=self._operator.sub,
@@ -1257,83 +1457,163 @@ class ReviewService:
         tenant_id: UUID | None,
         connector_class: type[Connector],
     ) -> bool:
-        """Stamp an :class:`ExecutionProfile` onto an ingested connector.
+        """Stamp an :class:`ExecutionProfile` onto a connector; ``True`` when calls use it.
 
-        G0.28-T5 (#1971). The review-gate interlock seam: stamping makes
-        the connector **dispatchable** (registers *connector_class* — a
-        :class:`~meho_backplane.connectors.profiled.ProfiledRestConnector`
-        carrying the vetted profile — under the connector's ``(product,
-        version, impl_id)`` v2 key) but deliberately does **not** touch
-        any op's ``is_enabled`` / ``review_status``. Every op stays
-        ``is_enabled=False`` / ``review_status='staged'`` exactly as it
-        was ingested; dispatch against an unreviewed op is blocked by the
-        ``is_enabled`` filter in
-        :func:`~meho_backplane.operations._lookup.lookup_descriptor` just
-        as a staged bare-shim op is, until an operator clears the gate
-        per-op via :meth:`edit_op` (or connector-wide via
-        :meth:`enable_connector`). A stamp can therefore never auto-enable
-        dispatch — the security-load-bearing property of #1971.
+        Thin wrapper over :meth:`record_login_setup` for callers that need
+        only a yes/no (the boot-time catalog stamp). ``True`` when the
+        outcome is ``"registered"`` or ``"replaced"``.
+        """
+        outcome = await self.record_login_setup(
+            connector_id, tenant_id=tenant_id, connector_class=connector_class
+        )
+        return outcome in LOGIN_SETUP_APPLIED
 
-        Idempotent: a profiled connector already registered for the
-        triple is a no-op (returns ``False``, writes no audit row), so a
-        re-stamp does not double-audit. Returns ``True`` on the first
-        stamp, when the registration landed and an :data:`OP_PROFILE_STAMP`
-        audit row was written.
+    async def record_login_setup(
+        self,
+        connector_id: str,
+        *,
+        tenant_id: UUID | None,
+        connector_class: type[Connector],
+    ) -> LoginSetupOutcome:
+        """Put a login setup into the connector table of its scope and audit it.
+
+        The review-gate interlock seam: the login setup
+        (a :class:`~meho_backplane.connectors.profiled.ProfiledRestConnector`
+        carrying the vetted profile) makes the connector **dispatchable**
+        but deliberately does **not** touch any op's ``is_enabled`` /
+        ``review_status``. Every op stays as it was ingested; dispatch
+        against an unreviewed op is blocked by the ``is_enabled`` filter in
+        :func:`~meho_backplane.operations._lookup.lookup_descriptor` until
+        an operator clears the gate per op via :meth:`edit_op` (or
+        connector-wide via :meth:`enable_connector`). A stamp can never
+        enable dispatch.
+
+        Where the class goes is decided by
+        :func:`~meho_backplane.operations.ingest.login_setup.plan_login_setup`:
+        the shared table for the built-in scope, the tenant's own table for
+        a tenant scope, so a tenant's login setup applies only to that
+        tenant's calls. The returned outcome says what happened:
+        ``"registered"``, ``"replaced"`` (a different login setup was in
+        place for the same scope), ``"unchanged"``, or
+        ``"served_by_connector_code"`` / ``"served_by_builtin_login_setup"``
+        when another class serves the key for every tenant and this login
+        setup is not used.
+
+        ``"registered"`` and ``"replaced"`` write one
+        :data:`OP_PROFILE_STAMP` audit row; a replace names the old and the
+        new login type. The audit row commits before the scope's calls use
+        the class, so a failed audit write changes nothing. The other
+        outcomes write none, so a repeated stamp does not double-audit.
 
         Raises :class:`TypeError` when *connector_class* is not a
         ``ProfiledRestConnector`` — only a profiled class carries an
         ``ExecutionProfile`` to stamp; a bare shim or hand-coded class is
         a programming error here, not a review action.
-
-        The registration's audit row commits in the same transaction as
-        the v2-registry write would conceptually pair with; the v2
-        registry itself is a process-global, not a DB row, so the audit
-        row is the durable, attributable record of the dispatchability
-        change.
         """
-        from meho_backplane.connectors.base import shim_kind
-        from meho_backplane.connectors.registry import all_connectors_v2, register_connector_v2
-
-        if shim_kind(connector_class) != "profiled":
-            raise TypeError(
-                f"record_profile_stamp requires a ProfiledRestConnector "
-                f"(shim_kind == 'profiled'); got {connector_class.__name__!r} "
-                f"(shim_kind == {shim_kind(connector_class)!r})"
-            )
-
+        _require_login_setup_class(connector_class)
         scope = self._resolve_scope(connector_id, tenant_id, allow_platform_admin_cross_tenant=True)
-        triple = (scope.product, scope.version, scope.impl_id)
-        if triple in all_connectors_v2():
-            # Already stamped (or a hand-coded/bare class occupies the
-            # key) — registering again would raise; treat as idempotent.
-            return False
+        change = plan_login_setup(scope, connector_class)
+        if change.outcome in LOGIN_SETUP_APPLIED:
+            async with self._sessionmaker()() as session:
+                await audit_profile_stamp(
+                    session,
+                    operator_sub=self._operator.sub,
+                    operator_tenant_id=self._operator.tenant_id,
+                    connector_id=connector_id,
+                    scope=scope,
+                    connector_class=connector_class,
+                    previous_login_type=(
+                        login_type_of(change.previous) if change.previous is not None else None
+                    ),
+                )
+                await session.commit()
+            apply_login_setup(scope, connector_class)
+        self._log_login_setup(connector_id, scope, connector_class, change.outcome)
+        return change.outcome
 
-        register_connector_v2(
-            product=scope.product,
-            version=scope.version,
-            impl_id=scope.impl_id,
-            cls=connector_class,
+    async def record_ingested_login_setup(
+        self,
+        connector_id: str,
+        *,
+        tenant_id: UUID | None,
+        profile: ExecutionProfile,
+    ) -> LoginSetupOutcome:
+        """Save the login type an ingest chose, audit it, then make calls use it.
+
+        Builds the login setup class from *profile*
+        (:func:`~meho_backplane.operations.ingest.connector_registration.synthesise_profiled_class`).
+
+        Like :meth:`record_login_setup`, but the outcome comes from the
+        scope's saved login type
+        (:func:`~meho_backplane.operations.ingest.ingest_auth_store.save_ingest_auth_profile`),
+        not from this replica's memory: another replica may have saved
+        another login type since this one loaded it. No saved row gives
+        ``"registered"``, the same login type ``"unchanged"``, another one
+        ``"replaced"``. The saved row and the audit row (with the old and
+        the new login type) commit in one transaction, and only then do
+        the scope's calls use the class. A failed commit changes nothing,
+        so a retry saves, audits and applies again.
+
+        When the saved row already holds the same login type but this
+        replica's table does not hold the class yet, the outcome comes from
+        the table (``"registered"`` or ``"replaced"``) and the audit row is
+        written too, so the class is never put in place without one. This
+        covers a row that was saved while another class served the key.
+
+        When hand-written code or a shipped login setup serves the key,
+        the row is still saved and the outcome says the login setup is not
+        used; no audit row is written.
+        """
+        scope = self._resolve_scope(connector_id, tenant_id, allow_platform_admin_cross_tenant=True)
+        connector_class = synthesise_profiled_class(
+            product=scope.product, version=scope.version, impl_id=scope.impl_id, profile=profile
         )
-        sessionmaker = self._sessionmaker()
-        async with sessionmaker() as session:
-            await audit_profile_stamp(
+        planned = plan_login_setup(scope, connector_class)
+        async with self._sessionmaker()() as session:
+            previous = await save_ingest_auth_profile(
                 session,
+                tenant_id=scope.tenant_id,
+                product=scope.product,
+                version=scope.version,
+                impl_id=scope.impl_id,
+                profile=profile,
                 operator_sub=self._operator.sub,
-                operator_tenant_id=self._operator.tenant_id,
-                connector_id=connector_id,
-                scope=scope,
-                connector_class=connector_class.__name__,
             )
+            outcome, audit_previous = _ingested_login_setup_outcome(
+                planned, previous, login_type_of(connector_class)
+            )
+            if outcome in LOGIN_SETUP_APPLIED:
+                await audit_profile_stamp(
+                    session,
+                    operator_sub=self._operator.sub,
+                    operator_tenant_id=self._operator.tenant_id,
+                    connector_id=connector_id,
+                    scope=scope,
+                    connector_class=connector_class,
+                    previous_login_type=audit_previous,
+                )
             await session.commit()
+        apply_login_setup(scope, connector_class)
+        self._log_login_setup(connector_id, scope, connector_class, outcome)
+        return outcome
+
+    @staticmethod
+    def _log_login_setup(
+        connector_id: str,
+        scope: ConnectorScope,
+        connector_class: type[Connector],
+        outcome: LoginSetupOutcome,
+    ) -> None:
         _log.info(
             "connector_profile_stamped",
             connector_id=connector_id,
+            tenant_scope=str(scope.tenant_id) if scope.tenant_id is not None else None,
             product=scope.product,
             version=scope.version,
             impl_id=scope.impl_id,
             connector_class=connector_class.__name__,
+            outcome=outcome,
         )
-        return True
 
     # -- public write API: state transitions ------------------------------
 
@@ -1732,3 +2012,30 @@ class ReviewService:
                 },
             )
             await session.commit()
+
+
+async def _with_both_values(
+    session: AsyncSession,
+    result: PolicyEditResult,
+    key: OpKey,
+    scope_tenant_id: UUID | None,
+    row: EndpointDescriptor | None,
+) -> PolicyEditResult:
+    """*result* with the old and new risk level and approval, also the ones it leaves as they are.
+
+    Reads the values in *scope_tenant_id* after the edit, in the same
+    session, the way :func:`~meho_backplane.operations.op_policy.apply_policy_edit`
+    works them out. With no row (the operation is gone) the lowest values apply.
+    """
+    overrides = (await load_overrides(session, tenant_id=scope_tenant_id, keys=[key])).get(key, [])
+    now = effective_policy(
+        "safe" if row is None else row.safety_level,
+        False if row is None else row.requires_approval,
+        overrides,
+    )
+    changes: dict[str, dict[str, Any]] = {
+        "safety_level": {"old": now.safety_level, "new": now.safety_level},
+        "requires_approval": {"old": now.requires_approval, "new": now.requires_approval},
+    }
+    changes.update(result.changes)
+    return replace(result, changes=changes)

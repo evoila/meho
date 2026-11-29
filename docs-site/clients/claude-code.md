@@ -1,5 +1,7 @@
 # Claude Code
 
+New here? Start with the [laptop guide](../install/laptop-tools.md).
+
 There are two ways to connect Claude Code to a MEHO backplane:
 
 - **The MEHO plugin (recommended)** — one command installs the MCP
@@ -162,6 +164,30 @@ plugin keeps that login when one renewal fails:
 - Only one browser login runs at a time on the computer. Another session
   that starts meanwhile waits and then uses the new login.
 
+### A login of its own for Claude Code
+
+When your MEHO admin turns on `MCP_CLIENT_PER_TOOL_KIND`, Claude Code and
+Claude Desktop no longer share one login:
+
+- At start, the plugin asks MEHO which login client Claude Code uses
+  (`GET /api/v1/auth-config`). MEHO names `meho-mcp-code`.
+- The plugin signs in with `meho-mcp-code` and sends the header
+  `Meho-Tool: claude-code`. The header gives Claude Code a saved login of
+  its own, apart from Claude Desktop.
+- The audit log names the client (`meho-mcp-code`), so it tells Claude
+  Code from Claude Desktop.
+- The first session after the change asks for one browser login.
+
+With the switch off, with an older MEHO, or when MEHO does not answer
+within 5 seconds, the plugin keeps `meho-mcp` and sends no header, as
+before. `MEHO_MCP_CLIENT_ID` always wins when you set it; then the plugin
+does not ask MEHO and sends no header. The realm needs the
+`meho-mcp-code` client: see
+[the MCP clients of the AI tools](../install/keycloak-realm.md#the-mcp-clients-of-the-ai-tools).
+
+All sessions of one tool kind on one computer still share one saved
+login.
+
 When the login has really ended (not used for the idle limit, or ended by
 an admin in Keycloak), the next MEHO call fails at once with "Your MEHO
 login has expired. Run /mcp, pick meho, and reconnect to log in again." A
@@ -180,8 +206,7 @@ If you are not using the plugin, Claude Code also speaks MCP over
 **native HTTP** — no shim. You point a project-scoped `.mcp.json` at the
 backplane's `/mcp` route and pin the pre-registered `meho-mcp` public
 client; Claude Code runs the OAuth 2.1 authorization-code + PKCE flow
-itself, listening on a loopback port for the callback. This is the
-pattern both MEHO dogfood repos run daily.
+itself, listening on a loopback port for the callback.
 
 Add a `meho` server to the workspace `.mcp.json`. Claude Code reads it
 at session start; restart the session after edits:
@@ -211,8 +236,10 @@ at session start; restart the session after edits:
   `meho-mcp` client (next section).
 - **`offline_access`** in `scopes` gives a long login that renews
   itself: it ends after 48 hours without use, or after 7 days at most.
-  Without it, the login ends after 30 minutes without use (the realm's
-  default). See
+  Without it, the login ends at the realm's SSO idle limit: 1 hour on a
+  realm the MEHO chart created new.
+  A realm made by hand starts with Keycloak's default of 30 minutes.
+  An older realm keeps the limit it already has. See
   [How long each login lasts](../install/keycloak-realm.md#how-long-each-login-lasts).
 
 ## Work in one tenant

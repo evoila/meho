@@ -143,6 +143,10 @@ The service-layer exceptions map to HTTP status codes uniformly:
   mapped here onto the ``product_impl_id_mismatch`` envelope via the
   shared builder so the REST 422 body and the MCP -32602 ``data``
   member can't drift.
+* :class:`~meho_backplane.operations._ingested_owner.IngestedOperationsNotAccepted`
+  → 422 Unprocessable Entity. The name belongs to a connector class
+  that runs only its own hand-written operations, so MEHO ingests no
+  API file under it. Same shared-builder parity as above.
 * :class:`PermissionError` (raised by
   :meth:`IngestionPipelineService.authorize_scope` — eagerly at the
   route on both ingest branches (#2208), and again inside the
@@ -199,9 +203,32 @@ from fastapi import status as http_status
 from fastapi.responses import JSONResponse, Response
 
 from meho_backplane.api.v1.operations import connector_not_ingested_404
+from meho_backplane.api.v1.policy_classification import (
+    CLASSIFICATION_PATCH_RESPONSES,
+    classification_patch,
+    classification_request_response,
+)
+from meho_backplane.api.v1.policy_op_edit import (
+    OP_PATCH_RESPONSES,
+    POLICY_EDIT_RESPONSES,
+    edit_waits,
+    op_edit_params,
+    policy_edit_answer,
+    remove_override_params,
+)
 from meho_backplane.auth.fresh_sign_in import fresh_sign_in_challenge, has_fresh_sign_in
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import require_role
+from meho_backplane.connectors.policy.op_edit import (
+    POLICY_OP_EDIT_OP_ID,
+    POLICY_OP_REMOVE_OVERRIDE_OP_ID,
+    PolicyEditAskRefused,
+    request_policy_edit,
+)
+from meho_backplane.operations._ingested_owner import (
+    IngestedOperationsNotAccepted,
+    build_ingested_ops_not_accepted_detail,
+)
 from meho_backplane.operations._lookup import (
     connector_class_registered,
     connector_exists,
@@ -220,6 +247,7 @@ from meho_backplane.operations.ingest import (
     EditOpBody,
     EditOpResponse,
     EnableReadsResponse,
+    ImplIdEndsInDigitsError,
     IngestionPipelineResult,
     IngestionPipelineService,
     IngestJob,
@@ -248,12 +276,12 @@ from meho_backplane.operations.ingest import (
     build_catalog_entry_typed_connector_detail,
     build_catalog_entry_upstream_not_spec_detail,
     build_connector_legacy_tenant_copy_detail,
+    build_connector_name_detail,
     build_connector_scope_ambiguous_detail,
     build_invalid_schema_detail,
     build_invalid_spec_detail,
     build_llm_output_invalid_detail,
     build_op_id_collision_detail,
-    build_product_impl_id_mismatch_detail,
     build_uncovered_version_label_detail,
     build_unsupported_spec_detail,
     build_upstream_not_spec_detail,
@@ -275,6 +303,8 @@ from meho_backplane.operations.ingest.list_connectors import (
 )
 from meho_backplane.operations.meta_tools import ConnectorNotIngestedError
 from meho_backplane.operations.op_policy import OpPolicyEditError, OverrideNotFoundError
+from meho_backplane.policy.switches import custom_policy_on
+from meho_backplane.settings import get_settings
 
 __all__ = [
     "apply_op_edit",
@@ -719,7 +749,7 @@ async def _ingest_result_dispatchable(
     *,
     tenant_id: UUID,
 ) -> bool:
-    """Post-run honesty gate for the async ingest job (claude-rdc-hetzner-dc#1136).
+    """Post-run honesty gate for the async ingest job.
 
     Resolve the connector exactly the way the dispatch/query
     meta-tools do — parse the ``connector_id`` into its natural-key
@@ -1170,6 +1200,11 @@ async def _run_ingest_with_http_mapping(
                 tuple(body.auth_secret_fields) if body.auth_secret_fields is not None else None
             ),
         )
+    except IngestedOperationsNotAccepted as exc:
+        raise HTTPException(
+            http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            build_ingested_ops_not_accepted_detail(exc),
+        ) from exc
     except Exception as exc:
         _raise_ingest_http_error(exc, catalog_entry=catalog_entry)
 
@@ -1211,7 +1246,7 @@ def _raise_ingest_http_error(
             http_status.HTTP_422_UNPROCESSABLE_CONTENT,
             build_version_mismatch_detail(exc),
         ) from exc
-    if isinstance(exc, ProductImplIdMismatch):
+    if isinstance(exc, ProductImplIdMismatch | ImplIdEndsInDigitsError):
         # G0.27 / T3 (#1817). The round-trip guard moved from this route
         # into IngestionPipelineService.ingest so every entry point fails
         # closed; here we map the service exception onto the same 422
@@ -1219,7 +1254,7 @@ def _raise_ingest_http_error(
         # Shared builder with the MCP -32602 path so the two can't drift.
         raise HTTPException(
             http_status.HTTP_422_UNPROCESSABLE_CONTENT,
-            build_product_impl_id_mismatch_detail(exc),
+            build_connector_name_detail(exc),
         ) from exc
     if isinstance(exc, UncoveredVersionLabel):
         # G0.9-T9 (#741). Checked BEFORE the generic ValueError-family arm
@@ -1441,6 +1476,7 @@ async def get_review_endpoint(
     "/{connector_id}/groups/{group_key}",
     status_code=http_status.HTTP_204_NO_CONTENT,
     response_class=Response,
+    responses=CLASSIFICATION_PATCH_RESPONSES,
 )
 async def edit_group_endpoint(
     connector_id: str,
@@ -1453,7 +1489,18 @@ async def edit_group_endpoint(
     At least one of the two body fields must be set; an empty body
     yields 400. Writes one ``meho_connector_edit_group`` audit row
     via the service layer. Returns 204 on success.
+
+    ``category`` / ``labels`` (#6038) are a change of rights: sent alone,
+    they ask for the change and answer ``202`` with the approval request
+    id; a tenant admin must approve it in the web console. Sent with other fields: 400.
     """
+    classification = classification_patch(
+        {"connector": connector_id, "group": group_key},
+        body,
+        other_fields=("when_to_use", "name"),
+    )
+    if classification is not None:
+        return await classification_request_response(operator, classification)
     service = ReviewService(operator)
     try:
         await service.edit_group(
@@ -1490,13 +1537,14 @@ async def edit_group_endpoint(
 @router.patch(
     "/{connector_id}/operations/{op_id:path}",
     response_model=EditOpResponse,
+    responses=OP_PATCH_RESPONSES,
 )
 async def edit_op_endpoint(
     connector_id: str,
     op_id: str,
     body: EditOpBody,
     operator: Operator = _require_admin,
-) -> EditOpResponse:
+) -> EditOpResponse | JSONResponse:
     """Edit a per-op operator override.
 
     At least one of ``custom_description`` / ``safety_level`` /
@@ -1527,7 +1575,33 @@ async def edit_op_endpoint(
     error="insufficient_user_authentication"``. A tenant admin asking for it
     gets ``403``; a level below the classification, a missing reason or a
     destructive operation gets ``400``.
+
+    ``category`` / ``labels`` (#6038) are a change of rights: sent alone,
+    they ask for the change and answer ``202`` with the approval request
+    id; a tenant admin must approve it in the web console. Sent with other fields: 400.
+
+    With ``CUSTOM_POLICY`` on, a PATCH that sets ``safety_level`` or
+    ``requires_approval`` waits as a whole, also its ``custom_description``
+    and ``is_enabled``: ``202`` with the approval request id, after the same
+    checks as above (the fresh sign-in is the approve click). A caller who
+    is not a person gets ``403``.
     """
+    classification = classification_patch(
+        {"connector": connector_id, "op": op_id},
+        body,
+        other_fields=(
+            "custom_description",
+            "safety_level",
+            "requires_approval",
+            "is_enabled",
+            "reason",
+        ),
+    )
+    if classification is not None:
+        return await classification_request_response(operator, classification)
+    if edit_waits(body):
+        params = op_edit_params(connector_id, op_id, body, operator)
+        return await _ask_policy_edit(operator, POLICY_OP_EDIT_OP_ID, params)
     return await apply_op_edit(
         connector_id,
         op_id,
@@ -1535,6 +1609,29 @@ async def edit_op_endpoint(
         operator,
         person_present=has_fresh_sign_in(operator),
     )
+
+
+async def _ask_policy_edit(operator: Operator, op_id: str, params: dict[str, Any]) -> JSONResponse:
+    """Ask for a risk level / approval edit or removal that waits (``CUSTOM_POLICY``).
+
+    The checks of the edit run first and map to the same HTTP errors as
+    an edit that runs at once. A caller who is not a person gets ``403``.
+    """
+    try:
+        result, card = await request_policy_edit(operator, op_id, params)
+    except PolicyEditAskRefused as exc:
+        raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except BuiltinConnectorWriteForbiddenError as exc:
+        raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=exc.detail) from exc
+    except LegacyTenantConnectorCopyError as exc:
+        raise _legacy_tenant_copy_409(exc) from exc
+    except (ConnectorNotFoundError, OverrideNotFoundError) as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except OpPolicyEditError as exc:
+        raise _policy_edit_http_error(exc) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return policy_edit_answer(result, card)
 
 
 async def apply_op_edit(
@@ -1630,6 +1727,7 @@ _override_reason_query = Query(
     "/{connector_id}/operation-overrides/{op_id:path}",
     status_code=http_status.HTTP_204_NO_CONTENT,
     response_class=Response,
+    responses=POLICY_EDIT_RESPONSES,
 )
 async def remove_op_override_endpoint(
     connector_id: str,
@@ -1649,7 +1747,15 @@ async def remove_op_override_endpoint(
     (``400``) and a fresh sign-in (``401``), like turning approval off.
     ``404`` when there is no such override. Writes one
     ``meho_connector_edit_op`` audit row. Returns 204 on success.
+
+    With ``CUSTOM_POLICY`` on, the removal waits: ``202`` with the approval
+    request id, after the same checks. An admin approves it in the web
+    console; only a platform admin approves one that ends approval or
+    removes the install-wide override.
     """
+    if custom_policy_on(get_settings()):
+        params = remove_override_params(connector_id, op_id, tenant_id, reason)
+        return await _ask_policy_edit(operator, POLICY_OP_REMOVE_OVERRIDE_OP_ID, params)
     service = ReviewService(operator)
     try:
         await service.remove_op_override(

@@ -39,19 +39,29 @@ from typing import Final
 from uuid import UUID
 
 from pydantic import BaseModel, Field, HttpUrl, ValidationInfo, field_validator
+from pydantic.config import JsonDict
 
 from meho_backplane.delete_names import DELETE_SHAPED_OP_ID_PATTERNS
+from meho_backplane.mcp_profile_config import ConnectorProfile, parse_connector_profiles
 from meho_backplane.retrieval.embedding import (
     BAKED_MODEL_CACHE_DIR,
     DEFAULT_EMBEDDING_MODEL,
 )
 
 __all__ = [
+    "AGENT_FACING",
     "RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES",
     "Settings",
     "get_settings",
     "parse_bool_env",
 ]
+
+#: The mark of a setting that changes what an AI agent sees. Put it on a
+#: ``bool`` field as ``Field(default=False, json_schema_extra=AGENT_FACING)``.
+#: ``GET /version`` lists every marked setting with its value
+#: (:func:`meho_backplane.version.agent_switches`). Only ``bool`` settings
+#: may carry it, so no text, address or secret reaches that answer.
+AGENT_FACING: Final[JsonDict] = {"agent_facing": True}
 
 #: Driver schemes accepted on ``DATABASE_URL``. Both are async — the
 #: backplane refuses to construct a sync engine because every database
@@ -77,6 +87,21 @@ _SUPPORTED_BROADCAST_URL_SCHEMES: Final[tuple[str, ...]] = (
     "rediss://",
     "unix://",
 )
+
+#: The values ``AGENT_MODEL_BACKEND`` accepts (#5850). Each names one
+#: backend of :func:`meho_backplane.agent.models.settings_model_resolver`.
+AGENT_MODEL_BACKENDS: Final[tuple[str, ...]] = ("anthropic", "openai", "bedrock", "vcf-paif")
+
+#: The values ``AGENT_GRANT_REQUIRED`` accepts (#6189). ``off`` keeps the
+#: risk-level default for an agent with no matching grant; ``observe``
+#: keeps it and logs what ``on`` would refuse; ``on`` refuses the call.
+AGENT_GRANT_REQUIRED_MODES: Final[tuple[str, ...]] = ("off", "observe", "on")
+
+#: The values ``APPROVAL_SIGN_IN_LEVEL`` accepts (#6281). ``off`` keeps the
+#: checks of an approval sign-in as before; ``observe`` also logs a token
+#: without the approval level; ``required`` refuses it; ``auto`` (the
+#: default) refuses it when the realm gives the level, else observes.
+APPROVAL_SIGN_IN_LEVEL_MODES: Final[tuple[str, ...]] = ("off", "observe", "auto", "required")
 
 #: Truthy spellings accepted by :func:`_parse_bool`. Anything else
 #: (including the empty string and "disabled") is treated as ``False``
@@ -118,20 +143,25 @@ def parse_bool_env(value: str | None) -> bool:
 #: Robot vSwitch writes sent as POST (add servers, rename or change the
 #: VLAN): each changes a private network that several servers share, so it
 #: always waits for a human, like a delete. Overridable via
-#: ``SERVICE_GRANT_DELETE_SHAPED_PATTERNS`` (comma-separated).
+#: ``SERVICE_GRANT_DELETE_SHAPED_PATTERNS`` (comma-separated); with
+#: ``CUSTOM_POLICY`` on, that setting only adds to these patterns.
 _DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS: tuple[str, ...] = (
     *DELETE_SHAPED_OP_ID_PATTERNS,
     "POST:/vswitch/*",
 )
 
 
-def _parse_service_grant_delete_shaped_patterns(raw: str) -> tuple[str, ...]:
+def _parse_service_grant_delete_shaped_patterns(raw: str, *, only_add: bool) -> tuple[str, ...]:
     """Parse the comma-separated override, falling back to the default set.
 
     An empty / whitespace-only value keeps the built-in default patterns so
     the delete-shaped guardrail never silently disappears on a blank env var.
+    With *only_add* (the ``CUSTOM_POLICY`` switch on) the listed patterns
+    only add to the built-in ones: a built-in delete name is never removed.
     """
     parts = tuple(chunk.strip() for chunk in raw.split(",") if chunk.strip())
+    if only_add:
+        return tuple(dict.fromkeys((*_DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS, *parts)))
     return parts or _DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS
 
 
@@ -223,7 +253,7 @@ class Settings(BaseModel):
         between Keycloak and backplane hosts; default 30s absorbs that
         without giving meaningful runway to a stolen-token replay.
     vault_addr:
-        Base URL of the Vault server, e.g. ``https://vault.evba.lab``.
+        Base URL of the Vault server, e.g. ``https://vault.example.test``.
         Required **only** for the Vault credential backend
         (``CREDENTIAL_BACKEND=vault``) and the Vault OIDC forward-auth
         chain, both of which hang off this endpoint. A GCP-native
@@ -244,9 +274,15 @@ class Settings(BaseModel):
         ``vault_oidc_role``. Empty (the default) means every operator
         keeps ``vault_oidc_role`` -- today's single-role behaviour. Set
         via ``VAULT_OIDC_ROLE_BY_TENANT``. Lets one fixed role stop
-        spanning tenants on a shared multi-tenant instance
-        (meho-internal#356); the fail-closed boundary is each role's
+        spanning tenants on a shared multi-tenant instance; the fail-closed boundary is each role's
         Vault policy + ``bound_claims``, provisioned consumer-side.
+    vault_oidc_role_tenants:
+        Optional list of the tenants that may use ``vault_oidc_role``.
+        Comma-separated tenant UUIDs. Empty (the default) keeps
+        ``vault_oidc_role`` for every tenant without an entry in
+        ``vault_oidc_role_by_tenant``. When set, a tenant in neither list
+        gets a clear refusal and no Vault login is tried. Set via
+        ``VAULT_OIDC_ROLE_TENANTS``.
     vault_oidc_mount_path:
         Mount path of Vault's JWT/OIDC auth method, **without** the
         ``auth/`` prefix. Vault's recommended convention is to mount
@@ -353,6 +389,8 @@ class Settings(BaseModel):
         role (``docs/decisions/login-role-groups.md``). Default: the
         five groups ``MEHO-Readers``, ``MEHO-Operators``,
         ``MEHO-SA-Operators``, ``MEHO-Admins`` and ``MEHO-Approvers``.
+        MEHO reads the old group ``MEHO-SA-Operators`` as Operators and
+        ``MEHO-Approvers`` as Readers.
         A person must be in exactly one of them: in two, Keycloak copies
         ``tenant_role`` from whichever group it finds first, so the role
         is unpredictable. ``verify_jwt`` reads the token's ``groups``
@@ -363,8 +401,17 @@ class Settings(BaseModel):
         that token gets the one-group-per-tenant check instead (#5239).
         A name with and without a leading ``/`` is the
         same group, because the group-membership mapper can send full
-        group paths. Override with ``JWT_ROLE_GROUPS`` (comma-separated)
-        when a site renames the groups; a blank value keeps the default.
+        group paths. Upper and lower case do not count either:
+        ``meho-operators`` is the same group as ``MEHO-Operators``.
+        Override with ``JWT_ROLE_GROUPS`` (comma-separated) when a site
+        renames the groups; a blank value keeps the default. With
+        ``POLICY_APPROVER_ROUTING`` on, these groups are also the shipped
+        bindings of a tenant without stored bindings
+        (:func:`~meho_backplane.policy.bindings.shipped_bindings`): each
+        group, by its top-level full path, gets the group kind its name
+        ends with. A renamed group must end with its kind
+        (``Corp-Operators``); a name that ends with no kind gets no
+        shipped binding.
     jwt_principal_kind_claim_name:
         Name of the JWT claim that carries the principal-kind
         discriminator (``user`` / ``service`` / ``agent``) added by
@@ -439,30 +486,21 @@ class Settings(BaseModel):
         the source stays **fail-closed**: a malformed ``realm_access``
         shape or an absent role resolves to ``False``.
     jwt_approver_claim_name:
-        Name of the JWT claim that carries the approve-only ``approver``
-        capability flag (a JSON boolean) added by #3243. Default
-        ``approver``. The flag is orthogonal to
-        :class:`~meho_backplane.auth.operator.TenantRole`; it admits a
-        principal to the approvals plane (list / show / approve / reject /
-        decide) **without** granting ``call_operation`` dispatch, so a
-        dedicated approver can be provisioned as ``read_only`` role + this
-        flag. The claim is **optional** and **fail-closed** — tokens that
-        carry no claim (or a malformed value) resolve to ``False``, so
-        every existing token is unaffected unless a realm explicitly
-        grants the claim. Override only when the realm exposes the flag
-        under a different attribute.
+        Name of the JWT claim ``approver`` (default). MEHO does not read
+        this claim in any token form: it gives no approval right. MEHO
+        keeps the ``approver`` flag in the code; no role gives it today,
+        and roles that customers define come later. The setting stays
+        until the old group names are removed.
     jwt_self_approver_group:
-        Name of the login group whose members may approve their own
-        changes (#3327, the rules of #3325). Default
-        ``MEHO-SA-Operators``, the group the shipped login setup creates
-        (``docs/decisions/login-role-groups.md``). ``verify_jwt`` sets
-        :attr:`~meho_backplane.auth.operator.Operator.self_approver` when
-        the token's ``groups`` claim names this group. This is used only
-        when the token has no ``meho_tenants`` claim; with that claim, the
-        current tenant's ``SA-Operators`` entry decides. Off when the
-        group is missing; a machine login never gets the flag. Change it
-        only together with ``JWT_ROLE_GROUPS``, when the site renamed the
-        groups. A blank value keeps the default.
+        Name of the old login group ``MEHO-SA-Operators`` (default). MEHO
+        reads that group as Operators: it gives no self-approval. A token
+        without a ``meho_tenants`` claim that names this group may still
+        approve where a routing entry names the old kind ``SA-Operators``.
+        The setting stays until the old group names are removed. A blank
+        value keeps the default. With ``POLICY_APPROVER_ROUTING`` on, this
+        group is also a shipped binding of a tenant without stored
+        bindings: by its top-level full path it gets the kind
+        ``Operators`` (:func:`~meho_backplane.policy.bindings.shipped_bindings`).
     jwt_runner_id_claim_name:
         Name of the JWT claim that carries a satellite runner principal's
         row UUID (Initiative #2415, #2502). Default ``runner_id`` matches
@@ -476,7 +514,7 @@ class Settings(BaseModel):
     keycloak_admin_url:
         Base URL of the Keycloak Admin REST API for the realm managing
         MEHO principals, e.g.
-        ``https://keycloak.evba.lab/admin/realms/meho``. Used by the
+        ``https://keycloak.example.test/admin/realms/meho``. Used by the
         agent-principal lifecycle service (G11.2-T1) to register /
         list / revoke agent Keycloak clients. Default ``""`` (unset)
         leaves the admin surface inoperative (register/revoke return
@@ -502,7 +540,7 @@ class Settings(BaseModel):
         builds its own :class:`~fastapi.FastAPI` with the flag set.
     backplane_url:
         Canonical externally-visible URL of this backplane, e.g.
-        ``https://meho.evba.lab``. Used to construct the MCP server's
+        ``https://meho.example.test``. Used to construct the MCP server's
         canonical URI (G0.5-T2) and the absolute URL the RFC 9728
         ``WWW-Authenticate: resource_metadata=...`` header points at.
         Default ``""`` is fail-closed for MCP: a request to ``/mcp``
@@ -530,12 +568,13 @@ class Settings(BaseModel):
         384-dim, Apache-2.0, English-optimised, matches v0.1-spec
         L391's chosen model. Operators on non-English tenancies can
         swap via ``RETRIEVAL_EMBEDDING_MODEL`` to another fastembed-
-        supported identifier; **changing the output dimensionality
-        requires a re-embed-everything migration** because the
-        ``documents.embedding`` column is hard-pinned to
-        ``vector(384)`` by migration ``0003``. Swap to a same-
-        dimension model (e.g. a multilingual 384-dim variant) is
-        zero-migration.
+        supported identifier. The ``documents.embedding`` column is
+        hard-pinned to ``vector(384)`` by migration ``0003``, so only a
+        model with 384 dimensions fits. **A model change also needs
+        ``python -m meho_backplane.retrieval.reembed``**: stored vectors
+        stay from the old model until it has run, and until then
+        searches compare new question vectors with old vectors. MEHO
+        logs ``embedding_model_mismatch`` at start while they differ.
     retrieval_model_cache_dir:
         Filesystem path fastembed reads ONNX weights from. Default
         :data:`~meho_backplane.retrieval.embedding.BAKED_MODEL_CACHE_DIR`
@@ -637,6 +676,13 @@ class Settings(BaseModel):
         running as a cheap heartbeat; ``enabled=False`` skips starting the
         loop entirely (no audit-row noise, no log line). Read once at
         lifespan startup; toggling post-start requires a pod restart.
+    feed_stream_max_seconds:
+        Longest time, in seconds, one ``GET /api/v1/feed`` stream stays
+        open. The stream ends when its token expires (``exp`` plus
+        ``keycloak_jwt_leeway_seconds``), and after this time at the
+        latest, also for a token that lasts longer. The client then opens
+        a new stream with a fresh token and ``Last-Event-Id``, so it
+        misses no announcement. Default 3600 (one hour).
     checks_evidence_retention_days:
         Maximum age (in days) of ``sensor_results`` per-tick evidence rows
         the #2756 retention prune task preserves. Rows whose
@@ -695,6 +741,40 @@ class Settings(BaseModel):
         ``REQUEST_USAGE_RETENTION_DAYS``: without usage collection, routine
         activity would leave no record at all, so the pod refuses to start.
         Env var ``AUDIT_WRAPPER_ROWS_RETIRED``.
+    operation_search_store_query_text:
+        Also store the query text of each ``search_operations`` call in its
+        search record (#4750). Default ``False``: the record keeps only a
+        SHA-256 hash of the query, because the text can show what someone
+        was working on. The records exist only when
+        ``REQUEST_USAGE_RETENTION_DAYS`` is set, and the same daily job
+        deletes them. Env var ``OPERATION_SEARCH_STORE_QUERY_TEXT``.
+    audit_secret_read_as:
+        Show the field ``secret_read_as`` in every audit read (REST, CLI, MCP
+        and the web console): the login under which the secret the call used
+        was read from the store, in this call or in an earlier call of the
+        same caller (a login MEHO kept in memory names who read it, or
+        ``kept-login:reader-unknown``); empty when the call used no secret.
+        MEHO writes the column on every install. Default
+        ``False``: no audit read shows the field. Env var
+        ``AUDIT_SECRET_READ_AS``.
+    audit_client_identity:
+        Write a ``client`` block into every audit row: the login client
+        (``azp``), the channel (``web`` or ``token``), the principal kind
+        and a short hash of the sign-in session. An approval request and an
+        approval decision also name the client of the person, and a new
+        MCP session writes one ``mcp.session_open`` row with the client
+        name and version the tool sent about itself. Default
+        ``False``: the rows stay as before. See
+        :mod:`meho_backplane.auth.client_identity`. Env var
+        ``AUDIT_CLIENT_IDENTITY``.
+    mcp_client_per_tool_kind:
+        List one login client per AI tool kind in ``GET /api/v1/auth-config``
+        (``mcp_clients``): ``meho-mcp-code`` for Claude Code and
+        ``meho-mcp-desktop`` for Claude Desktop. The Claude Code plugin and
+        the Claude Desktop extension then sign in with their own client and
+        keep separate saved logins. Default ``False``: the field is empty and
+        both tools keep the shared ``meho-mcp`` client. Turn it on only when
+        the realm has the two clients. Env var ``MCP_CLIENT_PER_TOOL_KIND``.
     result_handle_max_spill_rows:
         Upper bound on how many rows the reducer spills into the
         :class:`~meho_backplane.connectors.result_handle_store.ResultHandleStore`
@@ -811,6 +891,23 @@ class Settings(BaseModel):
         the smallest payload that would trigger reduction. Operators tune it
         via ``JSONFLUX_SAMPLE_BYTE_BUDGET``. Read once per reduce through
         :func:`get_settings`'s cache.
+    jsonflux_answer_ready:
+        Off by default. When on, a reduced reply also carries ``items``
+        (every row in 1 to 3 short columns, when that fits in about 3 KB)
+        and ``counts`` (how many rows have each value, for columns with 10
+        or fewer values), and the handle gets one short line on how to read
+        more instead of two long texts
+        (:mod:`meho_backplane.operations.answer_ready`). It stays off until
+        model tests show it helps. Env ``JSONFLUX_ANSWER_READY``.
+    result_query_small_form:
+        Off by default. When on, the MCP ``result_query`` tool gets its
+        small form (#4174): an error in ``query`` names the wrong place as a
+        path (``query.filter[0].field: ...``), a filter that matches no row
+        adds ``no_match`` with a few values each filter field really has,
+        and ``query.filter`` takes the ``contains`` operator (a text match
+        that ignores case). The REST route does not change. It stays off
+        until a benchmark run shows it helps. Env
+        ``RESULT_QUERY_SMALL_FORM``.
     composite_max_depth:
         Hard cap on the recursion depth a composite operation
         (``source_kind='composite'``) may reach via successive
@@ -901,6 +998,20 @@ class Settings(BaseModel):
         :func:`~meho_backplane.memory._internal.is_expired` until the
         external job reaps them. Read once at lifespan startup; toggling
         post-start requires a pod restart to take effect.
+    knowledge_upkeep_interval_seconds:
+        How often the knowledge upkeep job runs, in seconds
+        (:mod:`meho_backplane.lessons.upkeep`). Default 604800 (one
+        week). The job merges duplicate knowledge entries, retires
+        expired ones, sets ``confirmed_at`` again on used confirmed
+        entries and writes one report per tenant. Its window for "used"
+        is the same length. The interval counts from the last recorded
+        run, so a restart does not start it again. Range ``[60, 604800]``.
+    knowledge_upkeep_enabled:
+        Whether to start the knowledge upkeep job in the FastAPI
+        lifespan. Default ``False``: the job changes which entries
+        ``search_knowledge`` returns (it merges and retires entries), so
+        it stays off until an operator turns it on with
+        ``KNOWLEDGE_UPKEEP_ENABLED=true``. Read once at startup.
     ui_keycloak_client_id:
         OAuth ``client_id`` of the **confidential** Keycloak client the
         operator-console BFF login flow authenticates against. Initiative
@@ -917,6 +1028,17 @@ class Settings(BaseModel):
         (unset) keeps the chassis-only deploys booting; any ``/ui/auth/*``
         request with the default surfaces an actionable error rather than
         silently misusing one of the other client ids.
+    ui_keycloak_approve_client_id:
+        OAuth ``client_id`` of the console's approval sign-in client
+        (#6282). Default ``meho-web-approve``. A confidential client with
+        the same secret as :attr:`ui_keycloak_client_id`, bound to the
+        approval sign-in flow ``meho approval sign-in level``. The console
+        uses it only for the new sign-in before an approve; the normal
+        console login keeps :attr:`ui_keycloak_client_id`. Only its tokens
+        carry the approval level into a console approve. Empty means the
+        console has no approval sign-in: ``auto`` then only records the
+        level, and an explicit ``required`` refuses every approve. Env var
+        ``UI_KEYCLOAK_APPROVE_CLIENT_ID``.
     ui_keycloak_client_secret:
         Client secret of the confidential ``meho-web`` Keycloak client.
         Initiative #337, Task #865. Sourced from Vault in production
@@ -1120,6 +1242,19 @@ class Settings(BaseModel):
         costs more and can make one answer take much longer; above about
         21,000 the request is sent as a stream. Set via
         ``AGENT_MAX_OUTPUT_TOKENS``.
+    agent_model_backend:
+        Which model server MEHO's own agent runs use: hosted runs,
+        scheduled runs, event-triggered runs, agents started by an
+        agent, and the investigator. ``anthropic`` (the default) uses
+        ``ANTHROPIC_API_KEY`` and :attr:`agent_default_model`.
+        ``openai`` uses an OpenAI-compatible endpoint (OpenAI, vLLM,
+        Ollama, OpenRouter) from ``OPENAI_BASE_URL``, ``OPENAI_API_KEY``
+        and :attr:`openai_default_model`. ``bedrock`` uses AWS Bedrock
+        (:attr:`bedrock_default_model`), and ``vcf-paif`` uses VCF
+        Private AI Foundation (:attr:`vcf_paif_model`). Every risk level
+        of an agent uses this one backend. A run never falls back to
+        another backend: when the chosen backend is not set up, the run
+        fails and its record says why. Set via ``AGENT_MODEL_BACKEND``.
     bedrock_region:
         AWS region the Bedrock backend builder
         (:func:`meho_backplane.agent.models.bedrock_backend_builder`)
@@ -1160,10 +1295,35 @@ class Settings(BaseModel):
         human review across timezone-distant teams without tying up an
         agent loop indefinitely on a forgotten request. Set via
         ``AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS``.
+    agent_operation_tools_from_mcp:
+        Off by default. When on, a hosted agent run gets
+        ``list_operation_groups``, ``search_operations`` and
+        ``call_operation`` with the input schema and text of the MCP tools
+        of the same name (:mod:`meho_backplane.agent.toolset_operations`):
+        exact-op mode on ``search_operations``, and ``preview_hash`` and
+        ``idempotency_key`` on ``call_operation``. When off, hosted runs
+        keep the older hand-written copies. It stays off until model tests
+        show it helps. Env ``AGENT_OPERATION_TOOLS_FROM_MCP``.
+    web_push_enabled:
+        Off by default. An admin turns it on (chart value
+        ``webPush.enabled``) to let a person switch on "Notify me about
+        approvals" per browser on the account page
+        (:mod:`meho_backplane.web_push`). Off: the switch is not shown, the
+        push routes answer 404 and the push key is not read. Env
+        ``WEB_PUSH_ENABLED``.
+    web_push_vapid_private_key:
+        The push key (VAPID): the base64url form of a raw 32-byte P-256
+        private key. It proves that push messages come from this MEHO. The
+        install makes it in the Secret ``<release>-core-web-push``. Never
+        logged and never shown. Env ``WEB_PUSH_VAPID_PRIVATE_KEY``.
+    spaces_enabled:
+        Off by default. Turns on spaces (who owns which system inside a
+        tenant, :mod:`meho_backplane.spaces`). The tables always exist; with
+        this off, nothing in an install changes. Env ``SPACES_ENABLED``.
     approval_allow_self_approval:
         Self-approval **emergency break-glass** switch (G11.7-T1 #1401).
-        Default ``False`` (fail-closed): a person who is not a
-        MEHO-SA-Operator may not approve their own request — requester !=
+        Default ``False`` (fail-closed): a person who is not an
+        Admin may not approve their own request — requester !=
         approver is enforced in
         :func:`~meho_backplane.operations.approval_queue.approve_request`,
         so a compromised or careless single account cannot both ask for
@@ -1175,7 +1335,7 @@ class Settings(BaseModel):
         single-operator answer — enabling it posture-wide re-opens, for
         every ``safe`` and ``caution`` op, the single-account
         request+grant hole #1401 closed. A single operator belongs in the
-        MEHO-SA-Operators group instead (#3325); see the "Single-operator
+        MEHO-Admins group instead; see the "Single-operator
         tenants" section of ``docs/codebase/approvals.md``. Reject is
         always allowed regardless of this flag — an operator withdrawing their own
         pending request is never a privilege escalation.
@@ -1196,6 +1356,13 @@ class Settings(BaseModel):
         is ``destructive``. Such an approval also needs a sign-in that has
         approved nothing else. Default ``300`` (five minutes). Set via
         ``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS``.
+    approval_presence_touch_valid_seconds:
+        How long a started passkey touch for an approval stays valid
+        (#6214). When a person clicks Approve, MEHO makes a one-time touch
+        challenge for that request. The person must finish the touch in
+        this time; after it the challenge is void and the person clicks
+        Approve again. Default ``120`` (two minutes), from 30 to 600. Set
+        via ``APPROVAL_PRESENCE_TOUCH_VALID_SECONDS``.
     approval_one_time_code_acr_values:
         The ``acr`` values that mean "the person entered a one-time code
         from their authenticator app" (#3979). An approve whose token
@@ -1204,6 +1371,23 @@ class Settings(BaseModel):
         on the command line or REST counts as a fresh sign-in. An ``acr``
         alone never replaces a recent ``auth_time``. Comma-separated, via
         ``APPROVAL_ONE_TIME_CODE_ACR_VALUES``.
+    approval_sign_in_level:
+        Whether an approve on the command line or REST needs the approval
+        level in the token's ``acr`` claim (#6281). Only the approval
+        sign-in flow of the realm gives the level ``meho-approve``; the
+        passkey touch level ``meho-touch`` counts too. ``off``: the checks
+        as before. ``observe``: the same, and MEHO logs
+        ``approval_sign_in_level_missing`` for a token without the level.
+        ``required``: such a token gets the same ``401`` as an old
+        sign-in. ``auto`` (the default): ``observe`` only while MEHO's
+        check of the approval sign-in (``approvals.sign_in`` in
+        ``/api/v1/health``) shows for sure that the realm does not give the
+        level, else ``required``, also when the check failed. Any other value
+        stops the start. Set via ``APPROVAL_SIGN_IN_LEVEL``. The console
+        uses the same setting for its own approval sign-in (#6282); ``auto``
+        there reads the binding of :attr:`ui_keycloak_approve_client_id`
+        (``approvals.web_sign_in`` in ``/api/v1/health``), and only records
+        when that setting is empty.
     approval_allow_delegated_decision:
         Lab-class switch for **delegated** approval decisions (#3693).
         A delegated decision is an approve or reject whose ``reason``
@@ -1267,12 +1451,14 @@ class Settings(BaseModel):
         rather than the settings-driven default.
     openai_default_model:
         Pinned model id the OpenAI-compatible backend uses when an
-        ``AgentDefinition`` does not override it. Full provider-qualified
-        id (``openai:gpt-4o-mini`` for OpenAI SaaS;
-        ``openai:meta-llama/Llama-3.1-8B-Instruct`` for a vLLM-hosted
-        Llama, etc. — pydantic_ai's :class:`OpenAIChatModel` accepts the
-        bare model name and the ``openai:`` prefix is stripped when
-        present). Same posture as ``agent_default_model``: a full id,
+        ``AgentDefinition`` does not override it. Either the bare model
+        name the endpoint serves (``gpt-4o-mini``,
+        ``meta-llama/Llama-3.1-8B-Instruct``, ``llama3.1:8b``) or the
+        same name with an ``openai:`` prefix (``openai:gpt-4o-mini``).
+        MEHO removes the ``openai:`` prefix before it sends the name;
+        pydantic_ai's :class:`OpenAIChatModel` sends the name unchanged,
+        and an endpoint answers "model not found" for the prefixed form.
+        Same posture as ``agent_default_model``: a full id,
         never a moving alias, so model swaps are deliberate config
         pushes. Set via ``OPENAI_DEFAULT_MODEL``.
     agent_budget_degrade_threshold:
@@ -1301,6 +1487,16 @@ class Settings(BaseModel):
         switched (G11.5-T6 #1080). Case-insensitive; whitespace
         between values ignored. An empty string (the default) means no
         tenants are disabled. Set via ``AGENT_RUNS_DISABLED_TENANTS``.
+    agent_grant_required:
+        What happens when an agent login calls an operation and none of
+        its grants matches (#6189). ``off`` (the default): the risk-level
+        default, as before (``safe`` runs at once, every other level waits
+        for approval). ``observe``: the same, and MEHO logs
+        ``agent_no_grant_would_deny`` for each call that ``on`` would
+        refuse. ``on``: the call is refused on every risk level with the
+        code ``agent_no_grant``. People, service accounts and runners are
+        not affected. Any other value stops the start. Set via
+        ``AGENT_GRANT_REQUIRED``.
     vcf_paif_base_url:
         Base URL of the VCF Private AI Foundation OpenAI-compatible
         endpoint (G11.5-T4 #1078), **including** the fixed sub-path
@@ -1316,11 +1512,11 @@ class Settings(BaseModel):
         directly rather than this single-knob default.
     vcf_paif_model:
         Pinned model id the PAIF backend uses when an
-        ``AgentDefinition`` does not override it. Full provider-qualified
-        id (``openai:meta-llama/Llama-3.1-8B-Instruct`` /
-        ``openai:mistralai/Mixtral-8x7B-Instruct``, etc. — pydantic_ai's
-        :class:`OpenAIChatModel` strips the ``openai:`` prefix). Set via
-        ``VCF_PAIF_MODEL``.
+        ``AgentDefinition`` does not override it. The bare model name
+        or the name with an ``openai:`` prefix
+        (``openai:meta-llama/Llama-3.1-8B-Instruct``). MEHO removes the
+        prefix before it sends the name, as for
+        :attr:`openai_default_model`. Set via ``VCF_PAIF_MODEL``.
     vcf_paif_oidc_token_url:
         The IdP token endpoint the bundled OIDC token provider POSTs
         the ``client_credentials`` grant against. Example (Keycloak):
@@ -1342,6 +1538,16 @@ class Settings(BaseModel):
         scope. Deployments with fine-grained scope enforcement set
         this to the value the IdP expects. Set via
         ``VCF_PAIF_OIDC_SCOPE``.
+    operation_contract_guidance:
+        Off by default (#4757). When on, the exact-op contract of
+        ``search_operations`` (a call with ``op_id``) also carries a
+        ``guidance`` block: the written advice from the operation's
+        ``llm_instructions`` (``when_to_call`` / ``when_to_use``,
+        ``preconditions``, ``parameter_hints``, ``output_shape``,
+        ``next_step``), with a size limit
+        (:mod:`meho_backplane.operations._contract_guidance`). Ranked hits
+        do not change. It stays off until model tests show it helps.
+        Env ``OPERATION_CONTRACT_GUIDANCE``.
     mcp_require_session_id:
         Whether ``POST /mcp`` rejects requests that omit the
         ``Mcp-Session-Id`` header (G8.2-T2 #1010 + G0.14-T6 #1147).
@@ -1369,6 +1575,187 @@ class Settings(BaseModel):
         :func:`~meho_backplane.mcp.server.mcp_session_id_capture_mode`
         so operators can confirm the deploy's audit-replay capture
         state without diffing env vars.
+    mcp_topology_off_default_list:
+        Whether ``query_topology`` leaves the default MCP tool list.
+        Default ``False``: every session lists it, as before. Set
+        ``MCP_TOPOLOGY_OFF_DEFAULT_LIST=true`` to move it to the tools a
+        session gets only when it asks for the ``mcp:admin`` scope. A
+        session without the scope does not list it, and a call answers
+        with the same message as for the other admin tools. This saves
+        its text in every session that has no use for the tool.
+    agent_topology_off_with_connector_list:
+        Off by default. When on, a hosted agent whose definition has a
+        ``connectors`` list does not get ``query_topology`` (disabled
+        reason ``outside_connector_list``): the topology links objects of
+        every connector. When off, such an agent gets ``query_topology``
+        when its definition asks for it. Env
+        ``AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST``.
+    team_knowledge_recall:
+        Off by default. When on, MEHO shows what the team knows without a
+        search (:mod:`meho_backplane.recall`): ``preview_operation`` and
+        ``call_operation`` add a ``team_knowledge`` block for a known
+        target, and the MCP start text and the prompt of a hosted run carry
+        the caller's newest Memory notes. When off, none of this is shown.
+        It stays off until model tests show it helps. Env
+        ``TEAM_KNOWLEDGE_RECALL``.
+    kb_wiki_filtered_search:
+        Off by default. When on, a knowledge search whose only filters are
+        ``product`` and/or ``version`` still searches the tenant's wiki
+        (:func:`meho_backplane.kb.wiki_search.wiki_exact_filters`), and
+        sends them to its index as exact filters. It does so only when the
+        wiki's collection has ``scope_filters`` on; else the wiki is still
+        not searched and the answer says ``filtered``. Any other filter, a
+        time window or scope ``shared`` skips the wiki as before. When off,
+        every filter skips the wiki. It stays off until a measurement shows
+        it helps. Env ``KB_WIKI_FILTERED_SEARCH``.
+    kb_wiki_interleave:
+        Off by default. When on, ``search_knowledge`` lists the store hits
+        and the knowledge repo hits in turns (store 1, knowledge repo 1,
+        store 2, ...), so the knowledge repo's hits are not always last
+        and cut first when the answer is too large. When off, the store
+        hits come first. It stays off until a before-and-after
+        measurement shows it helps. Env ``KB_WIKI_INTERLEAVE``.
+    mcp_short_tool_texts:
+        Off by default. When on, the biggest tools on the default MCP tool
+        list send a short description and short input texts
+        (:mod:`meho_backplane.mcp.short_texts`), and no tool sends an
+        output schema. The inputs a tool accepts stay the same. A small
+        model keeps more of its context window for the job. It stays off
+        until model tests show it helps. Env
+        ``MCP_SHORT_TOOL_TEXTS``.
+    mcp_call_flow_guide:
+        Off by default. When on, the MCP session-start text starts with a
+        short guide that explains, in order, how to find and call an
+        operation (:mod:`meho_backplane.mcp.call_flow_guide`). It names
+        only tools the session can see. It stays off until model tests
+        show it helps. Env ``MCP_CALL_FLOW_GUIDE``.
+    mcp_profile_connector_lists:
+        Off by default. When on, the profiles of ``mcp_connector_profiles``
+        count: a session that names one at ``/mcp?profile=<name>`` may use
+        only the connectors of that profile
+        (:mod:`meho_backplane.mcp.profiles`). When off, MEHO does not know
+        these profile names. It stays off until model tests show it helps.
+        Env ``MCP_PROFILE_CONNECTOR_LISTS``.
+    mcp_connector_profiles:
+        The extra MCP tool profiles, each with a connector list, as one JSON
+        object (:mod:`meho_backplane.mcp_profile_config`). Empty by default.
+        A bad value stops the start. Read only when
+        ``mcp_profile_connector_lists`` is on. Env ``MCP_CONNECTOR_PROFILES``.
+    mcp_reveal_fetch:
+        Off by default. When on, ``call_operation`` on MCP takes an
+        ``approval_request_id``: the person who asked to see a secret value
+        (``reveal_secret: true``) gets it there, once, after a second person
+        approved (:mod:`meho_backplane.mcp.tools._call_operation_reveal`).
+        When off, the tool has no text about this and refuses the input; the
+        person gets the value on the command line, in the console or over
+        REST. It stays off until model tests show it helps. Env
+        ``MCP_REVEAL_FETCH``.
+    mcp_own_request_status:
+        Off by default. When on, ``call_operation`` on MCP takes an
+        ``approval_request_id`` of the caller's own approval request and
+        answers with the state of that request (waiting, approved and
+        running, the stored result, or why it did not run). It runs nothing
+        and makes no new request
+        (:mod:`meho_backplane.mcp.tools._call_operation_status`). When off,
+        the tool has no text about this and refuses the input. The
+        measurement that must come before it goes on is tracked in
+        evoila/meho#6803. Env ``MCP_OWN_REQUEST_STATUS``.
+    mcp_approval_exit_code:
+        Off by default. When on, the ``resume_outcome`` of an approval on the
+        MCP tools ``meho_approvals_list`` and ``meho_approvals_get`` also has
+        ``exit_code``: the exit code of an approved script run. When off, the
+        MCP answer is the same as before. REST, the command line and the
+        console always show it. It stays off until model tests show it helps.
+        Env ``MCP_APPROVAL_EXIT_CODE``.
+    approval_same_call_reuse:
+        Off by default. When on, a call that must wait for approval gets the
+        request that already waits when the same login in the same tenant
+        already has one for the same call (same operation, connector, target,
+        params, ``preview_hash``, ``work_ref`` and ``reveal_secret`` choice,
+        the same kind of login, and the same people behind the login).
+        The answer has that request's id and ``approval_request_reused: true``.
+        The call writes its own ``approval.reuse`` audit row with the caller's
+        session, and the answer's ``audit_id`` is that row. It works with
+        no ``idempotency_key`` and with a different key. Only a waiting
+        request inside its deadline is reused. A call inside an agent run,
+        a step of a multi-step operation (one sent through
+        ``dispatch_child``, or one saved to restart after approval) and a
+        re-run for an earlier requester always get their own request, and
+        a direct call never gets the request of such a step.
+        The acting agent must be the same too (none for a direct call).
+        The check of a step of a multi-step operation never uses the reuse.
+        When off, every such call makes a new request. A retry key that was
+        linked to a request while the switch was on keeps finding that
+        request after it is turned off. Env ``APPROVAL_SAME_CALL_REUSE``.
+    approval_retry_own_audit_row:
+        Off by default. When on, a retry that gets the waiting (or approved)
+        request through the same ``idempotency_key`` writes its own
+        ``approval.reuse`` audit row, in the same transaction. The row names
+        the reused request and the retry's own session. The answer's
+        ``audit_id`` is that row, not the row of the first call. There is
+        still no second ``approval.pending`` event. When off, the retry
+        writes no audit row and the answer's ``audit_id`` is the first
+        call's. Env ``APPROVAL_RETRY_OWN_AUDIT_ROW``.
+    runner_checks_enabled:
+        Off by default. When on, a check bound to a runner counts like a
+        central check: the result a runner posts for its own check sets the
+        state of the check, shows on the dashboard, sends mails on change and
+        recovery and can start the investigator. A dead runner shows its
+        checks as ``unknown``. When off, MEHO only stores runner results.
+        Env ``RUNNER_CHECKS_ENABLED``.
+    runner_check_results_retention_days:
+        Days the clean-up job keeps raw runner result rows while
+        ``RUNNER_CHECKS_ENABLED`` is on (default 7; ``0`` keeps them). With
+        the switch off, the job deletes none. Env
+        ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
+    audit_session_links:
+        Off by default. When on, an upload of an agent session links its
+        MCP calls and ``meho`` commands to their audit rows. Then
+        ``GET /api/v1/audit/show/{id}``, ``meho audit show`` and the
+        console's audit drawer name the stored session of a row, the session
+        read lists its MCP sessions, and the upload audit row counts the new
+        links. When off, MEHO stores no new link and these answers are the
+        same as before. It stays off until model tests show it helps. Env
+        ``AUDIT_SESSION_LINKS``.
+    policy_classification:
+        Off by default. When on, each connector, operation group and
+        operation can carry a category, labels and an "always wait" mark,
+        and an operation takes the values of its group and connector
+        (:mod:`meho_backplane.policy.classification`). When off, MEHO reads
+        none of it and every operation keeps today's risk level and
+        approval. Env ``POLICY_CLASSIFICATION``; Helm
+        ``config.policy.classification``.
+    policy_engine_shadow:
+        Off by default. When on, the policy evaluator
+        (:mod:`meho_backplane.policy.evaluate`) works out its own answer
+        for every call and every approval, next to today's checks. It
+        logs ``policy_shadow_mismatch`` and counts a metric when the two
+        answers differ. It also writes the rule it matched and the policy
+        file version on the audit row and the approval request, marked
+        ``(shadow)``. A preview also shows the rule and the groups that
+        may approve (``policy_rule``, ``approvers``), and
+        ``meho policy explain`` lists every rule it matched. Today's
+        checks still decide. When off, the
+        evaluator does not run and nothing is written. Env ``POLICY_ENGINE_SHADOW``; Helm
+        ``config.policy.engineShadow``.
+    policy_approver_routing:
+        Off by default. When on, a request that starts to wait stores the
+        login group kinds that may approve it, from the ``routing``
+        section of the policy file (:mod:`meho_backplane.policy.routing`).
+        At the click MEHO checks the person against them, next to today's
+        checks. Also, the ``bindings`` of the tenant's policy file decide
+        which login group is which team: a group, matched by its full path
+        or its group attribute, gets one of the five group kinds and a set
+        of categories (:mod:`meho_backplane.policy.bindings`). When off,
+        nothing is stored or checked, MEHO reads no binding, and today's
+        rule decides who may approve. Env ``POLICY_APPROVER_ROUTING``; Helm
+        ``config.policy.approverRouting``.
+    custom_policy:
+        Off by default. The one switch of the custom policy model. When
+        on, the three switches above count as on
+        (:mod:`meho_backplane.policy.switches`); each of them still works
+        alone. When off, the three parts follow their own switches.
+        Env ``CUSTOM_POLICY``; Helm ``config.policy.customPolicy``.
     """
 
     keycloak_issuer_url: HttpUrl
@@ -1423,7 +1810,23 @@ class Settings(BaseModel):
     #: a prior boot would mask a connector's registration change. See
     #: ``run_typed_op_registrars`` for the snapshot/replay contract.
     test_amortize_typed_op_registrars: bool = False
+    #: Test-only: when True, the start fails on purpose right after the
+    #: built-in operation rows and the release stamp were written, inside
+    #: their transaction, after changing every built-in row in a visible
+    #: way. The CI proof on a throwaway install (``helm-test`` in
+    #: ``chart.yml``) sets ``MEHO_TEST_FAIL_START_AFTER_REGISTRATION=1``
+    #: on a broken release to show that a failed start changes no row and
+    #: that ``helm rollback`` serves again (#5024). NEVER set in production:
+    #: the pod never starts.
+    test_fail_start_after_registration: bool = False
     backplane_url: str = ""
+    #: A PEM file with the CA of the console certificate, which the
+    #: first-start list trusts in addition to the system trust bundle when
+    #: it connects to ``backplane_url`` (#6698). Form 2 sets
+    #: ``CONSOLE_CA_FILE`` to the ConfigMap that ``meho-host certificate``
+    #: writes (``values-single-node.yaml``). Empty (the default): only the
+    #: system trust bundle.
+    console_ca_file: str = ""
     mcp_resource_uri: str = ""
     vault_addr: HttpUrl | None = Field(default=None)
     vault_oidc_role: str = Field(default="meho-mcp", min_length=1)
@@ -1439,10 +1842,15 @@ class Settings(BaseModel):
     # (:func:`~meho_backplane.auth.vault._resolve_login_role`) BELOW the
     # per-target ``extras["vault_role"]`` override (#3274) and the
     # check-runner role (#2757), ABOVE the global default -- so one fixed
-    # role stops spanning tenants on a shared instance (meho-internal#356).
+    # role stops spanning tenants on a shared instance.
     # Enforcement stays Vault-side: the boundary is the policy + ``bound_claims``
     # on each selected role; this setting only decides which role a login uses.
     vault_oidc_role_by_tenant: str = Field(default="")
+    # Tenants that may use ``vault_oidc_role``. Comma-separated tenant UUIDs.
+    # Empty (the default) keeps ``vault_oidc_role`` for every tenant that has
+    # no entry in ``vault_oidc_role_by_tenant``. When set, a tenant that is
+    # in neither list is refused before any Vault call.
+    vault_oidc_role_tenants: str = Field(default="")
     vault_oidc_mount_path: str = Field(default="jwt", min_length=1)
     vault_namespace: str | None = None
     vault_timeout_seconds: float = Field(default=10.0, gt=0)
@@ -1520,6 +1928,34 @@ class Settings(BaseModel):
     # through :attr:`gsm_param_allowed_project_set`. Set via
     # ``GSM_PARAM_ALLOWED_PROJECTS``.
     gsm_param_allowed_projects: str = Field(default="")
+    # Tenants whose knowledge entries marked ``shared`` every tenant on this
+    # instance can read. Comma-separated tenant ids, whitespace ignored.
+    # Empty (the default) means no tenant may share and no entry is shared.
+    # Only the owner tenant can write them. Read through
+    # :attr:`kb_shared_tenant_set`. Set via ``KB_SHARED_TENANT_IDS``.
+    kb_shared_tenant_ids: str = Field(default="")
+    # Lowest cosine score (0 to 1) at which an existing knowledge entry
+    # counts as similar to a new one. A create of a new slug that finds
+    # such an entry writes nothing and lists it (kb/similar.py). With the
+    # default embedding model a reworded copy scores about 0.9 and a
+    # different note on the same product about 0.8. Set via
+    # ``KB_SIMILAR_MIN_SCORE``.
+    kb_similar_min_score: float = Field(default=0.85, ge=0.0, le=1.0)
+    # Off by default. When on, a create of a new knowledge slug first looks
+    # for similar entries and writes nothing when it finds some
+    # (kb/similar.py). When off, MEHO does not search: the create is
+    # written as before, and a dry run lists no entries. It stays off until
+    # model tests show it helps. Set via ``KB_SIMILAR_CHECK``.
+    kb_similar_check: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    # Off by default. When on, `search_knowledge` tells the agent to search
+    # with a few key words, and its answer has `word_match` (some / none).
+    # Set via ``KB_SEARCH_WORD_HINT``.
+    kb_search_word_hint: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    # Off by default. When on and the stored vectors come from another model
+    # than ``RETRIEVAL_EMBEDDING_MODEL``, the start adds the readiness check
+    # ``embedding_model`` (seen in ``/ready`` and ``meho_status``). The start
+    # warning is logged either way. Set via ``EMBEDDING_MODEL_HEALTH_CHECK``.
+    embedding_model_health_check: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     database_url: str = Field(min_length=1)
     database_pool_size: int = Field(default=10, gt=0)
     database_pool_timeout: float = Field(default=30.0, gt=0)
@@ -1613,10 +2049,11 @@ class Settings(BaseModel):
     #: ``HTTP_MAX_REQUEST_BODY_BYTES``.
     http_max_request_body_bytes: int = Field(default=32 * 1024 * 1024, ge=1024)
     #: Look-back window (minutes) for the dispatch-time target-activity
-    #: advisory (#2550). A write-class dispatch on a target with peer
-    #: activity inside this window carries a compact
-    #: ``extras["target_activity_advisory"]`` on its response. ``0``
-    #: disables the feature entirely (no stream read on any dispatch).
+    #: advisory (#2550, #3762). A write-class dispatch on a target where
+    #: another agent holds an active claim, whose newest step is inside
+    #: this window, carries a compact ``extras["target_activity_advisory"]``
+    #: on its response. ``0`` disables the feature entirely (no archive
+    #: read on any dispatch).
     dispatch_activity_advisory_window_minutes: int = Field(default=30, ge=0)
     #: Dedupe window (minutes) for the dispatch-time checks-alert
     #: advisory (#2718). A successful dispatch by a caller whose tenant
@@ -1651,6 +2088,8 @@ class Settings(BaseModel):
     broadcast_announcement_retention_days: int = Field(default=90, ge=0, le=3650)
     broadcast_announcement_prune_interval_seconds: int = Field(default=604800, ge=60, le=604800)
     broadcast_announcement_prune_enabled: bool = True
+    # Longest life of one ``GET /api/v1/feed`` stream (see the docstring).
+    feed_stream_max_seconds: int = Field(default=3600, gt=0)
     # Checks per-tick evidence retention (#2756, Initiative #2780) -- the
     # sensor_results history table + its retention sweeper. Same mould as the
     # broadcast-announcement knobs above, with ONE deliberate divergence: here
@@ -1666,6 +2105,17 @@ class Settings(BaseModel):
     # #3757: off by default. Must stay declared after
     # ``request_usage_retention_days``: its validator reads that value.
     audit_wrapper_rows_retired: bool = False
+    # #4750: off by default; the search record keeps only the query hash.
+    operation_search_store_query_text: bool = False
+    # Off by default; with it off the audit rows stay as before.
+    audit_client_identity: bool = False
+    # Off by default; with it off no audit read shows ``secret_read_as``.
+    # Measured in the issue "Task: Measure the AUDIT_SECRET_READ_AS switch
+    # (audit answers name whose login read the secret) before it is on by
+    # default".
+    audit_secret_read_as: bool = False
+    # Off by default; with it off auth-config lists no per-tool login client.
+    mcp_client_per_tool_kind: bool = False
     result_handle_max_spill_rows: int = Field(default=10000, gt=0)
     result_cache_redis_url: str = Field(default="redis://localhost:6379", min_length=1)
     result_cache_redis_password: str | None = Field(default=None)
@@ -1694,12 +2144,17 @@ class Settings(BaseModel):
     result_complete_response_wire_max_bytes: int = Field(default=262144, gt=0)
     result_query_response_wire_max_bytes: int = Field(default=2097152, gt=0)
     jsonflux_sample_byte_budget: int = Field(default=4096, gt=0)
+    jsonflux_answer_ready: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    result_query_small_form: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     composite_max_depth: int = Field(default=8, gt=0)
     agent_invoke_max_depth: int = Field(default=4, gt=0)
     topology_refresh_interval_seconds: int = Field(default=3600, gt=0)
     memory_user_default_ttl_days: int = Field(default=7, ge=1, le=365)
     memory_expiry_tick_interval_seconds: int = Field(default=86400, ge=60, le=86400)
     memory_expiry_enabled: bool = True
+    # Weekly knowledge upkeep and its report (lessons/upkeep.py).
+    knowledge_upkeep_interval_seconds: int = Field(default=604800, ge=60, le=604800)
+    knowledge_upkeep_enabled: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     # G11.2-T6 #819 — grant-expiry sweeper knobs. ``GRANT_EXPIRY_ENABLED``
     # follows the same opt-out shape as ``MEMORY_EXPIRY_ENABLED``.
     # ``GRANT_EXPIRY_TICK_INTERVAL_SECONDS`` defaults to 300 (5 minutes)
@@ -1715,7 +2170,7 @@ class Settings(BaseModel):
     # ``APPROVAL_ALLOW_SELF_APPROVAL=true`` only for a genuine, audited
     # break-glass; every self-approval still writes its decision audit
     # row, so the use is forensically visible. NOT the single-operator
-    # answer -- a single operator belongs in MEHO-SA-Operators (#3325);
+    # answer -- a single operator belongs in MEHO-Admins;
     # see docs/codebase/approvals.md "Single-operator tenants".
     approval_allow_self_approval: bool = False
     # #3693 -- delegated approval decisions (an ``Instructed-by:`` block in
@@ -1729,8 +2184,13 @@ class Settings(BaseModel):
     # sign-in each time: turning approval off (#4711) and a destructive
     # approve.
     per_action_sign_in_max_age_seconds: int = Field(default=300, ge=30, le=3600)
+    # #6214 -- how long a started passkey touch for an approval stays valid.
+    approval_presence_touch_valid_seconds: int = Field(default=120, ge=30, le=600)
     # #3979 -- the acr values that mean a one-time code step. Empty = off.
     approval_one_time_code_acr_values: tuple[str, ...] = ()
+    # #6281 -- does an approve on the command line or REST need the
+    # approval level in ``acr``? off | observe | auto | required.
+    approval_sign_in_level: str = "auto"
     # #4622 -- sandbox mode: a standing grant may also cover deletes, only
     # on an instance for disposable test systems. Both read at boot only.
     sandbox_mode: bool = False
@@ -1753,6 +2213,13 @@ class Settings(BaseModel):
     approval_default_ttl_seconds: int = Field(default=14 * 24 * 3600, ge=60)
     approval_expiry_enabled: bool = True
     approval_expiry_tick_interval_seconds: int = Field(default=300, ge=60, le=86400)
+    # #5026 -- an approved run that started and stored no result after this
+    # many minutes is listed for operators to check ("outcome unknown").
+    approval_outcome_unknown_after_minutes: int = Field(default=15, ge=1, le=1440)
+    # An approved secret reveal runs only when the person who asked fetches
+    # the value, once, and only within this many seconds after the approval
+    # (``operations.approved_reveal``).
+    approval_reveal_fetch_window_seconds: int = Field(default=900, ge=60, le=86400)
     # #3151 — op-id patterns a service-principal standing grant may never
     # cover (delete-shaped ops are the floor of what runs unattended, never
     # grantable). See ``operations.service_grants``.
@@ -1787,6 +2254,11 @@ class Settings(BaseModel):
     operation_run_reaper_tick_interval_seconds: int = Field(default=30, ge=5, le=3600)
     operation_run_reaper_max_per_tick: int = Field(default=50, ge=1, le=1000)
     operation_run_lease_ttl_seconds: int = Field(default=60, ge=10, le=3600)
+    # How long a stopping pod waits for running operations to finish
+    # (#5024). Counted from the stop signal. The chart sets it together with
+    # uvicorn's own limit (UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN) and keeps the
+    # pod's grace period longer. See docs/codebase/shutdown-drain.md.
+    shutdown_drain_seconds: int = Field(default=60, ge=0, le=3600)
     # Dispatch flight recorder (#3212, F1/F4/F6 of
     # ``docs/decisions/dispatch-flight-recorder.md``).
     #
@@ -1870,11 +2342,21 @@ class Settings(BaseModel):
     # Central-only deployments (no runner role) leave this unset.
     satellite_write_allowlist: str = ""
     ui_keycloak_client_id: str = ""
+    ui_keycloak_approve_client_id: str = "meho-web-approve"
     ui_keycloak_client_secret: str = ""
     ui_session_encryption_key: str = ""
     # Dedicated custody key for encrypted credential-write approval handoffs.
     # Unlike the optional UI key this is required only when such an approval parks.
     approval_handoff_encryption_key: str = ""
+    # The key of the params hashes and value fingerprints in audit rows and
+    # approval requests (operations/_validate.py). A secret of its own, so a
+    # new database password keeps every hash. Empty = made from DATABASE_URL.
+    params_hash_key: str = ""
+    # The push feature (web_push/) and its key; see the docstring.
+    web_push_enabled: bool = False
+    web_push_vapid_private_key: str = Field(default="", repr=False)
+    # Spaces (spaces/); see the docstring.
+    spaces_enabled: bool = False
     # G10.1-T3 #869 — BFF sliding-session knobs for the broadcast
     # wall-monitor's long-display requirement. The sliding extension
     # keeps an actively-viewed session alive past its login-time
@@ -1924,6 +2406,9 @@ class Settings(BaseModel):
     # (128,000 for claude-sonnet-5-5), sent as a stream, so the builders
     # always send this value. 4096 keeps requests as they were before.
     agent_max_output_tokens: int = Field(default=4096, ge=1, le=128_000)
+    # #5850 -- which backend MEHO's own agent runs use. Every risk level
+    # goes to this one backend; there is no fallback to another one.
+    agent_model_backend: str = "anthropic"
     # G11.5-T2 #1076 — AWS Bedrock backend configuration. The Bedrock
     # builder (``meho_backplane.agent.models.bedrock_backend_builder``)
     # uses pydantic_ai's :class:`BedrockConverseModel` + ``boto3`` via
@@ -1959,6 +2444,8 @@ class Settings(BaseModel):
     # tying up an agent loop indefinitely on a forgotten request. Set via
     # ``AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS``.
     agent_approval_wait_timeout_seconds: float = Field(default=1800.0, gt=0)
+    # #4754 — hosted operation tools from the MCP tools; see the docstring.
+    agent_operation_tools_from_mcp: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     # G11.5-T3 #1077 — OpenAI-compatible backend configuration for the
     # agent runtime's multi-provider resolver. Sources the credentials
     # the settings-driven default OpenAI backend builder consumes; tenants
@@ -1999,6 +2486,9 @@ class Settings(BaseModel):
     # exactly like the global switch. An empty string (the default) is
     # "no tenants disabled". Set via ``AGENT_RUNS_DISABLED_TENANTS``.
     agent_runs_disabled_tenants: str = ""
+    # #6189 — "no grant, no rights" for agent logins. See the class
+    # docstring; read by ``auth/permissions.py::resolve_verdict``.
+    agent_grant_required: str = "off"
     # G11.5-T4 #1078 — VCF Private AI Foundation backend. PAIF is the
     # air-gapped enterprise target: OpenAI-compatible wire format under
     # a fixed ``/api/v1/compatibility/openai/v1/`` sub-path, OpenID
@@ -2034,6 +2524,9 @@ class Settings(BaseModel):
     # evaluator (or the test path without a runner) can opt out.
     sensor_runner_enabled: bool = True
     sensor_runner_tick_interval_seconds: int = Field(default=10, ge=1, le=3600)
+    # A Sensor whose target refuses the login this many times in a row is
+    # paused, so a stale credential is not tried on every tick.
+    sensor_auth_failure_park_threshold: int = Field(default=3, ge=1, le=1000)
     # #2763 — evaluation-loop watchdog. A stall is "no completed runner tick
     # for stall_after_ticks x tick_interval_seconds" (default 6 x 10 s = 60 s);
     # the threshold scales with the tick grid so a deployment that slows the
@@ -2084,6 +2577,21 @@ class Settings(BaseModel):
     # ``CHECKS_INVESTIGATOR_AGENT`` / ``CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS``.
     checks_investigator_agent: str = "checks-investigator"
     checks_investigation_poll_timeout_seconds: int = Field(default=600, ge=1, le=86400)
+    # #6180 (Initiative #6179): with this switch on, a confirmed Sensor change
+    # and a Dashboard change are written to the event outbox
+    # (``check.sensor.changed`` / ``check.dashboard.changed``), so event
+    # triggers can match them. Off by default: nothing is written and nothing
+    # else changes. Set via ``CHECKS_AGENT_EVENTS``.
+    checks_agent_events: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    # With this switch on, the results of a runner count like the results of a
+    # central check: they set the state of the check, show on the dashboard,
+    # send mails and can start the investigator. Off by default: results are
+    # only stored. Set via ``RUNNER_CHECKS_ENABLED``.
+    runner_checks_enabled: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    # Days the clean-up job keeps raw ``runner_check_results`` rows while
+    # ``RUNNER_CHECKS_ENABLED`` is on. ``0``, or the switch off, keeps them for
+    # ever. Set via ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
+    runner_check_results_retention_days: int = Field(default=7, ge=0, le=3650)
     # #2717 (Initiative #2716) — mail.* typed connector: one deployment-level
     # SMTP block shared by the agent-callable ``mail.send`` op and the checks
     # notifier's ``send_email()`` transport. ``mail_smtp_host`` empty (the
@@ -2194,7 +2702,29 @@ class Settings(BaseModel):
     # external orchestrator (or running tests without the drain) opt out.
     event_drain_tick_interval_seconds: int = Field(default=10, ge=1, le=3600)
     event_drain_enabled: bool = True
+    operation_contract_guidance: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_require_session_id: bool = False
+    mcp_topology_off_default_list: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    agent_topology_off_with_connector_list: bool = Field(
+        default=False, json_schema_extra=AGENT_FACING
+    )
+    team_knowledge_recall: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    kb_wiki_filtered_search: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    kb_wiki_interleave: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    mcp_short_tool_texts: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    mcp_call_flow_guide: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    mcp_profile_connector_lists: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    mcp_connector_profiles: dict[str, ConnectorProfile] = Field(default_factory=dict)
+    mcp_reveal_fetch: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    mcp_own_request_status: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    mcp_approval_exit_code: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    approval_same_call_reuse: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    approval_retry_own_audit_row: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    policy_classification: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    audit_session_links: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    policy_engine_shadow: bool = False
+    policy_approver_routing: bool = False
+    custom_policy: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Absolute URL of the external vendor-document corpus search
     #: endpoint the ``search_docs`` add-on (G4.5 #1518) federates to via a
     #: forwarded operator JWT. Empty ("") means the add-on is not
@@ -2212,7 +2742,7 @@ class Settings(BaseModel):
     #: owned by the deployment — NOT the caller's inbound operator JWT.
     #: Replaying the operator's raw bearer to a tenant-configurable corpus
     #: URL leaked a Vault-capable credential to an attacker-controlled sink
-    #: (evoila-bosnia/meho-internal#290), so the operator JWT is never
+    #:, so the operator JWT is never
     #: forwarded. Empty ("") sends no ``Authorization`` header — a corpus
     #: that requires auth then fails closed (401 → ``CorpusUnavailable`` →
     #: 503) rather than receiving the operator bearer. ``repr=False`` keeps
@@ -2254,6 +2784,118 @@ class Settings(BaseModel):
     #: (:func:`~meho_backplane.docs_search.call_log.log_query_text`). Set via
     #: ``DOCS_DEBUG_LOG_QUERY_TEXT``.
     docs_debug_log_query_text: bool = False
+    #: Whether the agent reads an admin's ``custom_description`` (#4753).
+    #: ``False`` (default): ``search_operations`` hits, the exact-op contract
+    #: and the keyword half of search use the original ``description``, as
+    #: before. ``True``: when an admin set a non-empty ``custom_description``
+    #: with ``meho_connector_edit_op``, it takes the place of ``description``
+    #: in all three. The keyword half then uses the index of migration
+    #: ``0148`` (``endpoint_descriptor_bm25_custom_idx``). Set via
+    #: ``AGENT_READS_CUSTOM_DESCRIPTION``.
+    agent_reads_custom_description: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: How ``search_operations`` treats a plain sentence (#5490). ``False``
+    #: (default): as before. ``True``: the keyword half matches an operation
+    #: that holds any word of the query, not only every word, and a search
+    #: with a ``group`` filter that leaves exactly one operation answers
+    #: ``matched``. Hit order can change, so it stays off until the routing
+    #: evaluation and the model tests show it helps. Set via
+    #: ``SEARCH_PLAIN_SENTENCES``.
+    search_plain_sentences: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: Word half of the knowledge search (#6784). ``False`` (default): a
+    #: passage needs every word of the question, as before. ``True``: only
+    #: when that finds no passage, a second word search keeps passages that
+    #: hold one of the first 32 different words of the question
+    #: (``ANY_WORD_MAX_WORDS`` in ``retrieval/retriever.py``). The choice
+    #: is made once for the whole knowledge search:
+    #: if a passage of any searched tenant (own and shared) holds every word,
+    #: no tenant uses the any-word search. Only ``source="kb"``; memory and
+    #: operations search do not change. Set via ``KB_SEARCH_PLAIN_SENTENCES``.
+    kb_search_plain_sentences: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: Stricter ``matched`` outcome of ``search_operations`` (#6014), behind
+    #: a switch that is off by default. When on, a search answers
+    #: ``ambiguous`` if another hit is closer in meaning than the top hit.
+    #: Only the outcome changes, never the hits or their order. Set via
+    #: ``SEARCH_CLEAR_LEAD``.
+    search_clear_lead: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: Typed and multi-step operations first in ``search_operations`` and
+    #: ``list_operation_groups`` (#4712), behind a switch that is off by
+    #: default. When on, both show only ``source_kind`` ``typed`` and
+    #: ``composite`` operations, unless the caller sets ``include_raw`` or
+    #: the connector has no such operation. Off: both are as before. Set via
+    #: ``SEARCH_TYPED_FIRST``.
+    search_typed_first: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: Each group's typed and multi-step operations in
+    #: ``list_operation_groups`` (#4713), behind a switch that is off by
+    #: default. When on, each group lists them with ``op_id``, a one-line
+    #: summary, the risk level and the approval flag, and an answer is paged
+    #: so that it stays under a size limit
+    #: (:mod:`meho_backplane.operations._group_listing_operations`). Off: the
+    #: listing is as before. Set via ``GROUP_LISTING_OPERATIONS``.
+    group_listing_operations: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: Node size and reserved room in ``k8s.node.list`` (#4652), behind a
+    #: switch that is off by default. When on, each node row also has
+    #: ``capacity``, ``allocatable``, ``requested`` and ``requests_error``,
+    #: and the op's description, ``llm_instructions`` and response schema
+    #: name them (:mod:`meho_backplane.connectors.kubernetes._node_resources`).
+    #: The node list then also reads the pods of all namespaces. Off: the op
+    #: is as before. Set via ``K8S_NODE_LIST_RESOURCES``.
+    k8s_node_list_resources: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: The realm in every Keycloak answer, behind a switch that is off by
+    #: default. When on, each dict answer of a Keycloak operation starts with
+    #: ``managed_realm``: the realm the call acted on
+    #: (:mod:`meho_backplane.connectors.keycloak.answer_realm`). Off: no
+    #: answer has the ``managed_realm`` field. Set via ``KEYCLOAK_ANSWER_REALM``.
+    keycloak_answer_realm: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: Wider ``preview_operation`` for typed writes (#5074), behind a switch
+    #: that is off by default. When on, a typed write previews also when it
+    #: does not carry ``requires_approval``, and a credential write with its
+    #: own preview builder shows that plan (never a copy of the params).
+    #: Off: the same answers, hashes and tool texts as before. Set via
+    #: ``PREVIEW_TYPED_WRITES``.
+    preview_typed_writes: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: What ``preview_operation`` gives back for Keycloak changes of
+    #: rights. The approval request a person reads always shows their cards:
+    #: for ``keycloak.client.update`` and ``keycloak.realm.update`` the values
+    #: now of each field the request sends next to the new values, for
+    #: ``keycloak.protocol_mapper.create`` the client's mappers now and the
+    #: new one (:mod:`meho_backplane.connectors.keycloak.ops_write_rights_card`).
+    #: More changes of rights show the object as it is now, such as the roles a
+    #: user has now (:mod:`meho_backplane.connectors.keycloak.ops_write_current_state`).
+    #: On, ``preview_operation`` shows the same cards. Off (the default), it
+    #: gives back the same answers as before. Set via
+    #: ``KEYCLOAK_RIGHTS_CHANGE_CARDS``.
+    keycloak_rights_change_cards: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: What a caller reads about a ``linux:`` side of ``secret.move``. The
+    #: approval request a person reads always shows the name as typed
+    #: (``target``), the Linux target it points to (``target_id``,
+    #: ``target_name``), its ``host`` and its SSH ``port``. On,
+    #: ``preview_operation`` adds ``target`` to a ``linux:`` side, and
+    #: ``meho_approvals_get`` / ``meho_approvals_list`` show all five. Off
+    #: (the default), they give back the same answers as before. Set via
+    #: ``SECRET_MOVE_LINUX_TARGET_CARD``.
+    secret_move_linux_target_card: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: Other product names in the ``product`` filter of
+    #: ``meho_connector_list`` (#6560), behind a switch that is off by
+    #: default. When on, the filter ignores case, also matches the names a
+    #: connector declares in ``product_aliases``, and the answer has a
+    #: ``product_filter`` block: which name matched, or the products that
+    #: exist when nothing matched. Off: the same answer as before. Set via
+    #: ``CONNECTOR_LIST_PRODUCT_ALIASES``.
+    connector_list_product_aliases: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: Call hints on each ``search_operations`` hit (#4331), behind a switch
+    #: that is off by default. When on, each ranked hit also has
+    #: ``required_params`` (the names in the top-level ``required`` list of
+    #: the op's ``parameter_schema``) and ``target_required`` (the
+    #: dispatcher's own target rule), and the tool's output schema names
+    #: them. Off: the same answers and tool texts as before. Set via
+    #: ``SEARCH_HIT_CALL_HINTS``.
+    search_hit_call_hints: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: File parameters on operations, behind a switch that is off by default.
+    #: A parameter whose schema has ``x-meho-switch: "file_ref_params"`` is
+    #: left out of every place that shows the schema, and a call that gives
+    #: it is refused like any unknown parameter, until this is on. See
+    #: ``operations/switch_params.py``. Set via ``FILE_REF_PARAMS``.
+    file_ref_params: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Application-layer tenant-scope guard for the agent-supplied
     #: ``vault.kv.*`` ops (#1643). A Python ``str.format`` template with a
     #: single ``{tenant_id}`` placeholder rendering the logical-path prefix
@@ -2284,6 +2926,17 @@ class Settings(BaseModel):
     #: refuses a ``keys`` list longer than this before it asks for approval.
     #: Set via ``VAULT_KV_FOLDER_MAX_KEYS``.
     vault_kv_folder_max_keys: int = Field(default=500, ge=1, le=10000)
+
+    @property
+    def kb_shared_tenant_set(self) -> frozenset[UUID]:
+        """The tenant ids in :attr:`kb_shared_tenant_ids`, as a set.
+
+        Raises :class:`ValueError` for an entry that is not a UUID, so a
+        typo does not quietly turn sharing off.
+        """
+        return frozenset(
+            UUID(entry.strip()) for entry in self.kb_shared_tenant_ids.split(",") if entry.strip()
+        )
 
     @property
     def gsm_param_allowed_project_set(self) -> frozenset[str]:
@@ -2348,6 +3001,45 @@ class Settings(BaseModel):
                 f"template whose only placeholder is '{{tenant_id}}'; got: "
                 f"{value!r}"
             ) from exc
+        return value
+
+    @field_validator("agent_model_backend")
+    @classmethod
+    def _agent_model_backend_must_be_known(cls, value: str) -> str:
+        """Stop the start when ``AGENT_MODEL_BACKEND`` names no known backend.
+
+        A typo must not send agent runs to a backend the operator did not
+        pick, so an unknown value fails at startup with the allowed list.
+        """
+        if value not in AGENT_MODEL_BACKENDS:
+            allowed = ", ".join(AGENT_MODEL_BACKENDS)
+            raise ValueError(f"AGENT_MODEL_BACKEND must be one of: {allowed}. Got: {value!r}")
+        return value
+
+    @field_validator("agent_grant_required")
+    @classmethod
+    def _agent_grant_required_must_be_known(cls, value: str) -> str:
+        """Stop the start when ``AGENT_GRANT_REQUIRED`` is not off, observe or on.
+
+        A typo must not leave agents with rights the operator meant to
+        take away, so an unknown value fails at startup.
+        """
+        if value not in AGENT_GRANT_REQUIRED_MODES:
+            allowed = ", ".join(AGENT_GRANT_REQUIRED_MODES)
+            raise ValueError(f"AGENT_GRANT_REQUIRED must be one of: {allowed}. Got: {value!r}")
+        return value
+
+    @field_validator("approval_sign_in_level")
+    @classmethod
+    def _approval_sign_in_level_must_be_known(cls, value: str) -> str:
+        """Stop the start when ``APPROVAL_SIGN_IN_LEVEL`` is not off, observe, auto or required.
+
+        A typo must not turn the approval level check off, so an unknown
+        value fails at startup.
+        """
+        if value not in APPROVAL_SIGN_IN_LEVEL_MODES:
+            allowed = ", ".join(APPROVAL_SIGN_IN_LEVEL_MODES)
+            raise ValueError(f"APPROVAL_SIGN_IN_LEVEL must be one of: {allowed}. Got: {value!r}")
         return value
 
     @field_validator("result_cache_redis_url")
@@ -2534,6 +3226,12 @@ class Settings(BaseModel):
             )
         return value
 
+    @field_validator("mcp_connector_profiles", mode="before")
+    @classmethod
+    def _mcp_connector_profiles_must_parse(cls, value: object) -> dict[str, ConnectorProfile]:
+        """Read ``MCP_CONNECTOR_PROFILES``; a bad value stops the start (#6099)."""
+        return parse_connector_profiles(value)
+
     @field_validator("vault_oidc_role_by_tenant")
     @classmethod
     def _vault_oidc_role_by_tenant_must_be_uuid_role_csv(cls, value: str) -> str:
@@ -2568,6 +3266,25 @@ class Settings(BaseModel):
                 raise ValueError(
                     "VAULT_OIDC_ROLE_BY_TENANT keys must be tenant UUIDs; "
                     f"got {key.strip()!r} in {chunk!r}"
+                ) from exc
+        return value
+
+    @field_validator("vault_oidc_role_tenants")
+    @classmethod
+    def _vault_oidc_role_tenants_must_be_uuid_csv(cls, value: str) -> str:
+        """Stop the start when ``VAULT_OIDC_ROLE_TENANTS`` has an entry that is not a UUID."""
+        chunks = [part.strip() for part in value.split(",") if part.strip()]
+        if value.strip() and not chunks:
+            raise ValueError(
+                f"VAULT_OIDC_ROLE_TENANTS has no tenant UUID; got {value!r}. "
+                "Leave it empty, or list tenant UUIDs."
+            )
+        for chunk in chunks:
+            try:
+                UUID(chunk)
+            except ValueError as exc:
+                raise ValueError(
+                    f"VAULT_OIDC_ROLE_TENANTS entries must be tenant UUIDs; got {chunk!r}"
                 ) from exc
         return value
 
@@ -2611,6 +3328,9 @@ def get_settings() -> Settings:
     in code review. When the surface grows, switching to
     ``BaseSettings`` is a one-commit refactor.
     """
+    # Imported here: ``policy.switches`` imports this module.
+    from meho_backplane.policy.switches import custom_policy_on_in_environment
+
     vault_namespace_env = os.environ.get("VAULT_NAMESPACE")
     broadcast_redis_url = os.environ.get("BROADCAST_REDIS_URL", "redis://localhost:6379")
     # ``or None`` collapses an empty-string env to no-auth, so an
@@ -2703,7 +3423,11 @@ def get_settings() -> Settings:
         test_amortize_typed_op_registrars=parse_bool_env(
             os.environ.get("MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS"),
         ),
+        test_fail_start_after_registration=parse_bool_env(
+            os.environ.get("MEHO_TEST_FAIL_START_AFTER_REGISTRATION"),
+        ),
         backplane_url=os.environ.get("BACKPLANE_URL", ""),
+        console_ca_file=os.environ.get("CONSOLE_CA_FILE", "").strip(),
         mcp_resource_uri=os.environ.get("MCP_RESOURCE_URI", ""),
         # Optional: a GSM-backend (Vault-free) install sets no VAULT_ADDR,
         # and the configmap renders it blank for a `gsm` deploy — both
@@ -2714,6 +3438,7 @@ def get_settings() -> Settings:
         # #3852 -- empty/blank keeps the single-role behaviour byte-for-byte
         # (the resolver falls back to ``vault_oidc_role`` for every tenant).
         vault_oidc_role_by_tenant=os.environ.get("VAULT_OIDC_ROLE_BY_TENANT", "").strip(),
+        vault_oidc_role_tenants=os.environ.get("VAULT_OIDC_ROLE_TENANTS", "").strip(),
         vault_oidc_mount_path=os.environ.get("VAULT_OIDC_MOUNT_PATH", "jwt"),
         # ``VAULT_NAMESPACE`` distinguishes "unset" (OSS deployment, no
         # header) from empty-string (operator misconfiguration); the
@@ -2754,6 +3479,11 @@ def get_settings() -> Settings:
             or "urn:ietf:params:oauth:token-type:jwt"
         ),
         gsm_param_allowed_projects=os.environ.get("GSM_PARAM_ALLOWED_PROJECTS", "").strip(),
+        kb_shared_tenant_ids=os.environ.get("KB_SHARED_TENANT_IDS", "").strip(),
+        kb_similar_min_score=float(os.environ.get("KB_SIMILAR_MIN_SCORE", "0.85")),
+        kb_similar_check=parse_bool_env(os.environ.get("KB_SIMILAR_CHECK")),
+        kb_search_word_hint=parse_bool_env(os.environ.get("KB_SEARCH_WORD_HINT")),
+        embedding_model_health_check=parse_bool_env(os.environ.get("EMBEDDING_MODEL_HEALTH_CHECK")),
         database_url=os.environ["DATABASE_URL"],
         database_pool_size=int(os.environ.get("DATABASE_POOL_SIZE", "10")),
         database_pool_timeout=float(
@@ -2830,6 +3560,7 @@ def get_settings() -> Settings:
         broadcast_announcement_prune_enabled=parse_bool_env(
             os.environ.get("BROADCAST_ANNOUNCEMENT_PRUNE_ENABLED", "true"),
         ),
+        feed_stream_max_seconds=int(os.environ.get("FEED_STREAM_MAX_SECONDS", "3600")),
         checks_evidence_retention_days=int(
             os.environ.get("CHECKS_EVIDENCE_RETENTION_DAYS", "7"),
         ),
@@ -2842,6 +3573,18 @@ def get_settings() -> Settings:
         request_usage_retention_days=request_usage_retention_days,
         audit_wrapper_rows_retired=parse_bool_env(
             os.environ.get("AUDIT_WRAPPER_ROWS_RETIRED", "false"),
+        ),
+        operation_search_store_query_text=parse_bool_env(
+            os.environ.get("OPERATION_SEARCH_STORE_QUERY_TEXT", "false"),
+        ),
+        audit_client_identity=parse_bool_env(
+            os.environ.get("AUDIT_CLIENT_IDENTITY", "false"),
+        ),
+        audit_secret_read_as=parse_bool_env(
+            os.environ.get("AUDIT_SECRET_READ_AS", "false"),
+        ),
+        mcp_client_per_tool_kind=parse_bool_env(
+            os.environ.get("MCP_CLIENT_PER_TOOL_KIND", "false"),
         ),
         result_handle_max_spill_rows=int(
             os.environ.get("RESULT_HANDLE_MAX_SPILL_ROWS", "10000"),
@@ -2890,6 +3633,12 @@ def get_settings() -> Settings:
         jsonflux_sample_byte_budget=int(
             os.environ.get("JSONFLUX_SAMPLE_BYTE_BUDGET", "4096"),
         ),
+        jsonflux_answer_ready=parse_bool_env(
+            os.environ.get("JSONFLUX_ANSWER_READY", "false"),
+        ),
+        result_query_small_form=parse_bool_env(
+            os.environ.get("RESULT_QUERY_SMALL_FORM", "false"),
+        ),
         composite_max_depth=int(
             os.environ.get("COMPOSITE_MAX_DEPTH", "8"),
         ),
@@ -2907,6 +3656,12 @@ def get_settings() -> Settings:
         ),
         memory_expiry_enabled=parse_bool_env(
             os.environ.get("MEMORY_EXPIRY_ENABLED", "true"),
+        ),
+        knowledge_upkeep_interval_seconds=int(
+            os.environ.get("KNOWLEDGE_UPKEEP_INTERVAL_SECONDS", "604800"),
+        ),
+        knowledge_upkeep_enabled=parse_bool_env(
+            os.environ.get("KNOWLEDGE_UPKEEP_ENABLED", "false"),
         ),
         grant_expiry_tick_interval_seconds=int(
             os.environ.get("GRANT_EXPIRY_TICK_INTERVAL_SECONDS", "300"),
@@ -2932,12 +3687,19 @@ def get_settings() -> Settings:
         per_action_sign_in_max_age_seconds=int(
             os.environ.get("PER_ACTION_SIGN_IN_MAX_AGE_SECONDS", "300"),
         ),
+        # #6214 -- how long a started passkey touch stays valid.
+        approval_presence_touch_valid_seconds=int(
+            os.environ.get("APPROVAL_PRESENCE_TOUCH_VALID_SECONDS", "120"),
+        ),
         # #3979 -- which acr values mean a one-time code step.
         approval_one_time_code_acr_values=tuple(
             chunk.strip()
             for chunk in os.environ.get("APPROVAL_ONE_TIME_CODE_ACR_VALUES", "").split(",")
             if chunk.strip()
         ),
+        # #6281 -- does an approve need the approval level in acr?
+        approval_sign_in_level=os.environ.get("APPROVAL_SIGN_IN_LEVEL", "").strip().lower()
+        or "auto",
         # #4622 -- sandbox mode is off unless both settings are set; the
         # boot guards in ``meho_backplane.sandbox_mode`` check them.
         sandbox_mode=parse_bool_env(
@@ -2957,10 +3719,16 @@ def get_settings() -> Settings:
         approval_expiry_tick_interval_seconds=int(
             os.environ.get("APPROVAL_EXPIRY_TICK_INTERVAL_SECONDS", "300"),
         ),
+        # #5026 -- when a started run with no result counts as outcome unknown.
+        approval_outcome_unknown_after_minutes=int(
+            os.environ.get("APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES", "15"),
+        ),
         # #3151 — delete-shaped op-id patterns never grantable to a service
         # principal. Comma-separated override; empty keeps the default set.
+        # With CUSTOM_POLICY on, the override only adds to the default set.
         service_grant_delete_shaped_patterns=_parse_service_grant_delete_shaped_patterns(
             os.environ.get("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", ""),
+            only_add=custom_policy_on_in_environment(),
         ),
         agent_run_reaper_enabled=parse_bool_env(
             os.environ.get("AGENT_RUN_REAPER_ENABLED", "true"),
@@ -2987,6 +3755,7 @@ def get_settings() -> Settings:
         operation_run_lease_ttl_seconds=int(
             os.environ.get("OPERATION_RUN_LEASE_TTL_SECONDS", "60"),
         ),
+        shutdown_drain_seconds=int(os.environ.get("SHUTDOWN_DRAIN_SECONDS", "60")),
         # Dispatch flight recorder (#3212, F1/F4/F6).
         flight_recorder_enabled=parse_bool_env(
             os.environ.get("FLIGHT_RECORDER_ENABLED", "true"),
@@ -3022,11 +3791,18 @@ def get_settings() -> Settings:
         satellite_write_verify_key=os.environ.get("SATELLITE_WRITE_VERIFY_KEY", "").strip(),
         satellite_write_allowlist=os.environ.get("SATELLITE_WRITE_ALLOWLIST", "").strip(),
         ui_keycloak_client_id=os.environ.get("UI_KEYCLOAK_CLIENT_ID", "").strip(),
+        ui_keycloak_approve_client_id=os.environ.get(
+            "UI_KEYCLOAK_APPROVE_CLIENT_ID", "meho-web-approve"
+        ).strip(),
         ui_keycloak_client_secret=os.environ.get("UI_KEYCLOAK_CLIENT_SECRET", "").strip(),
         ui_session_encryption_key=os.environ.get("UI_SESSION_ENCRYPTION_KEY", "").strip(),
         approval_handoff_encryption_key=os.environ.get(
             "APPROVAL_HANDOFF_ENCRYPTION_KEY", ""
         ).strip(),
+        params_hash_key=os.environ.get("PARAMS_HASH_KEY", "").strip(),
+        web_push_enabled=parse_bool_env(os.environ.get("WEB_PUSH_ENABLED", "false")),
+        web_push_vapid_private_key=os.environ.get("WEB_PUSH_VAPID_PRIVATE_KEY", "").strip(),
+        spaces_enabled=parse_bool_env(os.environ.get("SPACES_ENABLED", "false")),
         ui_session_sliding_extension_seconds=int(
             os.environ.get("UI_SESSION_SLIDING_EXTENSION_SECONDS", "3600"),
         ),
@@ -3062,6 +3838,7 @@ def get_settings() -> Settings:
         agent_max_output_tokens=int(
             os.environ.get("AGENT_MAX_OUTPUT_TOKENS", "4096"),
         ),
+        agent_model_backend=os.environ.get("AGENT_MODEL_BACKEND", "anthropic").strip().lower(),
         bedrock_region=os.environ.get("BEDROCK_REGION", "").strip(),
         bedrock_default_model=os.environ.get(
             "BEDROCK_DEFAULT_MODEL",
@@ -3072,6 +3849,9 @@ def get_settings() -> Settings:
         ),
         agent_approval_wait_timeout_seconds=float(
             os.environ.get("AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS", "1800.0"),
+        ),
+        agent_operation_tools_from_mcp=parse_bool_env(
+            os.environ.get("AGENT_OPERATION_TOOLS_FROM_MCP", "false"),
         ),
         openai_api_key=os.environ.get("OPENAI_API_KEY", "").strip(),
         openai_base_url=os.environ.get("OPENAI_BASE_URL", "").strip(),
@@ -3089,6 +3869,7 @@ def get_settings() -> Settings:
             "AGENT_RUNS_DISABLED_TENANTS",
             "",
         ),
+        agent_grant_required=os.environ.get("AGENT_GRANT_REQUIRED", "").strip().lower() or "off",
         vcf_paif_base_url=os.environ.get("VCF_PAIF_BASE_URL", "").strip(),
         vcf_paif_model=os.environ.get(
             "VCF_PAIF_MODEL",
@@ -3106,6 +3887,9 @@ def get_settings() -> Settings:
         ),
         sensor_runner_tick_interval_seconds=int(
             os.environ.get("SENSOR_RUNNER_TICK_INTERVAL_SECONDS", "10"),
+        ),
+        sensor_auth_failure_park_threshold=int(
+            os.environ.get("SENSOR_AUTH_FAILURE_PARK_THRESHOLD", "3"),
         ),
         sensor_runner_enabled=parse_bool_env(
             os.environ.get("SENSOR_RUNNER_ENABLED", "true"),
@@ -3125,6 +3909,11 @@ def get_settings() -> Settings:
         ),
         checks_investigation_poll_timeout_seconds=int(
             os.environ.get("CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS", "600"),
+        ),
+        checks_agent_events=parse_bool_env(os.environ.get("CHECKS_AGENT_EVENTS", "false")),
+        runner_checks_enabled=parse_bool_env(os.environ.get("RUNNER_CHECKS_ENABLED", "false")),
+        runner_check_results_retention_days=int(
+            os.environ.get("RUNNER_CHECK_RESULTS_RETENTION_DAYS", "7"),
         ),
         mail_smtp_host=os.environ.get("MAIL_SMTP_HOST", "").strip(),
         mail_smtp_port=int(os.environ.get("MAIL_SMTP_PORT", "587")),
@@ -3151,8 +3940,68 @@ def get_settings() -> Settings:
         event_drain_enabled=parse_bool_env(
             os.environ.get("EVENT_DRAIN_ENABLED", "true"),
         ),
+        operation_contract_guidance=parse_bool_env(
+            os.environ.get("OPERATION_CONTRACT_GUIDANCE", "false"),
+        ),
         mcp_require_session_id=parse_bool_env(
             os.environ.get("MCP_REQUIRE_SESSION_ID"),
+        ),
+        mcp_topology_off_default_list=parse_bool_env(
+            os.environ.get("MCP_TOPOLOGY_OFF_DEFAULT_LIST"),
+        ),
+        agent_topology_off_with_connector_list=parse_bool_env(
+            os.environ.get("AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST"),
+        ),
+        team_knowledge_recall=parse_bool_env(
+            os.environ.get("TEAM_KNOWLEDGE_RECALL"),
+        ),
+        kb_wiki_filtered_search=parse_bool_env(
+            os.environ.get("KB_WIKI_FILTERED_SEARCH"),
+        ),
+        kb_wiki_interleave=parse_bool_env(
+            os.environ.get("KB_WIKI_INTERLEAVE"),
+        ),
+        mcp_short_tool_texts=parse_bool_env(
+            os.environ.get("MCP_SHORT_TOOL_TEXTS"),
+        ),
+        mcp_call_flow_guide=parse_bool_env(
+            os.environ.get("MCP_CALL_FLOW_GUIDE"),
+        ),
+        mcp_profile_connector_lists=parse_bool_env(
+            os.environ.get("MCP_PROFILE_CONNECTOR_LISTS"),
+        ),
+        mcp_connector_profiles=parse_connector_profiles(
+            os.environ.get("MCP_CONNECTOR_PROFILES", ""),
+        ),
+        mcp_reveal_fetch=parse_bool_env(
+            os.environ.get("MCP_REVEAL_FETCH"),
+        ),
+        mcp_own_request_status=parse_bool_env(
+            os.environ.get("MCP_OWN_REQUEST_STATUS"),
+        ),
+        mcp_approval_exit_code=parse_bool_env(
+            os.environ.get("MCP_APPROVAL_EXIT_CODE"),
+        ),
+        approval_same_call_reuse=parse_bool_env(
+            os.environ.get("APPROVAL_SAME_CALL_REUSE"),
+        ),
+        approval_retry_own_audit_row=parse_bool_env(
+            os.environ.get("APPROVAL_RETRY_OWN_AUDIT_ROW"),
+        ),
+        policy_classification=parse_bool_env(
+            os.environ.get("POLICY_CLASSIFICATION"),
+        ),
+        audit_session_links=parse_bool_env(
+            os.environ.get("AUDIT_SESSION_LINKS"),
+        ),
+        policy_engine_shadow=parse_bool_env(
+            os.environ.get("POLICY_ENGINE_SHADOW"),
+        ),
+        policy_approver_routing=parse_bool_env(
+            os.environ.get("POLICY_APPROVER_ROUTING"),
+        ),
+        custom_policy=parse_bool_env(
+            os.environ.get("CUSTOM_POLICY"),
         ),
         corpus_url=os.environ.get("CORPUS_URL", "").strip(),
         corpus_audience=os.environ.get("CORPUS_AUDIENCE", "").strip(),
@@ -3170,6 +4019,46 @@ def get_settings() -> Settings:
         docs_debug_log_query_text=parse_bool_env(
             os.environ.get("DOCS_DEBUG_LOG_QUERY_TEXT"),
         ),
+        agent_reads_custom_description=parse_bool_env(
+            os.environ.get("AGENT_READS_CUSTOM_DESCRIPTION"),
+        ),
+        search_plain_sentences=parse_bool_env(
+            os.environ.get("SEARCH_PLAIN_SENTENCES"),
+        ),
+        kb_search_plain_sentences=parse_bool_env(
+            os.environ.get("KB_SEARCH_PLAIN_SENTENCES"),
+        ),
+        search_clear_lead=parse_bool_env(
+            os.environ.get("SEARCH_CLEAR_LEAD"),
+        ),
+        search_typed_first=parse_bool_env(
+            os.environ.get("SEARCH_TYPED_FIRST"),
+        ),
+        group_listing_operations=parse_bool_env(
+            os.environ.get("GROUP_LISTING_OPERATIONS"),
+        ),
+        k8s_node_list_resources=parse_bool_env(
+            os.environ.get("K8S_NODE_LIST_RESOURCES"),
+        ),
+        keycloak_answer_realm=parse_bool_env(
+            os.environ.get("KEYCLOAK_ANSWER_REALM"),
+        ),
+        preview_typed_writes=parse_bool_env(
+            os.environ.get("PREVIEW_TYPED_WRITES"),
+        ),
+        keycloak_rights_change_cards=parse_bool_env(
+            os.environ.get("KEYCLOAK_RIGHTS_CHANGE_CARDS"),
+        ),
+        secret_move_linux_target_card=parse_bool_env(
+            os.environ.get("SECRET_MOVE_LINUX_TARGET_CARD"),
+        ),
+        connector_list_product_aliases=parse_bool_env(
+            os.environ.get("CONNECTOR_LIST_PRODUCT_ALIASES"),
+        ),
+        search_hit_call_hints=parse_bool_env(
+            os.environ.get("SEARCH_HIT_CALL_HINTS"),
+        ),
+        file_ref_params=parse_bool_env(os.environ.get("FILE_REF_PARAMS")),
         vault_kv_tenant_scope_prefix=os.environ.get(
             "VAULT_KV_TENANT_SCOPE_PREFIX", "secret/tenants/{tenant_id}/"
         ).strip(),

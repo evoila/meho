@@ -28,6 +28,9 @@ modelled on the ``probe_target`` / connector-enable precedents:
   and idempotent (a re-call against an already-at-target row writes
   nothing).
 
+Both change a global (``tenant_id IS NULL``) row only for a platform admin,
+the same rule :func:`update_doc_collection` applies.
+
 Both reflect state the backend / operator owns; neither triggers ingest
 or a rebuild (out of scope per #1555 — the heavy ingest is the ops side,
 meho probes + reflects).
@@ -155,8 +158,7 @@ class DocCollectionEndpointError(Exception):
     ``url``) is the URL the federation transport later dials with a
     credential attached. Left unscreened, a ``tenant_admin`` could point it
     at ``http://``, loopback, RFC 1918 space, or ``169.254.169.254`` (cloud
-    metadata) — a credential-capture + SSRF path
-    (evoila-bosnia/meho-internal#290). The create rejects a non-``https`` or
+    metadata) — a credential-capture + SSRF path. The create rejects a non-``https`` or
     non-public endpoint here so it never persists, mirroring the
     ``create_target`` SSRF screen. Carries a structured 422 ``detail`` (a
     stable ``kind`` + a human ``message``); it never echoes any resolved
@@ -179,11 +181,15 @@ class DocCollectionEndpointError(Exception):
 
 
 class DocCollectionGlobalUpdateForbiddenError(Exception):
-    """Updating a global (platform-owned) collection needs the platform seat.
+    """Changing a global (platform-owned) collection needs the platform seat.
 
     A row with ``tenant_id IS NULL`` is a shared platform-catalogue entry
-    every tenant sees; repointing its backend is a platform action, not a
-    tenant one. The update route's ``tenant_admin`` floor authorises a
+    every tenant sees; repointing its backend, turning it off or on, or
+    probing it (the probe writes its status) is a platform action, not a
+    tenant one. Raised by :func:`update_doc_collection`,
+    :func:`set_collection_enabled` and :func:`probe_collection` through
+    :func:`_require_platform_seat_for_global`. The routes' ``tenant_admin``
+    floor authorises a
     tenant to edit *its own* rows; crossing into the platform catalogue is
     the orthogonal ``platform_admin`` capability — the same seat
     :func:`~meho_backplane.auth.rbac.authorize_tenant_scope` requires for a
@@ -201,12 +207,27 @@ class DocCollectionGlobalUpdateForbiddenError(Exception):
             "collection_key": collection_key,
             "message": (
                 f"doc collection {collection_key!r} is a global "
-                f"(platform-owned) row; updating it requires the "
-                f"platform_admin capability, not tenant_admin alone. A "
-                f"tenant-owned collection is editable by its tenant_admin."
+                f"(platform-owned) row; changing it (update, enable, "
+                f"disable, probe) requires the platform_admin capability, "
+                f"not tenant_admin alone. A tenant-owned collection is "
+                f"changeable by its tenant_admin."
             ),
         }
         super().__init__(self.detail["message"])
+
+
+def _require_platform_seat_for_global(operator: Operator, collection: DocCollectionORM) -> None:
+    """Refuse a change to a global row unless *operator* is a platform admin.
+
+    A tenant-owned row passes. A global row (``tenant_id IS NULL``) passes
+    only for ``operator.platform_admin``; otherwise this raises
+    :class:`DocCollectionGlobalUpdateForbiddenError` (REST 403 / MCP
+    ``-32602``) before the row is touched. Every service function that
+    writes a row it did not create calls this first, so each front (REST,
+    console, MCP) gets the same check.
+    """
+    if collection.tenant_id is None and not operator.platform_admin:
+        raise DocCollectionGlobalUpdateForbiddenError(collection.collection_key)
 
 
 def _validate_backend_type(backend_type: str) -> None:
@@ -479,8 +500,7 @@ async def update_doc_collection(
     # Platform-seat gate for the shared catalogue, checked first: a
     # tenant_admin editing a global row they are not entitled to must be told
     # *that*, before any field-level validation runs.
-    if collection.tenant_id is None and not operator.platform_admin:
-        raise DocCollectionGlobalUpdateForbiddenError(collection.collection_key)
+    _require_platform_seat_for_global(operator, collection)
 
     updates = body.model_dump(exclude_unset=True)
 
@@ -667,6 +687,9 @@ async def probe_collection(
         The :class:`BackendReadiness` snapshot that was persisted.
 
     Raises:
+        DocCollectionGlobalUpdateForbiddenError: *collection* is a global
+            row and *operator* is not a platform admin. Checked before the
+            backend is called; the row is left untouched; HTTP 403.
         CorpusUnavailable: the backend is unconfigured / unreachable /
             non-2xx / malformed, **or** the row routes to no registered
             backend. The row is left untouched (success-only write-back);
@@ -675,6 +698,8 @@ async def probe_collection(
             lifecycle forbids from the current state (e.g. a probe against
             a ``disabled`` row). The row is left untouched; HTTP 409.
     """
+    _require_platform_seat_for_global(operator, collection)
+
     # ``resolve_backend`` raises CorpusUnavailable for an unroutable row —
     # the same 503 arm the search path uses, no new taxonomy. Bundles the
     # adapter with the row's ``backend.ref``.
@@ -710,6 +735,7 @@ async def probe_collection(
 
 async def set_collection_enabled(
     session: AsyncSession,
+    operator: Operator,
     collection: DocCollectionORM,
     *,
     enabled: bool,
@@ -721,8 +747,14 @@ async def set_collection_enabled(
     follow-up probe promotes it to ``ready``). A re-call against an
     already-at-target row is a no-op — no write, no timestamp bump.
 
+    A global row (``tenant_id IS NULL``) is turned off or on only by a
+    platform admin, the same rule as :func:`update_doc_collection`. The
+    check runs first, so a tenant admin is refused even when the row is
+    already at the target status.
+
     Args:
         session: Active async session inside the route's transaction.
+        operator: The verified operator making the change.
         collection: The resolved ORM row to transition.
         enabled: ``True`` → enable (→ ``provisioning``); ``False`` →
             ``disabled``.
@@ -732,9 +764,13 @@ async def set_collection_enabled(
         happened), ``False`` on the idempotent no-op path.
 
     Raises:
+        DocCollectionGlobalUpdateForbiddenError: *collection* is a global
+            row and *operator* is not a platform admin; HTTP 403. The row is
+            left untouched.
         DocCollectionStateError: the move is forbidden from the current
             state; HTTP 409. The row is left untouched.
     """
+    _require_platform_seat_for_global(operator, collection)
     target_status = STATUS_PROVISIONING if enabled else STATUS_DISABLED
     new_status = apply_operator_transition(
         collection_key=collection.collection_key,
@@ -750,6 +786,7 @@ async def set_collection_enabled(
     _log.info(
         "doc_collection_lifecycle_set",
         collection_key=collection.collection_key,
+        tenant_scope="tenant" if collection.tenant_id is not None else "global",
         enabled=enabled,
         status=new_status,
     )

@@ -16,24 +16,266 @@ alias verbs that ship with G3.2-T6 (`meho k8s <verb> --target <name>
 and documented in
 [`docs/cross-repo/kubernetes-onboarding.md`](../cross-repo/kubernetes-onboarding.md).
 
-The connector replaces the operator's daily `kubectl-vcf.sh` wrapper for
-read workflows -- inventory listing, workload inspection, log fetching --
-and, as of G3.14-T1 (#1403), for the single-call **write** surface
-(scale / rollout-restart / namespace-create / annotate / label / cordon /
-apply / delete / secret-create / job-create). Every write op is
-`requires_approval=True`, so once #1401's human-queue routing is live an
-operator's write dispatch is parked for approval rather than auto-run or
-hard-denied. `k8s.exec` (G3.14-T2) and `k8s.drain` stay in the wrapper.
+The connector covers the operator's daily `kubectl` work: reads
+(inventory listing, workload inspection, log fetching), the single-call
+**write** surface (scale / rollout-restart / namespace-create / annotate /
+label / cordon / apply / delete / secret-create / secret-update /
+secret-delete / job-create / cronjob-run) and a bounded `k8s.exec`. Every
+op that is not `safe` has `requires_approval=True`, so the call waits for
+approval (see `approvals.md`). There is no `k8s.drain` op.
+
+Six of these calls always wait for a person, and no standing grant, no
+agent grant and no run approval covers them
+([service-principal-grants.md](service-principal-grants.md#credential-calls)):
+
+- every `k8s.exec` call: a command in a container can read or write any
+  credential the container holds. Grant create, agent grant create and
+  run approval create refuse `k8s.exec`.
+- every `k8s.apply` call, for every kind of object, in every document of
+  a manifest and every item of a list object, and also a manifest MEHO
+  cannot read. What an apply does to an object depends on the object as
+  it is on the cluster and on the fields other writers own, not only on
+  the manifest. So there is no list of kinds that keep the rules of
+  `k8s.apply`. Grant create, agent grant create and run approval create
+  refuse `k8s.apply`. A person's own call waits for approval, as every
+  `k8s.apply` call does.
+- every `k8s.delete` call: it deletes a Pod, a Job or a ReplicaSet.
+- every `k8s.label` call: on a Namespace it can set or remove the labels
+  that decide how the cluster checks the pods in it. This holds for
+  every kind of object.
+- every `k8s.annotate` call, for the same reason as `k8s.label`.
+- every `k8s.namespace.create` call: it makes a new namespace, and MEHO
+  sets no labels on it.
+
+Grant create, agent grant create and run approval create refuse all six.
+In sandbox mode a delete grant still covers `k8s.delete`, and only that
+one of the six (`declare_sandbox_delete_grant`, see
+[service-principal-grants.md](service-principal-grants.md#credential-calls)).
+`k8s.scale`, `k8s.rollout.restart` and `k8s.cordon` (also with
+`uncordon: true`) keep their rules: a standing grant and a run approval
+still cover them.
+
+All six are declared in `op_classes.py` of the connector. The approval card
+says in one line why the call waits; only a person reads that line. The
+card of a `k8s.apply` also names, for a person only, what each container
+runs: the object, the container, the image, the `command` and `args`, and
+the `exec` commands of its lifecycle hooks and probes, with secret values
+hidden (`run_commands`, see `approvals.md`). A container here is also any
+other object with a `command` or `args` list, under any field of a
+custom kind, so every command line the manifest echo shows only by size
+is named. It does so also when the dry
+run fails. The list keeps at most 16 KB. It always keeps room for the
+name of every later container: an entry that is too large keeps
+the start of what it runs, and its `cut` field says so.
+The card of a `k8s.apply` also has, for a person only, a short summary
+of each object (`object_summary`, built by `ops_write_apply_summary.py`):
+whether it is new or exists already, which other writers own fields of it,
+and its risky fields after the apply, read only from the places that
+Kubernetes defines. MEHO reads the live object only when the login that
+asked has the role Operator or higher. A `k8s.apply` of a login with the
+Reader role is refused before an approval card is made: the code
+`insufficient_role` and the Reader sentence, and nothing is stored. It
+changes no approval rule. When the dry run fails, the card
+of a person still shows the manifest and the subject line, and names the
+document the dry run stopped at. See `approvals.md`. A manifest that
+is not valid YAML or JSON is refused before the wait, with the document
+number, the line and the column, and one fixed phrase for the kind of
+problem (see "`k8s.apply` manifest form" below). So no card is made for it.
+The storage rule of a `k8s.apply` (`manifest_holds_credential` in
+`op_classes.py`) decides when the stored request keeps the manifest only
+in the encrypted one-time handoff of the run, as a credential write does.
+The card hides a command line as the Job previews do, and it also hides
+every command-line value the storage rule counts. So a command-line value
+that makes MEHO keep a request only in the encrypted hand-off never shows
+on the card. For each item of `command` and `args`, the card joins the two
+answers (`_hide_command_line` with `apply_card=True` in
+`ops_write_preview.py`): when they are equal, or only one of them changed
+the item, the card shows that answer; when both changed the item in
+different ways, the card shows the whole item as one hidden mark. The card
+also hides every `env` and `httpHeaders` value, a whole map or list under
+a secret name, and the `kubectl.kubernetes.io/last-applied-configuration`
+annotation.
+The run after approval applies the manifest the caller sent, unchanged.
+The manifest is kept only in the handoff when:
+
+- it holds a Secret object, at the top or at any depth, for example as a
+  template: a map with the kind `Secret` and either its own `metadata` or
+  a `data`, `stringData` or `binaryData` field. A reference to a Secret
+  does not count: for example an entry of a ServiceAccount's `secrets`,
+  with an `apiVersion`, a `kind` and a `name`;
+- a key of a `data`, `stringData` or `binaryData` field has a secret name
+  (the name rule of `scrub_secret_named_values` in `broadcast/events.py`),
+  in any kind, for example a ConfigMap;
+- a key with a secret name at any depth holds a text, a number, a yes/no
+  value or a date (`password: x`, `spec.password: 123456` in a custom
+  kind), and so does the `value` of a `{name, value}` pair whose name is
+  a secret name. `automountServiceAccountToken` does not count: the card
+  shows it;
+- an `env` entry at any depth has a value of its own and a name that
+  holds PASS, PWD, SECRET, TOKEN, KEY, CREDENTIAL or AUTH, or that the
+  name rule marks (`PGPASSWORD`, `API_TOKEN`, also `SSH_AUTH_SOCK` and
+  `PASSWORD_MIN_LENGTH`). An entry that reads its value from a Secret
+  (`valueFrom`) does not count. The card hides every `env` value, with
+  any name;
+- the `command` and `args` of a map at any depth, read as one command
+  line, hold one of these values (`hide_command_secrets` with
+  `p_after_programs=True`). Inside one list item the rule reads words that
+  a space or a line continuation separates, and a new line ends a command
+  for it, as in a shell script:
+  - the value after `NAME=` or `--name=` whose name holds one of the
+    words above (`PGPASSWORD=x`, `--auth-mode=rbac`,
+    `KEYCLOAK_URL=...`);
+  - the value of a flag whose name holds one of these words
+    (`--password x`, `--token-ttl 60`, `--secret-name x`,
+    `--passthrough on`): when the flag is the last word of its list item
+    and no new line follows it, the next list item, whatever it starts
+    with and also when YAML reads it as a number; otherwise the next word
+    after the flag in the same list item (also in the item after `sh -c`,
+    `-ec` or `-lc`), when only white space without a new line, or a line
+    continuation, stands between them and that word does not start with
+    a dash;
+  - the argument after `-p` only in a command of a program that takes a
+    password there: `sshpass`, a word that starts with `mysql`,
+    `mariadb` or `mongo`, or the word `login` (the rule of
+    `hide_shell_script` in `redaction/command_line.py`). There a value
+    glued to `-p` (`-pVALUE`) counts too. `mkdir -p /data`, `-p 8080`,
+    `nc -l -p 8080`, `psql -p 5432` and `ssh -p 22` do not count: such a
+    call waits for approval with its params on the row, also without the
+    key. The card still hides the argument after `-p` there, as the Job
+    previews do, so it shows `mkdir -p` and then the hidden mark;
+  - the password of `user:password` after `-u` or `--user`, also glued
+    to `-u` (`curl -uroot:x`);
+- a text at any depth has a secret shape: a password in a URL, a token
+  with a known vendor prefix (`hide_in_text` in
+  `redaction/command_line.py`), or a value the shared redaction hides
+  with its default rules (for example `Authorization: Bearer ...`);
+- MEHO cannot read the manifest: it is not text, it is not valid YAML
+  or JSON, a document has no kind, or it has more than
+  `MAX_CHECKED_OBJECTS` objects.
+
+This needs `APPROVAL_HANDOFF_ENCRYPTION_KEY`. On an install without it,
+MEHO refuses such a `k8s.apply` at once with this text
+(`HANDOFF_KEY_REFUSAL`): "MEHO cannot keep this request: MEHO keeps this
+manifest only in the encrypted hand-off, because it holds a secret value
+or MEHO cannot read it, and the hand-off needs a key. Set
+APPROVAL_HANDOFF_ENCRYPTION_KEY on the MEHO server (in the Helm chart:
+approvalHandoff), then send the call again." Every other `k8s.apply`
+waits for approval with its params on the row, also without the key.
+Other operations keep their own refusal.
+
+The check reads each value of the manifest once, and the names of each
+`data`, `stringData`, `binaryData` and `env` value once, also when YAML aliases name
+them many times, and the same object limit (`MAX_CHECKED_OBJECTS`)
+holds. The regular expressions of `hide_in_text` stay fast on a long line.
+The row of the request keeps no copy, also not when the request is
+approved and never runs, and a step of a multi-step run keeps no copy of
+the parent's params either. A row stored before this rule keeps its
+manifest until the run starts or the request ends, or until the start-up
+clean-up when it cannot run (see "Approval-TTL lifecycle" in
+`approvals.md`); then MEHO replaces it with the same marker it writes for
+a secret-named value. A new run of a failed apply needs the params sent
+again.
+
+`k8s.cronjob.run` keeps its rules: it starts the Job that the CronJob
+defines, unchanged, so the caller does not choose what runs. Writing the
+CronJob with `k8s.apply` waits for a person. The card shows the job
+template of the CronJob.
+
+An operator can also ingest a Kubernetes API file as a generic connector.
+The operations it makes that read or write a Secret, run a command in a
+pod, open a proxy or a port forward, or make a token get the same rule.
+So does every write (`POST`, `PUT`, `PATCH`, `DELETE`) on the path of an
+object or of a collection of objects, of every kind: `/api/v1/...` and
+`/apis/<group>/<version>/...`, namespaced or cluster-wide (for the core
+group: a namespace, a node, a persistent volume or a component status).
+There is no list of kinds that keep their rules. Every write to a
+sub-part of one object waits too: a path that goes on past the name of
+the object, for example a pod's `eviction` or `binding`, a Namespace's
+`finalize`, or the action of an add-on API. This includes the two
+sub-parts that waited first: a pod's `ephemeralcontainers` and the
+`approval` of a certificate signing request. Only `status` and `scale`,
+right after the name of the object, keep the rules of the operation, for
+every kind. A `status` write is where a controller reports what it sees;
+it does not change what the object asks the cluster to run. A `scale`
+write changes only the number of copies of a workload, the same change
+as `k8s.scale`. A longer path, such as `.../status/<more>`, waits.
+`status` and `scale` keep their rules only as a sub-part of one object:
+a path that also reads as a write to a collection, such as
+`/apis/<group>/<version>/namespaces/{namespace}/status`, waits, except
+the `status` of a core Namespace. A
+trailing `/` counts the same as none. A path can have any prefix in
+front, for example the base path of a proxy. A read keeps the rules of
+the operation
+(`ingested_paths.py`, [service-principal-grants.md](service-principal-grants.md#credential-calls)).
+The rule reads the path of every operation made from an ingested API
+file, whatever the product. So an API file of another product whose
+paths have the same form (`/api/v1/namespaces/...`,
+`/api/v1/<cluster-wide core kind>/...` or `/apis/<group>/<version>/...`)
+gets the same rule: its writes wait for a person on every call, and
+grant create refuses them. The method is read without case: `post:`
+counts the same as `POST:`.
+
+MEHO refuses a whole API file when one of its paths looks like a
+Kubernetes path without the usual start (`/api/v1` or
+`/apis/<group>/<version>`), for example `/namespaces/{namespace}/secrets`
+or `/apps/v1/namespaces/{namespace}/deployments`. Nothing from the file is
+stored. The dry run, the ingest and the start check of the shipped files
+all refuse it, because they use the same parser
+([spec-ingestion.md](spec-ingestion.md)). The shapes live in one place,
+`full_kubernetes_path` (`short_paths.py`). There is no setting that turns
+the check off. The ways past: use the standard API file that the cluster
+serves, which has full paths. Or, when the start is in the file's server
+address, write it there as a relative path (for example `/api/v1`, or
+`/k8s/clusters/<id>/api/v1` for a cluster behind a management product)
+and put the host in the target address. MEHO then adds the start to each
+path. A tool with its own API that only uses Kubernetes names can write
+its real start as a relative server address (for example `/api`). A path
+with `namespaces/{x}/secrets`, or a pod's `exec`, `attach`,
+`portforward` or `proxy`, is refused from any `/` of the path, also with
+a relative server address.
+
+An operation that an older ingest stored from such a file stays as it
+is. Each of its calls gets the answer of the same call on the full path:
+`ingested_op_is_credential_call` reads the call with the full path that
+`full_kubernetes_path` gives. So it waits for a person exactly where the
+full path waits (a write of an object, a Secret, a pod's `exec`,
+`attach`, `portforward` or `proxy`, a ServiceAccount token), and a plain
+read keeps its rules. At start MEHO writes one warning log line,
+`short_kubernetes_paths_stored`, for each connector with such operations
+(`short_path_warning.py`). It names the connector id, the tenant and the
+count.
 
 Source: `backend/src/meho_backplane/connectors/kubernetes/`.
+
+## Target form declarations
+
+`KubernetesConnector` declares one credential way, `kubeconfig`, with the one
+field `kubeconfig` on several lines. The test read is `k8s.namespace.list`.
+The connector also accepts the vSphere Supervisor user name and password
+pair (see the WCP section); that way is not declared. See
+[connector-target-form.md](connector-target-form.md).
 
 ## Key types
 
 - **`KubernetesConnector`** (`connector.py`) -- `Connector` subclass.
   Class attributes: `product="k8s"`, `version="1.x"`,
-  `impl_id="k8s"`. Caches a per-target
-  `kubernetes_asyncio.client.ApiClient` keyed on `secret_ref`; the
-  kubeconfig loader is injectable for tests.
+  `impl_id="k8s"`, `supported_version_range=">=1.32,<1.38"`. The range is
+  the Kubernetes lines upstream still maintains (1.35 to 1.37) plus 1.32,
+  the oldest line CI tests. CI boots k3s 1.32, 1.35 and 1.37 for
+  `tests/integration/test_connectors_k8s_k3d.py` (list in
+  `MEHO_TEST_K3S_TAGS`; the image name comes from `MEHO_TEST_K3S_IMAGE`;
+  the full module runs on the first image, the other two run a smoke set).
+  A target whose known version is outside the range does not run: the
+  operation and its preview answer `no_connector`, and the error names the
+  range (`operations/_target_version_range.py`). The fallback entry
+  without a version still lets a target with no known version be probed.
+  A Sensor on such a target gets the fit warning that names the range
+  (`checks/connector_fit.py`). Caches one
+  `kubernetes_asyncio.client.ApiClient` per target, keyed on the
+  target's `(tenant_id, id)` and secret reference from
+  `target_secret_cache_key` (see
+  [`kubernetes-connector.md`](kubernetes-connector.md) for why). The
+  credential loader is injectable for tests.
 - **Op metadata** (`ops.py`) -- the `KubernetesOp` dataclass plus the
   `KUBERNETES_OPS` tuple the connector's `register_operations` walks
   at startup. `collect_ops` builds the tuple from the `OPS` of every
@@ -45,6 +287,12 @@ Source: `backend/src/meho_backplane/connectors/kubernetes/`.
   `k8s.node.list`. Helpers stay pure-function so the unit suite can pin
   the wire shape against synthetic `V1Namespace` / `V1Node` model
   instances without booting an event loop.
+- **Node size and reserved room** (`_node_resources.py`) -- `capacity` and
+  `allocatable` of a node (cpu, memory, pods, as the API writes them) and
+  the `requested` sum of the pods on it, added to each `k8s.node.list` row
+  when the switch `K8S_NODE_LIST_RESOURCES` is on (off by default).
+  It answers "how much more fits on this node?". Details in "Node capacity
+  and reserved requests".
 - **Workload helpers** (`ops_workload.py`) -- pure row mappers
   (`pod_row`, `pod_info`, `deployment_row`, `deployment_info`,
   `container_status_row`, `pod_ready_string`) plus the prefix
@@ -81,9 +329,8 @@ Source: `backend/src/meho_backplane/connectors/kubernetes/`.
   `k8s.admission_webhook.list`.
 - **`KubernetesTargetLike`** (`kubeconfig.py`) -- runtime-checkable
   Protocol capturing the minimum target shape the connector reads:
-  `name`, `host`, `port`, `secret_ref`. Replaced by the concrete
-  `Target` model once G0.3 (#224) lands; the structural shape there
-  satisfies the Protocol unchanged.
+  `id`, `tenant_id`, `name`, `host`, `port`, `secret_ref`. The `Target`
+  model satisfies the Protocol structurally.
 - **`load_kubeconfig_from_vault`** (`kubeconfig.py`) -- the default
   kubeconfig loader. Since #2397 it reads through the shared
   **credential-backend seam** rather than opening Vault directly: it
@@ -121,8 +368,8 @@ so the read-only-ServiceAccount + non-expiring-token recipe every normal
 appliance/kubeadm cluster allows is unavailable. The only credential a
 Supervisor hands out is the **short-lived vSphere-SSO token** from its
 `POST /wcp/login` exchange (it expires with the SSO session). The static
-`kubeconfig` path can't consume that durably — so the Supervisor was the
-one k8s tier the connector couldn't register.
+`kubeconfig` path cannot use that token for long, so a Supervisor uses
+the WCP mode below.
 
 The WCP mode makes the connector hold the SSO credential and run the
 login dance itself — the same shape `kubectl vsphere login` /
@@ -178,8 +425,8 @@ re-mints once the cached token is inside `WCP_TOKEN_REFRESH_MARGIN_SECONDS`
 of expiry (single-flight under a lock). Expiry is stamped from the
 token's JWT `exp` claim (read unverified — it's our own token, used only
 to schedule refresh) with a short `DEFAULT_WCP_TOKEN_TTL_SECONDS` fallback
-for a non-JWT token. The cached `ApiClient` (keyed on `secret_ref` like
-the static path) stays put across the token's lifetime — only its bearer
+for a non-JWT token. The cached `ApiClient` (keyed on the target's
+`(tenant_id, id)` like the static path) stays put across the token's lifetime — only its bearer
 rotates — so both the read `ApiClient` and the exec `WsApiClient` get the
 self-refreshing client with no per-op login round-trip.
 
@@ -201,9 +448,9 @@ that SAN.
 `tls_server_name` is threaded onto **both legs** — the `/wcp/login` POST
 (httpx `extensions={"sni_hostname": …}`) and the kube-API leg
 (`Configuration.tls_server_name`, which `kubernetes_asyncio` maps onto the
-aiohttp `server_hostname`) — via one shared TLS-policy builder, so the
-login exchange no longer fails hostname verification while the API leg
-succeeds (#3832). A hostname/CA mismatch on the login leg now surfaces as
+aiohttp `server_hostname`) — via one shared TLS-policy builder, so both
+legs check the cert against the same name. A hostname/CA mismatch on the
+login leg surfaces as
 `WcpLoginError: TLS verification failed for '<host>' (server_name
 '<name>')…` rather than a bare `ConnectError`.
 
@@ -226,7 +473,7 @@ CA via the target's `tls_ca_pin` (recommended) or set `verify_tls=false`
 for a lab. When the Supervisor is reached through a NAT alias whose
 address is **not** in the cert's SAN, set `tls_server_name` to the address
 the cert SANs (the internal VIP) so both the login and API legs verify the
-cert against it with hostname checking on. **Least privilege:** the SSO
+cert against it with hostname checking on. **Smallest rights:** the SSO
 super-admin works but the
 recommended long-term credential is a scoped read-only vSphere SSO user
 granted a read-only vSphere-Namespace role; the connector is
@@ -264,8 +511,7 @@ reach that loader. It:
   through the loaders' documented `ValueError` contract and the
   dispatcher's catch-all → `connector_error`). The message names only the
   offending section/field — never a credential value, endpoint, or
-  certificate — so it is safe to log (preserves the no-leak canary
-  discipline);
+  certificate — so it is safe to log;
 - **explicitly validates** the cluster `server` endpoint (must be an
   http(s) URL with a host), `proxy-url` (http/https/socks5 URL with a
   host), `insecure-skip-tls-verify` (boolean), `tls-server-name`, and the
@@ -276,17 +522,32 @@ reach that loader. It:
   `username`/`password`, and inline `client-certificate-data` /
   `client-key-data` / cluster `certificate-authority-data`.
 
-Enforcement sits at the trust boundary — the Vault/GSM read — in **both**
-production loaders (`load_kubernetes_credential`, the default, and the
-legacy-injectable `load_kubeconfig_from_vault`), immediately after
-`parse_kubeconfig_yaml`. `parse_kubeconfig_yaml` itself stays a pure
-parse; the injectable `kubeconfig_loader=` / `credential_loader=` test
-seams build dicts directly and are trusted (never a tenant secret).
+The check runs at two points:
 
-The **WCP SSO path is unaffected**: a Supervisor secret carries
-`username`/`password`, resolves to a `WcpSsoCredential`, and never
-constructs a kubeconfig dict — so `enforce_passive_kubeconfig` is not on
-that path.
+- **At the Vault/GSM read**, in both production loaders
+  (`load_kubernetes_credential`, the default, and the legacy-injectable
+  `load_kubeconfig_from_vault`), right after `parse_kubeconfig_yaml`. A bad
+  secret fails at credential load. `parse_kubeconfig_yaml` itself stays a
+  pure parse.
+- **At every load into the library.** Two helpers in the same module are
+  the only code in `backend/src` that hands a kubeconfig mapping to
+  `kubernetes_asyncio`: `load_passive_kubeconfig(config, configuration)`
+  (wraps `load_kube_config_from_dict`) and `new_passive_api_client(config)`
+  (wraps `new_client_from_config_dict`). Each runs
+  `enforce_passive_kubeconfig` first and loads only the rebuilt mapping.
+  The connector's read client and exec client (static kubeconfig) and the
+  vSphere Supervisor path (`build_wcp_api_configuration`) all use them. So
+  the `kube_config` in a `/wcp/login` answer, which comes from the
+  Supervisor and not from a tenant secret, passes the same check and fails
+  with the same `UnsupportedKubeconfigError`. A normal Supervisor answer
+  holds only a server, a CA (or the skip flag) and a token, so it passes;
+  the mapping MEHO builds when the answer has no `kube_config` passes too.
+
+The guard test `tests/test_k8s_kubeconfig_loader_one_place.py` scans
+`backend/src` and fails when any other code calls or imports a
+`kubernetes_asyncio` kubeconfig loader. Tests that stub the library patch
+`kubernetes_asyncio.config.<loader>`, which the helpers call through the
+module, so the check still runs in those tests.
 
 No executable-provider facility is retained: `exec` is rejected
 unconditionally, with no parameter or elevation re-enabling it. A
@@ -296,12 +557,27 @@ here). This mirrors the Kubernetes upstream warning that untrusted
 kubeconfig can cause code execution or file exposure
 ([kubeconfig guidance](https://kubernetes.io/docs/concepts/configuration/organize-cluster-access-kubeconfig/)).
 
+## Where the client connects (`_kubeconfig_dialing_target`, `_dial_check.py`)
+
+- **Static kubeconfig.** When the target has a `host`,
+  `_kubeconfig_dialing_target` (`connector.py`) rewrites a copy of the
+  active cluster before the client is built: `server` becomes
+  `https://{host}:{port}` (port default 6443), `tls-server-name` becomes
+  the target's `tls_server_name` when set, and `insecure-skip-tls-verify`
+  becomes `not verify_tls`. The embedded CA stays. A target with no
+  `host` keeps the kubeconfig's own `server`. The REST and the exec
+  client both use this rewrite.
+- **Address check.** `check_api_client_dials` (`_dial_check.py`) puts the
+  shared connect-time address check (`_shared/dial_guard.py`) on both
+  clients. It checks the API server when the client is built, and every
+  host right before a new connection: the API server, a redirect host,
+  and a proxy host. Through a proxy, MEHO sends only TLS requests; a
+  plain HTTP request through a proxy is refused.
+
 ## Probe ↔ dispatch convergence on the route operator (G0.16-T4 #1306)
 
-The `Connector.fingerprint(target, operator=None)` ABC signature
-gained the optional `operator` parameter in G0.16-T4. The four
-fingerprint surfaces that authenticate via Vault (this connector,
-`vmware-rest-9.0`, `sddc-rest-9.0`, `nsx-rest-4.2`) now read the
+The `Connector.fingerprint(target, operator=None)` ABC signature takes
+an optional `operator` parameter. This connector's fingerprint reads the
 per-target credentials under the **same identity** the dispatch path
 uses:
 
@@ -312,27 +588,16 @@ uses:
 - **UI re-probe route** (`POST /ui/connectors/{name}/probe`) —
   `resolve_operator_or_403` lifts an operator gated on
   `TENANT_ADMIN`, and the handler forwards it identically.
-- **Dispatch path** (`POST /api/v1/operations/call`) — unchanged; the
-  dispatcher has always threaded the operator into the connector's
-  HTTP auth surface.
+- **Dispatch path** (`POST /api/v1/operations/call`) — the dispatcher
+  passes the operator to the connector's credential loader.
 
 The fallback `operator=None` synthesises a system operator (whose
 non-empty placeholder JWT fails closed at the live Vault round-trip)
 for callers that have no real operator in scope (the readiness probe
 worker, the K8s topology refresh service). This preserves the
 locked Option A decision's system-call carve-out — *system-initiated
-calls cannot perform an operator-context Vault read*.
-
-Pre-#1306 the probe routes hard-coded the system operator
-synthesis inside each connector's `fingerprint()`. Vault's JWT/OIDC
-auth method rejected the placeholder JWT as `malformed jwt: must
-have three parts` (compact-JWS format requires three dot-separated
-parts; the placeholder
-`"system:connector-probe-placeholder-jwt"` has zero), which surfaced
-on every probe of the four affected connectors in the v0.8.0 dogfood
-cycle (`claude-rdc-hetzner-dc#771` Finding 4). The fix is the
-single-source-of-truth shape — probe + dispatch both flow the same
-real operator through the same loader.
+calls cannot perform an operator-context Vault read*. So probe and
+dispatch both pass the same real operator through the same loader.
 
 ## Module layout: where an op lives
 
@@ -380,15 +645,15 @@ Pod exec is an HTTP `Upgrade` to a websocket carrying the multiplexed
 `v4.channel.k8s.io` sub-protocol, which `kubernetes_asyncio` only speaks
 through its `kubernetes_asyncio.stream.WsApiClient` subclass. The
 connector therefore keeps a **parallel** per-target cache
-(`KubernetesConnector._ws_api_clients`, keyed on `secret_ref` exactly
-like `_api_clients`), built lazily from the same operator-identity
-kubeconfig via `_get_ws_api_client` and closed alongside the read
-clients in `aclose` (no leaked sockets).
+(`KubernetesConnector._ws_api_clients`, keyed on the target's
+`(tenant_id, id)` and secret reference exactly like `_api_clients`), built lazily from the
+same operator-identity kubeconfig via `_get_ws_api_client` and closed
+alongside the read clients in `aclose` (no open sockets left behind).
 
 The library's `WsApiClient.request` with `_preload_content=True` (the
 default) concatenates stdout + stderr into one blob *and discards the
-status frame* -- so the exit code is lost and the two streams can no
-longer be told apart. To meet the op's contract the handler passes
+status frame* -- so the exit code is lost and the two streams cannot
+be told apart. To meet the op's contract the handler passes
 `_preload_content=False`, which returns the raw aiohttp websocket
 context manager; it then `async with`-es the socket, demuxes the leading
 channel byte itself (1 = stdout, 2 = stderr, 3 = error/status), and
@@ -455,13 +720,15 @@ the same pattern `ops_workload.py` / `ops_logs.py` use. Every op is
 | `k8s.annotate`         | caution   | Strategic-merge patch of `metadata.annotations` over a kind table (deployment/pod/service/namespace/node); null value removes a key. |
 | `k8s.label`            | caution   | Same as annotate over `metadata.labels`; relabeling a Service-selected workload can re-route traffic. |
 | `k8s.cordon`           | caution   | `CoreV1Api.patch_node(spec.unschedulable)`; `uncordon=true` reverses. Eviction-free. |
-| `k8s.apply`            | dangerous | Server-side apply over `DynamicClient.server_side_apply` (`field_manager="meho"`), GVK resolved per manifest doc from discovery. `dry_run="server"` -> API `?dryRun=All` (mutates nothing, returns the would-be object). |
+| `k8s.apply`            | dangerous | Server-side apply over `DynamicClient.server_side_apply` (`field_manager="meho"`), GVK resolved per manifest doc from discovery. `dry_run="server"` -> API `?dryRun=All` (mutates nothing, returns the would-be object). `force_conflicts=true` takes over fields another tool owns. |
 | `k8s.delete`           | dangerous | Kind dispatch **scoped to pod/job/replicaset in v1** (namespace/PVC/PV rejected); explicit `propagation_policy` / `grace_period_seconds`. |
 | `k8s.secret.create`    | dangerous | `CoreV1Api.create_namespaced_secret`; values written but never echoed (response is key-names only). Values may be inline (`string_data` / `data`) or ref-sourced (`string_data_secret_ref` / `data_secret_ref`, resolved server-side through the credential-backend seam). Optional `labels` / `annotations` maps go on the Secret's metadata. |
 | `k8s.job.create`       | dangerous | `BatchV1Api.create_namespaced_job` from a spec body; response is identity only. |
+| `k8s.cronjob.list`     | safe      | `BatchV1Api.list_namespaced_cron_job` (or `list_cron_job_for_all_namespaces`): name, namespace, schedule, suspended, last schedule time (`ops_cronjob_list.py`). |
 | `k8s.cronjob.run`      | caution   | `BatchV1Api.read_namespaced_cron_job`, then `BatchV1Api.create_namespaced_job`: one Job from the CronJob's job template, now (`ops_cronjob.py`). |
 | `k8s.secret.update`    | dangerous | `CoreV1Api.patch_namespaced_secret` (mode `patch`, keeps other keys) or `read_namespaced_secret` + `replace_namespaced_secret` (mode `replace`, keeps only the given keys). Same value inputs as `k8s.secret.create`; response is key names only. `ops_secret_write.py`. |
 | `k8s.secret.delete`    | **destructive** | `CoreV1Api.delete_namespaced_secret`. Preview first, then call with the `preview_hash`; a second person must approve; an agent cannot run it. `ops_secret_write.py`. |
+| `k8s.finalizer.remove` | **destructive** | `ApiClient.call_api` JSON Patch: tests the finalizer list, then writes it without the named finalizer, on one object that already has a deletion time. Preview first, then call with the `preview_hash`; a second person must approve; an agent cannot run it. `ops_finalizer.py`. |
 
 **`k8s.cronjob.run` (`ops_cronjob.py`).** Starts a CronJob's job without
 waiting for its schedule, the way `kubectl create job <name>
@@ -507,6 +774,10 @@ included, and an unquoted shell operator (`;` `&` `|` `<` `>` `(` `)`)
 ends it, so `sh -ec "PGPASSWORD=x;id"` keeps `id` and the commands after
 a secret stay visible. An option group without `c` (`sh -e`) does not
 start a shell string: the next item is a direct argument.
+The command-line hider lives in `redaction/command_line.py`; the
+`linux.script.run` preview uses it too, for the script text.
+The Job previews run the pass in a worker thread, so the backend keeps
+answering other requests.
 Then the same two-step redaction as the generic params echo
 runs over the spec: it hides secret-shaped text anywhere (JWTs, bearer
 tokens) and the value of a field with a secret-shaped name (a `secret`
@@ -524,10 +795,9 @@ a Slack mirror. The handlers also return value-free summaries, so the
 `OperationResult` itself carries no secret.
 
 **`k8s.secret.create` ref-valued params (#2860).** Redaction keeps a
-secret off audit/broadcast once it is *in* `params`, but an agent driving
-the op still had to put the value there -- and an inline value transits
-the caller's context (the model API) before MEHO ever sees it. To close
-that leak vector, `k8s.secret.create` accepts ref-valued siblings that are
+secret off audit/broadcast once it is *in* `params`. An inline value
+still passes through the caller's context (the model API) before MEHO
+sees it. So `k8s.secret.create` also accepts ref-valued siblings that are
 resolved **server-side, mid-dispatch**, so a Vault/GSM-resident value
 materialises into the Secret without the value ever entering the caller's
 context (the same pattern as keycloak's `password_secret_ref`, #2401):
@@ -569,11 +839,96 @@ from Secrets labelled `argocd.argoproj.io/secret-type: repository`. So
 - `annotations` -- set as the new Secret's `metadata.annotations`.
 
 With them, one call (and one approval) creates such a Secret, also when
-its value comes from a `*_secret_ref`. Before, this took a create plus a
-`k8s.apply` to add the label. Labels and annotations are not secret: the
-approval preview shows them in full. Any other unknown key is still
+its value comes from a `*_secret_ref`. Labels and annotations are not
+secret: the approval preview shows all of them. Any other unknown key is
 rejected (`additionalProperties: false`). `k8s.secret.update` keeps the
 labels and annotations of an existing Secret as they are.
+
+**`k8s.apply` manifest form.** One text, with the documents split by
+`---`. Each document is a mapping with a `metadata` mapping, and its
+`apiVersion`, `kind` and `metadata.name` are texts that are not empty.
+Before the call waits for approval, a check (`_apply_park_check` in
+`ops_write_preview.py`) runs `_parse_manifest` (in `_apply_manifest.py`),
+the same function the run uses, on the text only. Any other form is
+refused at once: nothing waits, no approval request is made and nothing
+goes to the cluster. Examples are a JSON array, a YAML list of documents,
+a document without `kind`, `apiVersion` or `metadata.name`, a `metadata`
+that is plain text, a `kind` or `metadata.name` that is not a text, a
+text with no documents, and text that is not valid YAML. A
+`metadata.name` that YAML reads as a number, a date or true or false (for
+example `2026-11-26` or `2024` without quotes) is refused, and the refusal
+says to put the name in quotes. Before the wait, a document is refused
+as a list object when its `apiVersion` is `v1` and its `kind` is `List`,
+or when its top-level `items` field is a list. Any other document passes
+this check to the wait.
+
+A manifest that is not valid YAML or JSON is refused before the wait with
+"document N is not valid YAML or JSON (KIND, line L, column C)". L and C
+are the line and the column where the YAML reader stopped, counted from
+the start of the whole text. KIND is one fixed phrase that MEHO picks by
+the class of the error:
+
+- "a token YAML refuses" (a scanner error, for example a tab before a key);
+- "a structure YAML refuses" (a parser error, for example a flow mapping
+  that is not closed);
+- "an alias or anchor YAML refuses" (a composer error, for example an
+  alias that is not defined);
+- "a tag or value YAML cannot build" (a constructor error, for example an
+  unknown tag);
+- "a value YAML cannot build" (any other error, for example a date that
+  is not in the calendar, or a `!!bool` tag with a text).
+
+An error with no line and column gives "document N is not valid YAML or
+JSON (KIND)". The refusal holds no text of the manifest and no text of the
+YAML reader, and neither does the audit row or a log.
+
+The refusal names the document by its number, counted from 1 (the first
+document is document 1; an empty document between two `---` lines counts
+too). Two refusals name no document: "the text has no documents", and
+"the text has a character that YAML does not allow, for example a control
+character". The second names no document because the YAML reader checks
+the whole text for such a character (for example a vertical tab or a zero
+byte) before it reads document 1. The refusal names the field that is
+wrong, and shows the document's `apiVersion` and `kind` only when each
+has the shape Kubernetes allows: a `kind` that is a DNS-1035 label of
+at most 63 characters (any case), and an `apiVersion` that is a DNS-1035
+version with an optional group that is a DNS-1123 subdomain of at most
+253 characters. Any other value shows as `(not shown)`, in the refusal, the audit row and the logs. The refusal
+shows no YAML error text and no other value of the manifest. It is at
+most 256 characters. When it would be longer, the line and the column
+are left out first, then a long `apiVersion` or `kind` gives way to
+`(not shown)`, so the sentence about the form is never cut.
+`preview_operation` gives the same refusal. The run's own parse error
+uses the same numbers. When the cluster refuses one document of the text,
+the documents before it stay applied.
+
+All documents of one `k8s.apply` manifest text together are at most
+3145728 characters (3 MiB, the default request size limit of the
+Kubernetes API server) as JSON, with their YAML aliases and merge keys
+written out. MEHO measures each document from its YAML structure before
+YAML builds it (`_written_out_size` in `_apply_manifest.py`) and adds up
+the sizes of the documents. Each part counts at least its length in the
+JSON that the cluster client writes: a list or a mapping its two brackets
+and the separator before each entry after the first, a key its own length
+and the separator after it, a text its quotes and escapes, and null, a
+yes/no value or a number its JSON text. A part that aliases name many
+times is measured once and counted each time it is named. So the check
+costs about as much as reading the text, also for a small text that
+writes out very large. A text over the limit is refused with "document N
+takes the manifest over 3145728 characters when its YAML aliases are
+written out", where N is the document at which the sum goes over the
+limit. A document with a list tagged other than `!!seq` or a mapping
+tagged other than `!!map` is refused with "document N has a list or a
+mapping with a tag other than !!seq or !!map". The check runs as the params check of `k8s.apply`
+(`_apply_size_check` in
+`ops_write_preview.py`): on every call and every preview, before the
+policy gate, with `invalid_params`. So nothing waits, nothing is stored
+and nothing goes to the cluster. `_parse_manifest` runs the same check
+on each document before it builds it. It also keeps the documents of the
+last text it parsed in the running task, so the preview, the check before
+the wait and the approval card parse one manifest once. These callers only
+read the documents. The run (`k8s_apply`) parses the text again and gets
+its own documents.
 
 **`k8s.apply` dry-run preview.** The op supports `dry_run="server"` (maps
 to the API's `?dryRun=All`) so the would-be object is returned without
@@ -592,12 +947,37 @@ last-applied annotation. All of this is done at any depth: a Secret nested
 in a custom resource and a pod template's copy of the annotation are hidden
 too. Hiding a value in an `env` or `httpHeaders` entry does not stop the
 walk: the entry's other fields are checked as well. Then the shared
-params redaction of the generic echo runs over the documents. The size
-limit comes last, after all redaction, because a redaction marker can be
-longer than the value it replaces: the echo keeps at most 16 KB in total
-as stored, counting every entry. A document that does not fit in full
-keeps only its identity; when not even that fits, one closing entry
-counts the documents left out.
+params redaction of the generic echo runs over the documents. It also
+reads each `key: value` pair of a map entry with a text value as one
+text, the way it reads that line in the manifest text, so a shape known
+by the key and the value together (`Authorization: Basic ...`) is hidden.
+The size limit comes last, after all redaction, because a redaction
+marker can be longer than the value it replaces: the echo keeps at most
+16 KB in total as stored, counting every entry. A document that does not
+fit whole keeps only its identity; when not even that fits, one closing
+entry counts the documents left out.
+
+**`k8s.apply` and `force_conflicts`.** Kubernetes records which tool owns
+each field of an object. `k8s.apply` applies under the owner `meho`. When
+an object was applied before by another tool (`kubectl apply`, Helm), a
+change to a field that tool owns is a conflict (HTTP 409). A list such as a
+NetworkPolicy's `spec.egress` is one field, so adding one entry to it
+conflicts too. Two ways to handle it:
+
+- **Default (`force_conflicts: false`).** The apply fails. The error names
+  each other owner and its fields, and says that `force_conflicts: true`
+  takes them over.
+- **`force_conflicts: true`.** The apply sends the force switch and takes
+  the conflicting fields over. Use it to change an object that another
+  tool applied. It changes who owns those fields: a later server-side
+  apply of the old file by that tool (`kubectl apply --server-side`) will
+  then conflict with `meho`.
+
+The approval request shows the switch. The dry-run of a forced apply first
+asks the API server without force, then lists each field it takes over in
+`preview.applied[].takes_over` (`{owner, field}` pairs), so the approver
+sees which fields move from which owner. The real apply forces whatever
+conflicts at that moment.
 
 **`k8s.apply` API-server rejections (#3876).** `DynamicClient.request`
 calls the API with `_preload_content=False`, and kubernetes_asyncio only
@@ -639,10 +1019,10 @@ write ops do not return warnings yet.
 ### Change or delete an existing Secret -- `k8s.secret.update` / `k8s.secret.delete`
 
 `k8s.secret.create` only creates (a second create answers 409), and
-`k8s.delete` accepts only pod / job / replicaset. So a credential change
+`k8s.delete` accepts only pod / job / replicaset. A credential change
 (a new token or password in a Secret a workload already reads) and the
-removal of a Secret had no governed path. `ops_secret_write.py` adds the
-two ops in the `config` group, next to `k8s.secret.create`.
+removal of a Secret use the two ops in `ops_secret_write.py`, in the
+`config` group, next to `k8s.secret.create`.
 
 **`k8s.secret.update` (dangerous, `requires_approval=True`).**
 
@@ -708,30 +1088,62 @@ two ops in the `config` group, next to `k8s.secret.create`.
 
 Tests: `tests/test_connectors_k8s_secret_write.py`.
 
+### Free a stuck object -- `k8s.finalizer.remove`
+
+A finalizer is a hold: Kubernetes keeps an object that has a deletion time
+until every finalizer is gone. When the controller's clean-up can never
+succeed, the object stays "being deleted". `k8s.finalizer.remove`
+(`ops_finalizer.py`, destructive, `requires_approval=True`, group `config`)
+removes exactly one named finalizer from exactly one named object, through
+approval and the audit log.
+
+- Takes `group` (empty for a core kind), `version`, `plural`, optional
+  `namespace`, `name`, `finalizer`, and optional `expected_finalizers`.
+  Result: `{group, version, plural, namespace, name, finalizer, removed,
+  remaining_finalizers}`.
+- It refuses, and writes nothing, when the object is missing, has no deletion
+  time, does not have the named finalizer, or its finalizer list differs from
+  the list on the approval card (or from `expected_finalizers`). A core `secrets` object is refused (the API answer
+  carries the values); use `k8s.secret.delete`.
+- The write is a JSON Patch (`application/json-patch+json`): a `test` step on
+  the whole `/metadata/finalizers` list, then a `replace` without the named
+  finalizer. If the list changes between the read and the write, the API
+  server answers 422 and the op reports "changed while the call ran". Other
+  finalizers stay. It goes through `ApiClient.call_api`, so one code path
+  covers core kinds (`/api/...`) and custom resources (`/apis/...`).
+- The preview builder runs the same read and checks, so a refusal fails the
+  preview and nothing waits for approval. The `blast_radius.object` shows the
+  kind, name, deletion time and finalizers, and the preview carries a warning
+  that the controller's clean-up is skipped. `children` is empty and
+  `irreversibility` is `permanent`.
+- The preview hash covers the params only, so the handler checks the list
+  itself. In the approved run it reads the card the approver saw
+  (`approved_preview`) and refuses when the live list is different, so a
+  change while the request waited never removes a finalizer. A card without
+  a finalizer list is refused too. Outside an approved run, the optional
+  `expected_finalizers` (the list the preview showed) does the same check.
+
+Tests: `tests/test_connectors_k8s_finalizer_remove.py`.
+
 ### Governed guest-cluster kubeconfig read -- `k8s.secret.read_to_ref` (#3496)
 
-The `ops_secret_read.py` op closes the one gap the write surface left:
-there was `k8s.secret.create` but **no data-returning Secret read**
-(Secret `data` is clamped on broadcast). Extracting a credential from a
-Secret therefore meant an out-of-band `kubectl get secret … -o
-jsonpath`, escaping audit / policy / approval. The motivating case is
+The `ops_secret_read.py` op copies a value out of a Secret under audit,
+policy and approval, so nobody needs `kubectl get secret … -o jsonpath`
+by hand. The main case is
 registering a **VKS guest cluster** as a second `product=k8s` target: the
 shipped WCP SSO auth mode (#2905) reaches only the Supervisor, so a guest
 cluster is registered from its Cluster-API-generated
 `<cluster>-kubeconfig` Secret (the admin client-cert kubeconfig, stored
 under the `value` data key) in the Supervisor namespace.
 
-**No-transit shape (not the issue's `read_data` sketch).** The op does
+**No-transit shape.** The op does
 **not** return the decoded kubeconfig to the caller. Borrowing the secret
 broker's core invariant (`connectors/secret`, #1577), it reads the value
 inside the backplane and writes it straight to a Vault `secret_ref`,
 returning only `{secret_ref, field, registered_as, name, namespace,
 data_key, value_fingerprint, length}`. So the kubeconfig never reaches the
 `call_operation` result / the agent transcript at all -- not merely the
-audit row. This is a deliberate hardening of #3496's `read_data` sketch
-(which returned the value to the approval-gated caller); the round-trip
-the issue asks for is served directly, because the op **is** the staging
-step.
+audit row. The op **is** the staging step of the round-trip below.
 
 **Round-trip.** The destination path is derived with
 `tenant_secret_ref(operator.tenant_id, register_as)`
@@ -744,13 +1156,13 @@ flow is: `call_operation k8s.secret.read_to_ref … register_as=<guest>`
 --port 6443` (secret_ref omitted; it defaults to the returned path) ->
 `k8s.node.list` against the guest works.
 
-**Governance (mirrors `sddc.credential.list`).** Three layers: (1)
+**Governance.** Three layers: (1)
 `safety_level="caution"` + `requires_approval=True` (the policy gate
 parks an unapproved dispatch); (2) the op-id is declared `credential_read`
 in `kubernetes/op_classes.py`, so `classify_op` returns
 `credential_read` and audit + broadcast rows collapse to aggregate-only;
 (3) the result is value-free **by construction** (only the ref + a
-SHA-256 + byte length), so the connector-boundary `credential_read`
+keyed fingerprint + byte length), so the connector-boundary `credential_read`
 response scrub (#2467) and the defensive Tier-1 engine have no secret to
 strip.
 
@@ -835,8 +1247,9 @@ match. `ops_secret_compare.py` answers that without showing the value.
 ### Shared list-op request shape (`ops_listparams.py`)
 
 Every namespaced list op on this connector
-(`k8s.pod.list`, `k8s.deployment.list`, `k8s.job.list`, `k8s.event.list`,
-`k8s.service.list`, `k8s.ingress.list`, `k8s.configmap.list`) shares
+(`k8s.pod.list`, `k8s.deployment.list`, `k8s.workload.list`,
+`k8s.job.list`, `k8s.cronjob.list`, `k8s.event.list`, `k8s.service.list`,
+`k8s.ingress.list`, `k8s.configmap.list`, `k8s.secret.list`) shares
 the same input-parameter shape via the building blocks in
 [`ops_listparams.py`](../../backend/src/meho_backplane/connectors/kubernetes/ops_listparams.py):
 
@@ -848,7 +1261,7 @@ the same input-parameter shape via the building blocks in
 - `label_selector` -- forwarded server-side; same K8s selector syntax
   for every op.
 
-Pod / deployment / job list additionally use the full base via
+Pod / deployment / workload / job list additionally use the full base via
 `LIST_BASE_PROPERTIES`, which adds `field_selector` + `limit` +
 `continue_token`. The operator passes `limit=N` plus optional
 `continue_token=<cursor>` on each call; the response carries
@@ -857,18 +1270,21 @@ server-defined and expire after ~5-15 minutes; a stale token returns
 410 ResourceExpired, and the handler propagates the API exception
 verbatim so the caller can restart without the token.
 
-The event / service / ingress / configmap list ops deliberately omit
-some knobs of the full base:
+The event / service / ingress / configmap / secret list ops deliberately
+omit some knobs of the full base:
 
 - `k8s.event.list` keeps `field_selector` + `limit` but omits
   `continue_token` -- the handler's client-side recency-sort +
   truncation contract supersedes server-side paging; the omission is
   documented in `K8S_EVENT_LIST_PAGINATION_HINT`.
-- `k8s.service.list`, `k8s.ingress.list`, `k8s.configmap.list` omit
-  `field_selector` + `limit` + `continue_token` -- these resources
+- `k8s.service.list`, `k8s.ingress.list`, `k8s.configmap.list`,
+  `k8s.secret.list` omit `field_selector` + `limit` + `continue_token` -- these resources
   are typically O(10) per namespace and the
   [G0.17-T1](https://github.com/evoila/meho/issues/1330) sweep
   deferred the paging widening as a mechanical follow-up.
+
+`k8s.persistentvolumeclaim.list` takes only `namespace` XOR
+`all_namespaces`: no `label_selector` and no paging.
 
 See [`docs/codebase/api-shape-conventions.md`](api-shape-conventions.md)
 §10 for the convention this shared shape anchors (intra-connector
@@ -922,9 +1338,8 @@ their one-word shape.
 ### Environment variable sources in `k8s.pod.info` and `k8s.deployment.info` (#4890)
 
 A variable that takes its value from a Secret or a ConfigMap has no
-literal value in the pod definition. Before #4890 both ops showed it
-as `{"name": ..., "value": null}`, the same as an empty variable. Now
-each `containers[].env` and `init_containers[].env` entry built by
+literal value in the pod definition, so its `value` is `null`, the same
+as an empty variable. So each `containers[].env` and `init_containers[].env` entry built by
 `_env_var_row()` in `ops_workload.py` keeps `name` and `value`, and
 adds `value_from` when the entry has a source:
 
@@ -966,7 +1381,8 @@ the result.
 `k8s.logs` passes `include_init_containers=True` to
 `resolve_pod_and_container()` in `ops_logs.py`. So an init container
 name (for example a `migrate` step) is a valid `container` value, and
-the `MultiContainerAmbiguityError` candidate list shows the app
+the candidate list of `MultiContainerAmbiguityError` (no `container`
+given) and `ContainerNotFoundError` (a wrong `container` name) shows the app
 containers first, then the init containers. Auto-pick still looks only
 at the app containers: a pod with one app container and some init
 containers still resolves to the app container. `k8s.exec` uses the same
@@ -1006,8 +1422,10 @@ in the `workload` group over `BatchV1Api`.
   the counts stay inline if the JSONFlux reducer ever spills the pod
   list to a handle.
 
-Not covered: CronJob reads, and `k8s.ls /<namespace>` does not count
-Jobs yet (`K8S_NAMESPACED_KIND_LISTERS` is unchanged).
+`k8s.cronjob.list` (`ops_cronjob_list.py`) lists CronJobs with the
+same selectors and paging as `k8s.job.list`. A row has `name`,
+`namespace`, `schedule`, `suspended` and `last_schedule_time`. Not
+covered: `k8s.ls /<namespace>` does not count Jobs or CronJobs yet (`K8S_NAMESPACED_KIND_LISTERS` is unchanged).
 
 ### ConfigMap privacy split
 
@@ -1025,8 +1443,8 @@ upgrade specific configmap-name patterns (managed-by
 
 ### Storage + custom-resource read tier (#2830, `ops_storage.py` / `ops_customresource.py`)
 
-Six safe reads that close the pre-flight sizing gap (the RDC Hetzner
-consumer session that fell back to raw kubectl):
+Six safe reads, so a storage sizing check and a custom-resource read
+need no raw kubectl:
 
 - **Storage** (`ops_storage.py`): `k8s.storageclass.list`,
   `k8s.persistentvolume.list`, `k8s.persistentvolumeclaim.list`. The two
@@ -1065,6 +1483,22 @@ consumer session that fell back to raw kubectl):
   - `status_excerpt` is the JSON `.status`, capped like `spec_excerpt`
     (2048 B), with its own `status_truncated` flag. It is `null` when
     the object has no `.status`.
+- **Reading a large object.** `spec_excerpt` and `status_excerpt` are
+  cut at 2048 B after the keys are sorted, so a long block hides the
+  keys after it (a CronJob's `schedule` after `jobTemplate`, a node's
+  `nodeInfo` after `images`). Two things make a cut safe:
+  - When an excerpt is cut, the row also has `spec_omitted_keys` or
+    `status_omitted_keys`: the top-level keys that are not whole in it.
+    The key where the cut falls is in the list too.
+  - Pass `fields` (up to 20 paths that start at `spec` or `status`, for
+    example `spec.schedule` or `status.conditions`; a number picks a
+    list item) to `k8s.cr.list` or `k8s.cr.info`. The row then has
+    `fields`, a map from each path to its value, never cut. A path that
+    is not in the object is in `fields_missing`, so a missing field does
+    not look like a null one. The values come from the redacted object:
+    a Secret's `data` is not readable this way, and HelmChart values
+    stay placeholders. The helpers are in
+    `ops_customresource_fields.py`.
 - **Built-in kinds** (#3840): the same two ops read any kind no
   dedicated op covers. A built-in group with a name (for example
   `apiregistration.k8s.io` / `v1` / `apiservices`, or
@@ -1098,15 +1532,115 @@ Both reviews are HTTP `POST` calls, but the API server stores nothing,
 so they are `safe`. They always check the identity in the target's
 kubeconfig (the identity MEHO uses for that target), not the caller.
 
-This tier also retires the `cluster_kinds` **dead-end advertisements**:
-`k8s.ls /` had long listed `storageclasses` / `persistentvolumes` in its
-root output (and the namespace walk counted `persistentvolumeclaims`)
-with no op behind them. The op ids are exactly
+`k8s.ls /` lists `storageclasses` / `persistentvolumes` in its root
+output (`K8S_CLUSTER_KINDS`), and the namespace walk counts
+`persistentvolumeclaims`. Each has a storage op behind it. The op ids are
+exactly
 `k8s.storageclass.list` / `k8s.persistentvolume.list` /
 `k8s.persistentvolumeclaim.list` so the `k8s.ls` singular-normalisation
 map (`_PLURAL_TO_SINGULAR_KIND`, pre-wired) forwards
 `k8s.ls /<ns>/persistentvolumeclaims` to the new op instead of the
 `unknown_op` envelope.
+
+### What a MEHO install runs -- `k8s.meho.release.info` (`ops_meho_release.py`)
+
+The op shows what a MEHO install on a Kubernetes target runs today. It
+changes nothing. It is the first step of a governed MEHO update: the update
+must know what runs before it changes anything, and what to go back to.
+Group `cluster`. Risk level `caution`, and it waits for approval: `host`
+is an address the caller gives, so it carries `x-meho-caller-address: true`
+and MEHO applies the floor for such an address
+(`operations/caller_address.py`). The op still only reads.
+
+| Parameter   | Meaning |
+| ----------- | ------- |
+| `namespace` | Required. The namespace of the install. |
+| `release`   | Optional, default `meho`. The Helm release name: the value of the `app.kubernetes.io/instance` label the chart puts on every object, and the name of the `HelmChart` object. |
+| `host`      | Optional. A host name or IP address, with an optional `:port`, of this MEHO install. MEHO calls `https://<host>/version` and `/ready` through the address-pinning transport, so the same address check as for a target applies. |
+
+The result has one part for each source. Each part has a `state`:
+`present`, `not present` or `unknown`.
+
+| Part            | Source | Content |
+| --------------- | ------ | ------- |
+| `deployment`    | `AppsV1Api.list_namespaced_deployment` with `app.kubernetes.io/instance=<release>`; the one with a container named `backplane` | name, image, tag, digest, replicas. With a tag-only image the digest is the `imageID` of the `backplane` container of the running pods. |
+| `helm_chart`    | `HelmChart` object `helm.cattle.io/v1` (RKE2 installs) named `<release>`: in the install namespace, else the cluster's chart whose `spec.targetNamespace` is the install namespace | `chart_namespace`, chart, chart version, `values_hash` (keyed HMAC-SHA256 of `valuesContent` and `set`, under the server key, so it cannot be computed again from guessed values). |
+| `helm_releases` | `CoreV1Api.list_namespaced_secret`, labels `owner=helm,name=<release>` | revision, status, Secret name, `modified_at`; `incomplete` is true when the page cap (10 pages of 200) was reached. |
+| `meho`          | only with `host` | `version`: the `/version` fields; `ready`: `ready`, `status`, `http_status`, `db_ahead`, and name and `ok` of each check. |
+
+How it behaves:
+
+- The Deployment is never read by name. The chart names it after the
+  release (`meho.fullname` in `deploy/charts/meho/templates/_helpers.tpl`:
+  `meho` for release `meho`, `demo-meho` for release `demo`, or
+  `fullnameOverride`). The op lists the Deployments with the release's
+  instance label and takes the one with a `backplane` container; the
+  subcharts (Keycloak, PostgreSQL, ...) carry the same label but not that
+  container. No match is `not present`. Two or more matches are `unknown`
+  with the `candidates` names.
+- The digest from the pods uses only the `backplane` container, never a
+  sidecar, and only pods that run the same image as the Deployment (a pod
+  of the previous rollout runs another tag and is skipped). When the pods
+  run two builds of the same tag, `digest` stays null and `pod_digests`
+  lists both. When the pods cannot be read, `digest` is null and
+  `digest_error` says why.
+- The `HelmChart` is looked up in the install namespace first. RKE2 can
+  keep it in `kube-system` and install into another namespace through
+  `spec.targetNamespace`; then the op lists the cluster's HelmCharts and
+  takes the one named `<release>` that targets the install namespace.
+  A list the target does not allow is `unknown`, not `not present`.
+- A 404 is `not present`. Any other failed read (no right, server error,
+  timeout, host not reachable or refused by the address check) is
+  `unknown` with a short `error`, never `not present`. A 401 is raised, so
+  the dispatcher can renew the login.
+- `db_ahead` is true when `/ready` reports `db_ahead=true`: the database
+  has a revision the running image does not know. The older image still
+  starts and stays ready, so going back to the previous chart needs no
+  database restore (`db/migrate.py`, `db/migrations.py`).
+- Secrets: only the names and labels of the Helm release Secrets are read.
+  Their `data` is never copied. The values text of the `HelmChart` is never
+  returned, only the hash. A userinfo part in the chart URL is removed.
+  The flight recorder masks Secret data, `HelmChart` values and `HelmChart`
+  annotations (the last-applied annotation repeats the values) before it
+  stores a trace (`redaction.py`, `_wire_span.py`), so the recorded API
+  answers hold no values text either
+  (`test_trace_capture_records_no_values_text_and_no_secret_data`).
+
+### A node's disk and images -- `k8s.node.disk` / `k8s.node.images` (`ops_node_disk.py`)
+
+Two read-only ops (group `inventory`, risk level `safe`). They answer
+"has the node recovered, and is the big image still there?". Both take an
+optional `node`. Without it they read every node, at most 50, and set
+`incomplete` when more exist. A named node that does not exist gives an
+empty `rows` and `node_state: "not present"`.
+
+- `k8s.node.disk`: per node, the capacity, used, available bytes and the
+  used percent of the node file system, the image store (`image_fs`) and, on
+  newer kubelets, the container store (`container_fs`). The sizes come from
+  the kubelet summary, read through the API server
+  (`/api/v1/nodes/<node>/proxy/stats/summary`, needs the `nodes/proxy`
+  right). The conditions `DiskPressure`, `MemoryPressure` and `PIDPressure`
+  (status, reason, last change time) come from the node status. When the
+  summary cannot be read, `summary.state` is `unknown` with a short error
+  and the sizes are `null`. The conditions still show.
+- `k8s.node.images`: per node, the images of the node status (`names`,
+  `size_bytes`), biggest first, each with `used_by_running_pod`. The flag
+  comes from the pods that run on the node (field selector
+  `spec.nodeName`). A pod counts unless it is `Succeeded` or `Failed`. An
+  image matches by name or by digest, also for init containers and debug
+  (ephemeral) containers. `nodes[]` holds the totals: image count, total
+  bytes, unused count and bytes. When the pods cannot be read, the flag and
+  the unused totals are `null`, never `false`, and `nodes[].pods.state` says
+  why. A byte total is `null` when one of its images has no size, so it
+  never shows less disk use than there is.
+- The kubelet lists at most 50 images in the node status by default. A node
+  with 50 or more rows carries `list_may_be_cut: true`.
+- A 401 is raised, so the dispatcher can renew the login. Long answers
+  become a result handle like every list read.
+
+Example question: "is the big image still on the node?" -- call
+`k8s.node.images` with the node name, read the first row (the biggest), and
+call `k8s.node.disk` for the free space.
 
 ### Read-side Secret redaction (#3501, `redaction.py`)
 
@@ -1120,34 +1654,70 @@ named pattern.
 closes that read-side gap with a pure, **structural** redactor
 (`redact_kubernetes_payload`): it recognises any `kind: Secret` object
 and replaces every `data` / `stringData` value with a fixed placeholder
-carrying a `sha256:` digest — key names kept — regardless of whether the
-value matches a pattern. It is the k8s sibling of the keycloak / rabbitmq
+carrying a short keyed fingerprint — key names kept — regardless of whether
+the value matches a pattern. The fingerprint is the string the redaction
+engine's `hash` action writes: `hmac-sha256:` and 12 hex characters of
+HMAC-SHA256 under the server key (`PARAMS_HASH_KEY`, see
+[`redaction.md`](redaction.md)). Two reads of the same value inside one
+install show the same marker, and the marker cannot be computed again from
+a guessed value. It is the k8s sibling of the keycloak / rabbitmq
 per-connector redactors (see [`redaction.md`](redaction.md)).
+
+The same walk masks the Helm values of a `kind: HelmChart` object (the
+k3s / RKE2 `helm.cattle.io/v1` resource) and of the kind-less items of a
+`HelmChartList`: `spec.valuesContent` becomes one placeholder, and every
+value of `spec.set` becomes one (keys kept). Chart values often hold
+passwords. A chart made with `kubectl apply` also carries its whole
+manifest, values included, in the last-applied annotation, so every
+annotation value of a `HelmChart` becomes a placeholder too (keys kept),
+as on a Secret. A `kind: HelmChartConfig` object (it overrides the values
+of a packaged chart) and the kind-less items of a `HelmChartConfigList`
+are masked the same way. `k8s.meho.release.info` reads such objects, and
+the flight recorder (next paragraph) records the answer only in this
+masked form.
 
 The redactor is wired into `custom_resource_row`
 (`ops_customresource.py`), the projection both `k8s.cr.list` and
-`k8s.cr.info` share, so a dynamic read pointed at core Secrets
-(`group=""` / `version="v1"` / `plural="secrets"`) is scrubbed before
-JSONFlux / audit / broadcast. For a list read, each item first gets
-`kind: Secret` from its `SecretList` (see "Built-in kinds" above),
-because the API server leaves `kind` off list items. The dedicated way
+`k8s.cr.info` share. It runs on every `kind: Secret` and every
+`kind: HelmChart` object, so a dynamic read pointed at core Secrets
+(`group=""` / `version="v1"` / `plural="secrets"`) or at the charts
+(`group="helm.cattle.io"` / `version="v1"` / `plural="helmcharts"`) is
+scrubbed before JSONFlux / audit / broadcast: a chart row's spec excerpt
+and annotations carry placeholders, never the values text. For a list
+read, each item first gets its `kind` from the list envelope
+(`Secret` from a `SecretList`, `HelmChart` from a `HelmChartList`; see
+"Built-in kinds" above), because the API server leaves `kind` off list
+items. For every kind, `custom_resource_row` also hides the values under
+secret-shaped key names in `spec` and `status` (numbers included) and the
+secret-named fields inside their text values, before it builds
+`spec_excerpt`, `status_excerpt` and `fields`. It hides a secret-named
+field inside an annotation value before it cuts the value. On a
+`reveal_secret: true` call by a person, an excerpt or an annotation value
+that is not cut keeps the raw values: the dispatcher hides them in the
+default view and the audit copy and gives them back on the reveal. In
+`fields` a raw value stays only where the dispatcher hides it under its
+path (`_revealed_fields`). A value cut out of its object loses the names
+around it (the `name` of an env entry, the SNMP setting next to a
+`community`), so the dispatcher cannot hide it there; such a value comes
+from the hidden object. A cut excerpt stays hidden, also on a reveal. Both operations
+build their rows in a worker thread, so a large text value does not hold
+up other calls. The dedicated way
 to look at core Secrets is `k8s.secret.list` / `k8s.secret.info` (next
 section), which also run this redactor as a second net.
 
 **Projection note.** `custom_resource_row` otherwise keeps only
 `metadata` + bounded `.spec` / `.status` excerpts and drops every other
 top-level field (a Secret's annotation keys show, but every annotation
-value is replaced by the placeholder); a `Secret` has no `.spec`, so before #3501 a CR read of a Secret
-returned no `data` at all (safe, but uninformative). The redactor lets
+value is replaced by the placeholder); a `Secret` has no `.spec`. The redactor lets
 the projection surface a `data` / `string_data` **key inventory** (values
-redacted, digests attached) for a `kind: Secret` object instead — safe
+redacted, keyed fingerprints attached) for a `kind: Secret` object instead — safe
 *and* useful. Non-Secret CR rows gain neither field. The op remains
-`safe` / no-approval — the redaction, not a gate, is what makes a Secret
-read leak-free.
+`safe` / no-approval — the redaction, not a gate, is what keeps Secret
+values out of the answer.
 
 **Carve-out.** `k8s.secret.read_to_ref` (#3496) is untouched by this
 pass: it reads the value inside the backplane and stages it to a Vault
-`secret_ref`, returning only the ref + a SHA-256 + byte length — no
+`secret_ref`, returning only the ref + a keyed fingerprint + byte length — no
 `data` map and no `kind: Secret` object, so the structural walk finds
 nothing to redact and the op's no-transit contract is preserved.
 
@@ -1226,8 +1796,7 @@ The resolver's step 1 catches this: when ≥1 entry carries a
 non-empty `(version, impl_id)` slot, the wildcard `(product, "", "")`
 is demoted before the rest of the ladder runs. The versioned entry
 wins; the operator never sees the
-`AmbiguousConnectorResolution` bare-500 (signal 9 in
-`claude-rdc-hetzner-dc#697`). The rule generalizes to any future
+`AmbiguousConnectorResolution` bare-500. The rule generalizes to any future
 connector that uses the same double-registration shape — only
 wildcards lose to a co-registered versioned sibling, never the
 reverse. When the wildcard is the *only* candidate (a connector
@@ -1257,9 +1826,8 @@ conditional on a versioned entry being present.
 ### Flight-recorder span per API request (`_wire_span.py`, #3841)
 
 When the flight recorder captures a dispatch, every Kubernetes API HTTP
-request now gets its own `vendor_call` span under the op's `typed` span.
-Before, the trace showed only the `typed` span, so a "200 but nothing
-happened" apply could not be explained from the trace.
+request gets its own `vendor_call` span under the op's `typed` span, so
+a "200 but nothing happened" apply can be explained from the trace.
 
 - `instrument_api_client()` wraps `RESTClientObject.request` on each
   cached `ApiClient` once, when `_get_api_client` builds it. All typed
@@ -1292,11 +1860,14 @@ happened" apply could not be explained from the trace.
   response body first goes through the connector's structural Secret
   redactor (`redaction.py`, the same walk `k8s.cr.*` reads use). Every
   `data` / `stringData` value of a `kind: Secret` object, and every
-  annotation value on it, is replaced by a placeholder plus a digest;
+  annotation value on it, is replaced by a placeholder plus a keyed
+  fingerprint;
   key names stay. This covers a `k8s.apply` of a Secret
   manifest, a `k8s.cr.info` read of one, and the items of a
   `SecretList` (which carry no `kind` of their own). The normal body
-  redaction then runs over the masked body.
+  redaction then runs over the masked body. The same walk masks the
+  values of a `kind: HelmChart` object and of the items of a
+  `HelmChartList` (`spec.valuesContent`, every `spec.set` value).
 - Non-2xx (`ApiException`) and transport errors are recorded
   (`status` = HTTP code or `error:<ExceptionClass>`) and re-raised
   unchanged. With `_preload_content=False` the wrapper reads the body
@@ -1308,6 +1879,17 @@ happened" apply could not be explained from the trace.
   error.
 - When capture is off the wrapper costs one contextvar read.
 - Not covered: `k8s.exec` over `WsApiClient` (websocket transport).
+
+What the span holds depends on who reads it. A person reads the stored
+span: the whole object of the answer, with Secret data masked as above. An
+agent reads a copy (`trace_agent_view.py`): an `env` value is hidden by
+the same secret rules as in the direct answer of an operation (a
+secret-named entry is hidden; plain values, the names and `valueFrom`
+references stay), the secret values on each `command` / `args` line and in
+`sh -c` scripts are hidden, and annotation values are cleaned (the
+last-applied object is cleaned like the object). `managedFields` stays. A
+service login reads the stored span of its own calls as it is. The rules and who reads which copy are in
+[redaction.md](redaction.md#what-an-agent-reads-in-the-trace-of-a-kubernetes-call).
 
 The shared recorder is
 `flight_recorder/sdk_http.py::record_sdk_vendor_call`; it reuses the
@@ -1405,15 +1987,22 @@ The `k8s.ls` handler is a thin path parser:
   pays one round-trip per probed kind, not one per row.
 - `/<namespace>/<kind>` -- forwards through
   `KubernetesConnector.execute()` to `k8s.<kind>.list`. The shim is the
-  same dispatcher path direct callers use; an unknown kind comes back
-  as the structured `unknown_op` envelope and the forwarder surfaces it
-  verbatim under `result`.
+  same dispatcher path direct callers use. The forwarder passes the
+  caller's operator (`execute(..., operator=operator)`), so the sub-op
+  reads the target's credentials under the caller's identity; a system
+  operator could not (the client cache refuses it and Vault rejects its
+  placeholder token). `statefulsets` and
+  `daemonsets` go to `k8s.workload.list` with the matching `kind`. A
+  kind with no list op, and any sub-op that does not return `ok`, make
+  `k8s.ls` raise, so the top-level answer is an error and not `ok` with
+  an error inside. The `unknown_op` message names the kinds `k8s.ls` can
+  list (`_LS_LISTABLE_KINDS`; a test checks each one has an op).
 
 ## Dependencies
 
-- **`kubernetes_asyncio` >=32,<33** -- async fork of the official
-  Python client. Targets the K8s 1.32 API surface (matches the k3s
-  container image pinned for integration tests).
+- **`kubernetes_asyncio` >=36.1,<37** -- async fork of the official
+  Python client. The integration tests run against a pinned k3s image
+  (`rancher/k3s:v1.32.5-k3s1`).
 - **G0.2 chassis** -- `Connector` ABC plus the connector registry
   (v1 + v2 entries).
 - **G0.6 substrate** -- `register_typed_operation()` for descriptor
@@ -1446,23 +2035,11 @@ threshold code; per the substrate split documented on
 `meho_backplane.operations.reducer`, set-shaped reduction is the
 reducer's job, not the connector's.
 
-The `total` key in the response envelope is the un-truncated row count
-the reducer will read to decide whether to spill; today the value is
-just `len(rows)` because nothing reduces.
+The `total` key in the response envelope is the full row count
+(`len(rows)`); the reducer, not the handler, decides whether to spill.
 
 ## Known issues
 
-- `_get_api_client` caches by `target.secret_ref`. Two tenants that
-  legitimately register a target named `"rke2-meho"` in their own
-  `targets.yaml` will not share the same `ApiClient` (different Vault
-  paths, different secret_refs), but until G0.3 ships its `Target.id`
-  the cache key is the operator's chosen opaque identifier. Swap to
-  `target.id` when G0.3 finalises a row-PK shape.
-- The kubeconfig loader is a stub
-  (`load_kubeconfig_from_vault` raises `NotImplementedError`). T2+
-  ships inject a custom loader at connector construction; the
-  integration suite uses the testcontainers-emitted kubeconfig
-  directly.
 - `k8s.ls /<namespace>` queries a **fixed** list of kinds, not the
   full `kubectl api-resources --namespaced=true` enumeration. The
   trade-off is documented on `K8S_NAMESPACED_KIND_LISTERS`: full
@@ -1474,8 +2051,7 @@ just `len(rows)` because nothing reduces.
 
 - Topology populator: [#1201 G0.14-T12](https://github.com/evoila/meho/issues/1201)
   -- `KubernetesConnector.discover_topology` (cluster + namespaces +
-  nodes); closes the v0.6.0 release-body amendment promise on
-  `claude-rdc-hetzner-dc#697` signal 13.
+  nodes).
 - Parent Initiative: [#320 G3.2](https://github.com/evoila/meho/issues/320)
   -- `k8s-1.x` typed connector (library: `kubernetes_asyncio`).
 - Predecessor Tasks:
@@ -1501,3 +2077,48 @@ just `len(rows)` because nothing reduces.
   <https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/>
 - Kubernetes Deployment API:
   <https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/deployment-v1/>
+
+
+## Node capacity and reserved requests
+
+These fields are behind the switch `K8S_NODE_LIST_RESOURCES`
+(`Settings.k8s_node_list_resources`). It is off by default, because it
+changes what the AI reads. With it off, `k8s.node.list` answers as before,
+and its description, `llm_instructions` and response schema are as before.
+With it on, `register_operations()` stores the op with the longer text and
+schema (`with_node_resources()`), and the handler adds the fields below.
+The topology rows of a node never get these fields. The switch goes on by
+default only in a later pull request, after a measured run shows it helps.
+
+With the switch on, `k8s.node.list` rows carry, besides status, roles and version:
+
+- `capacity` and `allocatable`: `{cpu, memory, pods}` as the API writes
+  them (for example `"4"`, `"16393216Ki"`, `"110"`). Other resources such as
+  ephemeral storage are not listed. `null` when the node has no status yet.
+- `requested`: `{cpu_millicores, memory_bytes, pods}`, the sum of the
+  requests of the pods on the node. Free room is `allocatable` minus
+  `requested`.
+- `requests_error`: `null`, or the reason `requested` is `null`.
+
+How `requested` is built (`_node_resources.py`):
+
+1. The handler reads the pods of all namespaces, 500 per page, at most 40
+   pages (the same bound as the migration reads), in addition to the node
+   list.
+2. Pods that ended (`Succeeded`, `Failed`) and pods with no node yet are not
+   counted. Pending pods that are already on a node are counted, like the
+   scheduler does.
+3. Each pod counts as the scheduler counts it: the sum of its containers
+   and sidecars (init containers with `restartPolicy: Always`), or the peak
+   of the init containers when that is higher, plus the pod overhead. A
+   pod-level request (`spec.resources.requests` of the pod, for cpu or
+   memory) takes the place of that container sum for its resource; the
+   overhead is still added.
+4. A container without a request counts as zero. CPU is rounded up to whole
+   millicores.
+
+A failure is never an answer. When the pod read fails (any error but a 401,
+which is raised so the login can be renewed), is cut at the page cap, or one
+pod has a quantity that cannot be read, `requested` is `null` and
+`requests_error` says why. A node with no pods has `requested` of zeros.
+The node list itself still comes back.

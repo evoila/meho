@@ -36,6 +36,7 @@ from typing import Any, Final
 import structlog
 from jsonschema import Draft202012Validator
 from referencing.exceptions import Unresolvable
+from sqlalchemy import select
 
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import Operator, PrincipalKind, is_human_principal
@@ -43,10 +44,29 @@ from meho_backplane.auth.permissions import _more_restrictive, resolve_verdict
 from meho_backplane.broadcast.events import scrub_secret_named_values
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
+from meho_backplane.op_classes import is_root_shell
 from meho_backplane.operations._errors import _sanitize_free_text
 from meho_backplane.operations._param_errors import describe_violation
 from meho_backplane.operations.caller_address import has_caller_address
-from meho_backplane.operations.role_floors import role_floor_denial
+from meho_backplane.operations.rights_change_console import (
+    CONSOLE_RUN_REASON,
+    console_check,
+    keep_console_run_sign_in,
+    runs_at_once_in_console,
+)
+from meho_backplane.operations.role_floors import (
+    reader_change_denial,
+    requester_change_denial,
+    requester_check_denial,
+    role_floor_denial,
+)
+from meho_backplane.policy.fixed_rules import (
+    POLICY_CHANGE_WAITS,
+    RIGHTS_CHANGE_WAITS,
+    TARGET_RIGHTS_WAITS,
+    fixed_rule_for,
+)
+from meho_backplane.policy.stamp import forget_rule
 from meho_backplane.sandbox_mode import sandbox_mode_active
 from meho_backplane.settings import get_settings
 
@@ -59,15 +79,19 @@ _READ_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD"})
 _log = structlog.get_logger(__name__)
 
 __all__ = [
+    "CREDENTIAL_WAIT_NOTE",
     "TOKEN_CALL_WAIT",
+    "InstallKeyMissingError",
     "InvalidOpSchemaError",
     "ParamsCheck",
     "compute_audit_digest_hash",
     "compute_audit_params_hash",
     "compute_params_hash",
     "compute_value_fingerprint",
+    "derive_install_key",
     "ingested_schema_for_validation",
     "params_check_errors",
+    "params_errors",
     "params_hash_candidates",
     "params_hash_matches",
     "params_problem",
@@ -75,6 +99,7 @@ __all__ = [
     "register_params_check",
     "validate_params",
     "waits_only_for_token_call",
+    "warn_if_params_hash_key_missing",
 ]
 
 #: A check of one op's params that its JSON schema cannot express. It gets
@@ -101,6 +126,13 @@ _VALUE_FINGERPRINT_PREFIX: Final[bytes] = b"meho-secret-value-v1\x00"
 #: same person may approve such a request with a click in the web interface
 #: (:func:`~meho_backplane.operations.approval_queue._check_self_approval`).
 TOKEN_CALL_WAIT: Final[str] = "token_call"
+
+
+class InstallKeyMissingError(RuntimeError):
+    """``PARAMS_HASH_KEY`` is not set, so :func:`derive_install_key` has no key."""
+
+    def __init__(self) -> None:
+        super().__init__("PARAMS_HASH_KEY is not set")
 
 
 class InvalidOpSchemaError(Exception):
@@ -138,18 +170,69 @@ def _canonical_params(params: Any) -> bytes:
     return json.dumps(params, sort_keys=True, default=str, separators=(",", ":")).encode("utf-8")
 
 
-def _params_hash_key() -> bytes:
-    """Return the server key for the params hashes.
+def _derive_key(source: str) -> bytes:
+    return hmac.new(_PARAMS_HASH_KEY_LABEL, source.encode("utf-8"), hashlib.sha256).digest()
 
-    The key is derived from ``DATABASE_URL``, the one secret every install
-    has: HMAC-SHA256 of it under :data:`_PARAMS_HASH_KEY_LABEL`. It is never
-    stored or sent anywhere. Every pod of an install gets the same key, so
-    hashes stay comparable inside the install. When ``DATABASE_URL`` changes
-    (for example a new database password), the key changes too, and new
-    hashes no longer match the older ones.
+
+def _params_hash_key() -> bytes:
+    """Return the server key for the params hashes and value fingerprints.
+
+    The key is HMAC-SHA256 of ``PARAMS_HASH_KEY`` under
+    :data:`_PARAMS_HASH_KEY_LABEL`. ``PARAMS_HASH_KEY`` is a secret of its
+    own (the Helm chart makes it once, in ``<release>-core-params-hash``), so
+    a new database password leaves the key, and every hash and fingerprint,
+    as it is. Every pod of an install gets the same key, so hashes stay
+    comparable inside the install. The key is never stored or sent anywhere.
+
+    Without ``PARAMS_HASH_KEY`` the key comes from ``DATABASE_URL`` instead
+    (:func:`_database_url_key`), and it changes when ``DATABASE_URL`` changes.
     """
-    source = get_settings().database_url.encode("utf-8")
-    return hmac.new(_PARAMS_HASH_KEY_LABEL, source, hashlib.sha256).digest()
+    own_key = get_settings().params_hash_key
+    if own_key:
+        return _derive_key(own_key)
+    return _database_url_key()
+
+
+def _database_url_key() -> bytes:
+    """The key made from ``DATABASE_URL``: the key without ``PARAMS_HASH_KEY``."""
+    return _derive_key(get_settings().database_url)
+
+
+def derive_install_key(label: bytes) -> bytes:
+    """Return a key of this install for one purpose, named by *label*.
+
+    The key is HMAC-SHA256 of *label* under the key made from
+    ``PARAMS_HASH_KEY``, so every pod of an install gets the same key and
+    no two labels share one. The first-start destination check uses it
+    (:mod:`meho_backplane.first_start`).
+
+    It needs ``PARAMS_HASH_KEY``: it never uses the key made from
+    ``DATABASE_URL``. Without ``PARAMS_HASH_KEY`` it raises
+    :class:`InstallKeyMissingError`.
+    """
+    own_key = get_settings().params_hash_key
+    if not own_key:
+        raise InstallKeyMissingError
+    return hmac.new(_derive_key(own_key), label, hashlib.sha256).digest()
+
+
+def warn_if_params_hash_key_missing(params_hash_key: str) -> bool:
+    """Log one warning when *params_hash_key* is empty; return whether it is set.
+
+    Called at start with ``settings.params_hash_key``. MEHO still starts:
+    the params hashes then use the key made from ``DATABASE_URL``, and the
+    first-start destination check does not run.
+    """
+    if params_hash_key:
+        return True
+    _log.warning(
+        "params_hash_key_missing",
+        reason=(
+            "PARAMS_HASH_KEY is not set; params hashes use a key made from "
+            "DATABASE_URL, and the first-start destination check does not run"
+        ),
+    )
+    return False
 
 
 def _keyed_params_hash(params: Any) -> str:
@@ -233,22 +316,28 @@ def _unkeyed_params_hash(params: dict[str, Any]) -> str:
     return hashlib.sha256(_canonical_params(params)).hexdigest()
 
 
-def params_hash_candidates(params: dict[str, Any]) -> tuple[str, str]:
+def params_hash_candidates(params: dict[str, Any]) -> tuple[str, ...]:
     """Return the hashes an approval request for *params* can carry.
 
-    The keyed :func:`compute_params_hash` first, then the plain SHA-256 that
-    earlier versions stored. A request that was already waiting for
-    approval when MEHO was upgraded carries the plain one; accepting it
-    keeps that request usable. Both cover every value, so the check is as
-    strict as before.
+    The keyed :func:`compute_params_hash` first. With ``PARAMS_HASH_KEY`` set,
+    then the keyed hash under the key made from ``DATABASE_URL``: a request
+    made before ``PARAMS_HASH_KEY`` was set carries that one. Last the plain
+    SHA-256 that earlier versions stored. Accepting these keeps such a
+    request usable. All of them cover every value, so the check is as strict
+    as with the first one alone.
     """
-    return compute_params_hash(params), _unkeyed_params_hash(params)
+    candidates = [compute_params_hash(params)]
+    if get_settings().params_hash_key:
+        older = hmac.new(_database_url_key(), _canonical_params(params), hashlib.sha256)
+        candidates.append(older.hexdigest())
+    candidates.append(_unkeyed_params_hash(params))
+    return tuple(candidates)
 
 
 def params_hash_matches(params: dict[str, Any], stored: str) -> bool:
     """True when *stored* (an approval request's ``params_hash``) is a hash of *params*.
 
-    Accepts either value from :func:`params_hash_candidates`.
+    Accepts any value from :func:`params_hash_candidates`.
     """
     stored_bytes = stored.encode("utf-8")
     return any(
@@ -335,6 +424,26 @@ def params_check_errors(op_id: str, params: dict[str, Any]) -> list[dict[str, An
     return [] if problem is None else [problem]
 
 
+def params_errors(
+    op_id: str, params: dict[str, Any], schema_errors: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The ``validation_errors`` of one call: the schema's, then the op's own check.
+
+    The check runs when the schema passes. It also runs when every schema
+    error is a ``maxLength`` error: then each value has the right type, and
+    the check may say the same limit in plainer words (``linux.script.run``
+    counts bytes, the schema counts characters). A check problem replaces the
+    schema error on the same field; other schema errors stay.
+    """
+    if not schema_errors:
+        return params_check_errors(op_id, params)
+    if any(err["validator"] != "maxLength" for err in schema_errors):
+        return schema_errors
+    problems = params_check_errors(op_id, params)
+    covered = {f"$.{problem['path']}" for problem in problems}
+    return problems + [err for err in schema_errors if err["path"] not in covered]
+
+
 def ingested_schema_for_validation(parameter_schema: dict[str, Any]) -> dict[str, Any]:
     """Return *parameter_schema* strengthened to reject undeclared params.
 
@@ -416,9 +525,19 @@ def _service_safety_gate_reason(descriptor: EndpointDescriptor) -> str | None:
     ``caution`` op unattended — but never a ``destructive`` one (the grant
     lookup in :func:`~meho_backplane.operations.service_grants.consult_and_record_grant`
     refuses the tier before matching a row).
+    An op a connector marked with
+    :func:`~meho_backplane.op_classes.declare_root_shell` parks at every
+    level, also ``safe``: a standing grant can still cover it, a run
+    approval never does.
+    A call that reads, writes or makes a credential
+    (:func:`~meho_backplane.operations.service_grants.descriptor_credential_waits`)
+    parks at every level, also ``safe``: no standing grant and no run
+    approval covers it.
 
     Returns the park reason, or ``None`` when the op stays auto-execute.
     """
+    from meho_backplane.operations.service_grants import descriptor_credential_waits
+
     if descriptor.safety_level == "destructive":
         if sandbox_mode_active():
             return (
@@ -441,6 +560,15 @@ def _service_safety_gate_reason(descriptor: EndpointDescriptor) -> str | None:
             "safety_level=caution mutating op; service-principal mutations park "
             "unless a standing grant covers them (#3152)"
         )
+    if is_root_shell(descriptor.op_id):
+        # A marked op waits at every level, so a run approval never clears it.
+        return (
+            f"safety_level={descriptor.safety_level}; the operation runs a command as "
+            "root on the host, so it waits for approval unless a standing grant "
+            "covers it"
+        )
+    if descriptor_credential_waits(descriptor):
+        return f"safety_level={descriptor.safety_level}; {CREDENTIAL_WAIT_NOTE}"
     return None
 
 
@@ -522,6 +650,13 @@ async def _null_target_park_hint(
         return None
 
 
+#: The end of the wait reason of a call that reads, writes or makes a credential.
+CREDENTIAL_WAIT_NOTE = (
+    "the operation reads, writes or makes a credential, so no standing grant, no agent "
+    "grant and no run approval covers it; a person approves each call"
+)
+
+
 async def _service_grant_verdict(
     *,
     operator: Operator,
@@ -540,12 +675,106 @@ async def _service_grant_verdict(
     selector, #3349) clears the gate, else ``(None, gate_reason)``. For an
     op with a parameter marked ``x-meho-caller-address: true`` the grant
     lookup refuses every row, and *gate_reason* says that a person approves
-    each call. Otherwise *gate_reason* gets the
+    each call. For an op that reads, writes or makes a credential,
+    *gate_reason* ends with :data:`CREDENTIAL_WAIT_NOTE`. Otherwise *gate_reason* gets the
     #3349 null-target hint appended when the dispatch is
     target-scoped and the only live candidate for this
     ``(principal, op, connector)`` is a null-target grant (the operator
     likely created it believing null = "any target").
+
+    When a fixed rule holds (:mod:`meho_backplane.policy.fixed_rules`), no
+    grant and no run approval is looked up (:func:`_fixed_rule_blocks_grants`).
     """
+    from meho_backplane.operations.grant_cover_check import grant_cover_refusal
+    from meho_backplane.operations.service_grants import descriptor_credential_reason
+
+    refused = await grant_cover_refusal(operator, descriptor, target, connector_id, params)
+    if refused is not None:
+        if CREDENTIAL_WAIT_NOTE not in (gate_reason or "") and descriptor_credential_reason(
+            descriptor
+        ):
+            refused = f"{refused}; {CREDENTIAL_WAIT_NOTE}"
+        return None, f"{gate_reason}; {refused}" if gate_reason else refused
+
+    if not _fixed_rule_blocks_grants(operator, descriptor):
+        cleared = await _grant_or_run_approval(
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            connector_id=connector_id,
+            target_id_str=target_id_str,
+            preview_hash=preview_hash,
+            params=params,
+            decide_only=decide_only,
+        )
+        if cleared is not None:
+            return cleared
+
+    notes: list[str] = []
+    if has_caller_address(descriptor.parameter_schema):
+        notes.append(
+            "the operation connects to an address the caller gives, so no "
+            "standing grant covers it; a person approves each call"
+        )
+    if CREDENTIAL_WAIT_NOTE not in (gate_reason or "") and descriptor_credential_reason(descriptor):
+        notes.append(CREDENTIAL_WAIT_NOTE)
+    if notes:
+        note = "; ".join(notes)
+        return None, f"{gate_reason}; {note}" if gate_reason else note
+
+    hint = await _null_target_park_hint(
+        operator=operator,
+        descriptor=descriptor,
+        target=target,
+        connector_id=connector_id,
+    )
+    if hint is not None:
+        gate_reason = f"{gate_reason}; {hint}" if gate_reason else hint
+    return None, gate_reason
+
+
+def _fixed_rule_blocks_grants(operator: Operator, descriptor: EndpointDescriptor) -> bool:
+    """True when a fixed rule holds, so no standing grant and no run approval is looked up.
+
+    The gate asks :func:`~meho_backplane.policy.fixed_rules.fixed_rule_for`
+    before it reads a grant. In sandbox mode the grant lookup decides the
+    other rules, so a delete grant may still cover a delete
+    (``docs/decisions/sandbox-mode.md``); a change of rights or of the
+    policy is held here in sandbox mode too.
+    """
+    rule = fixed_rule_for(descriptor, operator)
+    if rule is None or (sandbox_mode_active() and rule not in _HELD_IN_SANDBOX):
+        return False
+    _log.info(
+        "policy_gate_fixed_rule_no_grant",
+        operator_sub=operator.sub,
+        tenant_id=str(operator.tenant_id),
+        op_id=descriptor.op_id,
+        fixed_rule=rule,
+    )
+    return True
+
+
+#: The fixed rules that the gate holds also in sandbox mode: no standing
+#: grant and no run approval covers a change of rights or of the policy.
+_HELD_IN_SANDBOX: Final[frozenset[str]] = frozenset(
+    {RIGHTS_CHANGE_WAITS, POLICY_CHANGE_WAITS, TARGET_RIGHTS_WAITS}
+)
+
+
+async def _grant_or_run_approval(
+    *,
+    operator: Operator,
+    descriptor: EndpointDescriptor,
+    target: Any,
+    connector_id: str,
+    target_id_str: str | None,
+    preview_hash: str | None,
+    params: dict[str, Any] | None,
+    decide_only: bool,
+) -> tuple[PermissionVerdict, str] | None:
+    """A live standing grant (#3151) or run approval (#4126) that clears the call, or ``None``."""
+    from meho_backplane.operations.run_approval_gate import consult_and_record_run_approval
     from meho_backplane.operations.service_grants import consult_and_record_grant
 
     grant_id = await consult_and_record_grant(
@@ -578,22 +807,17 @@ async def _service_grant_verdict(
     if grant_id is not None:
         return PermissionVerdict.AUTO_EXECUTE, f"auto-granted by standing grant {grant_id}"
 
-    if has_caller_address(descriptor.parameter_schema):
-        note = (
-            "the operation connects to an address the caller gives, so no "
-            "standing grant covers it; a person approves each call"
-        )
-        return None, f"{gate_reason}; {note}" if gate_reason else note
-
-    hint = await _null_target_park_hint(
+    # #4126: a person approved the operation list of this run once.
+    run_approval_id = await consult_and_record_run_approval(
         operator=operator,
         descriptor=descriptor,
         target=target,
         connector_id=connector_id,
+        record=not decide_only,
     )
-    if hint is not None:
-        gate_reason = f"{gate_reason}; {hint}" if gate_reason else hint
-    return None, gate_reason
+    if run_approval_id is not None:
+        return PermissionVerdict.AUTO_EXECUTE, f"auto-approved by run approval {run_approval_id}"
+    return None
 
 
 def waits_only_for_token_call(operator: Operator, descriptor: EndpointDescriptor) -> bool:
@@ -659,7 +883,11 @@ def _non_agent_park_reason(
       grant can pre-clear it either: ``consult_and_record_grant`` refuses
       the destructive tier (decision ``governed-delete-operations.md``
       requirement 1).
-    * ``requires_approval`` (G11.7-T1): the approval queue.
+    * ``requires_approval`` (G11.7-T1): the approval queue. This is the
+      effective flag. With ``CUSTOM_POLICY`` on it no longer holds the
+      code's plain mark: such an operation is ``dangerous`` instead
+      (:func:`~meho_backplane.operations.op_policy.plain_mark_counts_as_level`),
+      and its level makes the call wait.
     * Service principals: :func:`_service_safety_gate_reason` (#3152). They
       keep their standing-grant rule and are not under the token rule.
     * Everyone else: :func:`_person_park_reason` (#3980).
@@ -750,19 +978,20 @@ async def _non_agent_verdict(
     ``read_scope_denied`` reason. Calls that park keep today's rules
     (grants or approval).
 
-    A person below the op's role floor (:func:`_person_role_floor_denial`)
-    is ``DENY`` before any other rule. These two are the only ``DENY``
-    verdicts this branch returns.
+    A person below the op's role floor is ``DENY`` before any other rule.
     """
     target_id_str = str(getattr(target, "id", None)) if target is not None else None
     is_service = operator.principal_kind is PrincipalKind.SERVICE
-    role_denial = _person_role_floor_denial(operator, descriptor, target_id_str)
-    if role_denial is not None:
+    if (role_denial := _person_role_floor_denial(operator, descriptor, target_id_str)) is not None:
         return PermissionVerdict.DENY, role_denial
     gate_reason = _non_agent_park_reason(
         operator, descriptor, is_service=is_service, decide_only=decide_only
     )
-
+    console = await _console_rights_verdict(
+        operator, descriptor, target, connector_id, params, gate_reason
+    )
+    if console is not None:
+        return console
     if gate_reason is None and is_service:
         denial = await _service_read_scope_denial(operator=operator, target=target)
         if denial is not None:
@@ -820,6 +1049,102 @@ async def _non_agent_verdict(
         target_id=target_id_str,
     )
     return PermissionVerdict.NEEDS_APPROVAL, gate_reason
+
+
+async def _console_rights_verdict(
+    operator: Operator,
+    descriptor: EndpointDescriptor,
+    target: Any,
+    connector_id: str | None,
+    params: dict[str, Any] | None,
+    gate_reason: str | None,
+) -> tuple[PermissionVerdict, str | None] | None:
+    """An admin's change of rights in the web console: run at once, deny, or ``None``.
+
+    ``None`` when the call would not wait (*gate_reason* is ``None``), is no
+    such change, or waits all the same.
+    See :mod:`~meho_backplane.operations.rights_change_console`.
+    """
+    if gate_reason is None or not runs_at_once_in_console(operator, descriptor, params=params):
+        return None
+    check = await console_check(
+        operator, connector_id=connector_id, descriptor=descriptor, target=target, params=params
+    )
+    if check.refusal is not None:
+        return PermissionVerdict.DENY, check.refusal
+    if check.waits:
+        return None
+    keep_console_run_sign_in(check.sign_in)
+    _log.info(
+        "policy_gate_rights_change_console_run",
+        operator_sub=operator.sub,
+        tenant_id=str(operator.tenant_id),
+        op_id=descriptor.op_id,
+    )
+    return PermissionVerdict.AUTO_EXECUTE, CONSOLE_RUN_REASON
+
+
+def _reader_change_denial(
+    operator: Operator, descriptor: EndpointDescriptor, params: dict[str, Any] | None
+) -> str | None:
+    """Why a caller with the Reader role may not ask for this call, or ``None``.
+
+    See :func:`~meho_backplane.operations.role_floors.reader_change_denial`.
+    It holds for every kind of login, so the call is ``DENY`` before an
+    approval request or its preview is built. In a run after an approval,
+    a step that asks for a change is also refused when the Reader's agent
+    asked for the run
+    (:func:`~meho_backplane.operations.role_floors.requester_change_denial`).
+    """
+    denial = reader_change_denial(operator, descriptor, params) or requester_change_denial(
+        descriptor, params
+    )
+    if denial is not None:
+        _log.info(
+            "policy_gate_reader_change_denied",
+            operator_sub=operator.sub,
+            principal_kind=operator.principal_kind.value,
+            tenant_id=str(operator.tenant_id),
+            op_id=descriptor.op_id,
+            safety_level=descriptor.safety_level,
+        )
+    return denial
+
+
+def _requester_denial(
+    operator: Operator, descriptor: EndpointDescriptor, params: dict[str, Any] | None
+) -> str | None:
+    """Why *operator* may not ask for this call at all, or ``None``.
+
+    The op's requester check
+    (:func:`~meho_backplane.operations.role_floors.register_requester_check`)
+    holds for every kind of login, so a refused call is ``DENY`` before any
+    approval request or preview is built.
+    """
+    denial = requester_check_denial(descriptor.op_id, operator, params or {})
+    if denial is not None:
+        _log.info(
+            "policy_gate_requester_denied",
+            operator_sub=operator.sub,
+            principal_kind=operator.principal_kind.value,
+            tenant_id=str(operator.tenant_id),
+            op_id=descriptor.op_id,
+        )
+    return denial
+
+
+def _asker_denial(
+    operator: Operator, descriptor: EndpointDescriptor, params: dict[str, Any] | None
+) -> str | None:
+    """Why *operator* may not ask for this call at all, or ``None``.
+
+    A Reader who asks for a change is denied first
+    (:func:`_reader_change_denial`), then the op's requester check runs
+    (:func:`_requester_denial`).
+    """
+    return _reader_change_denial(operator, descriptor, params) or _requester_denial(
+        operator, descriptor, params
+    )
 
 
 async def policy_gate(
@@ -891,15 +1216,144 @@ async def policy_gate(
     marked as requiring approval is never auto-executed by an agent
     regardless of its ``safety_level``.
 
-    The function is **async** — it opens its own DB session to load the
-    caller's :class:`~meho_backplane.db.models.AgentPermission` rows,
-    mirroring the same pattern :func:`audit_safe` uses.
-
     ``preview_hash`` and ``params`` (#4622) matter only to the
     service-principal grant consult in sandbox mode (a ``destructive``
     delete must present its own preview hash and a valid blast radius
     first). ``decide_only`` (#4923, #5492) returns the verdict and writes
-    nothing: a grant that would clear the call is reported but not used."""
+    nothing: a grant that would clear the call is reported but not used.
+    The op's requester check (:func:`_requester_denial`) reads *params* too.
+
+    With ``POLICY_ENGINE_SHADOW`` on, :mod:`meho_backplane.policy.shadow`
+    compares the policy evaluator with this answer; this answer counts. It
+    keeps the rule the evaluator matched for
+    :func:`~meho_backplane.policy.stamp.take_rule` (#6044). An MCP profile
+    with a connector list may deny first (:func:`_profile_denial`, #6099)."""
+    forget_rule()
+    revoked = await _revoked_agent_denial(operator)
+    if revoked is not None:
+        return PermissionVerdict.DENY, revoked
+    asker_denial = _asker_denial(operator, descriptor, params)
+    if asker_denial is not None:
+        return PermissionVerdict.DENY, asker_denial
+    profile_denial = await _profile_denial(operator, descriptor, connector_id, target)
+    if profile_denial is not None:
+        return PermissionVerdict.DENY, profile_denial
+    return await _verdict_with_shadow(
+        operator=operator,
+        descriptor=descriptor,
+        target=target,
+        connector_id=connector_id,
+        preview_hash=preview_hash,
+        params=params,
+        decide_only=decide_only,
+    )
+
+
+async def _revoked_agent_denial(operator: Operator) -> str | None:
+    """Why an agent login that MEHO revoked may not call, or ``None``.
+
+    Read from the agent's row (``DELETE /api/v1/agent-principals/{name}/revoke``),
+    so a token that has not ended yet is refused too. Both logins are
+    checked: the caller, when it is an agent login, and the acting agent of
+    a hosted agent run (:func:`resolve_actor_sub`). A login with no row is
+    left to the other checks.
+    """
+    from meho_backplane.db.models import AgentPrincipal
+
+    client_ids = []
+    if operator.principal_kind is PrincipalKind.AGENT and operator.client_id:
+        client_ids.append(operator.client_id)
+    actor_sub = resolve_actor_sub()
+    if actor_sub is not None:
+        client_ids.append(actor_sub)
+    if not client_ids:
+        return None
+    async with get_sessionmaker()() as session:
+        revoked = (
+            (
+                await session.execute(
+                    select(AgentPrincipal.keycloak_client_id).where(
+                        AgentPrincipal.tenant_id == operator.tenant_id,
+                        AgentPrincipal.keycloak_client_id.in_(client_ids),
+                        AgentPrincipal.revoked.is_(True),
+                    )
+                )
+            )
+            .scalars()
+            .first()
+        )
+    if revoked is None:
+        return None
+    return f"policy_denied: the agent login {revoked!r} is revoked in MEHO"
+
+
+async def _profile_denial(
+    operator: Operator, descriptor: EndpointDescriptor, connector_id: str | None, target: Any
+) -> str | None:
+    """Why the session's MCP profile refuses this call, or ``None`` (#6099).
+
+    The connector that runs comes from the target, so the target's
+    connector is checked too, not only the ``connector_id`` argument.
+    """
+    if operator.mcp_tool_profile is None:
+        return None
+    # Imported here: the ``mcp`` package imports this module.
+    from meho_backplane.mcp.profiles import profile_denial, profile_target_denial
+
+    denial = profile_denial(
+        operator.mcp_tool_profile, connector_id, mutating=_is_mutating(descriptor)
+    )
+    if denial is not None:
+        return denial
+    return await profile_target_denial(operator.mcp_tool_profile, target)
+
+
+async def _verdict_with_shadow(
+    *,
+    operator: Operator,
+    descriptor: EndpointDescriptor,
+    target: Any,
+    connector_id: str | None,
+    preview_hash: str | None,
+    params: dict[str, Any] | None,
+    decide_only: bool,
+) -> tuple[PermissionVerdict, str | None]:
+    """Today's verdict; then the shadow compares the policy evaluator with it."""
+    from meho_backplane.policy.shadow import shadow_call
+
+    today = await _today_verdict(
+        operator=operator,
+        descriptor=descriptor,
+        target=target,
+        connector_id=connector_id,
+        preview_hash=preview_hash,
+        params=params,
+        decide_only=decide_only,
+    )
+    await shadow_call(
+        operator=operator,
+        descriptor=descriptor,
+        target=target,
+        connector_id=connector_id,
+        today=today,
+        preview_hash=preview_hash,
+        decide_only=decide_only,
+        params=params,
+    )
+    return today
+
+
+async def _today_verdict(
+    *,
+    operator: Operator,
+    descriptor: EndpointDescriptor,
+    target: Any,
+    connector_id: str | None,
+    preview_hash: str | None,
+    params: dict[str, Any] | None,
+    decide_only: bool,
+) -> tuple[PermissionVerdict, str | None]:
+    """Today's verdict: a hosted agent run (#4237) or the caller alone."""
     actor_sub = resolve_actor_sub()
     if actor_sub is not None:
         return await _direct_run_verdict(
@@ -1010,7 +1464,23 @@ async def _agent_verdict(
     descriptor: EndpointDescriptor,
     target: Any,
 ) -> tuple[PermissionVerdict, str | None]:
-    """Resolve the per-(principal, op, target) verdict for an agent principal."""
+    """Resolve the per-(principal, op, target) verdict for an agent principal.
+
+    A call that reads, writes or makes a credential
+    (:func:`~meho_backplane.operations.service_grants.descriptor_credential_waits`)
+    is at least ``needs-approval``, also at level ``safe``, whatever the
+    agent's grant rows say. The check sits here and not in
+    :func:`~meho_backplane.auth.permissions.resolve_verdict`, because only
+    the row here carries the class a connector's floor stored on an
+    ingested operation.
+
+    ``descriptor.requires_approval`` is the effective flag. With
+    ``CUSTOM_POLICY`` on it no longer holds the code's plain mark; the
+    level ``dangerous`` that replaces it waits through the risk-level
+    ceiling of :func:`~meho_backplane.auth.permissions.resolve_verdict`.
+    """
+    from meho_backplane.operations.service_grants import descriptor_credential_waits
+
     target_id = getattr(target, "id", target) if target is not None else None
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
@@ -1025,5 +1495,10 @@ async def _agent_verdict(
         floored = _more_restrictive(verdict, PermissionVerdict.NEEDS_APPROVAL)
         if floored is not verdict:
             reason = f"{reason}; floored to needs-approval (descriptor.requires_approval)"
+            verdict = floored
+    if descriptor_credential_waits(descriptor):
+        floored = _more_restrictive(verdict, PermissionVerdict.NEEDS_APPROVAL)
+        if floored is not verdict:
+            reason = f"{reason}; floored to needs-approval ({CREDENTIAL_WAIT_NOTE})"
             verdict = floored
     return verdict, reason

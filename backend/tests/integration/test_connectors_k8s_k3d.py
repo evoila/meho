@@ -16,7 +16,7 @@ Skip conditions:
 * k3s container start fails (privileged not allowed, cgroup v1 host
   refusing the v2 mount, etc.) — surfaces as a clean skip rather than
   a hard failure so a Docker-having-but-not-k3s-having sandbox isn't
-  flagged red.
+  flagged red. Under CI (``GITHUB_ACTIONS`` set) it fails instead.
 
 CI side: the runner provisions Docker; the integration job (when the
 Initiative's CI wiring lands under T6) sets
@@ -26,10 +26,13 @@ Initiative's CI wiring lands under T6) sets
 from __future__ import annotations
 
 import contextlib
+import io
 import os
+import tarfile
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlparse
 from uuid import UUID, uuid4
@@ -42,6 +45,8 @@ from meho_backplane.connectors.kubernetes import (
     KubernetesTargetLike,
     parse_kubeconfig_yaml,
 )
+
+from ._k3s_node_images import load_into_node, pause_image
 
 # ---------------------------------------------------------------------------
 # Docker availability — mirrors tests/integration/conftest.py heuristic
@@ -79,9 +84,72 @@ class _K3sTarget:
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture(scope="module")
-def k3s_kubeconfig_and_target() -> Any:
+# The Kubernetes lines the connector claims to serve (its
+# ``supported_version_range``) that CI boots: the oldest supported line and
+# two of the lines upstream still maintains.
+_DEFAULT_K3S_IMAGES: tuple[str, ...] = (
+    "rancher/k3s:v1.32.5-k3s1",
+    "rancher/k3s:v1.35.10-k3s1",
+    "rancher/k3s:v1.37.2-k3s1",
+)
+
+
+def _k3s_images() -> list[str]:
+    """Return the k3s images the module runs against, one run each.
+
+    ``MEHO_TEST_K3S_TAGS`` (comma separated k3s tags) picks one run per
+    tag. The image name comes from ``MEHO_TEST_K3S_IMAGE`` (for example a
+    registry mirror), or is ``rancher/k3s``. Without tags,
+    ``MEHO_TEST_K3S_IMAGE`` picks a single image, as before. Otherwise the
+    defaults above run.
+    """
+    single = os.environ.get("MEHO_TEST_K3S_IMAGE")
+    tags = [item.strip() for item in os.environ.get("MEHO_TEST_K3S_TAGS", "").split(",")]
+    tags = [tag for tag in tags if tag]
+    if tags:
+        name, _, tag = (single or "rancher/k3s").rpartition(":")
+        if not name or "/" in tag:  # no tag, maybe a registry port
+            name = single or "rancher/k3s"
+        return [f"{name}:{tag}" for tag in tags]
+    return [single] if single else list(_DEFAULT_K3S_IMAGES)
+
+
+# The full module runs on the first image. The other images run this smoke
+# set only: the read paths that depend most on the server's answer shapes.
+# This keeps the CI shard inside its time limit.
+_SMOKE_TESTS = frozenset(
+    {
+        "test_fingerprint_against_k3s_returns_product_k3s",
+        "test_probe_against_running_k3s_returns_ok",
+        "test_namespace_list_against_k3s_returns_default_set",
+        "test_node_list_against_k3s_returns_at_least_one_node",
+        "test_pod_list_against_k3s_returns_kube_system_pods",
+        "test_deployment_list_against_k3s_kube_system",
+        "test_event_list_against_k3s_returns_namespaced_events",
+        "test_discover_topology_against_k3s_returns_cluster_namespaces_and_nodes",
+        "test_exec_against_k3s_captures_stdout_and_exit_zero",
+    }
+)
+
+
+@pytest.fixture(autouse=True)
+def _smoke_only_on_extra_images(request: pytest.FixtureRequest) -> None:
+    callspec = getattr(request.node, "callspec", None)
+    image = callspec.params.get("k3s_kubeconfig_and_target") if callspec else None
+    if (
+        image is not None
+        and image != _k3s_images()[0]
+        and request.node.originalname not in _SMOKE_TESTS
+    ):
+        pytest.skip("full run is on the first k3s image only; this image runs the smoke set")
+
+
+@pytest.fixture(scope="module", params=_k3s_images(), ids=lambda image: image.rsplit(":", 1)[-1])
+def k3s_kubeconfig_and_target(request: pytest.FixtureRequest) -> Any:
     """Boot a k3s container; yield (kubeconfig_dict, target stub).
+
+    Runs once for each image from :func:`_k3s_images`. An image that cannot
+    be pulled skips its run with the reason shown.
 
     Container shut down on fixture teardown. The kubeconfig the
     container exposes points to the container's host-mapped TLS port,
@@ -98,21 +166,26 @@ def k3s_kubeconfig_and_target() -> Any:
     except ImportError as exc:  # pragma: no cover — testcontainers ships k3s in 4.x
         pytest.skip(f"testcontainers.k3s unavailable: {exc}")
 
-    # Default tag pinned to a known-good k3s minor aligned with
-    # ``kubernetes_asyncio>=32,<33`` (both target the K8s 1.32 API).
-    # ``rancher/k3s:latest`` would let an upstream release with a
-    # regression in ``/readyz`` / ``/version`` / auth break CI on PRs
-    # that did not touch the connector — same rationale the rest of
-    # the integration suite already follows for ``pgvector/pgvector``
-    # (``MEHO_TEST_PGVECTOR_IMAGE`` defaults to a pinned minor, not
-    # ``:latest``). ``MEHO_TEST_K3S_IMAGE`` override stays for a
-    # registry-mirror swap or a deliberate version bump.
-    image = os.environ.get("MEHO_TEST_K3S_IMAGE", "rancher/k3s:v1.32.5-k3s1")
+    # Tags are pinned, never ``latest``: an upstream release with a
+    # regression in ``/readyz`` / ``/version`` / auth must not break CI on
+    # PRs that did not touch the connector. 1.32 matches
+    # ``kubernetes_asyncio>=32,<33``; the newer lines check the connector
+    # against the servers its range also claims.
+    image = request.param
     try:
         container = K3SContainer(image=image)
+        # The node gets its pause image from load_into_node, under this name.
+        container.with_command(
+            "server --disable traefik"
+            f" --tls-san={container.get_container_host_ip()} --pause-image={pause_image()}"
+        )
         container.start()
     except Exception as exc:
-        pytest.skip(f"k3s container failed to start ({type(exc).__name__}): {exc}")
+        reason = f"k3s container failed to start ({type(exc).__name__}): {exc}"
+        if os.environ.get("GITHUB_ACTIONS"):
+            pytest.fail(reason)
+        pytest.skip(reason)
+    load_into_node(container, [pause_image(), _busybox_image()])
 
     try:
         kubeconfig_text = container.config_yaml()
@@ -337,27 +410,21 @@ async def test_ls_namespace_against_k3s_returns_kind_counts(
 
 
 @pytest.mark.asyncio
-async def test_ls_namespace_kind_against_k3s_forwards_to_unknown_op(
+async def test_ls_namespace_kind_against_k3s_raises_when_op_is_not_registered(
     k3s_connector: tuple[KubernetesConnector, _K3sTarget],
 ) -> None:
-    """``k8s.ls /default/pods`` forwards to ``k8s.pod.list``.
+    """``k8s.ls /default/pods`` raises when the list op has no descriptor.
 
-    Pre-T3, this exercised the dispatcher's ``unknown_op`` shape.
-    T3 (#323) registers ``k8s.pod.list``, but registration only runs
-    inside the lifespan-driven
-    :meth:`KubernetesConnector.register_operations`; this test
-    constructs the connector directly, so no descriptor row is written
-    to ``endpoint_descriptor`` and the dispatcher shim still surfaces
-    ``unknown_op`` on the forwarded sub-call. Live registration +
-    end-to-end dispatch is covered by the chassis lifespan tests, not
-    by this module.
+    ``k8s.pod.list`` is registered only inside the lifespan-driven
+    :meth:`KubernetesConnector.register_operations`. This test builds the
+    connector directly, so no descriptor row exists and the forwarded
+    call answers ``unknown_op``. ``k8s.ls`` turns that into a
+    ``ValueError`` so the caller never sees "ok" with no rows. Live
+    registration is covered by the chassis lifespan tests.
     """
     connector, target = k3s_connector
-    result = await connector.k8s_ls(_make_k3d_operator(), target, {"path": "/default/pods"})
-    assert result["forwarded_to"] == "k8s.pod.list"
-    inner = result["result"]
-    assert inner["status"] == "error"
-    assert inner["error"].startswith("unknown_op:")
+    with pytest.raises(ValueError, match="cannot list the kind"):
+        await connector.k8s_ls(_make_k3d_operator(), target, {"path": "/default/pods"})
 
 
 # ---------------------------------------------------------------------------
@@ -800,7 +867,7 @@ async def busybox_pod(
             "containers": [
                 {
                     "name": "busybox",
-                    "image": os.environ.get("MEHO_TEST_BUSYBOX_IMAGE", "busybox:1.36"),
+                    "image": _busybox_image(),
                     "command": ["sleep", "600"],
                 }
             ],
@@ -818,8 +885,9 @@ async def busybox_pod(
             break
         await _asyncio.sleep(1.0)
     else:
+        pod_warnings = await _pod_warnings(api_client, namespace, pod_name)
         await v1.delete_namespaced_pod(name=pod_name, namespace=namespace)
-        pytest.skip("busybox pod did not reach Running within 60s")
+        pytest.skip(f"busybox pod did not reach Running within 60s; pod warnings={pod_warnings!r}")
 
     try:
         yield connector, target, pod_name
@@ -967,7 +1035,9 @@ async def test_apply_server_dry_run_then_real_against_k3s(
         "  selector:\n    matchLabels:\n      app: nginx\n"
         "  template:\n"
         "    metadata:\n      labels:\n        app: nginx\n"
-        "    spec:\n      containers:\n      - name: nginx\n        image: nginx:1.27-alpine\n"
+        "    spec:\n      containers:\n      - name: nginx\n"
+        f"        image: {_busybox_image()}\n"
+        '        command: ["sleep", "3600"]\n'
     )
     # Dry-run preview: returns the would-be object but persists nothing.
     preview = await connector.k8s_apply(op, target, {"manifest": manifest, "dry_run": "server"})
@@ -1084,7 +1154,7 @@ async def test_job_create_then_delete_redacts_env_secret_against_k3s(
                     "containers": [
                         {
                             "name": "echo",
-                            "image": "busybox:1.36",
+                            "image": _busybox_image(),
                             "command": ["sh", "-c", "echo done"],
                             "env": [{"name": "TOKEN", "value": "job-topsecret"}],
                         }
@@ -1163,6 +1233,9 @@ async def test_cordon_uncordon_node_against_k3s(
 # ---------------------------------------------------------------------------
 
 
+_DEFAULT_BUSYBOX_IMAGE = "busybox:1.36"
+
+
 def _busybox_image() -> str:
     """Return a busybox image the k3s node can pull.
 
@@ -1170,7 +1243,7 @@ def _busybox_image() -> str:
     points at a registry mirror (``<mirror>/rancher/k3s:<tag>``), the
     busybox image k3s itself ships is taken from the same mirror: a
     cluster that cannot reach Docker Hub can usually reach that mirror.
-    Without either, Docker Hub's ``busybox:1.36`` is used.
+    Without either, Docker Hub's ``busybox:1.36`` is used (outside CI).
     """
     explicit = os.environ.get("MEHO_TEST_BUSYBOX_IMAGE")
     if explicit:
@@ -1178,21 +1251,41 @@ def _busybox_image() -> str:
     mirror, found, _ = os.environ.get("MEHO_TEST_K3S_IMAGE", "").partition("/rancher/k3s")
     if found and mirror:
         return f"{mirror}/rancher/mirrored-library-busybox:1.36.1"
-    return "busybox:1.36"
+    return _DEFAULT_BUSYBOX_IMAGE
+
+
+async def _pod_warnings(api_client: Any, namespace: str, pod_name: str) -> list[str]:
+    """The last three warning events of the pod (for example a failed image pull).
+
+    Each message stays whole: the step that hides the proxy name in the CI
+    test reports matches only a whole name, so a message is never cut.
+    """
+    from kubernetes_asyncio import client as _client
+
+    events = await _client.CoreV1Api(api_client).list_namespaced_event(
+        namespace=namespace, field_selector=f"involvedObject.name={pod_name}"
+    )
+    return [
+        f"{event.reason}: {event.message or ''}"
+        for event in events.items
+        if event.type == "Warning"
+    ][-3:]
 
 
 async def _newest_pod_reasons(
     connector: KubernetesConnector, target: _K3sTarget, info: dict[str, Any]
 ) -> list[str | None]:
-    """Return the container waiting / terminated reasons of the Job's newest pod."""
+    """Return the container reasons and the warning events of the Job's newest pod."""
     if not info["pods"]:
         return []
+    operator = _make_k3d_operator()
+    pod_name = info["pods"][0]["name"]
     detail = await connector.k8s_pod_info(
-        _make_k3d_operator(),
-        target,
-        {"pod_name": info["pods"][0]["name"], "namespace": "default"},
+        operator, target, {"pod_name": pod_name, "namespace": "default"}
     )
-    return [cs["reason"] for cs in detail["container_statuses"]]
+    api_client = await connector._get_api_client(target, operator)
+    reasons: list[str | None] = [cs["reason"] for cs in detail["container_statuses"]]
+    return [*reasons, *await _pod_warnings(api_client, "default", pod_name)]
 
 
 async def _wait_for_job_to_finish(
@@ -1363,3 +1456,89 @@ async def test_cronjob_run_against_k3s_creates_a_job_owned_by_the_cronjob(
                 namespace="default",
                 body=_client.V1DeleteOptions(propagation_policy="Background"),
             )
+
+
+# ---------------------------------------------------------------------------
+# load_into_node -- no Docker needed: a fake container stands in for k3s.
+# ---------------------------------------------------------------------------
+
+
+class _FakeNode:
+    def __init__(self, import_exit_code: int = 0) -> None:
+        self.archives: list[tuple[str, bytes]] = []
+        self.commands: list[list[str]] = []
+        self._import_exit_code = import_exit_code
+
+    def put_archive(self, path: str, data: bytes) -> bool:
+        self.archives.append((path, data))
+        return True
+
+    def exec_run(self, cmd: list[str]) -> Any:
+        self.commands.append(cmd)
+        failed = self._import_exit_code if "import" in cmd else 0
+        output = b"unpacking layers\nctr: import refused " + b"x" * 400 + b"\n"
+        return SimpleNamespace(exit_code=failed, output=output)
+
+
+class _FakeK3s:
+    def __init__(self, node: _FakeNode, broken: frozenset[str] = frozenset()) -> None:
+        import docker
+
+        def _pull(name: str) -> None:
+            if name in broken:
+                raise docker.errors.ImageNotFound(name)
+
+        self.pulled: list[str] = []
+        images = SimpleNamespace(pull=lambda name: (self.pulled.append(name), _pull(name)))
+        api = SimpleNamespace(get_image=lambda name: iter([b"saved:", name.encode()]))
+        self._client = SimpleNamespace(images=images, api=api)
+        self._node = node
+
+    def get_docker_client(self) -> Any:
+        return SimpleNamespace(client=self._client)
+
+    def get_wrapped_container(self) -> _FakeNode:
+        return self._node
+
+
+def test_load_into_node_copies_and_imports_each_image() -> None:
+    node = _FakeNode()
+    fake = _FakeK3s(node)
+    load_into_node(fake, ["image-a", "image-b"])
+
+    assert fake.pulled == ["image-a", "image-b"]
+    for index, (path, data) in enumerate(node.archives):
+        assert path == "/"
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            member = tar.extractfile(f"meho-node-image-{index}.tar")
+            assert member is not None
+            assert member.read() == f"saved:image-{'ab'[index]}".encode()
+    imports = [cmd for cmd in node.commands if "import" in cmd]
+    assert imports == [
+        [
+            "ctr",
+            "--address",
+            "/run/k3s/containerd/containerd.sock",
+            "-n",
+            "k8s.io",
+            "images",
+            "import",
+            f"/meho-node-image-{i}.tar",
+        ]
+        for i in range(2)
+    ]
+
+
+def test_load_into_node_warns_when_the_node_refuses_the_import() -> None:
+    node = _FakeNode(import_exit_code=1)
+    # The last whole line, never cut: a cut could split the proxy name.
+    with pytest.warns(UserWarning, match=r"import failed: ctr: import refused x{400}$"):
+        load_into_node(_FakeK3s(node), ["image-a"])
+
+
+def test_load_into_node_warns_and_goes_on_when_a_pull_fails() -> None:
+    node = _FakeNode()
+    with pytest.warns(UserWarning, match=r"copy failed \(ImageNotFound\)"):
+        load_into_node(_FakeK3s(node, broken=frozenset({"image-a"})), ["image-a", "image-b"])
+    assert len(node.archives) == 1
+    assert [cmd[-1] for cmd in node.commands if "import" in cmd] == ["/meho-node-image-1.tar"]

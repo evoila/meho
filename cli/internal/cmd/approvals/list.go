@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
 	"github.com/evoila/meho/cli/internal/api"
@@ -18,7 +19,7 @@ import (
 
 // newListCmd returns the `meho approvals list` command.
 //
-//	meho approvals list [--status pending|approved|rejected|expired|all] [--filter-work-ref REF] [--order oldest|newest] [--limit N] [--offset N] [--json] [--backplane <url>]
+//	meho approvals list [--status pending|approved|rejected|expired|all] [--outcome-unknown] [--filter-work-ref REF] [--order oldest|newest] [--limit N] [--offset N] [--json] [--backplane <url>]
 //
 // Role: operator. Lists approval requests for the operator's tenant via
 // GET /api/v1/approvals: newest first, or oldest first with
@@ -28,6 +29,7 @@ import (
 func newListCmd() *cobra.Command {
 	var (
 		statusFilter      string
+		outcomeUnknown    bool
 		workRef           string
 		order             string
 		limit             int
@@ -44,7 +46,7 @@ func newListCmd() *cobra.Command {
 			"wait for a decision. Use --status all to see requests in " +
 			"every state, or --status approved|rejected|expired for " +
 			"one state. --filter-work-ref filters to the requests " +
-			"authorised by an external change ticket (exact match, " +
+			"authorised by an external change ticket (whole id; white space at the ends is ignored, " +
 			"e.g. gh:evoila/meho#1). --order oldest|newest picks the " +
 			"sort; the default is newest first, or oldest first when " +
 			"--filter-work-ref is set, so the steps of one change ticket read " +
@@ -52,14 +54,25 @@ func newListCmd() *cobra.Command {
 			"come back (1..500; no limit when omitted). --offset " +
 			"skips that many requests first. --json emits the raw " +
 			"JSON array for jq pipelines.\n\n" +
+			"--outcome-unknown lists the approved changes whose outcome " +
+			"MEHO does not know and that nobody marked as checked: the run " +
+			"ended uncertain, or its latest run started more than the set " +
+			"minutes ago and stored no result. The server setting " +
+			"APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES sets the minutes (15 by " +
+			"default). Do not run these again: check the target, " +
+			"then record what you found with `meho approvals mark-checked`. " +
+			"It cannot be combined with --status.\n\n" +
 			"The APPROVE column says whether you may approve each " +
 			"pending request. MEHO works this out with the same checks " +
 			"as the approve: yes; yes:own_change (your own change, " +
-			"which a MEHO-SA-Operator may approve: a self-approval); " +
+			"which a MEHO-Admin may approve: a " +
+			"self-approval); " +
 			"no:own_change; no:wrong_group (another person's dangerous " +
-			"or destructive change needs a MEHO-SA-Operator or a " +
-			"MEHO-Admin); no:role_too_low; no:no_approval_access; " +
-			"no:not_a_person. A request that is not pending shows -. " +
+			"or destructive change needs a MEHO-Admin" +
+			"); no:role_too_low; no:rights_change (a change " +
+			"of rights: approve it in the web console); no:no_approval_access; " +
+			"no:not_a_person; no:not_routed (approver routing sends the " +
+			"change to other login groups). A request that is not pending shows -. " +
 			"In --json the same answer is may_approve and " +
 			"may_approve_reason.",
 		Args:          cobra.NoArgs,
@@ -68,6 +81,7 @@ func newListCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runList(cmd, listOpts{
 				StatusFilter:      statusFilter,
+				OutcomeUnknown:    outcomeUnknown,
 				WorkRef:           workref.Filter(cmd, workRef),
 				Order:             order,
 				Limit:             limit,
@@ -79,8 +93,10 @@ func newListCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&statusFilter, "status", "",
 		"filter by status: pending, approved, rejected, expired, withdrawn, all (default: pending)")
+	cmd.Flags().BoolVar(&outcomeUnknown, "outcome-unknown", false,
+		"list approved changes whose outcome MEHO does not know, for you to check")
 	cmd.Flags().StringVar(&workRef, workref.FilterFlag, "",
-		"filter by external change-ticket reference, exact match (e.g. gh:evoila/meho#1)")
+		"filter by ticket id (whole id; white space at the ends is ignored)")
 	cmd.Flags().StringVar(&order, "order", "",
 		"sort order: oldest or newest (default: newest; oldest when --filter-work-ref is set)")
 	// 0 means "not set": the flag is then left off the request and the
@@ -98,6 +114,7 @@ func newListCmd() *cobra.Command {
 
 type listOpts struct {
 	StatusFilter      string
+	OutcomeUnknown    bool
 	WorkRef           string
 	Order             string
 	Limit             int
@@ -118,6 +135,13 @@ func runList(cmd *cobra.Command, opts listOpts) error {
 				"--status must be one of: pending, approved, rejected, expired, withdrawn, all; got %q",
 				opts.StatusFilter,
 			)),
+			opts.JSONOut,
+		)
+	}
+	if opts.OutcomeUnknown && opts.StatusFilter != "" {
+		return output.RenderError(
+			cmd.ErrOrStderr(),
+			output.Unexpected("--outcome-unknown cannot be combined with --status"),
 			opts.JSONOut,
 		)
 	}
@@ -168,6 +192,10 @@ func runList(cmd *cobra.Command, opts listOpts) error {
 	if opts.JSONOut {
 		return output.PrintJSON(cmd.OutOrStdout(), items)
 	}
+	if opts.OutcomeUnknown {
+		printOutcomeUnknownTable(cmd.OutOrStdout(), items, opts.Offset)
+		return nil
+	}
 	printListTable(cmd.OutOrStdout(), items, opts.StatusFilter, opts.WorkRef, opts.Offset)
 	return nil
 }
@@ -191,6 +219,10 @@ func fetchList(
 	if opts.WorkRef != "" {
 		w := opts.WorkRef
 		params.WorkRef = &w
+	}
+	if opts.OutcomeUnknown {
+		u := true
+		params.OutcomeUnknown = &u
 	}
 	if order := listOrder(opts); order != "" {
 		o := api.ListApprovalsApiV1ApprovalsGetParamsOrder(order)
@@ -241,7 +273,9 @@ func listOrder(opts listOpts) string {
 }
 
 // printListTable renders the list as a compact table.
-// Columns: ID, STATUS, RUN, APPROVE, CONNECTOR, OP, PRINCIPAL, CREATED.
+// Columns: ID, STATUS, RUN, APPROVE, CONNECTOR, OP, PRINCIPAL, WORK-REF,
+// SESSION, CREATED. SESSION is the first 8 characters of the id of the
+// session that parked the request; --json has the whole id.
 // RUN (#3543) says whether an approved request ran and how it ended, so a
 // run that failed after the approval does not look like a plain
 // "approved". APPROVE (#3329) says whether the caller may approve the
@@ -255,21 +289,46 @@ func printListTable(w io.Writer, items []api.ApprovalRequestView, statusFilter, 
 		fmt.Fprintln(w, emptyListMessage(statusFilter, workRef, offset))
 		return
 	}
-	fmt.Fprintf(w, "%-36s %-9s %-11s %-23s %-24s %-32s %-20s %s\n",
-		"ID", "STATUS", "RUN", "APPROVE", "CONNECTOR", "OP", "PRINCIPAL", "CREATED")
+	fmt.Fprintf(w, "%-36s %-9s %-11s %-23s %-24s %-32s %-20s %-24s %-8s %s\n",
+		"ID", "STATUS", "RUN", "APPROVE", "CONNECTOR", "OP", "PRINCIPAL", "WORK-REF", "SESSION", "CREATED")
 	for _, e := range items {
-		fmt.Fprintf(w, "%-36s %-9s %-11s %-23s %-24s %-32s %-20s %s\n",
+		fmt.Fprintf(w, "%-36s %-9s %-11s %-23s %-24s %-32s %-20s %-24s %-8s %s\n",
 			e.Id.String(),
-			string(e.Status),
-			runStateLabel(e.ResultState),
-			approveRightLabel(e.MayApprove, e.MayApproveReason),
-			truncate(e.ConnectorId, 24),
-			truncate(e.OpId, 32),
-			truncate(principalScanLabel(e.PrincipalSub, e.PrincipalName), 20),
-			e.CreatedAt,
+			output.SafeText(string(e.Status)),
+			output.SafeText(runStateLabel(e.ResultState)),
+			output.SafeText(approveRightLabel(e.MayApprove, e.MayApproveReason)),
+			truncate(output.SafeText(e.ConnectorId), 24),
+			truncate(output.SafeText(e.OpId), 32),
+			truncate(requesterScanLabel(e.PrincipalSub, e.PrincipalName, e.PrincipalKind), 20),
+			truncate(dashIfEmpty(output.SafeText(derefString(e.WorkRef))), 24),
+			sessionLabel(e.AgentSessionId),
+			output.SafeText(e.CreatedAt),
 		)
 	}
 	fmt.Fprintf(w, "\nShowing %d.\n", len(items))
+}
+
+// sessionLabel returns the first 8 characters of the session id, or "-"
+// when the request has none.
+func sessionLabel(id *uuid.UUID) string {
+	if id == nil {
+		return "-"
+	}
+	return id.String()[:8]
+}
+
+func dashIfEmpty(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+func derefString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 // emptyListMessage says which state filter, change ticket and offset

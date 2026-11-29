@@ -110,13 +110,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Document
 from meho_backplane.retrieval.embedding import get_embedding_service
+from meho_backplane.retrieval.time_window import TimeWindow
+from meho_backplane.settings import get_settings
 
 __all__ = [
+    "ANY_WORD_MAX_WORDS",
     "CANDIDATE_LIMIT",
     "RRF_K",
     "MemoryEligibility",
     "RetrievalFacets",
     "RetrievalHit",
+    "every_word_match_exists",
     "list_retrieval_facets",
     "retrieve",
 ]
@@ -158,6 +162,12 @@ RRF_K: int = 60
 #: Initiative body -- wide enough to catch the documents one signal
 #: missed, narrow enough to keep the fusion loop O(N) where N <= 100.
 CANDIDATE_LIMIT: int = 50
+
+#: The any-word search of the knowledge search (``KB_SEARCH_PLAIN_SENTENCES``,
+#: #6784) uses only the first this many different words of the question
+#: (after stop words are dropped and words are stemmed). Each OR word adds
+#: matching rows and rank work, so a long question would get slow.
+ANY_WORD_MAX_WORDS: int = 32
 
 
 class RetrievalHit(BaseModel):
@@ -246,6 +256,9 @@ async def retrieve(
     metadata_filters: dict[str, Any] | None = None,
     principal_sub: str | None = None,
     memory_eligibility: MemoryEligibility | None = None,
+    all_principals: bool = False,
+    time_window: TimeWindow | None = None,
+    any_word: bool | None = None,
 ) -> list[RetrievalHit]:
     """Hybrid BM25 + cosine retrieval with RRF fusion. Tenant-scoped.
 
@@ -299,8 +312,9 @@ async def retrieve(
         -- the predicate is ANDed in unconditionally, so a client value
         can only narrow, never widen, the visible set. Tenant-broadcast
         kinds and non-memory sources are unaffected. ``None`` (default)
-        disables it for callers that scope by ``user_sub`` themselves or
-        query non-principal sources.
+        is allowed only when no Memory row can be a candidate (a
+        ``source`` other than ``"memory"``), when *memory_eligibility* is
+        set, or when *all_principals* is ``True``.
     memory_eligibility
         The Memory service's typed eligibility for this caller (#3741).
         When set, ``source='memory'`` candidates are limited to its
@@ -310,6 +324,27 @@ async def retrieve(
         *tenant_id*, and *principal_sub* must be ``None`` or the same
         value; a mismatch raises :class:`ValueError`. Memory expiry is
         always enforced in SQL, even when this is ``None``.
+    all_principals
+        Say on purpose that a Memory search may rank the user memories of
+        every principal in the tenant. Default ``False``: a call whose
+        ``source`` is ``"memory"`` or ``None`` (so Memory rows can be
+        candidates) with neither *principal_sub* nor *memory_eligibility*
+        raises :class:`ValueError`, so no caller can drop the
+        per-principal rule by leaving the argument out.
+    time_window
+        Optional :class:`~meho_backplane.retrieval.time_window.TimeWindow`
+        (#5726): limits on the header's ``confirmed_at`` and on the row's
+        ``updated_at``, checked in both candidate SQL statements before
+        their ``LIMIT`` (:data:`_TIME_WINDOW_PREDICATE_SQL`). ``None`` or
+        an empty window checks nothing.
+    any_word
+        Only for ``source="kb"`` and only with the
+        ``KB_SEARCH_PLAIN_SENTENCES`` switch on (#6784). ``None`` (default):
+        this call decides alone: any word is used only when the every-word
+        search of this call finds no row. ``True``: use the any-word search
+        at once. ``False``: never use it. A search that joins several
+        tenants decides once for all of them with
+        :func:`meho_backplane.kb.service.kb_any_word` and passes the answer.
 
     Returns
     -------
@@ -324,8 +359,12 @@ async def retrieve(
       v0.2). The cost is one fastembed forward-pass plus two SQL
       round-trips against the indexed table.
     * BM25 filter uses ``@@`` against ``to_tsvector('english',
-      body)`` -- documents without ANY query term match are
-      excluded from the BM25 candidate set entirely. The cosine
+      body)`` -- documents that do not hold EVERY query word
+      (``plainto_tsquery`` joins the words with AND) are
+      excluded from the BM25 candidate set entirely. Only with the
+      ``KB_SEARCH_PLAIN_SENTENCES`` switch on, for ``source="kb"``, and
+      only when that finds no row, a second BM25 pass keeps documents that
+      hold ANY query word. The cosine
       side has no such filter; it always returns up to
       :data:`CANDIDATE_LIMIT` rows ranked by distance.
     * A document appearing in only one signal's candidate set still
@@ -359,6 +398,7 @@ async def retrieve(
     """
     if limit < 0:
         raise ValueError(f"limit must be >= 0; got {limit}")
+    _require_memory_principal(source, principal_sub, memory_eligibility, all_principals)
     if limit == 0:
         return []
     # Empty-dict early-normalise: ``@> '{}'::jsonb`` matches every row,
@@ -380,6 +420,8 @@ async def retrieve(
             metadata_filters,
             principal_sub,
             memory_kinds,
+            time_window,
+            any_word,
         )
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as owned_session:
@@ -393,6 +435,65 @@ async def retrieve(
             metadata_filters,
             principal_sub,
             memory_kinds,
+            time_window,
+            any_word,
+        )
+
+
+async def every_word_match_exists(
+    tenant_id: uuid.UUID,
+    query: str,
+    *,
+    kind: str | None,
+    metadata_filters: dict[str, Any] | None,
+    time_window: TimeWindow | None = None,
+    principal_sub: str | None = None,
+) -> bool:
+    """Say whether a knowledge passage of *tenant_id* holds every word of *query*.
+
+    Runs the every-word search only, with the same filters as
+    ``retrieve(source="kb", ...)``. Used by
+    :func:`meho_backplane.kb.service.kb_any_word` (#6784) to decide once
+    for a search over several tenants. No embedding is computed.
+    """
+    if metadata_filters is not None and not metadata_filters:
+        metadata_filters = None
+    filters_json = (
+        json.dumps(metadata_filters, sort_keys=True) if metadata_filters is not None else None
+    )
+    async with get_sessionmaker()() as session:
+        rows = await _bm25_candidates(
+            session,
+            tenant_id,
+            query,
+            "kb",
+            kind,
+            filters_json,
+            principal_sub,
+            None,
+            time_window=time_window,
+        )
+    return bool(rows)
+
+
+def _require_memory_principal(
+    source: str | None,
+    principal_sub: str | None,
+    memory_eligibility: MemoryEligibility | None,
+    all_principals: bool,
+) -> None:
+    """Refuse a Memory search that names no principal, unless the caller asks for all.
+
+    Memory rows are candidates when *source* is ``"memory"`` or ``None``.
+    Such a call must carry *principal_sub* or *memory_eligibility* (the
+    per-principal rule on user memories), or set *all_principals*.
+    """
+    if source not in (None, _MEMORY_SOURCE) or all_principals:
+        return
+    if principal_sub is None and memory_eligibility is None:
+        raise ValueError(
+            "a memory search needs principal_sub or memory_eligibility; "
+            "pass all_principals=True to rank every principal's memories"
         )
 
 
@@ -426,6 +527,8 @@ async def _retrieve_in_session(
     metadata_filters: dict[str, Any] | None,
     principal_sub: str | None,
     memory_kinds: list[str] | None,
+    time_window: TimeWindow | None = None,
+    any_word: bool | None = None,
 ) -> list[RetrievalHit]:
     """Inner implementation -- runs the two candidate queries + RRF fusion.
 
@@ -452,9 +555,44 @@ async def _retrieve_in_session(
         json.dumps(metadata_filters, sort_keys=True) if metadata_filters is not None else None
     )
 
+    # Switch KB_SEARCH_PLAIN_SENTENCES (#6784), knowledge search only.
+    # ``any_word=True``: the caller decided for a search over several
+    # tenants, use any word at once. ``None``: this call decides alone, any
+    # word only when its every-word search finds no row. ``False`` or any
+    # other source: the every-word search only, as always.
+    use_any_word = any_word is True and source == "kb" and get_settings().kb_search_plain_sentences
     bm25_rows = await _bm25_candidates(
-        session, tenant_id, query, source, kind, metadata_filters_json, principal_sub, memory_kinds
+        session,
+        tenant_id,
+        query,
+        source,
+        kind,
+        metadata_filters_json,
+        principal_sub,
+        memory_kinds,
+        time_window=time_window,
+        # The first search passes no new argument unless it is the any-word one.
+        **({"any_word": True} if use_any_word else {}),
     )
+    if (
+        not bm25_rows
+        and not use_any_word
+        and any_word is None
+        and source == "kb"
+        and get_settings().kb_search_plain_sentences
+    ):
+        bm25_rows = await _bm25_candidates(
+            session,
+            tenant_id,
+            query,
+            source,
+            kind,
+            metadata_filters_json,
+            principal_sub,
+            memory_kinds,
+            time_window=time_window,
+            any_word=True,
+        )
     cosine_rows = await _cosine_candidates(
         session,
         tenant_id,
@@ -464,6 +602,7 @@ async def _retrieve_in_session(
         metadata_filters_json,
         principal_sub,
         memory_kinds,
+        time_window=time_window,
     )
     if memory_kinds is not None and source in (None, _MEMORY_SOURCE):
         await _log_unreadable_memory_expiry(session, tenant_id, principal_sub, memory_kinds)
@@ -645,15 +784,73 @@ _KB_PASSAGE_MAPPING_SQL: str = """
         )
       )"""
 
+#: Time window predicate (#5726), inlined verbatim into both candidate
+#: queries so it runs before each signal's ``LIMIT``, like the predicates
+#: above. See :class:`~meho_backplane.retrieval.time_window.TimeWindow`.
+#:
+#: * ``updated_at`` is the row column: the time of the last write.
+#: * ``confirmed_at`` is the lesson header date in the metadata. It is
+#:   read with the same guards as the Memory expiry: the ISO 8601 shape
+#:   regex, then ``pg_input_is_valid``, so a malformed value cannot abort
+#:   the query. A missing or unreadable value gives ``NULL``, so the row
+#:   never matches a confirmed limit. A value without an offset is read
+#:   as UTC.
+#:
+#: Every bind ``NULL`` (no window) makes each arm true. Both ends are
+#: inclusive. Pinned to both statements by :func:`_assert_predicate_inlined`.
+_TIME_WINDOW_PREDICATE_SQL: str = r"""
+      AND (
+        CAST(:updated_after AS timestamptz) IS NULL
+        OR updated_at >= CAST(:updated_after AS timestamptz)
+      )
+      AND (
+        CAST(:updated_before AS timestamptz) IS NULL
+        OR updated_at <= CAST(:updated_before AS timestamptz)
+      )
+      AND (
+        (CAST(:confirmed_after AS timestamptz) IS NULL
+         AND CAST(:confirmed_before AS timestamptz) IS NULL)
+        OR CASE
+          WHEN metadata ->> 'confirmed_at' IS NULL THEN NULL
+          WHEN metadata ->> 'confirmed_at'
+               !~ '^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d([.]\d{1,6})?)?(Z|[+-]\d\d(:?\d\d)?)?$'
+            THEN NULL
+          WHEN NOT pg_input_is_valid(metadata ->> 'confirmed_at', 'timestamptz') THEN NULL
+          WHEN metadata ->> 'confirmed_at' ~ '(Z|[+-]\d\d(:?\d\d)?)$'
+            THEN CAST(metadata ->> 'confirmed_at' AS timestamptz)
+          ELSE CAST(metadata ->> 'confirmed_at' AS timestamp) AT TIME ZONE 'UTC'
+        END BETWEEN COALESCE(CAST(:confirmed_after AS timestamptz), '-infinity')
+                AND COALESCE(CAST(:confirmed_before AS timestamptz), 'infinity')
+      )"""
+
 # BM25 candidate query. Fully-literal ``text("...")`` (no f-string) so the
 # ``avoid-sqlalchemy-text`` SAST rule stays clean; the per-principal
 # predicate is inlined verbatim from :data:`_PRINCIPAL_PREDICATE_SQL` and
 # pinned to it at module load by :func:`_assert_predicate_inlined`.
+# ``:any_word`` picks the query form (#6784). False: ``plainto_tsquery`` (every
+# word, as always). True: the first :data:`ANY_WORD_MAX_WORDS` different
+# words of that query, in question order, joined by OR. More OR words make
+# the search slow: many rows match and ``ts_rank_cd`` scores each one
+# against every word. ``plainto_tsquery`` writes `` & `` only between words
+# and a word never holds a space, so the split changes no word. The user's
+# text stays a bound value; a query of stop words only gives an empty query
+# that matches nothing.
 _BM25_CANDIDATES_SQL = text(
     r"""
     SELECT id, ts_rank_cd(
         to_tsvector('english', body),
-        plainto_tsquery('english', :query)
+        CASE WHEN CAST(:any_word AS boolean)
+          THEN CAST(array_to_string(ARRAY(
+                 SELECT word
+                 FROM unnest(string_to_array(
+                   CAST(plainto_tsquery('english', :query) AS text), ' & '
+                 )) WITH ORDINALITY AS words(word, position)
+                 GROUP BY word
+                 ORDER BY min(position)
+                 LIMIT :any_word_max_words
+               ), ' | ') AS tsquery)
+          ELSE plainto_tsquery('english', :query)
+        END
     ) AS score
     FROM documents
     WHERE tenant_id = :tenant_id
@@ -681,6 +878,29 @@ _BM25_CANDIDATES_SQL = text(
       AND (CAST(:metadata_filters AS text) IS NULL
            OR metadata @> CAST(:metadata_filters AS jsonb))
       AND (
+        CAST(:updated_after AS timestamptz) IS NULL
+        OR updated_at >= CAST(:updated_after AS timestamptz)
+      )
+      AND (
+        CAST(:updated_before AS timestamptz) IS NULL
+        OR updated_at <= CAST(:updated_before AS timestamptz)
+      )
+      AND (
+        (CAST(:confirmed_after AS timestamptz) IS NULL
+         AND CAST(:confirmed_before AS timestamptz) IS NULL)
+        OR CASE
+          WHEN metadata ->> 'confirmed_at' IS NULL THEN NULL
+          WHEN metadata ->> 'confirmed_at'
+               !~ '^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d([.]\d{1,6})?)?(Z|[+-]\d\d(:?\d\d)?)?$'
+            THEN NULL
+          WHEN NOT pg_input_is_valid(metadata ->> 'confirmed_at', 'timestamptz') THEN NULL
+          WHEN metadata ->> 'confirmed_at' ~ '(Z|[+-]\d\d(:?\d\d)?)$'
+            THEN CAST(metadata ->> 'confirmed_at' AS timestamptz)
+          ELSE CAST(metadata ->> 'confirmed_at' AS timestamp) AT TIME ZONE 'UTC'
+        END BETWEEN COALESCE(CAST(:confirmed_after AS timestamptz), '-infinity')
+                AND COALESCE(CAST(:confirmed_before AS timestamptz), 'infinity')
+      )
+      AND (
         CAST(:principal_sub AS text) IS NULL
         OR source <> 'memory'
         OR kind NOT IN ('memory-user', 'memory-user-tenant', 'memory-user-target')
@@ -703,7 +923,18 @@ _BM25_CANDIDATES_SQL = text(
           END
         )
       )
-      AND to_tsvector('english', body) @@ plainto_tsquery('english', :query)
+      AND to_tsvector('english', body) @@ CASE WHEN CAST(:any_word AS boolean)
+          THEN CAST(array_to_string(ARRAY(
+                 SELECT word
+                 FROM unnest(string_to_array(
+                   CAST(plainto_tsquery('english', :query) AS text), ' & '
+                 )) WITH ORDINALITY AS words(word, position)
+                 GROUP BY word
+                 ORDER BY min(position)
+                 LIMIT :any_word_max_words
+               ), ' | ') AS tsquery)
+          ELSE plainto_tsquery('english', :query)
+        END
     ORDER BY score DESC
     LIMIT :limit
     """
@@ -739,6 +970,29 @@ _COSINE_CANDIDATES_SQL = text(
       )
       AND (CAST(:metadata_filters AS text) IS NULL
            OR metadata @> CAST(:metadata_filters AS jsonb))
+      AND (
+        CAST(:updated_after AS timestamptz) IS NULL
+        OR updated_at >= CAST(:updated_after AS timestamptz)
+      )
+      AND (
+        CAST(:updated_before AS timestamptz) IS NULL
+        OR updated_at <= CAST(:updated_before AS timestamptz)
+      )
+      AND (
+        (CAST(:confirmed_after AS timestamptz) IS NULL
+         AND CAST(:confirmed_before AS timestamptz) IS NULL)
+        OR CASE
+          WHEN metadata ->> 'confirmed_at' IS NULL THEN NULL
+          WHEN metadata ->> 'confirmed_at'
+               !~ '^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d([.]\d{1,6})?)?(Z|[+-]\d\d(:?\d\d)?)?$'
+            THEN NULL
+          WHEN NOT pg_input_is_valid(metadata ->> 'confirmed_at', 'timestamptz') THEN NULL
+          WHEN metadata ->> 'confirmed_at' ~ '(Z|[+-]\d\d(:?\d\d)?)$'
+            THEN CAST(metadata ->> 'confirmed_at' AS timestamptz)
+          ELSE CAST(metadata ->> 'confirmed_at' AS timestamp) AT TIME ZONE 'UTC'
+        END BETWEEN COALESCE(CAST(:confirmed_after AS timestamptz), '-infinity')
+                AND COALESCE(CAST(:confirmed_before AS timestamptz), 'infinity')
+      )
       AND (
         CAST(:principal_sub AS text) IS NULL
         OR source <> 'memory'
@@ -817,22 +1071,25 @@ def _assert_predicate_inlined() -> None:
     principal = " ".join(_PRINCIPAL_PREDICATE_SQL.split())
     eligibility = " ".join(_MEMORY_ELIGIBILITY_PREDICATE_SQL.split())
     kb_mapping = " ".join(_KB_PASSAGE_MAPPING_SQL.split())
+    time_window = " ".join(_TIME_WINDOW_PREDICATE_SQL.split())
     for name, statement in (
         ("_BM25_CANDIDATES_SQL", _BM25_CANDIDATES_SQL),
         ("_COSINE_CANDIDATES_SQL", _COSINE_CANDIDATES_SQL),
     ):
         haystack = " ".join(str(statement.text).split())
-        if principal not in haystack or eligibility not in haystack or kb_mapping not in haystack:
+        predicates = (principal, eligibility, kb_mapping, time_window)
+        if not all(predicate in haystack for predicate in predicates):
             raise AssertionError(
                 f"{name} no longer contains the per-principal, Memory "
-                "eligibility and KB passage predicates verbatim; they must "
-                "stay byte-equivalent to _PRINCIPAL_PREDICATE_SQL, "
-                "_MEMORY_ELIGIBILITY_PREDICATE_SQL and _KB_PASSAGE_MAPPING_SQL "
-                "(see retriever.py)."
+                "eligibility, KB passage and time window predicates verbatim; "
+                "they must stay byte-equivalent to _PRINCIPAL_PREDICATE_SQL, "
+                "_MEMORY_ELIGIBILITY_PREDICATE_SQL, _KB_PASSAGE_MAPPING_SQL "
+                "and _TIME_WINDOW_PREDICATE_SQL (see retriever.py)."
             )
     for name, sql in (
         ("_MEMORY_ELIGIBILITY_PREDICATE_SQL", _MEMORY_ELIGIBILITY_PREDICATE_SQL),
         ("_UNREADABLE_EXPIRY_COUNT_SQL", str(_UNREADABLE_EXPIRY_COUNT_SQL.text)),
+        ("_TIME_WINDOW_PREDICATE_SQL", _TIME_WINDOW_PREDICATE_SQL),
     ):
         if _MEMORY_EXPIRY_SHAPE_SQL not in sql:
             raise AssertionError(f"{name} no longer contains _MEMORY_EXPIRY_SHAPE_SQL verbatim.")
@@ -850,11 +1107,16 @@ async def _bm25_candidates(
     metadata_filters_json: str | None,
     principal_sub: str | None,
     memory_kinds: list[str] | None = None,
+    *,
+    time_window: TimeWindow | None = None,
+    any_word: bool = False,
 ) -> Sequence[Any]:
     """Top :data:`CANDIDATE_LIMIT` BM25 candidates by ``ts_rank_cd``.
 
-    Returns rows whose body contains at least one query term (the
-    ``@@`` filter), ranked descending. The ``CAST(:source AS text) IS
+    Returns rows whose body contains every query term (the ``@@``
+    filter), ranked descending. With ``any_word=True`` (only the
+    ``KB_SEARCH_PLAIN_SENTENCES`` fallback) a row needs any one of the
+    first :data:`ANY_WORD_MAX_WORDS` different query terms. The ``CAST(:source AS text) IS
     NULL OR ...`` pattern lets us bind a single SQL string for every
     filter combination; the asyncpg driver short-circuits the OR
     cleanly. The metadata-filter predicate uses the same null-or-match
@@ -880,6 +1142,9 @@ async def _bm25_candidates(
             "principal_sub": principal_sub,
             "memory_kinds": memory_kinds,
             "limit": CANDIDATE_LIMIT,
+            "any_word": any_word,
+            "any_word_max_words": ANY_WORD_MAX_WORDS,
+            **_time_window_binds(time_window),
         },
     )
     return result.all()
@@ -894,6 +1159,8 @@ async def _cosine_candidates(
     metadata_filters_json: str | None,
     principal_sub: str | None,
     memory_kinds: list[str] | None = None,
+    *,
+    time_window: TimeWindow | None = None,
 ) -> Sequence[Any]:
     """Top :data:`CANDIDATE_LIMIT` cosine candidates by pgvector distance.
 
@@ -921,9 +1188,15 @@ async def _cosine_candidates(
             "principal_sub": principal_sub,
             "memory_kinds": memory_kinds,
             "limit": CANDIDATE_LIMIT,
+            **_time_window_binds(time_window),
         },
     )
     return result.all()
+
+
+def _time_window_binds(time_window: TimeWindow | None) -> dict[str, datetime | None]:
+    """Return the four time window binds; every one ``None`` when there is no window."""
+    return (time_window or TimeWindow()).binds()
 
 
 async def _log_unreadable_memory_expiry(

@@ -52,7 +52,14 @@ from meho_backplane.api.v1._freetext_filter import (
     resolve_free_text_filter,
 )
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.auth.rbac import require_role
+from meho_backplane.auth.rbac import require_operator_for_call, require_role
+from meho_backplane.no_store import answer_scope, set_no_store
+from meho_backplane.operation_picks.recorder import (
+    recorded_background_call,
+    recorded_call,
+    recorded_search,
+)
+from meho_backplane.operations._secret_values import REVEAL_NOT_IN_BACKGROUND, asks_reveal
 from meho_backplane.operations.caller_gone import watch_caller
 from meho_backplane.operations.governed_subops import GovernedSubopsResponse
 from meho_backplane.operations.meta_tools import (
@@ -69,7 +76,10 @@ from meho_backplane.operations.meta_tools import (
     preview_operation,
     search_operations,
 )
-from meho_backplane.operations.operation_run_service import get_operation_run_service
+from meho_backplane.operations.operation_run_service import (
+    DispatchWrapper,
+    get_operation_run_service,
+)
 from meho_backplane.operations.result_query import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
@@ -120,6 +130,10 @@ router = APIRouter(prefix="/api/v1/operations", tags=["operations"])
 #: :mod:`meho_backplane.api.v1.targets` and
 #: :mod:`meho_backplane.api.v1.retrieve`.
 _require_operator = Depends(require_role(TenantRole.OPERATOR))
+#: For the ``POST`` routes that only read (a preview, a result read).
+_require_operator_read = Depends(require_role(TenantRole.OPERATOR, reads_only=True))
+#: For the general call route: a Reader's answer depends on the operation.
+_require_operator_for_call = Depends(require_operator_for_call)
 _require_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
 
 
@@ -151,6 +165,14 @@ def connector_not_ingested_404(exc: ConnectorNotIngestedError) -> HTTPException:
     )
 
 
+#: The ``include_raw`` query parameter of ``/groups`` and ``/search`` (#4712).
+_INCLUDE_RAW_DESCRIPTION = (
+    "Also show raw operations made from the vendor API description. Used only "
+    "while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is "
+    "typed and multi-step operations only, and the answer has `raw_operations`."
+)
+
+
 @router.get("/groups")
 async def get_groups(
     connector_id: str = Query(
@@ -179,6 +201,17 @@ async def get_groups(
             "(G0.18-T5 #1358)."
         ),
     ),
+    include_raw: bool = Query(default=False, description=_INCLUDE_RAW_DESCRIPTION),
+    group: str | None = Query(
+        default=None,
+        max_length=256,
+        description=(
+            "A `group_key`: list only this group. Used only while the "
+            "backplane switch `GROUP_LISTING_OPERATIONS` is on; then each "
+            "group also lists its typed and multi-step `operations`, and an "
+            "answer ends early (with `next_cursor`) to stay under 12 KB."
+        ),
+    ),
     operator: Operator = _require_operator,
 ) -> dict[str, Any]:
     """List enabled operation groups for *connector_id*.
@@ -202,7 +235,13 @@ async def get_groups(
     try:
         return await list_operation_groups(
             operator,
-            {"connector_id": connector_id, "limit": limit, "cursor": cursor},
+            {
+                "connector_id": connector_id,
+                "limit": limit,
+                "cursor": cursor,
+                "include_raw": include_raw,
+                "group": group,
+            },
         )
     except ConnectorNotIngestedError as exc:
         raise connector_not_ingested_404(exc) from exc
@@ -249,6 +288,7 @@ async def get_search(
             "tenant_admin caller; ignored for everyone else."
         ),
     ),
+    include_raw: bool = Query(default=False, description=_INCLUDE_RAW_DESCRIPTION),
     operator: Operator = _require_operator,
 ) -> dict[str, Any]:
     """Hybrid BM25 + cosine RRF over ``endpoint_descriptor`` rows.
@@ -287,16 +327,20 @@ async def get_search(
                 "('query' is the deprecated alias)."
             ),
         )
+    arguments: dict[str, Any] = {
+        "connector_id": connector_id,
+        "query": search_query,
+        "group": group,
+        "limit": limit,
+        "include_scores": include_scores,
+        "include_raw": include_raw,
+    }
     try:
-        return await search_operations(
+        return await recorded_search(
             operator,
-            {
-                "connector_id": connector_id,
-                "query": search_query,
-                "group": group,
-                "limit": limit,
-                "include_scores": include_scores,
-            },
+            arguments,
+            transport="rest",
+            run=lambda: search_operations(operator, arguments),
         )
     except ConnectorNotIngestedError as exc:
         raise connector_not_ingested_404(exc) from exc
@@ -306,8 +350,14 @@ async def get_search(
 
 async def _exact_op_search(operator: Operator, connector_id: str, op_id: str) -> dict[str, Any]:
     """Run ``search_operations`` in exact-op mode and map its errors to ``404``."""
+    arguments = {"connector_id": connector_id, "op_id": op_id}
     try:
-        return await search_operations(operator, {"connector_id": connector_id, "op_id": op_id})
+        return await recorded_search(
+            operator,
+            arguments,
+            transport="rest",
+            run=lambda: search_operations(operator, arguments),
+        )
     except ConnectorNotIngestedError as exc:
         raise connector_not_ingested_404(exc) from exc
     except UnknownConnectorError as exc:
@@ -324,7 +374,7 @@ async def post_call(
     body: CallOperationBody,
     request: Request,
     response: Response,
-    operator: Operator = _require_operator,
+    operator: Operator = _require_operator_for_call,
 ) -> dict[str, Any]:
     """Invoke :func:`~meho_backplane.operations.dispatch` for an op id.
 
@@ -361,18 +411,49 @@ async def post_call(
     Caller gone (#3696): on the synchronous path a client that disconnects
     does not stop the operation. It runs to the end, and its audit row
     carries ``payload.caller_gone_at``. Use ``async: true`` for long work.
+
+    Revealed values (#6273): when the answer carries values a person asked
+    to see (``reveal_secret: true``), it says ``Cache-Control: no-store``
+    and ``Pragma: no-cache`` (:mod:`meho_backplane.no_store`). Other
+    answers keep their usual headers. A reveal call cannot run in the
+    background: ``reveal_secret: true`` with ``async: true`` is refused as
+    bad input (``error_code="reveal_secret_with_async"``). It runs at once,
+    or through an approval.
     """
     # Drop the transport-only ``async_`` control before it reaches the
     # dispatch arguments (``call_operation`` reads connector_id / op_id /
     # target / params / work_ref; ``async`` is a MEHO submit control, not
     # an op param).
     arguments = body.model_dump(exclude={"async_"})
+    if body.async_ and asks_reveal(body.params):
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"message": REVEAL_NOT_IN_BACKGROUND, "error_code": "reveal_secret_with_async"},
+        )
     if body.async_:
-        run_id = await get_operation_run_service().submit_call(operator, arguments)
+
+        async def _submit(wrap: DispatchWrapper | None) -> dict[str, Any]:
+            run_id = await get_operation_run_service().submit_call(operator, arguments, wrap=wrap)
+            return {"run_id": str(run_id), "status": "pending", "async": True}
+
+        answer = await recorded_background_call(
+            operator, arguments, transport="rest", submit=_submit
+        )
         response.status_code = http_status.HTTP_202_ACCEPTED
-        return {"run_id": str(run_id), "status": "pending", "async": True}
-    async with watch_caller(request.receive):
-        return await call_operation(operator, arguments)
+        return answer
+    # #6273: a person's ``reveal_secret: true`` answer carries the values,
+    # so no browser or proxy may keep it.
+    with answer_scope() as mark:
+        async with watch_caller(request.receive):
+            answer = await recorded_call(
+                operator,
+                arguments,
+                transport="rest",
+                run=lambda: call_operation(operator, arguments),
+            )
+    if mark.holds_secret:
+        set_no_store(response)
+    return answer
 
 
 class ResultQueryBody(BaseModel):
@@ -446,7 +527,7 @@ class ResultQueryBody(BaseModel):
 @router.post("/result-query")
 async def post_result_query(
     body: ResultQueryBody,
-    operator: Operator = _require_operator,
+    operator: Operator = _require_operator_read,
 ) -> dict[str, Any]:
     """Read a ``[offset : offset+limit]`` window of a JSONFlux result handle.
 
@@ -579,7 +660,7 @@ async def _run_result_query_body(
 @router.post("/preview", response_model_exclude_unset=True)
 async def post_preview(
     body: PreviewOperationBody,
-    operator: Operator = _require_operator,
+    operator: Operator = _require_operator_read,
 ) -> PreviewOperationResponse:
     """Resolve an op + params to the literal would-be HTTP request, without sending.
 

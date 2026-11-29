@@ -15,10 +15,16 @@ referenced — never re-typed), and the operator reads them off a discovery
 surface (``GET /api/v1/operations/governed-subops``).
 
 It is deliberately connector-agnostic — it knows nothing about vmware; it
-only holds op-id → child-op-id tuples a connector declared. Two parts:
+only holds op-id → child-op-id tuples a connector declared. Three parts:
 
 * :func:`register_governed_subops` — the declaration seam a connector calls
   once per composite at registration time, passing its manifest tuple.
+* :func:`declare_no_governed_subops` — the declaration of a composite
+  that makes its change without a step that MEHO checks on its own. With
+  :func:`composites_without_declared_steps`, a CI check makes sure every
+  composite that changes something declares its steps one way or the
+  other (#6285): the up-front step check of an agent call
+  (:mod:`~meho_backplane.operations._preview_steps`) reads this list.
 * :func:`classify_subop_grantability` — the per-child grantability verdict.
   It single-sources the delete-shaped classification through
   :mod:`meho_backplane.operations.service_grants` (the same rule
@@ -31,6 +37,7 @@ only holds op-id → child-op-id tuples a connector declared. Two parts:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Final, NamedTuple
 from uuid import UUID
 
@@ -44,10 +51,13 @@ __all__ = [
     "SubopGrantability",
     "build_governed_subops_response",
     "classify_subop_grantability",
+    "composites_without_declared_steps",
+    "declare_no_governed_subops",
     "governed_subops_for",
     "register_governed_subops",
     "registered_governed_subop_surfaces",
     "reset_governed_subop_registry",
+    "steps_declared",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -132,6 +142,48 @@ def reset_governed_subop_registry() -> None:
     _REGISTRY.clear()
 
 
+#: Composites that declared they have no step MEHO checks on its own.
+#: Filled at connector import. Not cleared by
+#: :func:`reset_governed_subop_registry`: it is fixed by the code, and a
+#: test that clears the step lists must not lose it.
+_NO_STEPS: Final[set[str]] = set()
+
+
+def declare_no_governed_subops(composite_op_ids: Iterable[str]) -> None:
+    """Declare composites that make their change without a checked step.
+
+    Such a composite does its work in calls on the connector's own
+    session and never calls
+    :func:`~meho_backplane.operations.composite.enforce_subop_policy`.
+    MEHO checks policy once, for the whole call, so there is no step that
+    can be refused half-way. Safe to call twice.
+    """
+    _NO_STEPS.update(composite_op_ids)
+
+
+def composites_without_declared_steps(composite_op_ids: Iterable[str]) -> list[str]:
+    """Return the composites in *composite_op_ids* that declared no steps, sorted.
+
+    A composite declares its steps with :func:`register_governed_subops`,
+    or declares that it has none with :func:`declare_no_governed_subops`.
+    The CI check passes the composites that change something.
+    """
+    return sorted(
+        op_id
+        for op_id in set(composite_op_ids)
+        if op_id not in _REGISTRY and op_id not in _NO_STEPS
+    )
+
+
+def steps_declared(composite_op_id: str) -> bool:
+    """Say whether *composite_op_id* declared its steps, or declared it has none.
+
+    The up-front step check of an agent call refuses a multi-step
+    operation that changes something and declared neither (#6298).
+    """
+    return composite_op_id in _REGISTRY or composite_op_id in _NO_STEPS
+
+
 def classify_subop_grantability(op_id: str) -> SubopGrantability:
     """Return whether *op_id* is grantable, and why not when it is not.
 
@@ -142,14 +194,30 @@ def classify_subop_grantability(op_id: str) -> SubopGrantability:
     identically to how it would be refused at grant-create time. Op-id only
     here (no descriptor lookup): a configured pattern or a vendor delete
     action name such as ``POST:/VirtualMachine/{moId}/Destroy_Task`` (#4632).
+    A child that reads, writes or makes a credential is never grantable
+    either (:func:`~meho_backplane.operations.service_grants.credential_grant_reason`,
+    by op id: a step has no stored row). The one exception is in sandbox
+    mode, for a child a connector marked with
+    :func:`~meho_backplane.op_classes.declare_sandbox_delete_grant`: a
+    delete grant covers it, so it is grantable there.
     The caller layers a best-effort descriptor ``safety_level`` on top. On
     an instance in sandbox mode (#4622) a delete-shaped child is grantable
     (with a delete grant, made in the web console), so it is not flagged.
     """
-    from meho_backplane.operations.service_grants import delete_shaped_refusal_reason
+    from meho_backplane.operations.service_grants import (
+        _sandbox_delete_exception,
+        credential_grant_reason,
+        delete_shaped_refusal_reason,
+    )
     from meho_backplane.sandbox_mode import sandbox_mode_active
     from meho_backplane.settings import get_settings
 
+    credential = credential_grant_reason(op_id)
+    if credential is not None:
+        if _sandbox_delete_exception(op_id, None, None):
+            # A delete grant, made in the web console, covers this step.
+            return SubopGrantability(op_id=op_id, grantable=True, ungrantable_reason=None)
+        return SubopGrantability(op_id=op_id, grantable=False, ungrantable_reason=credential)
     reason = delete_shaped_refusal_reason(
         op_id, get_settings().service_grant_delete_shaped_patterns
     )

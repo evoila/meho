@@ -1,4 +1,4 @@
-# Connector: mongodb (MongoDB 5–8, read-only)
+# Connector: mongodb (MongoDB 7–8, read-only)
 
 ## Overview
 
@@ -36,7 +36,7 @@ supported client directly and pulls **no separate `motor` dependency**.
 
 - **`MongoDbConnector`** (`connector.py`) — `Connector` subclass. Class
   attributes: `product="mongodb"`, `version="7"`, `impl_id="mongodb-wire"`,
-  `supported_version_range=">=5,<9"`, `priority=1` (outranks a
+  `supported_version_range=">=7,<9"`, `priority=1` (outranks a
   `GenericRestConnector` auto-shim). Owns the connect/close lifecycle
   (`_client` async context manager), `fingerprint`, `probe`, the nine op
   handlers, `register_operations`, and the `execute` dispatcher shim.
@@ -115,6 +115,27 @@ op wired to a command off the allowlist fails closed.
   target reached without an authenticated operator (the operator-less `execute`
   shim / `probe`) fails closed inside the loader.
 
+### Address check at connect time
+
+`connect_client` hands the dial to `connect_checked`
+(`connectors/_shared/dial_guard.py`). It checks the target address again
+with the same rules and allowlist as when the target is saved:
+
+- A host name is looked up once. The client gets one checked IP address.
+  When that address does not answer (`ConnectionFailure`), MEHO builds a
+  client for the next checked address. The client is pinged once to find
+  out.
+- A host name that does not resolve is refused, unless the exact name is
+  on the allowlist.
+- A target takes one host. A connection string or a list of hosts in
+  `target.host` is refused.
+- `directConnection=True` keeps the client on that one node. The driver
+  does not add replica-set members that the server reports.
+
+A refusal is a `ValueError`, so it shows as a normal connector error.
+`probe` and `fingerprint` report it with the reason `auth_failed`, the same
+reason as a credential error.
+
 ### Fingerprint / probe
 
 `fingerprint()` reads `buildInfo` (version, gitVersion, edition), `hello`
@@ -146,6 +167,8 @@ replication lag, and treats the standalone code-76 (`NoReplicationEnabled`) as
   (`AsyncMongoClient`) + BSON types. Native async replaces Motor (deprecated).
 - `_shared/vault_creds.py` — `load_basic_credentials` for the optional
   operator-context credential read.
+- `_shared/dial_guard.py` — `connect_checked` for the connect-time address
+  check.
 - `operations/typed_register.py` — `register_typed_operation` and the registrar
   queue.
 - `operations.dispatch` — the `execute` shim delegates to it.
@@ -196,3 +219,14 @@ replication lag, and treats the standalone code-76 (`NoReplicationEnabled`) as
 - Sibling wire-protocol connector: `docs/codebase/connectors-postgres.md`.
 - Task #2237; Initiative #2228 (data-tier + hypervisor connector coverage);
   reuses the DB-connector shape from postgres (#2236).
+
+## Supported versions
+
+The range is `>=7,<9`: the MongoDB releases the vendor still supports.
+CI runs the container tests on MongoDB 7 and 8
+(`backend/tests/integration/test_connectors_mongodb_container.py`). MongoDB 9
+stays outside the range until a CI run on 9 is green. A target detected as
+MongoDB 5 or 6 is not picked; the error names the range.
+`strict_version_range = True` makes the fallback registration `("mongodb",
+"", "")` check the range too. It still serves a target whose version is not
+known yet, and a probe still finds the connector.

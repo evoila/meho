@@ -58,6 +58,43 @@ was closed as not planned).
    error after streaming began is one `event: feed_error` frame. A
    heartbeat comment follows 30 seconds without output.
 
+   **A stream ends when its login ends.** `/api/v1/feed` ends the
+   stream at the token's `exp` plus the JWT leeway, and after
+   `FEED_STREAM_MAX_SECONDS` (default 3600) at the latest. At this end
+   the stream stops waiting for an archive read that is still running:
+   a slow Valkey call is cancelled, and a read error after the end
+   sends no `feed_error` frame. A database read is not stopped in the
+   middle of a statement at this end: each archive read runs in its own
+   task with its own session (`broadcast/read_to_end.py`), ends there
+   and closes its session. A cancel in the middle of a statement is not
+   safe on SQLite: the connection keeps its lock, and the next write
+   fails with "database is locked". A read whose caller stopped waiting
+   (the stream ended, the client left, or the console history page,
+   the MCP tenant feed or the MCP watch tool was cancelled) runs on for
+   at most 30 seconds (`LEFT_READ_LIMIT_SECONDS`). After that it is
+   stopped in steps, each with a wait of at most 5 seconds
+   (`STOP_WAIT_SECONDS`): first the running statement is interrupted
+   in the SQLite driver, so the read ends with a database error and
+   cleans up normally; then the read task is cancelled (this is what
+   stops a PostgreSQL read); last, the connection is closed at once,
+   without waiting for the read. So the stop always ends within about
+   10 seconds. A stopped read's database connection is closed, not
+   given back to the pool. MEHO logs `broadcast_archive_read_left` when
+   a read is left, and `broadcast_archive_read_left_ended` or
+   `broadcast_archive_read_stopped` (with `read_ended`: did the read
+   end, or was only its connection closed) when it ends or is stopped. The
+   lines carry no announcement content. The stream never holds a
+   database session while it waits: each archive read opens a short
+   session and closes it before the wait.
+   `/ui/broadcast/stream` checks its session again (the same check as
+   `require_ui_operator`) at most every
+   `UI_SESSION_READ_REVALIDATION_SECONDS`, before a frame, a heartbeat
+   or a wait; a signed-out, revoked or expired session, or a lost
+   role, ends it. The client reconnects with a fresh login and
+   `Last-Event-Id`, so it misses no announcement: `meho status --watch`
+   and `meho broadcast watch` renew the token once on a 401, and the
+   browser's `EventSource` reconnects by itself.
+
    **Row identifier semantics.** Every reader returns `event_id` (the
    announcement's UUID, equal to the `agent_announcement` row's PK).
    Readers de-duplicate by `event_id`.
@@ -65,7 +102,8 @@ was closed as not planned).
    **Read-side `filter`.** `op_class` / `principal` / `target` /
    `actor_sub` / `work_ref`, plus `active_only` on recent/watch.
    `op_class` and `actor_sub` are operation filters, so no announcement
-   matches them; the filter vocabulary is retired in #3762.
+   matches them (see *People read, agents publish*). `active_only` keeps
+   only steps that keep their claim active (#3762).
 
 **What moved off Broadcast (#3758).**
 
@@ -83,8 +121,8 @@ was closed as not planned).
   card shows when it was updated. Both need the `operator` role, the
   same minimum as the audit API: a `read_only` session (or a role lift
   that cannot complete) sees a notice instead of rows, and the fragment
-  answers 403 (`ui/roles.py::is_ui_operator`, `connectors/operator.py`
-  `is_operator`).
+  answers 403 (`ui/roles.py::is_ui_operator`,
+  `ui/routes/connectors/operator.py` `OperatorRoleProbe.is_operator`).
 - *Checks.* See [`checks-broadcast.md`](checks-broadcast.md).
 
 Plain JS timers are used instead of `hx-trigger="every 5s [filter]"`
@@ -93,32 +131,17 @@ CSP does not allow.
 
 ## Key types
 
-- `BroadcastEvent` (`broadcast/events.py`) — every audited operation
-  publishes one. Fields: `event_id` (UUID), `ts`, `tenant_id`,
+- `BroadcastEvent` (`broadcast/events.py`) — the shape of an operation
+  event on the feed. MEHO publishes no `BroadcastEvent`: the writer side
+  above publishes only announcements. The model stays because
+  `event_matches` (`broadcast/history.py`) still accepts it next to
+  `AgentAnnouncementEvent`, and `classify_op` / `redact_payload` live in
+  the same module. Fields: `event_id` (UUID), `ts`, `tenant_id`,
   `principal_sub`, `principal_name`, `target_name`, `op_id`,
   `op_class`, `result_status`, `audit_id`, `payload`, plus the lineage
   trio `actor_sub`, `agent_session_id` (UUID), `work_ref` (all
-  `| None`). `event_kind = "audit_derived"` discriminator.
-  - **Lineage projection (T3 #2545).** The three lineage fields mirror
-    the `audit_log` columns of the same name: `actor_sub` is the
-    RFC 8693 actor (the delegated agent that acted, distinct from
-    `principal_sub` = the human/subject it acted for);
-    `agent_session_id` groups every operation one agent run produced;
-    `work_ref` ties the operation to an external change ticket. Every
-    `BroadcastEvent` construction site reads them off the publish-site
-    contextvars via `resolve_broadcast_lineage()`
-    (`operations/_audit.py`) — the same `resolve_actor_sub()` /
-    `agent_session_id_var` / `work_ref_var` the sibling audit-row writer
-    reads — so a delegated agent's work is attributable to the agent on
-    the feed instead of broadcasting under the human's `principal_sub`.
-    Server-derived and trusted: no untrusted-prose envelope applies (the
-    envelope guards agent free text on `AgentAnnouncementEvent` only).
-    Optional with `None` defaults, so pre-T3 stream entries that predate
-    the fields still validate on read. `event_matches`
-    (`broadcast/history.py`) and the `meho_broadcast_recent` /
-    `meho_broadcast_watch` `filter` object gained matching `actor_sub`
-    and `work_ref` exact-match filters ("what has this agent been
-    doing"); an announcement never qualifies for a lineage filter.
+  `| None`), which mirror the `audit_log` columns of the same name.
+  `kind = "operation"` discriminator.
 - `AgentAnnouncementEvent` (`broadcast/agent_events.py`) — agent-
   authored announcements published via `meho_broadcast_announce`.
   Fields: `event_id` (UUID, minted at publish via `default_factory=uuid4`
@@ -177,12 +200,21 @@ CSP does not allow.
   - `credential_write` (`vault.kv.put`, `vault.auth.userpass.write` /
     `.update_password`, `k8s.secret.create`, G11.7-T1 #1401) —
     **request params** carry the secret; aggregate-only.
-  - `approval` (`approval.*` lifecycle events, G10.7-T3 #1778) — full
-    detail; exists so the approvals console bell can filter the SSE
-    bridge server-side.
-  - `checks` (`checks.transition`, #2720) — full detail; the checks
-    subsystem's own state-change events, published outside the audit
-    path. Matched by an **exact-membership allowlist**
+  - `credential_use` — the request carries a secret, or MEHO sends a
+    stored secret to the target, but the operation writes and makes no
+    credential (for example a read inside a VM guest that logs in with
+    the stored guest password). Only a connector declares it.
+    Aggregate-only, and a request override never makes it full, like
+    `credential_write`. A `credential_use` operation does not count as a
+    write for the announce gate, the announce reminder and the target
+    activity warning. An operation that changes the target keeps a class
+    that counts as a write (`write`, `credential_write` or
+    `credential_mint`) and is not declared `credential_use`.
+  - `approval` (`approval.*` lifecycle op ids) — full detail. Every
+    `approval.*` op id gets this class.
+  - `checks` (`checks.transition`) — full detail. Checks publish
+    no Broadcast event; the class stays so older stream entries and
+    stored op-ids classify the same way. Matched by an **exact-membership allowlist**
     (`_CHECK_EVENT_OPS`), not by a `checks.` prefix: the
     `/api/v1/checks/*` gateway routes already own three op-ids under
     that prefix (`checks.assignment.put` / `.get`, `checks.results.post`),
@@ -201,8 +233,16 @@ CSP does not allow.
   class first, then the pattern rules. The server imports every connector
   package at start, so the declarations are in place before the first
   call. A connector may declare `credential_read`, `credential_mint`,
-  `credential_write` and `write`; declaring a second, different class
-  for the same op id fails at import. `broadcast/events.py` keeps lists
+  `credential_write`, `credential_use` and `write`; declaring a second, different class
+  for the same op id fails at import. `op_classes.py` also names the class
+  sets that other modules use, so a new class is added in one place:
+  `CREDENTIAL_OP_CLASSES` (reads, writes, makes or uses a credential:
+  the body stays out of the broadcast, the flight recorder and the
+  approval preview, and no grant covers the call),
+  `CREDENTIAL_CHANGE_OP_CLASSES` (writes or makes a credential) and
+  `SECRET_REQUEST_OP_CLASSES` (the request carries a secret: a waiting
+  call keeps its params only in the one-time store, and its preview and
+  its error texts hide the values). `broadcast/events.py` keeps lists
   only for the core connectors (`vault`, `keycloak`, `secret`,
   `targets`, `topology` and the checks plane);
   `tests/test_op_classes.py` fails when another connector's op id lands
@@ -222,12 +262,11 @@ CSP does not allow.
   - With no declared class, the class is `classify_op(op_id)`.
 
   Where it is used:
-  - **MCP `tools/call`** (`mcp/handlers.py`): the row and the event carry
-    the resolved class, and the event carries the row's `op_id` (the tool
-    name, or the `audit_op_id` the handler bound). `call_operation` keeps
-    `tool_call` on both; only the redaction detail comes from the inner op.
-    `resources/read` rows carry `op_id = mcp.resource.read` and `read`, like
-    their events.
+  - **MCP `tools/call`** (`mcp/handlers.py`): the audit row carries the
+    resolved class and the row's `op_id` (the tool name, or the
+    `audit_op_id` the handler bound). `call_operation` keeps `tool_call`.
+    `resources/read` rows carry `op_id = mcp.resource.read` and `read`.
+    No Broadcast event is published.
   - **Dispatch rows** (`operations/_audit.py`): the row's `op_id` is
     always the op that ran, and the row stores its class
     (`descriptor_op_class`, see below). A route label that is still bound
@@ -278,7 +317,7 @@ CSP does not allow.
   `credential_read` and `audit_query` are *upgradeable*: a per-call or
   per-tenant override may surface full detail to an operator who already
   has the right to see the path/filter (G6.3 #379). `credential_mint`
-  and `credential_write` are *non-upgradeable* — they carry secret
+  and `credential_write` are *non-upgradeable*, and so is `credential_use` — they carry secret
   material, so no override path (`compute_effective_broadcast_detail` in
   `broadcast/overrides.py`) may upgrade them to full; a `full` tenant
   rule on these classes is clamped back to aggregate.
@@ -286,10 +325,9 @@ CSP does not allow.
   **Tier-1 floor on the dispatch path.** Classification is
   allowlist-driven, so a secret-bearing op missing from the
   `credential_*` allowlists (newly ingested, mis-registered, added
-  without a pin) would fall through to a full-detail class. The
-  dispatch publisher (`publish_broadcast` in `operations/_audit.py`)
-  therefore runs every params dict through `scrub_broadcast_params`
-  (`broadcast/events.py`): a key-name scrub (`password` /
+  without a pin) would fall through to a full-detail class.
+  `scrub_broadcast_params` (`broadcast/events.py`) is the floor for a
+  params dict: a key-name scrub (`password` /
   `client_secret` / `sessionToken`-shaped keys — the Tier-1 engine
   alone cannot catch these because a dict leaf carries no label) plus
   a Tier-1 deterministic-redactor pass with the packaged default
@@ -304,9 +342,9 @@ CSP does not allow.
   which enumerates every registered typed/composite op and fails CI
   when an op whose parameter schema declares a secret-shaped property
   still classifies to `write` / `other` — allowlist drift now breaks
-  the build instead of broadcasting raw params. The MCP publish path
-  (`mcp/handlers.py`) still relies on classification + overrides only
-  (out of scope for the dispatch-path hardening).
+  the build instead of broadcasting raw params. MEHO publishes no
+  operation event, so no code path calls `scrub_broadcast_params`
+  today; the function and the coverage test stay in the code.
 - `Operator` (`auth/operator.py`) — the JWT-bound principal the SSE
   feed reads its `tenant_id` from. UUID.
 - `UISessionContext` (`ui/auth/middleware.py`) — the session-cookie
@@ -323,11 +361,14 @@ MCP tools/call meho_broadcast_announce   (REST: POST /api/v1/broadcast/announce)
     → resolve_agent_admission(operator)  (auth/agent_admission.py, #3736)
       → not a trusted agent → AgentIdentityRequiredError
            → MCP -32602, error.data.code = "agent_identity_required" (REST 403)
+    → announcement_text_problem(activity, target, targets, scope)  (broadcast/agent_events.py)
+      → a C0 or C1 control character or DEL (also a line break or a tab)
+           → MCP -32602 / REST 422, "<field>: must not contain control characters"
     → enforce_announce_rate_limit(tenant_id, principal_sub)  ← fail-loud
       → (skipped when broadcast_announce_rate_per_minute == 0)
       → MULTI: INCR meho:ratelimit:announce:{tenant}:{sub}:{minute}
                EXPIRE …  60
-      → count > limit → AnnounceRateLimitExceeded
+      → count > limit → AnnounceRateLimitError
            → McpRateLimitedError → JSON-RPC -32000 (retry-after in data)
     → build_trusted_announcement(admission, …)  (broadcast/announcement_claims.py)
       → stamps principal, owner, actor, run, work_ref; mints claim_id on
@@ -394,6 +435,13 @@ not offer the tool, because MEHO cannot see tools the client hides. The
 conventions write path keeps the default (`include_broadcast=True`), so
 its result does not change.
 
+People read the feed; only agents post (#5770). A session that is not
+an agent (`auth/agent_admission.py::is_agent_caller` is false: no hosted
+run and no agent token) gets `BROADCAST_READER_BAND` instead. It keeps
+the "read the feed first" step and tells the session to skip
+`meho_broadcast_announce`. The plugin skill and its `call_operation`
+reminder say the same, and the tool description says it first.
+
 ### Read path (SSE and UI history)
 
 See *Reader side* in the overview. `/ui/broadcast/stream` and
@@ -406,57 +454,71 @@ agent-authored text bound via `x-text`.
 ### Read path (dispatch-time target-activity advisory)
 
 On the **success path of a write-class dispatch**, the operation response
-carries a compact advisory of recent *peer* activity on the same target so
-the caller learns another principal is already active there — post-op
-awareness, not a lock or a block (pre-op checking stays the discipline's
-`meho_broadcast_recent` read step). The advisory rides
+carries a compact advisory of other agents' **active claims** on the same
+target, so the caller learns another agent is working there — awareness
+after the op, never a lock or a block (checking before the op stays the
+discipline's `meho_broadcast_recent` read step). The advisory rides
 `OperationResult.extras["target_activity_advisory"]`
 (`connectors/schemas.py`), the established envelope-extension slot.
 
+Since #3762 the advisory reads **only intentional claims from trusted
+agents** (#3736), from the `agent_announcement` archive. Automatic
+operation activity is not on Broadcast (#3758) and never appears in it.
+
 ```text
-dispatcher._reduce_and_audit_success(...)   # after audit + broadcast
+dispatcher._reduce_and_audit_success(...)   # after the audit commit
   → build_target_activity_advisory(operator, op_class, target_name)
-      [gate — returns {} without any stream read when:]
+      [returns {} without any read when:]
         · settings.dispatch_activity_advisory_window_minutes == 0
         · op_class not in {write, credential_write, credential_mint}
           (op_class = descriptor_op_class(descriptor), the audit row's class)
         · target_name is None
-      [otherwise — one bounded, newest-first read:]
-        → XREVRANGE meho:feed:{tenant} + <since-ms> COUNT 100
-          (newest-first, so the COUNT cap keeps the newest window
-           entries — not the oldest, which an XRANGE + COUNT would)
-        → parse + event_matches(target=target_name, active_only=True)
-        → drop entries where (principal_sub, actor_sub) == the caller's
+      [otherwise — one bounded, newest-first archive read:]
+        → agent_announcement rows of the tenant with claim_id and
+          owner_sub set, created inside the window, newest first, LIMIT 100
+        → latest_claim_steps(...)        # the newest step of each claim
+        → completed_claim_ids(...)       # claims with a stored completion,
+                                         # also past the LIMIT
+        → keep claims without a stored completion where is_active_claim_step(step, now) and the
+          step names target_name in target / targets
+        → drop claims where (principal_sub, actor_sub) == the caller's
         → keep the newest 5, restore chronological order
   → wrap_ok_result(..., extras=advisory)
 ```
 
+**When a claim is active** (`broadcast/claim_state.py`). A claim is the
+chain of steps an agent publishes (`start`, `update`, `completion`). Its
+newest step decides. The claim is active when that step is a trusted
+claim step (`claim_id` and `owner_sub` set), is not the `completion`, and
+has a finite TTL that has not run out. Legacy rows from before trusted
+admission are history, never a claim. The same rules drive the caller's
+own claim lookup of the reflex advisory
+([reflex-advisory.md](reflex-advisory.md)) and the `active_only` read
+filter.
+
 Design contract:
 
 - **Write-class only.** Read-class dispatches (`read` / `credential_read`
-  / `audit_query` / `other` / `approval`) short-circuit on the frozenset
-  check before any Valkey call — the hot read path pays nothing.
+  / `audit_query` / `other` / `approval`) return before any read — the
+  hot read path pays nothing.
 - **Structure only, no prose.** Each entry is
-  `{principal_sub, actor_sub?, kind (operation|announcement), op_id?/phase?, ts}`.
+  `{principal_sub, owner_sub, kind: "announcement", phase, ts, expires_at}`.
   The untrusted announcement free-text fields (`activity` / `scope` /
-  `target` / `targets`) are never projected — the untrusted-prose envelope
-  does not enter an op response (Initiative #2543, review finding 27).
-- **Self-excluded.** An entry whose `principal_sub` *and* `actor_sub` both
-  match the caller is the caller's own activity and is dropped; a sibling
-  agent under the same human (distinct `actor_sub`) is a peer and surfaces.
-- **Newest-first, so the cap keeps what matters.** The read is a single
-  `XREVRANGE` (newest-first) time-bounded by the window and capped at 100
-  entries; the newest five surviving peer entries are then re-ordered
-  chronologically. An oldest-first `XRANGE` + `COUNT` would clip the tail
-  and silently invert the "most-recent" contract on a busy target.
-- **Fail-open and bounded.** Any error in the lookup (a Valkey teardown
-  included) is swallowed and warn-logged (`target_activity_advisory_failed`),
-  yielding no advisory rather than failing the op. The lookup *is* awaited
-  on the success path, so it adds one small, bounded stream read to a
-  write dispatch's latency — it never fails the dispatch, and the cost is
-  capped by the `COUNT`.
+  `target` / `targets` / `work_ref`) are never copied — the untrusted-prose
+  envelope does not enter an op response (Initiative #2543, review
+  finding 27).
+- **Self-excluded.** A claim whose `principal_sub` *and* `actor_sub` both
+  match the caller is the caller's own and is dropped; a sibling agent
+  under the same person (another `actor_sub`) is a peer and shows up.
+- **The window bounds the read.** A claim shows up only when its newest
+  step is inside the window. The read is capped at 100 rows, newest
+  first, so the cap keeps the claims that matter now.
+- **Fail-open and bounded.** Any error in the lookup is swallowed and
+  warn-logged (`target_activity_advisory_failed`), yielding no advisory
+  rather than failing the op. The lookup *is* awaited on the success path,
+  so it adds one small, bounded archive read to a write dispatch.
 - **Disable knob.** `DISPATCH_ACTIVITY_ADVISORY_WINDOW_MINUTES` (default
-  `30`, `0` = off) gates the whole feature.
+  `30`, `0` = off) gates the whole feature and sets the window.
 
 Three independent extras fragments now ride the same dispatcher success
 path, merged as a clobber-free union of distinct keys
@@ -470,10 +532,17 @@ path, merged as a clobber-free union of distinct keys
 3. `reflex_advisory` — #3133, built in `broadcast/reflex.py`, a
    session-scoped coordination nudge (read-before-act /
    announce-before-mutate) deduped per `(session, heuristic)`; see
-   [`docs/codebase/reflex-advisory.md`](reflex-advisory.md). #3133 also
-   ships the opt-in **announce gate** (`broadcast/announce_gate.py`),
-   which *rejects* — rather than nudges — a caution-or-higher write-class
-   op dispatched without an active claim in a tenant that opted in.
+   [`docs/codebase/reflex-advisory.md`](reflex-advisory.md). Who gets
+   each nudge (#5489): every agent session gets the read nudge until it
+   has read the feed (for a service login with a `work_ref`, a read in
+   its MCP session counts). Only a caller that may publish (a live
+   hosted agent run or a registered agent principal, see "Who can
+   publish" below) gets the announce nudge; a person or a service login
+   does not. The full table is in
+   [`reflex-advisory.md`](reflex-advisory.md).
+   #3133 also shipped an opt-in announce gate that refuses a write
+   without a claim; it never asks a person (see *People read, agents
+   publish* below).
 
 ## Who can publish (#3736)
 
@@ -494,7 +563,12 @@ from server-side facts only. There are two ways in:
 
 Everything else gets the stable machine error `agent_identity_required`
 (MCP `-32602` with `error.data = {code, reason, remediation}`, REST
-`403` with the same `detail`). MEHO never guesses an agent from the
+`403` with the same `detail`). A caller that is not an agent at all (a
+person's login outside a hosted run) gets a remediation that says to
+skip the step: its operations are already in the audit log. On MCP this
+refusal comes before the input check (#5770): the tool's `caller_check`
+runs `require_agent_caller`, which needs no database read, before the
+dispatcher checks the arguments. MEHO never guesses an agent from the
 transport, a person's login client, a CLI login, a flag, or a `run_id`
 the caller sent.
 
@@ -502,8 +576,9 @@ the caller sent.
 
 - Run the work as a MEHO-hosted agent run (`meho agent run …`). The
   run's announcements are stamped automatically.
-- Register an agent principal: `meho agent-principal register <name>`
-  (a tenant admin does this). Then the agent calls MEHO with that
+- Register an agent principal:
+  `meho agent-principal register <name> --grants none` (a tenant admin
+  does this). Announcing needs no grant. Add grants only for the operations the agent runs. Then the agent calls MEHO with that
   principal's client-credentials token.
 
 **What the server stamps.** The caller cannot set these fields:
@@ -586,10 +661,62 @@ never a lock, never blocks another claim, and never blocks a write.
 stay readable as history, but no step can continue them: an `update` or
 `completion` naming such a row gets `claim_not_found`.
 
-**Not changed yet.** The read side still shows legacy entries the same
-way, `active_only` still treats a TTL-less legacy entry as active, and
-the opt-in announce gate still asks the caller for a claim. Retiring the
-human announce gate and making reads use only trusted claims is #3762.
+**People read, agents publish (#3762).** People read Broadcast under
+their tenant role (`meho_broadcast_recent`, `watch`, REST, CLI, the UI).
+Only trusted agents publish. Nothing in MEHO announces for anyone on its
+own. So a person's write may not wait for an announcement a person
+cannot make:
+
+- **Only a person skips the announce gate.** The opt-in per-tenant gate
+  (`broadcast/announce_gate.py`) refuses a caution-or-higher write
+  without an active claim, in a tenant with `announce_gate_enabled` on.
+  It first checks whether the caller is a person: `is_human_principal`
+  (`auth/operator.py`) names a person, and the call is not inside a
+  hosted agent run (`is_agent_caller`, `auth/agent_admission.py`). A
+  person's write is never refused for a missing claim. An AI tool that
+  works with a person's own login counts as that person. Every other
+  caller is asked: agents, hosted agent runs, service logins and runner
+  logins. In a tenant with the gate on, a caution-or-higher write that
+  would run at once is refused when the caller holds no active claim. A
+  write that waits for approval is not asked. A claim counts only when it
+  is trusted, not completed, and its TTL has not run out. A service login
+  and a runner login cannot make a claim, so their `caution`-or-higher
+  writes that would run at once are refused.
+  See [reflex-advisory.md](reflex-advisory.md).
+- **Reads use trusted claims.** The target advisory and the reflex claim
+  lookup use only trusted claims, judged by their newest step (see *When
+  a claim is active* above). "Newest" means committed last: the reads
+  sort by `seq`, because a step's time is set before the write takes
+  the tenant's lock and server clocks can differ. A stored `completion`
+  always ends its claim, whatever the order says: the publisher refuses
+  every step after it, and a start that an older release wrote without
+  a number gets a higher `seq` later than the completion. Each capped
+  read asks for the completions of its claims by claim id
+  (`broadcast/claim_archive.py::completed_claim_ids`), so a completion
+  past the cap still counts. `active_only` keeps
+  only steps that keep their claim active: legacy rows, steps without a
+  TTL and `completion` steps do not pass. The archive reads also check
+  the newest stored step of each claim
+  (`broadcast/claim_archive.py::ended_claim_ids`). So when a claim is
+  completed or its newest TTL has run out, all its earlier steps stop
+  passing too.
+- **The UI shows readers and publishers.** `/ui/broadcast` lists agent
+  announcements only, and says that only trusted agents post and where
+  operations are recorded. The operation filters (op class, op id), the
+  "All / Operations / Announcements" switch of the history pane, the
+  operation row and the operation drawer
+  (`/ui/broadcast/event/{audit_id}`) are gone. The audit console
+  (`/ui/audit`) shows operations; its op-class badge table now lives in
+  `ui/routes/audit/op_class_badges.py`.
+- **Still there.** The `op_class` and `actor_sub` read filters of
+  `meho_broadcast_recent` / `watch`, `GET /api/v1/broadcast/recent`,
+  `GET /api/v1/feed` and the CLI stay in the contract for now; they match
+  no announcement. Removing them (or matching them against
+  `planned_op_class` / the announcement's `actor_sub`) is a separate
+  contract change.
+
+The decision record is
+[2026-11-08-broadcast-people-read-agents-publish.md](../decisions/2026-11-08-broadcast-people-read-agents-publish.md).
 
 ## Durable announcements (#2547)
 
@@ -622,7 +749,10 @@ claim columns from migration `0112` (#3736): `claim_id`, `owner_sub`,
 `actor_sub`, `admission`, `idempotency_key`, `stream_entry_id`, plus
 `seq` from migration `0114` (#3748). Indexes:
 `(tenant_id, created_at DESC)` (recent backfill + prune) and
-`(tenant_id, work_ref)` (filter). This is the split Kubernetes draws
+`(tenant_id, work_ref)` (filter). Migration `0135` adds
+`(tenant_id, principal_sub, created_at DESC)`, so the caller's
+active-claim lookup (`announce_claim_lookup.py`) reads only the caller's
+own rows. This is the split Kubernetes draws
 between its bounded Events TTL and the durable records it expects
 elsewhere.
 
@@ -735,8 +865,7 @@ filter hides every row.
 there is a gap. Otherwise it waits and scans again after each wake-up
 and at the timeout. Before each scan it notes the stream's newest id
 (`XREVRANGE + - COUNT 1`), then waits with `XREAD BLOCK` from that id, so
-an announcement that commits during the scan still wakes it. Operation
-events on the same stream cause harmless extra scans. If Valkey fails,
+an announcement that commits during the scan still wakes it. If Valkey fails,
 the call scans every `WATCH_POLL_SECONDS` (5 s) instead, until the
 timeout. `next_cursor` always moves past every scanned row, also when
 the filter hides them; event ids are de-duplicated within a call, and a
@@ -767,49 +896,47 @@ instead of claiming to be complete:
 
 `gap` is `null` otherwise.
 
-**Not changed yet.** The SSE feed (`/api/v1/feed`, `meho broadcast
-watch`), the UI pane, and the `meho://tenant/{id}/feed` resource still
-read the stream, and audit-driven operation events are still published
-there. Moving those consumers is #3758.
-
 ## Dependencies
 
-- `redis.asyncio` (redis-py 7.4) — Valkey 9.x is wire-compatible with
+- `redis.asyncio` (redis-py 8.x, `backend/pyproject.toml`) — Valkey 9.x is wire-compatible with
   Redis 7.2.4; the same redis-py driver speaks both. **Two connection
   pools per process**, partitioned by read-timeout expectations
   (`broadcast/client.py`):
   - `get_broadcast_client()` — fast client, `socket_timeout=5 s`.
     Used by the readiness probe (`PING`), the publish hot path
-    (`XADD`), and the SSE backlog prelude (`XREVRANGE`). A hung
+    (the `XADD` script), the rate limits, and the archive reader's
+    newest-id read (`XREVRANGE`). A hung
     Valkey on this client raises `redis.TimeoutError` at 5 s so the
     `/ready` poll surfaces it.
   - `get_broadcast_blocking_client()` — long-poll client,
     `socket_timeout=35 s` (the 30 s `XREAD BLOCK` window + 5 s
-    buffer). Used by every blocking `XREAD` caller: the SSE feed
-    (`api/v1/feed.py`), the UI SSE bridge
-    (`ui/routes/broadcast/stream.py`), the
-    `meho_broadcast_watch` MCP tool, and the agent approval-wait
-    loop (`agent/approval_wait.py`). The longer timeout lets a quiet
+    buffer). Used by the one blocking `XREAD` caller, the archive
+    reader's wait (`broadcast/archive_reader.py`), which the
+    `meho_broadcast_watch` MCP tool and the SSE feeds
+    (`api/v1/feed.py`, `ui/routes/broadcast/stream.py`) share. The
+    longer timeout lets a quiet
     BLOCK expire naturally (`xread` returns `None`) instead of
     raising `redis.TimeoutError` from the socket layer at 5 s, which
     would otherwise produce a spurious `feed_error` frame on every
-    fresh SSE connection (RDC #789 N1 / Initiative #1353).
+    fresh SSE connection.
 - `BROADCAST_REDIS_URL` env var — production points at the Helm
   chart's `redis://{{ .Release.Name }}-broadcast:6379/0` Service.
   Dev default is `redis://localhost:6379`. Schemes other than
-  `redis://` / `rediss://` / `unix://` are rejected at startup.
-- `prometheus_client.Counter` — three counters surface the publish
-  path on `/metrics`:
-  `broadcast_events_published_total{op_class,result_status}`,
-  `broadcast_publish_errors_total`,
-  `broadcast_agent_announcements_total{phase}`.
+  `redis://` / `rediss://` / `unix://` are rejected at startup. The
+  same Valkey store also holds the per-person request limits and the MCP
+  session-start limits (`operations/dispatch_limits.py`,
+  `mcp/session_limit.py`).
+- `prometheus_client.Counter` — three counters on `/metrics`:
+  `broadcast_publish_errors_total` and
+  `broadcast_agent_announcements_total{phase}` (`broadcast/publisher.py`),
+  and `broadcast_announce_rate_limited_total` (`broadcast/rate_limit.py`).
 
 ## Known issues
 
 The fixed issues below describe the stream-based SSE reader that #3758
 replaced with the archive reader; they stay as history.
 
-### `claude-rdc-hetzner-dc#789` N1 — fresh SSE connections die at ~5 s with a spurious error frame (FIXED v0.9.0, #1354)
+### Fresh SSE connections die at ~5 s with a spurious error frame (FIXED v0.9.0)
 
 **Symptom.** Every fresh `GET /api/v1/feed` (Bearer JWT) or
 `/ui/broadcast/stream` (session cookie) SSE connection on a quiet
@@ -856,23 +983,15 @@ frame. A genuine transport failure — socket dead past the 35 s
 window — still raises `redis.TimeoutError` and still produces the
 T11 error frame (the operator-side remediation is the same).
 
-**Acceptance tests** live in `backend/tests/test_api_v1_feed.py`
-under `TestFeedGenerator`:
+**Tests.** The stream reader and its tests are gone; `TestFeedGenerator`
+in `backend/tests/test_api_v1_feed.py` covers the archive reader. Still
+in place:
 
-- `test_quiet_stream_block_timeout_yields_no_error_frame` — quiet
-  BLOCK returns `None` → heartbeat, NOT `feed_error`.
-- `test_fresh_dollar_quiet_stream_survives_past_fast_socket_timeout`
-  — direct repro of the consumer signal: fresh `$` connection
-  survives a window longer than the fast client's 5 s timeout and
-  emits a heartbeat.
-- `test_transport_timeout_mid_stream_emits_feed_error_after_prior_events`
-  — `redis.TimeoutError` (now a genuine transport failure
-  post-fix) still produces the T11 error frame.
 - `test_broadcast_client.py:TestBlockingClientLifecycle` —
   asserts the fast / blocking split, distinct pools, and the
   ≥30 s socket_timeout invariant on the blocking client.
 
-### `claude-rdc-hetzner-dc#771` Finding 14 — SSE feed delivers zero bytes (FIXED v0.9.0, #1305)
+### SSE feed delivers zero bytes (FIXED v0.9.0)
 
 **Symptom.** A fresh `GET /api/v1/feed` (Bearer JWT) or
 `/ui/broadcast/stream` (session cookie) returned zero bytes within a
@@ -936,12 +1055,8 @@ The cap (`_BACKLOG_PRELUDE_COUNT = 50`) matches the MCP
 `tenant_feed` snapshot ceiling so the SSE prelude and the MCP
 resource surface the same window of context on first connection.
 
-**Acceptance test** lives in `backend/tests/test_api_v1_feed.py`
-under `TestFeedBacklogPrelude`. The test mirrors the RDC repro:
-publish via `_publish_event_into_mock` → open the SSE generator →
-assert the published events show up in the first batch of frames
-within bounded latency. A second test asserts that an explicit
-`since=` cursor skips the prelude.
+**Tests.** The stream reader and its tests are gone; `TestFeedGenerator`
+in `backend/tests/test_api_v1_feed.py` covers the archive reader.
 
 ### SSE feed delivers zero bytes on deploy — `AuditMiddleware` buffered the stream (FIXED, #1389)
 
@@ -951,7 +1066,7 @@ the life of the connection even though the generator was yielding
 `event: broadcast` frames — the live-activity UI and
 `meho status --watch` stayed dark.
 
-**Root cause (middleware side, distinct from #1305/#771).** The
+**Root cause (middleware side, distinct from the zero-bytes fix above).** The
 chassis `AuditMiddleware` (`backend/src/meho_backplane/audit.py`) ran
 the inner app through `_run_inner_app_buffered`, which appended every
 `http.response.start` + `http.response.body` message to a list and
@@ -991,7 +1106,7 @@ seam is the one that observes live forwarding.)
 
 ### Earlier issue: empty broadcast feed in v0.7.0 (#755)
 
-The v0.7.0 cycle (`claude-rdc-hetzner-dc#753`) surfaced "I see empty
+The v0.7.0 cycle surfaced "I see empty
 broadcast" without resolving the root cause; G0.15-T9 (tenant chip
 wiring, #1217) confirmed the tenant context was correctly propagated
 to the SSE endpoint, narrowing the suspect surface for v0.8.0
@@ -999,11 +1114,6 @@ investigation. #1305 is the closing fix.
 
 ## References
 
-- Sources:
-  - `claude-rdc-hetzner-dc#789` N1 — fresh SSE connections die at
-    ~5 s (v0.8.1 cycle, fixed in #1354).
-  - `claude-rdc-hetzner-dc#771` Finding 14 — SSE feed delivers zero
-    bytes (v0.8.0 cycle, fixed in #1305).
 - Parent Initiatives: #1353 (G0.18 — v0.8.1 closed-loop dogfood
   hardening); #1302 (G0.16 — v0.8.0). Parent Goal: #221.
 - Related closed: #1216 (G0.15-T7 BFF audit-thread — UI session is
@@ -1015,8 +1125,9 @@ investigation. #1305 is the closing fix.
   - SSE UI bridge: `backend/src/meho_backplane/ui/routes/broadcast/stream.py`.
   - MCP tools: `backend/src/meho_backplane/mcp/tools/broadcast.py`.
   - Override CRUD (REST): `backend/src/meho_backplane/api/v1/broadcast_overrides.py`.
-  - Override UI tab (BFF, tenant_admin): `backend/src/meho_backplane/ui/routes/broadcast/overrides.py` — the Overrides tab on `/ui/broadcast` (#1891). Lists/creates/deletes `BroadcastOverride` rows through the REST plane's `list_overrides_impl` / `create_override_impl` / `delete_override_impl` in-process (the same impl the admin MCP tools call), gated to `tenant_admin` via `resolve_operator_or_403`; delete is a two-step `<dialog>` confirm that spells out the re-exposure consequence; the create form echoes the 422 glob-not-regex / 409 already-exists as inline errors. The sensitive-op cross-link in the event drawer (`_event_drawer.html`) pre-fills the create form's `op_id_pattern`.
-  - History (XRANGE) helper: `backend/src/meho_backplane/broadcast/history.py`.
+  - Override UI tab (BFF, tenant_admin): `backend/src/meho_backplane/ui/routes/broadcast/overrides.py` — the Overrides tab on `/ui/broadcast` (#1891). Lists/creates/deletes `BroadcastOverride` rows through the REST plane's `list_overrides_impl` / `create_override_impl` / `delete_override_impl` in-process (the same impl the admin MCP tools call), gated to `tenant_admin` via `resolve_operator_or_403`; delete is a two-step `<dialog>` confirm that spells out the re-exposure consequence; the create form echoes the 422 glob-not-regex / 409 already-exists as inline errors.
+  - Shared read helpers (filter, parse, serialise): `backend/src/meho_backplane/broadcast/history.py`.
+  - The archive reader: `backend/src/meho_backplane/broadcast/archive_reader.py`.
   - Dispatch-time target-activity advisory (#2550): `backend/src/meho_backplane/broadcast/target_advisory.py`.
   - Caller's active-claim lookup (#4091): `backend/src/meho_backplane/broadcast/announce_claim_lookup.py`.
   - Client / lifespan: `backend/src/meho_backplane/broadcast/client.py`.

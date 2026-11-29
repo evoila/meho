@@ -99,8 +99,10 @@ import structlog
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.cache_key import target_cache_key
+from meho_backplane.connectors._shared.log_host import host_for_log
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
 from meho_backplane.connectors.adapters.http import HttpConnector
+from meho_backplane.connectors.gcloud.backup_bucket import BackupBucketOps
 from meho_backplane.connectors.gcloud.session import (
     GcloudCredentialsLoader,
     GcloudTargetLike,
@@ -109,7 +111,12 @@ from meho_backplane.connectors.gcloud.session import (
     gcp_project,
     load_credentials_from_vault,
 )
-from meho_backplane.connectors.gcloud.workload_identity import WorkloadIdentityOps
+from meho_backplane.connectors.gcloud.workload_identity import (
+    LOCATION_PATTERN,
+    SERVICE_ACCOUNT_PATTERN,
+    WorkloadIdentityOps,
+    _checked,
+)
 from meho_backplane.connectors.gcloud.workload_identity_write import WorkloadIdentityWriteOps
 from meho_backplane.connectors.schemas import (
     AuthModel,
@@ -179,9 +186,10 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "shows who may use or act as one service account; "
         "``gcloud.iam.service_accounts.binding.add`` adds one member to one role there "
         "and ``gcloud.iam.service_accounts.binding.remove`` takes one member out of one "
-        "role (both need a person's approval). The right group when the agent needs to "
-        "verify a permission, pick an impersonation SA, or produce an access-review "
-        "report. Pair with the 'identity' group when onboarding a new target."
+        "role (both need a person's approval); ``gcloud.iam.service_accounts.create`` "
+        "makes a service account with no key (a person must approve). The right group "
+        "when the agent needs to verify a permission, pick an impersonation SA, or produce an "
+        "access-review report. Pair with the 'identity' group when onboarding a new target."
     ),
     "workload_identity": (
         "Use for workload identity pools: the Google setting that lets an outside "
@@ -198,6 +206,16 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "``gcloud.iam.workload_identity_pools.providers.update_keys`` replaces the "
         "uploaded keys; each needs a person's approval. Pair with the 'iam' group to add "
         "or remove the service-account binding that lets the pool act as an account."
+    ),
+    "storage": (
+        "Use to set up and check a Cloud Storage bucket, for example for backups. "
+        "``gcloud.storage.buckets.create`` makes a private bucket; "
+        "``gcloud.storage.buckets.update_settings`` sets versioning, the retention period "
+        "(not the lock) and lifecycle rules; ``gcloud.storage.buckets.read`` shows the "
+        "settings, who has access and whether retention is locked; "
+        "``gcloud.storage.buckets.access.add`` gives one member one role on the bucket. The "
+        "changes need a person's approval. Pair with the 'iam' group to make the service "
+        "account that writes to the bucket."
     ),
     "compute": (
         "Use for Compute Engine resource inventory: VMs, VPC networks, and subnets. "
@@ -250,7 +268,9 @@ def _subnet_row(sn: dict[str, Any], *, region: str) -> dict[str, Any]:
     }
 
 
-class GcloudConnector(WorkloadIdentityOps, WorkloadIdentityWriteOps, HttpConnector):
+class GcloudConnector(
+    WorkloadIdentityOps, WorkloadIdentityWriteOps, BackupBucketOps, HttpConnector
+):
     """GCP REST connector with ADC + service-account impersonation.
 
     Auth: ``google.auth.default()`` for ADC source credentials, wrapped
@@ -274,6 +294,9 @@ class GcloudConnector(WorkloadIdentityOps, WorkloadIdentityWriteOps, HttpConnect
     version = "1.0"
     impl_id = "gcloud-rest"
     supported_version_range: str | None = None
+    version_range_reason = (
+        "Google Cloud has no product version. Each call uses the versioned path of its API."
+    )
     priority = 1
 
     def __init__(
@@ -573,7 +596,7 @@ class GcloudConnector(WorkloadIdentityOps, WorkloadIdentityWriteOps, HttpConnect
         resp = await client.get(abs_url, params=params, headers=headers)
 
         if resp.status_code == 401:
-            _log.info("gcloud_401_token_refresh", target=target.name, url=abs_url)
+            _log.info("gcloud_401_token_refresh", target=target.name, url=host_for_log(abs_url))
             new_token = await self.refresh_token(target)
             headers = {"Authorization": f"Bearer {new_token}"}
             resp = await client.get(abs_url, params=params, headers=headers)
@@ -725,6 +748,7 @@ class GcloudConnector(WorkloadIdentityOps, WorkloadIdentityWriteOps, HttpConnect
             raw_jwt="",
             tenant_id=UUID(int=0),
             tenant_role=TenantRole.OPERATOR,
+            in_code_kind="system",
         )
         connector_id = f"{self.impl_id}-{self.version}"
         return await dispatch(
@@ -766,7 +790,9 @@ class GcloudConnector(WorkloadIdentityOps, WorkloadIdentityWriteOps, HttpConnect
         resp = await client.post(abs_url, json=json_body or {}, headers=headers)
 
         if resp.status_code == 401:
-            _log.info("gcloud_401_token_refresh_post", target=target.name, url=abs_url)
+            _log.info(
+                "gcloud_401_token_refresh_post", target=target.name, url=host_for_log(abs_url)
+            )
             new_token = await self.refresh_token(target)
             headers = {"Authorization": f"Bearer {new_token}"}
             resp = await client.post(abs_url, json=json_body or {}, headers=headers)
@@ -849,6 +875,8 @@ class GcloudConnector(WorkloadIdentityOps, WorkloadIdentityWriteOps, HttpConnect
                 tags=list(op.tags),
                 safety_level=op.safety_level,
                 requires_approval=op.requires_approval,
+                hard_to_undo=op.hard_to_undo,
+                changes_rights=op.changes_rights,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(
@@ -1016,12 +1044,12 @@ class GcloudConnector(WorkloadIdentityOps, WorkloadIdentityWriteOps, HttpConnect
         set in one response (unlike the ``serviceAccounts.list`` sibling), so
         this is a single GET rather than a pagination loop.
         """
-        email = params.get("service_account_email")
-        if not isinstance(email, str) or not email.strip():
-            raise ValueError(
-                "gcloud.iam.service_account_keys.list requires a non-empty "
-                "'service_account_email' param (the service account to inspect)."
-            )
+        email = _checked(
+            params,
+            "service_account_email",
+            SERVICE_ACCOUNT_PATTERN,
+            "a service account e-mail (...gserviceaccount.com) or numeric ID",
+        )
 
         query_params: dict[str, Any] = {}
         key_types = params.get("key_types")
@@ -1066,7 +1094,11 @@ class GcloudConnector(WorkloadIdentityOps, WorkloadIdentityWriteOps, HttpConnect
         The response envelope (``rows`` + ``total``) is compatible with
         the JSONFlux reducer.
         """
-        zone: str | None = params.get("zone")
+        zone: str | None = None
+        if params.get("zone"):
+            zone = _checked(
+                params, "zone", LOCATION_PATTERN, "a zone name such as 'europe-west3-a'"
+            )
         rows: list[dict[str, Any]] = []
         page_token: str | None = None
 
@@ -1168,7 +1200,11 @@ class GcloudConnector(WorkloadIdentityOps, WorkloadIdentityWriteOps, HttpConnect
         when no region is specified, or the per-region API when
         ``params.region`` is set. Follows ``nextPageToken`` pagination.
         """
-        region: str | None = params.get("region")
+        region: str | None = None
+        if params.get("region"):
+            region = _checked(
+                params, "region", LOCATION_PATTERN, "a region name such as 'europe-west3'"
+            )
         rows: list[dict[str, Any]] = []
         page_token: str | None = None
 

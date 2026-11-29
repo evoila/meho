@@ -23,7 +23,7 @@ Each builder owns one ``error_code`` from the contract documented in
 ``connector_http_403`` / ``connector_http_422`` /
 ``connector_auth_failed`` / ``connector_tls_verify_failed`` /
 ``connector_vault_forbidden`` / ``connector_probe_refused`` /
-``write_capability_denied`` / ``not_found`` / ``connector_timeout`` /
+``probe_pool_busy`` / ``write_capability_denied`` / ``not_found`` / ``connector_timeout`` /
 ``vault_credentials_read_error`` / ``connector_error`` /
 ``release_changed_while_waiting``.
 The ``status`` field maps
@@ -35,27 +35,68 @@ handling.
 
 from __future__ import annotations
 
+import re
+import shlex
 import uuid
 from collections.abc import Mapping
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Final, Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
+from pydantic import ValidationError
 
+from meho_backplane.auth.tenant_admins import LOGIN_REALM_APPROVER
 from meho_backplane.connectors import OperationResult, ResultHandle
+from meho_backplane.connectors._shared.credential_backend import (
+    DEFAULT_CREDENTIAL_BACKEND,
+    parse_credential_scheme,
+    split_credential_ref,
+)
+from meho_backplane.connectors._shared.log_host import (
+    REDIRECT_TEXT_WITHHELD,
+    followed_redirect_status_text,
+    redirect_status_text,
+    redirect_text_withheld,
+)
 from meho_backplane.connectors._shared.soap_fault import parse_soap_fault, soap_fault_of
+from meho_backplane.connectors._shared.vault_creds import (
+    DEFAULT_KV_MOUNT,
+    TargetSecretForbiddenError,
+)
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
-from meho_backplane.connectors.base import ConnectorResourceNotFoundError, ConnectorUpstreamError
-from meho_backplane.operations.deny_reasons import READ_SCOPE_DENIED, deny_reason_code
+from meho_backplane.connectors.base import (
+    ConnectorOwnMessage,
+    ConnectorResourceNotFoundError,
+    ConnectorUpstreamError,
+)
+from meho_backplane.operations._left_out import left_out_op
+from meho_backplane.operations.deny_reasons import (
+    AGENT_NO_GRANT,
+    AGENT_STEPS_NOT_DECLARED,
+    INSUFFICIENT_ROLE,
+    READ_SCOPE_DENIED,
+    deny_reason_code,
+    is_agent_no_grant,
+)
+from meho_backplane.operations.uncertain_outcome import (
+    LOGIN_ENDED_ADVICE,
+    UNCERTAIN_ADVICE,
+    UNCERTAIN_OUTCOME,
+    request_may_have_reached_vendor,
+)
 from meho_backplane.redaction.engine import redact
 from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.redaction.secret_fields import scrub_secret_fields_in_text
+from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     from meho_backplane.connectors._shared.vault_creds import SecretRefReadError
 
 __all__ = [
+    "MESSAGE_SOURCE_KEY",
+    "MESSAGE_SOURCE_MEHO",
     "READ_SCOPE_DENIED_CODE",
     "UPSTREAM_SAID",
     "VAULT_SAID",
@@ -64,13 +105,15 @@ __all__ = [
     "result_ambiguous_target",
     "result_audit_commit_failed",
     "result_awaiting_approval",
-    "result_composite_resume_multi_gate_unsupported",
+    "result_composite_resume_read_not_sent",
     "result_composite_resume_repeats_write",
     "result_composite_resume_state_missing",
+    "result_composite_resume_step_outcome_unknown",
     "result_composite_terminal_error",
     "result_connector_auth_failed",
     "result_connector_error",
     "result_connector_http_403",
+    "result_connector_http_410",
     "result_connector_http_422",
     "result_connector_not_found",
     "result_connector_package_not_installed",
@@ -82,17 +125,21 @@ __all__ = [
     "result_denied",
     "result_handler_unreachable",
     "result_idempotency_key_conflict",
+    "result_if_left_out",
     "result_invalid_op_schema",
     "result_invalid_params",
     "result_license_read_off",
     "result_no_connector",
     "result_no_target",
     "result_object_changed_since_approval",
+    "result_operation_left_out",
     "result_park_check_refused",
     "result_preview_changed_since_approval",
+    "result_probe_pool_busy",
     "result_rate_limited",
     "result_receipt_too_large",
     "result_release_changed_while_waiting",
+    "result_resume_params_unavailable",
     "result_target_changed_since_approval",
     "result_target_gone_since_approval",
     "result_target_invalid_type",
@@ -104,6 +151,7 @@ __all__ = [
     "result_write_capability_denied",
     "status_code_for_result",
     "unknown_connector_message",
+    "validation_error_text",
     "wrap_ok_result",
 ]
 
@@ -136,6 +184,12 @@ _TEXT_WITHHELD: str = "<diagnostic text withheld: redaction unavailable>"
 #: :mod:`meho_backplane.operations._vendor_text`).
 UPSTREAM_SAID: Final = " Upstream said: "
 VAULT_SAID: Final = " Vault said: "
+
+#: ``extras`` key and value that say: the ``exception_message`` is a sentence
+#: MEHO or a connector wrote itself (the error type has the
+#: :class:`~meho_backplane.connectors.base.ConnectorOwnMessage` mark).
+MESSAGE_SOURCE_KEY: Final = "message_source"
+MESSAGE_SOURCE_MEHO: Final = "meho"
 
 
 def _sanitize_free_text(text: str, *, cap: int = _EXC_MESSAGE_CAP) -> str:
@@ -298,6 +352,50 @@ def result_connector_package_not_installed(
             "connector_id": connector_id,
             "package": package,
         },
+    )
+
+
+def result_operation_left_out(
+    op_id: str, connector_id: str, package: str | None, duration_ms: float
+) -> OperationResult:
+    """Registration left the op out at the start: a mark in its code is not allowed.
+
+    MEHO wrote and deleted nothing for the op, so a row an earlier start
+    stored stays, hidden, with the operator's settings on it. A later
+    start without the fault uses it again.
+    """
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=(
+            f"operation_left_out: operation {op_id!r} of connector {connector_id!r} was "
+            "left out at the start: a mark in its code is not allowed. The MEHO log "
+            "line 'operation_left_out' names the reason. A fix of the connector code "
+            "brings the operation back at the next start."
+        ),
+        duration_ms=duration_ms,
+        extras={
+            "error_code": "operation_left_out",
+            "connector_id": connector_id,
+            "package": package,
+        },
+    )
+
+
+def result_if_left_out(
+    *, product: str, version: str, impl_id: str, op_id: str, duration_ms: float
+) -> OperationResult | None:
+    """The ``operation_left_out`` answer when registration left *op_id* out, else ``None``.
+
+    For a path that finds no visible row to run: the connector shims call
+    it the way the dispatcher's miss answer does
+    (:mod:`meho_backplane.operations._op_miss`).
+    """
+    left_out = left_out_op(product=product, version=version, impl_id=impl_id, op_id=op_id)
+    if left_out is None:
+        return None
+    return result_operation_left_out(
+        op_id, f"{impl_id}-{version}", left_out.owner_package, duration_ms
     )
 
 
@@ -561,6 +659,7 @@ def result_no_connector(
     version: str | None,
     duration_ms: float,
     exception_message: str | None = None,
+    hint: str | None = None,
 ) -> OperationResult:
     """Resolver miss -- no registered impl for *(product, version)*.
 
@@ -585,6 +684,9 @@ def result_no_connector(
     The argument is optional for backward compatibility with call sites
     that pre-date the resolver-helper unification — they pass through
     the bare ``(product, version)`` form and ``extras`` omits the field.
+
+    ``hint`` is a fixed sentence that names the fix for a known cause. It
+    is added to the error text and to ``extras["hint"]``.
     """
     extras: dict[str, Any] = {
         "error_code": "no_connector",
@@ -593,10 +695,14 @@ def result_no_connector(
     }
     if exception_message is not None:
         extras["exception_message"] = _sanitize_free_text(exception_message)
+    error = f"no_connector: no implementation for product={product!r} version={version!r}"
+    if hint is not None:
+        extras["hint"] = hint
+        error = f"{error}; {hint}"
     return OperationResult(
         status="error",
         op_id=op_id,
-        error=f"no_connector: no implementation for product={product!r} version={version!r}",
+        error=error,
         duration_ms=duration_ms,
         extras=extras,
     )
@@ -710,7 +816,13 @@ def result_denied(
     source and any ceilings that were applied so an agent can diagnose
     the refusal without human intervention. ``error_code`` is ``denied``,
     or :data:`READ_SCOPE_DENIED_CODE` when the reason starts with that
-    code (the gate's stable marker for a read-scope refusal).
+    code (the gate's stable marker for a read-scope refusal), or
+    ``agent_no_grant`` when an agent has no grant and the
+    ``AGENT_GRANT_REQUIRED`` switch is on (#6189), or
+    ``agent_steps_not_declared`` when an agent calls a multi-step operation
+    whose steps are not declared and the switch is on (#6298), or
+    ``insufficient_role`` when a caller with the Reader role asks for a
+    change.
 
     ``reason_code`` says which rule refused the call
     (:mod:`~meho_backplane.operations.deny_reasons`). When the caller does
@@ -721,6 +833,12 @@ def result_denied(
     error_code = "denied"
     if reason.startswith(f"{READ_SCOPE_DENIED_CODE}:"):
         error_code = READ_SCOPE_DENIED_CODE
+    elif is_agent_no_grant(reason):
+        error_code = AGENT_NO_GRANT
+    elif reason.startswith(f"{AGENT_STEPS_NOT_DECLARED}:"):
+        error_code = AGENT_STEPS_NOT_DECLARED
+    elif reason.startswith(f"{INSUFFICIENT_ROLE}:"):
+        error_code = INSUFFICIENT_ROLE
     return OperationResult(
         status="denied",
         op_id=op_id,
@@ -875,59 +993,143 @@ def result_audit_commit_failed(
     )
 
 
-def result_composite_resume_multi_gate_unsupported(
-    *,
-    composite_op_id: str,
-    approved_op_id: str,
-    blocked_op_id: str,
+def result_audit_row_invalid(
+    op_id: str,
+    field: str,
+    reason: str,
     duration_ms: float,
 ) -> OperationResult:
-    """Fail-closed abort of a composite resume that would open a second gate (#3351).
+    """The audit row of this call could not be stored, so the call was not sent.
 
-    Returned by
-    :func:`~meho_backplane.operations.composite.enforce_subop_policy` when,
-    during the approval-resume re-entry of a parent composite, a governed
-    sub-op **other** than the approved one reaches ``NEEDS_APPROVAL``. The
-    resume mechanism (#3351) clears exactly one approved sub-op and re-runs
-    the whole composite under the approving reviewer, relying on every other
-    governed sub-op being ``dangerous`` + ``requires_approval=False`` so the
-    reviewer auto-executes them in one pass. A sub-op that a reviewer would
-    *not* auto-execute (``destructive`` / ``requires_approval=True``) would
-    have to park a second request, whose own resume re-enters the composite
-    from the top and re-executes every earlier governed leg — there is no
-    completed-leg guard — silently double-executing writes. No shipped
-    composite hits this (all governed sub-ops satisfy the invariant); this
-    fails closed so a future connector author who breaks the invariant gets a
-    loud, distinct refusal instead of duplicate side effects.
-
-    ``op_id`` is set to the parent ``composite_op_id`` (the entity the resume
-    was re-entering); ``extras`` names the ``approved_op_id`` that cleared and
-    the ``blocked_op_id`` that would have parked, plus a ``remediation`` that
-    points the author at the unsupported multi-gate shape.
+    MEHO checks the values of the audit row before it sends a call to the
+    target (:func:`~meho_backplane.operations.audit_row_precheck.audit_row_problem`).
+    When one value can never be stored, the call is refused here: nothing
+    went to the target and no approval request was made. *field* names the
+    value, never its content. Compare ``audit_commit_failed``: there the call
+    ran and the outcome is unknown.
     """
+    remediation = f"Nothing was sent to the target. Fix the value of {field} and call again."
     return OperationResult(
         status="error",
-        op_id=composite_op_id,
+        op_id=op_id,
         error=(
-            f"composite_resume_multi_gate_unsupported: resuming composite "
-            f"{composite_op_id!r} (approved sub-op {approved_op_id!r}) hit a second "
-            f"governed sub-op {blocked_op_id!r} that requires its own approval; this "
-            f"re-entry mechanism supports only one governed gate per composite and "
-            f"aborts rather than re-run the earlier legs on a second resume"
+            f"audit_row_invalid: the audit record of this call could not be saved "
+            f"because {field} {reason}. The operation did not run."
         ),
         duration_ms=duration_ms,
         extras={
-            "error_code": "composite_resume_multi_gate_unsupported",
+            "error_code": "audit_row_invalid",
+            "field": field,
+            "reason": reason,
+            "execution_outcome": "not_started",
+            "remediation": remediation,
+        },
+    )
+
+
+def result_composite_resume_step_outcome_unknown(
+    *,
+    composite_op_id: str,
+    step_op_id: str,
+    duration_ms: float,
+    waiting_op_id: str | None = None,
+) -> OperationResult:
+    """Stop of a composite's run after an approval at a step whose end is not known.
+
+    Returned when the run after an approval reaches a step that the earlier
+    run started but MEHO has no stored end or result for
+    (:mod:`~meho_backplane.operations.composite_steps`): a step checked only
+    by :func:`~meho_backplane.operations.composite.enforce_subop_policy`,
+    whose own call MEHO does not see, a step that raised, or a step whose
+    result could not be kept. MEHO does not know if the step's change
+    happened, so it does not send it again and the run stops here.
+
+    With *waiting_op_id*, the step *waiting_op_id* was about to wait for
+    approval while the step *step_op_id* of the same run has no stored end.
+    The run after that approval could only stop at *step_op_id*, so MEHO asks
+    no person and stops at once.
+    """
+    if waiting_op_id is None:
+        error = (
+            f"composite_resume_step_outcome_unknown: the run of {composite_op_id!r} after "
+            f"the approval reached the step {step_op_id!r}, which the earlier run started; "
+            "MEHO has no stored end for it, so it did not send it again and the run stopped"
+        )
+    else:
+        error = (
+            f"composite_resume_step_outcome_unknown: the step {waiting_op_id!r} of "
+            f"{composite_op_id!r} needs approval, but MEHO has no stored end for the earlier "
+            f"step {step_op_id!r}; the run after an approval would stop there, so MEHO asked "
+            "for no approval and the run stopped"
+        )
+    return OperationResult(
+        status="error",
+        op_id=composite_op_id,
+        error=error,
+        duration_ms=duration_ms,
+        extras={
+            "error_code": "composite_resume_step_outcome_unknown",
             "composite_op_id": composite_op_id,
-            "approved_op_id": approved_op_id,
-            "blocked_op_id": blocked_op_id,
+            "blocked_op_id": step_op_id,
+            "execution_outcome": "uncertain",
+            "retry": False,
             "remediation": (
-                "a composite whose resume can re-park (a governed sub-op that a "
-                "reviewer does not auto-execute — safety_level=destructive or "
-                "requires_approval=True) is unsupported by the #3351 composite-child "
-                "resume path; keep every governed sub-op dangerous + "
-                "requires_approval=False, or add a completed-leg guard before "
-                "introducing a second gate"
+                f"Check on the target whether the step {step_op_id!r} made its change, "
+                "then finish the work by hand or start a new run."
+            ),
+        },
+    )
+
+
+def result_composite_resume_read_not_sent(
+    *,
+    composite_op_id: str,
+    step_op_id: str,
+    duration_ms: float,
+    waiting_op_id: str | None = None,
+) -> OperationResult:
+    """Stop of a composite's run at a step that reads a credential.
+
+    A run after an approval sends a credential read of the earlier run again
+    only when the read is on the short list of reads that change nothing and
+    its policy lets it go ahead with no person
+    (:mod:`~meho_backplane.operations.composite_steps`). Returned when the
+    read is not on that list, when its policy now says something else (it
+    must wait, or it is denied), or when a person approved the read in the
+    earlier run. MEHO does not send the read, and the run stops here.
+
+    With *waiting_op_id*, the step *waiting_op_id* was about to wait for
+    approval after such a read *step_op_id*. The run after that approval
+    would stop at the read, so MEHO asks no person and stops at once.
+    """
+    if waiting_op_id is None:
+        error = (
+            f"composite_resume_read_not_sent: the run of {composite_op_id!r} after the "
+            f"approval reached the step {step_op_id!r}, which reads a credential; MEHO sends "
+            "such a read again only when it changes nothing and its policy lets it go ahead "
+            "with no person, so it did not send it and the run stopped"
+        )
+    else:
+        error = (
+            f"composite_resume_read_not_sent: the step {waiting_op_id!r} of "
+            f"{composite_op_id!r} needs approval, but the earlier step {step_op_id!r} reads a "
+            "credential that the run after an approval would not send again (a person "
+            "approved it, or it may change something), so MEHO asked for no approval and "
+            "the run stopped"
+        )
+    return OperationResult(
+        status="error",
+        op_id=composite_op_id,
+        error=error,
+        duration_ms=duration_ms,
+        extras={
+            "error_code": "composite_resume_read_not_sent",
+            "composite_op_id": composite_op_id,
+            "blocked_op_id": step_op_id,
+            "retry": False,
+            "remediation": (
+                f"Check what the steps before {step_op_id!r} changed, then start a new run "
+                f"of {composite_op_id!r} or finish the work by hand."
             ),
         },
     )
@@ -963,22 +1165,25 @@ def result_composite_resume_repeats_write(
     blocked_op_id: str,
     duration_ms: float,
 ) -> OperationResult:
-    """Refusal of an earlier write during a resume that must skip it (#4217).
+    """Refusal of an earlier step during a resume that must skip it.
 
-    Returned by
-    :func:`~meho_backplane.operations.composite.enforce_subop_policy` while a
-    composite resumes an approved step marked ``after_main_effect``: the
-    resume must go straight to that step, so a governed write before it
-    that is not itself ``after_main_effect`` is a write the first run already
-    did. It is refused before it runs, whatever the policy verdict.
+    Returned while a composite's run after an approval has not reached the
+    approved step yet. Every step before it is a step the earlier run did:
+    it comes back from the stored steps
+    (:mod:`~meho_backplane.operations.composite_steps`). A governed step
+    that is not among them, and is not itself ``after_main_effect``, is not
+    one the approver's run may add, so it is refused before it runs,
+    whatever the policy verdict. A ``dispatch_child`` step is refused the
+    same way, except while the approved step is ``after_main_effect``: such
+    a composite continues at that step on its own.
     """
     return OperationResult(
         status="error",
         op_id=composite_op_id,
         error=(
             f"composite_resume_repeats_write: resuming composite {composite_op_id!r} "
-            f"for the approved step {approved_op_id!r} reached the earlier write "
-            f"{blocked_op_id!r}; it did not run, because the first run already did it"
+            f"for the approved step {approved_op_id!r} reached the earlier step "
+            f"{blocked_op_id!r}, which is not a stored step of the earlier run; it did not run"
         ),
         duration_ms=duration_ms,
         extras={
@@ -994,12 +1199,12 @@ def result_announce_required(op_id: str, remediation: str, duration_ms: float) -
     """Opt-in announce gate rejected the call before execution (#3133).
 
     Returned when a tenant has enabled the announce gate
-    (:mod:`meho_backplane.broadcast.announce_gate`) and a write-class op
-    of ``caution`` safety or higher was dispatched without an active
-    announce claim covering it. This is a policy rejection, **not** a
-    NEEDS_APPROVAL path -- there is no durable approval row and no
-    four-eyes queue; the caller self-remediates by announcing intent and
-    retrying.
+    (:mod:`meho_backplane.broadcast.announce_gate`) and a caller that is
+    not a person dispatched a write-class op of ``caution`` safety or higher without an
+    active announce claim covering it. A person never gets it (#3762).
+    This is a policy rejection, **not** a NEEDS_APPROVAL path -- there is
+    no durable approval row and no four-eyes queue; the caller
+    self-remediates by announcing intent and retrying.
 
     The ``remediation`` string is agent-readable and names
     ``meho_broadcast_announce`` so an agent can resolve the refusal
@@ -1118,6 +1323,9 @@ def result_awaiting_approval(
     duration_ms: float,
     *,
     reused: bool = False,
+    audit_id: uuid.UUID | None = None,
+    note: str | None = None,
+    already_approved: bool = False,
 ) -> OperationResult:
     """Policy gate issued a ``needs-approval`` verdict; pending row created.
 
@@ -1141,6 +1349,28 @@ def result_awaiting_approval(
     existing request back instead of a new one. It adds
     ``extras["approval_request_reused"] = True``; the key is absent
     otherwise, so a new park's envelope is unchanged.
+
+    *audit_id* becomes the result's ``audit_id`` receipt. With
+    ``APPROVAL_SAME_CALL_REUSE`` and ``APPROVAL_RETRY_OWN_AUDIT_ROW`` off, it
+    is the committed ``approval.request`` audit row of the request (its
+    ``request_audit_id``). When a call gets an existing request and the
+    switch of its path is on, it is the call's own ``approval.reuse`` audit
+    row. ``None`` when the caller has no row id.
+
+    *note* (#6641) is a sentence the person must read about the wait, for
+    example that a platform admin must approve a change of rights in MEHO's
+    own login realm and MEHO found no other admin in the tenant
+    (:func:`~meho_backplane.auth.tenant_admins.only_admin_note`). It
+    is added to ``error`` and kept in ``extras["approval_note"]``; the key is
+    absent without a note.
+
+    *already_approved* is ``True`` when a retry with the same key got back a
+    request that a person already approved. The ``error`` text then says
+    that the request is already approved. A *note* leaves out the part
+    :data:`~meho_backplane.auth.tenant_admins.LOGIN_REALM_APPROVER`, which is
+    about who must approve, and keeps the rest, in ``error`` and in
+    ``extras["approval_note"]``. ``status`` and the ``extras`` keys stay the
+    same.
     """
     extras: dict[str, Any] = {
         "error_code": "awaiting_approval",
@@ -1148,12 +1378,20 @@ def result_awaiting_approval(
     }
     if reused:
         extras["approval_request_reused"] = True
+    error = f"awaiting_approval: {op_id!r} requires approval before execution"
+    if already_approved:
+        error = f"awaiting_approval: the approval request {approval_request_id} is already approved"
+        note = note and note.removeprefix(LOGIN_REALM_APPROVER).lstrip()
+    if note:
+        extras["approval_note"] = note
+        error = f"{error}. {note}"
     return OperationResult(
         status="awaiting_approval",
         op_id=op_id,
-        error=f"awaiting_approval: {op_id!r} requires approval before execution",
+        error=error,
         duration_ms=duration_ms,
         extras=extras,
+        audit_id=audit_id,
     )
 
 
@@ -1252,6 +1490,36 @@ def result_release_changed_while_waiting(
             "approval_request_id": str(approval_request_id),
             "request_release": request_release,
             "running_release": running_release,
+        },
+    )
+
+
+def result_resume_params_unavailable(
+    op_id: str,
+    *,
+    approval_request_id: uuid.UUID,
+) -> OperationResult:
+    """An approved request did not run: MEHO does not have its params (#6064).
+
+    The approval surface sent no params, and the request row holds none
+    MEHO can run with: there are none, or MEHO already replaced the secret
+    values with a marker. Nothing was sent. The request ends as a failed
+    run, so the requester can run it again and send the params with it.
+    """
+    reason = (
+        "The request was approved, but MEHO does not have the settings it needs "
+        "to run it. The operation did not run. The requester can run it again "
+        "and send the settings with it, or ask again."
+    )
+    return OperationResult(
+        status="denied",
+        op_id=op_id,
+        error=f"approval_resume_params_unavailable: {reason}",
+        duration_ms=0.0,
+        extras={
+            "error_code": "approval_resume_params_unavailable",
+            "reason": reason,
+            "approval_request_id": str(approval_request_id),
         },
     )
 
@@ -1426,6 +1694,18 @@ def result_composite_terminal_error(
     )
 
 
+def validation_error_text(exc: ValidationError) -> str:
+    """Each field, message and kind of a model's refusal, never the refused input.
+
+    ``str()`` of a :class:`pydantic.ValidationError` shows the start and the
+    end of the input, which can hold a sent value.
+    """
+    return "; ".join(
+        f"{'.'.join(map(str, e['loc'])) or 'params'}: {e['msg']} ({e['type']})"
+        for e in exc.errors(include_input=False, include_url=False)
+    )
+
+
 def result_connector_error(
     op_id: str,
     exc: BaseException,
@@ -1463,17 +1743,39 @@ def result_connector_error(
     #3567: ``extras.upstream_fault`` is set from the response body as above,
     or from a SOAP fault the ESXi path attached to *exc* (see
     :func:`_add_attached_upstream_fault`).
+
+    A 3xx answer gets the text of :func:`redirect_status_text`, with
+    host names only. For a 3xx other than a 304, ``upstream_message`` is
+    :data:`REDIRECT_TEXT_WITHHELD` in place of the vendor's text, and the
+    answer has no ``upstream_fault``. An error answer after a followed
+    redirect gets the text of :func:`followed_redirect_status_text`, with the
+    host name only.
     """
-    msg = _sanitize_free_text(str(exc))
+    msg = _sanitize_free_text(
+        redirect_status_text(exc)
+        or followed_redirect_status_text(exc)
+        or (validation_error_text(exc) if isinstance(exc, ValidationError) else str(exc))
+    )
+    withheld = isinstance(exc, httpx.HTTPStatusError) and redirect_text_withheld(
+        exc.response.status_code
+    )
     extras: dict[str, Any] = {
         "error_code": "connector_error",
         "exception_class": type(exc).__name__,
         "exception_message": msg,
     }
+    if isinstance(exc, ConnectorOwnMessage) and not isinstance(
+        exc, (httpx.HTTPStatusError, ConnectorUpstreamError)
+    ):
+        # The text of these two holds the URL or the vendor's words, mark or not.
+        extras[MESSAGE_SOURCE_KEY] = MESSAGE_SOURCE_MEHO
     if isinstance(exc, httpx.HTTPStatusError):
         extras["http_status"] = exc.response.status_code
-        extras["upstream_message"] = _http_upstream_message(exc.response)
-        _add_upstream_fault(extras, exc.response)
+        if withheld:
+            extras["upstream_message"] = REDIRECT_TEXT_WITHHELD
+        else:
+            extras["upstream_message"] = _http_upstream_message(exc.response)
+            _add_upstream_fault(extras, exc.response)
     elif isinstance(exc, ConnectorUpstreamError):
         extras["http_status"] = exc.http_status
         extras["upstream_message"] = (
@@ -1481,7 +1783,8 @@ def result_connector_error(
             if exc.upstream_message
             else None
         )
-    _add_attached_upstream_fault(extras, exc)
+    if not withheld:
+        _add_attached_upstream_fault(extras, exc)
     remediation = getattr(exc, "remediation", None)
     if isinstance(remediation, str) and remediation:
         # MEHO's own next step, set by the raising connector. It stays when the
@@ -1549,8 +1852,17 @@ def result_connector_timeout(
     op_id: str,
     exc: httpx.TransportError,
     duration_ms: float,
+    *,
+    changes_target: bool = False,
 ) -> OperationResult:
     """Return a structured timeout or other HTTP transport-fault result.
+
+    *changes_target* is ``True`` for an operation that may change the target.
+    When the request may already have reached the vendor (a read timeout, or
+    a dropped connection after MEHO wrote the request), the result then
+    carries ``execution_outcome: uncertain`` and ``retry: False``, the same
+    as :func:`result_audit_commit_failed`. A connect timeout, and any fault
+    of a read operation, stay a plain error.
 
     ``httpx`` exposes a per-request timeout map through the request extension.
     A non-timeout transport failure has no truthful phase, so it is labelled
@@ -1586,10 +1898,16 @@ def result_connector_timeout(
         "configured_timeout": configured_timeout,
         "exception_message": _sanitize_free_text(str(exc)),
     }
+    error = f"connector_timeout: {type(exc).__name__}"
+    if changes_target and request_may_have_reached_vendor(exc):
+        extras["execution_outcome"] = UNCERTAIN_OUTCOME
+        extras["retry"] = False
+        extras["remediation"] = UNCERTAIN_ADVICE
+        error += f". {UNCERTAIN_ADVICE}"
     return OperationResult(
         status="error",
         op_id=op_id,
-        error=f"connector_timeout: {type(exc).__name__}",
+        error=error,
         duration_ms=duration_ms,
         extras=extras,
     )
@@ -1697,6 +2015,64 @@ def result_connector_probe_refused(
             "error_code": "connector_probe_refused",
             "allowlist_env": PROBE_ALLOWLIST_ENV,
             "host": host,
+            "detail": detail,
+            "exception_class": type(exc).__name__,
+        },
+    )
+
+
+@lru_cache(maxsize=1)
+def _probe_pool_busy_error_type() -> type[BaseException] | None:
+    """Resolve ``ProbePoolBusyError`` lazily, or ``None`` if unresolvable.
+
+    Deferred for the same reason as :func:`_probe_refused_error_type`.
+    """
+    try:
+        from meho_backplane.connectors.net.probe_pool import ProbePoolBusyError
+    except Exception:  # pragma: no cover -- the package is a runtime dependency
+        return None
+    return ProbePoolBusyError
+
+
+def is_probe_pool_busy(exc: BaseException) -> bool:
+    """Whether *exc* is a ``net.*`` probe refused because it waited longer than its timeout."""
+    exc_type = _probe_pool_busy_error_type()
+    return exc_type is not None and isinstance(exc, exc_type)
+
+
+def result_probe_pool_busy(
+    op_id: str,
+    exc: BaseException,
+    duration_ms: float,
+) -> OperationResult:
+    """A ``net.*`` probe did not run: it waited longer than its own timeout.
+
+    Each tenant may have only a few blocking probes in the probe pool at one
+    time (``connectors/net/probe_pool.py``); more probes wait for a free
+    place up to their own timeout. No socket was opened, so this is not a
+    reachability answer; a Sensor on it reads ``unknown``.
+    """
+    from meho_backplane.connectors.net.probe_pool import PROBE_POOL_BUSY, PROBE_TENANT_SHARE
+
+    detail = _sanitize_free_text(str(getattr(exc, "reason", "") or exc))
+    summary = (
+        f"{PROBE_POOL_BUSY}: MEHO did not run this network probe, so this is NOT a "
+        f"reachability answer. Each tenant may have {PROBE_TENANT_SHARE} slow network "
+        f"probes (net.ping, net.trace, net.path_mtu, net.tls_inspect) in the probe pool "
+        f"at one time; more probes wait for a free place up to their own timeout, and "
+        f"this one waited longer. Retry when the other probes have ended. See "
+        f"docs/codebase/connectors-net-diagnostics.md."
+    )
+    if detail:
+        summary = f"{summary} Detail: {detail}"
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=summary,
+        duration_ms=duration_ms,
+        extras={
+            "error_code": PROBE_POOL_BUSY,
+            "tenant_share": PROBE_TENANT_SHARE,
             "detail": detail,
             "exception_class": type(exc).__name__,
         },
@@ -2052,13 +2428,16 @@ def result_connector_http_403(
     accepted/required permissions -- into an opaque
     ``connector_error: HTTPStatusError`` with only the httpx status
     line, the actionable detail buried in
-    ``extras["exception_message"]`` (consumer
-    ``claude-rdc-hetzner-dc#1138``).
+    ``extras["exception_message"]`` (consumer feedback).
 
     The cause is kept **connector-agnostic**: any upstream 403 means the
-    credential reached the upstream and was rejected on authorization,
-    not transport -- so the operator-facing ``error`` names the likely
-    insufficient-permission cause regardless of which connector raised.
+    upstream refused the call, not a transport fault. Most often the
+    account lacks a permission, but some vendors (NSX, for one) also
+    answer a wrong password or a locked account with 403. So the
+    operator-facing ``error`` claims no successful login and gives no
+    retry advice: it names both causes, points at ``upstream_message``,
+    and says to check the target's account first, because more calls
+    with a wrong password can lock the account (#6254).
     ``extras`` carries the machine-usable fields an agent can branch on
     without re-parsing a transport error: ``http_status`` (always
     ``403`` -- the dispatcher scopes this builder to that code; 401/429
@@ -2068,6 +2447,18 @@ def result_connector_http_403(
     (:data:`_HTTP_403_ECHOED_HEADERS`) that were present -- echoed,
     never required, so a non-GitHub 403 still yields the structured
     cause with an empty ``permission_headers``.
+
+    An error class with the
+    :class:`~meho_backplane.connectors.base.ConnectorOwnMessage` mark can
+    name a fixed sentence of the connector in its class attribute
+    ``OWN_TEXT``: which request was refused and which right is missing (for
+    example
+    :class:`~meho_backplane.connectors.keycloak.managed_realm_check.ManagedRealmReadRefusedError`).
+    The ``error`` text then gives that sentence instead of the general one.
+    The text of the error itself is never used: an HTTP error's text can
+    hold the request URL. The sentence stays in front of the vendor's text,
+    so an operation that sends a secret keeps it when the vendor's text is
+    hidden. The ``extras`` are the same.
     """
     response = exc.response
     upstream_message = _http_upstream_message(response)
@@ -2077,16 +2468,21 @@ def result_connector_http_403(
         if (value := response.headers.get(header)) is not None
     }
     summary = (
-        "connector_http_403: the upstream returned HTTP 403 Forbidden. The "
-        "target credential reached the upstream and was authenticated, but "
-        "may lack the permission this operation requires -- a credential "
-        "scope matter on the target, not a meho transport fault. Grant the "
-        "missing permission on the backing credential (for a GitHub App / "
-        "fine-grained PAT, the accepted permission is echoed in "
-        "extras.permission_headers when the upstream sent it) and retry. See "
-        "docs/codebase/error-message-shape.md for the dispatch error "
-        "convention."
+        "connector_http_403: the upstream returned HTTP 403 Forbidden -- it "
+        "refused this call. A 403 can mean that the target's account lacks a "
+        "permission this operation needs, or that its password is wrong or "
+        "the account is locked (some vendors answer a failed login with 403). "
+        "Read extras.upstream_message to see which. Do not retry yet: more "
+        "calls with a wrong password can lock the account, or keep it locked. "
+        "First check the target's account: its password, whether it is "
+        "locked, and its permissions (for a GitHub App / fine-grained PAT, "
+        "the accepted permission is echoed in extras.permission_headers when "
+        "the upstream sent it). See docs/codebase/error-message-shape.md for "
+        "the dispatch error convention."
     )
+    own_text = getattr(type(exc), "OWN_TEXT", None)
+    if isinstance(exc, ConnectorOwnMessage) and isinstance(own_text, str):
+        summary = f"connector_http_403: {own_text}"
     if upstream_message is not None:
         summary = f"{summary}{UPSTREAM_SAID}{upstream_message}"
     extras: dict[str, Any] = {
@@ -2124,8 +2520,7 @@ def result_connector_http_422(
     ``connector_error: HTTPStatusError`` with only the httpx status line,
     the actionable detail buried in ``extras["exception_message"]``. That
     bare shape is exactly what slowed the diagnosis of the
-    requestBody-mangling bug T5 #1656 (consumer
-    ``claude-rdc-hetzner-dc#1138``).
+    requestBody-mangling bug T5 #1656 (consumer feedback).
 
     The cause is kept **connector-agnostic**: any upstream 422 means the
     upstream parsed the request and rejected its *content*, not transport
@@ -2161,6 +2556,46 @@ def result_connector_http_422(
         "http_status": 422,
         "upstream_message": upstream_message,
         "validation_errors": validation_errors,
+    }
+    _add_upstream_fault(extras, response)
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=summary,
+        duration_ms=duration_ms,
+        extras=extras,
+    )
+
+
+def result_connector_http_410(
+    op_id: str,
+    exc: httpx.HTTPStatusError,
+    duration_ms: float,
+) -> OperationResult:
+    """Connector got an upstream **410 Gone** on dispatch.
+
+    A product answers 410 when its version has removed the API the call
+    named. The cause is the same for every connector, so the ``error``
+    says it plainly and tails the product's own message when it sent one.
+    ``extras`` carries ``http_status`` (always ``410``) and
+    ``upstream_message``.
+    """
+    response = exc.response
+    upstream_message = _http_upstream_message(response)
+    summary = (
+        "connector_http_410: this product version no longer has this API "
+        "(HTTP 410 Gone). The product understood the call and says the API "
+        "was removed. Use a different operation for this product version, "
+        "or check the version catalog of the connector. See "
+        "docs/codebase/error-message-shape.md for the dispatch error "
+        "convention."
+    )
+    if upstream_message is not None:
+        summary = f"{summary}{UPSTREAM_SAID}{upstream_message}"
+    extras: dict[str, Any] = {
+        "error_code": "connector_http_410",
+        "http_status": 410,
+        "upstream_message": upstream_message,
     }
     _add_upstream_fault(extras, response)
     return OperationResult(
@@ -2228,6 +2663,182 @@ def is_auth_failed_status(
     return status_code in recognised
 
 
+#: The ``--data`` argument the restage hint names for ``meho vault kv put``.
+#: It is a file, so the credential never stands on the command line. The CLI
+#: reads it in ``loadJSONFlag`` (``cli/internal/cmd/vault/vault.go``); a Go
+#: test there reads this constant from this file and checks that the CLI
+#: accepts it. Keep the assignment on one line.
+RESTAGE_KV_PUT_DATA_ARG: Final = "@<file>"
+#: The JSON example of the restage hint: an empty value for each field, which
+#: the reader fills in. MEHO's hide step replaces any other value of a field
+#: named like ``password`` in the text a reader gets; an empty value stays.
+_RESTAGE_JSON_EXAMPLE: Final = '{"username": "", "password": ""}'
+
+
+#: The characters a stored value may hold to stand in a ready-to-paste
+#: command of a hint: letters, digits, ``-``, ``_``, ``.`` and ``/``.
+_SHELL_SAFE_RE: Final = re.compile(r"[A-Za-z0-9_./-]+")
+
+
+def _shell_arg(value: str) -> str | None:
+    """Return *value* quoted as one shell argument, or ``None``.
+
+    The one helper for a stored value (a path, a mount, a target name) that
+    a hint puts into a command line. ``None`` means the value holds a
+    character outside the safe set, or starts with ``-``: the hint then shows
+    the value on its own line and gives no ready-to-paste command. Quotes
+    alone keep a POSIX shell line safe, but not every shell, and a line break
+    inside quotes still splits the line.
+    """
+    if value.startswith("-") or _SHELL_SAFE_RE.fullmatch(value) is None:
+        return None
+    return shlex.quote(value)
+
+
+def _restage_store(secret_ref: str) -> tuple[str, str]:
+    """Split *secret_ref* into ``(store kind, store ref)`` as the credential read does.
+
+    An explicit ``<kind>:`` prefix names the store; a ref without one belongs
+    to the install's default store (``credential_backend``).
+    """
+    scheme = parse_credential_scheme(secret_ref)
+    default_backend = scheme if scheme is not None else _restage_default_store()
+    return split_credential_ref(secret_ref, default_backend=default_backend)
+
+
+def _own_line(what: str, value: str) -> str:
+    """Show a stored *value* that is not safe in a command on its own line."""
+    return (
+        f" The {what} holds characters a shell reads in its own way, so no "
+        f"ready-to-paste command is shown. The {what} is on the next line:\n{value}\n"
+    )
+
+
+def _restage_target_word(target_name: str | None) -> str:
+    """The target name as a command word, or the ``<target>`` placeholder."""
+    quoted = _shell_arg(target_name) if target_name else None
+    return quoted if quoted is not None else "<target>"
+
+
+def _restage_target_own_line(target_name: str | None) -> tuple[str, str]:
+    """``(own line, command word)`` for the target name in a hint command.
+
+    A name outside the safe set is shown on its own line, and the command
+    shows the ``<target>`` placeholder in its place.
+    """
+    word = _restage_target_word(target_name)
+    if target_name and word == "<target>":
+        return _own_line("target name", target_name), word
+    return "", word
+
+
+def _restage_find_ref(target_name: str | None) -> str:
+    """The step that names how to read an unknown ``secret_ref``, and how to set one."""
+    own_line, word = _restage_target_own_line(target_name)
+    if own_line:
+        lookup = "`meho targets describe <target>` with that name shows its secret_ref."
+    else:
+        lookup = f" `meho targets describe {word}` shows its secret_ref."
+    return (
+        f"{own_line}{lookup} When it shows none, set one with "
+        f"`meho targets update {word} --secret-ref <ref>`."
+    )
+
+
+def _restage_vault_put(path: str | None) -> tuple[str, str]:
+    """``(own line, command)`` of the ``meho vault kv put`` step for a Vault *path*.
+
+    *path* ``None`` means the ref is not known: the command shows the
+    ``<path>`` placeholder. A path outside the safe set is shown on its own
+    line, and the command shows the ``<path>`` placeholder too.
+    """
+    mount = _shell_arg(DEFAULT_KV_MOUNT) or DEFAULT_KV_MOUNT
+    quoted = _shell_arg(path) if path is not None else None
+    own_line = _own_line("path", path) if path is not None and quoted is None else ""
+    shown = quoted if quoted is not None else "<path>"
+    return own_line, f"`meho vault kv put {mount} {shown} --data {RESTAGE_KV_PUT_DATA_ARG}`"
+
+
+def _restage_vault_steps(put: str, *, path_note: str = "") -> str:
+    """The file steps of a Vault restage, around the ``kv put`` command *put*."""
+    return (
+        f"write the corrected credential as a JSON object (for example "
+        f"{_RESTAGE_JSON_EXAMPLE}, with each value filled in) into a file that "
+        f"only you can read, store it with {put}{path_note} (the write waits for "
+        f"a person's approval), delete the file, then retry."
+    )
+
+
+_RESTAGE_NEVER_ON_LINE: Final = "Never put the password on the command line."
+_RESTAGE_GUIDE: Final = (
+    "The steps are in docs-site/guides/targets-and-secrets.md (Store the credential through MEHO)."
+)
+
+
+#: A GSM version number. Any other version segment (``latest``, or an alias
+#: such as ``stable``) follows the secret, so a new version needs no ref change.
+_GSM_VERSION_NUMBER_RE: Final = re.compile(r"[0-9]+")
+
+
+def _gsm_ref_pins_a_version(store_ref: str) -> bool:
+    """Whether a GSM *store_ref* (``<project>/<secret>/versions/<n>``) pins a numbered version.
+
+    Parsed as the GSM credential read does: the ``#<field>`` part is cut at
+    the last ``#``, and the path is trimmed.
+    """
+    body, sep, _field = store_ref.rpartition("#")
+    parts = (body if sep else store_ref).strip().split("/")
+    return (
+        len(parts) == 4
+        and parts[2] == "versions"
+        and _GSM_VERSION_NUMBER_RE.fullmatch(parts[3]) is not None
+    )
+
+
+def _restage_other_store(kind: str, store_ref: str, target_name: str | None) -> str:
+    """The restage step for a ref of a store other than Vault."""
+    if kind == "gsm" and _gsm_ref_pins_a_version(store_ref):
+        own_line, word = _restage_target_own_line(target_name)
+        with_name = " with that name" if own_line else ""
+        space = "" if own_line else " "
+        return (
+            f"{own_line}{space}The secret_ref pins one version of the secret, so MEHO "
+            f"reads only that version. Add the corrected credential as a new version "
+            f"of that secret, set the target's secret_ref to the new version with "
+            f"`meho targets update {word} --secret-ref <ref>`{with_name}, then retry."
+        )
+    return f" Store the corrected credential in the {kind!r} store at that ref, then retry."
+
+
+def _restage_unknown_store(target_name: str | None, default_kind: str) -> str:
+    """The restage steps when the target's ``secret_ref`` is not known."""
+    _, put = _restage_vault_put(None)
+    if default_kind == "vault":
+        vault_ref = "a `vault:` ref, or a ref with no `<kind>:` prefix on this install"
+    else:
+        vault_ref = (
+            f"a `vault:` ref; on this install a ref with no `<kind>:` prefix "
+            f"is in the {default_kind!r} store"
+        )
+    return (
+        f"{_restage_find_ref(target_name)} For a Vault ref ({vault_ref}), restage "
+        f"it through MEHO: "
+        + _restage_vault_steps(
+            put, path_note=", where <path> is the ref without its `vault:` prefix"
+        )
+        + " For a ref of another store, store the corrected credential in that "
+        "store at that ref, then retry."
+    )
+
+
+def _restage_default_store() -> str:
+    """The install's default credential store; the settings default when they cannot load."""
+    try:
+        return get_settings().credential_backend
+    except Exception:  # the error path never raises
+        return DEFAULT_CREDENTIAL_BACKEND
+
+
 def _auth_restage_remediation(target_name: str | None, secret_ref: str | None) -> str:
     """The restage-the-stale-credential remediation clause (#2329).
 
@@ -2235,24 +2846,43 @@ def _auth_restage_remediation(target_name: str | None, secret_ref: str | None) -
     ``connector_vault_forbidden`` remediation shape (state the likely cause,
     name the exact thing to fix, give the command). The credential is most
     likely stale because the target's service-account password was rotated
-    upstream while the backplane-side Vault copy lagged -- the routine event
+    upstream while the backplane-side copy lagged -- the routine event
     the filing (#2329) documents -- so the fix is to restage the credential,
     not to widen a policy.
 
-    #2400: names the **real** staging surface. The prior text pointed at
-    ``meho target credential set <name>``, which does not exist in the CLI --
-    it sent both MFC 401 reporters (#2395, #2396) down a credential rabbit
-    hole citing a phantom command. A target's credential is staged by writing
-    it back to its Vault ``secret_ref`` with ``meho vault kv put``.
+    The ref is read as the credential read reads it: trimmed, then split by
+    :func:`_restage_store`. A Vault ref gives
+    ``meho vault kv put secret <path> --data @<file>``, with the path without
+    its ``vault:`` prefix: the JSON object comes from a file that only the
+    reader can read, so no credential value stands on the command line. A
+    ref of another store gives no Vault command: the hint says to store the
+    credential in that store at that ref, or, for a GSM ref that pins one
+    version, to add a new version and point the ref at it. Without a ref the
+    hint names how to read and set one, and the steps for each store. A
+    stored value goes into a command only through :func:`_shell_arg`.
     """
+    ref = (secret_ref or "").strip()
     who = f"target {target_name!r}" if target_name else "this target"
-    ref_clause = f" (secret_ref {secret_ref!r})" if secret_ref else ""
-    return (
+    ref_clause = f" (secret_ref {ref!r})" if ref else ""
+    lead = (
         f"the credential for {who}{ref_clause} appears stale or wrong -- most "
-        f"likely the upstream service-account password was rotated while the "
-        f"backplane-side Vault copy lagged. Restage it by writing the corrected "
-        f"secret back to its Vault path with "
-        f"`meho vault kv put <mount> <path> --data <field>=<value>`, then retry."
+        f"likely the upstream service-account password was rotated while the"
+    )
+    tail = f" {_RESTAGE_NEVER_ON_LINE} {_RESTAGE_GUIDE}"
+    if not ref:
+        steps = _restage_unknown_store(target_name, _restage_default_store())
+        return f"{lead} stored copy lagged.{steps}{tail}"
+    kind, path = _restage_store(ref)
+    if kind != "vault":
+        steps = _restage_other_store(kind, path, target_name)
+        return (
+            f"{lead} copy in the {kind!r} credential store lagged.{steps} {_RESTAGE_NEVER_ON_LINE}"
+        )
+    own_line, put = _restage_vault_put(path)
+    space = "" if own_line else " "
+    return (
+        f"{lead} backplane-side Vault copy lagged.{own_line}{space}Restage it "
+        f"through MEHO: {_restage_vault_steps(put)}{tail}"
     )
 
 
@@ -2277,6 +2907,30 @@ def _auth_scheme_remediation(target_name: str | None) -> str:
     )
 
 
+#: A clause that tells the reader to try the call again ("..., then retry.").
+_RETRY_CLAUSE_RE: Final = re.compile(
+    r",?\s+(?:and\s+)?then\s+(?:retry|try again|call again)\b[^.]*", re.IGNORECASE
+)
+#: A sentence that tells the reader to try the call again ("Try again.").
+_RETRY_SENTENCE_RE: Final = re.compile(
+    r"(?<!not )\b(?:retry|try again|call again)\b", re.IGNORECASE
+)
+_SENTENCE_SPLIT_RE: Final = re.compile(r"(?<=[.!?])\s+")
+
+
+def _without_retry_advice(text: str) -> str:
+    """Return *text* without any advice to send the call again.
+
+    Used for a change whose outcome is unknown: the change may already be
+    made, so the only advice is to check the target and make a new request.
+    A "then retry" clause is cut, and a sentence that still asks for a
+    retry is left out.
+    """
+    text = _RETRY_CLAUSE_RE.sub("", text)
+    sentences = _SENTENCE_SPLIT_RE.split(text)
+    return " ".join(s for s in sentences if not _RETRY_SENTENCE_RE.search(s))
+
+
 #: Shared doc-reference tail every ``connector_auth_failed`` summary ends with.
 _AUTH_FAILED_DOC_TAIL = (
     "See docs/architecture/connector-auth.md for the connector auth contract "
@@ -2287,10 +2941,12 @@ _AUTH_FAILED_DOC_TAIL = (
 def _auth_failed_summary(
     *,
     stage: Literal["establish", "dispatch", "after_relogin", "call"],
-    status_code: int,
+    status_label: str,
     host: str,
     remediation: str,
     relogin: Literal["not_available", "attempted_failed", "reestablished"],
+    over_http: bool,
+    session_ended: bool = False,
 ) -> str:
     """Compose the stage-aware operator-facing ``connector_auth_failed`` summary (#2400).
 
@@ -2309,20 +2965,40 @@ def _auth_failed_summary(
       "already re-logged-in and retried once" sentence lives here alone.
     * ``call`` -- a connector rejected a normal call on a live session with
       an auth/permission fault that a fresh login cannot fix (#3566), so no
-      re-login was tried.
+      re-login was tried. With *session_ended* (the cause
+      ``session_ended_<status>_not_resent``) the summary says first that the
+      login session ended and that MEHO did not send the operation again.
+
+    *status_label* is ``HTTP <status>`` when the connector got a real HTTP
+    status, else ``cause <cause>``. With ``over_http=False`` (a database
+    login, for example) the establish text says that the system refused
+    the login, not that an HTTP login was rejected (#6154).
     """
+    if stage == "call" and session_ended:
+        return (
+            f"connector_auth_failed: the login session ended ({status_label}) "
+            f"for {host}, and MEHO did not send the operation again. "
+            f"{remediation} {_AUTH_FAILED_DOC_TAIL}"
+        )
     if stage == "call":
         return (
             f"connector_auth_failed: the upstream rejected this call with an "
-            f"auth/permission fault (HTTP {status_code}) for {host}. "
+            f"auth/permission fault ({status_label}) for {host}. "
             f"{remediation} {_AUTH_FAILED_DOC_TAIL}"
         )
     if stage == "establish":
-        lead = (
-            f"connector_auth_failed: the login itself was rejected (HTTP "
-            f"{status_code}) for {host} -- the credential was refused at "
-            f"session establish."
-        )
+        if over_http:
+            lead = (
+                f"connector_auth_failed: the login itself was rejected "
+                f"({status_label}) for {host} -- the credential was refused at "
+                f"session establish."
+            )
+        else:
+            lead = (
+                f"connector_auth_failed: the system at {host} refused the login "
+                f"({status_label}) -- the credential was refused at session "
+                f"establish."
+            )
         if relogin == "attempted_failed":
             lead = (
                 f"{lead} This followed a forced re-login after a mid-session "
@@ -2332,14 +3008,14 @@ def _auth_failed_summary(
     if stage == "after_relogin":
         return (
             f"connector_auth_failed: the upstream returned an auth/session "
-            f"failure (HTTP {status_code}) for {host}. The session was already "
+            f"failure ({status_label}) for {host}. The session was already "
             f"re-logged-in and retried once on a session-expiry status, and the "
             f"fresh session was still rejected. {remediation} "
             f"{_AUTH_FAILED_DOC_TAIL}"
         )
     return (
         f"connector_auth_failed: the upstream returned an auth/session failure "
-        f"(HTTP {status_code}) for {host}. The connector reached the host but "
+        f"({status_label}) for {host}. The connector reached the host but "
         f"its per-request credential was rejected; this connector holds no "
         f"re-loginable session (no invalidate_session hook), so no re-login was "
         f"attempted. {remediation} If this persists after restaging, verify the "
@@ -2355,8 +3031,15 @@ def result_connector_auth_failed(
     duration_ms: float,
     *,
     relogin: Literal["not_available", "attempted_failed", "reestablished"] = "not_available",
+    changes_target: bool = False,
 ) -> OperationResult:
     """Connector raised an upstream **auth/session failure** on dispatch.
+
+    *changes_target* is ``True`` for an operation that may change the target.
+    When the refusal came after the change was sent (any stage but
+    ``establish``), the result carries ``execution_outcome: uncertain`` and
+    ``retry: False`` with the advice that a person checks the target first.
+    A refused login (stage ``establish``) stays a plain failure.
 
     T5 (#1804) of the G0.26 v0.16.0 dogfood-hardening Initiative (#1800),
     the auth-class sibling of :func:`result_connector_http_403` (#1649)
@@ -2487,13 +3170,24 @@ def result_connector_auth_failed(
         remediation = _auth_scheme_remediation(target_name)
     else:
         remediation = _auth_restage_remediation(target_name, secret_ref)
+    uncertain = changes_target and stage != "establish"
+    if uncertain:
+        remediation = _without_retry_advice(remediation)
+    # #6154: a connector that does not use HTTP (a database login, for
+    # example) still passes a status code; the text then names its own
+    # cause instead of an HTTP status it never got.
+    over_http = exc.over_http if isinstance(exc, ConnectorAuthError) else True
     summary = _auth_failed_summary(
         stage=stage,
-        status_code=status_code,
+        status_label=f"HTTP {status_code}" if over_http else f"cause {cause}",
         host=host,
         remediation=remediation,
         relogin=relogin,
+        over_http=over_http,
+        session_ended=cause.startswith("session_ended_"),
     )
+    if uncertain:
+        summary = _without_retry_advice(summary)
     if upstream_message is not None:
         summary = f"{summary}{UPSTREAM_SAID}{upstream_message}"
     extras: dict[str, Any] = {
@@ -2510,6 +3204,14 @@ def result_connector_auth_failed(
     if upstream_response is not None:
         _add_upstream_fault(extras, upstream_response)
     _add_attached_upstream_fault(extras, exc)
+    if uncertain:
+        extras["execution_outcome"] = UNCERTAIN_OUTCOME
+        extras["retry"] = False
+        if LOGIN_ENDED_ADVICE not in remediation:
+            remediation = f"{remediation} {LOGIN_ENDED_ADVICE}"
+            extras["remediation"] = remediation
+        if LOGIN_ENDED_ADVICE not in summary:
+            summary = f"{summary} {LOGIN_ENDED_ADVICE}"
     return OperationResult(
         status="error",
         op_id=op_id,
@@ -2517,6 +3219,27 @@ def result_connector_auth_failed(
         duration_ms=duration_ms,
         extras=extras,
     )
+
+
+#: HTTP methods with which hvac changes a secret.
+_VAULT_WRITE_METHODS = frozenset({"PUT", "POST", "PATCH", "DELETE"})
+
+
+def _vault_path_of(exc: BaseException) -> str | None:
+    """Return the Vault API path hvac names in *exc*, without the address.
+
+    hvac keeps the full request URL (``https://<vault>/v1/<path>``) on
+    ``exc.url``. Only ``<path>`` is returned, so an answer can name the
+    refused path without the Vault address. ``None`` when there is no URL.
+    """
+    url = getattr(exc, "url", None)
+    if not isinstance(url, str) or not url:
+        return None
+    path = urlsplit(url).path
+    if path.startswith("/v1/"):
+        path = path[len("/v1/") :]
+    path = path.strip("/")
+    return path or None
 
 
 def result_connector_vault_forbidden(
@@ -2528,55 +3251,78 @@ def result_connector_vault_forbidden(
 ) -> OperationResult:
     """Vault denied a read/write with **permission denied** during dispatch.
 
-    #2091 (Initiative #2150), the Vault-authorization sibling of
-    :func:`result_connector_http_403` (#1649) and
-    :func:`result_connector_auth_failed` (#1804). A dispatch whose
-    credential resolution reads the target's ``secret_ref`` from Vault
-    under the operator's identity
-    (:func:`~meho_backplane.connectors._shared.vault_creds.load_basic_credentials`)
-    surfaces an out-of-subtree ref as :exc:`hvac.exceptions.Forbidden` —
-    Vault's opaque ``permission denied``. Routing it through
-    :func:`result_connector_error` flattened that into
-    ``connector_error: Forbidden`` with the cause buried in
-    ``extras["exception_message"]``, reading exactly like a missing
-    Vault grant — and the first instinct (widen the deploy-owned
-    ``meho-mcp`` Vault policy) is the wrong fix: the policy is re-applied
-    on every deploy, and the design stores a target's credential at the
-    per-tenant path ``tenants/<tenant_id>/<name>`` (#1723).
+    The Vault-authorization sibling of :func:`result_connector_http_403`
+    and :func:`result_connector_auth_failed`. The policy MEHO reads Vault
+    with is deploy-owned and re-applied on every upgrade, so every shape
+    warns against widening it. Three shapes:
 
-    Two message shapes, keyed on whether the dispatch carried a target
-    with a configured ``secret_ref``:
-
-    * **credential resolution** (``target.secret_ref`` set) — names the
-      target's ``secret_ref``, states the likely cause (the ref is
-      outside the operator's readable per-tenant subtree), names the
-      canonical convention and the exact *expected_secret_ref* the
-      caller derived (:func:`~meho_backplane.connectors.vault.tenant_paths.tenant_secret_ref`),
-      and carries the stage-the-credential remediation plus the explicit
-      "do NOT widen the Vault policy" warning.
+    * **the target's own ref** (*exc* is
+      :exc:`~meho_backplane.connectors._shared.vault_creds.TargetSecretForbiddenError`,
+      raised by the shared credential loader) — names the target and its
+      ``secret_ref`` (taken from *exc*). When the ref is the default path
+      MEHO builds from the target name (*expected_secret_ref*), the answer
+      says so and advises a path MEHO may read plus
+      ``meho targets update <name> --secret-ref <path>``. Otherwise it
+      names the likely out-of-subtree cause and the expected path. The
+      answer holds no hvac text and no Vault address: ``extras`` has no
+      ``exception_message`` and the ``error`` has no ``Vault said:`` tail.
+    * **another path on a target with a ``secret_ref``** (a plain hvac
+      ``Forbidden``, for example a handler that reads a second Vault
+      path) — does not blame the target's ``secret_ref``. It names the
+      refused path (``extras.refused_path``, the path only, never the
+      Vault address) and holds no hvac text either.
     * **no target / no ref** (a typed ``vault.*`` op denied by the Vault
-      ACL itself) — a generic Vault-authorization cause naming the
-      operator-identity read and the tenant-scope convention, without
-      fabricating a ``secret_ref`` diagnosis that does not apply.
+      ACL itself) — a generic Vault-authorization cause, tailed with
+      hvac's text as ``Vault said: ...`` and kept in
+      ``extras.exception_message`` (capped at :data:`_EXC_MESSAGE_CAP`).
 
     ``target`` is typed :class:`typing.Any` because the dispatcher
     threads the live ORM/duck-typed target (or ``None``) through; only
     ``.name`` / ``.secret_ref`` are read, with ``getattr`` guards so any
     target shape degrades gracefully inside the never-raises error path.
-    The hvac exception text (``permission denied, on GET <url>``) names
-    only the operator-supplied path — no secret material — and tails the
-    operator-facing string under the :data:`_EXC_MESSAGE_CAP` discipline.
-    ``extras`` carries the machine-usable fields (``error_code`` /
-    ``secret_ref`` / ``expected_secret_ref`` / ``exception_class`` /
-    ``exception_message``) so an agent can branch without re-parsing the
-    text, per the #1141 convention.
+    ``extras`` always carries ``error_code`` / ``secret_ref`` /
+    ``secret_ref_derived`` / ``expected_secret_ref`` / ``exception_class``
+    so an agent can branch without re-parsing the text.
     """
-    msg = str(exc)
-    if len(msg) > _EXC_MESSAGE_CAP:
-        msg = msg[:_EXC_MESSAGE_CAP] + "...<truncated>"
-    secret_ref = getattr(target, "secret_ref", None)
-    target_name = getattr(target, "name", None) or "the target"
-    if secret_ref:
+    own_ref = isinstance(exc, TargetSecretForbiddenError)
+    if isinstance(exc, TargetSecretForbiddenError):
+        secret_ref: Any = exc.secret_ref
+        target_name = exc.target_name
+        # The stable class name of the Vault answer, not the loader's wrapper.
+        exception_class = type(exc.__cause__ or exc).__name__
+    else:
+        secret_ref = getattr(target, "secret_ref", None)
+        target_name = getattr(target, "name", None) or "the target"
+        exception_class = type(exc).__name__
+    # Call-time import: ``tenant_paths`` pulls in the Vault ops module.
+    from meho_backplane.connectors.vault.tenant_paths import secret_ref_matches
+
+    derived = secret_ref_matches(str(secret_ref) if secret_ref else None, expected_secret_ref)
+    extras: dict[str, Any] = {
+        "error_code": "connector_vault_forbidden",
+        "secret_ref": secret_ref,
+        "secret_ref_derived": derived,
+        "expected_secret_ref": expected_secret_ref,
+        "exception_class": exception_class,
+    }
+    if own_ref and derived:
+        summary = (
+            f"connector_vault_forbidden: Vault denied the credential read for "
+            f"{target_name} (permission denied). The secret_ref {secret_ref!r} "
+            f"is the default path MEHO builds from the target name. MEHO set it "
+            f"when the target was added without a secret_ref, or a person set "
+            f"the same path. This install does not let MEHO read that path. To "
+            f"fix, store the credential at another path MEHO may read (not "
+            f"{secret_ref!r}), then run "
+            f"`meho targets update {target_name} --secret-ref <path>` and "
+            f"retry. Do NOT widen the backplane's Vault policy — it is "
+            f"deploy-owned and re-applied on every upgrade. See "
+            f"docs/codebase/connectors-vault-tenant-scope.md for the "
+            f"namespace convention and "
+            f"docs/codebase/error-message-shape.md for the dispatch error "
+            f"convention."
+        )
+    elif own_ref:
         expected_clause = (
             f"stage the credential at {expected_secret_ref!r} on the 'secret' mount "
             if expected_secret_ref is not None
@@ -2589,9 +3335,32 @@ def result_connector_vault_forbidden(
             f"per-tenant subtree — the canonical layout stores a target's "
             f"credential at 'tenants/<tenant_id>/<name>' (#1723, enforced by "
             f"the rendered VAULT_KV_TENANT_SCOPE_PREFIX). To fix, "
-            f"{expected_clause}and update the target's secret_ref, then "
+            f"{expected_clause}or at another path MEHO may read, and update "
+            f"the target's secret_ref "
+            f"(`meho targets update {target_name} --secret-ref <path>`), then "
             f"retry. Do NOT widen the backplane's Vault policy — it is "
             f"deploy-owned and re-applied on every upgrade. See "
+            f"docs/codebase/connectors-vault-tenant-scope.md for the "
+            f"namespace convention and "
+            f"docs/codebase/error-message-shape.md for the dispatch error "
+            f"convention."
+        )
+    elif secret_ref:
+        refused_path = _vault_path_of(exc)
+        extras["refused_path"] = refused_path
+        refused = repr(refused_path) if refused_path else "a Vault path"
+        # hvac keeps the request method on the error: PUT, POST, PATCH and
+        # DELETE change a secret, the rest read it.
+        method = str(getattr(exc, "method", None) or "").upper()
+        action = "write" if method in _VAULT_WRITE_METHODS else "read"
+        summary = (
+            f"connector_vault_forbidden: Vault refused to {action} {refused} for "
+            f"this operation on {target_name} (permission denied). This is not "
+            f"the target's own secret_ref: the operation {action}s a second Vault "
+            f"path, and this install does not let MEHO {action} it. Check the path "
+            f"the operation names (for example in its parameters) and use a "
+            f"path MEHO may {action}. Do NOT widen the backplane's Vault policy — "
+            f"it is deploy-owned and re-applied on every upgrade. See "
             f"docs/codebase/connectors-vault-tenant-scope.md for the "
             f"namespace convention and "
             f"docs/codebase/error-message-shape.md for the dispatch error "
@@ -2611,22 +3380,20 @@ def result_connector_vault_forbidden(
             "docs/codebase/error-message-shape.md for the dispatch error "
             "convention."
         )
-    if msg:
-        # hvac renders Forbidden as "permission denied, on GET <url>" —
-        # the URL is the operator-supplied path, never secret material.
-        summary = f"{summary}{VAULT_SAID}{msg}"
+        # Target-less denial: the raw Vault text is the only detail.
+        msg = str(exc)
+        if len(msg) > _EXC_MESSAGE_CAP:
+            msg = msg[:_EXC_MESSAGE_CAP] + "...<truncated>"
+        if msg:
+            # hvac renders Forbidden as "permission denied, on GET <url>".
+            summary = f"{summary}{VAULT_SAID}{msg}"
+        extras["exception_message"] = msg
     return OperationResult(
         status="error",
         op_id=op_id,
         error=summary,
         duration_ms=duration_ms,
-        extras={
-            "error_code": "connector_vault_forbidden",
-            "secret_ref": secret_ref,
-            "expected_secret_ref": expected_secret_ref,
-            "exception_class": type(exc).__name__,
-            "exception_message": msg,
-        },
+        extras=extras,
     )
 
 
@@ -2782,7 +3549,9 @@ def result_write_capability_denied(
     reason). Its ``granted`` / ``required`` / ``path`` / ``reason`` fields
     ride in ``extras`` next to the ``doc_ref`` for the write policy. The
     ``reason`` may hold a probe exception class or a target lookup problem,
-    so it goes through :func:`_sanitize_free_text`.
+    so it goes through :func:`_sanitize_free_text`. A check that is not a
+    Vault check sets ``remediation`` (the next step) and ``doc_ref``; without
+    them the text points at the Vault write policy.
     """
     path = preflight.get("path")
     granted = list(preflight.get("granted") or [])
@@ -2794,11 +3563,20 @@ def result_write_capability_denied(
         detail += f" (needs {required}, has {granted})"
     if reason:
         detail += f" (check result: {reason})"
+    # A check of another vendor names its own next step and doc.
+    remediation = preflight.get("remediation")
+    doc_ref = preflight.get("doc_ref")
+    if not isinstance(remediation, str) or not remediation:
+        remediation = (
+            f"Add the write grant (see {_VAULT_WRITE_POLICY_DOC} section 6), "
+            "then call the operation again."
+        )
+    if not isinstance(doc_ref, str) or not doc_ref:
+        doc_ref = f"{_VAULT_WRITE_POLICY_DOC}#6-kv-v2-write-surface"
     summary = (
         f"write_capability_denied: the identity this write runs under cannot "
         f"perform it{detail}. MEHO did not create an approval request, because "
-        f"the write would fail after approval. Add the write grant (see "
-        f"{_VAULT_WRITE_POLICY_DOC} section 6), then call the operation again."
+        f"the write would fail after approval. {remediation}"
     )
     return OperationResult(
         status="denied",
@@ -2811,7 +3589,7 @@ def result_write_capability_denied(
             "granted": granted,
             "required": required,
             "reason": reason,
-            "doc_ref": f"{_VAULT_WRITE_POLICY_DOC}#6-kv-v2-write-surface",
+            "doc_ref": doc_ref,
         },
     )
 
@@ -2848,12 +3626,40 @@ _TLS_REMEDIATION_LAST_RESORT: str = (
     "tls_ca_pin above."
 )
 
+#: A target that already has ``tls_ca_pin`` must not be told to set one
+#: (#3867). The pin no longer matches what the host presents, typically
+#: because the host certificate was re-issued (for example by the VMCA of
+#: the vCenter the host joined).
+_TLS_REMEDIATION_STALE_PIN: str = (
+    "This target already has tls_ca_pin, but the pin no longer matches the "
+    "certificate the host presents now -- the pin is stale. The host "
+    "certificate was probably re-issued. Check the presented certificate "
+    "below, then re-pin on purpose: set tls_ca_pin to the CA that issued "
+    "it. For an ESXi host or a vCenter whose certificates come from the "
+    "VMCA, pin the VMCA root CA, not the host certificate, so the next "
+    "re-issue does not break the target again."
+)
+
+
+def _stale_pin_extras(presented: Mapping[str, str] | None) -> dict[str, Any]:
+    """The presented leaf, or a note that it could not be read."""
+    if presented is None:
+        return {"presented_certificate": None}
+    return {
+        "presented_certificate": {
+            "issuer": _sanitize_free_text(presented["issuer"]),
+            "subject": _sanitize_free_text(presented["subject"]),
+            "sha256": presented["sha256"],
+        }
+    }
+
 
 def result_connector_tls_verify_failed(
     op_id: str,
     exc: BaseException,
     target: Any,
     duration_ms: float,
+    presented: Mapping[str, str] | None = None,
 ) -> OperationResult:
     """Connector dispatch failed TLS certificate verification.
 
@@ -2890,6 +3696,8 @@ def result_connector_tls_verify_failed(
     """
     msg = _sanitize_free_text(str(exc))
     host = getattr(target, "host", None) or "the target host"
+    if getattr(target, "tls_ca_pin", None):
+        return _result_stale_pin(op_id, msg, exc, host, duration_ms, presented)
     summary = (
         f"connector_tls_verify_failed: TLS certificate verification failed "
         f"for {host}. The socket opened and the host answered, but its "
@@ -2912,6 +3720,45 @@ def result_connector_tls_verify_failed(
             "remediation_secure": _TLS_REMEDIATION_SECURE,
             "remediation_ca_pin": _TLS_REMEDIATION_CA_PIN,
             "remediation_last_resort": _TLS_REMEDIATION_LAST_RESORT,
+        },
+    )
+
+
+def _result_stale_pin(
+    op_id: str,
+    msg: str,
+    exc: BaseException,
+    host: str,
+    duration_ms: float,
+    presented: Mapping[str, str] | None,
+) -> OperationResult:
+    """The ``connector_tls_verify_failed`` answer for a target with a pin."""
+    if presented is None:
+        shown = "meho could not read the certificate the host presents."
+    else:
+        shown = (
+            f"The host presents a certificate issued by {presented['issuer']} "
+            f"for {presented['subject']} (SHA-256 {presented['sha256']})."
+        )
+    summary = (
+        f"connector_tls_verify_failed: TLS certificate verification failed "
+        f"for {host}. {_TLS_REMEDIATION_STALE_PIN} {shown} See "
+        f"docs/codebase/error-message-shape.md for the dispatch error "
+        f"convention."
+    )
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=summary,
+        duration_ms=duration_ms,
+        extras={
+            "error_code": "connector_tls_verify_failed",
+            "host": host,
+            "exception_class": type(exc).__name__,
+            "exception_message": msg,
+            "pin_stale": True,
+            "remediation_stale_pin": _TLS_REMEDIATION_STALE_PIN,
+            **_stale_pin_extras(presented),
         },
     )
 

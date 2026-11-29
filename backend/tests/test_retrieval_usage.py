@@ -47,6 +47,7 @@ import structlog
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from structlog.tracebacks import ExceptionDictTransformer
 
 from meho_backplane.api.v1.retrieve_usage import router as usage_router
 from meho_backplane.audit import AuditMiddleware
@@ -118,7 +119,8 @@ def log_buffer() -> Iterator[io.StringIO]:
             structlog.contextvars.merge_contextvars,
             structlog.processors.add_log_level,
             structlog.processors.TimeStamper(fmt="iso", utc=True),
-            structlog.processors.dict_tracebacks,
+            # Same as production: no frame locals in the log line.
+            structlog.processors.ExceptionRenderer(ExceptionDictTransformer(show_locals=False)),
             structlog.processors.JSONRenderer(),
         ],
         wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
@@ -803,8 +805,8 @@ def test_daily_usage_bucket_is_frozen() -> None:
 def test_usage_report_serialises_to_stable_json() -> None:
     """``UsageReport.model_dump_json`` is stable across runs.
 
-    Regression-locks the field set the CLI's ``--json`` consumer
-    (T6 retire-checklist) deserialises against. Adding a field is
+    Regression-locks the field set the CLI's ``--json`` consumers
+    deserialise against. Adding a field is
     a breaking change to consumers; this test surfaces it.
     """
     report = UsageReport(

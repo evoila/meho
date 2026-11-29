@@ -16,7 +16,10 @@ So the dispatcher runs every error result through
 secret, each field that holds vendor text gets the fixed text
 :data:`VENDOR_TEXT_WITHHELD`. The fields MEHO writes itself stay:
 ``error_code``, ``exception_class``, ``http_status``, ``cause``,
-``remediation`` and the fault type ``upstream_fault.type``. The shape of the
+``remediation`` and the fault type ``upstream_fault.type``. So does the
+``exception_message`` of an error type that carries the
+:class:`~meho_backplane.connectors.base.ConnectorOwnMessage` mark: the
+connector wrote that sentence itself. The shape of the
 result does not change.
 
 The rule runs on the built result, not on the raised error. So the
@@ -41,7 +44,13 @@ from typing import Any, Final
 
 from meho_backplane.broadcast.events import classify_op
 from meho_backplane.connectors import OperationResult
-from meho_backplane.operations._errors import UPSTREAM_SAID, VAULT_SAID
+from meho_backplane.op_classes import SECRET_REQUEST_OP_CLASSES
+from meho_backplane.operations._errors import (
+    MESSAGE_SOURCE_KEY,
+    MESSAGE_SOURCE_MEHO,
+    UPSTREAM_SAID,
+    VAULT_SAID,
+)
 from meho_backplane.redaction.engine import redact
 from meho_backplane.redaction.flight_recorder.families import secret_tag_tokens
 from meho_backplane.redaction.policy import RedactionPolicy
@@ -75,12 +84,12 @@ def sends_secret(op_id: str, tags: Iterable[str] | None) -> bool:
     """Whether the operation sends a secret, so its vendor error text must not be kept.
 
     Yes when :func:`~meho_backplane.broadcast.events.classify_op` pins the op
-    as ``credential_write``, or when one of its tags has a secret token
+    as ``credential_write`` or ``credential_use``, or when one of its tags has a secret token
     (:data:`~meho_backplane.redaction.flight_recorder.families.SECRET_FAMILY_TAGS`,
     for example the ``key`` of ``license-key``). The flight recorder uses the
     same tag list, so both agree.
     """
-    return classify_op(op_id) == "credential_write" or bool(secret_tag_tokens(tags or ()))
+    return classify_op(op_id) in SECRET_REQUEST_OP_CLASSES or bool(secret_tag_tokens(tags or ()))
 
 
 def _summary_without_vendor_text(error: str | None) -> str | None:
@@ -101,7 +110,10 @@ def _summary_without_vendor_text(error: str | None) -> str | None:
 
 
 def _extras_without_vendor_text(extras: dict[str, Any]) -> dict[str, Any]:
+    own_message = extras.get(MESSAGE_SOURCE_KEY) == MESSAGE_SOURCE_MEHO
     for key in _VENDOR_TEXT_KEYS:
+        if own_message and key == "exception_message":
+            continue  # a sentence MEHO or the connector wrote; it holds no vendor text
         if isinstance(extras.get(key), str):
             extras[key] = VENDOR_TEXT_WITHHELD
     fault = extras.get("upstream_fault")

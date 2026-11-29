@@ -75,6 +75,7 @@ __all__ = [
     "check_azure_url",
     "retry_after_seconds",
     "send",
+    "send_single_try",
 ]
 
 #: Most tries of one call, the first one included.
@@ -311,6 +312,7 @@ async def send(
     repeatable: bool | None = None,
     resource_graph: bool = False,
     extra_hosts: Iterable[str] = (),
+    content: bytes | None = None,
 ) -> httpx.Response:
     """Send one Azure call inside one retry budget and return the answer.
 
@@ -322,7 +324,9 @@ async def send(
     may be sent again after a 5xx or a lost connection; it defaults to
     ``True`` for GET, HEAD and OPTIONS only. A read-only POST (a Resource
     Graph query) passes ``True``. *resource_graph* paces the call to
-    Resource Graph's limit.
+    Resource Graph's limit. *content* is a raw body (for example the XML of a
+    Blob service call); the caller sets its ``Content-Type``. The trace
+    records no raw body.
 
     Returns the answer for any status below 300. Raises
     :class:`AzureUrlRefusedError` for a redirect (MEHO follows none), an
@@ -340,7 +344,7 @@ async def send(
         budget.attempts += 1
         try:
             response = await _send_once(
-                connector, target, method, url, operator, params, json, resource_graph
+                connector, target, method, url, operator, params, json, resource_graph, content
             )
         except httpx.TransportError as exc:
             delay = _transport_delay(exc, may_repeat, budget)
@@ -366,6 +370,31 @@ async def send(
                 response, target_name=target.name, retry_after_seconds=wait_hint
             )
         await _wait(budget, delay)
+
+
+async def send_single_try(
+    connector: AzureConnector,
+    target: AzureTargetLike,
+    method: str,
+    url: str,
+    *,
+    operator: Operator,
+    extra_hosts: Iterable[str] = (),
+    content: bytes | None = None,
+) -> httpx.Response:
+    """Send one request exactly once and return the answer, whatever its status.
+
+    For a call that must never be sent twice: no new login after a 401, no
+    wait and second try after a 429 or a 5xx, and no second try after a lost
+    connection (the ``httpx`` error is raised). The caller reads the status
+    itself. *url* is checked like in :func:`send`, inside the same login
+    limit and trace.
+    """
+    if not url.startswith("/"):
+        check_azure_url(target, url, extra_hosts=extra_hosts)
+    return await _send_once(
+        connector, target, method.upper(), url, operator, None, None, False, content
+    )
 
 
 async def _wait(budget: _Budget, delay: float) -> None:
@@ -433,6 +462,7 @@ async def _send_once(
     params: dict[str, Any] | None,
     json: dict[str, Any] | None,
     resource_graph: bool,
+    content: bytes | None = None,
 ) -> httpx.Response:
     """Send the request once, inside the login's limit, and record it in the trace."""
     headers, login = await connector.authorize(target, operator)
@@ -449,6 +479,7 @@ async def _send_once(
                 url,
                 params=params,
                 json=json,
+                content=content,
                 headers=headers,
                 extensions=connector._request_extensions(target),
             )

@@ -15,7 +15,9 @@
       version anchored at the bottom. On desktop there is NO top bar —
       content owns the full column. On <lg a slim ``navbar`` appears
       with the hamburger + wordmark + theme toggle (the ``navbar``
-      class is a test-pinned contract).
+      class is a test-pinned contract). On <lg the sidebar starts
+      closed on every page load (#6000), so a phone shows the page, not
+      the menu; the saved open/closed choice is read only from lg up.
     * The page canvas is transparent: the aurora glow painted on
       <html> (styles.css) shows through; cards stay opaque.
 
@@ -27,6 +29,7 @@
       the fragment template).
 -#}
 {% from "_icons.html" import icon %}
+{% from "_tenant_label.html" import tenant_label %}
 {#- ``active_surface`` highlights the matching sidebar link. Routes
     that render a surface pass it (e.g. ``"broadcast"``); the dashboard
     doesn't, so default to ``""`` here so the ``StrictUndefined``
@@ -39,8 +42,8 @@
   ("corpus", "/ui/corpus", "library", "Docs Corpus"),
   ("retrieval", "/ui/retrieval", "search", "Retrieval"),
   ("topology", "/ui/topology", "waypoints", "Topology"),
-  ("connectors", "/ui/connectors", "plug", "Connectors"),
-  ("connectors-registry", "/ui/connectors/registry", "package", "Connector Registry"),
+  ("connectors", "/ui/connectors", "plug", "Targets"),
+  ("connectors-registry", "/ui/connectors/registry", "package", "Connectors"),
   ("memory", "/ui/memory", "brain", "Memory"),
   ("conventions", "/ui/conventions", "gauge", "Conventions"),
   ("agents", "/ui/agents", "bot", "Agents"),
@@ -57,8 +60,11 @@
   ("vault", "/ui/vault", "lock", "Vault"),
   ("approvals", "/ui/approvals", "bell", "Approvals"),
   ("grants", "/ui/grants", "shield-check", "Grants"),
+  ("blocked-people", "/ui/blocked-people", "ban", "Blocked people"),
   ("audit", "/ui/audit", "scroll-text", "Audit"),
+  ("settings", "/ui/settings", "table", "Settings file"),
 ] %}
+{% if policy_menu | default(false) %}{% set nav_surfaces = nav_surfaces + [("policy", "/ui/policy", "shield-check", "Policy")] %}{% endif %}
 {#- Notifications bell macro (G10.7-T3 #1778). Rendered in both chrome
     locations (mobile top bar + desktop sidebar account row); ``id_prefix``
     keeps the badge swap targets unique across the two instances. The badge
@@ -72,7 +78,7 @@
 {% macro approvals_bell(id_prefix) -%}
 <button
   type="button"
-  class="btn btn-ghost btn-square btn-sm relative text-base-content/70"
+  class="btn btn-ghost btn-square btn-sm relative text-muted"
   aria-label="Open approvals"
   hx-get="/ui/approvals"
   hx-target="#meho-approvals-modal-container"
@@ -97,19 +103,44 @@
     renders ``base.html`` directly against the bare env) does not trip
     ``StrictUndefined``. -#}
 {% set session_tenant = session_tenant | default(none) %}
-{#- ``session_operator_sub`` is injected alongside ``session_tenant`` by
-    the chassis context processor -- the signed-in operator's Keycloak
-    ``sub`` (G10.11-T1 #1892), or ``None`` on the unauthenticated auth
-    surfaces / a bare out-of-request render. Default to ``None`` so a
-    direct ``base.html`` render outside the FastAPI flow does not trip
+{#- ``session_display_name`` / ``session_initials`` are injected alongside
+    ``session_tenant`` by the chassis context processor -- the signed-in
+    person's name from the login token and its initials, or
+    ``None`` when the token had no name, on the unauthenticated auth
+    surfaces, and in a bare out-of-request render. Default to ``None`` so
+    a direct ``base.html`` render outside the FastAPI flow does not trip
     ``StrictUndefined``. -#}
-{% set session_operator_sub = session_operator_sub | default(none) %}
-<!doctype html>
-<html lang="en" data-theme="meho-dark" class="h-full">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{% block page_title %}MEHO Operator Console{% endblock %}</title>
+{% set session_display_name = session_display_name | default(none) %}
+{% set session_initials = session_initials | default(none) %}
+{#- ``session_is_tenant_admin`` comes from the same processor; the menu
+    shows the entries that only a tenant admin can open from it. -#}
+{% set session_is_tenant_admin = session_is_tenant_admin | default(false) %}
+{% extends "_page_frame.html" %}
+
+{#- The document skeleton -- <html>, <head>, <body> -- comes from
+   ``meho_ui.shell``'s page frame. What stays here is the console's own
+   chrome: the drawer, the side menu, the mobile navbar and the
+   app-shell scripts.
+
+   The 67 templates that extend this file are untouched. Their
+   ``content``, ``page_title``, ``component_scripts`` and ``scripts``
+   blocks keep the names they already use. ``content`` in particular is
+   declared inside the frame's ``main`` slot below -- the frame's slot is
+   named ``main`` precisely so this file can expose ``content`` to its
+   own children without the two colliding. -#}
+
+{% block page_title %}MEHO Operator Console{% endblock %}
+
+{#- Follow the computer's light or dark setting. ``evoila-system`` is
+   meho-ui's theme that is light by default and dark when the computer
+   asks for dark -- CSS only, so a page never flashes the wrong theme.
+   The frame's own default stays ``evoila`` (always light). -#}
+{% block theme %}evoila-system{% endblock %}
+
+{#- The frame renders ``head_scripts`` BEFORE ``head_assets``, which is
+   the ordering this file used to own directly. The ``component_scripts``
+   note inside says why it is load-bearing. -#}
+{% block head_scripts %}
     {#- App-shell approvals-bell controller (G10.7-T3 #1778). Loaded
        OUTSIDE the overridable ``component_scripts`` block so it ships on
        EVERY console page (a surface that overrides that block must not be
@@ -119,6 +150,12 @@
        from a microtask at the end of its own script task, so a later
        script would register too late (#1692). -#}
     <script src="/ui/static/src/app/approvals-bell.js" defer></script>
+    {#- "The run has ended" notice (#5110): watches the background runs a
+       page started and asks on the bell's timer. On every console page. -#}
+    <script src="/ui/static/src/app/run-notices.js" defer></script>
+    {#- Keeps the Run button of the operations Run dialog disabled while its
+       run goes on (#5111). -#}
+    <script src="/ui/static/src/app/operation-run-lock.js" defer></script>
     {#- App-shell native-<dialog> modal controller (G0.26-T3 #1803).
        Loaded OUTSIDE ``component_scripts`` so it ships on EVERY console
        page: it opens HTMX-injected ``<dialog class="modal">`` fragments
@@ -126,7 +163,7 @@
        class on the native ``close`` event (close button, ESC, and the
        backdrop ``<form method="dialog">`` all route through it), so every
        operator modal fully dismisses (#1803). Plain first-party JS (no
-       Alpine, no inline script — same CSP posture as theme.js); it
+       Alpine, no inline script — same CSP posture as the other app scripts); it
        registers its own ``close`` (capture-phase: the event does not
        bubble) + ``htmx:afterSwap`` listeners, so its order relative to
        ``alpine.min.js`` is not load-bearing. -#}
@@ -148,19 +185,30 @@
        and vendor bundles (Cytoscape, CodeMirror) stay in the
        body-end ``scripts`` block so they don't delay Alpine boot. -#}
     {% block component_scripts %}{% endblock %}
+{% endblock %}
+
+{% block head_assets %}
+    {#- Tells the browser both themes exist before any stylesheet arrives. -#}
+    <meta name="color-scheme" content="light dark" />
     {% include "_head_assets.html" %}
-  </head>
+{% endblock %}
+
+{% block body_class %}min-h-full text-base-content antialiased{% endblock %}
+
   {# ``data-meho-tenant``: the tenant this page was made for (#5240).
      ``page-tenant.js`` sends it with every htmx request and plain form, so
      a request from this tab after a tenant switch in another tab is
      refused ("The tenant changed. Reload the page."). #}
-  <body class="min-h-full text-base-content antialiased"{% if session_tenant is not none %} data-meho-tenant="{{ session_tenant.id }}"{% endif %}>
+{% block body_attrs %}{% if session_tenant is not none %} data-meho-tenant="{{ session_tenant.id }}"{% endif %}{% endblock %}
+
+{% block main %}
     <div
       class="drawer lg:drawer-open"
       x-data="{
         sidebarOpen: true,
         userMenuOpen: false,
         init() {
+          if (!window.matchMedia('(min-width: 64rem)').matches) { this.sidebarOpen = false; return; }
           try {
             this.sidebarOpen = (localStorage.getItem('meho.sidebar') ?? 'open') === 'open';
           } catch (_) { this.sidebarOpen = true; }
@@ -203,18 +251,7 @@
             ><span class="sr-only">meho</span><span class="meho-type" aria-hidden="true"><span>m</span><span>e</span><span>h</span><span>o</span></span><span class="meho-caret" aria-hidden="true"></span></a>
           </div>
           <div class="flex flex-none items-center">
-            <button
-              type="button"
-              class="btn btn-ghost btn-square btn-sm text-base-content/70"
-              aria-label="Toggle color theme"
-              x-data="{ theme: document.documentElement.getAttribute('data-theme') }"
-              x-on:click="theme = window.mehoToggleTheme()"
-              x-on:meho-theme-changed.window="theme = $event.detail.theme"
-            >
-              <span x-show="theme === 'meho-dark'">{{ icon("sun", class="size-4") }}</span>
-              <span x-show="theme !== 'meho-dark'" x-cloak>{{ icon("moon", class="size-4") }}</span>
-            </button>
-            {# Notifications bell — after the theme toggle (#1778). #}
+            {# Notifications bell. #}
             {{ approvals_bell("mobile") }}
           </div>
         </header>
@@ -266,7 +303,7 @@
                 signal to assistive tech. ``active_surface`` is set by
                 the rendering route. -#}
             <ul class="menu menu-vertical w-full gap-1 p-0">
-              {% for key, href, icon_name, label in nav_surfaces %}
+              {% for key, href, icon_name, label in nav_surfaces if key != "blocked-people" or session_is_tenant_admin %}
               <li>
                 <a
                   href="{{ href }}"
@@ -296,21 +333,21 @@
                 {% if session_tenant is not none and session_tenant.can_switch %}
                 <a
                   href="/ui/tenant"
-                  class="flex items-center justify-between gap-2 truncate rounded-lg border border-base-content/10 bg-base-100/60 px-2.5 py-2 font-mono text-xs text-base-content/70 hover:border-primary/40 hover:text-base-content"
+                  class="flex items-center justify-between gap-2 truncate rounded-lg border border-base-content/10 bg-base-100/60 px-2.5 py-2 font-mono text-xs text-muted hover:border-primary/40 hover:text-base-content"
                   aria-label="Active tenant, switch tenant"
                   title="Switch tenant"
                   data-testid="tenant-switch"
                 >
-                  <span class="truncate">{{ session_tenant.name or session_tenant.slug or session_tenant.id }}</span>
+                  <span class="truncate">{{ tenant_label(session_tenant) }}</span>
                   <span class="shrink-0 font-sans text-[0.7rem] text-primary">Switch</span>
                 </a>
                 {% else %}
                 <div
-                  class="truncate rounded-lg border border-base-content/10 bg-base-100/60 px-2.5 py-2 font-mono text-xs text-base-content/55"
+                  class="truncate rounded-lg border border-base-content/10 bg-base-100/60 px-2.5 py-2 font-mono text-xs text-subtle"
                   {% if session_tenant is not none %}aria-label="Active tenant"{% endif %}
                   title="{% if session_tenant is not none %}Active tenant{% else %}Sign in to choose a tenant{% endif %}"
                 >
-                  {% if session_tenant is not none %}{{ session_tenant.name or session_tenant.slug or session_tenant.id }}{% else %}(sign in to choose){% endif %}
+                  {% if session_tenant is not none %}{{ tenant_label(session_tenant) }}{% else %}(sign in to choose){% endif %}
                 </div>
                 {% endif %}
               </div>
@@ -323,7 +360,7 @@
                  flex wrapper lets it shrink below its content size, and
                  ``shrink min-w-0 overflow-hidden`` on the chip button
                  overrides DaisyUI 5's ``.btn { flex-shrink: 0 }`` so the
-                 chip — whose mono ``sub`` label already ``truncate``s —
+                 chip — whose name label already ``truncate``s —
                  gives up space first. #}
               <div class="flex items-center justify-between gap-1">
                 <div class="relative min-w-0" x-on:click.outside="userMenuOpen = false">
@@ -334,16 +371,23 @@
                     x-bind:aria-expanded="userMenuOpen.toString()"
                     x-on:click="userMenuOpen = !userMenuOpen"
                   >
-                    {#- Real operator identity (G10.11-T1 #1892): the
-                        avatar shows the first two chars of the Keycloak
-                        ``sub`` upper-cased, the label shows the ``sub``
-                        truncated. Falls back to the neutral "Operator"
-                        copy only on the unauthenticated surfaces where no
-                        session context is bound. The live role lives on
-                        ``/ui/account`` (a fresh JWT verify) -- the chip
-                        does not pay a per-page token verify to label it. -#}
-                    <span class="grid size-7 shrink-0 place-items-center rounded-full bg-base-content/8 font-mono text-[0.62rem] font-medium text-base-content/70 ring-1 ring-base-content/15">{% if session_operator_sub is not none %}{{ session_operator_sub[:2] | upper }}{% else %}OP{% endif %}</span>
-                    <span class="min-w-0 max-w-[7.5rem] truncate font-mono text-xs font-medium text-base-content/70" title="{% if session_operator_sub is not none %}{{ session_operator_sub }}{% else %}Operator{% endif %}">{% if session_operator_sub is not none %}{{ session_operator_sub }}{% else %}Operator{% endif %}</span>
+                    {#- The signed-in person: the label and its
+                        ``title`` show the name from the login token, the
+                        avatar its initials. A signed-in person with no
+                        name -- a token without a ``name`` claim, or a
+                        session from before migration 0192 -- gets a
+                        person icon and "Your account"; with no session at
+                        all (``session_tenant`` is none) the label reads
+                        "Not signed in". Never the Keycloak ``sub``, and
+                        never letters taken from it.
+                        The live role lives on ``/ui/account`` (a fresh
+                        JWT verify) -- the chip does not pay a per-page
+                        token verify to label it. -#}
+                    {%- if session_display_name %}{% set user_label = session_display_name %}
+                    {%- elif session_tenant is not none %}{% set user_label = "Your account" %}
+                    {%- else %}{% set user_label = "Not signed in" %}{% endif %}
+                    <span class="grid size-7 shrink-0 place-items-center rounded-full bg-base-content/8 text-[0.62rem] font-medium text-muted ring-1 ring-base-content/15" data-field="user-avatar" aria-hidden="true">{% if session_initials %}{{ session_initials }}{% else %}{{ icon("user", class="size-3.5") }}{% endif %}</span>
+                    <span class="min-w-0 max-w-[7.5rem] truncate text-xs font-medium text-muted" data-field="user-label" title="{{ user_label }}">{{ user_label }}</span>
                     {{ icon("chevron-down", class="size-3 shrink-0 rotate-180 text-base-content/40") }}
                   </button>
                   <ul
@@ -374,18 +418,7 @@
                   </ul>
                 </div>
                 <div class="flex items-center gap-1">
-                  <button
-                    type="button"
-                    class="btn btn-ghost btn-square btn-sm text-base-content/60"
-                    aria-label="Toggle color theme"
-                    x-data="{ theme: document.documentElement.getAttribute('data-theme') }"
-                    x-on:click="theme = window.mehoToggleTheme()"
-                    x-on:meho-theme-changed.window="theme = $event.detail.theme"
-                  >
-                    <span x-show="theme === 'meho-dark'">{{ icon("sun", class="size-4") }}</span>
-                    <span x-show="theme !== 'meho-dark'" x-cloak>{{ icon("moon", class="size-4") }}</span>
-                  </button>
-                  {# Notifications bell — after the theme toggle (#1778). #}
+                  {# Notifications bell. #}
                   {{ approvals_bell("sidebar") }}
                 </div>
               </div>
@@ -397,7 +430,7 @@
                  ``v`` prefix when it is a release version, so none is
                  hardcoded here (#1698). #}
               <div
-                class="flex items-center gap-2 px-0.5 font-mono text-[0.68rem] text-base-content/50"
+                class="flex items-center gap-2 px-0.5 font-mono text-[0.68rem] text-subtle"
                 title="MEHO backplane {{ app_version }}"
               >
                 <span
@@ -438,6 +471,9 @@
       <div id="meho-approvals-modal-container"></div>
     </div>
 
+    {# "The run has ended" notices (#5110), added by ``run-notices.js``. #}
+    <div id="meho-run-notices" class="toast toast-end toast-bottom z-50" aria-live="polite"></div>
+
     {# Per-surface deferred JS that does NOT register Alpine
        components -- plain-JS page scripts (topology) and heavy vendor
        bundles (Cytoscape, CodeMirror). External src, not inline, so a
@@ -447,6 +483,8 @@
        ``component_scripts`` block instead -- from here they execute
        after Alpine has already started and the registration is lost
        (#1692). #}
+{% endblock %}
+
+{% block page_scripts %}
     {% block scripts %}{% endblock %}
-  </body>
-</html>
+{% endblock %}

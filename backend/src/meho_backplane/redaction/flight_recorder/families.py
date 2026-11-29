@@ -83,8 +83,10 @@ from typing import Final
 from pydantic import BaseModel, ConfigDict
 
 from meho_backplane.delete_names import destructive_action_name_in_op_id
+from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
 
 __all__ = [
+    "NO_TRACE_BODY_TAG",
     "SECRET_FAMILY_PATTERNS",
     "SECRET_FAMILY_TAGS",
     "SECRET_FAMILY_WORDS",
@@ -98,9 +100,7 @@ __all__ = [
 #: The op-sensitivity classes (from
 #: :func:`meho_backplane.broadcast.events.classify_op`) whose bodies are
 #: secret material. An op in any of these classes never records a body.
-SECRET_OP_CLASSES: Final[frozenset[str]] = frozenset(
-    {"credential_read", "credential_mint", "credential_write"}
-)
+SECRET_OP_CLASSES: Final[frozenset[str]] = CREDENTIAL_OP_CLASSES
 
 
 #: Case-sensitive globs matching credential / session-mint / token /
@@ -201,6 +201,14 @@ SECRET_FAMILY_TAGS: Final[frozenset[str]] = frozenset(
 )
 
 
+#: The tag a connector author puts on an operation to keep its request body
+#: out of the trace. It only hides the body: the risk level, the approval and
+#: grant rules and the vendor error text ignore it (it is not in
+#: :data:`SECRET_FAMILY_TAGS`). Matched like the other tags: case and
+#: separators do not matter (``No_Trace_Body`` matches).
+NO_TRACE_BODY_TAG: Final = "no-trace-body"
+
+
 def _tag_tokens(tag: str) -> set[str]:
     """Split a tag into lowercase alphanumeric tokens.
 
@@ -209,6 +217,12 @@ def _tag_tokens(tag: str) -> set[str]:
     token; ``"read-only"`` -> ``{"read", "only"}`` matches nothing.
     """
     return {token for token in re.split(r"[^a-z0-9]+", tag.lower()) if token}
+
+
+def _has_no_trace_body_tag(tags: Iterable[str]) -> bool:
+    """Whether one of *tags* is :data:`NO_TRACE_BODY_TAG`, ignoring case and separators."""
+    wanted = NO_TRACE_BODY_TAG.split("-")
+    return any(re.split(r"[^a-z0-9]+", tag.lower().strip("-_ .")) == wanted for tag in tags)
 
 
 def secret_tag_tokens(tags: Iterable[str]) -> set[str]:
@@ -227,19 +241,21 @@ def secret_tag_tokens(tags: Iterable[str]) -> set[str]:
     }
 
 
-def _classify_op_class(op_id: str) -> str | None:
+def _classify_op_class(op_id: str, stored_op_class: str | None = None) -> str | None:
     """Return the sensitivity class from the authoritative classifier.
 
-    Delegates to :func:`meho_backplane.broadcast.events.classify_op`
+    Delegates to :func:`meho_backplane.broadcast.events.resolve_op_class`
     (lazy import: it lives in a heavier module and keeps this library's
-    import graph a leaf). Returns ``None`` if the classifier is
-    unavailable or raises -- the pattern/tag nets below still apply, and
-    the caller's best-effort (F7) contract handles any propagated fault.
+    import graph a leaf), with *stored_op_class*: the class a connector's
+    safety floor stored on the row of an ingested op. Returns ``None`` if
+    the classifier is unavailable or raises -- the pattern/tag nets below
+    still apply, and the caller's best-effort (F7) contract handles any
+    propagated fault.
     """
     try:
-        from meho_backplane.broadcast.events import classify_op
+        from meho_backplane.broadcast.events import resolve_op_class
 
-        return classify_op(op_id)
+        return resolve_op_class(op_id, stored_op_class)
     except Exception:  # pragma: no cover - classify_op is pure; defensive
         return None
 
@@ -270,6 +286,7 @@ def classify_body_exclusion(
     *,
     tags: Iterable[str] = (),
     method: str | None = None,
+    stored_op_class: str | None = None,
     delete_shaped_patterns: tuple[str, ...] | None = None,
     secret_family_patterns: tuple[str, ...] = SECRET_FAMILY_PATTERNS,
     secret_family_words: tuple[str, ...] = SECRET_FAMILY_WORDS,
@@ -277,6 +294,9 @@ def classify_body_exclusion(
     """Classify *op_id* for flight-recorder body exclusion.
 
     *tags* / *method* are the resolved descriptor signals (optional).
+    *stored_op_class* is the class stored on the row of an ingested op
+    (a connector's safety floor sets it): a stored ``credential_read``
+    records no body, like an op id that classifies as one.
     *delete_shaped_patterns* defaults to the single source of truth,
     ``Settings.service_grant_delete_shaped_patterns``, resolved lazily so
     this stays a pure library in tests that pass an explicit tuple.
@@ -297,7 +317,7 @@ def classify_body_exclusion(
     tag_set = {tag.strip().lower() for tag in tags if tag and tag.strip()}
 
     # --- secret-bearing: authoritative classifier first (single source) -
-    op_class = _classify_op_class(op_id)
+    op_class = _classify_op_class(op_id, stored_op_class)
     if op_class in SECRET_OP_CLASSES:
         return BodyExclusion(
             excluded=True,
@@ -344,6 +364,14 @@ def classify_body_exclusion(
                     f"{word!r} (any case); body never recorded"
                 ),
             )
+
+    # --- marked by the connector author: no body in the trace ----------
+    if _has_no_trace_body_tag(tag_set):
+        return BodyExclusion(
+            excluded=True,
+            family="marked-no-body",
+            reason=(f"op {op_id!r} carries the {NO_TRACE_BODY_TAG!r} tag; body never recorded"),
+        )
 
     # --- destructive / delete-shaped (single-sourced) ------------------
     destructive = _destructive_exclusion(

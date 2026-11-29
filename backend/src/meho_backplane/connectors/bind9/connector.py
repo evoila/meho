@@ -73,12 +73,17 @@ import structlog
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
-from meho_backplane.connectors.adapters.ssh import SshConnector, run_capped
+from meho_backplane.connectors.adapters.ssh import (
+    SshConnector,
+    fingerprint_error_extras,
+    run_capped,
+)
 from meho_backplane.connectors.bind9.ops import BIND9_OPS
 from meho_backplane.connectors.schemas import (
     FingerprintResult,
     OperationResult,
     ProbeResult,
+    TopologyHints,
 )
 
 __all__ = ["Bind9Connector"]
@@ -265,6 +270,7 @@ class Bind9Connector(SshConnector):
     product = "bind9"
     version = "9.x"
     impl_id = "bind9-ssh"
+    supported_version_range = ">=9.18,<9.21"
 
     # ~18 lines of executable body wrapped in ~65 lines of docstring
     # encoding the safe-sudo invariant; iter-1 `p1` praised the
@@ -501,7 +507,7 @@ class Bind9Connector(SshConnector):
                 reachable=False,
                 probed_at=probed_at,
                 probe_method="ssh: named -v",
-                extras={"error": str(exc)},
+                extras=fingerprint_error_extras(exc),
             )
 
         # ``named.conf`` lives at ``/etc/bind/named.conf`` on every
@@ -667,6 +673,28 @@ class Bind9Connector(SshConnector):
             "os": result.extras.get("os"),
             "named_conf_path": result.extras.get("named_conf_path"),
         }
+
+    async def discover_topology(
+        self,
+        target: Target,
+        *,
+        operator: Operator | None = None,
+    ) -> TopologyHints:
+        """Put the server's A, AAAA and CNAME records on the topology map.
+
+        The refresh service calls this and forwards the acting operator.
+        Without one (a direct call), the system operator reads the
+        credentials, as for Kubernetes. See
+        :mod:`meho_backplane.connectors.bind9.topology` for the reads and
+        the zones that are skipped.
+        """
+        from meho_backplane.connectors._shared.system_operator import (
+            synthesise_system_operator,
+        )
+        from meho_backplane.connectors.bind9.topology import discover_bind9_topology
+
+        eff_operator = operator if operator is not None else synthesise_system_operator()
+        return await discover_bind9_topology(self, target, eff_operator)
 
     async def bind9_zone_list(
         self,
@@ -923,6 +951,8 @@ class Bind9Connector(SshConnector):
                 tags=list(op.tags),
                 safety_level=op.safety_level,
                 requires_approval=op.requires_approval,
+                hard_to_undo=op.hard_to_undo,
+                changes_rights=op.changes_rights,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(
@@ -969,6 +999,7 @@ class Bind9Connector(SshConnector):
         from meho_backplane.db.models import EndpointDescriptor
         from meho_backplane.operations._errors import (
             result_connector_error,
+            result_if_left_out,
             result_invalid_params,
             result_unknown_op,
         )
@@ -976,6 +1007,7 @@ class Bind9Connector(SshConnector):
             import_handler,
             is_unbound_method,
         )
+        from meho_backplane.operations._left_out import left_out_row_clause
         from meho_backplane.operations._lookup import count_known_ops
         from meho_backplane.operations._validate import validate_params
 
@@ -994,11 +1026,21 @@ class Bind9Connector(SshConnector):
                     EndpointDescriptor.impl_id == self.impl_id,
                     EndpointDescriptor.op_id == op_id,
                     EndpointDescriptor.is_enabled.is_(True),
+                    left_out_row_clause(),
                 )
             )
             descriptor = result.scalar_one_or_none()
 
         if descriptor is None:
+            left_out = result_if_left_out(
+                product=self.product,
+                version=self.version,
+                impl_id=self.impl_id,
+                op_id=op_id,
+                duration_ms=_elapsed(),
+            )
+            if left_out is not None:
+                return left_out
             known_op_count = await count_known_ops(
                 tenant_id=None,  # operator-less chassis path: global rows only
                 product=self.product,

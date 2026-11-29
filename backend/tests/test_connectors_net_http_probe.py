@@ -57,6 +57,7 @@ from meho_backplane.connectors.net.http_probe import (
     net_http_probe,
     register_net_http_probe_operations,
 )
+from meho_backplane.connectors.net.ops import TIMEOUT_HINT_ENV
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor
@@ -284,7 +285,7 @@ async def test_probe_reports_surface_and_never_returns_a_body(
     assert body["tls"] is None  # plain HTTP
     assert body["body_size"] == len(b"hello-body")
     assert body["body_sha256"] == hashlib.sha256(b"hello-body").hexdigest()
-    assert body["final_url"] == f"{srv.origin}/health"
+    assert body["final_url"] == srv.origin
     # A clean response carries no failure evidence.
     assert body["error_detail"] is None
 
@@ -341,8 +342,8 @@ async def test_same_host_redirect_is_followed_to_terminal(
     assert body["reason"] is None
     assert body["status"] == 200
     assert [hop["status"] for hop in body["redirect_chain"]] == [302]
-    assert body["redirect_chain"][0]["url"] == f"{srv.origin}/start"
-    assert body["final_url"] == f"{srv.origin}/final"
+    assert body["redirect_chain"][0]["url"] == srv.origin
+    assert body["final_url"] == srv.origin
     assert "/start" in srv.hits and "/final" in srv.hits
 
 
@@ -398,6 +399,149 @@ async def test_redirect_to_non_allowlisted_host_is_blocked_and_never_dialed(
     assert metadata.hits == []
 
 
+async def test_blocked_redirect_log_holds_host_name_only(
+    monkeypatch: pytest.MonkeyPatch,
+    _registered_http_probe_op: None,
+) -> None:
+    """The refused-redirect log event holds a host name, never a path, query or user part.
+
+    The walk follows one allowed hop, then refuses a second hop. The address
+    of the refused hop is read from the second answer, so it carries made-up
+    marker values in its user part, path and query.
+    """
+    from structlog.testing import capture_logs
+
+    second = await _start_http_server(
+        {
+            "/hop2?x=QUERYMARK1": _Route(
+                status=302,
+                # The user part is built from pieces so no full credential URL is in the file.
+                headers={
+                    "Location": "http://"
+                    + "USERMARK"
+                    + ":"
+                    + "PASSMARK"
+                    + "@127.0.0.1:9/PATHMARK2?q=QUERYMARK2"
+                },
+            )
+        },
+        host="127.0.0.1",
+    )
+    first = await _start_http_server(
+        {
+            "/hop1": _Route(
+                status=302,
+                headers={"Location": f"http://localhost:{second.port}/hop2?x=QUERYMARK1"},
+            )
+        },
+        host="127.0.0.1",
+    )
+    monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "localhost")
+    try:
+        with capture_logs() as captured:
+            result = await _dispatch_probe(
+                {"url": f"http://localhost:{first.port}/hop1", "method": "GET"}
+            )
+    finally:
+        for srv in (first, second):
+            srv.server.close()
+            await srv.server.wait_closed()
+
+    assert result.result["reason"] == "blocked_redirect", result.result
+    event = next(e for e in captured if e["event"] == "net.http_probe.blocked_redirect")
+    assert event["from_url"] == "localhost"
+    assert event["blocked_redirect"] == "127.0.0.1"
+    rendered = repr(captured)
+    for mark in ("USERMARK", "PASSMARK", "PATHMARK2", "QUERYMARK1", "QUERYMARK2"):
+        assert mark not in rendered
+    # The result follows the same rule: host names and origins only.
+    body = result.result
+    assert body["blocked_redirect"] == "127.0.0.1"
+    assert body["final_url"] == f"http://localhost:{second.port}"
+    assert [hop["url"] for hop in body["redirect_chain"]] == [
+        f"http://localhost:{first.port}",
+        f"http://localhost:{second.port}",
+    ]
+    rendered_result = repr(body)
+    for mark in ("USERMARK", "PASSMARK", "PATHMARK2", "QUERYMARK1", "QUERYMARK2"):
+        assert mark not in rendered_result
+
+
+async def test_blocked_redirect_with_backslash_logs_one_fixed_mark(
+    monkeypatch: pytest.MonkeyPatch,
+    _registered_http_probe_op: None,
+) -> None:
+    """A refused redirect whose host part holds a backslash is logged as one fixed mark."""
+    from structlog.testing import capture_logs
+
+    from meho_backplane.connectors._shared.log_host import UNPARSEABLE_ADDRESS
+
+    server = await _start_http_server(
+        {
+            "/hop1": _Route(
+                status=302,
+                headers={"Location": "http://other.example.com\\PATHMARK?q=QUERYMARK"},
+            )
+        },
+        host="127.0.0.1",
+    )
+    monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "localhost")
+    try:
+        with capture_logs() as captured:
+            result = await _dispatch_probe(
+                {"url": f"http://localhost:{server.port}/hop1", "method": "GET"}
+            )
+    finally:
+        server.server.close()
+        await server.server.wait_closed()
+
+    assert result.result["reason"] == "blocked_redirect", result.result
+    event = next(e for e in captured if e["event"] == "net.http_probe.blocked_redirect")
+    assert event["from_url"] == "localhost"
+    assert event["blocked_redirect"] == UNPARSEABLE_ADDRESS
+    rendered = repr(captured)
+    for mark in ("PATHMARK", "QUERYMARK"):
+        assert mark.lower() not in rendered.lower()
+    assert result.result["blocked_redirect"] == UNPARSEABLE_ADDRESS
+    rendered_result = repr(result.result).lower()
+    for mark in ("PATHMARK", "QUERYMARK"):
+        assert mark.lower() not in rendered_result
+
+
+async def test_unreadable_redirect_port_gives_one_fixed_error_text(
+    monkeypatch: pytest.MonkeyPatch,
+    _registered_http_probe_op: None,
+) -> None:
+    """A Location with an unreadable port gives one fixed error text, without the port text."""
+    from meho_backplane.connectors._shared.log_host import UNREADABLE_LOCATION_MESSAGE
+
+    server = await _start_http_server(
+        {
+            "/hop1": _Route(
+                status=302,
+                headers={"Location": "http://localhost:PORTMARK/PATHMARK?q=QUERYMARK"},
+            )
+        },
+        host="127.0.0.1",
+    )
+    monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "localhost")
+    try:
+        result = await _dispatch_probe(
+            {"url": f"http://localhost:{server.port}/hop1", "method": "GET"}
+        )
+    finally:
+        server.server.close()
+        await server.server.wait_closed()
+
+    assert result.status == "ok", result.error
+    detail = result.result["error_detail"]
+    assert detail, result.result
+    assert detail[-1]["message"] == UNREADABLE_LOCATION_MESSAGE
+    rendered_result = repr(result.result)
+    for mark in ("PORTMARK", "PATHMARK", "QUERYMARK"):
+        assert mark not in rendered_result
+
+
 # ---------------------------------------------------------------------------
 # Initial-host gating + audit row records the final URL
 # ---------------------------------------------------------------------------
@@ -431,7 +575,7 @@ async def test_audit_row_records_url_and_final_url(
     monkeypatch: pytest.MonkeyPatch,
     _registered_http_probe_op: None,
 ) -> None:
-    """The durable audit row's raw_payload carries url + final_url."""
+    """The durable audit row's raw_payload carries the url and the origin of final_url."""
     monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "127.0.0.1")
     srv = await _start_http_server(
         {
@@ -452,9 +596,10 @@ async def test_audit_row_records_url_and_final_url(
     raw = probe_rows[0].raw_payload
     assert raw is not None
     assert raw["url"] == f"{srv.origin}/a"
-    assert raw["final_url"] == f"{srv.origin}/b"
+    assert raw["final_url"] == srv.origin
     assert "body" not in raw
-    assert f"{srv.origin}/b" in json.dumps(raw)
+    # The address of the redirect hop is the vendor's choice: only its origin is kept.
+    assert f"{srv.origin}/b" not in json.dumps(raw)
 
 
 # ---------------------------------------------------------------------------
@@ -513,6 +658,7 @@ async def test_timeout_maps_to_reason_timeout(
 ) -> None:
     """A slow probe past the deadline → reachable=false, reason='timeout'."""
     monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "203.0.113.9")
+    monkeypatch.setenv(TIMEOUT_HINT_ENV, "true")
 
     async def _hang(*_a: object, **_kw: object) -> object:
         await asyncio.sleep(10)
@@ -526,6 +672,44 @@ async def test_timeout_maps_to_reason_timeout(
     )
     assert result["reachable"] is False
     assert result["reason"] == "timeout"
+    assert "no route from the backplane is a possible cause" in result["hint"].lower()
+
+
+async def test_timeout_has_no_hint_when_switch_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the switch unset, a timeout keeps its old answer."""
+    monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "203.0.113.9")
+    monkeypatch.delenv(TIMEOUT_HINT_ENV, raising=False)
+
+    async def _hang(*_a: object, **_kw: object) -> object:
+        await asyncio.sleep(10)
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(net_http_probe_mod.httpx.AsyncClient, "send", _hang)
+    result = await net_http_probe(
+        _make_operator(),
+        None,
+        {"url": "http://203.0.113.9/x", "timeout_seconds": 0.05},
+    )
+    assert result["reason"] == "timeout"
+    assert "hint" not in result
+
+
+async def test_refused_probe_has_no_timeout_hint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a timeout carries the hint: a refusal proves there is a route."""
+    monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "203.0.113.9")
+    monkeypatch.setenv(TIMEOUT_HINT_ENV, "true")
+
+    async def _refuse(*_a: object, **_kw: object) -> object:
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(net_http_probe_mod.httpx.AsyncClient, "send", _refuse)
+    result = await net_http_probe(_make_operator(), None, {"url": "http://203.0.113.9/x"})
+    assert result["reachable"] is False
+    assert "hint" not in result
 
 
 # ---------------------------------------------------------------------------

@@ -46,7 +46,8 @@ agent run has no request usage event to fall back on, so routine agent
 calls keep their row after the cutover.
 
 Status codes follow the MCP wrapper rows: 200 for success, 403 for a call
-the toolset refused (:class:`ToolRefusedRetry`), 400 for bad arguments, a
+the toolset refused (:class:`ToolRefusedRetry`) or a call of a blocked person
+(503 when the block list cannot be read), 400 for bad arguments, a
 retry the tool asked for, or a call to a tool name the run cannot use, 500
 for an error.
 """
@@ -75,14 +76,17 @@ from pydantic_ai.messages import ModelResponse, ToolCallPart
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
 
+from meho_backplane.agent.principal_block_gate import PrincipalBlockedRunError
 from meho_backplane.audit_cutover import (
     classified_record_seen,
     close_classified_record_scope,
     open_classified_record_scope,
     wrapper_rows_retired,
 )
+from meho_backplane.auth.caller_record import caller_columns
 from meho_backplane.auth.current_tenant import tenant_role_source_payload
 from meho_backplane.auth.delegation import resolve_actor_sub
+from meho_backplane.auth.display_name import principal_display_name
 from meho_backplane.auth.operator import Operator
 from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.db.engine import get_sessionmaker
@@ -180,6 +184,8 @@ def _cause(error: Exception) -> Exception:
 
 
 def _status_for(error: BaseException) -> int:
+    if isinstance(error, PrincipalBlockedRunError):
+        return error.status_code
     if isinstance(error, (ToolRetryError, ToolFailedError)):
         return 400
     if isinstance(error, ToolRefusedRetry):
@@ -213,12 +219,13 @@ async def write_agent_tool_row(
             "reason_code": error.reason_code,
             "reason": error.reason,
         }
-    if operator.name:
-        payload["principal_name"] = operator.name
     payload.update(tenant_role_source_payload(operator))
     _apply_contextvar_lineage_mirrors(payload)
     audit_id = uuid.uuid4()
     async with get_sessionmaker()() as session:
+        principal_name = await principal_display_name(session, operator)
+        if principal_name:
+            payload["principal_name"] = principal_name
         session.add(
             AuditLog(
                 id=audit_id,
@@ -235,6 +242,8 @@ async def write_agent_tool_row(
                 status_code=status_code,
                 duration_ms=Decimal(str(round(duration_ms, 3))),
                 payload=payload,
+                # The kind of caller (CUSTOM_POLICY): a hosted run's agent acts.
+                **caller_columns(operator),
             )
         )
         await session.commit()

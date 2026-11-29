@@ -56,6 +56,7 @@ unsuccessful — the same fail-closed posture the chassis
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -63,14 +64,26 @@ from typing import Any
 import structlog
 
 from meho_backplane.audit import _resolve_audit_payload
+from meho_backplane.auth.caller_record import (
+    MCP_SESSION_OPEN_PATH,
+    apply_caller_block,
+    caller_columns,
+)
+from meho_backplane.auth.client_identity import apply_client_block, clean_client_text
 from meho_backplane.auth.delegation import resolve_actor_sub
+from meho_backplane.auth.display_name import principal_display_name
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog
 from meho_backplane.operations._audit import work_ref_var
-from meho_backplane.request_usage.collector import note_request_status
+from meho_backplane.request_usage.collector import current_request_id, note_request_status
+from meho_backplane.settings import get_settings
 
-__all__ = ["write_mcp_audit_row"]
+__all__ = ["SESSION_OPEN_OP_ID", "write_mcp_audit_row", "write_mcp_session_open_row"]
+
+#: ``payload["op_id"]`` of the one row written when an MCP session starts
+#: (#6209). ``meho audit query --op-id mcp.session_open`` finds these rows.
+SESSION_OPEN_OP_ID = "mcp.session_open"
 
 
 def _resolve_uuid_contextvar(name: str) -> uuid.UUID | None:
@@ -152,6 +165,7 @@ async def write_mcp_audit_row(
     payload: dict[str, Any],
     request_id: uuid.UUID | None = None,
     audit_id: uuid.UUID | None = None,
+    with_email: bool = True,
 ) -> uuid.UUID:
     """Commit one ``AuditLog`` row for an MCP tool call or resource read.
 
@@ -227,10 +241,15 @@ async def write_mcp_audit_row(
     # ``AuditEntry`` row. Use ``setdefault`` so a caller that explicitly
     # bound a different ``principal_name`` via the ``audit_*`` contextvar
     # convention (e.g. a future delegation-aware path) wins on collision.
-    if operator.name is not None:
-        payload.setdefault("principal_name", operator.name)
-    if operator.email is not None:
+    # The name itself is set inside the session below: an agent token has
+    # no ``name`` claim, so it is looked up there (#3885).
+    if with_email and operator.email is not None:
         payload.setdefault("principal_email", operator.email)
+    # The login client, channel and sign-in of the caller, when
+    # AUDIT_CLIENT_IDENTITY is on (:mod:`meho_backplane.auth.client_identity`).
+    apply_client_block(payload, operator)
+    # The login client and MCP client name of a personal agent (CUSTOM_POLICY).
+    apply_caller_block(payload, operator)
 
     # G0.15-T3 #1212 — finding 5: hoist ``target_name`` from the
     # contextvar the targets resolver binds at its single exit point.
@@ -275,6 +294,9 @@ async def write_mcp_audit_row(
     note_request_status(status_code)
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
+        principal_name = await principal_display_name(session, operator)
+        if principal_name is not None:
+            payload.setdefault("principal_name", principal_name)
         row = AuditLog(
             id=audit_id,
             event_class=event_class,
@@ -299,6 +321,7 @@ async def write_mcp_audit_row(
             duration_ms=Decimal(str(duration_ms)),
             payload=payload,
             **soft_fk_kwargs,
+            **caller_columns(operator),
         )
         session.add(row)
         try:
@@ -314,3 +337,50 @@ async def write_mcp_audit_row(
         duration_ms=duration_ms,
     )
     return audit_id
+
+
+async def write_mcp_session_open_row(
+    *,
+    operator: Operator,
+    client_info: Mapping[str, Any],
+    user_agent: str | None,
+) -> uuid.UUID:
+    """Commit the one ``mcp.session_open`` row of a new MCP session (#6209).
+
+    The dispatcher calls this right after it issued the session id and
+    bound it as the ``mcp_session_id`` contextvar, so the row's
+    ``agent_session_id`` is the new session id. Every later row of the
+    session carries the same id.
+
+    ``client_name`` and ``client_version`` come from ``clientInfo`` of
+    the ``initialize`` request; ``user_agent`` from the HTTP header. The
+    tool says these things about itself and MEHO cannot check them, so
+    the payload marks them ``"self_declared": true``.
+
+    With ``AUDIT_CLIENT_IDENTITY`` off (the row is then written for
+    ``CUSTOM_POLICY``), the row keeps only ``client_name``: no client
+    version, no user agent and no e-mail.
+
+    Raises when the commit fails, like :func:`write_mcp_audit_row`; the
+    caller then fails the ``initialize``.
+    """
+    identity = get_settings().audit_client_identity
+    payload: dict[str, Any] = {
+        "op_id": SESSION_OPEN_OP_ID,
+        "client_name": clean_client_text(client_info.get("name")),
+        "self_declared": True,
+    }
+    if identity:
+        payload["client_version"] = clean_client_text(client_info.get("version"))
+        payload["user_agent"] = clean_client_text(user_agent)
+    return await write_mcp_audit_row(
+        event_class=AuditEventClass.SECURITY_EVENT,
+        operator=operator,
+        method="MCP",
+        path=MCP_SESSION_OPEN_PATH,
+        status_code=200,
+        duration_ms=0.0,
+        payload=payload,
+        request_id=current_request_id(),
+        with_email=identity,
+    )

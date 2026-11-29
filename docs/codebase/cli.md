@@ -14,8 +14,8 @@ backplane's HTTP/JSON API, with the OpenAPI spec at the seam.
 
 As of G2.6-T5 the v0.1 trio is wired (`version`, `login`, `status`)
 and the multi-platform release pipeline ships every `v*` tag as
-four tarballs + `SHA256SUMS` to GitHub Releases via GoReleaser. Each
-tarball and `SHA256SUMS` ships with a matching `.cosign.bundle`
+four tarballs (Linux, macOS), two Windows zip files + `SHA256SUMS` to
+GitHub Releases via GoReleaser. Each archive and `SHA256SUMS` ships with a matching `.cosign.bundle`
 sigstore bundle (signature + Fulcio cert + Rekor proof) under the
 ADR 0006 identity-claim format. Server-driven subcommand discovery
 runs at every startup (empty manifest in v0.1; populated by
@@ -33,14 +33,14 @@ per-verb subcommands; the parents register before the dynamic
 discovery hook so backplane manifests cannot shadow built-in verb
 names.
 
-- `meho retrieval ...` (G4.3 #373) — retrieval-quality + migration-
-  decision tooling. v0.2 ships `eval`, `usage`, and
-  `retire-checklist`.
-- `meho operation ...` (G0.6-T13 #481) — dispatcher meta-tools
-  (`groups`, `search`, `call`).
-- `meho connector ...` (G0.7-T5 #405) — spec-ingestion + review
-  workflow (`ingest`, `list`, `review`, `edit-group`, `edit-op`,
-  `overrides`, `remove-override`, `enable`, `disable`, `delete`).
+- `meho retrieval ...` — retrieval usage telemetry. It ships one
+  verb, `usage`.
+- `meho operation ...` — dispatcher meta-tools
+  (`groups`, `search`, `call`, `preview`, `result-query`, `subops`).
+- `meho connector ...` — spec-ingestion + review
+  workflow (`ingest`, `ingest-status`, `list`, `catalog`, `review`,
+  `edit-group`, `edit-op`, `overrides`, `remove-override`, `enable`,
+  `enable-reads`, `disable`, `delete`, `tenant-setting`).
 - `meho audit ...` (G8.1-T3 #467) — audit-log query surface
   (`query`, `recent`, `show`, `who-touched`, `my-recent`) wrapping
   the four `/api/v1/audit/*` routes shipped by G8.1-T2 (#466). G8.2-T5
@@ -48,6 +48,8 @@ names.
   tree over `GET /api/v1/audit/sessions/{id}/replay` (`--json`,
   `--max-depth`; a 413 `session_too_large` redirects to
   `query --session-id`) — plus a `--session-id` filter on `query`.
+  `reflex` reads the reflex-adoption numbers from
+  `GET /api/v1/audit/reflex`.
   `count` (#4983) counts the rows that match the `query` filters, per
   event class, in one call (`POST /api/v1/audit/class-counts`).
   #4855 adds `trace list` (the operation runs that still have a stored
@@ -78,14 +80,15 @@ names.
   for `jq`/`diff -u` pipelines. The dropped-slug warning the issue
   body expected on `list` lives behind a T4 API surface that hasn't
   shipped yet; the verb is structurally ready.
-- `meho remember / recall / forget / list` (G5.1-T4 #424) — memory
+- `meho remember / recall / forget / list / promote` — memory
   operator surface, registered as **top-level** verbs (no `memory`
   parent — per consumer-needs.md §G5's ergonomic shape:
   `meho remember "note"` rather than `meho memory remember "note"`).
   Wraps the four `/api/v1/memory*` routes shipped by G5.1-T2 (#422)
   plus `POST /api/v1/memory/search` (#3741, the same
   `MemoryService.search_memories` call MCP `search_memory` makes) for
-  `meho recall --query`. Five scopes: `user` /
+  `meho recall --query`. `meho promote` calls
+  `POST /api/v1/memory/{scope}/{slug}/promote`. Five scopes: `user` /
   `user-tenant` / `user-target` / `tenant` / `target`. The two
   target-scoped values require `--target NAME`; the CLI rejects a
   missing `--target` client-side before the round-trip.
@@ -161,7 +164,7 @@ names.
 
 ```text
 cli/
-├── go.mod                  # github.com/evoila/meho/cli; Go 1.26.10.
+├── go.mod                  # github.com/evoila/meho/cli; Go version set by its `go` directive.
 ├── Makefile                # build / test / lint / install / generate / snapshot / release.
 ├── .golangci.yml           # linter config (rationale below).
 ├── .goreleaser.yaml        # GoReleaser v2 release config (rationale: § Release pipeline).
@@ -172,6 +175,7 @@ cli/
 │   ├── oapi.config.yaml    # oapi-codegen v2 generation config.
 │   └── snapshot-openapi.py # FastAPI → 3.0-downgrade helper.
 ├── cmd/
+│   ├── docgen/             # writes the CLI reference page `docs-site/reference/cli.md` (`make cli-docs`).
 │   └── meho/
 │       └── main.go         # entry point; honours output.ExitCoder.
 └── internal/
@@ -185,6 +189,8 @@ cli/
     ├── auth/
     │   ├── devicecode.go      # OAuth 2.0 device-code flow + OIDC discovery.
     │   ├── devicecode_test.go # httptest-driven flow + discovery tests.
+    │   ├── endpointurl.go     # discovery document checks: issuer is the realm, addresses use https (http only to loopback); redirect check for every identity provider request (WithRedirectCheck); IsLoopbackHost.
+    │   ├── endpointurl_test.go # issuer, scheme, loopback and redirect tests; the sign-in opens only web links.
     │   ├── resolver.go        # --resolve host:port:ip parsing + pinned-dial http.Client (split-DNS escape hatch, #2107).
     │   ├── resolver_test.go   # parse matrix + pinned-dial proof + AC#2 device-auth-POST honours-pin test.
     │   ├── store.go           # TokenStore interface + keyring/file backends.
@@ -204,6 +210,7 @@ cli/
     │   ├── doctor.go          # `meho doctor` (#3666) — command, report model, redaction, exit codes.
     │   ├── doctor_offline.go  # offline layer: binary, config, credential store, plugin shim/lock/cache, plugin settings, CA bundle.
     │   ├── doctor_online.go   # authenticated layer: DNS, token + refresh, MCP handshake, working-surface compare.
+    │   ├── doctor_keycloak_realm.go # authenticated layer: warns about Keycloak targets MEHO refuses (GET /api/v1/targets/checks/keycloak-realm; all tenants for a platform admin).
     │   ├── doctor_server.go   # server layer (#4740): runs `meho-host check --json` as root on a form-2 server.
     │   ├── doctor_test.go     # offline, credential-store, redaction, and httptest MCP-stub tests.
     │   ├── doctor_server_test.go # server layer with a fake meho-host: root, not root, laptop, bad answers, time limit.
@@ -268,7 +275,7 @@ cli/
     │   │   ├── list.go           # `meho connector list` (GET  /api/v1/connectors). List endpoint returns dict[str, list[dict]] (no response_model on the backend; per-row UUID serialisation), so a package-private listEntry decode lives here.
     │   │   ├── review.go         # `meho connector review <id>` (GET  /api/v1/connectors/{id}/review). `--prefer tenant|builtin|legacy` (#3799, #4889) is sent as `?prefer=` to pick a row when the id matches both a built-in and a tenant connector (`legacy` picks the tenant's old copy under a former product name); omitted, the 409 stays the default.
     │   │   ├── edit_group.go     # `meho connector edit-group <id> <key>` (PATCH groups/{key}).
-    │   │   ├── edit_op.go        # `meho connector edit-op <id> <op>` (PATCH operations/{op}). `--safety` takes all four levels and can only raise the level; `--reason` goes to the audit row and is required to turn approval off (#4711). A `401` with `approval_off_needs_fresh_sign_in` prints the server's message and says to run `meho login` again.
+    │   │   ├── edit_op.go        # `meho connector edit-op <id> <op>` (PATCH operations/{op}). `--safety` takes all four levels and can only raise the level; `--reason` goes to the audit row and is required to turn approval off (#4711); a reason that looks like a secret is refused and nothing is written. A `401` with `approval_off_needs_fresh_sign_in` prints the server's message and says to run `meho login` again.
     │   │   ├── overrides.go      # `meho connector overrides [--reduced-approval]` (GET /api/v1/connectors/operation-overrides, #4711) — lists operator changes to risk levels and approval; `--reduced-approval` lists the operations running with approval turned off. The scope column shows the tenant id.
     │   │   ├── remove_override.go # `meho connector remove-override <id> <op> [--tenant <uuid>] [--reason <text>]` (DELETE /api/v1/connectors/{id}/operation-overrides/{op_id}, #4711) — removes one tenant's or the install-wide change; ending approval needs platform_admin, a reason and a fresh sign-in.
     │   │   ├── enable.go         # `meho connector enable <id>`  + shared transition factory + `disable` + `delete`.
@@ -285,18 +292,17 @@ cli/
     │   │   ├── groups.go         # `meho operation groups` (GET /api/v1/operations/groups) — typed via api.GetGroupsApiV1OperationsGroupsGetParams.
     │   │   ├── search.go         # `meho operation search` (GET /api/v1/operations/search) — typed via api.GetSearchApiV1OperationsSearchGetParams. A 200 with the backplane's `status: "rate_limited"` envelope is rendered as unexpected_response (exit 4) with the wait, in both ranked and `--op-id` mode.
     │   │   ├── call.go           # `meho operation call`   (POST /api/v1/operations/call) — typed via api.CallOperationBody + FromCallOperationBodyTarget0.
+    │   │   ├── run_status.go     # `meho operation run-status <run id> [--wait]` (GET /api/v1/operations/runs/{id}) — state, stored result, failure reason; the read side of `call --async`.
     │   │   ├── subops.go         # `meho operation subops` (#4983; GET /api/v1/operations/governed-subops) — child steps, risk level, grantable; the 404 `no_governed_subops` answer prints a plain note, exit 0.
     │   │   ├── operation_test.go # render + helper + sentinel tests.
     │   │   └── client_test.go    # G0.12-T2 #1260 — fakeOperationsClient mocks the operationsAPI seam; asserts typed request params + 401 refresh dance + error classification.
-    │   ├── retrieval/         # G4.3-T2 #441 — retrieval-quality tooling. G0.12-T12 #1270 moved every verb onto the generated `api.ClientWithResponses` (no consumer-side struct copies).
+    │   ├── retrieval/         # `meho retrieval usage` and `meho retrieval picks`, on the generated `api.ClientWithResponses` (no consumer-side struct copies).
     │   │   ├── retrieval.go            # NewRootCmd + newAuthedClient + retryOn401 + renderRequestError/renderHTTPStatus + 1 MiB capRoundTripper.
     │   │   ├── retrieval_test.go       # renderer + 401-retry + oversized-response (M1) + nil-payload guard (M2-M6 pre-empt).
-    │   │   ├── eval.go                 # `meho retrieval eval` (POST /api/v1/retrieve/eval) via typed client.
-    │   │   ├── eval_test.go            # output-contract + URL-resolution + EvalRequest body shape tests.
     │   │   ├── usage.go                # `meho retrieval usage` (GET /api/v1/retrieve/usage) — G4.3-T5b #464, typed client.
     │   │   ├── usage_test.go           # query-param + wire-shape + 403/400 routing + JSON200 nil-guard tests.
-    │   │   ├── retire_checklist.go     # `meho retrieval retire-checklist` (POST /api/v1/retrieve/retire-checklist) — G4.3-T6 #445, typed client. Keeps the hand-typed `ghIssueLabel` / `ghIssue` for the `gh issue list` subprocess output.
-    │   │   └── retire_checklist_test.go # surface-bucket + table-render + body-shape (null vs empty) tests.
+    │   │   ├── picks.go                # `meho retrieval picks` (GET /api/v1/retrieve/operation-picks) — #4750, typed client.
+    │   │   └── picks_test.go           # query-param + 403/400 routing + bad tenant + JSON200 nil-guard tests.
     │   ├── migrate/           # G5.3 #608–#612 — `meho migrate …` laptop-local migration verb tree (Initiative #375). G0.12-T11 #1269 migrated to typed client.
     │   │   ├── migrate.go        # NewRootCmd + _ import charm.land/huh/v2.
     │   │   ├── memory.go         # `meho migrate memory` RunE — interactive picker / --dry-run / --non-interactive. Dry-run envelope is `api.RememberBody` directly (post-T11 #1269; no consumer-side dryRunEnvelope shadow).
@@ -332,14 +338,14 @@ cli/
     │   │   └── runs_test.go             # T2 — 7-column table render (incl. 8-char RUN_ID truncation) + JSON full-UUIDs + operator-omits-assignee-query + admin-with-assignee + empty list one-liner + 403 + bad --status / --limit + OPACITY (no leaked nested step body) + listRunsParams pointer-omission matrix.
     │   ├── vmware/            # G3.1-T7 #511 — `meho vmware …` alias verb tree (connector_id="vmware-rest-9.0" pre-baked).
     │   ├── vault/             # G3.3-T6 #550 — `meho vault …` alias verb tree (connector_id="vault-1.x" pre-baked).
-    │   └── topology/          # G9.1-T6 #454 + G9.2-T6 #599 — `meho topology refresh/dependents/dependencies/path/annotate/unannotate/list-edges` over the T5 REST surface (#453, #597).
+    │   │   ├── vault.go          # NewRootCmd + ConnectorID const + per-package renderRequestError (auth-ladder + *dispatch.APIResponseError); transport now lives in `cli/internal/dispatch`.
+    │   │   ├── dispatch.go       # Alias CallResult/callRequestBody to dispatch types + `var conn = dispatch.New(ConnectorID)` (transport owned by dispatch.Connector).
+    │   │   ├── kv.go             # `meho vault kv read|list|put|versions|delete` (vault.kv.* ops).
+    │   │   ├── sys.go            # `meho vault sys health|seal-status|mounts-list|auth-list` (vault.sys.* ops).
+    │   │   ├── auth.go           # `meho vault auth userpass/approle list+read` (vault.auth.* ops).
+    │   │   └── vault_test.go     # helpers + verb-tree wiring + flag→params wire-shape + e2e mocked-backplane tests.
+    │   └── topology/          # `meho topology refresh/dependents/dependencies/path/annotate/unannotate/list-edges/timeline/diff/history/bulk-import` over the topology REST surface.
     │                          #   (the 5th G9.1-T6 verb, `meho targets discover`, lives in targets/discover.go.)
-    │       ├── vault.go          # NewRootCmd + ConnectorID const + per-package renderRequestError (auth-ladder + *dispatch.APIResponseError); transport now lives in `cli/internal/dispatch` (G0.12-T16 #1274).
-    │       ├── dispatch.go       # Alias CallResult/callRequestBody to dispatch types + `var conn = dispatch.New(ConnectorID)` (transport owned by dispatch.Connector after G0.12-T16 #1274).
-    │       ├── kv.go             # `meho vault kv read|list|put|versions|delete` (vault.kv.* ops, #545).
-    │       ├── sys.go            # `meho vault sys health|seal-status|mounts-list|auth-list` (vault.sys.* ops, #546).
-    │       ├── auth.go           # `meho vault auth userpass/approle list+read` (vault.auth.* ops, #547).
-    │       └── vault_test.go     # helpers + verb-tree wiring + flag→params wire-shape + e2e mocked-backplane tests.
     ├── migrate/               # G5.3 — pure-logic helpers for the memory migration flow (Initiative #375).
     │   ├── doc.go                # package doc.
     │   ├── machinelocal.go       # DetectMachineLocal — heuristic detector for laptop-local content (#610).
@@ -367,6 +373,23 @@ cli/
         ├── version.go         # build-time identity (Version/Commit/Date).
         └── skew.go            # GET /version fetch + CLI/backplane version-gap warning (#3871).
 ```
+
+The tree shows only part of `cli/internal/`. These packages are not
+drawn in it:
+
+- Shared code: `internal/backplane` (backplane URL resolution),
+  `internal/dispatch` (the shared `call_operation` transport of the
+  vendor verbs), `internal/typedops` (test helper that reads the
+  backend typed-op lists), and `internal/cmd/workref`
+  (the `--work-ref` flag).
+- Command trees: `addon`, `admin`, `agent`, `agent-principal`,
+  `approvals`, `automation`, `broadcast`, `dashboard`, `docs`,
+  `event-source`, `runner-principal`, `scheduler`, `secret`,
+  `sensor`, `service-principal`, `targets`, `tenants`.
+- Vendor verb trees: `argocd`, `bind9`, `gcloud`, `harbor`,
+  `hetzner-robot`, `holodeck`, `k8s`, `keycloak`, `nsx`, `pfsense`,
+  `sddc-manager`, `vcf-automation`, `vcf-fleet`, `vcf-logs`,
+  `vcf-operations`.
 
 `internal/` enforces the Go-visibility seal: only packages under
 `cli/` can import them. The split between `internal/cmd/` (cobra
@@ -397,6 +420,7 @@ The Makefile is the single source of truth for build invocations:
 | `make clean` | Removes `dist/` and the meho binary (keeps `bin/oapi-codegen`). |
 | `make tools` | Installs `bin/oapi-codegen` at the pinned v2.5.0. |
 | `make generate` | Regenerates `internal/api/client.gen.go` from `api/openapi.json`. |
+| `make cli-docs` | Regenerates `docs-site/reference/cli.md` from the command tree (`go run ./cmd/docgen`). |
 | `make snapshot-openapi` | Re-snapshots `api/openapi.json` from the backplane's FastAPI app. |
 | `make goreleaser` | Installs `bin/goreleaser` at the pinned v2.15.4. |
 | `make release-check` | Runs `goreleaser check` against `.goreleaser.yaml` (config-only validation). |
@@ -519,6 +543,26 @@ Authorization Grant (RFC 8628). End-to-end shape:
    OIDC well-known isn't published, the CLI falls back to
    `<issuer>/.well-known/oauth-authorization-server`
    (RFC 8414 OAuth 2.0 Authorization Server Metadata).
+   * **Document checks.** `FetchDiscovery` (`auth/endpointurl.go`)
+     refuses a document whose `issuer` is not the realm address it
+     was fetched from (a trailing slash is ignored; OpenID Connect
+     Discovery §4.3, RFC 8414 §3.3). The issuer and the
+     `device_authorization_endpoint`, `token_endpoint` and
+     `authorization_endpoint` must use `https://`. Plain `http://` is
+     accepted only for a loopback host (`localhost`, `127.0.0.0/8`,
+     `::1`), the same rule as for the backplane URL. The discovery
+     URL itself is checked with that rule before the request is sent.
+     Token refresh and the approval sign-in load the document through
+     the same function. `RunFreshSignIn` checks the
+     `authorization_endpoint` again before it gives the link to the
+     system browser opener.
+   * **Redirects.** Every request to the identity provider (discovery,
+     device-code request, token polling, the code exchange of the
+     approval sign-in, token refresh) runs through a client from
+     `WithRedirectCheck` (`auth/endpointurl.go`). It follows a
+     redirect only to an `https://` address, or to `http://` on a
+     loopback host, and checks the new address before the request
+     goes there. Up to ten redirects are followed, as in `net/http`.
 3. **Device-code initiation.** Using
    [`golang.org/x/oauth2`](https://pkg.go.dev/golang.org/x/oauth2)'s
    `Config.DeviceAuth`, the CLI POSTs `client_id` + `scope` (default
@@ -536,9 +580,11 @@ Authorization Grant (RFC 8628). End-to-end shape:
    the person named in `--scope` is never dropped. `--offline=false`
    asks for the short login.
 4. **Prompt.** The CLI prints the verification URL and `user_code` to
-   stdout. The operator opens the URL on any device with a browser,
-   signs in, and approves the request. (Browser auto-launch is
-   deferred to a future Task per the v0.1 scope.) Under `--print-token`
+   stdout (`stdoutPrompter`). The operator opens the URL on any device
+   with a browser, enters the `user_code`, signs in, and approves the
+   request. The CLI opens no browser, and the browser sends nothing back
+   to the CLI: the CLI learns of the login only by polling (step 5).
+   Under `--print-token`
    this prompt is written to stderr instead, so stdout stays reserved
    for the token — see step 7.
 5. **Polling.** `auth.pollDeviceToken` (our own loop, not the oauth2
@@ -670,6 +716,29 @@ implementations. `NewTokenStore` picks the backend at runtime:
   `0600` and its parent directory mode `0700` via an atomic
   tmpfile-then-rename so a partial flush can never truncate
   existing credentials.
+* **Profiles.** The global `--profile` flag (or `MEHO_PROFILE`; flag
+  wins) picks a named login. `applyProfile` (`internal/cmd/profile.go`)
+  puts the name on the command context; `auth.KeyForContext` turns it
+  into the store key. The `default` profile uses the plain backplane
+  URL key, so existing logins keep working. A named profile adds
+  `#profile=<name>` to the service part of that key (the URL part
+  stays the plain URL), so every profile has its own slot in the same
+  keyring or the same credentials file. The suffix is not on the URL
+  because a URL can hold a `#` itself; then two (URL, profile) pairs
+  could share one slot. A profile with no
+  login is not found; it never falls back to another profile.
+  `applyProfile` also calls `output.SetLoginProfile`, and
+  `RenderError` turns each `meho login` in an error hint into
+  `meho --profile <name> login`, so following the hint fills the right
+  profile. For the default profile the hint stays `meho login`, except
+  when `MEHO_PROFILE` names another profile: then a plain `meho login`
+  would fill that one, so the hint says `meho --profile default login`.
+  `meho doctor` checks the profile on the context in both its offline
+  and its online layer, so it never sends another profile's token. It
+  reports a named profile as `Profile: <name>` (JSON: `profile`), and
+  its hints follow the same rule. All profiles share the saved
+  backplane URL; `meho login` prints one line when it replaces that URL
+  (`printBackplaneChange`).
 
 The escape hatch (`MEHO_KEYRING_DISABLE=1`) is documented for
 shared dev hosts where the local keyring belongs to a different
@@ -780,7 +849,7 @@ companion file at `$XDG_CONFIG_HOME/meho/config.json` carrying
 the operator's preferred backplane URL:
 
 ```json
-{ "backplane_url": "https://meho.evba.lab" }
+{ "backplane_url": "https://meho.example.test" }
 ```
 
 After `meho tenants use <name>` (#5241) the file also holds the chosen
@@ -830,10 +899,11 @@ field, so a response from an older backplane prints as it always did.
 | Line | Source field | Example |
 |---|---|---|
 | `Logged in as …` | `operator` | `Logged in as alice@example.com (sub: …)` |
-| `Vault: …` | `vault` | `Vault: reachable, read OK (version=42)` |
+| `Vault: …` | `vault` | `Vault: reachable, read OK (version=42)`. A `read_only` login reads the liveness route, so `meho status` prints no Vault line for it; the text `not checked (needs the operator role)` shows only in `meho doctor` |
 | `DB: …` | `db` | `DB: migrated, revision 0115` |
+| `Server time: …` | `server_time` | `Server time: 2026-10-31T14:34:28Z` — the server's time in UTC (#5504); also printed for a login that chose no tenant |
 | `Readiness: …` | `readiness` | `Readiness: ready (keycloak, vault, db, broadcast, docs_backends ok)` |
-| `Approvals: …` | `approvals` | `Approvals: a second person must approve; decisions on someone else's instruction are refused; approval key configured` |
+| `Approvals: …` | `approvals` | `Approvals: you may approve your own changes (a change of rights only with a click in the web console; in MEHO's own login realm a change of rights needs a platform admin, one you sent with a token needs a second person who is a platform admin, and so does one that can change the approval sign-in, which never runs alone, also not for a platform admin); MEHO refuses a change that resets or sets the password of your own login; decisions on someone else's instruction are refused; approval key configured` (the first part follows your role in the current tenant; with no tenant or an unknown role it is neutral, and a login with several tenants that chose none gets the neutral line too; a Reader, who gets the liveness answer, sees `Approvals: you cannot run changes`; for an Operator, the text "a few operations, for example registering a target, need the Admin role: you cannot run them or approve them" is added only with the switch `MEHO_STATUS_ROLE_FLOOR_EXAMPLE=1`, which is off by default until it is measured in #7007) |
 | `Features: …` | `features` | `Features: all configured` or `Features: not configured: agent_runtime (needs KEYCLOAK_ADMIN_CLIENT_ID)` |
 | `Sandbox mode: on …` | `sandbox_mode` | printed only when the mode is on (#4622) |
 | `Operation settings: written by release …` | `operation_catalog` | printed only when another release wrote the shared operation rows (#5019) |
@@ -960,6 +1030,58 @@ not count as a setting. `usage_errors_test.go` walks every command and
 checks that an unknown flag prints a message that names the flag. Missing
 required flags (`MarkFlagRequired`) are not covered by this path yet.
 
+### Server text on the terminal
+
+Text that comes from the server can hold characters a terminal does not
+print as text: ESC (cursor moves, line erases), CR, BEL, Unicode bidi
+controls and other format characters. `output.SafeText`
+(`internal/output/safetext.go`) shows each of them as a visible escape
+(`\x1b`, `\x0d`, `\u202e`) and leaves other text as it is.
+`output.SafeLines` does the same for each line of a block that spans
+lines (indented JSON, an error message) and keeps the line breaks.
+
+- The approval commands (`meho approvals show`, `list`, `approve`,
+  `approve --work-ref ... --in-order`, `withdraw`) pass every
+  server string through them. So the request the approver reads right
+  before "Type yes" is the request the server holds: a subject or
+  summary cannot overwrite the risk level line.
+- The audit commands (`meho audit show`, `query`, `recent`, `my-recent`,
+  `who-touched`, `replay`, `trace show`) pass every server string of the
+  human output through `SafeText`. A stored request path with control
+  codes shows as visible escapes, so each field stays on its own line
+  and reads as the server holds it.
+- The commands that print text an agent or another member of the tenant
+  wrote use them too: `meho status --watch` (every text field of a feed
+  line, and the "unparseable event" line), `meho broadcast watch` (each
+  line without `--json`), `meho kb show`, `kb list`, the hit table of
+  `kb search` (its wiki hits print as they are), `meho conventions show`,
+  `list`, `history`, `meho list`, `meho recall`
+  (the body of one entry and the hit table), `meho runbook
+  show-template`, and `meho runbook start` and `next` (the template
+  slug, the step id, title and body, the op_id, the verify prompt and
+  the "Run complete" lines). A body goes through `SafeLines`, so its
+  line breaks stay; a tab in a body shows as `\x09`.
+- `meho docs ask` uses its own helpers (`sanitizeText`, `sanitizeBlock`
+  in `cmd/docs/ask.go`) for the answer and the sources.
+- `output.RenderError` passes the human error line through `SafeLines`,
+  so a server body in an error message is shown the same way. The
+  `--json` paths are unchanged: JSON encoding already escapes control
+  characters.
+- The commands that print text from an API description, a target system
+  or an uploaded session pass every server string through them too:
+  `meho operation search` (the hit table and the `--op-id` contract),
+  `meho operation groups`, `meho operation preview`, the failure text of
+  `meho operation call` and of every vendor verb (`dispatch.WriteErrorTrailer`,
+  `dispatch.RenderPreviewFailure`, the approval note and id of
+  `WriteParkedHint`, the preview step of `meho keycloak ... delete` and
+  the keycloak fallback result), the `meho audit trace` list, `meho targets describe`, and
+  `meho sessions show` and `list`. The escape runs before a column is cut
+  to its width. The `server_text_escape_test.go` file of each package
+  lists these renderers and checks that ESC and BEL show as `\x1b` and
+  `\x07`.
+- Commands not named here may print text from a server, a target or an
+  API description as it is.
+
 ### Sensitive-data discipline
 
 The bearer token is the only credential the CLI handles and it
@@ -1007,8 +1129,9 @@ versions:
   The CLI and the backplane share release tags, so the backplane's
   version names the CLI release to install.
 - No warning when the comparison makes no sense: a `dev` CLI build, a
-  backplane without `chart_version`, or a main-branch backplane build
-  (date-based `0.1.<YYYYMMDD>-<sha>` chart version).
+  backplane without `chart_version`, or any version that is not a plain
+  `X.Y.Z` release (a release candidate, or a main-branch build such as
+  `0.1.<YYYYMMDD>-<sha>` or `0.1.0-main-<sha>`).
 - The check is best effort. A missing route, a timeout, or a bad body
   prints nothing and never changes the exit code. stdout is not
   touched, so `meho status --json` stays one JSON document.
@@ -1027,8 +1150,10 @@ all three lists name them so a new status is added in one place.
 
 ## Global work-ref (`--work-ref`, `MEHO_WORK_REF`, #3804)
 
-A change-ticket reference (`gh:<owner>/<repo>#<n>`) links an audit row
-to the change that allowed it. The backplane audit middleware reads it
+A change-ticket reference links an audit row to the change that
+allowed it. It can be any ticket id: a GitHub issue
+(`gh:<owner>/<repo>#<n>`), a ServiceNow change (`CHG0012345`) or a
+Jira key (`OPS-123`). The backplane audit middleware reads it
 from the `Meho-Work-Ref` request header and writes it to
 `audit_log.work_ref` on the row for that request (#1657). The CLI sets
 that header from one place, so every verb gets it without its own flag.
@@ -1036,9 +1161,56 @@ that header from one place, so every verb gets it without its own flag.
 - The root command has a persistent `--work-ref` flag. When the flag is
   not set, the CLI reads `MEHO_WORK_REF`. The flag wins.
 - The root `PersistentPreRunE` (`applyWorkRef` in `root.go`) checks the
-  shape once. A bad value stops the command before any request leaves
-  the CLI. A good value goes on the command context
-  (`api.WithWorkRef`).
+  value once with `api.ValidWorkRef`. It applies the same rule as the
+  backplane (below): it refuses a blank value, a value over 256
+  characters, and a value with a control character (also a tab or a line
+  break), an invisible format character or a line or paragraph
+  separator. Text that is not valid UTF-8 is refused too. Like the
+  backplane, the CLI counts the length after it strips white space and
+  makes the text NFC, so 130 decomposed letters (260 characters as typed)
+  pass. The CLI also strips first and checks after, so a control
+  character or a line or paragraph separator at the start or the end of
+  the id (a tab, a line feed, U+001C to U+001F, U+0085, U+2028, U+2029) is
+  stripped and accepted, as on the backplane. A given
+  flag is always checked, so `--work-ref ""` is refused. An empty
+  `MEHO_WORK_REF` means "not set". A bad value stops the command before
+  any request leaves the CLI. A good value is cleaned with
+  `api.CleanWorkRef` (it strips like Python's `str.strip` and makes the
+  text NFC) and goes on the command context (`api.WithWorkRef`).
+- One Unicode difference is left. The backplane uses Unicode 16.0. The
+  CLI uses the Unicode 15.0 tables of the Go toolchain and of
+  `golang.org/x/text` (Go 1.26 has no newer tables). Both refuse the same
+  characters. But the NFC step joins 20 letter pairs of Unicode 16.0 only
+  on the backplane. They are in the blocks Todhri (U+105D2, U+105DA),
+  Tulu-Tigalari (U+11382, U+11384, U+1138B, U+11390, U+113C2), Gurung
+  Khema (U+1611E to U+16129) and Kirat Rai (U+16D63, U+16D67, U+16D69).
+  The CLI sends such an id in the form it was typed, and the backplane
+  makes it NFC when it arrives. So the stored value is the same. The
+  value that the CLI cleans before the send differs. Accept and refuse
+  differ in one case only: near the 256-character limit. The CLI counts
+  each of these pairs as two characters, and the backplane as one. So
+  the CLI can refuse an id made of many such pairs that the backplane
+  accepts (for example 130 pairs: 260 characters for the CLI, 130 for
+  the backplane). Move the CLI to Unicode 16.0 tables when the Go
+  toolchain has them.
+- One case list, `testdata/work_ref_cases.json`, is read by the Go test
+  (`TestValidWorkRef_SharedCases`) and by the Python test
+  (`backend/tests/test_work_ref_rule.py`), so the two rules cannot drift.
+- `meho operation call` has its own `--work-ref` flag, which goes into
+  the request body. It is checked and trimmed the same way, so
+  `--work-ref " CHG1 "` stores `CHG1`, like the global flag.
+- The backplane rule for a ticket id (`meho_backplane/work_ref.py`):
+  white space at both ends is removed; an empty value is refused; a
+  control character (also NUL, a line break and a tab), an invisible
+  format character (zero-width and direction marks) and a line or
+  paragraph separator are refused; the text is at most 256 characters
+  and is stored in Unicode form NFC. A value that breaks the rule is
+  refused with a message that names the rule (HTTP 400 for the header,
+  422 for a body, an invalid-params error for MCP). It is never cut or
+  changed without a word, apart from the strip and NFC.
+- The header carries the text as UTF-8. The backplane reads it as UTF-8
+  (`decode_work_ref_header` in `operations/_audit.py`), so a non-ASCII
+  ticket id such as `Änderung-7` lands on the audit row unchanged.
 - Commands that send no backplane request skip the check:
   `help`, `completion` and its children, `__complete` /
   `__completeNoDesc` (shell completion), `version` and
@@ -1085,12 +1257,23 @@ that header from one place, so every verb gets it without its own flag.
   ticket X. For one release, a `--work-ref` on these commands still
   filters too when `--filter-work-ref` is not given, and
   `workref.Filter` (`cli/internal/cmd/workref/`) prints one warning
-  line on stderr that names `--filter-work-ref`. A filter value need
-  not have the `gh:<owner>/<repo>#<n>` shape: when it does not,
-  `applyWorkRef` skips the tag on these commands instead of failing,
-  and the value only filters. When `--filter-work-ref` is given, also
-  empty (`--filter-work-ref=""` means no filter), `--work-ref` only
-  tags, and a bad value is an error like on every other command.
+  line on stderr that names `--filter-work-ref`.
+- The CLI sends a filter value as typed and does not check it. The
+  backplane checks it with the ticket id rule. It strips white space at
+  both ends and makes the text NFC, so a value with a line break at the
+  end still finds the ticket. A value that the rule refuses (only white
+  space, a tab or an invisible character inside, or more than 256
+  characters after stripping) gets HTTP 422 with a message that names
+  the rule. The backplane matches the cleaned id and also the text
+  exactly as typed. So a search finds the exact text stored before the
+  rule, if that text follows the rule. An old id that breaks the rule
+  (for example with a tab) can no longer be used as a filter; such rows
+  still show in a list without a filter. An empty `--filter-work-ref=""`
+  means no filter.
+- While the old `--work-ref` still filters (no `--filter-work-ref`
+  given), `applyWorkRef` does not check it and does not tag the request
+  with it. When `--filter-work-ref` is given, also empty, `--work-ref`
+  only tags, and a bad value is an error like on every other command.
   `MEHO_WORK_REF` never filters. `TestWorkRefFlagHasOneMeaning` walks
   the command tree and fails when a command adds its own `--work-ref`
   that is not a tag; `TestFilterWorkRefOnReadCommands` checks the
@@ -1098,6 +1281,46 @@ that header from one place, so every verb gets it without its own flag.
 - No PersistentPreRun hooks exist below the root. If one is added, it
   must call `applyRequestContext` too (cobra runs only the nearest hook).
   That root hook runs `applyWorkRef` and then `applyTenant`.
+
+## Login session id (`Meho-Session-Id`)
+
+`meho login` makes a random id for the login session
+(`auth.NewSessionID`, a version-4 UUID) and stores it with the token
+(`StoredToken.SessionID`). The CLI sends it in the `Meho-Session-Id`
+header, next to `Meho-Work-Ref`, on every backplane request.
+
+- The `AuthedClient` request editor calls `api.SetSessionIDHeader`. The
+  hand-rolled backplane requests (`targets import`, `event-source`, the
+  broadcast feed, the `status --watch` feed) call it next to their
+  `Authorization` header, with `AuthedClient.SessionID`.
+- A token refresh keeps the id. The next `meho login` makes a new one. A
+  token stored by an older `meho` has no id, so the CLI sends no header
+  until the next login.
+- The backplane reads the header in the audit middleware
+  (`audit.py`) and binds it for the whole request. It stores the id as
+  `audit_log.agent_session_id` on the rows of the request, but only when
+  no agent run or MCP session is bound. Such a row also gets
+  `payload.session_from_client = true`. That key tells a CLI login
+  session apart from an agent session. The reflex report, the learning
+  numbers and the console's service badge and replay link use it, so
+  they do not count a CLI call as an agent session. A header that is not
+  a UUID is ignored.
+
+## Command path (`Meho-Command`)
+
+The root `PersistentPreRunE` (`applyCommand` in `tenant_header.go`) puts
+the path of the running command, without the program name, into the
+command context (`api.WithCommand`), for example `vmware vm list`. Only
+command names go into it, never an argument or a flag. The request
+editor and the hand-rolled requests send it in the `Meho-Command` header
+(`api.SetCommandHeader`, next to `api.SetWorkRefHeader`).
+
+The backplane reads it in the audit middleware. With the switch
+`AUDIT_SESSION_LINKS` on, a row of a CLI login session stores it as
+`payload.cli_command`. A command such as `meho vmware vm list` picks its
+operation itself (`GET:/vcenter/vm`), so the command path is how an
+uploaded agent session finds the audit rows of the commands it ran (see
+`session-store.md`). A value that is not a command path is ignored.
 
 ## Current tenant (`meho tenants use`, `MEHO_TENANT`, #5241)
 
@@ -1147,10 +1370,11 @@ is `docs-site/guides/several-tenants.md`. The CLI side:
   backplane's reason and how to pick another tenant (exit 4). With the
   read_only role in the current tenant the deep check answers `403
   insufficient_role`; status then reads `GET /api/v1/health/live` and
-  prints the identity, the tenants, the database state and a note that
-  the other checks need the operator role (`output.PrintLiveness`,
-  exit 0; `--json` prints the `LivenessResponse`). The deep check stays
-  behind the operator role on the backplane.
+  prints the identity, the tenants, the database state, the server's
+  time in UTC (`server_time`, #5504) and a note that the other checks
+  need the operator role (`output.PrintLiveness`, exit 0; `--json`
+  prints the `LivenessResponse`). The deep check stays behind the
+  operator role on the backplane.
 - The stored login is unchanged: one token holds all of the person's
   tenants, so a switch needs no new login. There is no global
   `--tenant` flag: several commands already use `--tenant` for "a
@@ -1264,7 +1488,10 @@ makes exactly the calls it reports, and none with `--no-network`.
    the backplane audits this authenticated route.
 3. **MCP handshake** — `initialize` → `notifications/initialized` →
    `resources/list` → `tools/list` → `tools/call meho_status` on
-   `<backplane>/mcp`, with the same bearer. Answers may be JSON or SSE.
+   `<backplane>/mcp`, with the same bearer. For a `read_only` login the
+   Vault part of the `meho_status` answer is not checked, and the
+   doctor prints `vault not checked (needs the operator role)`.
+   Answers may be JSON or SSE.
    The `Mcp-Session-Id` from `initialize` is echoed and shown as a
    correlation id.
 4. **working surface** — compares `surface_summary.listed_working_tools`
@@ -1490,10 +1717,10 @@ end-to-end reconnect / 401 / 403 / Ctrl-C tests need the
 [oapi-codegen v2.5](https://github.com/oapi-codegen/oapi-codegen)
 from `cli/api/openapi.json` — a committed snapshot of the
 backplane's OpenAPI document. v2.5 is the last v2.x release that
-supports Go 1.22. The CLI module itself requires Go 1.26.10: Go 1.25
-gets no more security fixes, 1.26.9 is the first 1.26 release
-that fixes nine standard-library CVEs, and 1.26.10 also fixes
-GO-2026-6809 in `crypto/x509`. The generator itself runs
+supports Go 1.22. The CLI module itself requires the Go version in
+`cli/go.mod` (read it with `go mod edit -json cli/go.mod`). It is
+raised when a Go release fixes a standard-library security problem.
+The generator itself runs
 on a newer Go toolchain (downloaded automatically by `go install`
 when the host has Go 1.21+) so this is a build-time vs.
 runtime split.
@@ -1519,8 +1746,9 @@ downgrade on the way out:
 Both transforms are lossless for v0.1's spec. If a richer 3.1
 construct ever lands on the backplane (the `type: ["string","null"]`
 array form, tuples via `prefixItems`, etc.), extend `snapshot-openapi.py`
-alongside the change. A CI drift check that re-snapshots and
-diffs against the committed copy is a G2.7 follow-up.
+alongside the change. The `CLI API snapshot freshness` CI job
+re-snapshots and diffs against the committed copy (see "Known issues"
+below).
 
 ### Generation
 
@@ -1570,8 +1798,9 @@ heavyweight — that path is covered by the G2.8 integration suite).
 
 ## Operation dispatch (`meho operation`, G0.6-T13 #481)
 
-`cli/internal/cmd/operation/` registers the three cobra verbs that
-wrap the G0.6 substrate's operation meta-tool surface (G0.6-T8 #399).
+`cli/internal/cmd/operation/` registers the six cobra verbs that
+wrap the operation meta-tool surface (`groups`, `search`, `call`,
+`preview`, `result-query`, `subops`).
 The verbs are operator-side parity for the agent-facing MCP tools
 (`list_operation_groups`, `search_operations`, `call_operation`); the
 agent and the operator hit the same dispatcher path. The earlier v1
@@ -1597,7 +1826,7 @@ narrow-waist contract.
   `tenant_admin` (#3668). With `--op-id <op_id>` (no query needed) it
   prints that one operation's call contract instead: parameter
   schema, examples, target rule, result shape and retry rules.
-- `meho operation call <connector_id> <op_id> --target <slug> [--params ...] [--work-ref gh:<owner>/<repo>#<n>] [--preview-hash <hash>]`
+- `meho operation call <connector_id> <op_id> --target <slug> [--params ...] [--work-ref <ticket>] [--preview-hash <hash>] [--async]`
   — calls `POST /api/v1/operations/call`. Invokes the G0.6 dispatcher
   end-to-end (parameter validation, policy gate, audit, JSONFlux,
   broadcast). The dispatcher always returns a structured
@@ -1605,15 +1834,30 @@ narrow-waist contract.
   `status="error"` outcomes. The verb exits 1 on a non-ok envelope so
   shell pipelines see the gate-failed signal. `--preview-hash` threads
   the destructive-tier binding (#3197) into
-  `CallOperationBody.preview_hash` (see below).
+  `CallOperationBody.preview_hash` (see below). `--async` sends
+  `async: true`: the server answers HTTP 202 and a run id, and the verb
+  prints the run id and the `run-status` command at once (`--json` prints
+  the 202 answer as it is). Without the flag nothing changes.
+- `meho operation run-status <run_id> [--wait] [--json]` — calls
+  `GET /api/v1/operations/runs/{run_id}`, the read side of `call --async`.
+  Prints the state while the run waits or runs, the stored result when it
+  ended (same render and exit code as `call`; the run state `succeeded`
+  only says a result was stored, the stored `status` decides), and the
+  reason for a `failed`, `cancelled` or `uncertain` run (exit 1). An
+  unknown run id is an error. `--wait` checks every few seconds
+  (`wait_seconds=20` per short request) until the run ends.
 - `meho operation preview <connector_id> <op_id> [--target <slug>] [--params ...]`
   — calls `POST /api/v1/operations/preview`, the read-only diagnosis
   sibling of `/call` (#1683) and the CLI twin of the MCP
   `preview_operation` tool. Resolves the SAME op + target + params a
   real call would and returns the literal would-be request
   (`method` / `resolved_path` / `query` / redacted `body`) plus a
-  `preview_hash` **instead of dispatching** — nothing is sent, no audit
-  row is written. The summary also prints the plan (`proposed_effect`)
+  `preview_hash` **instead of dispatching** — nothing is sent and the
+  operation does not run, so no audit row is written for it. The HTTP
+  request itself is audited like any other request: by default it writes
+  one request row (`http.post:/api/v1/operations/preview`); with
+  `AUDIT_WRAPPER_ROWS_RETIRED=true` it writes none unless it is refused.
+  The summary also prints the plan (`proposed_effect`)
   when the preview has one, or the `plan_note` when it does not (#4028). The `preview_hash` is the binding a
   `safety_level='destructive'` op requires (#3197): the dispatcher
   fail-closes a destructive `call` with `status=denied` /
@@ -1668,7 +1912,7 @@ narrow-waist contract.
   and exits 0. Any other 404 stays an error. `--json` prints the answer
   as it came (`subops.go`).
 
-### Reserved flags (same shape across all three verbs)
+### Reserved flags (same shape across every verb)
 
 - `--json` — emit the raw JSON envelope to stdout instead of the human
   render. Useful for piping into `jq` or capturing for diff.
@@ -1689,10 +1933,12 @@ narrow-waist contract.
   render modes. The human renderer labels it `result handle`; its
   `handle_id` is the UUID accepted by `meho operation result-query`. This is
   distinct from any `flight_recorder_trace_handle` in `extras`.
-- `--work-ref gh:<owner>/<repo>#<n>` (call only) — an external change-ticket
-  reference for this dispatch. The CLI rejects malformed values before issuing
-  the request, then threads a valid reference into `CallOperationBody.WorkRef`
-  so the dispatch's approval and audit rows retain their change-ticket linkage.
+- `--work-ref <ticket>` (call only) — an external change-ticket reference for
+  this dispatch, for example `gh:evoila/meho#13` or `CHG0012345`. The CLI
+  refuses an empty or blank value, or one with a line break, before it sends the request,
+  with the same check as the global flag. It puts a good value into
+  `CallOperationBody.WorkRef`, so the dispatch's approval and audit rows keep
+  their change-ticket link.
 
 ### HTTP shape
 
@@ -1840,7 +2086,10 @@ removes one through `DELETE /api/v1/targets/{name}`.
   credential and dispatch takes the auth-optional path — the way to
   register a product that needs no login. `--extra key=value`
   (repeatable) seeds the `extras` map with string values, for example
-  `--extra scheme=http` for a plain-HTTP Prometheus. `tenant_id` is never
+  `--extra scheme=http` for a plain-HTTP Prometheus.
+  `--secret-field <connector_field>=<source_field>` (repeatable) maps a
+  field the connector reads to another key name in the secret; only the
+  field names are stored. `tenant_id` is never
   sent; the backplane binds it from the operator's JWT. All validation
   stays server-side: an unknown product, an out-of-tenant `secret_ref`,
   or an SSRF-guarded host come back as a 422 whose body the CLI prints
@@ -1855,11 +2104,18 @@ removes one through `DELETE /api/v1/targets/{name}`.
   are sent only when set, so every other column keeps its value.
   For example, `--vpn-required=false` clears the VPN flag, and an
   update without `--vpn-required` leaves it as it is (#5075).
+  `--set-extra key=value`, `--set-extra-json key=<json>` and
+  `--unset-extra key` (repeatable) change single keys of `extras` and
+  keep the others: the CLI sends `extras_changes`, which the backplane
+  merges when the change runs. They cannot be mixed with `--extra`.
   `--alias` replaces the whole alias list and `--extra key=value`
   replaces the whole `extras` map, matching the server's PATCH
-  semantics. `--clear <field>` (repeatable) sends an explicit JSON null
+  semantics. `--secret-field <connector_field>=<source_field>` adds or
+  replaces one entry of the secret field map and keeps the others;
+  `<connector_field>=` removes one entry. `--clear <field>` (repeatable) sends an explicit JSON null
   for a nullable column: `secret-ref`, `version`, `port`, `fqdn`,
-  `tls-ca-pin`, `tls-server-name`, `preferred-impl`, `note`. The two
+  `tls-ca-pin`, `tls-server-name`, `preferred-impl`, `note`, and
+  `secret-field` (removes the whole secret field map). The two
   collection columns are NOT NULL, so `--clear alias` sends
   `"aliases": []` and `--clear extra` sends `"extras": {}` instead of
   null; that is how an operator removes every alias or every extra.
@@ -1912,6 +2168,11 @@ removes one through `DELETE /api/v1/targets/{name}`.
   cached fingerprint survives. A connector that raises propagates as
   a 500; per the #477 accepted trade-off the CLI surfaces the
   underlying detail rather than masking it as a graceful failure.
+- `meho targets outside-folder [--tenant <id>]` — calls
+  `GET /api/v1/targets/checks/outside-tenant-folder` and lists the targets whose
+  secret path is outside the tenant's folder (tenant admin; a platform admin
+  sees every tenant). For one member tenant: `meho tenants use <name>`, then
+  `--tenant <its id>`. See `connectors-vault-tenant-scope.md`.
 - `meho targets discover <product> [--seed-target <name>]` — calls
   `GET /api/v1/targets/discover` (G9.1-T6 #454, the verb #256
   explicitly deferred here). Iterates every connector registered for
@@ -1923,7 +2184,9 @@ removes one through `DELETE /api/v1/targets/{name}`.
   (one-shot auto-registration is not yet available). `--seed-target` scopes discovery
   to one already-registered target's reach; it is resolved
   tenant-scoped server-side, so a cross-tenant seed name 404s like a
-  typo. Documented in depth under "Topology verbs" (the verb is part
+  typo. `--import-yaml` prints the candidates as a file for
+  `meho targets import` instead of the tables (skipped connectors go to
+  stderr). Documented in depth under "Topology verbs" (the verb is part
   of G9.1-T6 and shares that initiative's contract).
 
 ### Reserved flags (same shape across the verbs)
@@ -2045,10 +2308,14 @@ generic indented-JSON renderer rather than a per-shape table — a
 per-op table buys little over the dump while risking contract-drift
 panics. Set-shaped responses (`vault kv list`,
 `vault auth userpass-list`, …) arrive **already reduced** to the
-JSONFlux sample + result-handle envelope by the dispatcher; the CLI
-prints that verbatim with the handle hint intact, consistent with the
-`vmware` sibling. Operators drill into a handle with the
-`meho operation` result verbs.
+JSONFlux summary and sample by the dispatcher, plus a top-level
+`handle`. The shared `dispatch.Render` keeps it for every vendor verb:
+the human render ends with `result handle: <handle_id>` and the
+`meho operation result-query <handle_id>` command, and `--json` prints
+the whole envelope, including `handle`, `audit_id` and `delivery`
+(#4659). When `delivery` is `partial` or `unavailable`, the human
+render also says the operation already ran and must not be run again.
+Operators read the full result with `meho operation result-query`.
 
 ### HTTP shape + exit codes
 
@@ -2109,9 +2376,9 @@ recurrence guard). The contract for every future typed read op:
 
 ## Topology verbs (`meho topology`, G9.1-T6 #454 + G9.2-T6 #599)
 
-`cli/internal/cmd/topology/` registers seven operator-facing topology
-verbs that wrap the T5 REST surface (#453 / #597). The eighth
-G9.1-T6 verb, `meho targets discover`, lives under the `meho targets`
+`cli/internal/cmd/topology/` registers eleven operator-facing topology
+verbs that wrap the topology REST surface. One more topology
+verb, `meho targets discover`, lives under the `meho targets`
 parent (`cli/internal/cmd/targets/discover.go`) because the backend
 registers `GET /api/v1/targets/discover` on the targets router, under
 the canonical `/api/v1/targets` prefix.
@@ -2181,6 +2448,20 @@ the canonical `/api/v1/targets` prefix.
   `KIND / SOURCE / FROM / TO / LAST_SEEN` table; `--json` emits the
   raw `[]Edge` envelope so consumers can pipe ids into the
   `unannotate <edge-id>` form. Role: `operator`.
+
+### Subcommands (graph history and bulk edges)
+
+- `meho topology timeline` — `GET /api/v1/topology/timeline`. The
+  tenant's timeline of graph changes.
+- `meho topology diff <ts1> <ts2>` — `GET /api/v1/topology/diff`. The
+  graph changes between two timestamps.
+- `meho topology history <node-name|alias>` —
+  `GET /api/v1/topology/history/<name>`. The history of one node.
+- `meho topology bulk-import <file>` — `POST
+  /api/v1/topology/edges/bulk`. Annotates a list of curated edges from
+  one file in a single transaction.
+
+Run `meho topology <verb> --help` for their flags.
 
 ### Flag → query-param mapping
 
@@ -2322,9 +2603,11 @@ the issue body's acceptance criterion calls for.
 
 ## Lint configuration rationale
 
-`.golangci.yml` enables nine linters — the six golangci-lint runs by
-default (`errcheck`, `gosimple`, `govet`, `ineffassign`,
-`staticcheck`, `unused`) plus `gofmt`, `goimports`, and `revive`.
+`.golangci.yml` is a golangci-lint v2 config (`version: "2"`,
+`linters.default: none`). It enables six linters (`errcheck`,
+`govet`, `ineffassign`, `staticcheck`, `unused`, `revive`) and two
+formatters (`gofmt`, `goimports`, under `formatters.enable`). The
+`gosimple` checks are part of `staticcheck` in v2.
 
 Choices deliberately omitted:
 
@@ -2341,7 +2624,7 @@ Choices deliberately omitted:
 * **`gocyclo` / `cyclop`** — premature at the scaffold stage; will
   be revisited when subcommand RunE functions grow real branches.
 
-The exclude-rules block relaxes `errcheck` and `revive` on
+The `linters.exclusions.rules` block relaxes `errcheck` and `revive` on
 `_test.go` files only — test code routinely uses blank identifiers
 and dot imports in ways production code shouldn't.
 
@@ -2357,6 +2640,15 @@ attaches a sigstore bundle to every release artefact in the same
 GoReleaser invocation; the `signs:` block runs after `archives:`
 and `checksum:`, so the same single workflow produces both the
 artefacts and the signatures atomically.
+
+The same workflow does two more things after GoReleaser:
+
+- It builds the Claude Desktop `.mcpb` bundle, writes and signs its
+  `SHA256SUMS-mcpb` file, and attaches both to the release (see
+  [claude-desktop-mcpb.md](claude-desktop-mcpb.md)).
+- Its second job calls `linux-download.yml`, which builds the one
+  download of install form 2 (`meho-linux-<version>-amd64.tar`) and
+  attaches it to the same release.
 
 ### Trigger surface
 
@@ -2411,7 +2703,9 @@ multi-arch runner pool. Every target uses:
 
 ### Archive layout
 
-Each `<os>/<arch>` target produces one tarball:
+Each `<os>/<arch>` target produces one tarball. Windows targets
+(`windows/amd64`, `windows/arm64`) produce a `.zip` file instead
+(one `format_overrides` entry), with `meho.exe` in place of `meho`:
 
 ```text
 meho_<version-no-leading-v>_<os>_<arch>.tar.gz
@@ -2458,7 +2752,19 @@ matching the current tag's version (`## [0.1.0]`) — with
 `$RUNNER_TEMP/release-notes.md`, then passes the path via
 `--release-notes` to GoReleaser. GoReleaser uses the file content
 verbatim as the GitHub Release body, overriding its built-in
-`changelog:` git-log generation.
+`changelog:` git-log generation. A section with only blank lines
+counts as empty.
+
+For a pre-release tag (the tag has a `-`, like `v1.0.0-rc.1`) the step
+does two more things:
+
+- It puts a short header on top of the notes. The header says this is
+  a release candidate for `v1.0.0`, and that the notes list all changes
+  since the last final tag (found with `git describe --tags --abbrev=0
+  --exclude='v*-rc.*'`).
+- It fails when both sections are empty. A final tag only warns and
+  lets GoReleaser fall back to the git log; an rc must not, because a
+  new rc is cheap to cut after the CHANGELOG is fixed.
 
 `cli/.goreleaser.yaml` keeps the `changelog: use: git` block as a
 fallback for snapshot builds (`make release-dry-run` doesn't pass
@@ -2479,7 +2785,7 @@ than reconstructed at tag time from commit messages.
 
 GoReleaser's `signs:` block runs after `archives:` and `checksum:`,
 so the `artifacts: all` glob covers every file destined for the
-GitHub Release — the four tarballs **and** the combined `SHA256SUMS`
+GitHub Release — the four tarballs, the two Windows zips **and** the combined `SHA256SUMS`
 file. Per artefact, cosign produces a single `.cosign.bundle` JSON
 file containing the signature, the Fulcio-issued certificate, and
 the Rekor transparency-log inclusion proof; the bundle file is
@@ -2577,10 +2883,25 @@ alone implies only `--skip=announce,publish,validate` — it does NOT
 skip the `signs:` block. We pass `--skip=sign` explicitly so the
 dry-run completes on a dev machine without cosign on PATH (and
 without the `id-token: write` permission that's only available in a
-real CI run). Snapshot builds therefore produce only tarballs +
+real CI run). Snapshot builds therefore produce only the archives (four tarballs, two zips) +
 `SHA256SUMS` under `cli/dist/`; the `.cosign.bundle` files are a
 tag-push-only artefact, produced by the CI workflow which omits
 `--skip=sign`.
+
+### Windows check
+
+After the `release` job, the `windows-check` job of `cli-release.yml`
+runs on GitHub-hosted runners (`windows-latest` for amd64,
+`windows-11-arm` for arm64). It downloads the zip and `SHA256SUMS` from
+the Release, checks the hash, unzips, and runs `meho.exe version`. It
+fails unless the output names the release tag. If the organisation does
+not allow the `windows-11-arm` runner, set the repository variable
+`MEHO_WINDOWS_ARM_CHECK` to `skip`. Then only amd64 is checked, and the
+`windows-arm-skipped` job writes in the summary that a person must check
+the arm64 zip by hand. The `Go build (Windows)`
+step in `ci.yml` builds `./...` for both Windows targets on every pull
+request. The Go tests are not run on Windows (they do not compile there
+yet).
 
 ### Draft mode
 
@@ -2654,12 +2975,12 @@ Direct:
   "Login flow" step 5), plus `Config.TokenSource` for the T3 refresh
   path. Pinned at
   `v0.27.0`; the Go 1.22 minimum constraint that previously blocked
-  upgrades is lifted now that the module requires Go 1.26.10.
+  upgrades is lifted now that the module requires a recent Go.
 * `github.com/oapi-codegen/runtime` — runtime helpers the generated
   client uses (JSON merging for `oneOf` unions, parameter styling
   per RFC 6570). Pinned at `v1.1.1`; the Go 1.22 compatibility
   constraint that blocked upgrades is lifted now that the module
-  requires Go 1.26.10 — upgrade tracked as a follow-up.
+  requires a recent Go — upgrade tracked as a follow-up.
 
 Build-time tool (not in `go.mod`; installed under `bin/` via
 `make tools`):
@@ -2667,7 +2988,7 @@ Build-time tool (not in `go.mod`; installed under `bin/` via
 * `github.com/oapi-codegen/oapi-codegen/v2` — the OpenAPI → Go
   client generator itself. Pinned at `v2.5.0`, the last v2.x
   release whose module go directive was compatible with Go 1.22;
-  now that the module requires Go 1.26.10, a newer v2.x may be
+  now that the module requires a recent Go, a newer v2.x may be
   used — upgrade tracked as a follow-up. `make tools` runs
   `go install …@v2.5.0` with
   `GOBIN=$PWD/bin`; the generator itself executes on a Go 1.24+
@@ -2685,7 +3006,7 @@ have to trust to run `meho login` against their secrets.
 realm-provisioning verb that closes the v0.3.1 dogfood's deepest
 deployer friction: a working `meho-cli` device-code client + the
 public MCP browser-flow client + the **8 protocol mappers + 4 default
-client scopes + five MEHO role groups + `MEHO-Platform-Admins` + admin
+client scopes + three MEHO role groups + `MEHO-Platform-Admins` + admin
 user** that together let
 `meho login` and the MCP onramp authenticate without 4 sequential
 walls of opaque `invalid_token` / `unauthorized_client` errors. The
@@ -2716,6 +3037,17 @@ agent-facing operation, and is **not** mirrored on the MCP surface.
      empty value, so Keycloak drops the `S256` that a run of 0.40.0,
      0.41.0 or 0.42.0 set. Implicit, password and service-account flows
      stay off.
+     Next to it, the public approval sign-in client (default name
+     `meho-cli-approve`, `--cli-approve-client-id`; it must match the
+     chart's `config.keycloakCliApproveClientId`). It gets the same
+     mappers except `meho-mcp-audience` and the same 4 default scopes,
+     and it uses its own login flow `meho approval sign-in level` (password
+     form, then the one-time code when the person has one; it gives the
+     approval level `meho-approve`), which the verb makes when it is
+     missing, with the level step's settings and the level name in the
+     realm's `acr.loa.map` (`bootstrap.go`, step 3a; `flows.go`).
+     `meho approvals approve` asks for that level with
+     `acr_values=meho-approve` (`internal/auth/freshsignin.go`).
   2. Public authorization-code+PKCE MCP client (default name
      `meho-mcp`, `standardFlowEnabled=true`,
      `pkce.code.challenge.method=S256`, default redirect URIs for the
@@ -2750,14 +3082,13 @@ agent-facing operation, and is **not** mirrored on the MCP surface.
      **not** auto-inherit the realm's default-default scopes, so an
      explicit assignment is the only way to guarantee `sub` lands in
      the access token (RFC 9068 §2.2.1 requires it).
-  5. The five MEHO role groups (`roleGroups` in `bootstrap.go`):
-     `MEHO-Readers` (`read_only`), `MEHO-Operators` (`operator`),
-     `MEHO-SA-Operators` (`operator`), `MEHO-Admins` (`tenant_admin`),
-     `MEHO-Approvers` (`read_only` + `approver=true`). Each carries
+  5. The three MEHO role groups (`roleGroups` in `bootstrap.go`):
+     `MEHO-Readers` (`read_only`), `MEHO-Operators` (`operator`) and
+     `MEHO-Admins` (`tenant_admin`). Each carries
      `tenant_id` from `--tenant-id` (default the all-zero UUID) and
      `meho_tenant` = `<tenant-id>:<tenant-name>:<Role>` (`--tenant-name`,
      default `main`). Also `MEHO-Platform-Admins` (`platform_admin=true`)
-     and, with `--add-tenant <name>`, the five groups
+     and, with `--add-tenant <name>`, the three groups
      `MEHO-<name>-<Role>` of one more tenant, which carry only
      `meho_tenant` (`extraTenantGroups` in `tenants.go`). The tenant's
      UUID comes from `--add-tenant-id`, else from the `meho_tenant` value
@@ -2839,7 +3170,7 @@ Every step does a "does this exist?" check before mutating:
   Different → `PUT /groups/{id}` with the full attribute map (Keycloak
   replaces the whole map, so other attributes are carried over, and so
   is the group description); equal → skip. `approver` is removed from
-  every group except `MEHO-Approvers`. Old groups such as
+  each of these groups that has it. Old groups such as
   `meho-admins` are never touched.
 - User: `GET /users?exact=true&username=<name>`; missing → POST then
   `PUT /users/{id}/reset-password`; existing → skip the password
@@ -2939,10 +3270,10 @@ the CA cert is available.
 in-memory state maps) through these scenarios, among others:
 
 - Fresh realm: every resource created, mapper + scope counts match
-  the recipe (8 mappers, 4 default scopes, 2 clients, 5 groups with
+  the recipe (8 mappers, 4 default scopes, 2 clients, 3 groups with
   their attributes plus `MEHO-Platform-Admins`, 1 user in `MEHO-Admins`
   and `MEHO-Platform-Admins`).
-- `tenants_test.go`: `--add-tenant` makes five groups with only
+- `tenants_test.go`: `--add-tenant` makes three groups with only
   `meho_tenant`, a second run changes nothing, a missing id is made once
   and read back, a one-tenant realm gains `meho_tenant`, and bad tenant
   flags stop before any Keycloak call.
@@ -2951,7 +3282,7 @@ in-memory state maps) through these scenarios, among others:
   exactly once across two runs.
 - Upgrade: a realm with the older fixed-value `tenant-id` /
   `tenant-role` mappers and a `meho-admins` group ends with only User
-  Attribute mappers, the five groups, the admin user also in
+  Attribute mappers, the three groups, the admin user also in
   `MEHO-Admins`, the old group left in place; a second run changes
   nothing.
 - Changed group attributes are set back; other attributes stay;
@@ -2980,9 +3311,8 @@ in-memory state maps) through these scenarios, among others:
 The unit suite proves the orchestrator's interaction shape.
 `backend/tests/integration/test_keycloak_bootstrap_mcp_login.py`
 proves the realm semantics against a real Keycloak 26.0 in CI: a
-person in each of the five groups gets the right `tenant_id` /
-`tenant_role` (and only the `MEHO-Approvers` person gets `approver`),
-both in the token Keycloak builds for `meho-cli` and through a real
+person in each of the three groups gets the right `tenant_id` /
+`tenant_role` and no `approver`, both in the token Keycloak builds for `meho-cli` and through a real
 `meho-mcp` login checked by the backplane's JWT code; a person in no
 group gets `401 missing_tenant_claim`; and an older realm with
 fixed-value mappers is upgraded, with a second run changing nothing.
@@ -3013,10 +3343,11 @@ fixed-value mappers is upgraded, with a second run changing nothing.
   backplane yet (G2.2 coordination, identical to `/api/v1/auth-config`).
   The CLI's discovery fetch degrades to "no extra commands"
   silently until G2.2 lands the endpoint.
-* No CI drift check on the OpenAPI snapshot. If a backend
-  contributor adds a route without running `make snapshot-openapi`,
-  the snapshot drifts out of sync silently. G2.7 will add a CI
-  job that re-snapshots and diffs against the committed copy.
+* CI checks the OpenAPI snapshot. The `CLI API snapshot freshness`
+  job in `.github/workflows/ci.yml` runs `make snapshot-openapi`,
+  `make generate` and `make cli-docs`, and fails when
+  `cli/api/openapi.json`, `cli/internal/api/client.gen.go` or
+  `docs-site/reference/cli.md` differ from the committed copy.
 * The 401-refresh happy path isn't yet covered by a unit test —
   mocking Keycloak's well-known + token-exchange end to end is
   heavyweight, and the G2.8 integration suite covers it against a
@@ -3031,9 +3362,9 @@ fixed-value mappers is upgraded, with a second run changing nothing.
 `cli/internal/cmd/targets/` registers cobra verbs for the G0.3
 targets registry (Initiative #224). The v0.2 surface ships:
 
-- `meho targets import <file>` (G0.3-T6 #257) — bulk-import a
-  `targets.yaml` file. Sibling verbs (`list`, `describe`, `probe`)
-  land separately via G0.3-T5 #256.
+- `meho targets import <file>` — bulk-import a `targets.yaml` file.
+  The other verbs are described in the first "Targets registry"
+  section above.
 
 ### Import verb
 
@@ -3042,7 +3373,19 @@ flags called out in the issue body: `--update` (PATCH existing
 targets instead of erroring), `--dry-run` (print the plan; one
 listing `GET`, zero writes — #1785 made the preview existence-aware,
 so it is read-only rather than offline), `--json` (structured plan
-output), `--backplane` (override the configured backplane URL).
+output), `--backplane` (override the configured backplane URL),
+`--secret-field connector_field=source_field` (repeatable; adds the
+pair to every target's secret field map).
+
+**Each row waits for approval.** The import sends one `POST` or `PATCH`
+per row with the person's token, so each row makes its own approval
+request and the summary counts it as "waiting for approval" (see
+[targets.md](targets.md)). The help text (`importManyRowsNote`) says
+what to do with a large file: import it in the web console, where it is
+written at once, or run it with `--work-ref`. Then a person goes
+through all its rows with
+`meho approvals approve --filter-work-ref <ref> --in-order`, which asks
+for a yes at each row.
 
 **Mapping rules.** The CLI parses the YAML as a generic
 `map[string]any` per entry and partitions every key:
@@ -3139,11 +3482,8 @@ the plan / execute path against an in-process `fakeDoer` without
 the auth/token-store machinery (which is independently covered by
 `cli/internal/auth`'s own tests).
 
-The helper is duplicated from `cmd/operation/operation.go` because
-`cmd/operation` can't be imported from `cmd/targets` without an
-import cycle (both packages are grafted onto the same tree by
-`cmd/root.go`). If a third subcommand package grows, the duplicated
-helper should be extracted to a shared `cmd/_authed` package.
+The helper is private to `import.go`; `cmd/event-source` keeps its
+own copy.
 
 ### Tests
 
@@ -3155,8 +3495,7 @@ helper should be extracted to a shared `cmd/_authed` package.
   integration tests against `/api/v1/targets` exercising the
   CREATE / PATCH semantics the CLI relies on. The
   real-`targets.yaml` round-trip test replays every conformant
-  entry from a pinned snapshot of
-  `evoila-bosnia/claude-rdc-hetzner-dc/rdc-hetzner-dc/targets.yaml`
+  entry from a pinned snapshot of a real lab `targets.yaml` file
   (24 entries; SHA pinned in the test module).
 
 ### Out-of-scope

@@ -37,9 +37,17 @@ import (
 // CallResult mirrors the backend OperationResult Pydantic model.
 // Result and Extras stay json.RawMessage because the backend types
 // Result as a oneOf(dict, list) union — pretty-printing the raw bytes
-// is the cleanest renderer. Set-shaped responses arrive already
-// reduced to a JSONFlux handle envelope + sample by the dispatcher,
-// so they render verbatim here with the handle hint intact.
+// is the cleanest renderer.
+//
+// Handle and Delivery carry the top-level `handle` and `delivery`
+// keys. A large set-shaped result arrives reduced: Result holds a
+// short summary and sample, and Handle points at the full result in
+// the result store. Its handle_id is what `meho operation
+// result-query` reads. Delivery says whether the backplane handed
+// over the whole result ("complete", "partial", "unavailable"), or is
+// nil on an old backplane. Render prints both: the human render names
+// the handle id (WriteResultHandle) and --json prints every key the
+// backend OperationResult model has (#4659).
 //
 // AuditID is the id of the committed audit row, or nil when the
 // backplane did not commit one (an old backplane, or a call that
@@ -60,7 +68,9 @@ type CallResult struct {
 	Status     string          `json:"status"`
 	OpID       string          `json:"op_id"`
 	Result     json.RawMessage `json:"result"`
+	Handle     json.RawMessage `json:"handle,omitempty"`
 	AuditID    *string         `json:"audit_id"`
+	Delivery   *string         `json:"delivery"`
 	Error      *string         `json:"error"`
 	Extras     json.RawMessage `json:"extras,omitempty"`
 	DurationMs float64         `json:"duration_ms"`
@@ -172,6 +182,23 @@ func ParkedApprovalID(extras json.RawMessage) string {
 	return e.ApprovalRequestID
 }
 
+// parkedNote returns extras.approval_note: a sentence the person must read
+// about the wait, for example that a change of rights in MEHO's own login
+// realm needs a platform admin and MEHO found no other admin in the
+// tenant. Empty when there is none.
+func parkedNote(extras json.RawMessage) string {
+	if len(extras) == 0 || string(extras) == "null" {
+		return ""
+	}
+	var e struct {
+		ApprovalNote string `json:"approval_note"`
+	}
+	if err := json.Unmarshal(extras, &e); err != nil {
+		return ""
+	}
+	return e.ApprovalNote
+}
+
 // WriteParkedHint writes the operator-facing parked guidance every human
 // render path shares: the ParkedHint one-liner, then — when the parked
 // envelope carried extras.approval_request_id — the approval id plus a
@@ -183,7 +210,10 @@ func ParkedApprovalID(extras json.RawMessage) string {
 // byte-identical.
 func WriteParkedHint(w io.Writer, extras json.RawMessage) {
 	fmt.Fprintf(w, "  %s\n", ParkedHint)
-	if id := ParkedApprovalID(extras); id != "" {
+	if note := parkedNote(extras); note != "" {
+		fmt.Fprintf(w, "  %s\n", output.SafeText(note))
+	}
+	if id := output.SafeText(ParkedApprovalID(extras)); id != "" {
 		fmt.Fprintf(w, "  approval id: %s — inspect with: meho approvals show %s\n", id, id)
 		fmt.Fprintf(w, "  after approval, read the output with: meho approvals result %s\n", id)
 	}
@@ -577,7 +607,8 @@ func isSpace(b byte) bool {
 }
 
 // Render runs the unified post-dispatch path every verb uses: validate
-// the status enum, render the envelope (JSON or human), then map
+// the status enum, render the envelope (JSON or human; the human render
+// of an ok result ends with the result handle, see WriteResultHandle), then map
 // "error" / "denied" / "rate_limited" / "not_found" to ErrOpError. When
 // prettyPrinter is nil the generic envelope is used.
 //
@@ -618,10 +649,17 @@ func (c Connector) Render(
 		if err := output.PrintJSON(cmd.OutOrStdout(), r); err != nil {
 			return err
 		}
-	} else if prettyPrinter != nil {
-		prettyPrinter(cmd.OutOrStdout(), r)
 	} else {
-		c.PrintGeneric(cmd.OutOrStdout(), opID, r)
+		if prettyPrinter != nil {
+			prettyPrinter(cmd.OutOrStdout(), r)
+		} else {
+			c.PrintGeneric(cmd.OutOrStdout(), opID, r)
+		}
+		// After the verb's own render, so every vendor verb shows the
+		// handle of a reduced result, also one with a custom printer.
+		if r.Status == "ok" {
+			WriteResultHandle(cmd.OutOrStdout(), r.Handle, r.Delivery)
+		}
 	}
 	if r.Status == "ok" {
 		return nil
@@ -660,9 +698,9 @@ func (c Connector) PrintGeneric(w io.Writer, opID string, r *CallResult) {
 // so it matters most on this branch.
 func WriteErrorTrailer(w io.Writer, r *CallResult) {
 	if r.Error != nil && *r.Error != "" {
-		fmt.Fprintf(w, "meho: connector error: %s\n", *r.Error)
+		fmt.Fprintf(w, "meho: connector error: %s\n", output.SafeLines(*r.Error))
 	} else {
-		fmt.Fprintf(w, "meho: connector status=%s\n", r.Status)
+		fmt.Fprintf(w, "meho: connector status=%s\n", output.SafeText(r.Status))
 	}
 	if r.Status == StatusNotFound {
 		WriteNotFoundIDs(w, r.Extras)
@@ -671,9 +709,9 @@ func WriteErrorTrailer(w io.Writer, r *CallResult) {
 		fmt.Fprintln(w, "extras:")
 		pretty, err := PrettyJSON(r.Extras)
 		if err == nil {
-			fmt.Fprintln(w, pretty)
+			fmt.Fprintln(w, output.SafeLines(pretty))
 		} else {
-			fmt.Fprintln(w, string(r.Extras))
+			fmt.Fprintln(w, output.SafeLines(string(r.Extras)))
 		}
 	}
 	WriteAuditReceipt(w, r.AuditID)
@@ -705,9 +743,9 @@ func WriteNotFoundIDs(w io.Writer, extras json.RawMessage) {
 	if len(ids) == 0 {
 		return
 	}
-	line := "not found: " + ids[0]
+	line := "not found: " + output.SafeText(ids[0])
 	for _, id := range ids[1:] {
-		line += ", " + id
+		line += ", " + output.SafeText(id)
 	}
 	fmt.Fprintln(w, line)
 }

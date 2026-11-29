@@ -8,7 +8,9 @@ change ticket oldest first. Caution steps go on by themselves, a dangerous or
 destructive step waits for a per-step yes (``confirm_id``), and the run stops
 at the first step whose run fails or whose approval is refused. The steps
 after a stop stay pending. A second run skips only the steps that were
-approved and ran OK.
+approved and ran OK. The run approves only the steps the form listed
+(``step_id``): a pending request that joined the ticket later stops it
+before anything is approved.
 
 The harness (app, session, CSRF, the patched operator) is the one
 ``test_ui_approvals.py`` uses. The run of an approved op is replaced by a
@@ -29,16 +31,19 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 from urllib.parse import quote
 
+import pytest
 import respx
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.operations.approval_rights import WEB_APPROVAL_HINT
+from meho_backplane.operations.approved_reveal import WAITING_FOR_REQUESTER
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRF_HEADER_NAME
 from meho_backplane.ui.routes.approvals import in_order
 from meho_backplane.ui.routes.approvals.in_order import group_warnings
+from meho_backplane.ui.routes.work_ref_form import WORK_REF_REFUSED_HEADER
 from tests.test_ui_approvals import (
     _RESOLVE_OPERATOR,
     _REVIEWER_SUB,
@@ -66,9 +71,12 @@ def _seed(
     resume_result: dict[str, Any] | None = None,
     principal_sub: str = "agent-7",
     created_at: datetime | None = None,
+    op_id: str | None = None,
+    reveal_secret: bool = False,
 ) -> uuid.UUID:
     """Insert step *step* of change ticket ``_REF`` at risk level *level*."""
     rid = uuid.uuid4()
+    op_id = op_id or f"op.step{step}"
 
     async def _do() -> None:
         async with get_sessionmaker()() as session, session.begin():
@@ -78,12 +86,12 @@ def _seed(
                     tenant_id=_TENANT_A,
                     run_id=None,
                     principal_sub=principal_sub,
-                    op_id=f"op.step{step}",
+                    op_id=op_id,
                     connector_id="linux",
                     target_id=None,
                     params_hash="0" * 64,
                     params={"path": "/etc/example"},
-                    proposed_effect={"op_id": f"op.step{step}", "safety_level": level},
+                    proposed_effect={"op_id": op_id, "safety_level": level},
                     preview_hash="1" * 64 if level == "destructive" else None,
                     status=status_value,
                     work_ref=_REF,
@@ -93,6 +101,7 @@ def _seed(
                     resume_result=resume_result,
                     decided_at=_BASE if status_value != "pending" else None,
                     reviewed_by="op-1" if status_value != "pending" else None,
+                    reveal_secret=reveal_secret,
                 )
             )
 
@@ -164,6 +173,7 @@ def _post(
     sign_in_age: int | None = 0,
     auth_time: int | None = None,
     operator: Operator | None = None,
+    step_ids: list[str] | None = None,
     **form: str,
 ) -> Any:
     """POST a run as the reviewer.
@@ -171,8 +181,12 @@ def _post(
     *sid* and *auth_time* name the sign-in behind the session: two posts
     with the same pair come from one sign-in. *auth_time* pins the time;
     without it the sign-in is from now minus *sign_in_age* seconds.
-    *operator* replaces the default reviewer (an admin).
+    *operator* replaces the default reviewer (an admin). *step_ids* are the
+    ids the form lists; by default every request of the ticket now, as if
+    the modal had just been rendered.
     """
+    if step_ids is None:
+        step_ids = _ticket_ids()
     csrf = _csrf_token(session_id)
     # An admin, so the reviewer may approve the dangerous and destructive
     # steps of another person too (#3328).
@@ -194,9 +208,28 @@ def _post(
         ):
             return client.post(
                 "/ui/approvals/in-order",
-                data={"work_ref": _REF, "reason": "change window", **form},
+                data={"work_ref": _REF, "reason": "change window", "step_id": step_ids, **form},
                 headers={CSRF_HEADER_NAME: csrf},
             )
+
+
+def _ticket_ids() -> list[str]:
+    """The ids of every request of change ticket ``_REF``."""
+
+    async def _read() -> list[str]:
+        async with get_sessionmaker()() as session:
+            rows = await session.scalars(
+                select(ApprovalRequest.id).where(ApprovalRequest.work_ref == _REF)
+            )
+            return [str(rid) for rid in rows]
+
+    return asyncio.run(_read())
+
+
+def _form_step_ids(body: str) -> list[str]:
+    """The ``step_id`` values of the rendered form."""
+    marker = 'name="step_id" value="'
+    return [part.split('"', 1)[0] for part in body.split(marker)[1:]]
 
 
 def _get(session_id: uuid.UUID, path: str) -> Any:
@@ -205,22 +238,20 @@ def _get(session_id: uuid.UUID, path: str) -> Any:
         return client.get(path)
 
 
-def _plan(session_id: uuid.UUID, operator: Operator | None = None) -> Any:
-    """Open the in-order modal of ``_REF`` as *operator* (default: an admin)."""
+def _plan(session_id: uuid.UUID, operator: Operator | None = None, *, work_ref: str = _REF) -> Any:
+    """Open the in-order modal of *work_ref* as *operator* (default: an admin)."""
     operator = operator or _operator(
         tenant_id=_TENANT_A, sub=_REVIEWER_SUB, role=TenantRole.TENANT_ADMIN
     )
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
         with patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator):
-            return client.get(f"/ui/approvals/in-order?work_ref={_REF_Q}")
+            return client.get("/ui/approvals/in-order", params={"work_ref": work_ref})
 
 
-def _sa_operator() -> Operator:
-    """A person in the MEHO-SA-Operators group, with the operator role."""
-    return _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB).model_copy(
-        update={"self_approver": True}
-    )
+def _admin() -> Operator:
+    """A person in the MEHO-Admins group, with the tenant admin role."""
+    return _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB, role=TenantRole.TENANT_ADMIN)
 
 
 def _step_row(body: str, step: int) -> str:
@@ -249,6 +280,107 @@ def test_history_offers_in_order_button_only_for_a_ticket_with_pending_steps() -
     assert "data-approval-in-order-open" not in other_tab.text
 
 
+def _set_work_ref(request_id: uuid.UUID, work_ref: str) -> None:
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            await session.execute(
+                update(ApprovalRequest)
+                .where(ApprovalRequest.id == request_id)
+                .values(work_ref=work_ref)
+            )
+
+    asyncio.run(_do())
+
+
+@pytest.mark.parametrize(
+    ("typed", "stored"),
+    [("  " + "x" * 256 + "  ", "x" * 256), ("A\u0308" * 130, "\u00c4" * 130)],
+    ids=["padded-256", "decomposed-130"],
+)
+def test_plan_counts_the_ticket_id_length_after_cleaning(typed: str, stored: str) -> None:
+    """The page checks the ticket id like the approvals search box: clean, then count."""
+    session_id = _session()
+    _set_work_ref(_seed(1, "caution"), stored)
+    operator = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB, role=TenantRole.TENANT_ADMIN)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        with patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator):
+            response = client.get("/ui/approvals/in-order", params={"work_ref": typed})
+
+    assert response.status_code == 200, response.text
+    assert 'data-approval-in-order-step="1"' in response.text
+
+
+@pytest.mark.parametrize(
+    ("typed", "message"),
+    [
+        ("CHG\u200b1", "control or invisible characters"),
+        ("x" * 257, "at most 256 characters"),
+        ("   ", "must name a change ticket"),
+    ],
+    ids=["invisible", "too-long", "blank"],
+)
+def test_plan_refuses_a_bad_ticket_id(typed: str, message: str) -> None:
+    """A refused value is a 422 window that shows the rule and lists no step."""
+    session_id = _session()
+    _seed(1, "caution")
+    response = _get(session_id, f"/ui/approvals/in-order?work_ref={quote(typed, safe='')}")
+
+    assert response.status_code == 422, response.text
+    assert response.headers[WORK_REF_REFUSED_HEADER] == "1"
+    assert "data-approval-in-order-refused" in response.text
+    assert message in response.text
+    assert "data-approval-in-order-step" not in response.text
+
+
+def test_run_with_a_bad_ticket_id_shows_the_rule_and_approves_nothing() -> None:
+    """A POST with a refused ticket id answers with the rule and leaves the steps pending."""
+    session_id = _session()
+    first = _seed(1, "caution")
+    resume = _fake_resume(set())
+
+    response = _post(session_id, resume, work_ref="CHG\u200b1")
+
+    resume.assert_not_awaited()
+    assert response.status_code == 422, response.text
+    assert response.headers[WORK_REF_REFUSED_HEADER] == "1"
+    assert "control or invisible characters" in response.text
+    assert _request_status(first) == "pending"
+
+
+def test_list_and_window_count_the_same_rows_when_a_ticket_is_stored_in_two_forms() -> None:
+    """One ticket stored as the cleaned id and, from before the rule, with a space.
+
+    The Pending tab filtered with the text as typed finds both forms, and the
+    window lists the same rows: the step numbers in the list and the steps
+    in the window agree. Filtered with the cleaned id, both show only the
+    cleaned form, and a lone request offers no in-order window.
+    """
+    session_id = _session()
+    first = _seed(1, "caution")
+    second = _seed(2, "caution")
+    _set_work_ref(second, _REF + " ")
+    third = _seed(3, "caution")
+    typed = quote(_REF + " ", safe="")
+
+    listed = _get(session_id, f"/ui/approvals/list?tab=pending&order=oldest&work_ref={typed}")
+    window = _plan(session_id, work_ref=_REF + " ")
+
+    assert listed.status_code == 200, listed.text
+    assert window.status_code == 200, window.text
+    assert "data-approval-in-order-open" in listed.text
+    for step in (1, 2, 3):
+        assert f"Step {step} of 3" in listed.text
+        assert f'data-approval-in-order-step="{step}"' in window.text
+    assert 'data-approval-in-order-step="4"' not in window.text
+    assert _form_step_ids(window.text) == [str(first), str(second), str(third)]
+
+    cleaned = _get(session_id, f"/ui/approvals/list?tab=pending&order=oldest&work_ref={_REF_Q}")
+    assert "Step 1 of 2" in cleaned.text
+    assert "Step 2 of 2" in cleaned.text
+    assert "of 3" not in cleaned.text
+
+
 def test_plan_lists_steps_oldest_first_with_a_start_form() -> None:
     session_id = _session()
     second = _seed(2, "dangerous")
@@ -274,12 +406,12 @@ def test_plan_shows_for_each_pending_step_whether_the_person_may_approve_it() ->
     _seed(3, "destructive")
     _seed(4, "caution", status_value="approved", resume_result={"status": "ok"})
 
-    body = _plan(session_id, _sa_operator()).text
+    body = _plan(session_id, _admin()).text
 
     own = _step_row(body, 1)
     assert 'data-approve-right="yes"' in own
     assert 'data-approve-reason="own_change"' in own
-    assert "You may approve it as a MEHO-SA-Operator." in own
+    assert "MEHO-Admins may approve their own changes." in own
     other = _step_row(body, 2)
     assert 'data-approve-right="yes"' in other
     assert 'data-approve-reason="ok"' in other
@@ -302,7 +434,7 @@ def test_plan_says_where_the_run_will_stop_for_a_step_the_person_may_not_approve
     refused = _step_row(body, 2)
     assert 'data-approve-right="no"' in refused
     assert 'data-approve-reason="wrong_group"' in refused
-    assert "MEHO-SA-Operator or a MEHO-Admin" in refused
+    assert "Only a MEHO-Admin may approve" in refused
     assert 'data-approval-in-order-refused="2"' in body
     assert "You cannot approve step 2 of 2 (op.step2). The run will stop there." in body
     # Step 1 can still go: the Start button stays.
@@ -536,8 +668,10 @@ def test_self_approval_refusal_stops_the_run() -> None:
     s1 = _seed(1, "caution", principal_sub=_REVIEWER_SUB)
     s2 = _seed(2, "caution")
     resume = _fake_resume(failing_ops=set())
+    # A plain operator: an admin may approve their own change (#5969).
+    operator = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB)
 
-    response = _post(session_id, resume)
+    response = _post(session_id, resume, operator=operator)
 
     assert 'data-approval-in-order-stopped="1"' in response.text
     assert "The approval was refused" in response.text
@@ -550,13 +684,13 @@ def test_self_approval_refusal_stops_the_run() -> None:
 
 
 def test_a_self_approved_step_says_so_and_the_done_banner_counts_it() -> None:
-    """A MEHO-SA-Operator approves their own step: the row and the banner say so (#3329)."""
+    """A MEHO-Admin approves their own step: the row and the banner say so."""
     session_id = _session()
     s1 = _seed(1, "caution", principal_sub=_REVIEWER_SUB)
     s2 = _seed(2, "caution")
     resume = _fake_resume(failing_ops=set())
 
-    response = _post(session_id, resume, operator=_sa_operator())
+    response = _post(session_id, resume, operator=_admin())
 
     assert response.status_code == 200, response.text
     body = response.text
@@ -565,7 +699,7 @@ def test_a_self_approved_step_says_so_and_the_done_banner_counts_it() -> None:
     assert "1 of them was your own change. The audit log records it as a self-approval." in body
     own = _step_row(body, 1)
     assert 'data-testid="approval-self-approved"' in own
-    assert "You approved your own change as a MEHO-SA-Operator." in own
+    assert "You approved your own change, as a member of MEHO-Admins." in own
     assert "data-approve-right" not in own
     other = _step_row(body, 2)
     assert 'data-testid="approval-self-approved"' not in other
@@ -589,16 +723,17 @@ def test_an_own_destructive_step_waits_with_the_self_approval_note_then_says_so(
     s1 = _seed(1, "destructive", principal_sub=_REVIEWER_SUB)
     resume = _fake_resume(failing_ops=set())
 
-    waiting = _post(session_id, resume, operator=_sa_operator()).text
+    waiting = _post(session_id, resume, operator=_admin()).text
     assert 'data-approval-in-order-waiting="1"' in waiting
     assert 'data-approval-confirm="self-approval"' in waiting
     assert "This is your own change: the audit log records a self-approval." in waiting
     assert _request_status(s1) == "pending"
 
-    done = _post(session_id, resume, operator=_sa_operator(), confirm_id=str(s1)).text
+    done = _post(session_id, resume, operator=_admin(), confirm_id=str(s1)).text
 
     assert _request_status(s1) == "approved"
-    assert "You approved your own change as a MEHO-SA-Operator." in _step_row(done, 1)
+    confirmation = "You approved your own change, as a member of MEHO-Admins."
+    assert confirmation in _step_row(done, 1)
     assert "1 of them was your own change." in done
 
 
@@ -614,6 +749,84 @@ def test_rerun_skips_only_steps_that_ran_ok() -> None:
     assert 'data-approval-in-order-stopped="2"' in response.text
     assert "ran OK before, skipped" in response.text
     assert _request_status(s3) == "pending"
+    resume.assert_not_awaited()
+
+
+def _fake_reveal_resume() -> AsyncMock:
+    """Stand in for the approve of a reveal: nothing runs; the requester gets the value later."""
+    plain = _fake_resume(failing_ops=set())
+
+    async def _run(*, operator: Any, request: ApprovalRequest, params: Any) -> SimpleNamespace:
+        if request.reveal_secret:
+            return SimpleNamespace(
+                status=WAITING_FOR_REQUESTER, op_id=request.op_id, result=None, error=None
+            )
+        return await plain(operator=operator, request=request, params=params)
+
+    return AsyncMock(side_effect=_run)
+
+
+def test_a_read_reveal_waiting_for_the_requester_goes_on() -> None:
+    """A read changes nothing, so the steps after it run."""
+    session_id = _session()
+    s1 = _seed(1, "caution", op_id="vault.kv.read", reveal_secret=True)
+    s2 = _seed(2, "caution")
+
+    response = _post(session_id, _fake_reveal_resume())
+
+    assert "data-approval-in-order-done" in response.text
+    assert [_request_status(r) for r in (s1, s2)] == ["approved", "approved"]
+
+
+def test_a_write_reveal_waiting_for_the_requester_stops_the_run() -> None:
+    """A credential write that asked for the values runs only when the person
+    who asked gets them, so the steps after it wait."""
+    session_id = _session()
+    s1 = _seed(1, "caution", op_id="vault.kv.put", reveal_secret=True)
+    s2 = _seed(2, "caution")
+    resume = _fake_reveal_resume()
+
+    response = _post(session_id, resume)
+
+    assert 'data-approval-in-order-stopped="1"' in response.text
+    assert "The steps after it wait until then" in response.text
+    assert _request_status(s1) == "approved"
+    assert _request_status(s2) == "pending"
+    assert resume.await_count == 1
+
+
+def test_a_reveal_on_an_op_of_class_other_stops_the_run() -> None:
+    """Only a read counts as a read. An op the class rules do not know (for
+    example an apply) may change something, so the steps after it wait."""
+    session_id = _session()
+    s1 = _seed(1, "caution", op_id="k8s.apply", reveal_secret=True)
+    s2 = _seed(2, "caution")
+    resume = _fake_reveal_resume()
+
+    response = _post(session_id, resume)
+
+    assert 'data-approval-in-order-stopped="1"' in response.text
+    assert "The steps after it wait until then" in response.text
+    assert _request_status(s1) == "approved"
+    assert _request_status(s2) == "pending"
+    assert resume.await_count == 1
+
+
+def test_an_earlier_approved_reveal_not_yet_fetched_stops_with_a_clear_message() -> None:
+    """On a new run, a reveal approved earlier and not fetched yet still holds
+    the steps after it. The message says it waits for the person who asked,
+    not that its run failed."""
+    session_id = _session()
+    _seed(1, "caution", status_value="approved", op_id="vault.kv.put", reveal_secret=True)
+    s2 = _seed(2, "caution")
+    resume = _fake_reveal_resume()
+
+    response = _post(session_id, resume)
+
+    assert 'data-approval-in-order-stopped="1"' in response.text
+    assert "Approved earlier. It did not run yet" in response.text
+    assert "did not end OK" not in response.text
+    assert _request_status(s2) == "pending"
     resume.assert_not_awaited()
 
 
@@ -651,3 +864,77 @@ def test_group_warnings_name_mixed_requesters_and_equal_times() -> None:
     assert any("2 requesters (alice, bob)" in w for w in warnings)
     assert any("Steps 1 and 2 were created at the same time" in w for w in warnings)
     assert group_warnings(rows[:1]) == []
+
+
+def test_a_caution_step_added_after_the_plan_was_shown_is_not_approved() -> None:
+    """A request that joins the ticket after the plan was rendered stops the run.
+
+    MEHO approves nothing, marks the new step and offers a fresh Start that
+    lists it. Only that second Start approves both steps.
+    """
+    session_id = _session()
+    s1 = _seed(1, "caution")
+    plan = _plan(session_id)
+    shown = _form_step_ids(plan.text)
+    assert shown == [str(s1)]
+    s2 = _seed(2, "caution")
+    resume = _fake_resume(failing_ops=set())
+
+    blocked = _post(session_id, resume, step_ids=shown)
+
+    assert blocked.status_code == 200, blocked.text
+    assert "data-approval-in-order-unseen" in blocked.text
+    assert "MEHO approved nothing" in blocked.text
+    assert "step 2 (op.step2)" in blocked.text
+    assert "data-approval-in-order-new" in _step_row(blocked.text, 2)
+    assert "data-approval-in-order-new" not in _step_row(blocked.text, 1)
+    assert 'data-confirm="in-order-start"' in blocked.text
+    assert "HX-Trigger" not in blocked.headers
+    assert [_request_status(r) for r in (s1, s2)] == ["pending", "pending"]
+    resume.assert_not_awaited()
+
+    again = _post(session_id, resume, step_ids=_form_step_ids(blocked.text))
+
+    assert "data-approval-in-order-done" in again.text
+    assert [_request_status(r) for r in (s1, s2)] == ["approved", "approved"]
+
+
+def test_a_step_added_while_the_run_waits_stops_the_yes() -> None:
+    """The yes for a risky step covers only the list it was shown with."""
+    session_id = _session()
+    s1 = _seed(1, "dangerous")
+    resume = _fake_resume(failing_ops=set())
+    first = _post(session_id, resume)
+    assert 'data-approval-in-order-waiting="1"' in first.text
+    shown = _form_step_ids(first.text)
+    s2 = _seed(2, "caution")
+
+    response = _post(session_id, resume, step_ids=shown, confirm_id=str(s1))
+
+    assert "data-approval-in-order-unseen" in response.text
+    assert [_request_status(r) for r in (s1, s2)] == ["pending", "pending"]
+    resume.assert_not_awaited()
+
+
+def test_a_post_without_step_ids_approves_nothing() -> None:
+    session_id = _session()
+    s1 = _seed(1, "caution")
+    resume = _fake_resume(failing_ops=set())
+
+    response = _post(session_id, resume, step_ids=[])
+
+    assert "data-approval-in-order-unseen" in response.text
+    assert _request_status(s1) == "pending"
+    resume.assert_not_awaited()
+
+
+def test_a_step_id_that_is_not_a_request_id_is_refused() -> None:
+    session_id = _session()
+    s1 = _seed(1, "caution")
+    resume = _fake_resume(failing_ops=set())
+
+    response = _post(session_id, resume, step_ids=["not-an-id"])
+
+    assert response.status_code == 422
+    assert _request_status(s1) == "pending"
+    resume.assert_not_awaited()

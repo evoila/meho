@@ -50,9 +50,15 @@ from __future__ import annotations
 import structlog
 from fastapi import Depends, Header, HTTPException, status
 
+from meho_backplane.auth.caller_record import bind_request_caller
+from meho_backplane.auth.conventions_drift_login import (
+    SCOPE_VIOLATION as CONVENTIONS_DRIFT_SCOPE_VIOLATION,
+)
 from meho_backplane.auth.current_tenant import TENANT_HEADER, bind_tenant_role_source
-from meho_backplane.auth.jwt import header_value, verify_jwt_for_audience
-from meho_backplane.auth.operator import Operator, PrincipalKind
+from meho_backplane.auth.jwt import header_value, mark_token_checked, verify_jwt_for_audience
+from meho_backplane.auth.machine_logins import note_machine_login
+from meho_backplane.auth.operator import Operator, PrincipalKind, is_human_principal
+from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.settings import Settings, get_settings
 
 __all__ = [
@@ -172,12 +178,16 @@ async def verify_mcp_jwt(
     settings = get_settings()
     expected_audience = mcp_resource_uri(settings)
     try:
-        return await verify_jwt_for_audience(
+        operator = await verify_jwt_for_audience(
             authorization,
             expected_audience=expected_audience,
             requested_tenant=header_value(meho_tenant),
             allow_unchosen=True,
+            # #6099: a profile token is allowed here; the dispatcher then
+            # takes it only at ``?profile=`` with the same name.
+            allow_mcp_profile=True,
         )
+        return mark_token_checked(operator)
     except HTTPException as exc:
         if exc.status_code != 401:
             raise
@@ -242,6 +252,26 @@ async def verify_mcp_jwt_and_bind(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="runner_scope_violation",
         )
+    if operator.kb_import_only:
+        # #5728: a login that may only import knowledge has no MCP surface.
+        _log.warning("kb_import_only_scope_violation", operator_sub=operator.sub, surface="mcp")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="kb_import_only_scope_violation",
+        )
+    if operator.kb_export_only:
+        # #5730: a login that may only export knowledge has no MCP surface.
+        _log.warning("kb_export_only_scope_violation", operator_sub=operator.sub, surface="mcp")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="kb_export_only_scope_violation",
+        )
+    if operator.conventions_drift_only:
+        # A login that may only run the conventions drift check has no MCP surface.
+        _log.warning(CONVENTIONS_DRIFT_SCOPE_VIOLATION, operator_sub=operator.sub, surface="mcp")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=CONVENTIONS_DRIFT_SCOPE_VIOLATION
+        )
     if not operator.tenant_chosen:
         # #5239: a session with no current tenant binds nothing, as the
         # REST status route does. The tenant fields hold a placeholder,
@@ -252,4 +282,9 @@ async def verify_mcp_jwt_and_bind(
         tenant_id=str(operator.tenant_id),
     )
     bind_tenant_role_source(operator)
+    bind_request_caller(operator)
+    if not is_human_principal(operator):
+        # A machine login never counts as a person behind another login.
+        async with get_sessionmaker()() as session, session.begin():
+            await note_machine_login(session, operator)
     return operator

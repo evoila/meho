@@ -77,6 +77,7 @@ from meho_backplane.mcp.tools.topology import _annotate_handler
 from meho_backplane.mcp.tools.topology_bulk_import import _bulk_import_handler
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.settings import get_settings
+from tests._people_behind_helpers import give_agent_a_known_person
 
 from ._oidc_jwt_helpers import make_rsa_keypair, mint_token, mock_discovery_and_jwks, public_jwks
 
@@ -331,6 +332,7 @@ async def test_decide_by_an_operator_is_refused_and_writes_nothing(
     """The topology writes need ``tenant_admin``, so the decider needs it too."""
     await _seed_edge_endpoints()
     agent = _make_operator("agent:proposer", principal_kind=PrincipalKind.AGENT)
+    await give_agent_a_known_person(_TENANT_ID, "agent:proposer")
     parked = await _dispatch_topology(agent, TOPOLOGY_ANNOTATE_OP_ID, _ANNOTATE_PARAMS)
     assert parked.status == "awaiting_approval", parked.error
     request_id = uuid.UUID(parked.extras["approval_request_id"])
@@ -426,6 +428,24 @@ async def test_human_token_dispatch_waits_for_approval(
     assert result.status == "awaiting_approval", result.error
     assert await _fetch_edges() == []
     assert len(await _fetch_approval_rows()) == 1
+
+
+@pytest.mark.asyncio
+async def test_service_login_annotate_without_grant_waits_for_approval(
+    _registered_topology_ops: None,
+    _seeded_tenant: None,
+) -> None:
+    """A service login with ``tenant_admin`` and no grant waits: no edge, one request."""
+    await _seed_edge_endpoints()
+    service = _make_operator("service:graph-bot", principal_kind=PrincipalKind.SERVICE)
+
+    result = await _dispatch_topology(service, TOPOLOGY_ANNOTATE_OP_ID, _ANNOTATE_PARAMS)
+
+    assert result.status == "awaiting_approval", result.error
+    assert await _fetch_edges() == []
+    rows = await _fetch_approval_rows()
+    assert len(rows) == 1
+    assert rows[0].op_id == TOPOLOGY_ANNOTATE_OP_ID
 
 
 @pytest.mark.asyncio

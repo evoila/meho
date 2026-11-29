@@ -61,6 +61,7 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import AuditLog, RunbookRun, Tenant
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.runbooks.schemas import (
     ConfirmVerify,
     DraftTemplateRequest,
@@ -101,7 +102,7 @@ from tests._oidc_jwt_helpers import (
 from tests._oidc_jwt_helpers import (
     public_jwks as _public_jwks,
 )
-from tests.test_ui_broadcast_filters import (
+from tests._xss_helpers import (
     _XSS_OP_ID,
     _assert_no_xss_breakout,
 )
@@ -180,6 +181,7 @@ def _build_app_with_audit() -> FastAPI:
     """
     app = FastAPI()
     app.add_middleware(AuditMiddleware)
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(
@@ -855,7 +857,7 @@ def test_editor_preview_operator_forbidden() -> None:
 # the edit page, reflected XSS on the create / 422 re-render path).
 #
 # Both tests reuse the parser-grounded harness from
-# :mod:`backend.tests.test_ui_broadcast_filters` (``_XSS_OP_ID`` +
+# :mod:`backend.tests._xss_helpers` (``_XSS_OP_ID`` +
 # ``_assert_no_xss_breakout``): they feed the rendered HTML through a stdlib
 # ``HTMLParser`` and assert no ``onfocus`` / ``autofocus`` / ``onerror``
 # leaks as a parsed attribute and that the marker stays inside an ``x-data``

@@ -20,7 +20,7 @@ The four entry points
   tokens; this module Fernet-encrypts both tokens and inserts the
   row. The returned :class:`DecryptedSession` carries the row's
   ``id`` -- the value the BFF middleware sets as the
-  ``meho_session`` cookie.
+  ``__Host-meho_session`` cookie.
 
 * :func:`load_session` -- hot-path lookup on every ``/ui/*`` request.
   Reads the row by PK, applies the revocation + expiry filter, and
@@ -217,6 +217,9 @@ class DecryptedSession:
     ``tenant_chosen`` is ``False`` while a person with several tenants
     has not picked one yet; ``can_switch_tenant`` tells the sidebar to
     show the tenant switch.
+
+    ``display_name`` is the token's ``name`` claim at login, or
+    ``None`` when the token had none.
     """
 
     id: uuid.UUID
@@ -229,6 +232,7 @@ class DecryptedSession:
     last_seen_at: datetime
     tenant_chosen: bool = True
     can_switch_tenant: bool = False
+    display_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -341,11 +345,27 @@ def _decrypt(ciphertext: bytes) -> str:
     return _get_fernet().decrypt(ciphertext).decode("utf-8")
 
 
+def _clean_display_name(value: str | None) -> str | None:
+    """Return *value* stripped, or ``None`` when nothing is left."""
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+def _decrypt_display_name(row: WebSession) -> str | None:
+    """Decrypt the row's ``display_name``, or ``None`` when it has none."""
+    if row.display_name is None:
+        return None
+    return _decrypt(row.display_name)
+
+
 # ---------------------------------------------------------------------------
 # Public surface
 # ---------------------------------------------------------------------------
 
 
+# code-quality-allow: most of the length is the docstring of the ten arguments.
 async def create_session(
     session: AsyncSession,
     *,
@@ -356,6 +376,8 @@ async def create_session(
     lifetime: timedelta,
     tenant_chosen: bool = True,
     can_switch_tenant: bool = False,
+    display_name: str | None = None,
+    tenant_admin: bool | None = None,
 ) -> DecryptedSession:
     """Insert a fresh ``web_session`` row and return its decrypted view.
 
@@ -399,6 +421,11 @@ async def create_session(
     can_switch_tenant
         ``True`` when the person has more than one tenant or is a
         platform admin; the sidebar then shows the tenant switch.
+    display_name
+        The verified access token's ``name`` claim, for the
+        console's user menu. Encrypted before insert with the same key
+        as the tokens. ``None`` or blank stores no name; the console
+        then shows a neutral label, never ``operator_sub``.
 
     Returns
     -------
@@ -406,12 +433,10 @@ async def create_session(
         Plaintext view of the inserted row -- the caller uses
         ``str(result.id)`` as the ``meho_session`` cookie value.
 
-    The caller verified the access token through the JWT chain right
-    before this call, so creation also records the validation instant
-    for the read path's drift-gated revalidation
-    (:func:`~meho_backplane.ui.auth.revalidation.mark_session_validated`).
-    Without that record the first read of the new session would check
-    the token again.
+    The caller verified the access token right before this call, so
+    creation also records the validation instant for the read path
+    (:func:`~meho_backplane.ui.auth.revalidation.mark_session_validated`)
+    and the role of the token (*tenant_admin*, ``None`` if unknown).
     """
     # Imported here: the revalidation module imports the refresh module,
     # which imports this module.
@@ -419,6 +444,7 @@ async def create_session(
 
     now = datetime.now(UTC)
     expires_at = now + lifetime
+    name = _clean_display_name(display_name)
     row = WebSession(
         id=uuid.uuid4(),
         operator_sub=operator_sub,
@@ -431,10 +457,13 @@ async def create_session(
         revoked_at=None,
         tenant_chosen=tenant_chosen,
         can_switch_tenant=can_switch_tenant,
+        display_name=_encrypt(name) if name is not None else None,
     )
     session.add(row)
     await session.flush()
-    mark_session_validated(row.id)
+    mark_session_validated(
+        row.id, tenant_id=tenant_id, tenant_admin=tenant_admin, access_token=access_token
+    )
     return DecryptedSession(
         id=row.id,
         operator_sub=row.operator_sub,
@@ -446,6 +475,7 @@ async def create_session(
         last_seen_at=row.last_seen_at,
         tenant_chosen=row.tenant_chosen,
         can_switch_tenant=row.can_switch_tenant,
+        display_name=name,
     )
 
 
@@ -470,7 +500,7 @@ async def load_session(
         ``last_seen_at`` update but does not commit; the caller's
         outer transaction owns the commit.
     cookie_id
-        Parsed UUID from the ``meho_session`` cookie. Malformed
+        Parsed UUID from the ``__Host-meho_session`` cookie. Malformed
         cookie values are the caller's problem -- parse them with
         :func:`uuid.UUID` and catch :class:`ValueError` upstream.
 
@@ -520,6 +550,7 @@ async def load_session(
         last_seen_at=row.last_seen_at,
         tenant_chosen=row.tenant_chosen,
         can_switch_tenant=row.can_switch_tenant,
+        display_name=_decrypt_display_name(row),
     )
 
 
@@ -576,6 +607,7 @@ async def load_session_for_update(
         last_seen_at=row.last_seen_at,
         tenant_chosen=row.tenant_chosen,
         can_switch_tenant=row.can_switch_tenant,
+        display_name=_decrypt_display_name(row),
     )
 
 
@@ -598,7 +630,7 @@ async def revoke_session(
         Open :class:`AsyncSession`. Flushes; the caller's outer
         transaction owns the commit.
     cookie_id
-        The ``meho_session`` cookie UUID.
+        The ``__Host-meho_session`` cookie UUID.
     """
     row = await session.get(WebSession, cookie_id)
     if row is None or row.revoked_at is not None:
@@ -611,24 +643,26 @@ async def list_active_sessions(
     session: AsyncSession,
     *,
     operator_sub: str,
-    tenant_id: uuid.UUID,
 ) -> list[ActiveSessionRow]:
-    """Return one operator's active sessions for the Account surface.
+    """Return one person's active sessions, in every tenant, for the Account page.
 
-    Backs the operator-console Account page's active-session list
-    (G10.11-T1 #1892). Filters to the **calling operator's own** rows:
-    ``operator_sub`` AND ``tenant_id`` both match, ``revoked_at IS NULL``,
-    and ``expires_at > now()`` -- the same liveness predicate
-    :func:`load_session` applies, so the list shows exactly the sessions
-    that would still authenticate. Ordered ``last_seen_at DESC`` so the
-    most-recently-active device sorts first.
+    Backs the operator-console Account page's active-session list. Filters
+    to the **calling person's own** rows: ``operator_sub`` matches,
+    ``revoked_at IS NULL``, and ``expires_at > now()`` -- the same liveness
+    predicate :func:`load_session` applies, so the list shows exactly the
+    sessions that would still authenticate. Ordered ``last_seen_at DESC``
+    so the most-recently-active device sorts first.
 
-    The ``(operator_sub, tenant_id)`` pair is supplied by the caller from
-    the **validated** :class:`UISessionContext`, never from a client form
-    field -- the listing must never be steerable to another operator's
-    sessions. The ``operator_sub`` filter rides
-    ``web_session_operator_sub_idx`` (the index the model was given
-    specifically for this surface).
+    The list is not limited to the current tenant. A tenant switch
+    changes the tenant on the same row, and :func:`load_session` accepts
+    a session in any tenant, so a session of the same person in another
+    tenant is still that person's device. Each row carries its
+    ``tenant_id`` so the page can show it.
+
+    ``operator_sub`` is supplied by the caller from the **validated**
+    :class:`UISessionContext`, never from a client form field -- the
+    listing must never be steerable to another person's sessions. The
+    filter rides ``web_session_operator_sub_idx``.
 
     Returns :class:`ActiveSessionRow` projections (timestamps + identity
     only) -- the Fernet-encrypted token columns are never read.
@@ -644,7 +678,6 @@ async def list_active_sessions(
         select(WebSession)
         .where(
             WebSession.operator_sub == operator_sub,
-            WebSession.tenant_id == tenant_id,
             WebSession.revoked_at.is_(None),
         )
         .order_by(WebSession.last_seen_at.desc())
@@ -670,18 +703,18 @@ async def revoke_other_sessions(
     session: AsyncSession,
     *,
     operator_sub: str,
-    tenant_id: uuid.UUID,
     keep_session_id: uuid.UUID,
 ) -> int:
-    """Soft-delete every active session for this operator except *keep_session_id*.
+    """Soft-delete every active session of this person except *keep_session_id*.
 
-    Backs the Account page's "revoke all other sessions" action
-    (G10.11-T1 #1892): the operator kills every device but the one they
-    are currently using. Scoped to the caller's own ``operator_sub`` AND
-    ``tenant_id`` (supplied from the validated session context, never a
-    form field) so the action can never touch another operator's rows.
-    The current session (``keep_session_id``) is excluded so the
-    operator is **not** logged out by this action.
+    Backs the Account page's "revoke all other sessions" action: the
+    person signs out every device but the one they are using now. Scoped
+    to the caller's own ``operator_sub`` (supplied from the validated
+    session context, never a form field), in **every tenant**: a session
+    that switched to another tenant is the same row and still opens the
+    console, so it is signed out too. The action never touches another
+    person's rows. The current session (``keep_session_id``) is excluded
+    so the person is **not** logged out by this action.
 
     Idempotent and additive: already-revoked rows are skipped
     (``revoked_at IS NULL`` filter), so re-running revokes nothing new.
@@ -692,7 +725,6 @@ async def revoke_other_sessions(
     result = await session.execute(
         select(WebSession).where(
             WebSession.operator_sub == operator_sub,
-            WebSession.tenant_id == tenant_id,
             WebSession.revoked_at.is_(None),
             WebSession.id != keep_session_id,
         )
@@ -747,7 +779,7 @@ async def rotate_refresh(
         (:func:`_commit_replay_side_effects`) and survive the
         caller's rollback on the propagating error.
     cookie_id
-        The session's UUID PK (the ``meho_session`` cookie value).
+        The session's UUID PK (the ``__Host-meho_session`` cookie value).
     presented_refresh
         The refresh token presented back to this rotation call.
         Compared bytes-for-bytes against the decrypted stored value.
@@ -928,6 +960,7 @@ async def _apply_rotation(
         last_seen_at=row.last_seen_at,
         tenant_chosen=row.tenant_chosen,
         can_switch_tenant=row.can_switch_tenant,
+        display_name=_decrypt_display_name(row),
     )
 
 

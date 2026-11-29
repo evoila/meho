@@ -384,6 +384,15 @@ metadata:
     app.kubernetes.io/managed-by: Helm
 spec:
   replicas: 1
+  # Kubernetes marks a rollout failed when the new pod is not Ready after
+  # this many seconds. Keep it above the startup probe budget (#5812).
+  # An upgrade with --reuse-values from an older release has no value: use
+  # the chart default then. The schema already refuses 0.
+  progressDeadlineSeconds: 1200
+  # Recreate by default (#5024): the old pod has stopped before the new one
+  # starts, so old and new code never share the database.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: meho
@@ -410,6 +419,9 @@ spec:
         app.kubernetes.io/instance: test
     spec:
       serviceAccountName: meho-backplane
+      # The pre-stop wait, the drain and 30 seconds for the rest of the
+      # shutdown (#5024). Kubernetes kills the pod when this time is over.
+      terminationGracePeriodSeconds: 95
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -447,6 +459,13 @@ spec:
             # container (the image build does not know its chart release).
             - name: CHART_VERSION
               value: "<version>"
+            # How long running operations may take to finish after the stop
+            # signal (#5024). uvicorn reads its own limit for open requests
+            # from UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN; both get the same value.
+            - name: SHUTDOWN_DRAIN_SECONDS
+              value: "60"
+            - name: UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN
+              value: "60"
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -622,6 +641,14 @@ spec:
             initialDelaySeconds: 5
             periodSeconds: 5
             timeoutSeconds: 2
+          # Keep serving for a few seconds after Kubernetes decided to stop
+          # the pod, so the Service and the ingress stop sending it requests
+          # before it closes (#5024). Without it, a request can still reach
+          # the closing pod and the caller gets a short 502.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
           resources:
             limits:
               cpu: 2000m
@@ -733,7 +760,7 @@ data:
   # in the Deployment template.
   KEYCLOAK_ISSUER_URL: "https://keycloak.example.test/realms/meho"
   KEYCLOAK_AUDIENCE: "meho-backplane"
-  # G0.9.1-T9 (#789, RDC Signal #16). Public OAuth client_id surfaced
+  # Public OAuth client_id surfaced
   # to `meho login` via `GET /api/v1/auth-config` as `cli_client_id`.
   # Unconditionally emitted so the env-var contract stays stable
   # across deploys; when the operator hasn't wired the value the
@@ -814,8 +841,7 @@ data:
   # under it via `extraVolumes`, or repoint `config.kbIngestRoot` to
   # wherever the content lives.
   KB_INGEST_ROOT: "/opt/meho/kb-ingest"
-  # Issue #730 (Signal #3, RDC dogfood 2026-05-20). Restricts the
-  # connecting peers uvicorn trusts as upstream proxies when parsing
+  # Restricts the connecting peers uvicorn trusts as upstream proxies when parsing
   # `X-Forwarded-Proto` / `X-Forwarded-For`. uvicorn reads
   # `FORWARDED_ALLOW_IPS` natively — equivalent to the
   # `--forwarded-allow-ips` CLI flag (omitted from the Dockerfile CMD
@@ -900,6 +926,43 @@ data:
   DISPATCH_MAX_CONCURRENT_OPS: "16"
   MCP_SESSION_START_LIMIT_PER_MINUTE: "60"
   APPROVAL_ONE_TIME_CODE_ACR_VALUES: ""
+  APPROVAL_SIGN_IN_LEVEL: "auto"
+  # Switches for what the agent sees, off by default until model tests
+  # show they help: team knowledge before an operation and in the start
+  # text, the similar-entry check on a new knowledge entry, and short
+  # texts for the biggest tools on the MCP tool list.
+  TEAM_KNOWLEDGE_RECALL: "false"
+  KB_SIMILAR_CHECK: "false"
+  KB_SEARCH_WORD_HINT: "false"
+  KB_WIKI_FILTERED_SEARCH: "false"
+  KB_WIKI_INTERLEAVE: "false"
+  FILE_REF_PARAMS: "false"
+  MCP_SHORT_TOOL_TEXTS: "false"
+  # Tool profiles with a connector list. Off by default.
+  MCP_PROFILE_CONNECTOR_LISTS: "false"
+  MCP_CONNECTOR_PROFILES: ""
+  # Claude Code and Claude Desktop sign in with their own login client.
+  MCP_CLIENT_PER_TOOL_KIND: "false"
+  # Category, labels and "always wait" on connectors, groups and
+  # operations. Off by default.
+  POLICY_CLASSIFICATION: "false"
+  # The policy evaluator runs next to today's checks and logs every
+  # difference. It also writes the rule it matched on audit rows and
+  # approval requests. It decides nothing. Off by default.
+  POLICY_ENGINE_SHADOW: "false"
+  # A waiting request stores who may approve it, from the policy file's
+  # routing section, and the policy file's bindings give login groups a
+  # group kind and categories. Off by default.
+  POLICY_APPROVER_ROUTING: "false"
+  # The one switch of the custom policy model. With it on, the three
+  # switches above count as on. Off by default.
+  CUSTOM_POLICY: "false"
+  # The shared knowledge scope and the weekly knowledge upkeep. Rendered
+  # always; the defaults match the backplane's own defaults (nothing
+  # shared, upkeep off, once a week when on).
+  KB_SHARED_TENANT_IDS: ""
+  KNOWLEDGE_UPKEEP_ENABLED: "false"
+  KNOWLEDGE_UPKEEP_INTERVAL_SECONDS: "604800"
   # G0.8-T4 (#633) — the /mcp router is mounted unconditionally; an MCP
   # request's Bearer token must carry `aud == MCP_RESOURCE_URI`. The
   # documented default is `${BACKPLANE_URL}/mcp`, but on a deploy that

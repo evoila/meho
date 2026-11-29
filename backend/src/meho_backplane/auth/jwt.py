@@ -93,6 +93,7 @@ from meho_backplane.auth.current_tenant import (
     reject_duplicate_tenants,
     select_current_tenant,
 )
+from meho_backplane.auth.mcp_profile_claim import read_mcp_profile_claim, refuse_profile_token
 from meho_backplane.auth.operator import (
     MACHINE_PRINCIPAL_KINDS,
     Operator,
@@ -101,6 +102,7 @@ from meho_backplane.auth.operator import (
     TenantMembership,
     TenantRole,
     group_grant,
+    old_group_of,
 )
 from meho_backplane.health import ProbeResult
 from meho_backplane.settings import Settings, get_settings
@@ -124,8 +126,11 @@ __all__ = [
     "AUDIENCE_NOT_CONFIGURED_REMEDIATION",
     "clear_jwks_cache",
     "keycloak_readiness_probe",
+    "mark_token_checked",
+    "refuse_blocked_principal",
     "verify_jwt",
     "verify_jwt_for_audience",
+    "verify_jwt_platform_admin_way_back",
 ]
 
 #: HTTP timeout for both the OIDC discovery hit and the JWKS hit. Keep
@@ -913,23 +918,37 @@ def _extract_tenants(
 _GROUPS_CLAIM_NAME: str = "groups"
 
 
-def _role_groups_in_token(claims: Any, settings: Settings) -> list[str]:
-    """Return the configured role groups the token's ``groups`` claim names.
+def _group_key(name: str) -> str:
+    """Return the form of a group name that MEHO compares.
 
     The group-membership mapper can send plain names or full paths
-    (``/MEHO-Operators``), so a leading ``/`` is dropped on both sides
-    before comparing. Each group is listed once, in the order
-    :attr:`Settings.jwt_role_groups` lists them, so the 401 message and
-    the log event are stable.
+    (``/MEHO-Operators``), so a leading ``/`` is dropped. Upper and lower
+    case do not count: ``meho-operators`` is the same group as
+    ``MEHO-Operators``.
+    """
+    return name.lstrip("/").casefold()
+
+
+def _role_groups_in_token(claims: Any, settings: Settings) -> list[str]:
+    """Return the role groups the token's ``groups`` claim names.
+
+    A token group is a role group when :func:`_group_key` gives the same
+    key as a name in :attr:`Settings.jwt_role_groups`. Each group is
+    listed once, in the order of that setting, with the name as the
+    token spells it, so the 401 message and the log event are stable and
+    show the names the admin sees in Keycloak.
     """
     raw = claims.get(_GROUPS_CLAIM_NAME)
     if not isinstance(raw, list):
         return []
-    names = {item.lstrip("/") for item in raw if isinstance(item, str)}
+    names: dict[str, str] = {}
+    for item in raw:
+        if isinstance(item, str):
+            names.setdefault(_group_key(item), item.lstrip("/"))
     found: list[str] = []
     for group in settings.jwt_role_groups:
-        name = group.lstrip("/")
-        if name in names and name not in found:
+        name = names.pop(_group_key(group), None)
+        if name is not None:
             found.append(name)
     return found
 
@@ -1389,34 +1408,77 @@ def _extract_platform_admin(claims: Any, settings: Settings) -> bool:
     return _realm_access_has_platform_admin_role(claims, role_name)
 
 
-def _extract_approver(claims: Any, settings: Settings) -> bool:
-    """Extract the approve-only ``approver`` capability flag from *claims* (#3243).
+#: The old default group that MEHO reads as Readers.
+_OLD_APPROVERS_GROUP: str = "MEHO-Approvers"
 
-    The ``approver`` claim is **optional** and **fail-closed**: a token
-    that carries no claim — every pre-existing token, and every principal
-    whose Keycloak client does not emit it — resolves to ``False``. The
-    flag is orthogonal to
-    :class:`~meho_backplane.auth.operator.TenantRole`; it grants the
-    approvals plane (list / show / approve / reject / decide) **without**
-    granting ``call_operation`` dispatch, so a dedicated approver
-    principal can be provisioned as ``read_only`` role + ``approver=true``
-    and clear a four-eyes gate while remaining unable to dispatch ops
-    (:func:`~meho_backplane.auth.rbac.require_approvals_access`).
 
-    Accepted shapes mirror :func:`_extract_platform_admin`: a JSON boolean
-    ``true`` / ``false`` (the canonical Keycloak boolean protocol-mapper
-    output) or the strings ``"true"`` / ``"false"`` (case-insensitive) for
-    realms whose mapper emits the claim as a string. Only an explicit
-    truthy value grants the flag; every other shape (absent, ``null``, a
-    number, an object, an unrecognised string) fails closed to ``False`` —
-    a malformed claim must never *grant* the approvals capability. A
-    present-but-malformed value is logged under ``malformed_approver_claim``.
+def _old_group(
+    claims: Any,
+    settings: Settings,
+    principal_kind: PrincipalKind,
+    tenants: tuple[TenantMembership, ...],
+) -> RoleGroup | None:
+    """The old login group (SA-Operators or Approvers) of the start tenant, or ``None``.
 
-    The claim name is configurable via ``JWT_APPROVER_CLAIM_NAME`` (default
-    ``approver``) so realms that surface the flag under a different
-    attribute are accommodated without a code change.
+    It gives no right. A routing entry that names an old kind matches only
+    its members.
+
+    * A machine login: ``None``.
+    * A token with a tenant list: the group of the first entry, when it is
+      an old kind. A list that MEHO could not read gives ``None``.
+    * A token without a tenant list: the ``groups`` claim. The group
+      ``JWT_SELF_APPROVER_GROUP`` (default ``MEHO-SA-Operators``) gives
+      ``SA-Operators``, ``MEHO-Approvers`` gives ``Approvers``. A leading
+      ``/`` and upper or lower case do not count; a sub-group does not
+      match. A ``groups`` claim that is not a list of texts gives ``None``.
     """
-    claim_name = settings.jwt_approver_claim_name
+    if principal_kind in MACHINE_PRINCIPAL_KINDS:
+        return None
+    if settings.jwt_tenants_claim_name in claims:
+        return old_group_of(tenants[0].group) if tenants else None
+    raw = claims.get(_GROUPS_CLAIM_NAME)
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        return None
+    names = {_group_key(item) for item in raw}
+    if _group_key(settings.jwt_self_approver_group) in names:
+        return RoleGroup.SA_OPERATORS
+    if _group_key(_OLD_APPROVERS_GROUP) in names:
+        return RoleGroup.APPROVERS
+    return None
+
+
+#: The claim that marks a login that may only import knowledge (#5728).
+KB_IMPORT_ONLY_CLAIM: str = "kb_import_only"
+#: The claim that marks a login that may only export knowledge (#5730).
+KB_EXPORT_ONLY_CLAIM: str = "kb_export_only"
+
+
+def _extract_kb_import_only(claims: Any) -> bool:
+    """Return whether the token may only import knowledge (#5728).
+
+    See :func:`_extract_limiting_flag` for how the value is read.
+    """
+    return _extract_limiting_flag(claims, KB_IMPORT_ONLY_CLAIM)
+
+
+def _extract_kb_export_only(claims: Any) -> bool:
+    """Return whether the token may only export knowledge (#5730).
+
+    See :func:`_extract_limiting_flag` for how the value is read.
+    """
+    return _extract_limiting_flag(claims, KB_EXPORT_ONLY_CLAIM)
+
+
+def _extract_limiting_flag(claims: Any, claim_name: str) -> bool:
+    """Read a claim that limits the login to one route.
+
+    The claim comes from a hardcoded claim mapper on the client.
+    No claim, ``false`` or ``"false"`` gives ``False``. ``true`` or
+    ``"true"`` gives ``True``. Any other value also gives ``True``: the
+    flag takes rights away, so a value MEHO cannot read must keep the
+    login limited, not free it. Such a value is logged under
+    ``malformed_<claim_name>_claim``.
+    """
     raw = claims.get(claim_name)
     if raw is None:
         return False
@@ -1424,13 +1486,39 @@ def _extract_approver(claims: Any, settings: Settings) -> bool:
         return raw
     if isinstance(raw, str) and raw.strip().lower() in {"true", "false"}:
         return raw.strip().lower() == "true"
-    log = structlog.get_logger(__name__)
-    log.warning(
-        "malformed_approver_claim",
+    structlog.get_logger(__name__).warning(
+        f"malformed_{claim_name}_claim",
         claim_name=claim_name,
         reason="not_a_boolean",
     )
-    return False
+    return True
+
+
+#: The claim that marks a login that may only run the conventions drift check.
+CONVENTIONS_DRIFT_ONLY_CLAIM: str = "conventions_drift_only"
+
+
+def _extract_conventions_drift_only(claims: Any) -> bool:
+    """Return whether the token may only run the conventions drift check.
+
+    Read like ``kb_import_only``: no claim, ``false`` or ``"false"`` gives
+    ``False``; ``true`` or ``"true"`` gives ``True``. Any other value also
+    gives ``True``, because the flag takes rights away. Such a value is
+    logged under ``malformed_conventions_drift_only_claim``.
+    """
+    raw = claims.get(CONVENTIONS_DRIFT_ONLY_CLAIM)
+    if raw is None:
+        return False
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str) and raw.strip().lower() in {"true", "false"}:
+        return raw.strip().lower() == "true"
+    structlog.get_logger(__name__).warning(
+        "malformed_conventions_drift_only_claim",
+        claim_name=CONVENTIONS_DRIFT_ONLY_CLAIM,
+        reason="not_a_boolean",
+    )
+    return True
 
 
 def _tenants_claim_malformed(claims: Any, settings: Settings) -> bool:
@@ -1472,57 +1560,32 @@ def _extract_self_approver(
     tenant_id: UUID,
     tenants: tuple[TenantMembership, ...],
 ) -> bool:
-    """Read whether the person is in the SA-Operators group of *tenant_id* (#3327).
+    """Read whether the login group of *tenant_id* gives self-approval.
 
-    SA-Operators may approve their own changes (#3325). The flag is off
-    by default and fails closed: anything unclear gives ``False``.
+    No default group gives it: ``MEHO-SA-Operators`` is read as
+    Operators. An Admin approves their own change through the
+    ``tenant_admin`` role (:attr:`Operator.may_self_approve`). The flag
+    is off by default and fails closed: anything unclear gives ``False``.
 
-    * A machine login (agent, service, runner) always gets ``False``,
-      even when its token carries the group. Agents never approve.
+    * A machine login (agent, service, runner) always gets ``False``.
     * The token has a ``meho_tenants`` claim (``JWT_TENANTS_CLAIM_NAME``):
-      only the list counts. *tenant_id* is the tenant the Operator starts
-      in (the first entry, :func:`_start_tenant`). The flag is on when
-      the list has exactly one entry for it and that entry's group gives
-      ``self_approval`` (:func:`~meho_backplane.auth.operator.group_grant`).
-      An entry of another tenant never counts. The whole claim must be
-      good: a claim that is not a list, has any bad entry (also one of
-      another tenant), or has no good entry for *tenant_id*, gives
-      ``False``. :func:`_extract_tenants` keeps the good entries of such
-      a list for :attr:`Operator.tenants`; this flag does not. When the
-      request then names another tenant of the list,
+      only the list counts. The flag is on when the list has exactly one
+      entry for *tenant_id* and that entry's group gives ``self_approval``
+      (:func:`~meho_backplane.auth.operator.group_grant`). A claim with
+      any bad entry gives ``False``. When the request names another tenant of the list,
       :func:`~meho_backplane.auth.current_tenant.with_membership` reads
       the flag again from that tenant's entry, under the same rule.
-    * The token has no ``meho_tenants`` claim (a site with one tenant
-      and the older mappers): the flag is on when the ``groups`` claim
-      names the group ``JWT_SELF_APPROVER_GROUP`` (default
-      ``MEHO-SA-Operators``). A leading ``/`` is ignored on both sides,
-      the same as in the one-group check. A ``groups`` claim that is not
-      a list, or has an entry that is not a string, gives ``False`` and
-      logs ``malformed_groups_claim``.
+    * The token has no ``meho_tenants`` claim: the ``groups`` claim does
+      not set the flag; ``JWT_SELF_APPROVER_GROUP`` is not read.
 
-    Both claims come from the shipped login setup
-    (``docs/decisions/login-role-groups.md``): the ``groups-claim`` mapper
-    and the ``meho-tenants`` mapper. The flag is only ever read from the
-    signed token, never from a request field or header.
+    The flag is only ever read from the signed token, never from a
+    request field or header.
     """
     if principal_kind in MACHINE_PRINCIPAL_KINDS:
         return False
     if settings.jwt_tenants_claim_name in claims:
         return _self_approver_from_tenants(claims, settings, tenants, tenant_id)
-    raw = claims.get(_GROUPS_CLAIM_NAME)
-    if raw is None:
-        return False
-    log = structlog.get_logger(__name__)
-    if not isinstance(raw, list):
-        log.warning("malformed_groups_claim", claim_name=_GROUPS_CLAIM_NAME, reason="not_a_list")
-        return False
-    if not all(isinstance(item, str) for item in raw):
-        log.warning(
-            "malformed_groups_claim", claim_name=_GROUPS_CLAIM_NAME, reason="entry_not_a_string"
-        )
-        return False
-    names = {item.lstrip("/") for item in raw}
-    return settings.jwt_self_approver_group.lstrip("/") in names
+    return False
 
 
 def _extract_runner_id(claims: Any, settings: Settings) -> UUID | None:
@@ -1581,6 +1644,18 @@ def _extract_sign_in_claims(claims: Any) -> tuple[int | None, str | None, str | 
         acr if isinstance(acr, str) and acr else None,
         sid if isinstance(sid, str) and sid else None,
     )
+
+
+def _extract_exp(claims: Any) -> int | None:
+    """Read the ``exp`` claim as whole seconds; ``None`` when it is not a number.
+
+    The decode step already requires ``exp`` and checks it. A bool is not
+    a time, even though Python counts it as an ``int``.
+    """
+    raw = claims.get("exp")
+    if isinstance(raw, bool) or not isinstance(raw, int | float):
+        return None
+    return int(raw)
 
 
 def _extract_azp(claims: Any) -> str | None:
@@ -1648,7 +1723,9 @@ def _start_tenant(
     first entry is the start value; the flat claims are not used.
     :func:`~meho_backplane.auth.current_tenant.select_current_tenant` then
     picks the tenant the request names. A token without a list: today's
-    one-group check and the flat claims.
+    one-group check and the flat ``tenant_id`` and ``tenant_role`` claims.
+    MEHO does not read the ``approver`` claim in any token form: it gives
+    no right, so the flag is off.
     """
     if tenants:
         reject_duplicate_tenants(tenants)
@@ -1658,7 +1735,7 @@ def _start_tenant(
     return (
         _extract_tenant_id(claims, settings),
         _extract_tenant_role(claims, settings),
-        _extract_approver(claims, settings),
+        False,
     )
 
 
@@ -1669,8 +1746,10 @@ def _cap_agent_role(principal_kind: PrincipalKind, tenant_role: TenantRole) -> T
     (connectors, targets, conventions, grants, tenant policies) is for
     people. MEHO registers new agents with ``tenant_role=operator``. An
     agent registered earlier still has ``tenant_admin`` in its token, so
-    MEHO reads that value as ``operator`` here. People, service logins
-    and runners keep the role their token carries.
+    MEHO reads that value as ``operator`` here, and marks the Operator
+    (:attr:`~meho_backplane.auth.operator.Operator.agent_role_capped`), so
+    MEHO does not send that token to Vault. People, service logins and
+    runners keep the role their token carries.
     """
     if principal_kind is PrincipalKind.AGENT and tenant_role is TenantRole.TENANT_ADMIN:
         return TenantRole.OPERATOR
@@ -1743,8 +1822,8 @@ def _operator_from_claims(claims: Any, raw_jwt: str, settings: Settings) -> Oper
     email = _extract_email(claims, sub)
     principal_kind = _extract_principal_kind(claims, settings)
     tenants = _extract_tenants(claims, settings, principal_kind)
-    tenant_id, tenant_role, approver = _start_tenant(claims, settings, tenants)
-    tenant_role = _cap_agent_role(principal_kind, tenant_role)
+    tenant_id, token_role, approver = _start_tenant(claims, settings, tenants)
+    tenant_role = _cap_agent_role(principal_kind, token_role)
     client_id = _extract_client_id(claims, settings, principal_kind)
     capabilities = _extract_capabilities(claims, settings)
     scopes = _extract_scopes(claims, settings)
@@ -1777,14 +1856,21 @@ def _operator_from_claims(claims: Any, raw_jwt: str, settings: Settings) -> Oper
             scopes=scopes,
             platform_admin=platform_admin,
             approver=approver,
+            kb_import_only=_extract_kb_import_only(claims),
+            kb_export_only=_extract_kb_export_only(claims),
+            conventions_drift_only=_extract_conventions_drift_only(claims),
             runner_id=runner_id,
             tenants=tenants,
             self_approver=self_approver,
+            old_group=_old_group(claims, settings, principal_kind, tenants),
             tenants_claim_malformed=tenants_claim_malformed,
             auth_time=auth_time,
+            token_exp=_extract_exp(claims),
             acr=acr,
             sid=sid,
             azp=_extract_azp(claims),
+            agent_role_capped=tenant_role is not token_role,
+            mcp_profile_claim=read_mcp_profile_claim(claims),  # 403 when bad (#6099)
         )
     except pydantic.ValidationError as exc:
         # Field names only: the input values may hold personal data.
@@ -1797,12 +1883,49 @@ def _operator_from_claims(claims: Any, raw_jwt: str, settings: Settings) -> Oper
         raise _http_401("invalid_token") from exc
 
 
+async def refuse_blocked_principal(operator: Operator, *, check_tenant: bool = True) -> None:
+    """Raise 403 ``principal_blocked`` when an admin blocked this login.
+
+    A block in every tenant always counts. A block in one tenant counts
+    only when the login works in that tenant: the tenant is chosen
+    (``tenant_chosen``) and *check_tenant* is set. So a person with
+    several tenants can still sign in and pick a tenant where no block
+    holds; the pick itself checks the tenant it moves to.
+
+    Raises 503 ``principal_block_check_unavailable`` when the block list
+    cannot be read: an unknown state never lets the request through.
+    """
+    from meho_backplane.auth.principal_block import (
+        PRINCIPAL_BLOCKED_MESSAGE,
+        PrincipalBlockUnavailableError,
+        is_principal_blocked,
+    )
+
+    try:
+        tenant_id = operator.tenant_id if check_tenant and operator.tenant_chosen else None
+        blocked = await is_principal_blocked(operator.sub, tenant_id)
+    except PrincipalBlockUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="principal_block_check_unavailable",
+        ) from exc
+    if blocked:
+        structlog.get_logger(__name__).info("principal_blocked_refused", sub=operator.sub)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"principal_blocked: {PRINCIPAL_BLOCKED_MESSAGE}",
+        )
+
+
 async def verify_jwt_for_audience(
     authorization: str | None,
     *,
     expected_audience: str,
     requested_tenant: str | None = None,
     allow_unchosen: bool = False,
+    allow_mcp_profile: bool = False,
+    check_tenant_block: bool = True,
+    platform_admin_own_way_back: bool = False,
 ) -> Operator:
     """Validate a Bearer token against an explicit ``aud`` claim value.
 
@@ -1854,6 +1977,28 @@ async def verify_jwt_for_audience(
     picks the tenant the request works in and may raise 400
     ``tenant_not_chosen`` or 403 ``tenant_not_member`` /
     ``tenant_not_found``. *allow_unchosen* is for the status answers only.
+
+    Bindings (``POLICY_APPROVER_ROUTING``): after the tenant is chosen,
+    :func:`~meho_backplane.policy.bindings.bind_current_tenant` matches the
+    login's groups against the bindings of that tenant. Two group kinds
+    give 401 ``multiple_bound_kinds``. With the switch off it does nothing.
+
+    Block list: after the tenant is chosen, a login that an admin blocked
+    (everywhere or in that tenant) gets 403 ``principal_blocked``
+    (:mod:`meho_backplane.auth.principal_block`). Without a chosen tenant,
+    only a block in every tenant counts. *check_tenant_block* off does the
+    same for a chosen tenant: only the console's tenant picker and switch
+    set it, because they do not work in the session's tenant.
+
+    Way back: *platform_admin_own_way_back* is for the unblock route only.
+    A login whose own token says platform admin is then not refused for a
+    block in the current tenant, so that person can remove it. A block in
+    every tenant always counts.
+
+    Profile tokens (#6099): a token with the ``mcp_profile`` claim gets 403
+    ``mcp_profile_scope_violation`` unless *allow_mcp_profile* is set. Only
+    the MCP route sets it. So a new entrance refuses such a token unless it
+    allows it on purpose (:mod:`meho_backplane.auth.mcp_profile_claim`).
     """
     if not expected_audience or not expected_audience.strip():
         raise _http_401(AUDIENCE_NOT_CONFIGURED_REMEDIATION)
@@ -1865,7 +2010,20 @@ async def verify_jwt_for_audience(
         expected_audience=expected_audience,
     )
     operator = _operator_from_claims(claims, token, settings)
-    return await select_current_tenant(operator, requested_tenant, allow_unchosen=allow_unchosen)
+    if not allow_mcp_profile:
+        refuse_profile_token(operator)
+    operator = await select_current_tenant(
+        operator, requested_tenant, allow_unchosen=allow_unchosen
+    )
+    way_back = platform_admin_own_way_back and operator.platform_admin
+    await refuse_blocked_principal(operator, check_tenant=check_tenant_block and not way_back)
+    # Imported here: the policy package imports ``meho_backplane.auth``.
+    from meho_backplane.policy.bindings import BoundKindConflictError, bind_current_tenant
+
+    try:
+        return await bind_current_tenant(operator, claims)
+    except BoundKindConflictError as exc:
+        raise _http_401(str(exc)) from exc
 
 
 def header_value(value: object) -> str | None:
@@ -1875,6 +2033,19 @@ def header_value(value: object) -> str | None:
     the ``Header(...)`` default object instead of a string.
     """
     return value if isinstance(value, str) else None
+
+
+def mark_token_checked(operator: Operator) -> Operator:
+    """*operator* with :attr:`~Operator.token_checked` set.
+
+    Only the four token checks of a REST or MCP call use it:
+    :func:`verify_jwt`, :func:`verify_jwt_allow_unchosen`,
+    :func:`verify_jwt_platform_admin_way_back` and
+    :func:`~meho_backplane.mcp.auth.verify_mcp_jwt`. The shared step
+    :func:`verify_jwt_for_audience` does not: it also serves the web
+    console session and the scheduled agent run.
+    """
+    return operator.model_copy(update={"token_checked": True})
 
 
 async def verify_jwt_allow_unchosen(
@@ -1888,12 +2059,13 @@ async def verify_jwt_allow_unchosen(
     with the person's tenants and do no tenant work.
     """
     settings = get_settings()
-    return await verify_jwt_for_audience(
+    operator = await verify_jwt_for_audience(
         authorization,
         expected_audience=settings.keycloak_audience,
         requested_tenant=header_value(meho_tenant),
         allow_unchosen=True,
     )
+    return mark_token_checked(operator)
 
 
 async def verify_jwt(
@@ -1925,11 +2097,33 @@ async def verify_jwt(
     :mod:`meho_backplane.auth.current_tenant` for the rules.
     """
     settings = get_settings()
-    return await verify_jwt_for_audience(
+    operator = await verify_jwt_for_audience(
         authorization,
         expected_audience=settings.keycloak_audience,
         requested_tenant=header_value(meho_tenant),
     )
+    return mark_token_checked(operator)
+
+
+async def verify_jwt_platform_admin_way_back(
+    authorization: str | None = Header(default=None),
+    meho_tenant: str | None = Header(default=None, alias=TENANT_HEADER, include_in_schema=False),
+) -> Operator:
+    """Like :func:`verify_jwt`, but a platform admin may pass a tenant block.
+
+    Only for the unblock route. A platform admin who an admin blocked in
+    the current tenant gets through the token check, so the route can
+    let that person remove their own block. A block in every tenant still
+    refuses the request.
+    """
+    settings = get_settings()
+    operator = await verify_jwt_for_audience(
+        authorization,
+        expected_audience=settings.keycloak_audience,
+        requested_tenant=header_value(meho_tenant),
+        platform_admin_own_way_back=True,
+    )
+    return mark_token_checked(operator)
 
 
 async def keycloak_readiness_probe() -> ProbeResult:

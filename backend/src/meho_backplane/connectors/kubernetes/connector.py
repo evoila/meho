@@ -62,11 +62,14 @@ from typing import Any
 
 import httpx
 import structlog
-from kubernetes_asyncio import client, config
+from kubernetes_asyncio import client
 from kubernetes_asyncio.stream.ws_client import WsApiClient
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.connectors._shared.cache_key import target_cache_key
+from meho_backplane.connectors._shared.cache_key import (
+    target_entry_keys,
+    target_secret_cache_key,
+)
 from meho_backplane.connectors._shared.dial_guard import screen_dial_addresses
 from meho_backplane.connectors._shared.pinned_transport import build_pinned_async_transport
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
@@ -76,6 +79,12 @@ from meho_backplane.connectors._shared.system_operator import (
 )
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.kubernetes._dial_check import check_api_client_dials
+from meho_backplane.connectors.kubernetes._node_resources import (
+    NODE_LIST_OP_ID,
+    add_node_resources,
+    node_list_resources_on,
+    with_node_resources,
+)
 from meho_backplane.connectors.kubernetes._wire_span import instrument_api_client
 from meho_backplane.connectors.kubernetes.kubeconfig import (
     CredentialLoader,
@@ -85,6 +94,10 @@ from meho_backplane.connectors.kubernetes.kubeconfig import (
     KubernetesTargetLike,
     WcpSsoCredential,
     load_kubernetes_credential,
+)
+from meho_backplane.connectors.kubernetes.kubeconfig_schema import (
+    load_passive_kubeconfig,
+    new_passive_api_client,
 )
 from meho_backplane.connectors.kubernetes.ops import KUBERNETES_OPS
 from meho_backplane.connectors.kubernetes.ops_core import (
@@ -100,6 +113,7 @@ from meho_backplane.connectors.schemas import (
     ProbeResult,
     TopologyHints,
 )
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay
 from meho_backplane.targets.ssrf_guard import TargetDestinationBlockedError
 
 __all__ = ["KubernetesConnector", "product_from_git_version"]
@@ -125,9 +139,12 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
     "cluster": (
         "Use for cluster-identity questions before any per-resource "
         "drill-in: 'which K8s flavour / distribution / version is this "
-        "target running?' The single ``k8s.about`` op returns the "
+        "target running?' ``k8s.about`` returns the "
         "product slug (rke2 / k3s / eks / gke / aks / vanilla) plus "
-        "git_version. Call this first when the agent needs to pick a "
+        "git_version. ``k8s.meho.release.info`` shows what a MEHO "
+        "install on the cluster runs: image tag and digest, chart "
+        "version, Helm revisions, and the /version and /ready answers "
+        "of a host you give. Call this first when the agent needs to pick a "
         "version-flavoured doc page from the knowledge base or to "
         "decide whether RKE2-specific vs vanilla-K8s behaviour applies "
         "to a downstream op."
@@ -267,6 +284,29 @@ _PLURAL_TO_SINGULAR_KIND: dict[str, str] = {
     "persistentvolumes": "persistentvolume",
     "storageclasses": "storageclass",
 }
+
+
+#: Singular kinds that ``k8s.ls`` sends to ``k8s.workload.list`` (value: its ``kind`` param).
+_APPS_WORKLOAD_KINDS: dict[str, str] = {
+    "statefulset": "StatefulSet",
+    "daemonset": "DaemonSet",
+}
+
+#: Kinds ``k8s.ls /<namespace>/<kind>`` can list, named in its error for any other kind.
+_LS_LISTABLE_KINDS: tuple[str, ...] = (
+    "configmaps",
+    "cronjobs",
+    "daemonsets",
+    "deployments",
+    "events",
+    "ingresses",
+    "jobs",
+    "persistentvolumeclaims",
+    "pods",
+    "secrets",
+    "services",
+    "statefulsets",
+)
 
 
 def _normalise_kind_to_singular(kind: str) -> str:
@@ -445,6 +485,24 @@ class KubernetesConnector(Connector):
     product = "k8s"
     version = "1.x"
     impl_id = "k8s"
+    # Kubernetes lines that are supported upstream (1.35 to 1.37) plus the
+    # 1.32 line that CI tests today. Older targets get a clear fit warning.
+    supported_version_range = ">=1.32,<1.38"
+    credential_ways = (
+        CredentialWay(
+            key="kubeconfig",
+            label="Kubeconfig",
+            fields=(
+                CredentialField(
+                    name="kubeconfig",
+                    label="Kubeconfig",
+                    help="The kubeconfig file of a service account, as text.",
+                    multiline=True,
+                ),
+            ),
+        ),
+    )
+    test_operation = "k8s.namespace.list"
 
     def __init__(
         self,
@@ -474,15 +532,15 @@ class KubernetesConnector(Connector):
             self._credential_loader = _adapt_kubeconfig_loader(kubeconfig_loader)
         else:
             self._credential_loader = load_kubernetes_credential
-        self._api_clients: dict[tuple[str, str], client.ApiClient] = {}
+        self._api_clients: dict[tuple[str, str, str], client.ApiClient] = {}
         # Parallel cache of websocket-transport clients, keyed the same
         # way as ``_api_clients`` (the tenant-unique ``(tenant_id, id)``
-        # tuple from :func:`target_cache_key`). Only ``k8s.exec``
+        # tuple plus the secret reference, from :meth:`_cache_key`). Only ``k8s.exec``
         # populates it -- pod exec is an HTTP Upgrade to the
         # ``v4.channel.k8s.io`` sub-protocol, which the ordinary
         # ``ApiClient`` cannot speak. Built lazily from the same
         # operator-identity kubeconfig and closed in :meth:`aclose`.
-        self._ws_api_clients: dict[tuple[str, str], WsApiClient] = {}
+        self._ws_api_clients: dict[tuple[str, str, str], WsApiClient] = {}
         # The callers whose own Vault read of a target's secret passed.
         self._readers = SecretReaders()
         self._lock = asyncio.Lock()
@@ -764,6 +822,9 @@ class KubernetesConnector(Connector):
         Op-id: ``k8s.node.list``. Wraps ``CoreV1Api.list_node()`` and
         projects each :class:`V1Node` through
         :func:`~meho_backplane.connectors.kubernetes.ops_core.node_row`.
+        With the switch ``K8S_NODE_LIST_RESOURCES`` on, it then adds each
+        node's size and ``requested`` sum from the pod list
+        (:func:`~meho_backplane.connectors.kubernetes._node_resources.add_node_resources`).
         The Ready-condition mapping ("Ready" / "NotReady" / "Unknown") and
         the role-label derivation are both helpers in :mod:`ops_core` so
         the unit tests pin those mappings against synthetic
@@ -777,6 +838,8 @@ class KubernetesConnector(Connector):
         core_v1 = client.CoreV1Api(api_client)
         resp = await core_v1.list_node()
         rows = [node_row(n) for n in resp.items]
+        if node_list_resources_on():
+            await add_node_resources(rows, resp.items, core_v1.list_pod_for_all_namespaces)
         return {"rows": rows, "total": len(rows)}
 
     async def k8s_service_list(
@@ -1147,7 +1210,7 @@ class KubernetesConnector(Connector):
             list_core_objects,
             list_items,
         )
-        from meho_backplane.connectors.kubernetes.ops_customresource import custom_resource_row
+        from meho_backplane.connectors.kubernetes.ops_customresource import custom_resource_rows
 
         group: str = params["group"]
         version: str = params["version"]
@@ -1168,7 +1231,10 @@ class KubernetesConnector(Connector):
                 group=group, version=version, plural=plural
             )
         items = list_items(resp, group=group, plural=plural)
-        rows = [custom_resource_row(obj) for obj in items]
+        fields: list[str] | None = params.get("fields")
+        # Building a row reads every text value of the object, so it runs in a
+        # worker thread and the event loop stays free for other calls.
+        rows = await asyncio.to_thread(custom_resource_rows, items, fields)
         return {"rows": rows, "total": len(rows)}
 
     async def k8s_cr_info(
@@ -1215,7 +1281,7 @@ class KubernetesConnector(Connector):
             obj = await custom.get_cluster_custom_object(
                 group=group, version=version, plural=plural, name=name
             )
-        return custom_resource_row(obj)
+        return await asyncio.to_thread(custom_resource_row, obj, params.get("fields"))
 
     async def k8s_ls(
         self,
@@ -1240,10 +1306,11 @@ class KubernetesConnector(Connector):
           argocd?" question costs one round-trip per kind, not one per
           row.
         * ``/<namespace>/<kind>`` -- forwards to ``k8s.<kind>.list`` via
-          :meth:`execute` (the dispatcher shim). Kinds whose ``list`` op
-          hasn't shipped yet come back through ``execute``'s structured
-          ``unknown_op`` envelope; the handler does not pretend to know
-          which kinds will eventually be registered.
+          :meth:`execute` (the dispatcher shim). ``statefulsets`` and
+          ``daemonsets`` go to ``k8s.workload.list``. A kind with no list
+          op, or a sub-op that fails, raises, so the outer answer is an
+          error (not ``ok`` with an error inside). The message names the
+          kinds ``k8s.ls`` can list.
 
         Forwarding-through-execute (rather than calling
         ``CoreV1Api.list_namespaced_<kind>`` directly here) means the
@@ -1274,11 +1341,11 @@ class KubernetesConnector(Connector):
         if len(segments) == 1:
             return await self._k8s_ls_namespace(target, operator, segments[0])
         if len(segments) == 2:
-            return await self._k8s_ls_namespace_kind(target, segments[0], segments[1])
+            return await self._k8s_ls_namespace_kind(target, operator, segments[0], segments[1])
         # Deeper paths aren't a documented v0.2 shape; collapse to the
         # namespace/kind forwarder against the first two segments. The
         # operator gets a useful result rather than an opaque error.
-        return await self._k8s_ls_namespace_kind(target, segments[0], segments[1])
+        return await self._k8s_ls_namespace_kind(target, operator, segments[0], segments[1])
 
     async def _k8s_ls_root(
         self,
@@ -1363,16 +1430,21 @@ class KubernetesConnector(Connector):
     async def _k8s_ls_namespace_kind(
         self,
         target: KubernetesTargetLike,
+        operator: Operator,
         namespace: str,
         kind: str,
     ) -> dict[str, Any]:
         """Forward to ``k8s.<kind>.list`` via the connector's dispatcher shim.
 
-        The shim resolves the kind-specific op's descriptor; an unknown
-        kind (T3/T4 hasn't shipped its ``list`` op yet) comes back as the
-        structured ``unknown_op`` envelope and the forwarder propagates
-        it verbatim in the ``result`` field, so the operator sees the
-        sub-op's exact error shape rather than a translated one.
+        The shim resolves the kind-specific op's descriptor. A kind with
+        no ``list`` op (``unknown_op``) or any other failed sub-op makes
+        this method raise, so the caller sees an error at the top level.
+        The ``unknown_op`` message names the kinds that can be listed.
+
+        The caller's ``operator`` goes with the forwarded call. The sub-op
+        then reads the target's credentials under the caller's identity,
+        as a direct call of that sub-op would. A system operator could not:
+        the client cache refuses it and Vault rejects its placeholder token.
 
         ``kind`` is normalised before dispatch: operators type the
         plural form (``pods``, matching ``kubectl get pods``), but the
@@ -1388,8 +1460,21 @@ class KubernetesConnector(Connector):
         """
         op_kind = _normalise_kind_to_singular(kind)
         sub_op_id = f"k8s.{op_kind}.list"
-        sub_params = {"namespace": namespace}
-        sub_result = await self.execute(target, sub_op_id, sub_params)
+        sub_params: dict[str, Any] = {"namespace": namespace}
+        if op_kind in _APPS_WORKLOAD_KINDS:
+            # StatefulSets and DaemonSets share one list op with Deployments.
+            sub_op_id = "k8s.workload.list"
+            sub_params["kind"] = _APPS_WORKLOAD_KINDS[op_kind]
+        sub_result = await self.execute(target, sub_op_id, sub_params, operator=operator)
+        if sub_result.status != "ok":
+            # Raising makes the outer answer an error too. A caller that reads
+            # only the outer status must not see "ok" with no rows.
+            if (sub_result.extras or {}).get("error_code") == "unknown_op":
+                raise ValueError(
+                    f"k8s.ls cannot list the kind {kind!r}. "
+                    f"Kinds it can list: {', '.join(_LS_LISTABLE_KINDS)}."
+                )
+            raise RuntimeError(f"k8s.ls {sub_op_id} failed: {sub_result.error}")
         # OperationResult is a Pydantic model; ``.model_dump()`` gives
         # the dict shape future dispatch-recording machinery (audit row,
         # broadcast event) can serialise without an extra round-trip.
@@ -1690,6 +1775,50 @@ class KubernetesConnector(Connector):
 
         return await k8s_cronjob_run(self, target, operator, params)
 
+    async def k8s_cronjob_list(
+        self,
+        operator: Operator,
+        target: KubernetesTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``k8s.cronjob.list``."""
+        from meho_backplane.connectors.kubernetes.ops_cronjob_list import k8s_cronjob_list
+
+        return await k8s_cronjob_list(self, target, operator, params)
+
+    async def k8s_meho_release_info(
+        self,
+        operator: Operator,
+        target: KubernetesTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``k8s.meho.release.info``."""
+        from meho_backplane.connectors.kubernetes.ops_meho_release import k8s_meho_release_info
+
+        return await k8s_meho_release_info(self, target, operator, params)
+
+    async def k8s_node_disk(
+        self,
+        operator: Operator,
+        target: KubernetesTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``k8s.node.disk``."""
+        from meho_backplane.connectors.kubernetes.ops_node_disk import k8s_node_disk
+
+        return await k8s_node_disk(self, target, operator, params)
+
+    async def k8s_node_images(
+        self,
+        operator: Operator,
+        target: KubernetesTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``k8s.node.images``."""
+        from meho_backplane.connectors.kubernetes.ops_node_disk import k8s_node_images
+
+        return await k8s_node_images(self, target, operator, params)
+
     async def k8s_secret_read_to_ref(
         self,
         operator: Operator,
@@ -1759,6 +1888,17 @@ class KubernetesConnector(Connector):
         from meho_backplane.connectors.kubernetes.ops_secret_write import k8s_secret_delete
 
         return await k8s_secret_delete(self, target, operator, params)
+
+    async def k8s_finalizer_remove(
+        self,
+        operator: Operator,
+        target: KubernetesTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``k8s.finalizer.remove``."""
+        from meho_backplane.connectors.kubernetes.ops_finalizer import k8s_finalizer_remove
+
+        return await k8s_finalizer_remove(self, target, operator, params)
 
     async def k8s_auth_can_i(
         self,
@@ -1843,7 +1983,10 @@ class KubernetesConnector(Connector):
                 )
             bindings.append((op, handler))
 
+        resources_on = node_list_resources_on()
         for op, handler in bindings:
+            if resources_on and op.op_id == NODE_LIST_OP_ID:
+                op = with_node_resources(op)
             when_to_use: str | None
             if op.group_key is None:
                 when_to_use = None
@@ -1875,6 +2018,8 @@ class KubernetesConnector(Connector):
                 tags=list(op.tags),
                 safety_level=op.safety_level,
                 requires_approval=op.requires_approval,
+                hard_to_undo=op.hard_to_undo,
+                changes_rights=op.changes_rights,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(
@@ -1893,6 +2038,8 @@ class KubernetesConnector(Connector):
         target: KubernetesTargetLike,
         op_id: str,
         params: dict[str, Any],
+        *,
+        operator: Operator | None = None,
     ) -> OperationResult:
         """Dispatcher shim -- delegates to G0.6's ``dispatch``-shaped lookup.
 
@@ -1913,27 +2060,23 @@ class KubernetesConnector(Connector):
            connector convention), and invokes it with
            ``(target, params)``.
 
-        The shim is intentionally **operator-less** -- direct callers
-        (typed-connector internals, composite handlers) don't carry an
-        :class:`~meho_backplane.auth.operator.Operator`, so the full
-        dispatcher path (policy gate, audit, broadcast) doesn't run
-        from this entry point. To match the operator-aware handler
-        signatures the dispatcher now passes ``operator`` to, the shim
-        synthesises a system :class:`Operator` with an empty
-        ``raw_jwt`` (the same shape the fingerprint / probe paths use,
+        The shim does not run the full dispatcher path (policy gate,
+        audit, broadcast). A caller that has an
+        :class:`~meho_backplane.auth.operator.Operator` passes it as
+        ``operator``; the handler then runs under that identity, and the
+        sub-op's credential read works as it does for a direct call of
+        the sub-op. The ``k8s.ls /<ns>/<kind>`` forwarder is such a
+        caller. Without ``operator`` the shim synthesises a system
+        :class:`Operator` with a placeholder ``raw_jwt`` (the shape the
+        fingerprint / probe paths use,
         :func:`~meho_backplane.connectors._shared.system_operator.synthesise_system_operator`).
-        On a cold kubeconfig-cache miss this fails closed with a clear
-        error rather than silently authenticating as a backplane
+        That operator is refused by the client cache and fails closed at
+        the Vault read rather than silently authenticating as a backplane
         identity — the system-call carve-out from
-        :doc:`docs/architecture/connector-auth.md`. The shim's
-        intra-connector callers (the ``k8s.ls /<ns>/<kind>`` forwarder)
-        run *after* the operator-aware op already warmed the
-        ``ApiClient`` cache, so the synthesised operator never reaches
-        the loader in practice; the fail-closed shape is the defensive
-        case. The operator-aware surface is
+        :doc:`docs/architecture/connector-auth.md`. The operator-aware surface is
         ``POST /api/v1/operations/call`` via the G0.6 meta-tools; the
-        pre-G0.6 chassis route was removed by G0.6-T11 (#412). Within
-        the operator-less constraint the shim's contract is:
+        pre-G0.6 chassis route was removed by G0.6-T11 (#412). The
+        shim's contract is:
 
         * Same ``unknown_op`` shape the dispatcher emits.
         * Same ``connector_error`` shape on handler exceptions.
@@ -1955,6 +2098,7 @@ class KubernetesConnector(Connector):
         from meho_backplane.db.models import EndpointDescriptor
         from meho_backplane.operations._errors import (
             result_connector_error,
+            result_if_left_out,
             result_invalid_params,
             result_unknown_op,
         )
@@ -1962,6 +2106,7 @@ class KubernetesConnector(Connector):
             import_handler,
             is_unbound_method,
         )
+        from meho_backplane.operations._left_out import left_out_row_clause
         from meho_backplane.operations._lookup import count_known_ops
         from meho_backplane.operations._validate import validate_params
 
@@ -1985,11 +2130,21 @@ class KubernetesConnector(Connector):
                     EndpointDescriptor.impl_id == self.impl_id,
                     EndpointDescriptor.op_id == op_id,
                     EndpointDescriptor.is_enabled.is_(True),
+                    left_out_row_clause(),
                 )
             )
             descriptor = result.scalar_one_or_none()
 
         if descriptor is None:
+            left_out = result_if_left_out(
+                product=self.product,
+                version=self.version,
+                impl_id=self.impl_id,
+                op_id=op_id,
+                duration_ms=_elapsed(),
+            )
+            if left_out is not None:
+                return left_out
             known_op_count = await count_known_ops(
                 tenant_id=None,  # operator-less chassis path: global rows only
                 product=self.product,
@@ -2016,18 +2171,17 @@ class KubernetesConnector(Connector):
         # Signature introspection mirroring ``dispatch_typed``: the
         # operator-aware handlers (every k8s op after #948) name
         # ``operator`` in their signature so the dispatcher knows to
-        # forward it. The shim is operator-less, so it synthesises a
-        # system operator (empty ``raw_jwt``); the kubeconfig loader's
-        # fail-closed guard surfaces a clear error if the cache misses.
-        # The ``raw``/no-``operator``-named branch stays in place so
-        # the same shim works against an older handler that hasn't
+        # forward it. The caller's operator is forwarded when given;
+        # otherwise a system operator stands in, and the kubeconfig
+        # loader's fail-closed guard surfaces a clear error if the cache
+        # misses. The ``raw``/no-``operator``-named branch stays in place
+        # so the same shim works against an older handler that hasn't
         # been re-shaped.
         param_names = list(inspect.signature(handler).parameters.keys())
+        acting_operator = operator if operator is not None else synthesise_system_operator()
         try:
             if "operator" in param_names:
-                raw = await handler(
-                    operator=synthesise_system_operator(), target=target, params=params
-                )
+                raw = await handler(operator=acting_operator, target=target, params=params)
             else:
                 raw = await handler(target=target, params=params)
         except Exception as exc:
@@ -2055,11 +2209,11 @@ class KubernetesConnector(Connector):
             self._readers.clear()
 
     @staticmethod
-    def _cache_key(target: KubernetesTargetLike) -> tuple[str, str]:
-        """Tenant-unique ``(tenant_id, id)`` cache key for *target*.
+    def _cache_key(target: KubernetesTargetLike) -> tuple[str, str, str]:
+        """Tenant-unique ``(tenant_id, id, secret_ref)`` cache key for *target*.
 
         Delegates to the shared
-        :func:`~meho_backplane.connectors._shared.cache_key.target_cache_key`
+        :func:`~meho_backplane.connectors._shared.cache_key.target_secret_cache_key`
         so both client caches derive the identical key and no
         two-cache-keying-skew can creep in. ``id`` is the targets-table
         primary key and ``(tenant_id, name)`` is its only uniqueness
@@ -2072,13 +2226,14 @@ class KubernetesConnector(Connector):
         onto one entry, so the second tenant was served the first
         tenant's authenticated client without ever passing its own
         credential-store authorization. ``(tenant_id, id)`` is the row's
-        stable identity and subsumes the credential reference (the
-        ``secret_ref`` column is a property of that row); an operator
-        repointing the secret, rotating the credential, or the target
-        being revoked is handled by :meth:`invalidate_credentials`, not by
-        folding a mutable column into the key.
+        stable identity. The secret reference is part of the key too, so a
+        call uses only a client built from the secret its own target holds:
+        a call that started before the reference changed never takes a
+        client built from the new secret. Rotating the credential or
+        revoking the target is handled by :meth:`invalidate_credentials`,
+        which drops the clients of every secret reference of the target.
         """
-        return target_cache_key(target)
+        return target_secret_cache_key(target)
 
     async def _get_api_client(
         self,
@@ -2117,7 +2272,7 @@ class KubernetesConnector(Connector):
         The fast path is **closed to the synthesised system operator**
         (:func:`~meho_backplane.connectors._shared.system_operator.is_system_operator`),
         as every peer connector's cache is (#1008): a system/operator-less
-        caller — reachable through the operator-less ``k8s.ls`` forwarder —
+        caller — reachable through :meth:`execute` without an ``operator`` —
         always falls through to the fail-closed credential loader and can
         never be served a warm client a real operator primed but it could
         not resolve itself. In production the loader then fails closed at
@@ -2140,7 +2295,7 @@ class KubernetesConnector(Connector):
                     configuration=await self._wcp_configuration(target, credential)
                 )
             else:
-                api_client = await config.new_client_from_config_dict(
+                api_client = await new_passive_api_client(
                     _kubeconfig_dialing_target(credential.config, target)
                 )
             try:
@@ -2223,7 +2378,6 @@ class KubernetesConnector(Connector):
         # Local import: pulled only on the exec path so the read-only
         # ops don't drag the stream sub-package into every import.
         from kubernetes_asyncio.client.configuration import Configuration
-        from kubernetes_asyncio.config import load_kube_config_from_dict
 
         key = self._cache_key(target)
         async with self._lock:
@@ -2240,9 +2394,8 @@ class KubernetesConnector(Connector):
                 ws_config = await self._wcp_configuration(target, credential)
             else:
                 ws_config = type.__call__(Configuration)
-                await load_kube_config_from_dict(
-                    config_dict=_kubeconfig_dialing_target(credential.config, target),
-                    client_configuration=ws_config,
+                await load_passive_kubeconfig(
+                    _kubeconfig_dialing_target(credential.config, target), ws_config
                 )
             ws_client = WsApiClient(configuration=ws_config)
             try:
@@ -2269,8 +2422,8 @@ class KubernetesConnector(Connector):
         (evoila/meho#266) requirement that credential rotation, target
         mutation and revocation invalidate both cache types: dropping the
         cached :class:`ApiClient` (REST) *and* :class:`WsApiClient`
-        (exec/websocket) for the target's tenant-unique
-        :meth:`_cache_key` forces the next :meth:`_get_api_client` /
+        (exec/websocket) of the target, for every secret reference of its
+        :meth:`_cache_key`, forces the next :meth:`_get_api_client` /
         :meth:`_get_ws_api_client` to re-read the (possibly rotated or
         re-pointed) credential and rebuild.
 
@@ -2282,16 +2435,20 @@ class KubernetesConnector(Connector):
         refresh hook (out of scope for this eviction); only a genuine
         rotation / mutation / revocation drops the whole client.
         """
-        key = self._cache_key(target)
         async with self._lock:
-            api_client = self._api_clients.pop(key, None)
-            if api_client is not None:
+            api_clients = [
+                self._api_clients.pop(key) for key in target_entry_keys(self._api_clients, target)
+            ]
+            for api_client in api_clients:
                 await api_client.close()
-            ws_client = self._ws_api_clients.pop(key, None)
-            if ws_client is not None:
+            ws_clients = [
+                self._ws_api_clients.pop(key)
+                for key in target_entry_keys(self._ws_api_clients, target)
+            ]
+            for ws_client in ws_clients:
                 await ws_client.close()
             self._readers.forget(target)
-            if api_client is not None or ws_client is not None:
+            if api_clients or ws_clients:
                 _log.info(
                     "kubernetes_client_cache_invalidated",
                     target=target.name,

@@ -128,7 +128,8 @@ and runs the overlay wheel checks on its wheel. It runs on every pull
 request that is not docs-only, so a kit change that breaks the sample fails
 in the same pull request.
 
-The folder's `__init__.py` does three things when MEHO imports it:
+The folder's `__init__.py` can do five things when MEHO imports it. The
+first two are always needed:
 
 1. **Register the connector class** with `register_connector_v2` from the
    connector kit (`meho_connector_kit`). The class is a subclass of the
@@ -144,11 +145,17 @@ The folder's `__init__.py` does three things when MEHO imports it:
    `writes` module.
 4. **Declare the op classes**, if an operation needs an exact class for
    the broadcast feed, the approval queue and the flight recorder: a read
-   whose answer holds a secret (`credential_read`), a change that returns
-   a new secret (`credential_mint`), a change whose request carries or
-   sends a secret (`credential_write`), or a change whose op id does not
-   end in a write word (`write`). The package does this in its own
-   `op_classes.py`, imported from `__init__.py`:
+   whose answer holds a secret (`credential_read`), a change that makes
+   a new credential (`credential_mint`), a change that sets, changes or
+   stores a password, key, token or certificate (`credential_write`), a
+   call that carries or sends a secret but writes and makes no credential
+   (`credential_use`), or a change whose op id does not end in a write
+   word (`write`). A `credential_use` operation does not count as a
+   write for the announce gate, the announce reminder and the target
+   activity warning. An operation that changes the target keeps a class
+   that counts as a write (`write`, `credential_write` or
+   `credential_mint`) and is not declared `credential_use`. The package
+   does this in its own `op_classes.py`, imported from `__init__.py`:
 
    ```python
    # meho_backplane/connectors/example_widget/op_classes.py
@@ -226,6 +233,17 @@ Rules the code checks at start:
 - Keep every handler inside the package's own folder. MEHO records the
   package of an operation from the place of its handler (see "When a
   package is removed").
+- Mark every input that holds an address MEHO connects to (a URL, a host
+  name, a host and port) with the kit's `CALLER_ADDRESS_MARKER`
+  (`x-meho-caller-address: true`) in its parameter schema. MEHO then runs
+  the operation at `caution` or higher, and it waits for a person's
+  approval. The operation contract check fails when an input looks like
+  an address and has no marker.
+- Call the kit's `declare_root_shell(op_ids)` at import for every
+  operation that changes a host by running a command or script as root
+  (for example over SSH with `sudo`). A run approval never covers such
+  an operation: a person approves each call (see
+  [run-approvals.md](run-approvals.md)).
 
 MEHO does the rest for every operation: policy, approvals, audit, removal
 of secrets from results, and a result handle (a link to the stored result)
@@ -282,6 +300,16 @@ says which package brought it (`ConnectorSpecEntry.source_package`);
 the right place for either kind of row. When the package is removed,
 its rows are gone at the next start. The stored operations keep the
 risk level of their last ingest, as always.
+
+Ingested operations run on a hand-written class only when the class
+allows it. Set `accepts_ingested_operations = True` on each connector
+class that serves the operations ingested from its catalog. Without it,
+MEHO refuses the ingest of the API file under the class's name, and
+refuses each ingested operation whose target resolves to the class
+([spec-ingestion.md](spec-ingestion.md), "Which connector class ingested
+operations run on"). Set it only on a class whose login and checks fit
+any operation of the API file: an ingested operation runs none of the
+checks of the class's hand-written operations.
 
 A test for a package checks that the rows are there, for example that
 `safety_overlay_for(product, version)` is not empty after the folder is
@@ -603,6 +631,18 @@ allowlist file only once, at start. `installed_connector_packages()` in
 Each entry has the name, version, wheel digest and folders, as in the
 allowlist file. For the plain public image the list is empty, and the CLI
 and the console say "none".
+
+The package list also counts in two other places:
+
+- **Approvals.** A waiting approval stores the running release, and that
+  release includes a short digest of the installed connector packages. A
+  new, updated or removed package ends waiting requests with reason
+  `release_changed`. See [approvals.md](approvals.md).
+- **Satellite runners.** A runner sends the digest of its own package set.
+  MEHO gives a runner only the work items of a package it has with the same
+  digest, and the runner refuses an item whose package set differs. See
+  [satellite-runner.md](satellite-runner.md), "Connector package set
+  check".
 ## When a package is removed
 
 Each operation row records the package that wrote it, in the column
@@ -761,10 +801,36 @@ build refuses a connector package without a range, and uv refuses a range
 that the kit in the image does not fit. MEHO checks the range again at
 start (see "The kit range at start").
 
-- The **first** number goes up when a name is removed or its inputs change.
+- The **first** number goes up when a name is removed, or its inputs
+  change in a way that can break a package: a new input that can be given
+  by its place, a new input with no default, a changed default, type or
+  meaning of an input that exists, a new input on a function with a `**`
+  input, or any other change of the name (for example its answer type).
   A package may break.
-- The **second** number goes up when names are only added, or a name is
-  marked as old.
+- The **second** number goes up when names are only added, a name is
+  marked as old, or a function only gets new inputs that are given only by
+  name (after the `*` or after a `*args` input) and have a default. A
+  function with no such input before may get the `*` together with the
+  new inputs. A package keeps working.
+
+The kit also has `check_before_send` and `PrincipalBlockedStepError` (kit
+1.8). `check_before_send` is the check of the caller's block that the core's
+own clients run before each request (`auth/principal_block.py`); it also
+notes that the call sends a request. The rule for a package: every client it
+builds itself carries the check. An `httpx.AsyncClient` gets it as a request
+hook (`event_hooks={"request": [kit.check_before_send]}`, which also covers
+redirect hops and each retry that the package sends again through the
+client). The kit supports this way for `httpx`. The template's
+`tests/test_httpx_clients_have_the_check.py` reports every other `httpx`
+client it finds, also a synchronous `httpx.Client`. A file that uses another
+client goes into `EXCEPTIONS` in that test file, with one line that says where
+the file calls `kit.check_before_send()`. Such a client calls
+`await kit.check_before_send()` right before each call that sends. A blocking
+library that runs in a thread is checked in the event loop, right before the
+thread starts. A check before the thread starts does not cover the redirects
+that the library follows by itself: turn them off and check before each
+request, or use `httpx.AsyncClient` with the hook. A client from the core needs
+nothing. Clients that are not `httpx` need a test that runs them.
 
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,
@@ -793,6 +859,16 @@ For every other class the kit promises only the name.
    `uv run python -m scripts.write_connector_kit_names`, then `uv lock`.
    The command writes the list file again, raises the right number of the
    kit version, and writes the version into the kit's `pyproject.toml`.
+   The first number goes up when a name is removed, or its inputs change
+   in a way that can break a package: a new input that can be given by its
+   place, a new input with no default, a changed default, type or meaning
+   of an input that exists, a new input on a function with a `**` input,
+   or any other change of the name (for example its answer type). The
+   second number goes up when names are only added, a name is marked as
+   old, or a function only gets new inputs that are given only by name
+   (after the `*` or after a `*args` input) and have a default. A function
+   with no such input before may get the `*` together with the new inputs.
+   `scripts/release/check_connector_kit_release.py` uses the same rule.
 4. **The owner.** `.github/CODEOWNERS` names the kit owner for
    `backend/connector-kit/`, so the pull request asks the kit owner to
    review the changed list file. It is a required review only when the
@@ -811,6 +887,49 @@ A name is not removed at once. First it is marked as old: add it to
 command. The list file then says `"old"` for that name, and the second
 number goes up. In a later kit version the name may go: the command and
 the test refuse to remove a name that the list file did not mark as old.
+
+### `is_session_expired`
+
+A connector whose product ends a login session with a status other than 401
+(for example 403 with a body of its own) can add the method
+`is_session_expired(self, response: httpx.Response) -> bool`. It needs no kit
+name: the dispatcher finds it by name, as it finds `invalidate_session`.
+
+What the method must return:
+
+- `True` only when the status and the body together say that the login
+  session ended. The dispatcher asks only for a 4xx answer. Say yes only
+  when the product refused the call before it ran: a repeat of a call that
+  already ran could make the change twice.
+- `False` for a wrong password or a locked account. Those are not "the
+  session ended": a new sign-in cannot fix them, and more tries can lock the
+  account. Report them from the sign-in as a `ConnectorAuthError` instead.
+- `False` for a real 403 (missing rights). A raise counts as `False`.
+
+What the dispatcher does on `True`:
+
+- It calls `invalidate_session`, so the next call signs in again.
+- It repeats the call once only when that cannot send a change twice: the
+  operation's risk level is `safe`, or it is an ingested operation with one
+  request. A typed write, a multi-step operation and a call that runs after
+  a person's approval are not sent again, unless they are `safe`. The caller then gets
+  `connector_auth_failed` that says the change may or may not have been made,
+  stored as an unknown outcome (`execution_outcome: uncertain`).
+- Before MEHO sends an approved change, it calls `invalidate_session(target)`
+  once, so the change starts with a fresh login. The hook must accept the
+  target alone; `rejected` is optional.
+- The audit row of the call has `session_relogin` (true whenever MEHO dropped
+  the kept login), `session_resent` (true only when MEHO sent the operation
+  again), `result_unknown` (true when MEHO did not send it again: the change
+  may or may not have been made) and `session_relogin_status`.
+- A method that answers something other than `True` or `False`, or that
+  raises, counts as "no". MEHO writes one warning log line for it.
+- It never repeats twice. If the sign-in is refused, the caller gets
+  `connector_auth_failed` that says the product refused the sign-in. If the
+  same answer comes back, the text says the product took the new sign-in and
+  still ended the session.
+- The connector needs `invalidate_session` as well; without it the hook is not
+  asked. Details: `docs/architecture/connector-auth.md`.
 
 ### `Connector.execute`
 
@@ -859,6 +978,33 @@ not declared stays hidden, so a forgotten declaration never shows a secret.
 Details: `docs/codebase/redaction.md`, "Secret-named fields in every
 answer".
 
+## Record a live test
+
+`docs/compatibility/live-tests.yaml` says which connector versions were
+tested on a real system. It is one small file for every connector family.
+
+- **Levels.** `read`: a read operation ran through MEHO against a real
+  system of that version. `change`: a change operation ran, with approval.
+  A `change` test also counts as a `read` test, so the file keeps only the
+  highest level for each product version.
+- **What a row means.** A connector id with tests was tested live. A
+  connector id with `tests: []` is built (code and CI tests only), not yet
+  tested live. A connector id that is not in the file is not yet recorded.
+- **Who adds a row.** The person who ran the live test opens a pull request
+  that adds one entry (product version, level, date, MEHO release). The pull
+  request says where the evidence is kept.
+- **No lab names or host names.** No IP address, no host name and no URL
+  anywhere in the file.
+- **The checks.** `backend/scripts/validate_live_tests.py` checks the file
+  (level, date, MEHO release in `CHANGELOG.md`, one entry for each
+  connector id and product version, no lab details). A product version is
+  digits and dots, with an optional suffix like `2.7.2-RELEASE`. A connector
+  id listed twice is refused, also when YAML would keep only the last one.
+  `backend/tests/test_live_tests_record.py` checks that every connector id
+  exists in the registry or in the enterprise pack list. The VCF manifest
+  (`vcf-api-contract-manifest.yaml`) accepts a `live-verified` row only when
+  this file has a test for that component at that version.
+
 ## Known limits
 
 - Code that Python runs before MEHO starts, for example from a `.pth` file
@@ -867,9 +1013,10 @@ answer".
 - Plain modules (single `.py` files) directly in `connectors/` are not
   imported by the walk, so the check does not look at them.
 - The check does not stop public code from importing a connector folder
-  that will leave this repository in a package. A separate test does:
-  `backend/tests/test_split_ready_imports.py` reads every public module
-  and fails when one imports such a folder.
+  that left this repository in a package. A separate test does:
+  `backend/tests/test_split_ready_imports.py` reads every public module.
+  It fails when a module imports one of those folders, or when such a
+  folder comes back.
 - MEHO must be installed, as a wheel or as an editable install of the same
   checkout. A bare source tree on `PYTHONPATH` that borrows another
   checkout's install has no file list and is outside that checkout, so

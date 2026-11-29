@@ -9,8 +9,10 @@ files (`0001_*.py`, `0002_*.py`, …). The chain runs against both SQLite
 
 The Alembic environment (`backend/alembic/env.py`) uses an async cookbook so
 migrations run via the same `asyncio`-aware engine the application uses. Each
-migration file's `upgrade()` and `downgrade()` functions run synchronously
-inside an `asyncio.run()` call made by Alembic — do not `await` in migration
+migration file's `upgrade()` and `downgrade()` functions run synchronously:
+through `AsyncConnection.run_sync`, inside an `asyncio.run()` call in `env.py`
+for a plain `alembic upgrade`, or on the connection that the migration runner
+(`meho_backplane.db.migrate`) hands over. Do not `await` in migration
 bodies; use synchronous SQLAlchemy Core (`op.get_bind()` / `bind.execute()`).
 
 ## File naming
@@ -192,6 +194,8 @@ example is `audit_log` being **append-only** (CLAUDE.md postulate 7 / v0.1-spec
 section 6). Migration `0100` installs a `BEFORE UPDATE OR DELETE ... FOR EACH ROW`
 trigger (`audit_log_append_only`, calling `audit_log_reject_mutation()`) that
 `RAISE`s on a direct `UPDATE` / `DELETE`, while `INSERT` / `SELECT` stay untouched.
+Migration `0136` uses the same pattern for `instance_settings_revision`
+(trigger `instance_settings_revision_append_only`; see `settings.md`).
 
 What the trigger does and does not stop:
 
@@ -370,12 +374,13 @@ other pull requests still get their result.
 
 ### What to do when the check fails
 
-The last line of the check output says what to change. Example:
+The "What to do" line of the check output says what to change. Example:
 
 ```
 Migration chain check FAILED:
   - revision 0108 is used by 2 files: 0108_add_claims.py, 0108_add_scope.py
 What to do: main is at 0108. Rename your migration to 0109 and set down_revision to '0108'.
+Rule: each pull request with a migration must take the next free number and set down_revision to the newest migration on main. If the merge queue refuses your pull request, wait until the other migration is on main or its pull request has left the queue, then merge main and take the next free number again.
 ```
 
 1. Rename your migration file to the number the message gives
@@ -407,7 +412,8 @@ python3 scripts/ci/check_migration_heads.py --main /tmp/main-versions/backend/al
 
 Tests: `backend/tests/migrations/test_migration_heads.py` covers one head,
 two heads, two files with the same number, a stale parent, a branch that
-adds several migrations, and compares the script's heads with Alembic's
+adds several migrations, two pull requests in one merge-queue run that
+each add a migration on the same parent, and compares the script's heads with Alembic's
 own `ScriptDirectory.get_heads()` on the real tree.
 `backend/tests/migrations/test_recheck_migration_prs.py` covers the
 re-check: a fork pull request and a branch without the workflow file both
@@ -415,6 +421,38 @@ get a check run on their head commit, a migration after the first 100
 changed files is still found, and a pull request whose head moved, whose
 files cannot be read, or that cannot be fetched or unpacked is reported
 and skipped while the next one still gets its result.
+
+### Two pull requests with a migration
+
+Two pull requests can each add a migration with the same number, or with
+the same `down_revision`. Each one alone passes its own check. Together
+they give `main` two heads.
+
+The merge queue stops this. A merge-queue run tests the tree that holds
+`main` plus every pull request ahead of it in the queue. The check
+**Migration chain (single head)** runs there too (`merge_group` in
+`.github/workflows/migration-heads.yml`), and it is a required check. So
+the second pull request fails its merge-queue run and leaves the queue.
+`main` never gets the second head.
+
+What each author does:
+
+1. In the last push before you add the pull request to the merge queue,
+   take the next free number, and set `down_revision` to the newest
+   migration on `main`.
+2. If the merge queue refuses the pull request with "Migration chain
+   check FAILED", another migration got in first. The file names in the
+   message show the other migration. If that migration is not on `main`
+   yet, wait until it is on `main` or its pull request has left the
+   queue. Then merge `main` into your branch, take the next free number,
+   set `down_revision` to the newest migration on `main`, push, and add
+   the pull request to the queue again.
+
+Never build on a migration that is only in the merge queue. Only main counts.
+
+In the merge queue, the "What to do" line can name a migration of a pull
+request ahead of yours as if it were yours. The "Rule" line under it is
+true in every case.
 
 ## Additive-only constraint
 
@@ -515,9 +553,11 @@ with the line `migration_failed: <ExcClass>: <msg>` on stderr.
 at the hook step, also without `--wait`. With the init container, the
 container exits `1` and the kubelet restarts it with back-off. The pod never
 gets Ready, so `helm install --wait` or `helm upgrade --wait` fails at its
-timeout, and on an upgrade the old pods keep serving (the Deployment's
-rolling update takes no old pod away before a new one is Ready, with one
-replica). Without `--wait`, Helm reports success and only the pod status
+timeout. On an upgrade with the chart's default `Recreate` strategy
+(#5024) the old pod has already stopped, so MEHO is down until
+`helm rollback` (see `docs/acceptance/rollback.md`). Only with
+`updateStrategy.type: RollingUpdate` do the old pods keep serving. Without
+`--wait`, Helm reports success and only the pod status
 shows the failure: install the built-in core with `--wait`. The form-2
 installer does (`deploy/linux-server/lib/core.sh`, `install_core`). To read
 the error: `kubectl logs <pod> -c migrate` (add `--previous` after a
@@ -592,6 +632,11 @@ release whose start last wrote the built-in operation rows. The start
 writes it in the same transaction as the operation rows (#5019). An older
 build never reads it, so it changes nothing after a rollback; the next
 start of a build that knows the table writes it again.
+
+Migration `0182` adds `embedding_state`: one row with the model that made
+the stored vectors. The upgrade writes the model the install runs
+(`RETRIEVAL_EMBEDDING_MODEL`, or the shipped default) and embeds nothing.
+An older build never reads it, so a rollback is safe.
 
 Before #1607 the probe demanded strict `current == head` equality, which
 poisoned the deploy lifecycle twice over (live 2026-06-08, v0.12.0): the

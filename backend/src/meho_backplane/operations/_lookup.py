@@ -18,7 +18,8 @@ form ``"<impl_id>-<version>"`` and resolves it into the
   share, so they always agree on which rows a tenant can use.
 * :func:`installed_owner_clause` / :func:`package_visible_group_clause`
   -- hide the rows (and groups) of a connector package that is not
-  installed (#5037). The lookups below apply it, except
+  installed (#5037), and the row of an operation that registration left
+  out (:mod:`meho_backplane.operations._left_out`). The lookups below apply it, except
   :func:`count_known_ops` (see there).
 * :func:`find_uninstalled_package_owner` -- names the missing package
   for the ``connector_package_not_installed`` error.
@@ -63,6 +64,7 @@ from meho_backplane.connectors.base import shim_kind
 from meho_backplane.connectors.registry import all_connectors_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup, TenantOperationSetting
+from meho_backplane.operations._left_out import left_out_row_clause
 from meho_backplane.operations.op_policy import apply_effective_policy
 
 __all__ = [
@@ -70,6 +72,7 @@ __all__ = [
     "connector_class_registered",
     "connector_exists",
     "connector_product_known",
+    "connector_triples_visible_to",
     "count_known_ops",
     "descriptor_exists_any_state",
     "enabled_for_tenant_clause",
@@ -78,8 +81,10 @@ __all__ = [
     "group_visible_for_tenant_clause",
     "installed_owner_clause",
     "lookup_descriptor",
+    "package_missing_clause",
     "package_visible_group_clause",
     "parse_connector_id",
+    "shipped_profile_triples",
     "visible_scope_clause",
 ]
 
@@ -187,15 +192,28 @@ def visible_scope_clause(
 
 
 def installed_owner_clause() -> ColumnElement[bool]:
-    """Return the predicate for descriptor rows whose owner package is installed.
+    """Return the predicate for descriptor rows whose code is here and not left out.
 
-    A row with ``owner_package IS NULL`` is built in and always passes. A
-    row written by a connector package passes only while that package is
+    A row with ``owner_package IS NULL`` is built in and passes. A row
+    written by a connector package passes only while that package is
     installed in this process
     (:func:`~meho_backplane.connector_packages.installed_connector_package_names`).
     The rows of a removed package are hidden, not deleted, so the
     operator's settings on them come back with the package (#5037).
+
+    The built-in row of an operation that registration left out in this
+    start is hidden the same way (:func:`left_out_row_clause`): only the
+    row of the code that registered it, under that key and kind.
     """
+    return _package_installed_clause() & left_out_row_clause()
+
+
+def package_missing_clause() -> ColumnElement[bool]:
+    """Return the predicate for descriptor rows of a connector package that is not installed."""
+    return ~_package_installed_clause()
+
+
+def _package_installed_clause() -> ColumnElement[bool]:
     return EndpointDescriptor.owner_package.is_(None) | EndpointDescriptor.owner_package.in_(
         sorted(installed_connector_package_names())
     )
@@ -247,7 +265,7 @@ async def find_uninstalled_package_owner(
                 EndpointDescriptor.impl_id == impl_id,
                 EndpointDescriptor.op_id == op_id,
                 enabled_for_tenant_clause(tenant_id=tenant_id),
-                ~installed_owner_clause(),
+                package_missing_clause(),
             )
             .limit(1)
         )
@@ -362,7 +380,9 @@ async def lookup_descriptor(
 
     The returned row carries the *effective* ``safety_level`` and
     ``requires_approval`` for *tenant_id*: the operator overrides are
-    applied (#4711, :func:`~meho_backplane.operations.op_policy.apply_effective_policy`).
+    applied (#4711, :func:`~meho_backplane.operations.op_policy.apply_effective_policy`),
+    and with the ``POLICY_CLASSIFICATION`` switch on the classification
+    too, matched on the operation's group key (joined here).
     The row is detached from its session, so those values are never
     written back.
 
@@ -374,10 +394,15 @@ async def lookup_descriptor(
     "Enabled" is :func:`enabled_for_tenant_clause`: for a built-in row the
     tenant's own on/off setting wins over the install default (#5029).
     """
+    # The group is joined under an alias: the "enabled" clause has its own
+    # correlated subqueries on OperationGroup, which must not bind to it.
+    group = aliased(OperationGroup)
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
         result = await session.execute(
-            select(EndpointDescriptor).where(
+            select(EndpointDescriptor, group.group_key)
+            .outerjoin(group, EndpointDescriptor.group_id == group.id)
+            .where(
                 visible_scope_clause(
                     EndpointDescriptor,
                     tenant_id=tenant_id,
@@ -393,15 +418,18 @@ async def lookup_descriptor(
                 installed_owner_clause(),
             )
         )
-        row = result.scalar_one_or_none()
-        if row is None:
+        found = result.one_or_none()
+        if found is None:
             return None
+        row, group_key = found
         # Imported here: the module imports this one.
         from meho_backplane.operations._code_presence import row_code_missing
 
         if await row_code_missing(session, tenant_id=tenant_id, row=row):
             return None
-        return await apply_effective_policy(session, tenant_id=tenant_id, row=row)
+        return await apply_effective_policy(
+            session, tenant_id=tenant_id, row=row, group_keys={row.id: group_key}
+        )
 
 
 async def descriptor_exists_any_state(
@@ -597,7 +625,7 @@ async def _visible_connector_triples(tenant_id: UUID) -> set[tuple[str, str, str
     return triples
 
 
-def _shipped_profile_triples() -> set[tuple[str, str, str]]:
+def shipped_profile_triples() -> set[tuple[str, str, str]]:
     """Return the parsed triple of every catalog row shipped with an execution profile.
 
     Startup stamps a profiled connector class for each such row under
@@ -605,7 +633,8 @@ def _shipped_profile_triples() -> set[tuple[str, str, str]]:
     (:func:`~meho_backplane.operations.ingest.boot_stamp.stamp_catalog_profiled_connectors`).
     The triple is derived the way that stamp derives it: from the row's
     ``<impl_id>-<version>`` id, so a catalog product that does not round
-    trip (``_fixture`` -> ``fixture``) still matches the registry entry.
+    trip (for example one with a leading ``_``) still matches the registry
+    entry.
     """
     # Local import: the ingest package imports this module at load time.
     from meho_backplane.operations.ingest.catalog import load_catalog
@@ -623,7 +652,7 @@ def _builtin_registered_triples() -> set[tuple[str, str, str]]:
     Two kinds of registered class are built-in: a hand-coded class
     (``shim_kind == "none"``), and the profiled class startup stamps for
     a catalog row shipped with a profile (``mehoauto-rest-0.1.0``; see
-    :func:`_shipped_profile_triples`). Before its first ingest such a
+    :func:`shipped_profile_triples`). Before its first ingest such a
     connector has no operation rows, yet ``meho_connector_list`` shows
     it, so its id is named here too.
 
@@ -636,7 +665,7 @@ def _builtin_registered_triples() -> set[tuple[str, str, str]]:
     skipped, and each entry is rendered and parsed back, the same round
     trip :func:`connector_class_registered` uses.
     """
-    shipped_profiles = _shipped_profile_triples()
+    shipped_profiles = shipped_profile_triples()
     triples: set[tuple[str, str, str]] = set()
     for (_product, version, impl_id), cls in all_connectors_v2().items():
         if not version or not impl_id:
@@ -703,6 +732,17 @@ async def connector_product_known(*, tenant_id: UUID, product: str) -> bool:
     """
     triples = await _visible_connector_triples(tenant_id) | _builtin_registered_triples()
     return any(row_product == product for row_product, _version, _impl_id in triples)
+
+
+async def connector_triples_visible_to(tenant_id: UUID) -> set[tuple[str, str, str]]:
+    """Return the *(product, version, impl_id)* of every connector the caller can see.
+
+    The same rule as :func:`connector_product_known`: the built-in
+    connector classes, plus the connectors whose rows are built in or
+    belong to the caller's tenant. A connector that another tenant
+    imported is never in the set.
+    """
+    return await _visible_connector_triples(tenant_id) | _builtin_registered_triples()
 
 
 async def connector_exists(

@@ -5,7 +5,6 @@ package approvals
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -20,7 +19,7 @@ import (
 
 // newShowCmd returns the `meho approvals show` command.
 //
-//	meho approvals show <id> [--json] [--backplane <url>]
+//	meho approvals show <id> [--script-page N] [--json] [--backplane <url>]
 //
 // Role: operator. Fetches a single approval request via
 // GET /api/v1/approvals/{id} and renders it with proposed_effect and
@@ -29,6 +28,7 @@ func newShowCmd() *cobra.Command {
 	var (
 		jsonOut           bool
 		backplaneOverride string
+		scriptPage        int
 	)
 	cmd := &cobra.Command{
 		Use:   "show <id>",
@@ -41,22 +41,40 @@ func newShowCmd() *cobra.Command {
 			"The \"May approve\" line says whether you may approve the " +
 			"request, and why not, as MEHO works it out with the same " +
 			"checks as the approve (may_approve and may_approve_reason " +
-			"in --json). --json emits the raw JSON envelope.",
+			"in --json). A script of a linux.script.run request has pages " +
+			"of 64 KiB: --script-page N prints page N of the script in " +
+			"the \"Script to run\" block (with --json, that page as JSON). " +
+			"MEHO keeps the script only while the request waits for " +
+			"approval. --json emits the raw JSON envelope.",
 		Args:          cobra.ExactArgs(1),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runShow(cmd, args[0], jsonOut, backplaneOverride)
+			if cmd.Flags().Changed("script-page") && scriptPage < 1 {
+				return output.RenderError(cmd.ErrOrStderr(),
+					output.Unexpected("--script-page must be 1 or more"),
+					jsonOut,
+				)
+			}
+			return runShow(cmd, args[0], jsonOut, backplaneOverride, scriptPage)
 		},
 	}
 	cmd.Flags().BoolVar(&jsonOut, "json", false,
 		"emit raw JSON instead of the human-readable view")
 	cmd.Flags().StringVar(&backplaneOverride, "backplane", "",
 		"backplane URL (defaults to the URL from `meho login`)")
+	cmd.Flags().IntVar(&scriptPage, "script-page", 0,
+		"print this page (from 1) of the script of a linux.script.run request")
 	return cmd
 }
 
-func runShow(cmd *cobra.Command, idArg string, jsonOut bool, backplaneOverride string) error {
+func runShow(
+	cmd *cobra.Command,
+	idArg string,
+	jsonOut bool,
+	backplaneOverride string,
+	scriptPage int,
+) error {
 	requestID, err := parseRequestID(idArg)
 	if err != nil {
 		return output.RenderError(cmd.ErrOrStderr(),
@@ -81,6 +99,16 @@ func runShow(cmd *cobra.Command, idArg string, jsonOut bool, backplaneOverride s
 			output.Unexpected("backplane returned 200 OK but no JSON body decoded against ApprovalRequestView"),
 			jsonOut,
 		)
+	}
+	if scriptPage > 0 {
+		page, err := fetchScriptPage(cmd.Context(), client, requestID, scriptPage)
+		if err != nil {
+			return renderScriptPageError(cmd, backplaneURL, err, jsonOut)
+		}
+		if jsonOut {
+			return output.PrintJSON(cmd.OutOrStdout(), page)
+		}
+		detail.ProposedEffect = withScriptPage(detail.ProposedEffect, page)
 	}
 	if jsonOut {
 		return output.PrintJSON(cmd.OutOrStdout(), detail)
@@ -139,82 +167,92 @@ func fetchDetail(
 func printDetail(cmd *cobra.Command, d *api.ApprovalRequestView) {
 	w := cmd.OutOrStdout()
 	rc := d.ReviewerContext
+	printRevealNotice(w, "", d)
 	// The redacted "what will happen" sentence (#3353) leads the detail so
 	// a human reads what the request DOES before scanning the ids below.
 	if rc != nil && rc.Summary != nil && *rc.Summary != "" {
-		fmt.Fprintf(w, "Summary:      %s\n", *rc.Summary)
+		fmt.Fprintf(w, "Summary:      %s\n", output.SafeText(*rc.Summary))
 	}
 	fmt.Fprintf(w, "ID:           %s\n", d.Id.String())
-	fmt.Fprintf(w, "Status:       %s\n", string(d.Status))
+	fmt.Fprintf(w, "Status:       %s\n", output.SafeText(string(d.Status)))
 	if right := approveRightText(d.MayApprove, d.MayApproveReason); right != "" {
-		fmt.Fprintf(w, "May approve:  %s\n", right)
+		fmt.Fprintf(w, "May approve:  %s\n", output.SafeText(right))
 	}
-	fmt.Fprintf(w, "Connector:    %s\n", d.ConnectorId)
-	fmt.Fprintf(w, "Operation:    %s\n", d.OpId)
+	if d.RightsChange != nil && *d.RightsChange {
+		fmt.Fprintln(w, "Rights change: approve this change of rights in the web console")
+	}
+	fmt.Fprintf(w, "Connector:    %s\n", output.SafeText(d.ConnectorId))
+	fmt.Fprintf(w, "Operation:    %s\n", output.SafeText(d.OpId))
+	printClassification(w, d.ProposedEffect)
 	// Resolved subject of a path-variable op (#3353): the concrete entity
 	// (name + moid) recovered from identity params, so the reviewer reads
 	// `web-01 (vm-1042)` instead of the unresolved `{vm}` in the op id.
 	if rc != nil && rc.Subject != nil && *rc.Subject != "" {
-		fmt.Fprintf(w, "Subject:      %s\n", *rc.Subject)
+		fmt.Fprintf(w, "Subject:      %s\n", output.SafeText(*rc.Subject))
 	}
 	if d.TargetId != nil {
 		fmt.Fprintf(w, "Target:       %s\n", targetLabel(d.TargetId.String(), rc))
 	}
 	// Parent composite op for a composite-child park (#3353, #3348 lineage).
 	if rc != nil && rc.ParentCompositeOpId != nil && *rc.ParentCompositeOpId != "" {
-		fmt.Fprintf(w, "Part of:      %s\n", *rc.ParentCompositeOpId)
+		fmt.Fprintf(w, "Part of:      %s\n", output.SafeText(*rc.ParentCompositeOpId))
 	}
-	fmt.Fprintf(w, "Principal:    %s\n", principalLabel(d.PrincipalSub, d.PrincipalName))
+	fmt.Fprintf(w, "Principal:    %s\n", requesterLabel(d.PrincipalSub, d.PrincipalName, d.PrincipalKind))
+	if line := peopleBehindLine(d.PeopleBehind, d.PeopleBehindKnown); line != "" {
+		fmt.Fprintf(w, "Behind it:    %s\n", output.SafeText(line))
+	}
 	if d.PrincipalAct != nil {
-		fmt.Fprintf(w, "Acting as:    %s\n", *d.PrincipalAct)
+		fmt.Fprintf(w, "Acting as:    %s\n", output.SafeText(*d.PrincipalAct))
 	}
 	// Run context (#3353): the change-ticket ref and originating run id, so
 	// the reviewer can trace the request to the work that issued it.
 	if d.WorkRef != nil && *d.WorkRef != "" {
-		fmt.Fprintf(w, "Change ref:   %s\n", *d.WorkRef)
+		fmt.Fprintf(w, "Change ref:   %s\n", output.SafeText(*d.WorkRef))
 	}
 	if d.RunId != nil {
 		fmt.Fprintf(w, "Agent run:    %s\n", d.RunId.String())
 	}
-	fmt.Fprintf(w, "Params hash:  %s\n", d.ParamsHash)
-	fmt.Fprintf(w, "Created:      %s\n", d.CreatedAt)
+	fmt.Fprintf(w, "Params hash:  %s\n", output.SafeText(d.ParamsHash))
+	fmt.Fprintf(w, "Created:      %s\n", output.SafeText(d.CreatedAt))
 	// The MEHO release the request was made under (#5030). An approval
 	// covers one exact release; an update ends waiting requests.
 	if d.ReleaseId != nil && *d.ReleaseId != "" {
-		fmt.Fprintf(w, "Release:      %s\n", *d.ReleaseId)
+		fmt.Fprintf(w, "Release:      %s\n", output.SafeText(*d.ReleaseId))
 	}
 	if d.ExpiresAt != nil {
-		fmt.Fprintf(w, "Expires:      %s\n", *d.ExpiresAt)
+		fmt.Fprintf(w, "Expires:      %s\n", output.SafeText(*d.ExpiresAt))
 	}
 	// Why an expired request expired, with the advice to ask again (#5030).
 	if d.ExpiredMessage != nil && *d.ExpiredMessage != "" {
-		fmt.Fprintf(w, "Expired:      %s\n", *d.ExpiredMessage)
+		fmt.Fprintf(w, "Expired:      %s\n", output.SafeText(*d.ExpiredMessage))
 	}
 	if d.ReviewedBy != nil {
 		fmt.Fprintf(w, "Reviewed by:  %s\n", principalLabel(*d.ReviewedBy, d.ReviewedByName))
 	}
 	if d.DecidedAt != nil {
-		fmt.Fprintf(w, "Decided at:   %s\n", *d.DecidedAt)
+		fmt.Fprintf(w, "Decided at:   %s\n", output.SafeText(*d.DecidedAt))
 	}
 	// Withdrawn by the sender (#4987): not a decision, so no reviewer.
 	if d.WithdrawnAt != nil {
-		fmt.Fprintf(w, "Withdrawn:    by the sender at %s\n", *d.WithdrawnAt)
+		fmt.Fprintf(w, "Withdrawn:    by the sender at %s\n", output.SafeText(*d.WithdrawnAt))
 	}
 	if d.WithdrawReason != nil && *d.WithdrawReason != "" {
-		fmt.Fprintf(w, "Reason:       %s\n", *d.WithdrawReason)
+		fmt.Fprintf(w, "Reason:       %s\n", output.SafeText(*d.WithdrawReason))
 	}
 	// Delegated decision (#3692): the reviewer acted on another human's
 	// written instruction, read off the decision audit row.
 	if dl := d.Delegation; dl != nil {
-		fmt.Fprintf(w, "Instructed by: %s\n", dl.InstructedBy)
+		fmt.Fprintf(w, "Instructed by: %s\n", output.SafeText(dl.InstructedBy))
 		fmt.Fprintf(w, "Instruction:  %q\n", dl.Instruction)
-		fmt.Fprintf(w, "Refs:         %s\n", strings.Join(dl.Refs, ", "))
+		fmt.Fprintf(w, "Refs:         %s\n", output.SafeText(strings.Join(dl.Refs, ", ")))
 	}
 	printRunOutcome(w, d)
+	printOutcomeUnknown(w, d)
+	printOutcomeCheck(w, d)
 	printResultHint(w, d)
 	if d.ProposedEffect != nil {
-		b, _ := json.MarshalIndent(d.ProposedEffect, "  ", "  ")
-		fmt.Fprintf(w, "Effect:\n  %s\n", string(b))
+		printEffect(w, "", "Effect:", d.ProposedEffect)
+		printScriptPagesHint(w, d.Id.String(), d.ProposedEffect)
 	}
 }
 
@@ -226,24 +264,38 @@ func printRunOutcome(w io.Writer, d *api.ApprovalRequestView) {
 	if d.ResultState == nil {
 		return
 	}
-	fmt.Fprintf(w, "Run:          %s\n", runStateLabel(d.ResultState))
+	fmt.Fprintf(w, "Run:          %s\n", output.SafeText(runStateLabel(d.ResultState)))
 	o := d.ResumeOutcome
 	if o == nil {
 		return
 	}
 	if o.ResumedAt != nil {
-		fmt.Fprintf(w, "Run started:  %s\n", *o.ResumedAt)
+		fmt.Fprintf(w, "Run started:  %s\n", output.SafeText(*o.ResumedAt))
 	}
 	if o.ResultStatus != nil {
-		fmt.Fprintf(w, "Run result:   %s\n", *o.ResultStatus)
+		fmt.Fprintf(w, "Run result:   %s\n", output.SafeText(*o.ResultStatus))
 	}
 	if o.ErrorCode != nil {
-		fmt.Fprintf(w, "Error code:   %s\n", *o.ErrorCode)
+		fmt.Fprintf(w, "Error code:   %s\n", output.SafeText(*o.ErrorCode))
+	}
+	// The run is "ok" when MEHO ran the script, even if the script itself
+	// failed. A non-zero exit code must not read as a plain success.
+	if o.ExitCode != nil {
+		if *o.ExitCode != 0 {
+			fmt.Fprintf(w, "Exit code:    %d (the script ran, but it failed)\n", *o.ExitCode)
+		} else {
+			fmt.Fprintf(w, "Exit code:    %d\n", *o.ExitCode)
+		}
 	}
 	// The next step a failed multi-step operation names (#5377), for
 	// example the VM question that holds the change.
-	if o.Guidance != nil && *o.Guidance != "" {
-		fmt.Fprintf(w, "Next step:    %s\n", *o.Guidance)
+	// MEHO does not know if the change happened (#5025). Say what to do. The
+	// summary's guidance of such a run is this same advice, so the one
+	// warning line stands for both.
+	if d.ResultState != nil && *d.ResultState == api.ApprovalResultStateUncertain {
+		fmt.Fprintln(w, "Warning:      "+uncertainAdvice)
+	} else if o.Guidance != nil && *o.Guidance != "" {
+		fmt.Fprintf(w, "Next step:    %s\n", output.SafeText(*o.Guidance))
 	}
 	if o.AuditId != nil {
 		fmt.Fprintf(w, "Run audit:    %s (meho audit show %s)\n", o.AuditId.String(), o.AuditId.String())
@@ -257,10 +309,17 @@ func printResultHint(w io.Writer, d *api.ApprovalRequestView) {
 		return
 	}
 	switch *d.ResultState {
-	case api.ApprovalResultStateExecuted, api.ApprovalResultStateFailed:
+	case api.ApprovalResultStateExecuted, api.ApprovalResultStateFailed, api.ApprovalResultStateUncertain:
 		fmt.Fprintf(w, "Run output:   meho approvals result %s (only the sender can read it)\n", d.Id.String())
 	}
 }
+
+// uncertainOutcome is the execution_outcome the backplane answers when it
+// does not know if an approved change happened (#5025).
+const uncertainOutcome = "uncertain"
+
+// uncertainAdvice is the one piece of advice for such a run.
+const uncertainAdvice = "MEHO does not know if the change happened. Do not run it again. Check the target first."
 
 // runStateLabel turns the run state of an approved request into one short
 // word (one word, so the list table still splits on spaces). "-" when there
@@ -279,6 +338,8 @@ func runStateLabel(s *api.ApprovalResultState) string {
 		return "ok"
 	case api.ApprovalResultStateFailed:
 		return "FAILED"
+	case api.ApprovalResultStateUncertain:
+		return "UNCERTAIN"
 	default:
 		return string(*s)
 	}
@@ -290,7 +351,7 @@ func runStateLabel(s *api.ApprovalResultState) string {
 // stable id stays directly reachable.
 func targetLabel(id string, rc *api.ReviewerContextView) string {
 	if rc == nil || rc.TargetName == nil || *rc.TargetName == "" {
-		return id
+		return output.SafeText(id)
 	}
 	label := *rc.TargetName
 	if rc.TargetProduct != nil && *rc.TargetProduct != "" {
@@ -300,5 +361,5 @@ func targetLabel(id string, rc *api.ReviewerContextView) string {
 			label += fmt.Sprintf(" (%s)", *rc.TargetProduct)
 		}
 	}
-	return fmt.Sprintf("%s [%s]", label, id)
+	return output.SafeText(fmt.Sprintf("%s [%s]", label, id))
 }

@@ -104,6 +104,7 @@ from meho_backplane.operations._code_presence import code_missing_connectors
 from meho_backplane.operations._lookup import (
     connector_exists,
     installed_owner_clause,
+    package_missing_clause,
     package_visible_group_clause,
     parse_connector_id,
 )
@@ -475,7 +476,7 @@ async def _missing_package_by_connector(
         .where(
             (EndpointDescriptor.tenant_id.is_(None))
             | (EndpointDescriptor.tenant_id == operator_tenant_id),
-            ~installed_owner_clause(),
+            package_missing_clause(),
         )
         .group_by(
             EndpointDescriptor.tenant_id,
@@ -779,6 +780,7 @@ async def _emit_db_backed_rows(
             version=version,
             enabled_operation_count=enabled_op_count,
             has_code_shipped_op=op_counts.get("code_shipped", 0) > 0,
+            tenant_id=tenant_uuid,
         )
         state: ConnectorState = "ingested"
         next_step = legacy_hint
@@ -982,7 +984,7 @@ def _maybe_build_class_only_item(
             # so the operator's ingest finds the real connector class and
             # runs a real version-coverage pre-flight; register-time row
             # reconciliation persists the rows under the dispatch product,
-            # so it still round-trips dispatchably (claude-rdc-hetzner-dc#1136).
+            # so it still round-trips dispatchably.
             catalog=catalog,
             registry_product=registry_product,
             registry_version=registry_version,

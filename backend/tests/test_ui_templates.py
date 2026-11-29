@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from datetime import UTC, date, datetime
+from types import SimpleNamespace
 
 import pytest
 from jinja2 import Environment, UndefinedError
@@ -767,11 +769,12 @@ def test_operator_chip_button_shrinks_below_its_content(ui_env: Environment) -> 
 
 
 def test_operator_chip_wrapper_and_label_allow_truncation() -> None:
-    """The chip's flex wrapper + mono label let the label truncate (#2445).
+    """The chip's flex wrapper + name label let the label truncate (#2445).
 
     The chip button's flex wrapper (``div.relative``) needs ``min-w-0`` so it
-    can shrink within the account row, and the mono ``sub`` label needs
-    ``min-w-0 truncate`` so it ellipsises (its ``max-w-[7.5rem]`` cap alone
+    can shrink within the account row, and the name label
+    (``data-field="user-label"``) needs ``min-w-0 truncate`` so it
+    ellipsises (its ``max-w-[7.5rem]`` cap alone
     sets a flex min-width floor that would keep the row over-wide). This is
     what makes the chip -- not the bell -- absorb the width deficit.
     """
@@ -782,16 +785,16 @@ def test_operator_chip_wrapper_and_label_allow_truncation() -> None:
         r'<div\b[^>]*class="[^"]*\bmin-w-0\b[^"]*"[^>]*x-on:click\.outside="userMenuOpen',
         source,
     ), "user-menu wrapper div must carry min-w-0 so the chip can shrink in the row"
-    # The mono sub label carries both min-w-0 and truncate on the same element.
+    # The name label carries both min-w-0 and truncate on the same element.
     labels_with_truncate = [
         tag
         for tag in re.findall(r"<span\b[^>]*>", source)
-        if "truncate" in tag and "font-mono" in tag and "max-w-[7.5rem]" in tag
+        if 'data-field="user-label"' in tag and "truncate" in tag and "max-w-[7.5rem]" in tag
     ]
-    assert labels_with_truncate, "operator-sub mono label (truncate + max-w-[7.5rem]) not found"
+    assert labels_with_truncate, "user-menu name label (truncate + max-w-[7.5rem]) not found"
     for tag in labels_with_truncate:
         assert "min-w-0" in tag, (
-            "the operator-sub label must carry min-w-0 alongside truncate so its "
+            "the user-menu name label must carry min-w-0 alongside truncate so its "
             f"ellipsis engages when the chip shrinks; tag: {tag!r}"
         )
 
@@ -812,9 +815,9 @@ def test_kb_detail_code_block_is_theme_scoped(ui_env: Environment) -> None:
     """The ``/ui/kb/<slug>`` detail page themes code blocks for DaisyUI 5 (#2452).
 
     Regression guard for the dead-variable bug: the code-block ``<style>``
-    block must (a) carry both a default/dark-scoped ``.kb-code`` pygments
-    rule set AND a ``[data-theme="meho-light"]``-scoped override so token
-    colours follow the active theme, (b) pin the surface background to the
+    block must (a) carry a light ``.kb-code`` pygments rule set AND a dark
+    set scoped to ``evoila-dark`` / dark ``evoila-system`` so token colours
+    follow the active theme, (b) pin the surface background to the
     live ``var(--color-base-200)`` token, and (c) contain none of the dead
     DaisyUI 4 ``--b2`` / ``--wa`` variables that forced a light background
     (and dropped the query-term highlight) in both themes.
@@ -838,19 +841,21 @@ def test_kb_detail_code_block_is_theme_scoped(ui_env: Environment) -> None:
         code_css=pygments_css(),
         source_path=None,
         body_hash=None,
+        header_rows=[],
     )
 
     match = re.search(r"<style>.*?</style>", html, re.S)
     assert match is not None, "kb/detail.html rendered no inline <style> block"
     style_block = match.group(0)
 
-    # (a) both theme scopes present in the pygments token rules.
-    assert re.search(r"(?m)^\.kb-code \.\w", style_block), (
-        "default/dark-scoped .kb-code pygments rule set missing"
-    )
-    assert '[data-theme="meho-light"] .kb-code .' in style_block, (
-        "light-theme-scoped .kb-code pygments rule set missing"
-    )
+    # (a) a light token set on .kb-code, and a dark one scoped like the
+    #     brand's dark values (evoila-dark, and evoila-system inside the
+    #     dark media query). With only the light set, function names were
+    #     deep blue on the dark block. Colours: tests/test_ui_code_theme.py.
+    assert re.search(r"(?m)^\.kb-code \.\w", style_block), ".kb-code pygments rule set missing"
+    assert '[data-theme="evoila-dark"] .kb-code .nf' in style_block
+    assert '[data-theme="evoila-system"] .kb-code .nf' in style_block
+    assert "@media (prefers-color-scheme: dark)" in style_block
 
     # (b) surface background follows the active theme via a live token.
     assert "background: var(--color-base-200)" in style_block
@@ -889,24 +894,62 @@ def test_alert_ghost_outline_badges_have_readable_contrast() -> None:
     assert "background-color: var(--color-base-200)" in body
 
 
+def _usage_report_stub() -> SimpleNamespace:
+    """The shape ``retrieval/_usage_results.html`` reads off ``report``.
+
+    ``buckets`` is non-empty so the per-day table renders, which is where the
+    ghost+outline badge lives.
+    """
+    return SimpleNamespace(
+        total_searches=7,
+        rest_excluded=True,
+        counted_surfaces=("mcp:search_knowledge",),
+        since=datetime(2026, 11, 1, tzinfo=UTC),
+        until=datetime(2026, 11, 23, tzinfo=UTC),
+        buckets=(
+            SimpleNamespace(
+                date=date(2026, 11, 23),
+                surface="mcp:ask",
+                search_count=2,
+                distinct_operators=1,
+                action_conversion_pct=50.0,
+            ),
+        ),
+    )
+
+
 @pytest.mark.parametrize(
     "partial",
-    ["_retire_results.html", "_usage_results.html"],
+    ["_usage_results.html"],
 )
-def test_retrieval_honesty_gap_badges_sit_inside_alert(partial: str) -> None:
-    """The honesty-gap ``mcp:*`` badges sit inside ``.alert`` so #2460's rule targets them.
+def test_retrieval_usage_partial_still_emits_the_ghost_outline_combo(partial: str) -> None:
+    """The usage partial still renders ``badge-ghost`` and ``badge-outline`` together.
 
-    Both retrieval partials render the counted-surface labels as
-    ``badge badge-ghost badge-outline`` spans inside the ``.alert.alert-info``
-    honesty-gap banner. The contrast fix lives in styles.css and is scoped to
-    ``.alert``; guard that these partials keep the combo inside the alert so
-    the rule keeps matching (a move onto a plain card would silently escape it).
+    That pair is what the unlayered ``.alert .badge-ghost.badge-outline`` rule
+    checked above targets, so the markup has to keep producing it. It comes
+    from the shared ``badge(variant="quiet-outline")`` macro now, so this is
+    checked on the *rendered* partial: the literal class string is no longer in
+    the template source, while the classes it emits are unchanged.
+
+    **This no longer claims the combo sits inside the alert, because here it
+    does not.** The badges inside the ``.alert.alert-info`` banner are
+    ``badge-neutral`` deliberately -- the template says why (#169): a ghost
+    badge inherits the alert's surface colour and reads as near-invisible on
+    the teal banner. The ghost+outline pair lives in the per-day bucket table
+    below it, and the two hardly ever co-render: the banner is gated on
+    ``report.total_searches == 0`` and the table on a non-empty
+    ``report.buckets``.
+
+    The earlier version compared ``str.find`` offsets in the template source,
+    so "appears later in the file" stood in for "nested inside" and the claim
+    never had to hold. Whether the #2460 rule still has a target inside an
+    alert somewhere is a separate question from whether this partial emits the
+    pair, and belongs to the owners of that rule.
     """
-    source = (templates_dir() / "retrieval" / partial).read_text(encoding="utf-8")
-    alert_at = source.find("alert alert-info")
-    badge_at = source.find("badge badge-ghost badge-outline")
-    assert alert_at != -1, f"{partial}: expected an .alert.alert-info banner"
-    assert badge_at != -1, f"{partial}: expected the honesty-gap badge combo"
-    assert badge_at > alert_at, (
-        f"{partial}: honesty-gap badge combo must sit inside the alert banner"
+    env = get_jinja_env()
+    rendered = env.get_template(f"retrieval/{partial}").render(report=_usage_report_stub())
+    combo = re.search(r'class="[^"]*\bbadge-ghost\b[^"]*\bbadge-outline\b[^"]*"', rendered)
+    assert combo is not None, (
+        f"{partial}: nothing renders badge-ghost and badge-outline together, so the "
+        f".alert .badge-ghost.badge-outline rule in styles.css has no target"
     )

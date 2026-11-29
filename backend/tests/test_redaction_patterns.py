@@ -33,6 +33,7 @@ from meho_backplane.redaction.patterns import (
     get_pattern,
 )
 from meho_backplane.redaction.policy import RedactionPolicy, RedactionRule
+from meho_backplane.redaction.resolver import get_default_policy
 
 # The full named-pattern catalogue called out in the task body. The
 # test below uses this list as the source of truth -- if a pattern is
@@ -43,6 +44,7 @@ _EXPECTED_NAMES = {
     "bearer_token",
     "jwt",
     "api_key",
+    "vendor_token",
     "kubeconfig",
     "pem_private_key",
     "password_hash",
@@ -67,13 +69,14 @@ _AUTH_HEADER_FIXTURE = "Authorization: Bearer " + _JWT_FIXTURE_POS
 _CLIENT_SECRET_FIXTURE_POS = "client_secret" + " = " + "ABCDEFGHIJKL" + "12345"
 # New label fixtures for the Task #94 extension. Assembled from fragments
 # for the same gitleaks-avoidance reason as the fixtures above.
+_VENDOR_TOKEN_FIXTURE_POS = "gh" + "p_" + "a1B2c3D4e5" * 4
 _TOKEN_FIXTURE_POS = "token" + ": " + "ghp_abcdefgh" + "1234"
 _REFRESH_TOKEN_FIXTURE_POS = "refresh_token" + ": " + "rt_abcdefgh" + "1234"
 _AUTH_TOKEN_FIXTURE_POS = "auth_token" + ": " + "at_abcdefgh" + "1234"
 _SESSION_TOKEN_FIXTURE_POS = "session_token" + ": " + "st_abcdefgh" + "1234"
 _SECRET_ID_FIXTURE_POS = "secret_id" + ": " + "11111111-2222" + "-3333-aaaa"
 _PRIVATE_KEY_FIXTURE_POS = "private_key" + ": " + "MIIEvQIBADA" + "NBgkq"
-# Punctuated-value fixtures (meho-internal hardening): values carrying
+# Punctuated-value fixtures (redaction hardening): values carrying
 # bytes outside the pre-widening restrictive class must be captured to
 # their natural delimiter (whitespace / closing quote / end of blob)
 # and redacted whole. Assembled from fragments for the same
@@ -697,6 +700,13 @@ def test_get_pattern_unknown_raises() -> None:
             'password="[REDACTED:param_name]madeup-value"',
             True,
         ),
+        # api_key: ``bindpw`` / ``rootpw`` as the first word of a line, value after a space
+        ("api_key", "bindpw made-up-bind-value", True),
+        ("api_key", "uri ldap://ldap.test\n  ROOTPW {SSHA}made-up-hash\n", True),
+        ("api_key", "\tBindPW made up value with spaces", True),
+        ("api_key", "# set bindpw to the bind password", False),
+        ("api_key", "the bindpw setting holds the bind password", False),
+        ("api_key", "bindpw [REDACTED:api_key]", False),
         # kubeconfig: requires the apiVersion + kind preamble
         (
             "kubeconfig",
@@ -753,6 +763,9 @@ def test_get_pattern_unknown_raises() -> None:
         ("ceph_key", "ssl_certificate_key = /etc/ssl/private/server.pem", False),
         ("ceph_key", "key = AQshort==", False),
         ("ceph_key", "key = " + _CEPH_KEY_VALUE_FIXTURE[2:], False),
+        # vendor_token: a clear vendor prefix, alone or in a sentence
+        ("vendor_token", "deployed with " + _VENDOR_TOKEN_FIXTURE_POS + " yesterday", True),
+        ("vendor_token", "commit " + "0123456789abcdef" * 4 + " is the checksum", False),
         # ipv4: dotted quad with valid 0-255 octets
         (
             "ipv4",
@@ -855,6 +868,8 @@ _PATTERN_TEST_ROWS: list[tuple[str, str, bool]] = [
     ("api_key", _SECRET_ID_FIXTURE_POS, True),
     ("api_key", _PRIVATE_KEY_FIXTURE_POS, True),
     ("api_key", "the token machine is broken", False),
+    ("vendor_token", _VENDOR_TOKEN_FIXTURE_POS, True),
+    ("vendor_token", "ghp_short and xoxb- are only prefixes", False),
     ("kubeconfig", "apiVersion: v1\nkind: Config\n", True),
     ("kubeconfig", "apiVersion: v1\nkind: Pod\n", False),
     ("pem_private_key", _PEM_PRIVATE_KEY_FIXTURE_POS, True),
@@ -878,8 +893,51 @@ _PATTERN_TEST_ROWS: list[tuple[str, str, bool]] = [
 ]
 
 
+def _top_level_branches(pattern: str) -> list[str]:
+    """Split the outer ``(?:...)`` group of *pattern* at its own ``|`` signs."""
+    branches: list[str] = []
+    current = ""
+    depth = 0
+    in_class = False
+    escaped = False
+    for char in pattern:
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif in_class:
+            in_class = char != "]"
+        elif char == "[":
+            in_class = True
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "|" and depth == 1:
+            branches.append(current)
+            current = ""
+            continue
+        current += char
+    branches.append(current)
+    return branches
+
+
+def test_the_chat_token_branches_read_a_bounded_text() -> None:
+    pattern = get_pattern("vendor_token")
+    assert isinstance(pattern, re.Pattern)
+    chat = [b for b in _top_level_branches(pattern.pattern) if "xox" in b]
+    assert len(chat) == 2
+    for branch in chat:
+        after_prefix = branch[branch.index("xox") :]
+        assert "*" not in after_prefix
+        assert "+" not in after_prefix
+        assert re.search(r"\{\d*,\}", after_prefix) is None
+        assert "(?=" not in after_prefix
+        assert "(?!" not in after_prefix
+
+
 # ---------------------------------------------------------------------------
-# Full-value capture through the engine (meho-internal hardening)
+# Full-value capture through the engine (redaction hardening)
 # ---------------------------------------------------------------------------
 #
 # ``test_pattern_matches_or_not`` only proves *a* match occurs; these
@@ -957,6 +1015,53 @@ def test_placeholder_look_alike_is_redacted_whole(sample: str) -> None:
     assert redacted.endswith(" during login")
 
 
+_PROMPT_OUTPUT = (
+    "Enter SYS user password:\n"
+    "*************************\n"
+    "Enter SYSTEM user password:\n"
+    "*************\n"
+    "Done.\n"
+)
+
+
+def test_mask_only_value_keeps_the_prompt_lines() -> None:
+    result = redact(_PROMPT_OUTPUT, _API_KEY_ONLY_POLICY)
+    assert result.redacted == _PROMPT_OUTPUT
+    assert not result.manifest
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        pytest.param(
+            "password: \u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022", id="bullets"
+        ),
+        pytest.param("password='**********'", id="quoted"),
+        pytest.param("password=**********", id="same-line"),
+    ],
+)
+def test_other_mask_forms_are_kept(sample: str) -> None:
+    result = redact(sample, _API_KEY_ONLY_POLICY)
+    assert result.redacted == sample
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        pytest.param("password: hunter2-made-up", id="real-value"),
+        pytest.param("password:\nhunter2-made-up", id="real-value-next-line"),
+        pytest.param("password: ********madeup1", id="masks-then-value"),
+        pytest.param("password: madeup1********", id="value-then-masks"),
+    ],
+)
+def test_real_value_after_label_is_still_redacted(sample: str) -> None:
+    result = redact("Enter " + sample + " end", _API_KEY_ONLY_POLICY)
+    redacted = result.redacted
+    assert isinstance(redacted, str)
+    assert "madeup" not in redacted and "hunter2" not in redacted
+    assert "[REDACTED:api_key]" in redacted
+
+
 def test_complete_placeholder_keeps_its_label() -> None:
     payload = "password=[REDACTED:param_name] token='[REDACTED:presidio:PERSON]' end"
     result = redact(payload, _API_KEY_ONLY_POLICY)
@@ -1031,3 +1136,22 @@ def test_packaged_policies_hide_a_labelled_private_key_whole(resource: str) -> N
     text = "private_key: " + _PEM_PRIVATE_KEY_FIXTURE_POS + "\ntail"
     result = redact(text, policy)
     assert result.redacted == "private_key: [REDACTED:pem_private_key]\ntail"
+
+
+@pytest.mark.parametrize("label", ["bindpw", "rootpw", "  BINDPW", "\trootpw"])
+def test_api_key_hides_the_rest_of_a_bind_password_line(label: str) -> None:
+    value = "made-up value " + "7Qx"
+    text = f"base dc=example,dc=test\n{label} {value}\nbinddn cn=reader # bindpw is above\n"
+    redacted = redact(text, get_default_policy()).redacted
+    assert value not in redacted
+    assert "7Qx" not in redacted
+    assert "base dc=example,dc=test\n" in redacted
+    assert "binddn cn=reader # bindpw is above\n" in redacted
+    # The hiding is stable: a second pass changes nothing.
+    assert redact(redacted, get_default_policy()).redacted == redacted
+
+
+def test_api_key_hides_a_long_root_password_line_to_its_end() -> None:
+    text = "rootpw " + "x" * 4096 + "TAIL\nnext line\n"
+    redacted = redact(text, get_default_policy()).redacted
+    assert redacted == "[REDACTED:api_key]\nnext line\n"

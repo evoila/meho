@@ -45,7 +45,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.gateway import repository
 from meho_backplane.gateway.queue import GATEWAY_LONGPOLL_MAX_WAIT_SECONDS
 from meho_backplane.settings import get_settings
-from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
+from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.routes.runners.views import project_runner_to_row
 from meho_backplane.ui.templating import get_templates
 
@@ -58,7 +58,7 @@ _LIST_LIMIT = 200
 
 #: Module-level ``Depends`` closure -- ruff B008 idiom (no function calls in
 #: default argument positions), matching the checks / scheduler routes.
-_require_session_dep = Depends(require_ui_session)
+_require_operator_dep = Depends(require_ui_operator)
 
 
 def _is_htmx_request(request: Request) -> bool:
@@ -89,14 +89,26 @@ async def _render(request: Request, *, session_ctx: UISessionContext) -> HTMLRes
     principals = await RunnerPrincipalService().list_(
         tenant_id, include_revoked=True, limit=_LIST_LIMIT
     )
+    # MEHO keeps the set-aside count only with runner checks on, so the
+    # column shows only then.
+    show_set_aside = get_settings().runner_checks_enabled
+    set_aside_map: dict[str, tuple[int, datetime | None]] = {}
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
         stale_map = await repository.get_stale_markers(session, tenant_id=tenant_id)
-    rows = [project_runner_to_row(p, stale_at=stale_map.get(p.name)) for p in principals]
+        if show_set_aside:
+            set_aside_map = await repository.get_set_aside_markers(session, tenant_id=tenant_id)
+    rows = [
+        project_runner_to_row(
+            p, stale_at=stale_map.get(p.name), set_aside=set_aside_map.get(p.name, (0, None))
+        )
+        for p in principals
+    ]
     context: dict[str, object] = {
         "page_title": "Runners",
         "active_surface": "runners",
         "rows": rows,
+        "show_set_aside": show_set_aside,
         "stale_threshold_seconds": _stale_threshold_seconds(),
         # Shared "now" so the relative-time macro stays consistent across
         # rows within one render.
@@ -118,7 +130,7 @@ def build_list_router() -> APIRouter:
 
     async def _handler(
         request: Request,
-        session_ctx: UISessionContext = _require_session_dep,
+        session_ctx: UISessionContext = _require_operator_dep,
     ) -> HTMLResponse:
         """Serve ``GET /ui/runners``. See module docstring for the contract."""
         return await _render(request, session_ctx=session_ctx)

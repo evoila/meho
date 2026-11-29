@@ -54,6 +54,19 @@ func newShowCmd() *cobra.Command {
 			"either the audit_id doesn't exist or it belongs to another " +
 			"tenant — the route deliberately conflates the two so " +
 			"existence is never leaked across tenant boundaries.",
+		Annotations: map[string]string{
+			"docs-reference-note": "The summary prints `secret_read_as` when the row has it. " +
+				"It is the id of the login that the secret store accepted when the secret " +
+				"this call used was read. That read can be in this call, or in an earlier " +
+				"call when the call used a login MEHO kept in memory. So a value does not " +
+				"prove that this call read the store again. It can also be one of three " +
+				"fixed texts: `meho` (the store saw MEHO's own identity), `check-runner` " +
+				"(the check runner read it, and its login has no id), or " +
+				"`kept-login:reader-unknown` (the call used a login MEHO kept in memory, " +
+				"and it is not known whose login read it). The line is missing when no " +
+				"login read a secret for this call. The backplane sends the field " +
+				"only while the switch `AUDIT_SECRET_READ_AS` is on (off by default).",
+		},
 		Args:          cobra.ExactArgs(1),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -126,7 +139,7 @@ func runShow(cmd *cobra.Command, opts showOptions) error {
 	}
 	if entry == nil {
 		return output.RenderError(cmd.ErrOrStderr(),
-			output.Unexpected("backplane returned 200 OK but no JSON body decoded against AuditEntry"),
+			output.Unexpected("backplane returned 200 OK but no JSON body decoded against AuditEntryDetail"),
 			opts.JSONOut,
 		)
 	}
@@ -137,13 +150,13 @@ func runShow(cmd *cobra.Command, opts showOptions) error {
 // getEntry drives the typed-client `ShowApiV1AuditShowAuditIdGet`
 // endpoint with a one-shot 401-retry (mirrors `postQuery`). Returns
 // the raw body bytes (for --json verbatim passthrough) plus the
-// decoded `*api.AuditEntry` (for the key-value summary), or an
+// decoded `*api.AuditEntryDetail` (for the key-value summary), or an
 // `*httpResponseError` for a non-2xx status.
 func getEntry(
 	ctx context.Context,
 	client *api.AuthedClient,
 	auditID openapi_types.UUID,
-) ([]byte, *api.AuditEntry, error) {
+) ([]byte, *api.AuditEntryDetail, error) {
 	resp, err := client.ShowApiV1AuditShowAuditIdGetWithResponse(ctx, auditID, nil)
 	if err != nil {
 		return nil, nil, err
@@ -165,34 +178,81 @@ func getEntry(
 
 // printEntrySummary renders the full audit row as a stable
 // key-value summary. Optional fields are shown as "-" when null so
-// the layout stays grep-able and predictable across rows.
-func printEntrySummary(w io.Writer, e *api.AuditEntry) {
-	fmt.Fprintf(w, "%-18s %s\n", "id:", e.Id.String())
-	fmt.Fprintf(w, "%-18s %s\n", "ts:", formatTS(e.Ts))
-	fmt.Fprintf(w, "%-18s %s\n", "tenant_id:", strOrDash(uuidDeref(e.TenantId)))
-	fmt.Fprintf(w, "%-18s %s\n", "tenant_name:", strOrDash(strDeref(e.TenantName)))
-	fmt.Fprintf(w, "%-18s %s\n", "principal_sub:", e.PrincipalSub)
-	fmt.Fprintf(w, "%-18s %s\n", "principal_name:", strOrDash(strDeref(e.PrincipalName)))
-	fmt.Fprintf(w, "%-18s %s\n", "actor_sub:", strOrDash(strDeref(e.ActorSub)))
-	fmt.Fprintf(w, "%-18s %s\n", "actor_name:", strOrDash(strDeref(e.ActorName)))
-	fmt.Fprintf(w, "%-18s %s\n", "target_id:", strOrDash(uuidDeref(e.TargetId)))
-	fmt.Fprintf(w, "%-18s %s\n", "target_name:", strOrDash(strDeref(e.TargetName)))
-	fmt.Fprintf(w, "%-18s %s\n", "method:", e.Method)
-	fmt.Fprintf(w, "%-18s %s\n", "path:", e.Path)
-	fmt.Fprintf(w, "%-18s %d\n", "status_code:", e.StatusCode)
-	fmt.Fprintf(w, "%-18s %s\n", "request_id:", strOrDash(uuidDeref(e.RequestId)))
-	fmt.Fprintf(w, "%-18s %s\n", "duration_ms:", strOrDash(strDeref(e.DurationMs)))
-	fmt.Fprintf(w, "%-18s %s\n", "op_id:", e.OpId)
-	fmt.Fprintf(w, "%-18s %s\n", "op_class:", e.OpClass)
-	fmt.Fprintf(w, "%-18s %s\n", "result_status:", e.ResultStatus)
-	fmt.Fprintf(w, "%-18s %s\n", "parent_audit_id:", strOrDash(uuidDeref(e.ParentAuditId)))
-	fmt.Fprintf(w, "%-18s %s\n", "agent_session_id:", strOrDash(uuidDeref(e.AgentSessionId)))
-	fmt.Fprintf(w, "%-18s %s\n", "broadcast_event_id:", strOrDash(uuidDeref(e.BroadcastEventId)))
-	if len(e.Payload) > 0 {
-		fmt.Fprintf(w, "%-18s %s\n", "payload:", formatPayload(e.Payload))
-	} else {
-		fmt.Fprintf(w, "%-18s -\n", "payload:")
+// the layout stays grep-able and predictable across rows. Every value
+// is server text, so it goes through output.SafeText: a control code
+// in a stored request path shows as a visible escape and cannot move
+// the cursor or write a line of its own.
+func printEntrySummary(w io.Writer, e *api.AuditEntryDetail) {
+	field := func(label, value string) {
+		fmt.Fprintf(w, "%-18s %s\n", label, output.SafeText(value))
 	}
+	field("id:", e.Id.String())
+	field("ts:", formatTS(e.Ts))
+	field("tenant_id:", strOrDash(uuidDeref(e.TenantId)))
+	field("tenant_name:", strOrDash(strDeref(e.TenantName)))
+	field("principal_sub:", e.PrincipalSub)
+	field("principal_name:", strOrDash(strDeref(e.PrincipalName)))
+	// MEHO writes the client block only with AUDIT_CLIENT_IDENTITY on, so
+	// the line is left out when there is nothing to show.
+	if via := viaLabel(e.Payload); via != "" {
+		field("via:", via)
+	}
+	field("actor_sub:", strOrDash(strDeref(e.ActorSub)))
+	field("actor_name:", strOrDash(strDeref(e.ActorName)))
+	// MEHO sends the field only with AUDIT_SECRET_READ_AS on, and it is empty
+	// when no login read a secret for the call, so the line is left out then.
+	if login := strDeref(e.SecretReadAs); login != "" {
+		field("secret_read_as:", login)
+	}
+	field("target_id:", strOrDash(uuidDeref(e.TargetId)))
+	field("target_name:", strOrDash(strDeref(e.TargetName)))
+	field("method:", e.Method)
+	field("path:", e.Path)
+	field("status_code:", fmt.Sprintf("%d", e.StatusCode))
+	field("request_id:", strOrDash(uuidDeref(e.RequestId)))
+	field("duration_ms:", strOrDash(strDeref(e.DurationMs)))
+	field("op_id:", e.OpId)
+	field("op_class:", e.OpClass)
+	field("result_status:", e.ResultStatus)
+	field("policy_decision:", strOrDash(strDeref(e.PolicyDecision)))
+	// The rule that matched the call (#6044). "(shadow)" at the end means
+	// the policy evaluator only watched: today's checks decided.
+	field("policy_rule:", strOrDash(strDeref(e.PolicyRule)))
+	if e.PolicyVersion != nil {
+		field("policy_version:", fmt.Sprintf("%d", *e.PolicyVersion))
+	}
+	field("parent_audit_id:", strOrDash(uuidDeref(e.ParentAuditId)))
+	field("agent_session_id:", strOrDash(uuidDeref(e.AgentSessionId)))
+	// The stored agent session of the row. MEHO fills it only for a person
+	// who may read sessions, so the line is left out when it is empty.
+	if id := strDeref(e.StoredSessionId); id != "" {
+		field("stored_session:", id+" (meho sessions show "+id+")")
+	}
+	field("broadcast_event_id:", strOrDash(uuidDeref(e.BroadcastEventId)))
+	if len(e.Payload) > 0 {
+		field("payload:", formatPayload(e.Payload))
+	} else {
+		field("payload:", "-")
+	}
+}
+
+// viaLabel renders the login client and channel of a row as
+// "<client> (<channel>)", from the payload's "client" block. MEHO writes
+// the block only when AUDIT_CLIENT_IDENTITY is on, so older rows have
+// none and get "", and the summary prints no "via:" line for them.
+func viaLabel(payload map[string]any) string {
+	block, ok := payload["client"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	client, _ := block["azp"].(string)
+	if client == "" {
+		client = "unknown client"
+	}
+	if channel, _ := block["channel"].(string); channel != "" {
+		return fmt.Sprintf("%s (%s)", client, channel)
+	}
+	return client
 }
 
 // strOrDash returns "-" when s is empty, otherwise s. Used by the

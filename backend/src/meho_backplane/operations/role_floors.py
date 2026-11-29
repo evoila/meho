@@ -20,9 +20,20 @@ there as well:
   approvals surface or by the agent itself, runs a call that a person
   with the role approved. The approve-and-run path (``dispatcher.py``)
   checks the reviewer who runs it from an approvals surface once more.
-  The requester's own run of the approved call is not checked again:
-  the agent's resume, a hosted agent run, and a re-run of a failed call
-  by the requester, also a service login with a lower role.
+  A re-run of a failed call by the requester checks the caller's role
+  from the caller's token now
+  (:mod:`~meho_backplane.operations.approved_run_rights`).
+
+A caller with the Reader role (``read_only``) cannot ask for a change at
+all (:func:`reader_change_denial`). This holds for every kind of login in
+a new call, and in a re-run of an approved request by the requester
+(``POST /api/v1/approvals/{id}/rerun``), checked with the role in the
+caller's token at the re-run. The REST, MCP and console doors give the
+same code and sentence (:func:`reader_change_refusal`). A multi-step
+operation that registers a step list is a change, so an agent of a Reader
+is refused before the call waits for approval or anything is stored. In
+a run after an approval, a step that asks for a change is refused when
+the Reader's agent asked for the run (:func:`requester_change_denial`).
 
 The floor applies to people. An agent login parks or is refused by the
 policy gate as before, and a service login parks or runs under a grant a
@@ -32,16 +43,59 @@ A connector module registers the floor at import time, next to the
 handler (the same shape as ``register_params_check`` and the preview
 builders). The floor is in memory; it is not a column of the operation
 row.
+
+An operation can also register a requester check
+(:func:`register_requester_check`): who may ask for a call with these
+params at all, for example only a person. The policy gate runs it first,
+for every kind of login, so a refused call is denied before an approval
+request or its preview is built.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Final
+
 from meho_backplane.auth.operator import TenantRole
 
-__all__ = ["register_role_floor", "role_floor_denial", "role_floor_for"]
+if TYPE_CHECKING:
+    from meho_backplane.auth.operator import Operator
+    from meho_backplane.db.models import EndpointDescriptor
+
+__all__ = [
+    "READER_CHANGE_CODE",
+    "READER_CHANGE_SENTENCE",
+    "RequesterCheck",
+    "asks_for_change",
+    "has_requester_check",
+    "reader_change_denial",
+    "reader_change_refusal",
+    "register_requester_check",
+    "register_role_floor",
+    "requester_change_denial",
+    "requester_check_denial",
+    "role_floor_denial",
+    "role_floor_for",
+]
+
+#: The code of the answer to a Reader who asks for a change. REST sends
+#: the same code for every role refusal.
+READER_CHANGE_CODE: Final[str] = "insufficient_role"
+
+#: The sentence next to :data:`READER_CHANGE_CODE`, the same on every way in.
+READER_CHANGE_SENTENCE: Final[str] = (
+    "You have the Reader role. A Reader cannot ask for changes, so MEHO did not "
+    "store or run this call. Ask an admin for a role that may make this change."
+)
+
+#: Why the caller may not ask for a call with these params, or ``None``.
+RequesterCheck = Callable[["Operator", dict[str, Any]], str | None]
 
 #: op_id -> the lowest role a person needs. Absent means no floor.
 _FLOORS: dict[str, TenantRole] = {}
+
+#: op_id -> who may ask for a call of it. Absent means no check.
+_REQUESTER_CHECKS: dict[str, RequesterCheck] = {}
 
 #: The role ladder, lowest first. The same order as ``auth/rbac.py``
 #: (REST) and ``mcp/registry.py`` (MCP); those modules are not imported
@@ -73,3 +127,109 @@ def role_floor_denial(op_id: str, role: TenantRole) -> str | None:
     if floor is None or _ROLE_ORDER.index(role) >= _ROLE_ORDER.index(floor):
         return None
     return f"{op_id} needs the {floor.value} role; your role is {role.value}"
+
+
+def register_requester_check(op_id: str, check: RequesterCheck) -> None:
+    """Record *check*: who may ask for a call of *op_id* with given params."""
+    _REQUESTER_CHECKS[op_id] = check
+
+
+def has_requester_check(op_id: str) -> bool:
+    """True when a check of who may ask is registered for *op_id*."""
+    return op_id in _REQUESTER_CHECKS
+
+
+def requester_check_denial(op_id: str, operator: Operator, params: dict[str, Any]) -> str | None:
+    """Why *operator* may not ask for this call of *op_id*, or ``None`` when it may."""
+    check = _REQUESTER_CHECKS.get(op_id)
+    return None if check is None else check(operator, params)
+
+
+def reader_change_refusal(role: TenantRole, *, is_change: bool) -> str | None:
+    """The sentence for a Reader who asks for a change, or ``None``.
+
+    *is_change* says whether the call asks for a change. The doors pass
+    what they know: the HTTP method of a REST or console route, the class
+    of an MCP tool. The policy gate passes :func:`asks_for_change`.
+    """
+    if role is TenantRole.READ_ONLY and is_change:
+        return READER_CHANGE_SENTENCE
+    return None
+
+
+def asks_for_change(descriptor: EndpointDescriptor, params: dict[str, Any] | None) -> bool:
+    """True when a call of *descriptor* would not run at once as a plain read.
+
+    That is a call at any risk level above ``safe`` (a write, a delete, a
+    multi-step operation that changes something), an operation that always
+    waits for approval, a write (class ``write``, or marked by its connector
+    as a safe write), a credential write or mint, a change of rights, and a
+    multi-step operation that registers a step list
+    (:func:`~meho_backplane.operations.governed_subops.register_governed_subops`).
+    A multi-step operation with no step list counts by its own class.
+
+    A ``safe`` read is not a change. A credential read is raised to at least
+    ``caution`` when the operation is looked up, so it counts as a change,
+    unless its connector marks it as a read whose answer holds no secret
+    value.
+    """
+    from meho_backplane.broadcast.events import resolve_op_class
+    from meho_backplane.op_classes import is_credential_capable, is_safe_write
+    from meho_backplane.operations.governed_subops import governed_subops_for
+    from meho_backplane.operations.grant_approval import is_rights_change_op
+    from meho_backplane.operations.rights_change_console import params_write_credential
+
+    op_id = descriptor.op_id
+    if descriptor.safety_level != "safe" or descriptor.requires_approval:
+        return True
+    if getattr(descriptor, "policy_always_wait", False):
+        return True
+    op_class = resolve_op_class(op_id, getattr(descriptor, "op_class", None))
+    if op_class in _CHANGE_CLASSES or is_safe_write(op_id) or is_credential_capable(op_id):
+        return True
+    if is_rights_change_op(op_id) or params_write_credential(op_id, params):
+        return True
+    return descriptor.source_kind == "composite" and governed_subops_for(op_id) is not None
+
+
+def reader_change_denial(
+    operator: Operator, descriptor: EndpointDescriptor, params: dict[str, Any] | None
+) -> str | None:
+    """The deny reason when a Reader asks for a change, or ``None``.
+
+    The text starts with :data:`READER_CHANGE_CODE`, so the audit row of
+    the refusal names this rule.
+    """
+    if operator.tenant_role is not TenantRole.READ_ONLY:
+        return None
+    sentence = reader_change_refusal(
+        operator.tenant_role, is_change=asks_for_change(descriptor, params)
+    )
+    return None if sentence is None else f"{READER_CHANGE_CODE}: {sentence}"
+
+
+def requester_change_denial(
+    descriptor: EndpointDescriptor, params: dict[str, Any] | None
+) -> str | None:
+    """The deny reason for a step that the Reader who asked may not run, or ``None``.
+
+    Inside a run after a person's approval, a step is checked with the
+    rights of the person who runs it. When an agent asked for the run (an
+    agent login, or a hosted agent run) and the one who asked has the
+    Reader role, a step that asks for a change is refused too. This holds
+    for a multi-step operation whose steps MEHO could not read before the
+    run started.
+    """
+    from meho_backplane.operations.composite import runs_after_approval
+    from meho_backplane.operations.secondary_target_policy import approved_agent_requester
+
+    if not runs_after_approval():
+        return None
+    requester = approved_agent_requester()
+    if requester is None or requester[0] is None:
+        return None
+    return reader_change_denial(requester[0], descriptor, params)
+
+
+#: The op classes that change something (a read is not one).
+_CHANGE_CLASSES: Final[frozenset[str]] = frozenset({"write", "credential_write", "credential_mint"})

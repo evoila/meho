@@ -1,6 +1,7 @@
 # The connector kit for connector authors: one module, one version, one check (decision)
 
 **Status:** Agreed on 2026-11-01 by the program owner.
+**Shipped:** kit 1.0 in 0.42.0. Later releases added names (kit 1.1 and 1.2); see the CHANGELOG.
 **Date:** 2026-11-01
 **Issue:** [#5278](https://github.com/evoila/meho/issues/5278) — the connector kit as a documented package for connector authors
 **Initiative:** [#5060](https://github.com/evoila/meho/issues/5060) — a connector built in another repository runs like a built-in one
@@ -14,7 +15,8 @@ and [connector-packages.md](../codebase/connector-packages.md) (the start-up che
   Every other MEHO module is private. It can change in any release, without notice.
   The kit ships only with MEHO's own release files and image, never on a public package index.
 - The kit has **its own version number**, starting at 1.0. The first number goes up
-  when a change can break a package. The second number goes up when a name is added.
+  when a change can break a package. The second number goes up when a name is added,
+  or when a function gets a new input that is given only by name and has a default.
 - A connector package says which kit versions it fits, in the normal Python way:
   `dependencies = ["meho-connector-kit>=1.0,<2"]`. The overlay build (the build that adds
   connector packages to the public MEHO image) refuses a package that does not fit. MEHO
@@ -90,6 +92,7 @@ and `get_broadcast_client` (see "Left out" below), plus `Target`.
 | Answers | `FingerprintResult`, `ProbeResult`, `OperationResult` | `connectors/schemas.py` | The answers of `fingerprint`, `probe` and `execute`. |
 | Answers | `AuthModel` | `connectors/schemas.py` | How a target logs in. |
 | Errors | `ConnectorUpstreamError` | `connectors/base.py` | The vendor answered with an error status. |
+| Errors | `ConnectorOwnMessage` | `connectors/base.py` | Mark an error type whose message the connector wrote itself. For an operation that sends a secret, MEHO then shows that message instead of hiding it. |
 | Errors | `ConnectorAuthError` | `connectors/_shared/vcf_auth.py` | The vendor refused the credential. |
 | Errors | `CredentialsReadError`, `VaultCredentialsReadError` | `connectors/_shared/credential_backend.py`, `connectors/_shared/vault_creds.py` | MEHO could not read the target's secret. |
 | Errors | `VaultClientError` | `auth/vault.py` | MEHO could not log in to Vault for the caller. |
@@ -146,11 +149,31 @@ How a change to the kit is noticed:
    The test also fails when one of MEHO's two kinds of target loses a field of `Target`.
 3. **The command.** `backend/scripts/write_connector_kit_names.py` writes the file again and
    raises the kit version:
-   - the first number, when a name is removed or its inputs change;
+   - the first number, when a name is removed, or when its inputs change in a way that can break
+     a package that was built against the older kit;
    - the second number, when names are only added.
 
    It writes the same version into `backend/connector-kit/pyproject.toml`. The test checks that
    both versions are the same.
+
+   Added by the owner on 26 November 2026:
+
+   - A new input that is given only by name and has a default does not break such a package. It
+     needs only the second number. A package built against the older kit keeps working with no
+     rebuild. "Given only by name" means the input comes after the `*` in the function's inputs:
+     the caller must write its name; it can never be given by its place.
+   - This second-number rule is about functions of the kit that a package calls.
+   - Five cases still need the first number, even with a default, because they can break a
+     package:
+     - a new input that can be given by its place, also when it is added last;
+     - a new input with no default;
+     - a change of the default or the meaning of an input that exists;
+     - a new input given only by name, on a function that already takes any further named inputs
+       (`**`): a name that went into those before now goes to the new input;
+     - the kit starts to pass an input to a method that a package supplies, and an existing
+       package's method does not take it.
+   - The kit's version tools follow this rule once they know it. Tools that do not know it yet
+     ask for the first number for every changed input list.
 4. **The pull request** shows the changed list file, so a person sees the kit change before the
    merge. The kit owner must approve it, through the code owners file (decision 3).
 5. **The release.** A small script in `scripts/release/` compares the list file at the last release

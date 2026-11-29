@@ -11,6 +11,40 @@
       "minimum": 1,
       "description": "Number of backplane replicas. v0.1 is single-replica; HA lands in v0.2."
     },
+    "progressDeadlineSeconds": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Seconds before Kubernetes marks a rollout failed (#5812). Keep it above probes.startup.failureThreshold x probes.startup.periodSeconds."
+    },
+    "updateStrategy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "description": "The Deployment update strategy (#5024). Recreate (the default) stops the old pod before the new one starts.",
+      "properties": {
+        "type": {"type": "string", "enum": ["Recreate", "RollingUpdate"]},
+        "rollingUpdate": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxSurge": {"type": ["integer", "string"]},
+            "maxUnavailable": {"type": ["integer", "string"]}
+          }
+        }
+      },
+      "if": {"properties": {"type": {"const": "Recreate"}}},
+      "then": {"not": {"required": ["rollingUpdate"]}}
+    },
+    "shutdown": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["preStopSleepSeconds", "drainSeconds"],
+      "description": "How the backplane pod stops (#5024). The grace period is preStopSleepSeconds + drainSeconds + 30.",
+      "properties": {
+        "preStopSleepSeconds": {"type": "integer", "minimum": 0, "maximum": 60},
+        "drainSeconds": {"type": "integer", "minimum": 0, "maximum": 3600}
+      }
+    },
     "image": {
       "type": "object",
       "additionalProperties": false,
@@ -358,7 +392,7 @@
         },
         "keycloakCliClientId": {
           "type": "string",
-          "description": "Public OAuth client_id surfaced to `meho login` via `GET /api/v1/auth-config` as `cli_client_id`. The CLI maps this field (NOT `keycloakAudience`) to the device-code `client_id`. Must be a Keycloak public client (no client secret) with the device-grant flow enabled and an audience mapper that injects `keycloakAudience` into the issued access token. Default `\"\"` keeps backwards compatibility with v0.3.1 — the backplane endpoint still returns the field but the CLI surfaces an actionable public-client error rather than silently misusing `keycloakAudience` (which is the confidential resource-server id and is rejected by Keycloak's device-grant endpoint with `401 unauthorized_client`). G0.9.1-T9, RDC dogfood Signal #16, 2026-05-21. See `deploy/values-examples/README.md` for the realm-side recipe."
+          "description": "Public OAuth client_id surfaced to `meho login` via `GET /api/v1/auth-config` as `cli_client_id`. The CLI maps this field (NOT `keycloakAudience`) to the device-code `client_id`. Must be a Keycloak public client (no client secret) with the device-grant flow enabled and an audience mapper that injects `keycloakAudience` into the issued access token. Default `\"\"` keeps backwards compatibility with v0.3.1 — the backplane endpoint still returns the field but the CLI surfaces an actionable public-client error rather than silently misusing `keycloakAudience` (which is the confidential resource-server id and is rejected by Keycloak's device-grant endpoint with `401 unauthorized_client`). See `deploy/values-examples/README.md` for the realm-side recipe."
         },
         "keycloakCliApproveClientId": {
           "type": "string",
@@ -391,7 +425,7 @@
         "retrievalEmbeddingModel": {
           "type": "string",
           "minLength": 1,
-          "description": "fastembed-supported model identifier (G0.4-T2 #259). Default `BAAI/bge-small-en-v1.5` (384-dim, English). Swapping to a model with different output dimensionality requires a re-embed-everything migration because `documents.embedding` is hard-pinned to `vector(384)` by migration 0003."
+          "description": "fastembed-supported model identifier (G0.4-T2 #259). Default `BAAI/bge-small-en-v1.5` (384-dim, English). The vector columns are `vector(384)`, so only a model with 384 dimensions fits. Every model change needs `python -m meho_backplane.retrieval.reembed` (see `docs/codebase/retrieval.md`, \"How to change the embedding model\")."
         },
         "retrievalModelCacheDir": {
           "type": "string",
@@ -418,11 +452,11 @@
         "forwardedAllowIps": {
           "type": "string",
           "minLength": 1,
-          "description": "Comma-separated IPs / CIDRs uvicorn trusts as upstream proxies for `X-Forwarded-Proto` / `X-Forwarded-For` parsing (rendered into the `FORWARDED_ALLOW_IPS` env var; uvicorn reads it natively). Fixes the HTTPS→HTTP redirect downgrade behind a TLS-terminating Ingress (Issue #730, Signal #3, RDC dogfood 2026-05-20). Default `127.0.0.1` matches uvicorn's secure default and fails-closed in-cluster (the Ingress controller's pod IP is never the loopback). Operators MUST override for production with the Ingress controller's pod CIDR (e.g. `10.42.0.0/16` for the RKE2 default). `*` disables the allow-list and is acceptable only for ephemeral CI / single-tenant labs where every connecting peer is the cluster's own proxy. See `docs/cross-repo/reverse-proxy-contract.md`."
+          "description": "Comma-separated IPs / CIDRs uvicorn trusts as upstream proxies for `X-Forwarded-Proto` / `X-Forwarded-For` parsing (rendered into the `FORWARDED_ALLOW_IPS` env var; uvicorn reads it natively). It keeps the `https://` scheme of a TLS-terminating Ingress in the backplane's redirects. Default `127.0.0.1` matches uvicorn's secure default and fails-closed in-cluster (the Ingress controller's pod IP is never the loopback). Operators MUST override it with the ingress controller's own address (a `/32`, or the tightest slice you have subnetted the controller onto). Never use the whole pod network, and never `*`: any workload that can reach the backplane could then forge the client address. See `docs/cross-repo/reverse-proxy-contract.md`."
         },
         "targetSsrfAllowlist": {
           "type": "string",
-          "description": "Target-destination SSRF allowlist exemptions, rendered into the `MEHO_TARGET_SSRF_ALLOWLIST` env var the backplane guard reads per request (`backend/src/meho_backplane/targets/ssrf_guard.py`; v0.20.0, PR #2191). Comma-separated CIDR ranges (`10.0.0.0/8`), bare IPs (`192.168.7.10`), and/or hostname literals (`vcenter.lab.internal`); whitespace around commas is ignored. Default `\"\"` keeps the default-deny guard fully on — deliberately absent from `config.required` and carrying no `minLength` so the empty default validates on every install (copying the adjacent `forwardedAllowIps` `minLength: 1` would break it). MEHO is on-prem, so a deploy that registers appliances on RFC 1918 space MUST allowlist those ranges (e.g. `10.0.0.0/8,192.168.0.0/16`); a scoped opt-in, never a global off-switch. Value shape is validated at the backend — a malformed CIDR fails loudly at runtime naming the offending token. See CHANGELOG v0.20.0 (\"Deployment impact — action likely required\") and `docs/codebase/target-ssrf-guard.md`."
+          "description": "Target-destination SSRF allowlist exemptions, rendered into the `MEHO_TARGET_SSRF_ALLOWLIST` env var the backplane guard reads per request (`backend/src/meho_backplane/targets/ssrf_guard.py`; v0.20.0). Comma-separated CIDR ranges (`10.0.0.0/8`), bare IPs (`192.168.7.10`), and/or hostname literals (`vcenter.lab.internal`); an IP or hostname entry can end in a port (`vcenter.lab.internal:8443`, `192.168.7.10:8443`, `[fd00::5]:8443`) and then admits that host on that port only, while an entry without a port admits every port; whitespace around commas is ignored. Default `\"\"` keeps the default-deny guard fully on — deliberately absent from `config.required` and carrying no `minLength` so the empty default validates on every install (copying the adjacent `forwardedAllowIps` `minLength: 1` would break it). MEHO is on-prem, so a deploy that registers appliances on RFC 1918 space MUST allowlist those ranges (e.g. `10.0.0.0/8,192.168.0.0/16`); a scoped opt-in, never a global off-switch. Value shape is validated at the backend — a malformed CIDR or a port that is not a number from 1 to 65535 fails loudly at runtime naming the offending token. See CHANGELOG v0.20.0 (\"Deployment impact — action likely required\") and `docs/codebase/target-ssrf-guard.md`."
         },
         "ingestJobTimeoutSeconds": {
           "type": "string",
@@ -431,12 +465,12 @@
         },
         "uiKeycloakClientId": {
           "type": "string",
-          "description": "Public `client_id` of the confidential `meho-web` client the operator-console (`/ui/*`) browser BFF login runs its OAuth 2.1 authorization-code grant against (#2594, Goal #336), rendered unconditionally as the `UI_KEYCLOAK_CLIENT_ID` env var. NOT a secret (the confidential `client_secret` + session key are wired via `secretKeyRef` from `uiConsole.secretName`). Default `\"\"` — deliberately absent from `config.required` and carrying no `minLength` so a chassis-only / API-only install validates with the browser console left dark; the console gate (`meho_backplane.features._ui_surface_block`) needs this AND the two `uiConsole` secrets non-empty, so an empty value here keeps `/ui/auth/login` at `503 ui_oauth_not_configured` without touching `/api/*` or the `meho login` CLI. When `uiConsole.enabled: true` the root-level `allOf` requires this non-empty — the console is all-or-nothing. See `docs/cross-repo/keycloak-web-client.md`."
+          "description": "Public `client_id` of the confidential `meho-web` client the operator-console (`/ui/*`) browser BFF login runs its OAuth 2.1 authorization-code grant against (#2594, Goal #336), rendered unconditionally as the `UI_KEYCLOAK_CLIENT_ID` env var. NOT a secret (the confidential `client_secret` + session key are wired via `secretKeyRef` from `uiConsole.secretName`). Default `\"\"` — deliberately absent from `config.required` and carrying no `minLength` so a chassis-only / API-only install validates with the browser console left dark; the console gate (`meho_backplane.features._ui_surface_block`) needs this AND the two `uiConsole` secrets non-empty, so an empty value here keeps `/ui/auth/login` at `503 ui_oauth_not_configured` without touching `/api/*` or the `meho login` CLI. When `uiConsole.enabled: true` with a bring-your-own Keycloak, the root-level `allOf` requires this non-empty — the console is all-or-nothing. With the built-in Keycloak, leave it empty or set `meho-web`. See `docs/cross-repo/keycloak-web-client.md`."
         },
         "approvalAllowSelfApproval": {
           "type": "string",
           "enum": ["true", "false"],
-          "description": "Self-approval audited break-glass switch (#1401, #2669), rendered unconditionally into the `APPROVAL_ALLOW_SELF_APPROVAL` env var (`parse_bool_env` in `backend/src/meho_backplane/settings.py` reads it). Constrained to `\"true\"` / `\"false\"` so a typo fails at install rather than being silently coerced. Default `\"false\"` (fail-closed) enforces the four-eyes rule: the operator who requested a parked `requires_approval` write may not approve their own request (requester != approver). Set `\"true\"` ONLY for a genuine, audited emergency — it lifts the guard posture-wide and re-opens the single-account request+grant hole for every op, so it is NOT the single-operator answer (that is an agent-requester: park the write under a scheduled agent run whose distinct subject clears the gate with no flag). Deliberately absent from `config.required` — the safe default carries every install. Even under break-glass a self-approval is forensically visible: a decision audit row (requester == approver), a WARNING `approval_self_approval_break_glass` log, and `GET /ready` → `features.approval_queue.effective_posture: single_operator_break_glass`. See the operator guide (docs-site \"Do real work → Approvals and break-glass\") and `docs/codebase/approvals.md`."
+          "description": "Self-approval audited break-glass switch, rendered unconditionally into the `APPROVAL_ALLOW_SELF_APPROVAL` env var (`parse_bool_env` in `backend/src/meho_backplane/settings.py` reads it). Constrained to `\"true\"` / `\"false\"` so a typo fails at install rather than being silently coerced. Default `\"false\"` (fail-closed) enforces the four-eyes rule: the operator who requested a parked `requires_approval` write may not approve their own request (requester != approver). Set `\"true\"` ONLY for a genuine, audited emergency — it lifts the guard posture-wide and re-opens the single-account request+grant hole for every op, so it is NOT the single-operator answer (that is the MEHO-Admins group: its members approve their own changes on purpose in the web interface). Deliberately absent from `config.required` — the safe default carries every install. Even under break-glass a self-approval is forensically visible: a decision audit row (requester == approver), a WARNING `approval_self_approval_break_glass` log, and `GET /ready` → `features.approval_queue.effective_posture: single_operator_break_glass`. See the operator guide (docs-site \"Do real work → Approvals and break-glass\") and `docs/codebase/approvals.md`."
         },
         "approvalAllowDelegatedDecision": {
           "type": "string",
@@ -471,6 +505,156 @@
         "approvalOneTimeCodeAcrValues": {
           "type": "string",
           "description": "Comma-separated `acr` values that mean a one-time code step (#3979). Rendered into `APPROVAL_ONE_TIME_CODE_ACR_VALUES`. Empty (default) = off."
+        },
+        "approvalSignInLevel": {
+          "type": "string",
+          "enum": ["off", "observe", "auto", "required"],
+          "description": "Does an approve on the command line or REST need the approval level `meho-approve` (#6281)? Rendered into `APPROVAL_SIGN_IN_LEVEL`. `auto` (default: required unless the approval sign-in check shows the realm does not give the level), `off`, `observe` or `required`."
+        },
+        "teamKnowledgeRecall": {
+          "type": "string",
+          "enum": ["true", "false"],
+          "description": "Show what the team knows without a search: a `team_knowledge` block on `preview_operation` and `call_operation` for a known target, and the caller's newest Memory notes in the MCP start text and in hosted runs. Rendered into `TEAM_KNOWLEDGE_RECALL`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/recall.md`."
+        },
+        "kbSimilarCheck": {
+          "type": "string",
+          "enum": ["true", "false"],
+          "description": "Check a new knowledge entry for similar entries first; when some exist, nothing is written and the writer gets the list. Rendered into `KB_SIMILAR_CHECK`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/kb.md`."
+        },
+        "kbSearchWordHint": {
+          "type": "string",
+          "enum": ["true", "false"],
+          "description": "`search_knowledge` tells the agent to search with a few key words, and its answer has `word_match` (`some` or `none`). Rendered into `KB_SEARCH_WORD_HINT`. Default `\"false\"`: off until a measurement shows it helps. See `docs/codebase/kb.md`."
+        },
+        "kbWikiFilteredSearch": {
+          "type": "string",
+          "enum": ["true", "false"],
+          "description": "A product or version filter on `search_knowledge` can still search the wiki. Rendered into `KB_WIKI_FILTERED_SEARCH`. Default `\"false\"`: off until a measurement shows it helps. See `docs/codebase/kb.md`."
+        },
+        "kbWikiInterleave": {
+          "type": "string",
+          "enum": ["true", "false"],
+          "description": "`search_knowledge` mixes wiki hits into the knowledge hits in turns. Rendered into `KB_WIKI_INTERLEAVE`. Default `\"false\"`: off until a measurement shows it helps. See `docs/codebase/kb.md`."
+        },
+        "fileRefParams": {
+          "type": "string",
+          "enum": ["true", "false"],
+          "description": "Show the operation parameters that wait behind this switch, and accept them. Rendered into `FILE_REF_PARAMS`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/mcp.md`."
+        },
+        "mcpShortToolTexts": {
+          "type": "string",
+          "enum": ["true", "false"],
+          "description": "Send a short text for the biggest tools on the default MCP tool list, and no output schemas. The inputs they accept stay the same. Rendered into `MCP_SHORT_TOOL_TEXTS`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/mcp.md`."
+        },
+        "mcpProfileConnectorLists": {
+          "type": "string",
+          "enum": ["true", "false"],
+          "description": "The profiles of `mcpConnectorProfiles` count: a session at `/mcp?profile=<name>` may use only the connectors of that profile. Rendered into `MCP_PROFILE_CONNECTOR_LISTS`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/mcp.md`."
+        },
+        "mcpConnectorProfiles": {
+          "type": "string",
+          "description": "Extra MCP tool profiles as one JSON object, each with a base tool list and a connector list. Rendered into `MCP_CONNECTOR_PROFILES`. Empty means none; a bad value stops the start. Read only when `mcpProfileConnectorLists` is `\"true\"`. See `docs/codebase/mcp.md`."
+        },
+        "mcpClientPerToolKind": {
+          "type": "string",
+          "enum": ["true", "false"],
+          "description": "Claude Code and Claude Desktop sign in with their own login client (`meho-mcp-code`, `meho-mcp-desktop`). MEHO lists a client only when it finds it in Keycloak, through the admin client. Rendered into `MCP_CLIENT_PER_TOOL_KIND`. Default `\"false\"`: both tools keep the shared `meho-mcp` client. See `docs-site/install/keycloak-realm.md`."
+        },
+        "policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "classification": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "Let each connector, operation group and operation carry a category, labels and an \"always wait\" mark. Rendered into `POLICY_CLASSIFICATION`. While `CUSTOM_POLICY` and `POLICY_CLASSIFICATION` are `\"false\"` (the default), MEHO reads none of it. See `docs/codebase/policy-classification.md`."
+            },
+            "engineShadow": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "Run the policy evaluator next to today's checks, log every difference, and write the rule it matched on audit rows and approval requests. A preview shows the rule and who may approve. It decides nothing. Rendered into `POLICY_ENGINE_SHADOW`. While `CUSTOM_POLICY` and `POLICY_ENGINE_SHADOW` are `\"false\"` (the default), the evaluator does not run. See `docs/codebase/policy-evaluator.md`."
+            },
+            "approverRouting": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "A waiting request stores the login group kinds that may approve it, from the policy file's routing section, and MEHO checks them at the click. The bindings of the tenant's policy file give login groups, matched by full path or group attribute, a group kind and categories. Rendered into `POLICY_APPROVER_ROUTING`. While `CUSTOM_POLICY` and `POLICY_APPROVER_ROUTING` are `\"false\"` (the default), MEHO reads no binding and today's rule decides who may approve. See `docs/codebase/approvals.md` and `docs/codebase/policy-bindings.md`."
+            },
+            "customPolicy": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "The one switch of the custom policy model. When `\"true\"`, the three switches `classification`, `engineShadow` and `approverRouting` count as on; each of them still works alone. Rendered into `CUSTOM_POLICY`. Default `\"false\"`: the three parts follow their own switches. See `docs/codebase/policy.md`."
+            }
+          }
+        },
+        "sessionStore": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Agent session store settings. Each value is rendered into its `SESSION_STORE_*` variable; an empty value renders nothing, so MEHO uses its own default. The store is off until `endpoint`, `bucket` and `credentialsVaultPath` are all set. Limits match `backend/src/meho_backplane/session_store/config.py`. See `docs-site/guides/agent-sessions.md`.",
+          "properties": {
+            "endpoint": {
+              "type": "string",
+              "pattern": "^(|https?://\\S+)$",
+              "description": "URL of the S3-compatible object storage. Rendered into `SESSION_STORE_ENDPOINT`."
+            },
+            "bucket": {
+              "type": "string",
+              "description": "The bucket for the session files. Rendered into `SESSION_STORE_BUCKET`."
+            },
+            "credentialsVaultPath": {
+              "type": "string",
+              "description": "Vault KV-v2 API path (`secret/data/...`) with `access_key_id` and `secret_access_key`. Rendered into `SESSION_STORE_CREDENTIALS_VAULT_PATH`."
+            },
+            "region": {
+              "type": "string",
+              "description": "Region name sent to the store. Rendered into `SESSION_STORE_REGION`. Empty: `us-east-1`."
+            },
+            "retentionDaysDefault": {
+              "type": "string",
+              "pattern": "^(|[1-9][0-9]*)$",
+              "description": "Days a tenant's sessions are kept when the tenant set no period; a whole number of at least 1. Rendered into `SESSION_STORE_RETENTION_DAYS_DEFAULT`. Empty: 90."
+            },
+            "maxUploadBytes": {
+              "type": "string",
+              "pattern": "^(|[1-9][0-9]*)$",
+              "description": "Largest compressed archive in bytes; a whole number of at least 1. Rendered into `SESSION_STORE_MAX_UPLOAD_BYTES`. Empty: 25 MiB."
+            },
+            "maxUnpackedBytes": {
+              "type": "string",
+              "pattern": "^(|[1-9][0-9]*)$",
+              "description": "Largest unpacked archive in bytes; a whole number of at least 1. Rendered into `SESSION_STORE_MAX_UNPACKED_BYTES`. Empty: 256 MiB."
+            },
+            "maxFiles": {
+              "type": "string",
+              "pattern": "^(|[1-9][0-9]*)$",
+              "description": "Most entries (files and folders) in one archive; a whole number of at least 1. Rendered into `SESSION_STORE_MAX_FILES`. Empty: 2000."
+            },
+            "cleanupEnabled": {
+              "type": "string",
+              "enum": ["", "true", "false"],
+              "description": "Run the cleanup job. Rendered into `SESSION_STORE_CLEANUP_ENABLED`. Empty: `true`."
+            },
+            "cleanupIntervalSeconds": {
+              "type": "string",
+              "pattern": "^(|[6-9][0-9]|[1-9][0-9]{2,})$",
+              "description": "Seconds between cleanup runs; a whole number of at least 60. Rendered into `SESSION_STORE_CLEANUP_INTERVAL_SECONDS`. Empty: 3600."
+            }
+          }
+        },
+        "kbSharedTenantIds": {
+          "type": "string",
+          "pattern": "^ *([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12} *(, *[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12} *)*)?$",
+          "description": "Tenants whose knowledge entries marked `shared` every tenant on this instance can read. Comma-separated tenant ids (UUIDs). Rendered into `KB_SHARED_TENANT_IDS`. Default `\"\"`: no tenant may share. See `docs/codebase/kb.md`."
+        },
+        "knowledgeUpkeepEnabled": {
+          "type": "string",
+          "enum": ["true", "false"],
+          "description": "Start the weekly knowledge upkeep job: it merges duplicate entries, retires expired ones and writes one report per tenant. Rendered into `KNOWLEDGE_UPKEEP_ENABLED`. Default `\"false\"`: the job changes which entries knowledge search returns, so an operator turns it on. See `docs/codebase/kb.md`."
+        },
+        "knowledgeUpkeepIntervalSeconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 604800,
+          "description": "How often the knowledge upkeep job runs, in seconds. Rendered into `KNOWLEDGE_UPKEEP_INTERVAL_SECONDS`. Range [60, 604800]; default 604800 (one week), the same range the backplane accepts."
         }
       }
     },
@@ -601,13 +785,13 @@
     "checkRunner": {
       "type": "object",
       "additionalProperties": false,
-      "description": "In-process check-runner service principal (#2642). The sensor check-runner dispatches on a background tick with no calling operator, so it presents no bearer token and a target whose credentials need an operator-context read fails closed. When `enabled: true` the chart wires `CHECK_RUNNER_CLIENT_ID` as plain env and `CHECK_RUNNER_CLIENT_SECRET` via `secretKeyRef`, and the runner mints a `client_credentials` token for that confidential Keycloak client and dispatches under it. Required in practice on a `credentialBackend: gsm` install using per-operator WIF with no ambient pod identity — that token is the subject token exchanged at `sts.googleapis.com`, and without it no credentialed Sensor can evaluate. The schema enforces non-empty `clientId` + `clientSecret.secretName` under `enabled: true`. Default `enabled: false` renders nothing and preserves the pre-#2642 behaviour (background dispatch carries no token; such Sensors read `unknown`). Distinct from the #2415 satellite-runner principals, which authenticate external runners *to* MEHO.",
+      "description": "In-process check-runner service principal (#2642). The sensor check-runner dispatches on a background tick with no calling operator, so it presents no bearer token and a target whose credentials need an operator-context read fails closed. When `enabled: true` the chart wires `CHECK_RUNNER_CLIENT_ID` as plain env and `CHECK_RUNNER_CLIENT_SECRET` via `secretKeyRef`, and the runner mints a `client_credentials` token for that confidential Keycloak client and dispatches under it. Required in practice on a `credentialBackend: gsm` install using per-operator WIF with no ambient pod identity — that token is the subject token exchanged at `sts.googleapis.com`, and without it no credentialed Sensor can evaluate. The root-level `allOf` requires non-empty `clientId` + `clientSecret.secretName` under `enabled: true` for a bring-your-own Keycloak; with the built-in Keycloak the chart fills both in. Default `enabled: false` renders nothing and preserves the pre-#2642 behaviour (background dispatch carries no token; such Sensors read `unknown`). Distinct from the #2415 satellite-runner principals, which authenticate external runners *to* MEHO.",
       "required": ["enabled"],
       "properties": {
         "enabled": { "type": "boolean" },
         "clientId": {
           "type": "string",
-          "description": "`client_id` of the confidential Keycloak client the check-runner authenticates as. Plain env (`CHECK_RUNNER_CLIENT_ID`). Required (non-empty) when `checkRunner.enabled: true`."
+          "description": "`client_id` of the confidential Keycloak client the check-runner authenticates as. Plain env (`CHECK_RUNNER_CLIENT_ID`). Required (non-empty) when `checkRunner.enabled: true`, unless `coreKeycloak.enabled` is true: then leave it empty or set `meho-check-runner`."
         },
         "clientSecret": {
           "type": "object",
@@ -616,7 +800,7 @@
           "properties": {
             "secretName": {
               "type": "string",
-              "description": "Name of the Kubernetes Secret holding the client secret. Referenced by name only — provisioning is the consumer's responsibility (an ExternalSecret, a sealed-secret, or a directly-applied Secret), mirroring `uiConsole.secretName`. Required (non-empty) when `checkRunner.enabled: true`."
+              "description": "Name of the Kubernetes Secret holding the client secret. Referenced by name only — provisioning is the consumer's responsibility (an ExternalSecret, a sealed-secret, or a directly-applied Secret), mirroring `uiConsole.secretName`. Required (non-empty) when `checkRunner.enabled: true`, unless `coreKeycloak.enabled` is true: then leave it empty or set `<release>-core-check-runner`."
             },
             "secretKey": {
               "type": "string",
@@ -625,28 +809,7 @@
             }
           }
         }
-      },
-      "allOf": [
-        {
-          "if": {
-            "properties": { "enabled": { "const": true } },
-            "required": ["enabled"]
-          },
-          "then": {
-            "required": ["clientId", "clientSecret"],
-            "properties": {
-              "clientId": { "type": "string", "minLength": 1 },
-              "clientSecret": {
-                "type": "object",
-                "required": ["secretName"],
-                "properties": {
-                  "secretName": { "type": "string", "minLength": 1 }
-                }
-              }
-            }
-          }
-        }
-      ]
+      }
     },
     "keycloak": {
       "type": "object",
@@ -682,23 +845,59 @@
           "minimum": 1,
           "maximum": 128000,
           "description": "Most output tokens the agent asks the model for in one answer. Rendered as `AGENT_MAX_OUTPUT_TOKENS`. Used by the Anthropic backend only. Range [1, 128000], the same bounds the backplane checks at start. Default 4096."
+        },
+        "modelBackend": {
+          "type": "string",
+          "enum": ["", "anthropic", "openai", "bedrock", "vcf-paif"],
+          "description": "Which model backend every agent run uses, rendered as `AGENT_MODEL_BACKEND`. Empty: not rendered, and the backplane uses its own default (`anthropic`)."
+        },
+        "openai": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "An OpenAI-compatible model endpoint (#5851), separate from `agent.enabled`. When `enabled: true`, the chart sets `OPENAI_API_KEY` from a Secret (`secretKeyRef`, never a plain value), and `OPENAI_BASE_URL` / `OPENAI_DEFAULT_MODEL` when they are set. There is no field for the key itself, so a plain key is refused. The Secret is `secretName`, or the `<release>-agent-openai` Secret that `eso.agentOpenai.enabled: true` makes; with neither, `helm template` fails with a fix.",
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "baseUrl": {
+              "type": "string",
+              "pattern": "^$|^https?://",
+              "description": "Base URL of the endpoint, rendered as `OPENAI_BASE_URL`. Empty: not rendered, and the backplane uses OpenAI's own service."
+            },
+            "defaultModel": {
+              "type": "string",
+              "description": "Model id the endpoint serves, rendered as `OPENAI_DEFAULT_MODEL`. Empty: not rendered, and the backplane uses its own default."
+            },
+            "secretName": {
+              "type": "string",
+              "description": "Name of the Kubernetes Secret holding the API key. Leave empty with `eso.agentOpenai.enabled: true`."
+            },
+            "secretKey": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Key within the Secret whose value is the API key. Default `api_key`, matching the ESO target."
+            }
+          }
         }
       }
     },
     "keycloakAdmin": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Keycloak Admin API credentials (G11.2 #803) that gate agent-principal registration. When `enabled: true`, the chart wires `KEYCLOAK_ADMIN_URL` + `KEYCLOAK_ADMIN_CLIENT_ID` as plain env and `KEYCLOAK_ADMIN_CLIENT_SECRET` via `secretKeyRef` into the backplane Deployment. The schema enforces non-empty `url` and `clientId` under `enabled: true` (operator config that the chart can validate locally). The Secret-name resolution for the admin client secret mirrors `agent` — explicit `clientSecret.secretName` when set, otherwise the `<release>-keycloak-admin` Secret rendered by `eso.keycloakAdmin.enabled: true`. When neither path resolves a name, the chart-template gate fails at `helm template` time. `meho_backplane.features._agent_runtime_block` enforces the same `all-three-non-empty` posture at app startup. When `enabled: false`, `POST /api/v1/agent-principals` returns `503 keycloak_admin_not_configured` (same posture as a chart that doesn't ship this block).",
+      "description": "Keycloak Admin API credentials (G11.2 #803) that gate agent-principal registration. When `enabled: true`, the chart wires `KEYCLOAK_ADMIN_URL` + `KEYCLOAK_ADMIN_CLIENT_ID` as plain env and `KEYCLOAK_ADMIN_CLIENT_SECRET` via `secretKeyRef` into the backplane Deployment. The root-level `allOf` requires non-empty `url` and `clientId` under `enabled: true` for a bring-your-own Keycloak. With the built-in Keycloak (`coreKeycloak.enabled`) the Keycloak admin is always on and `enabled` is not needed. The Secret-name resolution for the admin client secret mirrors `agent` — explicit `clientSecret.secretName` when set, otherwise the `<release>-keycloak-admin` Secret rendered by `eso.keycloakAdmin.enabled: true`. When neither path resolves a name, the chart-template gate fails at `helm template` time. `meho_backplane.features._agent_runtime_block` enforces the same `all-three-non-empty` posture at app startup. When `enabled: false`, `POST /api/v1/agent-principals` returns `503 keycloak_admin_not_configured` (same posture as a chart that doesn't ship this block).",
       "required": ["enabled"],
       "properties": {
         "enabled": { "type": "boolean" },
         "url": {
           "type": "string",
-          "description": "Admin REST API base URL for the realm managing MEHO principals, e.g. `https://keycloak.example.com/admin/realms/meho`. Plain env (`KEYCLOAK_ADMIN_URL`). Required (non-empty, `http(s)://` URL) when `keycloakAdmin.enabled: true`."
+          "description": "Admin REST API base URL for the realm managing MEHO principals, e.g. `https://keycloak.example.com/admin/realms/meho`. Plain env (`KEYCLOAK_ADMIN_URL`). Required (non-empty, `http(s)://` URL) when `keycloakAdmin.enabled: true` and `coreKeycloak.enabled` is not true. With the built-in Keycloak, leave it empty: the chart connects to the `meho-admin` client through the Keycloak Service."
         },
         "clientId": {
           "type": "string",
-          "description": "`client_id` of the confidential Keycloak client backing the Admin REST API. Plain env (`KEYCLOAK_ADMIN_CLIENT_ID`). Required (non-empty) when `keycloakAdmin.enabled: true`."
+          "description": "`client_id` of the confidential Keycloak client backing the Admin REST API. Plain env (`KEYCLOAK_ADMIN_CLIENT_ID`). Required (non-empty) when `keycloakAdmin.enabled: true` and `coreKeycloak.enabled` is not true. With the built-in Keycloak, leave it empty or set `meho-admin`."
         },
         "clientSecret": {
           "type": "object",
@@ -716,27 +915,7 @@
             }
           }
         }
-      },
-      "allOf": [
-        {
-          "if": {
-            "properties": { "enabled": { "const": true } },
-            "required": ["enabled"]
-          },
-          "then": {
-            "required": ["url", "clientId"],
-            "properties": {
-              "url": {
-                "type": "string",
-                "minLength": 1,
-                "format": "uri",
-                "pattern": "^https?://"
-              },
-              "clientId": { "type": "string", "minLength": 1 }
-            }
-          }
-        }
-      ]
+      }
     },
     "sandboxMode": {
       "type": "object",
@@ -751,13 +930,13 @@
     "uiConsole": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Operator-console (`/ui/*`) browser BFF confidential credentials (#2594, Goal #336). When `enabled: true`, the chart wires `UI_KEYCLOAK_CLIENT_SECRET` (the confidential `meho-web` client secret) and `UI_SESSION_ENCRYPTION_KEY` (the BFF session-cookie Fernet key) into the backplane Deployment via `secretKeyRef` — never plaintext — both sourced from the single `secretName` Secret under the `clientSecretKey` / `sessionEncryptionKey` keys, mirroring the `postgres.credentialsSecret` by-name reference. The public `client_id` is the plain `config.uiKeycloakClientId` env. The schema enforces a non-empty `secretName` under `enabled: true`, and the root-level `allOf` additionally requires a non-empty `config.uiKeycloakClientId` — so a half-configured console fails at `helm install` rather than 503-ing at first browser login. `meho_backplane.features._ui_surface_block` enforces the same `all-three-non-empty` posture at app startup. When `enabled: false` (the default), no env is rendered and `GET /ui/auth/login` returns `503 ui_oauth_not_configured` with no effect on `/api/*` or the `meho login` CLI — same posture as a chart that doesn't ship this block.",
+      "description": "Operator-console (`/ui/*`) browser BFF confidential credentials (#2594, Goal #336). When `enabled: true`, the chart wires `UI_KEYCLOAK_CLIENT_SECRET` (the confidential `meho-web` client secret) and `UI_SESSION_ENCRYPTION_KEY` (the BFF session-cookie Fernet key) into the backplane Deployment via `secretKeyRef` — never plaintext — both sourced from the single `secretName` Secret under the `clientSecretKey` / `sessionEncryptionKey` keys, mirroring the `postgres.credentialsSecret` by-name reference. The public `client_id` is the plain `config.uiKeycloakClientId` env. For a bring-your-own Keycloak the root-level `allOf` requires a non-empty `secretName` and a non-empty `config.uiKeycloakClientId` under `enabled: true` (with the built-in Keycloak the chart fills both in) — so a half-configured console fails at `helm install` rather than 503-ing at first browser login. `meho_backplane.features._ui_surface_block` enforces the same `all-three-non-empty` posture at app startup. When `enabled: false` (the default), no env is rendered and `GET /ui/auth/login` returns `503 ui_oauth_not_configured` with no effect on `/api/*` or the `meho login` CLI — same posture as a chart that doesn't ship this block.",
       "required": ["enabled"],
       "properties": {
         "enabled": { "type": "boolean" },
         "secretName": {
           "type": "string",
-          "description": "Name of the Kubernetes Secret holding BOTH the confidential web client secret (under `clientSecretKey`) and the session encryption key (under `sessionEncryptionKey`). Referenced by name only — provisioning is the consumer's responsibility (a GSM-synced ExternalSecret, a sealed-secret, or a directly-applied Secret for a no-Vault deploy). Empty when `uiConsole.enabled: true` fails the schema."
+          "description": "Name of the Kubernetes Secret holding BOTH the confidential web client secret (under `clientSecretKey`) and the session encryption key (under `sessionEncryptionKey`). Referenced by name only — provisioning is the consumer's responsibility (a GSM-synced ExternalSecret, a sealed-secret, or a directly-applied Secret for a no-Vault deploy). Empty when `uiConsole.enabled: true` fails the schema, unless `coreKeycloak.enabled` is true: then leave it empty or set `<release>-core-ui-auth`, which the install makes."
         },
         "clientSecretKey": {
           "type": "string",
@@ -769,21 +948,7 @@
           "minLength": 1,
           "description": "Key within `secretName` whose value is the url-safe base64 32-byte Fernet session-cookie encryption key, wired into `UI_SESSION_ENCRYPTION_KEY`. Defaults to `session_encryption_key`."
         }
-      },
-      "allOf": [
-        {
-          "if": {
-            "properties": { "enabled": { "const": true } },
-            "required": ["enabled"]
-          },
-          "then": {
-            "required": ["secretName"],
-            "properties": {
-              "secretName": { "type": "string", "minLength": 1 }
-            }
-          }
-        }
-      ]
+      }
     },
     "approvalHandoff": {
       "type": "object",
@@ -795,6 +960,25 @@
           "description": "Unset (null, the default) = on when a built-in core part is on, off otherwise (#4047). `true` with an empty `secretName` needs a built-in part, whose secrets Job makes `<release>-core-approval-handoff`; the render fails otherwise."
         },
         "secretName": { "type": "string", "description": "Your own Secret with the Fernet key. Empty = `<release>-core-approval-handoff`, which the install makes when a built-in part is on." },
+        "secretKey": { "type": "string", "minLength": 1 }
+      }
+    },
+    "paramsHashKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The key of the params hashes and value fingerprints in audit rows and approval requests, injected as PARAMS_HASH_KEY only via secretKeyRef. A new database password keeps this key. With no Secret, MEHO makes the key from DATABASE_URL. See docs/codebase/approvals.md.",
+      "properties": {
+        "secretName": { "type": "string", "description": "Your own Secret with the key. Empty = `<release>-core-params-hash`, which the install makes when a built-in part is on." },
+        "secretKey": { "type": "string", "minLength": 1 }
+      }
+    },
+    "webPush": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Approval notifications in the browser (web push). Off by default. The push key (VAPID) is injected as WEB_PUSH_VAPID_PRIVATE_KEY only via secretKeyRef. See docs/codebase/ui.md.",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "secretName": { "type": "string", "description": "Your own Secret with the push key. Empty = `<release>-core-web-push`, which the install makes when a built-in part is on." },
         "secretKey": { "type": "string", "minLength": 1 }
       }
     },
@@ -933,13 +1117,13 @@
     "coreKeycloak": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Built-in Keycloak. When enabled, the core secrets Job makes <release>-core-keycloak-bootstrap, -core-keycloak-admin, -core-ui-auth and -core-check-runner, and the Keycloak subchart (`charts/keycloak/`) is deployed. Only the bootstrap Secret may have your own name (`existingSecrets.bootstrap`). While `coreKeycloak.enabled` is on, `corePostgres.existingSecrets.keycloak`, `keycloakAdmin.clientSecret.secretName`, `uiConsole.secretName` and `checkRunner.clientSecret.secretName` must stay empty or name the `<release>-core-…` Secret, because Keycloak reads only that name; the render fails otherwise. The chart also sets the backplane's Keycloak settings from this block (issuer, in-cluster discovery URL, audience, client ids, `KEYCLOAK_ADMIN_*`). See docs/codebase/core-secrets.md. Needs `corePostgres.enabled: true` (allOf below). This block names every key the subchart has; Helm checks their full shape against `charts/keycloak/values.schema.json` when `enabled` is true.",
+      "description": "Built-in Keycloak. When enabled, the core secrets Job makes <release>-core-keycloak-bootstrap, -core-keycloak-admin, -core-ui-auth and -core-check-runner, and the Keycloak subchart (`charts/keycloak/`) is deployed. Only the bootstrap Secret may have your own name (`existingSecrets.bootstrap`). While `coreKeycloak.enabled` is on, `corePostgres.existingSecrets.keycloak`, `keycloakAdmin.clientSecret.secretName`, `uiConsole.secretName` and `checkRunner.clientSecret.secretName` must stay empty or name the `<release>-core-…` Secret, because Keycloak reads only that name; the render fails otherwise. The chart also sets the backplane's Keycloak settings from this block (issuer, in-cluster discovery URL, audience, client ids, `KEYCLOAK_ADMIN_*`). See docs/codebase/core-secrets.md. It works with the built-in PostgreSQL or with your own (`database`, below). This block names every key the subchart has; Helm checks their full shape against `charts/keycloak/values.schema.json` when `enabled` is true.",
       "properties": {
         "enabled": { "type": "boolean" },
         "hostname": { "type": "string", "description": "MEHO's public DNS name, equal to `ingress.host`. Keycloak's public address is `https://<hostname>/auth`. Required when enabled." },
         "firstTenantId": { "type": "string", "description": "The first tenant's id (a UUID). Every realm group carries it as `tenant_id`. Required when enabled." },
-        "tenantName": { "type": "string", "description": "The first tenant's short name. The five role groups carry it in `meho_tenant`." },
-        "tenants": { "type": "array", "description": "More tenants, as `{name, id}`. The bootstrap Job makes the five groups `MEHO-<name>-<Role>` for each one." },
+        "tenantName": { "type": "string", "description": "The first tenant's short name. The three role groups carry it in `meho_tenant`." },
+        "tenants": { "type": "array", "description": "More tenants, as `{name, id}`. The bootstrap Job makes the three groups `MEHO-<name>-<Role>` for each one." },
         "ingress": { "type": "object", "description": "`exposeAdmin`: also route the admin console on the MEHO host." },
         "image": { "type": "object" },
         "waitForDatabase": { "type": "object" },
@@ -963,10 +1147,10 @@
         "firstLogin": {
           "type": "object",
           "additionalProperties": false,
-          "description": "The users the bootstrap Job makes at the first start (docs/codebase/core-bootstrap.md): two people, with temporary passwords in <release>-core-first-login, and the console admin (a user of realm master), with its temporary password in <release>-core-console-admin.",
+          "description": "The users the bootstrap Job makes at the first start (docs/codebase/core-bootstrap.md): one Admin login, with a temporary password in <release>-core-first-login, and the console admin (a user of realm master), with its temporary password in <release>-core-console-admin.",
           "properties": {
-            "adminUsername": { "type": "string", "minLength": 1, "not": { "pattern": "^\\s*[Ss][Ee][Rr][Vv][Ii][Cc][Ee]-[Aa][Cc][Cc][Oo][Uu][Nn][Tt]-" }, "description": "User name of the first admin (MEHO-Admins, with platform_admin)." },
-            "approverUsername": { "type": "string", "minLength": 1, "not": { "pattern": "^\\s*[Ss][Ee][Rr][Vv][Ii][Cc][Ee]-[Aa][Cc][Cc][Oo][Uu][Nn][Tt]-" }, "description": "User name of the second person, who can approve (MEHO-SA-Operators)." },
+            "adminUsername": { "type": "string", "minLength": 1, "not": { "pattern": "^\\s*[Ss][Ee][Rr][Vv][Ii][Cc][Ee]-[Aa][Cc][Cc][Oo][Uu][Nn][Tt]-" }, "description": "User name of the one Admin login (MEHO-Admins and MEHO-Platform-Admins, with platform_admin)." },
+            "approverUsername": { "type": "string", "minLength": 1, "not": { "pattern": "^\\s*[Ss][Ee][Rr][Vv][Ii][Cc][Ee]-[Aa][Cc][Cc][Oo][Uu][Nn][Tt]-" }, "description": "Not used. The install makes one Admin login. An old values file that sets this key still installs; the key is ignored." },
             "consoleAdminUsername": { "type": "string", "minLength": 1, "not": { "pattern": "^\\s*[Ss][Ee][Rr][Vv][Ii][Cc][Ee]-[Aa][Cc][Cc][Oo][Uu][Nn][Tt]-" }, "description": "User name of the console admin: a user of realm master with every role of the master client meho-realm except impersonation, so it administers realm meho in the Keycloak admin console. Its temporary password is in <release>-core-console-admin; it sets up an authenticator code at the first login." }
           }
         },
@@ -1022,6 +1206,15 @@
               "clientSecret": { "properties": { "secretName": { "minLength": 1 } }, "required": ["secretName"] }
             },
             "required": ["discoveryUrl", "clientId", "clientSecret"]
+          }
+        },
+        "trustedCaBundle": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "A private CA that Keycloak trusts for every outgoing TLS call, also with the company login off: for example an AD or LDAP directory over LDAPS. A ConfigMap in the release namespace with the CA certificate (PEM). Empty `configMapName` = off. With `companyLogin.caBundle` too, `KC_TRUSTSTORE_PATHS` lists both files.",
+          "properties": {
+            "configMapName": { "type": "string" },
+            "key": { "type": "string", "minLength": 1 }
           }
         }
       }
@@ -1508,6 +1701,25 @@
             }
           }
         },
+        "agentOpenai": {
+          "type": "object",
+          "description": "Optional ExternalSecret for the API key of the OpenAI-compatible model endpoint (#5851). Target Secret is `<release>-agent-openai`, keyed `agent.openai.secretKey` (default `api_key`). Independent of `eso.enabled: true`.",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "remoteKey": {
+              "type": "string",
+              "description": "Vault KV path holding the API key. Empty → the template derives it as `<vault.paths.kv>/agent-openai` at render time."
+            },
+            "remoteProperty": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Property within the remote KV entry that holds the API key."
+            }
+          }
+        },
         "keycloakAdmin": {
           "type": "object",
           "description": "Optional ExternalSecret for the Keycloak admin client secret (G11.2 #803). Target Secret is `<release>-keycloak-admin`, keyed `client_secret` (matches the chart default `keycloakAdmin.clientSecret.secretKey`). Independent of `eso.enabled: true`.",
@@ -1556,6 +1768,26 @@
           "minLength": 1,
           "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
           "description": "Namespace label value selecting the ingress controller. Must match RFC 1123 label syntax."
+        },
+        "ingressControllerEgress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "podLabels": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Labels of the ingress controller Pods in ingressControllerNamespace. Empty: no rule."
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535,
+              "description": "The Pod port of the HTTPS entry point of the ingress controller (Traefik: 8443)."
+            }
+          },
+          "description": "An egress rule to the ingress controller Pods, so the backplane can reach its own console address (the first-start certificate check). Rendered only when podLabels is not empty."
         },
         "postgresCIDR": {
           "type": "string",
@@ -1852,50 +2084,6 @@
       }
     },
     {
-      "description": "When the operator console is enabled (`uiConsole.enabled: true`), the browser BFF login needs a non-empty public `client_id` as well as the confidential secret — so `config.uiKeycloakClientId` must be non-empty. This makes enabling the console all-or-nothing: a half-configured console (secret wired, client_id blank) fails at `helm install` rather than 503-ing at first login (#2594).",
-      "if": {
-        "properties": {
-          "uiConsole": {
-            "properties": { "enabled": { "const": true } },
-            "required": ["enabled"]
-          }
-        },
-        "required": ["uiConsole"]
-      },
-      "then": {
-        "properties": {
-          "config": {
-            "required": ["uiKeycloakClientId"],
-            "properties": {
-              "uiKeycloakClientId": { "type": "string", "minLength": 1 }
-            }
-          }
-        },
-        "required": ["config"]
-      }
-    },
-    {
-      "description": "The built-in Keycloak keeps its data in the built-in PostgreSQL, so `coreKeycloak.enabled: true` needs `corePostgres.enabled: true`.",
-      "if": {
-        "properties": {
-          "coreKeycloak": {
-            "properties": { "enabled": { "const": true } },
-            "required": ["enabled"]
-          }
-        },
-        "required": ["coreKeycloak"]
-      },
-      "then": {
-        "properties": {
-          "corePostgres": {
-            "properties": { "enabled": { "const": true } },
-            "required": ["enabled"]
-          }
-        },
-        "required": ["corePostgres"]
-      }
-    },
-    {
       "description": "A bring-your-own Keycloak (`coreKeycloak.enabled` not true) needs its issuer and audience, and with the NetworkPolicy on its egress CIDR. With the built-in Keycloak the chart derives the issuer and audience (#4591), the render fails if an issuer is set by hand, and the NetworkPolicy reaches the Keycloak pod by podSelector.",
       "if": {
         "properties": {
@@ -1935,7 +2123,83 @@
               }
             }
           }
-        }
+        },
+        "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "uiConsole": {
+                    "properties": { "enabled": { "const": true } },
+                    "required": ["enabled"]
+                  }
+                },
+                "required": ["uiConsole"]
+              },
+              "then": {
+                "properties": {
+                  "uiConsole": {
+                    "required": ["secretName"],
+                    "properties": { "secretName": { "type": "string", "minLength": 1 } }
+                  },
+                  "config": {
+                    "required": ["uiKeycloakClientId"],
+                    "properties": { "uiKeycloakClientId": { "type": "string", "minLength": 1 } }
+                  }
+                },
+                "required": ["uiConsole", "config"]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "checkRunner": {
+                    "properties": { "enabled": { "const": true } },
+                    "required": ["enabled"]
+                  }
+                },
+                "required": ["checkRunner"]
+              },
+              "then": {
+                "properties": {
+                  "checkRunner": {
+                    "required": ["clientId", "clientSecret"],
+                    "properties": {
+                      "clientId": { "type": "string", "minLength": 1 },
+                      "clientSecret": {
+                        "type": "object",
+                        "required": ["secretName"],
+                        "properties": { "secretName": { "type": "string", "minLength": 1 } }
+                      }
+                    }
+                  }
+                },
+                "required": ["checkRunner"]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "keycloakAdmin": {
+                    "properties": { "enabled": { "const": true } },
+                    "required": ["enabled"]
+                  }
+                },
+                "required": ["keycloakAdmin"]
+              },
+              "then": {
+                "properties": {
+                  "keycloakAdmin": {
+                    "required": ["url", "clientId"],
+                    "properties": {
+                      "url": { "type": "string", "minLength": 1, "format": "uri", "pattern": "^https?://" },
+                      "clientId": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                },
+                "required": ["keycloakAdmin"]
+              }
+            }
+          ]
       }
     },
     {

@@ -29,9 +29,11 @@ It reuses the three foundations the T1 keystone (``net.tcp_check``,
   **redirect** hop keeps ``status="ok"`` with ``reachable=true``,
   because the prior hop did answer — that is a real observation.
 * **Audit-visible URL** — the handler's return dict carries the literal
-  requested ``url`` and the ``final_url`` actually reached (a URL is not
-  a secret), so the durable audit row's ``raw_payload`` answers "who
-  probed what". The dispatcher stores the handler's return value as
+  requested ``url``, so the durable audit row's ``raw_payload`` answers
+  "who probed what". The address of a redirect hop is the vendor's
+  choice, so ``final_url`` and each ``redirect_chain`` entry hold only the
+  origin (``scheme://host[:port]``) and ``blocked_redirect`` only the host
+  name. The dispatcher stores the handler's return value as
   ``raw_payload`` verbatim.
 * **Return-failures contract** — a refused, timed-out, DNS-failed,
   TLS-failed, redirect-blocked, or too-many-redirects probe is the
@@ -52,11 +54,13 @@ probe agent-auto-runnable; the allow-list limits where checks can connect.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import socket
 import ssl
 import time
 from collections.abc import Iterator
+from http.cookiejar import CookieJar
 from typing import TYPE_CHECKING, Any, Final
 from uuid import UUID
 
@@ -64,10 +68,23 @@ import anyio
 import httpx
 import structlog
 
+from meho_backplane.connectors._shared.log_host import (
+    UNPARSEABLE_ADDRESS,
+    UNREADABLE_LOCATION_ERRORS,
+    host_for_log,
+    unreadable_location_error,
+)
 from meho_backplane.connectors.net.allowlist import (
     ProbeNotAllowedError,
     assert_probe_allowed,
 )
+from meho_backplane.connectors.net.http_probe_trust import (
+    TRUST_RESPONSE_PROPERTIES,
+    TRUST_RESPONSE_REQUIRED,
+    ProbeTrust,
+    resolve_probe_trust,
+)
+from meho_backplane.connectors.net.ops import _HINT_SCHEMA, _add_timeout_hint
 from meho_backplane.operations.typed_register import register_typed_operation
 
 if TYPE_CHECKING:
@@ -188,12 +205,17 @@ _NET_HTTP_PROBE_RESPONSE_SCHEMA: dict[str, Any] = {
                 "response was received. The body is never included. When "
                 "host_header is set these reflect the vhost-routed virtual "
                 "host (the origin the Host: header selected), not a default "
-                "vhost."
+                "vhost. The location and content-location values hold only "
+                "the host name of their address."
             ),
         },
         "redirect_chain": {
             "type": "array",
-            "description": "One {url, status} entry per redirect hop, in order.",
+            "description": (
+                "One {url, status} entry per redirect hop, in order. Each url "
+                "is the origin only (scheme://host[:port]): no path, query or "
+                "user part."
+            ),
             "items": {
                 "type": "object",
                 "properties": {
@@ -233,13 +255,17 @@ _NET_HTTP_PROBE_RESPONSE_SCHEMA: dict[str, Any] = {
         },
         "final_url": {
             "type": ["string", "null"],
-            "description": "The last URL actually dialed (audit-visible); null on early refusal.",
+            "description": (
+                "The origin (scheme://host[:port]) of the last address actually "
+                "dialed: no path, query or user part; null on early refusal."
+            ),
         },
         "blocked_redirect": {
             "type": ["string", "null"],
             "description": (
-                "Host of a redirect target that was refused by the "
-                "allowlist and never dialed; else null."
+                "Host name of a redirect target that was refused by the "
+                "allowlist and never dialed; else null. Only the host name, "
+                "never a path, query or user part."
             ),
         },
         "error_detail": {
@@ -264,6 +290,7 @@ _NET_HTTP_PROBE_RESPONSE_SCHEMA: dict[str, Any] = {
         },
         "url": {"type": "string", "description": "The initially requested URL (audit-visible)."},
         "method": {"type": "string", "description": "The HTTP method issued."},
+        "hint": _HINT_SCHEMA,
     },
     "required": [
         "reachable",
@@ -283,6 +310,9 @@ _NET_HTTP_PROBE_RESPONSE_SCHEMA: dict[str, Any] = {
     ],
     "additionalProperties": False,
 }
+
+_NET_HTTP_PROBE_RESPONSE_SCHEMA["properties"].update(TRUST_RESPONSE_PROPERTIES)
+_NET_HTTP_PROBE_RESPONSE_SCHEMA["required"].extend(TRUST_RESPONSE_REQUIRED)
 
 _NET_HTTP_PROBE_WHEN_TO_USE = (
     "Probe an HTTP(S) URL from the backplane's network vantage and "
@@ -380,7 +410,7 @@ def _result(
     captured, only ``body_size`` / ``body_sha256``. The shape matches
     :data:`_NET_HTTP_PROBE_RESPONSE_SCHEMA`.
     """
-    return {
+    payload: dict[str, Any] = {
         "reachable": reachable,
         "reason": reason,
         "status": status,
@@ -396,21 +426,47 @@ def _result(
         "url": url,
         "method": method,
     }
+    return _add_timeout_hint(payload)
 
 
 def _elapsed_ms(started: float) -> float:
     return (time.perf_counter() - started) * 1000.0
 
 
-def _headers_dict(headers: httpx.Headers) -> dict[str, str]:
-    """Flatten response headers to a lowercased name→value dict.
+#: Response headers whose value is an address the vendor chooses.
+_ADDRESS_HEADERS = frozenset({"location", "content-location"})
+
+
+def _address_host(value: str, base: httpx.URL) -> str:
+    """Return only the host name of the address *value*, read against *base*.
+
+    A relative address names the host of *base*. An address httpx cannot
+    read gives the fixed mark :data:`UNPARSEABLE_ADDRESS`.
+    """
+    try:
+        url = base.join(value)
+    except (httpx.InvalidURL, UnicodeError, ValueError):
+        return UNPARSEABLE_ADDRESS
+    return host_for_log(url)
+
+
+def _headers_dict(response: httpx.Response) -> dict[str, str]:
+    """Flatten the response headers to a lowercased name→value dict.
 
     ``httpx.Headers`` lowercases names already; multi-valued headers are
     comma-joined by :meth:`httpx.Headers.items` semantics. No body, no
     cookies-as-secrets concern beyond what the origin already sent in the
-    clear on a HEAD/GET.
+    clear on a HEAD/GET. The ``location`` and ``content-location`` values
+    hold only the host name of their address.
     """
-    return {name.lower(): value for name, value in headers.items()}
+    return {
+        name.lower(): (
+            _address_host(value, response.request.url)
+            if name.lower() in _ADDRESS_HEADERS
+            else value
+        )
+        for name, value in response.headers.items()
+    }
 
 
 def _rdn(rdn_seq: Any) -> str | None:
@@ -640,6 +696,35 @@ def _host_header_build_kwargs(host_header: str | None, *, is_https: bool) -> dic
     return kwargs
 
 
+def _origin(url: httpx.URL) -> str:
+    """Return ``scheme://host[:port]`` of *url*: no path, query, fragment or user part.
+
+    The address of a redirect hop is the vendor's choice, so the result
+    holds only the host name httpx reads (or one fixed mark) and the port.
+    """
+    host = host_for_log(url)
+    if host == UNPARSEABLE_ADDRESS:
+        return host
+    if ":" in host:
+        host = f"[{host}]"
+    port = f":{url.port}" if url.port is not None else ""
+    return f"{url.scheme}://{host}{port}"
+
+
+class _ProbeClient(httpx.AsyncClient):
+    """An ``AsyncClient`` whose error for an unreadable ``Location`` has one fixed text."""
+
+    def _build_redirect_request(
+        self, request: httpx.Request, response: httpx.Response
+    ) -> httpx.Request:
+        # Raised outside the ``except`` so httpx's error is not its context.
+        try:
+            return super()._build_redirect_request(request, response)
+        except UNREADABLE_LOCATION_ERRORS as exc:
+            error = unreadable_location_error(exc, request)
+        raise error
+
+
 def _advance_or_halt(
     *,
     response: httpx.Response,
@@ -661,7 +746,7 @@ def _advance_or_halt(
     *redirect_chain*.
     """
     status = response.status_code
-    redirect_chain.append({"url": str(request.url), "status": status})
+    redirect_chain.append({"url": _origin(request.url), "status": status})
     if len(redirect_chain) > _MAX_REDIRECTS:
         return _result(
             url=url,
@@ -671,7 +756,7 @@ def _advance_or_halt(
             status=status,
             redirect_chain=redirect_chain,
             timing_ms=_elapsed_ms(started),
-            final_url=str(request.url),
+            final_url=_origin(request.url),
         )
     # httpx's own correctly-built follow-up request (method downgrade on
     # 301/302/303, relative-Location resolution).
@@ -685,11 +770,11 @@ def _advance_or_halt(
             reachable=True,
             reason=None,
             status=status,
-            headers=_headers_dict(response.headers),
+            headers=_headers_dict(response),
             redirect_chain=redirect_chain,
             tls=_tls_summary(response),
             timing_ms=_elapsed_ms(started),
-            final_url=str(request.url),
+            final_url=_origin(request.url),
         )
     next_host = next_request.url.host
     try:
@@ -699,8 +784,8 @@ def _advance_or_halt(
         # reachable=true (the prior host did answer), but the walk halts.
         _log.info(
             "net.http_probe.blocked_redirect",
-            blocked_redirect=next_host,
-            from_url=str(request.url),
+            blocked_redirect=host_for_log(next_request.url),
+            from_url=host_for_log(request.url),
         )
         return _result(
             url=url,
@@ -710,8 +795,8 @@ def _advance_or_halt(
             status=status,
             redirect_chain=redirect_chain,
             timing_ms=_elapsed_ms(started),
-            final_url=str(request.url),
-            blocked_redirect=next_host,
+            final_url=_origin(request.url),
+            blocked_redirect=host_for_log(next_request.url),
         )
     return str(next_request.url), next_request.method
 
@@ -724,6 +809,7 @@ async def _walk_redirects(
     started: float,
     first_hop_build_kwargs: dict[str, Any],
     tenant_id: UUID | str | None,
+    pinned_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     """Issue the request and walk redirects manually, re-gating each hop.
 
@@ -734,8 +820,10 @@ async def _walk_redirects(
     (the ``host_header`` vhost override, from :func:`_host_header_build_kwargs`)
     rides the **first hop only** — a redirect target has its own canonical
     host, so carrying a forced ``Host:``/SNI across hops would probe the
-    wrong virtual host.
+    wrong virtual host. ``pinned_client`` (trusts a target's CA pin) is used
+    only for hops to the first host; any other host gets ``client``.
     """
+    first_host = httpx.URL(url).host.lower()
     redirect_chain: list[dict[str, Any]] = []
     current_url = url
     current_method = method
@@ -743,7 +831,12 @@ async def _walk_redirects(
     for hop_index in range(_MAX_REDIRECTS + 1):
         build_kwargs = first_hop_build_kwargs if hop_index == 0 else {}
         request = client.build_request(current_method, current_url, **build_kwargs)
-        response = await client.send(request, stream=True)
+        hop_client = (
+            pinned_client
+            if pinned_client is not None and request.url.host.lower() == first_host
+            else client
+        )
+        response = await hop_client.send(request, stream=True)
         try:
             if response.has_redirect_location:
                 outcome = _advance_or_halt(
@@ -770,13 +863,13 @@ async def _walk_redirects(
                 reachable=True,
                 reason=None,
                 status=response.status_code,
-                headers=_headers_dict(response.headers),
+                headers=_headers_dict(response),
                 redirect_chain=redirect_chain,
                 tls=tls,
                 timing_ms=_elapsed_ms(started),
                 body_size=body_size,
                 body_sha256=body_sha256,
-                final_url=str(request.url),
+                final_url=_origin(request.url),
             )
         finally:
             await response.aclose()
@@ -793,7 +886,42 @@ async def _walk_redirects(
     )
 
 
+async def _open_clients(
+    stack: contextlib.AsyncExitStack, timeout: float, trust: ProbeTrust
+) -> tuple[httpx.AsyncClient, httpx.AsyncClient | None]:
+    """The default client, and a client with the pinned CA when there is a pin.
+
+    Both clients share one cookie jar, so a cookie set on one hop is sent
+    on the next hop whichever client sends it.
+    """
+    cookie_jar = CookieJar()
+    client = await stack.enter_async_context(
+        _ProbeClient(follow_redirects=False, timeout=httpx.Timeout(timeout), cookies=cookie_jar)
+    )
+    if not trust.pinned:
+        return client, None
+    pinned_client = await stack.enter_async_context(
+        _ProbeClient(
+            follow_redirects=False,
+            timeout=httpx.Timeout(timeout),
+            verify=trust.build_ssl_context(),
+            cookies=cookie_jar,
+        )
+    )
+    return client, pinned_client
+
+
 async def net_http_probe(operator: Operator, target: Any, params: dict[str, Any]) -> dict[str, Any]:
+    """Run the probe and add which TLS trust it used (``trust``, ``trust_target``)."""
+    trust = await resolve_probe_trust(operator.tenant_id, params)
+    result = await _probe_url(operator, params, trust)
+    result.update(trust.result_fields())
+    return result
+
+
+async def _probe_url(
+    operator: Operator, params: dict[str, Any], trust: ProbeTrust
+) -> dict[str, Any]:
     """Probe an HTTP(S) URL and report status/headers/redirects/TLS/timing.
 
     Op-id: ``net.http_probe``. Synthetic typed op (no vendor connector,
@@ -809,8 +937,8 @@ async def net_http_probe(operator: Operator, target: Any, params: dict[str, Any]
     DNS-failed / TLS-failed probe returns a structured payload with
     ``status="ok"`` (the return-failures contract); nothing is raised as
     a ``connector_*`` error. The returned dict carries the literal
-    ``url`` and ``final_url`` so the durable audit row records what was
-    probed.
+    ``url`` so the durable audit row records what was probed, and the
+    origin of ``final_url``.
     """
     url = str(params["url"])
     method = str(params.get("method", "HEAD")).upper()
@@ -844,10 +972,8 @@ async def net_http_probe(operator: Operator, target: Any, params: dict[str, Any]
     # chart trust bundle honoured natively) — a verify failure surfaces
     # as reason='tls_error', still status=ok.
     try:
-        async with httpx.AsyncClient(
-            follow_redirects=False,
-            timeout=httpx.Timeout(timeout),
-        ) as client:
+        async with contextlib.AsyncExitStack() as stack:
+            client, pinned_client = await _open_clients(stack, timeout, trust)
             return await asyncio.wait_for(
                 _walk_redirects(
                     client=client,
@@ -856,6 +982,7 @@ async def net_http_probe(operator: Operator, target: Any, params: dict[str, Any]
                     started=started,
                     first_hop_build_kwargs=first_hop_build_kwargs,
                     tenant_id=operator.tenant_id,
+                    pinned_client=pinned_client,
                 ),
                 timeout=timeout,
             )
@@ -926,7 +1053,12 @@ async def register_net_http_probe_operations(
             "name (so verify stays on against a cert pinned to the vhost). "
             "The allowlist always gates the DIALED url host, never "
             "host_header (which is never dialed and cannot widen it); the "
-            "override is dropped after the first redirect hop."
+            "override is dropped after the first redirect hop. For an https "
+            "url the probe trusts the CA pin of a registered target of the "
+            "same tenant whose host or fqdn matches the probed host, with "
+            "certificate checks still on, and only for that first host; "
+            "the result says trust=pinned or trust=default and names the "
+            "target."
         ),
         parameter_schema=NET_HTTP_PROBE_PARAMETER_SCHEMA,
         response_schema=_NET_HTTP_PROBE_RESPONSE_SCHEMA,

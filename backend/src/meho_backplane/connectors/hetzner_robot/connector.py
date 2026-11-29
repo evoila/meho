@@ -86,12 +86,16 @@ import httpx
 import structlog
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.connectors._shared.cache_key import target_cache_key
+from meho_backplane.connectors._shared.cache_key import (
+    target_entry_keys,
+    target_secret_cache_key,
+)
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
     synthesise_system_operator,
 )
 from meho_backplane.connectors.adapters.http import HttpConnector
+from meho_backplane.connectors.hetzner_robot._topology import discover_robot_topology
 from meho_backplane.connectors.hetzner_robot.session import (
     HetznerRobotCredentialsLoader,
     HetznerRobotTargetLike,
@@ -102,6 +106,7 @@ from meho_backplane.connectors.schemas import (
     FingerprintResult,
     OperationResult,
     ProbeResult,
+    TopologyHints,
 )
 
 __all__ = ["HetznerRobotConnector", "robot_form_fields"]
@@ -175,7 +180,8 @@ class HetznerRobotConnector(HttpConnector):
     """Hetzner Robot Webservice connector with HTTP Basic auth.
 
     Per-target credentials cached in :attr:`_creds_cache` keyed on the
-    tenant-unique ``(tenant_id, target.id)`` tuple (#1642/#1672), loaded
+    tenant-unique ``(tenant_id, target.id)`` tuple and the secret reference
+    (#1642/#1672), loaded
     once via the injectable :class:`HetznerRobotCredentialsLoader`. HTTP
     Basic auth
     is sent on every request via ``Authorization: Basic <base64>`` — no
@@ -194,8 +200,13 @@ class HetznerRobotConnector(HttpConnector):
     product = "hetzner"
     version = "2026.04"
     impl_id = "hetzner-rest"
-    supported_version_range = None  # Webservice API versioned by date, not semver
+    supported_version_range = None
+    version_range_reason = (
+        "Hetzner Robot has no product version. The connector version 2026.04 is a date."
+    )
     priority = 1
+    # This class serves the operations of its ingested catalog.
+    accepts_ingested_operations = True
 
     def __init__(
         self,
@@ -203,10 +214,11 @@ class HetznerRobotConnector(HttpConnector):
         credentials_loader: HetznerRobotCredentialsLoader | None = None,
     ) -> None:
         super().__init__()
-        # Keyed on the tenant-unique ``(tenant_id, target.id)`` tuple
-        # (``target_cache_key``) so two same-named targets in different
-        # tenants never share cached credentials (#1642/#1672).
-        self._creds_cache: dict[tuple[str, str], dict[str, str]] = {}
+        # Keyed on the tenant-unique ``(tenant_id, target.id)`` tuple and the
+        # secret reference (``target_secret_cache_key``) so two same-named
+        # targets in different tenants never share cached credentials
+        # (#1642/#1672), and a call uses only the secret its caller read.
+        self._creds_cache: dict[tuple[str, str, str], dict[str, str]] = {}
         # The callers whose own Vault read of a target's secret passed.
         self._readers = SecretReaders()
         self._creds_lock = asyncio.Lock()
@@ -264,7 +276,7 @@ class HetznerRobotConnector(HttpConnector):
         the loader. A caller who has read keeps cold load → cache →
         reuse.
         """
-        cache_key = target_cache_key(target)
+        cache_key = target_secret_cache_key(target)
         async with self._creds_lock:
             cached = self._creds_cache.get(cache_key)
             if cached is not None and self._readers.has_read(target, operator):
@@ -292,6 +304,7 @@ class HetznerRobotConnector(HttpConnector):
         self,
         target: HetznerRobotTargetLike,
         path: str,
+        operator: Operator | None = None,
     ) -> Any:
         """Perform a GET against the Robot Webservice, raising auth_failed on 401.
 
@@ -300,9 +313,13 @@ class HetznerRobotConnector(HttpConnector):
         ``HTTPStatusError`` propagates.  The base ``_retryable`` predicate
         already excludes 4xx, so tenacity does not retry — this method adds
         the human-readable failure on top.
+
+        ``operator`` is the caller whose login reads the target's secret.
+        Without one, the system operator is used (fingerprint and probe).
         """
         client = await self._http_client(target)
-        headers = await self.auth_headers(target, synthesise_system_operator())
+        eff_operator = operator if operator is not None else synthesise_system_operator()
+        headers = await self.auth_headers(target, eff_operator)
         resp = await client.request("GET", path, headers=headers)
         if resp.status_code == 401:
             raise RuntimeError(
@@ -478,6 +495,29 @@ class HetznerRobotConnector(HttpConnector):
             )
         return ProbeResult(ok=True, probed_at=probed_at)
 
+    async def discover_topology(
+        self,
+        target: HetznerRobotTargetLike,
+        *,
+        operator: Operator | None = None,
+    ) -> TopologyHints:
+        """Return the account's servers, subnets and vSwitches for the topology map.
+
+        Only GET calls: ``GET /server``, ``GET /subnet``, ``GET /vswitch`` and
+        ``GET /vswitch/{id}`` for each vSwitch (the list does not name the
+        member servers). The refresh service passes the acting ``operator``,
+        whose login reads the target's secret. Without one, the system
+        operator is used. A failed read raises, so the refresh rolls back
+        and the map keeps its last good state. See
+        :mod:`~meho_backplane.connectors.hetzner_robot._topology`.
+        """
+        eff_operator = operator if operator is not None else synthesise_system_operator()
+
+        async def get_json(path: str) -> Any:
+            return await self._get_robot_json(target, path, eff_operator)
+
+        return await discover_robot_topology(target.name, get_json)
+
     async def execute(
         self,
         target: HetznerRobotTargetLike,
@@ -508,6 +548,7 @@ class HetznerRobotConnector(HttpConnector):
             raw_jwt="",
             tenant_id=UUID(int=0),
             tenant_role=TenantRole.OPERATOR,
+            in_code_kind="system",
         )
         connector_id = f"{self.impl_id}-{self.version}"
         return await dispatch(
@@ -528,7 +569,8 @@ class HetznerRobotConnector(HttpConnector):
         serialised against an in-flight load.
         """
         async with self._creds_lock:
-            self._creds_cache.pop(target_cache_key(target), None)
+            for key in target_entry_keys(self._creds_cache, target):
+                del self._creds_cache[key]
             self._readers.forget(target)
 
     async def aclose(self) -> None:

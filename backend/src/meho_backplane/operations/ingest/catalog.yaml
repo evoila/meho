@@ -156,41 +156,6 @@ entries:
       driven over SSH with atomic-apply discipline), so spec ingestion is not
       possible. See #743 / bind9-onboarding.md.
 
-  # --- Profile-backed shipped-spec mechanism fixture (#1964 T1 #1975) ---
-
-  - product: _fixture
-    version: "1.0"
-    impl_id: fixture-rest
-    # Profile-backed row: requires_connector_class names the synthesised
-    # ProfiledRestConnector subclass T5 (#1971) materialises from the
-    # profile. It need not pre-exist in the v2 registry, so
-    # validate_catalog_registry_coverage exempts a profile_resource-
-    # carrying row from the class-presence + triple-registration checks.
-    requires_connector_class: ProfiledRestConnector_fixture_1_0
-    # upstream is null AND a shipped spec is present: the spec_resource
-    # on-ramp serves products whose upstream the backend can't
-    # dereference. _reject_unusable_entry exempts spec_resource rows from
-    # the typed-/templated-upstream 422s.
-    upstream: null
-    # Shipped OpenAPI spec + ExecutionProfile, both in-package data files
-    # collected into the wheel (pyproject.toml's
-    # [tool.hatch.build.targets.wheel].artifacts) and dry-run-parsed at boot
-    # by validate_shipped_artifacts.
-    spec_resource: _fixture_minimal.yaml
-    profile_resource: _fixture_minimal.yaml
-    spec_info_version: null
-    sha256: null
-    notes: >-
-      MECHANISM FIXTURE, not a shippable connector. Exercises the #1964 T1
-      shipped-spec/profile on-ramp end to end: spec_resource +
-      profile_resource resolve to package data under
-      operations/ingest/specs/ and connectors/profiles/, the
-      catalog-driven ingest route loads the spec bytes into
-      SpecSource.content (bypassing the null upstream), and the boot-time
-      validate_shipped_artifacts dry-run-parses both with the live ingest
-      parser. T2 (#1976) authors the real vmware/sddc profile-backed rows;
-      this row is the self-test that the mechanism is wired correctly.
-
   # --- Paired add-on: meho-automation launch/validate/gate (public #3571) ---
 
   - product: mehoauto
@@ -238,13 +203,14 @@ entries:
       the two run-read GETs a governed launcher needs to observe the run it
       created (GET /api/v1/runs/{run_id} — single-run read carrying
       awaiting_decision_nodes + per-node states; GET /api/v1/runs — the
-      set-shaped run list, #3699). Ingest at registration from /openapi.json
+      set-shaped run list, #3699), and the blueprint list read
+      (GET /api/v1/blueprints — which blueprints an agent may run). Ingest at registration from /openapi.json
       via `--spec`; NO spec is vendored here. After ingest the connector-owned
       safety floor (connectors/meho_automation/ingest_safety.py) pins the
       four write ops at `caution` (no backplane approval park — the add-on's
       own gate nodes are the human control, operator decision); validate is a
       read-side dry-run that still rides `caution` because an ingested POST
-      never sits below the caution floor. The two GETs are reads: the generic
+      never sits below the caution floor. The three GETs are reads: the generic
       verb heuristic lands them `safe` (below the caution write floor), so the
       floor pins no key for them. See
       docs/codebase/connectors-meho-automation.md.
@@ -252,8 +218,8 @@ entries:
     # /openapi.json publishes ~30 mutating routes (tenant/site/adoption/run
     # DELETEs, fleet import, blueprint/environment/deployment CRUD). This
     # connector's op set is CLOSED to exactly launch / validate / gate / resume
-    # plus the two run-read GETs (#3699), so the ingest path persists ONLY these
-    # six (method, path) pairs and DROPS every other parsed op before
+    # plus the two run-read GETs (#3699) and the blueprint list GET, so the ingest
+    # path persists ONLY these seven (method, path) pairs and DROPS every other parsed op before
     # persistence — an operator who curls the full spec and `meho connector
     # enable`s cannot cascade is_enabled onto a tenant DELETE (or onto the
     # human-only run-node .../skip route, whose (method, path) pair is not on
@@ -262,7 +228,7 @@ entries:
     # (connectors/meho_automation/ingest_safety.py) by a drift-guard test
     # (test_operations_ingest_catalog.py): the floor keys must be a subset of
     # this allowlist (a pinned op must be persistable), and the extra entries
-    # are exactly the two GET reads, which need no floor (reads land `safe`).
+    # are exactly the three GET reads, which need no floor (reads land `safe`).
     op_allowlist:
       - method: POST
         path: /api/v1/runs
@@ -287,3 +253,9 @@ entries:
         path: /api/v1/runs/{run_id}
       - method: GET
         path: /api/v1/runs
+      # Blueprint list GET — read-class, lands `safe` (no floor entry). Shows
+      # which blueprints an agent can run. Set-shaped: a big list comes back as
+      # a result handle. Only the list route: blueprint item reads and the
+      # blueprint writes stay off this list.
+      - method: GET
+        path: /api/v1/blueprints

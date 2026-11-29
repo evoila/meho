@@ -10,8 +10,10 @@ blocks: once as the JSON text of ``content[0].text`` and once as the
 text block is a JSON string inside the outer JSON-RPC body, so every quote,
 backslash and escape sequence it holds is escaped a second time.
 
-:func:`measure_delivered_wire_bytes` finds the real size by running the
-same encoders the transport runs and adding up the encoded lengths. It does
+:func:`measure_delivered_wire_bytes` finds the size by running the
+same encoders the transport runs and adding up the encoded lengths. It
+counts the text block as spaced JSON, a few bytes more than the compact
+text that is sent (#4716), so the ceilings decide as they did before. It does
 not guess with a constant factor, and it measures bytes only (it is not a
 token count).
 
@@ -55,29 +57,41 @@ import structlog
 
 from meho_backplane.connectors.schemas import OperationResult, ResultHandle
 from meho_backplane.operations._errors import result_receipt_too_large
+from meho_backplane.operations.answer_ready import too_large_line
 from meho_backplane.settings import RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
 from meho_backplane.untrusted_text import with_data_notice
 
 __all__ = [
     "RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES",
+    "STRUCTURED_ONLY_TEXT",
     "bound_complete_response",
     "handle_is_readable",
     "measure_delivered_wire_bytes",
     "receipt_wire_bytes",
     "refuse_undeliverable_receipt",
+    "sent_wire_bytes",
     "tool_result_text",
 ]
 
 _log = structlog.get_logger(__name__)
 
 
-def tool_result_text(result: Any) -> str:
+#: The text block of a structured-only result (#4716): the session asked for
+#: ``?results=structured``, so the result is sent once, in ``structuredContent``.
+STRUCTURED_ONLY_TEXT = "The result is in structuredContent."
+
+
+def tool_result_text(result: Any, *, structured_only: bool = False) -> str:
     """Return the ``content[0].text`` string for a ``tools/call`` result.
 
-    The MCP dispatcher builds the text block with this function, so the
-    measurement below encodes exactly the string that is sent.
+    The text is compact JSON, with no space after ``,`` and ``:`` (#4716).
+    With *structured_only* it is :data:`STRUCTURED_ONLY_TEXT` instead. The
+    MCP dispatcher builds the text block with this function, so
+    :func:`sent_wire_bytes` encodes exactly the string that is sent.
     """
-    return json.dumps(result)
+    if structured_only:
+        return STRUCTURED_ONLY_TEXT
+    return json.dumps(result, separators=(",", ":"))
 
 
 def _transport_encode(value: Any) -> bytes:
@@ -95,15 +109,42 @@ def _transport_encode(value: Any) -> bytes:
     ).encode("utf-8")
 
 
-def measure_delivered_wire_bytes(result: Any, *, structured: bool = True) -> int:
-    """Return the bytes *result* takes on the ``tools/call`` wire.
+def sent_wire_bytes(result: Any, *, structured: bool = True, structured_only: bool = False) -> int:
+    """Return the bytes *result* really takes on the ``tools/call`` wire.
 
     Sums the encoded text block (the JSON text written as a JSON string,
     escaping included) and, when *structured* is true (the tool declares an
-    ``outputSchema``), the encoded ``structuredContent`` object. The fixed
+    ``outputSchema``), the encoded ``structuredContent`` object. With
+    *structured_only* as well (a ``?results=structured`` session, #4716),
+    the text block is the short :data:`STRUCTURED_ONLY_TEXT` line. The fixed
     JSON-RPC framing around them is small and is not counted.
+
+    The delivery ceilings do not use this count. They use
+    :func:`measure_delivered_wire_bytes`, which is never smaller.
     """
-    total = len(_transport_encode(tool_result_text(result)))
+    text = tool_result_text(result, structured_only=structured and structured_only)
+    total = len(_transport_encode(text))
+    if structured:
+        total += len(_transport_encode(result))
+    return total
+
+
+def measure_delivered_wire_bytes(result: Any, *, structured: bool = True) -> int:
+    """Return the bytes the delivery ceilings count for *result*.
+
+    Counts the text block as ``json.dumps(result)``, with a space after
+    ``,`` and ``:``, plus the encoded ``structuredContent`` object when
+    *structured* is true. Escaping is counted, as on the wire.
+
+    The ``tools/call`` text block has been compact JSON since #4716, so
+    this count is a few bytes larger than :func:`sent_wire_bytes` in every
+    session. That is on purpose: the ceilings decide what reaches the
+    caller (how many search hits fit, whether a result is ``partial``), and
+    counting the spaced text keeps those decisions as they were before the
+    text became compact. A ``resources/read`` text block is still
+    ``json.dumps(body)``, so for it this is the exact size.
+    """
+    total = len(_transport_encode(json.dumps(result)))
     if structured:
         total += len(_transport_encode(result))
     return total
@@ -132,6 +173,23 @@ def handle_is_readable(handle: ResultHandle | None) -> bool:
         and handle.fetch_more is not None
         and handle.fetch_more.drill_in.available
     )
+
+
+def with_too_large_line(handle: ResultHandle | None) -> ResultHandle | None:
+    """Return *handle* with a read-more line that fits a reply cut for size.
+
+    A handle without the answer-ready read-more line comes back unchanged.
+    """
+    if handle is None or handle.fetch_more is None:
+        return handle
+    drill_in = handle.fetch_more.drill_in
+    rationale = too_large_line(drill_in.rationale)
+    if rationale == drill_in.rationale:
+        return handle
+    fetch_more = handle.fetch_more.model_copy(
+        update={"drill_in": drill_in.model_copy(update={"rationale": rationale})}
+    )
+    return handle.model_copy(update={"fetch_more": fetch_more})
 
 
 _PARTIAL_REMEDIATION = (
@@ -165,7 +223,7 @@ def _trimmed(
         status=result.status,
         op_id=result.op_id,
         duration_ms=result.duration_ms,
-        handle=result.handle if delivery == "partial" else None,
+        handle=with_too_large_line(result.handle) if delivery == "partial" else None,
         audit_id=result.audit_id,
         delivery=delivery,
         extras=extras,

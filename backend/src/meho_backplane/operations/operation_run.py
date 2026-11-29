@@ -55,7 +55,7 @@ from sqlalchemy import select, update
 from sqlalchemy.engine.cursor import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import RUN_STOP_RULE, Operator, TenantRole, may_stop_run
 from meho_backplane.db.models import (
     OperationRun,
     OperationRunOrigin,
@@ -69,6 +69,7 @@ __all__ = [
     "OperationRunError",
     "OperationRunLeaseLostError",
     "OperationRunNotFoundError",
+    "OperationRunNotOwnedCancellationError",
     "UnauthorizedOperationRunCancellationError",
     "cancel_run",
     "claim_lease",
@@ -81,6 +82,7 @@ __all__ = [
     "release_lease",
     "succeed_run",
     "transition",
+    "uncertain_run",
 ]
 
 
@@ -91,6 +93,7 @@ TERMINAL_STATUSES: Final[frozenset[OperationRunStatus]] = frozenset(
         OperationRunStatus.SUCCEEDED,
         OperationRunStatus.FAILED,
         OperationRunStatus.CANCELLED,
+        OperationRunStatus.UNCERTAIN,
     }
 )
 
@@ -111,11 +114,13 @@ ALLOWED_TRANSITIONS: Final[dict[OperationRunStatus, frozenset[OperationRunStatus
             OperationRunStatus.SUCCEEDED,
             OperationRunStatus.FAILED,
             OperationRunStatus.CANCELLED,
+            OperationRunStatus.UNCERTAIN,
         }
     ),
     OperationRunStatus.SUCCEEDED: frozenset(),
     OperationRunStatus.FAILED: frozenset(),
     OperationRunStatus.CANCELLED: frozenset(),
+    OperationRunStatus.UNCERTAIN: frozenset(),
 }
 
 
@@ -187,6 +192,21 @@ class UnauthorizedOperationRunCancellationError(OperationRunError):
         )
 
 
+class OperationRunNotOwnedCancellationError(OperationRunError):
+    """The caller may not stop a run that another principal started.
+
+    Raised by :func:`cancel_run` when
+    :func:`~meho_backplane.auth.operator.may_stop_run` refuses. The message
+    is :data:`~meho_backplane.auth.operator.RUN_STOP_RULE`, which the
+    boundary shows in its 403.
+    """
+
+    def __init__(self, *, operator_sub: str, role: TenantRole) -> None:
+        self.operator_sub = operator_sub
+        self.role = role
+        super().__init__(RUN_STOP_RULE)
+
+
 class OperationRunLeaseLostError(OperationRunError):
     """The lease this worker thought it held has been reassigned.
 
@@ -231,6 +251,7 @@ async def create_run(
     target_name: str | None = None,
     params_hash: str | None = None,
     approval_request_id: uuid.UUID | None = None,
+    mcp_profile: str | None = None,
 ) -> OperationRun:
     """Insert a fresh ``operation_run`` row in the ``pending`` state.
 
@@ -252,6 +273,9 @@ async def create_run(
             correlation), or ``None`` for a param-less op.
         approval_request_id: The parked request id for an
             ``approval_resume`` run; ``None`` for a ``direct`` run.
+        mcp_profile: The MCP tool profile that keeps the run apart
+            (:func:`~meho_backplane.connectors.result_handle_store.result_profile_scope`),
+            or ``None``.
 
     Returns:
         The inserted :class:`OperationRun`, flushed.
@@ -267,6 +291,7 @@ async def create_run(
         target_name=target_name,
         params_hash=params_hash,
         approval_request_id=approval_request_id,
+        mcp_profile=mcp_profile,
         status=OperationRunStatus.PENDING.value,
         created_at=datetime.now(UTC),
     )
@@ -488,6 +513,25 @@ async def fail_run(
     return await transition(session, row, OperationRunStatus.FAILED)
 
 
+async def uncertain_run(
+    session: AsyncSession,
+    row: OperationRun,
+    *,
+    error: str,
+) -> OperationRun:
+    """Transition a run to ``uncertain`` and record why (#5025).
+
+    For a run that changes something and whose worker died: MEHO does not
+    know if the change happened, and never runs it again.
+
+    Raises:
+        IllegalOperationRunTransitionError: ``uncertain`` is not reachable
+            from the row's current status.
+    """
+    row.error = error
+    return await transition(session, row, OperationRunStatus.UNCERTAIN)
+
+
 async def cancel_run(
     session: AsyncSession,
     run_id: uuid.UUID,
@@ -497,7 +541,10 @@ async def cancel_run(
     """Cancel a running (or pending) run for an authorized operator.
 
     Loads the run by id, checks the operator holds at least
-    :data:`_MIN_CANCEL_ROLE`, then transitions it to ``cancelled`` via the
+    :data:`_MIN_CANCEL_ROLE` and may stop this run
+    (:func:`~meho_backplane.auth.operator.may_stop_run`: the run's owner,
+    or a person with the ``tenant_admin`` role or a platform admin in the
+    tenant), then transitions it to ``cancelled`` via the
     same :func:`transition` guard every other status change uses -- so a
     cancel against an already-terminal run surfaces as
     :class:`IllegalOperationRunTransitionError` (409), not a silent no-op.
@@ -511,6 +558,8 @@ async def cancel_run(
         OperationRunNotFoundError: No row for *run_id*.
         UnauthorizedOperationRunCancellationError: The operator's role
             ranks below :data:`_MIN_CANCEL_ROLE`.
+        OperationRunNotOwnedCancellationError: The operator may not stop a
+            run another principal started.
         IllegalOperationRunTransitionError: The run is already terminal.
     """
     if _ROLE_RANK.index(operator.tenant_role) < _ROLE_RANK.index(_MIN_CANCEL_ROLE):
@@ -522,5 +571,9 @@ async def cancel_run(
     row = await session.get(OperationRun, run_id)
     if row is None:
         raise OperationRunNotFoundError(run_id)
+    if not may_stop_run(operator, row.identity_sub):
+        raise OperationRunNotOwnedCancellationError(
+            operator_sub=operator.sub, role=operator.tenant_role
+        )
 
     return await transition(session, row, OperationRunStatus.CANCELLED)

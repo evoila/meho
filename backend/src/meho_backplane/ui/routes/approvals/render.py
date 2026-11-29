@@ -14,40 +14,54 @@ under the chassis ~600-line cap.
 from __future__ import annotations
 
 import uuid
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from fastapi.responses import HTMLResponse
 
+from meho_backplane.auth.caller_record import CALLER_KIND_KEY, caller_record_on
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
+from meho_backplane.operations._preview import stored_requester_record
 from meho_backplane.operations.approval_outcome import (
     ResumeOutcome,
     resume_outcome,
     resume_outcome_from_envelope,
     with_approval_guidance,
 )
+from meho_backplane.operations.approval_outcome_check import (
+    outcome_check,
+    outcome_unknown,
+    run_started_at,
+)
 from meho_backplane.operations.approval_queue import (
     EXPIRED_REASON_MESSAGES,
     ApprovalNotFoundError,
-    ApprovalResultState,
     ChainPosition,
     Delegation,
     approval_expired_reason,
     approval_result_state,
     get_request,
     pending_chain_positions,
+    result_state_of_envelope,
 )
+from meho_backplane.operations.grant_approval import is_rights_change, platform_admin_reason
+from meho_backplane.operations.people_behind import entries_of, people_behind_line
+from meho_backplane.operations.platform_admin_card import card_for_reader
+from meho_backplane.policy.routing import routing_enabled, who_can_approve
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME
 from meho_backplane.ui.references import subject_ref
+
+if TYPE_CHECKING:
+    from meho_backplane.auth.operator import Operator
 
 __all__ = [
     "RESULT_STATE_PILL",
     "STATUS_PILL_CLASS",
+    "caller_line",
     "parked_request_chain",
     "project_outcome",
     "project_request_to_view",
-    "project_run_result",
-    "project_stored_run_result",
+    "project_run_envelope",
     "set_csrf_cookie",
 ]
 
@@ -75,6 +89,13 @@ RESULT_STATE_PILL: Final[dict[str, tuple[str, str]]] = {
     "started": ("running", "badge-info"),
     "executed": ("ran OK", "badge-success"),
     "failed": ("run failed", "badge-error"),
+    "uncertain": ("outcome unknown", "badge-warning"),
+    # The console's own background run of the approval is still going (#5110).
+    "running": ("running", "badge-info"),
+    # The background run ended, but no result was stored (#5110).
+    "ended_no_result": ("no result: check it", "badge-warning"),
+    # Another caller runs it, and it started too long ago with no result (#5110).
+    "started_no_result": ("no result", "badge-warning"),
 }
 
 
@@ -97,6 +118,11 @@ RESUME_REFUSAL_MESSAGES: dict[str, str] = {
         "The target of this request no longer exists: it was deleted or revoked "
         "after the request was made. The operation did not run. The requester "
         "must ask again."
+    ),
+    "approval_resume_params_unavailable": (
+        "The request was approved, but MEHO does not have the settings it needs "
+        "to run it. The operation did not run. The requester can run it again "
+        "and send the settings with it, or ask again."
     ),
     "preview_changed_since_approval": (
         "The preview of this request is not the one that was approved, so the "
@@ -122,65 +148,34 @@ def project_outcome(outcome: ResumeOutcome | None) -> dict[str, Any] | None:
         "audit_id": audit_id,
         "audit_href": f"/ui/audit?audit_id={audit_id}" if audit_id else None,
         "guidance": outcome.guidance,
+        "execution_outcome": outcome.execution_outcome,
+        "exit_code": outcome.exit_code,
         "refused_message": RESUME_REFUSAL_MESSAGES.get(outcome.error_code or ""),
     }
 
 
-def project_run_result(result: Any, *, parked_op_id: str) -> dict[str, Any] | None:
-    """Project the result of the run that an approve just started (#3543).
+def project_run_envelope(envelope: dict[str, Any], *, parked_op_id: str) -> dict[str, Any]:
+    """Project the result of an approved run into ``result_state`` + ``outcome`` (#3543).
 
-    Used by the decision-outcome fragment, which renders right after the
-    run returns. The request row in hand was read before the run, so the
-    outcome is read off the returned result, not off the row.
-
-    Returns ``None`` when another resumer (usually the waiting requester)
-    won the run claim (``already_resumed``). That result says nothing about
-    the run itself: the caller reads the stored result off the row instead
-    (:func:`project_stored_run_result`).
+    *envelope* is the run's result in its JSON form: the stored result of
+    the background run the console started (#5110).
     """
-    if getattr(result, "status", None) == "already_resumed":
-        return None
-    envelope = {
-        "status": getattr(result, "status", None),
-        "extras": getattr(result, "extras", None),
-        "audit_id": getattr(result, "audit_id", None),
-        "op_id": getattr(result, "op_id", None),
-        "result": getattr(result, "result", None),
-    }
     outcome = resume_outcome_from_envelope(
         with_approval_guidance(envelope, parked_op_id=parked_op_id)
     )
     return {
-        "result_state": "executed" if outcome.result_status == "ok" else "failed",
+        "result_state": result_state_of_envelope(envelope).value,
         "outcome": project_outcome(outcome),
     }
-
-
-async def project_stored_run_result(request: ApprovalRequest) -> dict[str, Any]:
-    """Project the run of a request that another resumer claimed.
-
-    Used by the decision-outcome fragment when the resume answered
-    ``already_resumed``: another caller (usually the waiting requester) won
-    the run claim. That caller may have recorded a refusal (the target
-    changed or is gone, MEHO was updated) or a failed run, so the card must
-    not say the operation was re-dispatched. The row is read again. A
-    stored result gives ``result_state`` ``executed`` or ``failed`` with its
-    summary, the same as the detail modal shows. No stored result yet gives
-    ``result_state`` ``started`` and no outcome: the card says the run is
-    still going and where its result will show.
-    """
-    async with get_sessionmaker()() as db_session:
-        fresh = await get_request(db_session, tenant_id=request.tenant_id, request_id=request.id)
-    state = approval_result_state(fresh)
-    if state in (ApprovalResultState.EXECUTED, ApprovalResultState.FAILED):
-        return {"result_state": state.value, "outcome": project_outcome(resume_outcome(fresh))}
-    return {"result_state": ApprovalResultState.STARTED.value, "outcome": None}
 
 
 def project_request_to_view(
     row: ApprovalRequest,
     delegation: Delegation | None = None,
     chain: ChainPosition | None = None,
+    target_name: str | None = None,
+    *,
+    reader: Operator | None = None,
 ) -> dict[str, Any]:
     """Project an :class:`ApprovalRequest` ORM row into a template dict.
 
@@ -193,14 +188,11 @@ def project_request_to_view(
     strings here so the templates never touch the ORM row (which carries
     lazy-load + secret-bearing fields).
 
-    The ``requester`` / ``reviewer`` keys carry the display-name resolution
-    (#3300): a :class:`~meho_backplane.ui.references.SubjectRef` pairing the
-    ``sub`` with the name captured on the row at write time, so the
-    ``_subject`` macro renders the human name **alongside** the GUID
-    (fail-open to the GUID when no name was recorded). ``reviewer`` is
-    ``None`` for an undecided request. The raw ``principal_sub`` /
-    ``reviewed_by`` keys stay projected so the ``sub`` remains directly
-    reachable and pre-existing consumers are unaffected.
+    ``requester`` / ``reviewer`` are :class:`~meho_backplane.ui.references.SubjectRef`
+    values: the name **alongside** the ``sub``, or the ``sub``
+    alone. ``reviewer`` is ``None`` for an undecided request.
+    ``people_behind`` / ``people_behind_line``: see
+    :func:`_project_people_behind`.
 
     The internal ``params`` / ``params_hash`` columns are **never**
     projected: they are the swap-defence + re-dispatch input the approvals
@@ -215,12 +207,13 @@ def project_request_to_view(
     pass it; the key is always present so the templates stay
     ``StrictUndefined``-safe.
 
-    ``withdrawn_at`` / ``withdraw_reason`` (#4987) say when and why the
-    sender withdrew the request; both are ``None`` on any other row.
+    ``reveal_secret`` is ``True`` when the requester asked for the hidden
+    values of the answer. Approving runs nothing: the operation runs once,
+    when the requester gets the values.
 
-    ``result_state`` and ``outcome`` (#3543) say whether an approved request
-    ran and how it ended. Both are ``None`` for a request that is not
-    approved; ``outcome`` is also ``None`` before the run starts.
+    ``withdrawn_at`` / ``withdraw_reason``: when and why the sender
+    withdrew the request. ``result_state`` and ``outcome``: whether
+    an approved request ran and how it ended (``None`` before that).
 
     ``chain`` (#3596) is ``{"work_ref", "step", "total"}`` when the request
     is step ``step`` of ``total`` pending requests under one change ticket,
@@ -231,18 +224,37 @@ def project_request_to_view(
     waited) and tell the requester to ask again; ``release_id`` is the
     release the request was made under. The reason keys are ``None`` for a
     request that is not expired.
+
+    ``policy_rule`` and ``policy_version`` (#6044): see
+    :func:`_project_policy_rule`. The approver keys: :func:`_project_rights`.
+
+    ``who_can_approve`` names the login groups that may approve the
+    request, when approver routing stored them
+    (:func:`~meho_backplane.policy.routing.who_can_approve`); else ``None``.
+
+    ``target_id``, ``target_name`` and ``run_started_at`` (#5026): see
+    :func:`_project_target_and_run_start`. ``outcome_unknown`` and
+    ``outcome_check`` (#5026): see :func:`_project_outcome_check`.
+
+    ``proposed_effect``: the card as *reader* reads it (:func:`card_for_reader`,
+    without the platform admin parts when *reader* is ``None``).
+
+    ``caller_line`` names the kind of caller who asked (:func:`caller_line`).
     """
     result_state = approval_result_state(row)
-    expired_reason = approval_expired_reason(row)
     return {
         "id": str(row.id),
         "op_id": row.op_id,
         "connector_id": row.connector_id,
         "principal_sub": row.principal_sub,
         "principal_act": row.principal_act,
-        "requester": subject_ref(row.principal_sub, row.principal_name),
+        "requester": subject_ref(row.principal_sub, row.principal_name, row.principal_kind),
+        **_project_people_behind(row),
         "reviewer": subject_ref(row.reviewed_by, row.reviewed_by_name),
-        "proposed_effect": row.proposed_effect,
+        "proposed_effect": card_for_reader(
+            row.op_id, row.proposed_effect, reader=reader, whole=True
+        ),
+        "reveal_secret": bool(row.reveal_secret),
         "status": row.status,
         "reviewed_by": row.reviewed_by,
         "work_ref": row.work_ref,
@@ -255,10 +267,161 @@ def project_request_to_view(
         "result_state": result_state.value if result_state is not None else None,
         "outcome": project_outcome(resume_outcome(row)),
         "chain": _project_chain(chain),
+        **_project_expiry(row),
+        **_project_rights(row),
+        **_project_policy_rule(row),
+        **_project_target_and_run_start(row, target_name),
+        **_project_outcome_check(row),
+        "caller_line": caller_line(row, reader),
+    }
+
+
+def caller_line(row: ApprovalRequest, reader: Operator | None) -> str | None:
+    """The line that names the kind of caller who asked, or ``None``.
+
+    Read from ``proposed_effect["caller_kind"]``, stored when the call
+    started to wait with ``CUSTOM_POLICY`` on. ``None`` with the switch off
+    and for a request with no kind. "Your personal agent asked" only for
+    the person behind it (*reader*); another reader sees that person named.
+    """
+    if not caller_record_on():
+        return None
+    kind = (row.proposed_effect or {}).get(CALLER_KIND_KEY)
+    if kind == "personal_agent" and reader is not None and reader.sub == row.principal_sub:
+        return "Your personal agent asked."
+    who = row.principal_name or row.principal_sub
+    lines = {
+        "personal_agent": f"The personal agent of {who} asked.",
+        "service_agent": f"The service agent {_service_agent_name(row)} asked.",
+        "person": f"{who} asked in the web console.",
+        "runner": f"The runner {row.principal_sub} asked.",
+        "system": "MEHO itself asked.",
+    }
+    return lines.get(kind) if isinstance(kind, str) else None
+
+
+def _service_agent_name(row: ApprovalRequest) -> str:
+    """The agent of a ``service_agent`` request: ``agent:<name>`` when known.
+
+    The acting agent of a delegated call, else the client id of the stored
+    requester record (a direct agent token's ``sub`` is an account id),
+    else the stored name of the login, else the login.
+    """
+    if row.principal_act:
+        return row.principal_act
+    record = stored_requester_record(row.proposed_effect)
+    client_id = record.get("client_id") if isinstance(record, dict) else None
+    if isinstance(client_id, str) and client_id:
+        return client_id
+    return row.principal_name or row.principal_sub
+
+
+def _project_expiry(row: ApprovalRequest) -> dict[str, Any]:
+    """Why an ``expired`` request expired, and the release it was made under."""
+    expired_reason = approval_expired_reason(row)
+    return {
         "expired_reason": expired_reason.value if expired_reason else None,
         "expired_message": EXPIRED_REASON_MESSAGES[expired_reason] if expired_reason else None,
         "release_id": row.release_id,
     }
+
+
+def _project_rights(row: ApprovalRequest) -> dict[str, Any]:
+    """Who may approve: a change of rights, why only a platform admin may, the routed groups.
+
+    ``platform_admin_reason`` is ``None`` unless the request is a change in
+    MEHO's own login realm that can give platform admin rights
+    (:func:`~meho_backplane.operations.grant_approval.platform_admin_reason`).
+    """
+    return {
+        "rights_change": is_rights_change(row),
+        "platform_admin_reason": platform_admin_reason(row),
+        "who_can_approve": who_can_approve(row.approver_roles) if routing_enabled() else None,
+    }
+
+
+def _project_policy_rule(row: ApprovalRequest) -> dict[str, Any]:
+    """The policy rule keys of the template dict (#6044).
+
+    ``policy_rule`` is the rule that matched the call when it was made
+    (``{"source", "rule_id", "text", "decided"}``) and ``policy_version``
+    the policy file version. Both are ``None`` when the
+    ``POLICY_ENGINE_SHADOW`` switch was off at that time.
+    """
+    return {"policy_rule": row.policy_rule, "policy_version": row.policy_version}
+
+
+def _project_target_and_run_start(row: ApprovalRequest, target_name: str | None) -> dict[str, Any]:
+    """The target and latest-run keys of the template dict (#5026).
+
+    ``run_started_at`` is when the latest run started: the latest re-run,
+    else the first run. ``None`` before the first run. The modal shows it
+    as the start of the run, so a re-run shows its own start.
+    ``outcome.resumed_at`` stays the start of the first run.
+
+    ``target_id`` is the id of the target the request names, or ``None``.
+    ``target_name`` is its name in this tenant, when the caller resolved it
+    (the "outcome unknown" list does, with
+    :func:`~meho_backplane.operations.approval_context.resolve_target_names`);
+    else ``None``, and the row falls back to the id.
+    """
+    started = run_started_at(row)
+    return {
+        "target_id": str(row.target_id) if row.target_id else None,
+        "target_name": target_name,
+        "run_started_at": started.isoformat() if started is not None else None,
+    }
+
+
+def _project_outcome_check(row: ApprovalRequest) -> dict[str, Any]:
+    """The two outcome-unknown keys of the template dict (#5026).
+
+    ``outcome_unknown`` is ``{"reason", "advice", "run_started_at"}`` when
+    the request is on the "outcome unknown" list, else ``None``.
+    ``run_started_at`` is the start of the latest run, the time the minutes
+    of the list count from. ``outcome_check`` is
+    ``{"verdict", "note", "checker", "checked_at"}`` once a person marked it
+    as checked, else ``None``.
+    """
+    unknown = outcome_unknown(row)
+    check = outcome_check(row)
+    return {
+        "outcome_unknown": (
+            {
+                "reason": unknown.reason.value,
+                "advice": unknown.advice,
+                "run_started_at": unknown.run_started_at,
+            }
+            if unknown
+            else None
+        ),
+        "outcome_check": (
+            {
+                "verdict": check.verdict.value,
+                "note": check.note,
+                "checker": subject_ref(check.checked_by, check.checked_by_name),
+                "checked_at": check.checked_at,
+            }
+            if check
+            else None
+        ),
+    }
+
+
+def _project_people_behind(row: ApprovalRequest) -> dict[str, Any]:
+    """The people behind the machine login that asked.
+
+    ``people_behind`` is the list for the request modal, and
+    ``people_behind_line`` the line for the request card. Both are ``None``
+    for a person's request. An empty list when MEHO knows nobody behind the
+    login: the modal and the card then say "not known".
+    """
+    line = people_behind_line(row.principal_kind, row.people_behind)
+    people = [
+        {"why_text": entry.why_text, "person": subject_ref(entry.sub, entry.name)}
+        for entry in entries_of(row.people_behind)
+    ]
+    return {"people_behind": people if line is not None else None, "people_behind_line": line}
 
 
 def _project_chain(chain: ChainPosition | None) -> dict[str, Any] | None:

@@ -55,6 +55,7 @@ operator-only degrade).
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from contextvars import ContextVar
@@ -64,6 +65,11 @@ from typing import Any, Final
 
 import structlog
 
+from meho_backplane.connectors._shared.log_host import (
+    FIRST_REQUEST_URL_EXTENSION,
+    REDIRECT_TEXT_WITHHELD,
+    redirect_text_withheld,
+)
 from meho_backplane.flight_recorder._capture_util import (
     approx_bytes,
     approx_span_bytes,
@@ -83,6 +89,7 @@ from meho_backplane.flight_recorder.store import SpanInput, record_trace
 from meho_backplane.redaction.flight_recorder import redact_span
 
 __all__ = [
+    "FIRST_REQUEST_URL_EXTENSION",
     "CaptureHandle",
     "SpanStart",
     "begin_dispatch_capture",
@@ -139,6 +146,9 @@ class _OpContext:
     tags: tuple[str, ...]
     body_paths: tuple[str, ...]
     delete_shaped_patterns: tuple[str, ...] | None
+    # The class stored on the row of an ingested op (a connector's safety
+    # floor sets it). A stored ``credential_read`` records no body.
+    stored_op_class: str | None = None
 
 
 @dataclass(slots=True)
@@ -151,6 +161,9 @@ class _CaptureScope:
     spans: list[SpanInput] = field(default_factory=list)
     total_bytes: int = 0
     redaction_uncertain: bool = False
+    #: Request id and caller of the root dispatch, stored on the trace header.
+    request_id: uuid.UUID | None = None
+    operator_sub: str | None = None
     #: Per-kind count of spans dropped by the span-count / byte caps (F3).
     overflow: dict[str, int] = field(default_factory=dict)
 
@@ -230,8 +243,13 @@ async def begin_dispatch_capture(
     target: Any,
     descriptor: Any,
     connector_id: str,
+    owner_sub: str | None = None,
 ) -> CaptureHandle:
     """Open (or join) the capture scope for one dispatch. Never raises (F7).
+
+    *owner_sub* is the login stored as the caller of the trace. It is the
+    requester when a call runs after a person approved it; else ``None``,
+    and the caller is ``operator.sub``.
 
     * **Root dispatch** (no active scope): consults :func:`should_capture`
       (F1 precedence + kill switch, fail-open) and, when enabled, binds a fresh
@@ -259,7 +277,13 @@ async def begin_dispatch_capture(
         if not await should_capture(tenant_id=tenant_id, target_id=target_id):
             return _INACTIVE_HANDLE
 
-        scope = _CaptureScope(audit_id=audit_id, tenant_id=tenant_id, target_id=target_id)
+        scope = _CaptureScope(
+            audit_id=audit_id,
+            tenant_id=tenant_id,
+            target_id=target_id,
+            request_id=coerce_uuid(request_id()),
+            operator_sub=owner_sub or getattr(operator, "sub", None),
+        )
         cap_token = _active_capture_var.set(scope)
         op_token = _op_context_var.set(_op_context_from(descriptor, connector_id))
         return CaptureHandle(owns=True, scope=scope, op_token=op_token, cap_token=cap_token)
@@ -297,6 +321,8 @@ async def _persist(scope: _CaptureScope) -> None:
             tenant_id=scope.tenant_id,
             spans=scope.spans,
             redaction_uncertain=scope.redaction_uncertain,
+            request_id=scope.request_id,
+            operator_sub=scope.operator_sub,
         )
     except Exception:
         # ``record_trace`` already swallows its own errors; this guard covers
@@ -382,14 +408,16 @@ def record_vendor_call_error(start: SpanStart | None, *, method: str, exc: BaseE
     timed-out call is not a silent gap in the trace. It carries no header or
     body, so no vendor byte reaches the span. The URL is read from the
     exception inside this guarded function: ``httpx`` raises ``RuntimeError``
-    when no request is attached. Any error is logged and swallowed.
+    when no request is attached. After a followed redirect the URL is the
+    address MEHO asked for. Any error is logged and swallowed.
     """
     scope = _active_capture_var.get()
     if start is None or scope is None:
         return
     try:
         try:
-            url = safe_url(exc.request.url)  # type: ignore[attr-defined]
+            request = exc.request  # type: ignore[attr-defined]
+            url = safe_url(request.extensions.get(FIRST_REQUEST_URL_EXTENSION) or request.url)
         except Exception:
             url = "?"
         op = _op_context_var.get()
@@ -429,16 +457,30 @@ def _redact_vendor_call(
 ) -> tuple[Any, str, bool]:
     """Cap + redact one vendor call. Returns ``(redaction, safe_url, truncated)``."""
     op = _op_context_var.get()
-    request_url = getattr(getattr(response, "request", None), "url", None)
+    # After a followed redirect the last address is the vendor's choice, so
+    # the span names the address MEHO asked for.
+    extensions = getattr(response, "extensions", None)
+    request_url = (
+        extensions.get(FIRST_REQUEST_URL_EXTENSION) if isinstance(extensions, dict) else None
+    )
+    if request_url is None:
+        request_url = getattr(getattr(response, "request", None), "url", None)
     response_content_type = header_value(response, "content-type")
     req_body, req_truncated = cap_body(request_body)
     raw_response_body = response_content(response) if response_body is None else response_body
+    if redirect_text_withheld(getattr(response, "status_code", None)):
+        # A 3xx other than a 304 in the trace is one MEHO did not follow: its
+        # text is not kept. A 304 asks for no redirect; its body stays as sent.
+        # The fixed sentence goes in as a JSON string, so the span records it.
+        raw_response_body = json.dumps(REDIRECT_TEXT_WITHHELD)
+        response_content_type = "application/json"
     resp_body, resp_truncated = cap_body(raw_response_body)
     redaction = redact_span(
         op_id=op.op_id if op else None,
         connector_id=op.connector_id if op else None,
         method=method,
         tags=op.tags if op else (),
+        stored_op_class=op.stored_op_class if op else None,
         request_headers=as_mapping(request_headers),
         response_headers=as_mapping(getattr(response, "headers", None)),
         request_body=req_body,
@@ -576,4 +618,5 @@ def _op_context_from(descriptor: Any, connector_id: str) -> _OpContext:
         # every body until a connector declares its paths.
         body_paths=(),
         delete_shaped_patterns=delete_shaped,
+        stored_op_class=getattr(descriptor, "op_class", None),
     )

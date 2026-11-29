@@ -37,7 +37,8 @@ Checks before any change
 ------------------------
 
 The handler reads ``config.xml`` first and refuses, without staging
-anything:
+anything. A refusal raises :class:`PfSenseRefusedError`, so the call, its audit
+record and its approval say "failed" (#5138):
 
 * ``not_found`` -- no local user has this name;
 * ``ambiguous`` -- more than one user has this name (a broken config);
@@ -96,6 +97,7 @@ from meho_backplane.connectors.pfsense.ops_write import (
     _read_config_xml,
     serialized_config_write,
 )
+from meho_backplane.connectors.pfsense.refusal import PfSenseRefusedError
 from meho_backplane.operations._preview import PreviewContext, register_preview_builder
 
 if TYPE_CHECKING:
@@ -113,16 +115,19 @@ __all__ = [
 
 #: pfSense accepts ``[a-zA-Z0-9.-_]`` and at most 32 characters for a local
 #: user name. A leading dash is refused here as well: it could be read as a
-#: command-line option by the tools pfSense calls with the name.
-USER_NAME_RE = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._-]{0,31}$")
+#: command-line option by the tools pfSense calls with the name. So is a
+#: leading dot: pfSense makes the home directory ``/home/<name>`` for a new
+#: user and a delete removes it, so ``.``, ``..`` or ``.x`` must never be used.
+#: Every pfSense user operation (also the VPN ones) uses this one rule.
+USER_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$")
 
 
 def _validate_user_name(value: Any) -> str:
     """Return *value* if it is an allowed pfSense user name, else raise ``ValueError``."""
     if not isinstance(value, str) or not USER_NAME_RE.fullmatch(value):
         raise ValueError(
-            "name must match ^[A-Za-z0-9._][A-Za-z0-9._-]{0,31}$ (letters, digits, "
-            f"dot, dash, underscore; no leading dash); got {value!r}"
+            f"name must match {USER_NAME_RE.pattern} (letters, digits, dot, dash, "
+            f"underscore; no leading dot or dash); got {value!r}"
         )
     return value
 
@@ -198,9 +203,10 @@ def build_user_flag_playback(name: str, *, disable: bool) -> str:
 
     The fragment finds the user by exact name and changes only
     ``['disabled']`` of that one entry, and only when exactly one user
-    matched and it is not uid 0. Then it calls ``local_user_set()`` and
-    ``write_config()``, like the pfSense web page. ``$userindex`` is rebuilt
-    first because ``local_user_set()`` reads the flag back through it.
+    matched, it is not uid 0 and the name does not start with a dot. Then it
+    calls ``local_user_set()`` and ``write_config()``, like the pfSense web
+    page. ``$userindex`` is rebuilt first because ``local_user_set()`` reads
+    the flag back through it.
 
     *name* must already have passed :func:`_validate_user_name`; it is
     validated again here so the fragment can never carry anything else.
@@ -226,7 +232,9 @@ def build_user_flag_playback(name: str, *, disable: bool) -> str:
         "    }",
         "  }",
         "}",
-        "if ($meho_matched === 1 && (string)$config['system']['user'][$meho_idx]['uid'] !== '0') {",
+        "$meho_dot = (strlen($meho_name) === 0 || $meho_name[0] === '.') ? 1 : 0;",
+        "if ($meho_dot === 0 && $meho_matched === 1",
+        "    && (string)$config['system']['user'][$meho_idx]['uid'] !== '0') {",
         change,
         "  $userindex = index_users();",
         "  local_user_set($config['system']['user'][$meho_idx]);",
@@ -268,7 +276,7 @@ async def _set_user_disabled(
     before_rows = _user_rows(await _read_config_xml(self, target, operator))
     status, guidance = _refusal(before_rows, name)
     if status is not None:
-        return {**result, "status": status, "new_state": None, "guidance": guidance}
+        raise PfSenseRefusedError(f"pfsense.user.{result['action']}", status, guidance or "")
 
     current = next(r for r in before_rows if r["name"] == name)
     result["previous_state"] = _state(current["disabled"])
@@ -380,7 +388,8 @@ _PARAMETER_SCHEMA: dict[str, Any] = {
             "pattern": USER_NAME_RE.pattern,
             "description": (
                 "Exact name of the ONE local user, as ``pfsense.user.list`` shows it. "
-                "Letters, digits, dot, dash, underscore; at most 32 characters."
+                "Letters, digits, dot, dash, underscore; at most 32 characters; "
+                "no leading dot or dash."
             ),
         },
     },
@@ -399,9 +408,6 @@ _RESPONSE_SCHEMA: dict[str, Any] = {
                 "disabled",
                 "enabled",
                 "nothing_to_do",
-                "not_found",
-                "ambiguous",
-                "protected",
             ],
         },
         "name": {"type": "string"},
@@ -434,8 +440,8 @@ _OUTPUT_SHAPE = (
     "previous_state, new_state, nothing_to_do, applied, verified, guidance}``. "
     "``status`` is the new state (``disabled`` / ``enabled``) after a verified "
     "change; ``nothing_to_do`` when the user already had that state (nothing "
-    "written); ``not_found`` / ``ambiguous`` / ``protected`` when the call was "
-    "refused before any change (``guidance`` says why). No secret field of the "
+    "written); A refusal (``not_found`` / ``ambiguous`` / ``protected``) "
+    "fails the call before any change; the error text says why. No secret field of the "
     "user is ever returned."
 )
 
@@ -475,7 +481,7 @@ def _description(disable: bool) -> str:
         "page: change the flag, ``local_user_set()``, ``write_config()``. No "
         "firewall reload; no change to password, groups or certificates. Needs "
         "approval from a second person; the approval card shows the user, the "
-        "current state and the new state. Refused before any change for an "
+        "current state and the new state. The call fails before any change for an "
         "unknown name (``not_found``), a duplicate name (``ambiguous``) and the "
         "built-in admin account (``protected``). A user already in the wanted "
         "state returns ``nothing_to_do: true`` and nothing is written. After the "
@@ -496,6 +502,7 @@ USER_WRITE_OPS: tuple[PfSenseOp, ...] = (
         tags=("write", "users", "pfsense"),
         safety_level="dangerous",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions=_llm_instructions(True),
     ),
     PfSenseOp(
@@ -509,6 +516,7 @@ USER_WRITE_OPS: tuple[PfSenseOp, ...] = (
         tags=("write", "users", "pfsense"),
         safety_level="dangerous",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions=_llm_instructions(False),
     ),
 )

@@ -6,7 +6,7 @@ directory. Passwords stay in the directory.
 
 **Before you start:**
 
-- The realm is set up and the five MEHO groups exist. See
+- The realm is set up and the MEHO role groups exist. See
   [Company login](index.md).
 - You can log in to the Keycloak admin console as the console admin
   (a user of realm `master`, default name `console-admin`; name and
@@ -17,16 +17,30 @@ directory. Passwords stay in the directory.
   [The console admin](../keycloak-realm.md#the-console-admin).
 - You have a read-only bind account in the directory.
 - Keycloak can reach the directory (LDAPS on port 636, or LDAP with
-  StartTLS). If the directory uses an internal CA, Keycloak must trust
-  it.
+  StartTLS).
+- If the directory's certificate comes from your own CA, give Keycloak
+  that CA through the chart. Put the CA certificate (PEM) in a
+  ConfigMap in the MEHO namespace, set `coreKeycloak.trustedCaBundle`,
+  and run `helm upgrade`. Keycloak then trusts this CA for every
+  outgoing TLS call. Without it, **Test connection** in step 2 fails.
+
+  ```bash
+  kubectl create configmap directory-ca --from-file=ca.crt=<path to the CA file>
+  ```
+
+  ```yaml
+  coreKeycloak:
+    trustedCaBundle:
+      configMapName: directory-ca
+      key: ca.crt               # default
+  ```
 
 ## 1. Pick the directory groups
 
 You need one directory group per MEHO role. Pick one of two ways:
 
 - **A. Same names (simplest).** Make groups named exactly like the MEHO
-  groups: `MEHO-Readers`, `MEHO-Operators`, `MEHO-SA-Operators`,
-  `MEHO-Admins`, `MEHO-Approvers`. Keycloak links each one to the MEHO
+  groups: `MEHO-Readers`, `MEHO-Operators`, `MEHO-Admins`. Keycloak links each one to the MEHO
   group of the same name.
 - **B. Your own names.** Use groups you already have or name by your
   rules, for example `SG-MEHO-Ops`. Keycloak puts each one under its
@@ -44,19 +58,31 @@ LDAP providers** (or **Add new provider → LDAP**).
 
 | Section | Setting | Value |
 |---|---|---|
-| General options | **Vendor** | `Active Directory` (or your LDAP vendor) |
+| General options | **UI display name** | a name you know the directory by, for example `Active Directory` |
+| | **Vendor** | `Active Directory` (or your LDAP vendor) |
 | Connection and authentication | **Connection URL** | `ldaps://dc1.example.com:636` |
 | | **Enable StartTLS** | On only with `ldap://` |
+| | **Use Truststore SPI** | `Always` |
 | | **Bind type** | `simple` |
 | | **Bind DN** | the read-only bind account |
 | | **Bind credentials** | its password |
 | LDAP searching and updating | **Edit mode** | `READ_ONLY` |
+| | **Username LDAP attribute** | `sAMAccountName` (AD) or `userPrincipalName`; `uid` for most other LDAP directories |
 | | **Users DN** | where your people are, for example `OU=People,DC=example,DC=com` |
 | | **User LDAP filter** | optional, to limit who is read |
 | | **Search scope** | `Subtree` if people sit in sub-OUs |
 | Synchronization settings | **Import users** | On |
 | | **Periodic changed users sync** | On, for example every 3600 seconds |
 | Cache settings | **Cache policy** | `NO_CACHE` (or `MAX_LIFESPAN` with a few minutes) |
+
+**Username LDAP attribute** is the name a person logs in with. For
+Active Directory, Keycloak fills in `cn`. Change it: `cn` is the
+display name, so two people can have the same one, and it changes when
+a person is renamed.
+
+**Use Truststore SPI** `Always` makes Keycloak check the directory's
+certificate against the CAs it trusts, including
+`coreKeycloak.trustedCaBundle`.
 
 **Cache policy** decides when a removal from a directory group takes
 effect. With the default cache, Keycloak keeps the old group of a
@@ -95,8 +121,11 @@ Open the provider → **Mappers** → **Add mapper**, with mapper type
 | **LDAP Filter** | the filter below |
 | **Groups Path** | `/` |
 
+Paste the filter as one line, exactly as it is here. No spaces and no
+line breaks.
+
 ```text
-(|(cn=MEHO-Readers)(cn=MEHO-Operators)(cn=MEHO-SA-Operators)(cn=MEHO-Admins)(cn=MEHO-Approvers))
+(|(cn=MEHO-Readers)(cn=MEHO-Operators)(cn=MEHO-Admins))
 ```
 
 **B. Your own names:** one mapper per MEHO group, each bringing in
@@ -106,16 +135,14 @@ exactly one directory group under its MEHO group.
 |---|---|---|
 | `meho-readers` | `(cn=SG-MEHO-Read)` | `/MEHO-Readers` |
 | `meho-operators` | `(cn=SG-MEHO-Ops)` | `/MEHO-Operators` |
-| `meho-sa-operators` | `(cn=SG-MEHO-SAOps)` | `/MEHO-SA-Operators` |
 | `meho-admins` | `(cn=SG-MEHO-Admin)` | `/MEHO-Admins` |
-| `meho-approvers` | `(cn=SG-MEHO-Approve)` | `/MEHO-Approvers` |
 
 Save, then click **Sync LDAP groups to Keycloak** on each mapper.
 
 What you see after the sync, in **Groups**:
 
 - **A:** each `MEHO-*` group once, at the top level, still with its
-  attributes. The sync reports the five as *updated*, not *imported*.
+  attributes. The sync reports the three as *updated*, not *imported*.
 - **B:** each directory group as the only child of its MEHO group, for
   example `MEHO-Operators` → `SG-MEHO-Ops`. Nothing new at the top level.
 
@@ -141,6 +168,9 @@ groups out of Keycloak.
     and with way B that claim holds your names (for example
     `SG-MEHO-Ops`), not the MEHO names. Set the backplane setting
     `JWT_ROLE_GROUPS` to the five MEHO names **and** your five names.
+    Upper and lower case do not count. Also set
+    `JWT_SELF_APPROVER_GROUP` to your SA-Operators group. MEHO reads
+    its members as Operators: they do not approve their own changes.
     Without it, a person in two of your groups gets one of the two
     roles, and you cannot tell which.
 
@@ -178,7 +208,9 @@ second step in Keycloak: a code from an authenticator app.
    `... Conditional 2FA`).
 3. Set that conditional sub-flow to **Required**, and its **OTP Form**
    step to **Required**. If it also has a **Condition - user
-   configured** step, set that step to **Disabled**.
+   configured** step, set that step to **Disabled**. Keycloak 26.8
+   also shows a **Condition - credential** step there. Set it to
+   **Disabled** too.
 4. **Action → Bind flow** → **Browser flow** → **Save**.
 
 Check **Authentication → Required actions**: **Configure OTP** must be
@@ -187,7 +219,18 @@ code with an authenticator app (for example Microsoft Authenticator or
 FreeOTP). After that, every login asks for the code.
 
 The same flow runs for `meho login`, the web UI and Claude (MCP): all
-three log in through the browser.
+three log in through a browser. For `meho login`:
+
+1. The CLI prints an address and a short code.
+2. Open the address on any device with a browser.
+3. Enter the short code from the CLI. This is not the authenticator
+   code.
+4. Log in with the directory account. Then enter the code from the
+   authenticator app.
+
+No browser opens on the machine where the CLI runs, and the browser
+does not send you back to the CLI. The CLI waits and sees the login by
+itself.
 
 ## Lab test
 

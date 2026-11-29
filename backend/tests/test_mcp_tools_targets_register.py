@@ -27,6 +27,7 @@ the ``create_target`` service and its guards are covered end-to-end in
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
@@ -36,6 +37,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.connectors.targets.ops import _probe_next_step
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, Tenant
 from meho_backplane.db.models import Target as TargetORM
@@ -43,6 +45,7 @@ from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.mcp.registry import get_tool
 from meho_backplane.mcp.schemas import INVALID_PARAMS
+from tests._register_runs_as_approved import person_register_runs_as_approved  # noqa: F401
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
@@ -51,7 +54,9 @@ from tests.mcp_test_fixtures import (
 )
 
 # MCP calls come with a token; these tests check executed writes (#3980).
-pytestmark = pytest.mark.usefixtures("person_token_writes_run_at_once")
+pytestmark = pytest.mark.usefixtures(
+    "person_token_writes_run_at_once", "person_register_runs_as_approved"
+)
 
 _TOOL = "meho_targets_register"
 
@@ -247,17 +252,52 @@ async def test_human_admin_creates_and_round_trips_via_list_targets(
     """A human tenant_admin registration executes immediately + is listable."""
     client, op = client_with_operator
     created = _register_call(
-        client, 1, {"name": "rdc-vault", "product": "vault", "host": "vault.example"}
+        client, 1, {"name": "example-vault", "product": "vault", "host": "vault.example"}
     ).json()["result"]
     assert created["isError"] is False
     payload = created["structuredContent"]
-    assert payload["name"] == "rdc-vault"
+    assert payload["name"] == "example-vault"
     assert payload["product"] == "vault"
     assert payload["tenant_id"] == str(op.tenant_id)
 
     listed = _list_targets_call(client, 2).json()["result"]["structuredContent"]
-    assert [t["name"] for t in listed["targets"]] == ["rdc-vault"]
+    assert [t["name"] for t in listed["targets"]] == ["example-vault"]
     assert listed["targets"][0]["id"] == payload["target_id"]
+
+
+@pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
+async def test_register_result_says_unprobed_and_names_the_probe(
+    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+    _seeded_tenant: None,
+) -> None:
+    """The register result names ``targets.probe`` and the CLI command for the new target."""
+    client, _op = client_with_operator
+    created = _register_call(
+        client, 1, {"name": "new-vault", "product": "vault", "host": "vault.example"}
+    ).json()["result"]
+    assert created["isError"] is False
+    next_step = created["structuredContent"]["next_step"]
+    assert "not probed yet" in next_step
+    assert "targets.probe" in next_step
+    assert "targets-registry-1.x" in next_step
+    assert "`meho targets probe -- new-vault`" in next_step
+
+
+@pytest.mark.parametrize(
+    ("name", "cli_command"),
+    [
+        ("db;id", "meho targets probe -- 'db;id'"),
+        ("team's-db", "meho targets probe -- 'team'\"'\"'s-db'"),
+        ("-rf", "meho targets probe -- -rf"),
+        ("$(whoami)", "meho targets probe -- '$(whoami)'"),
+    ],
+)
+def test_probe_next_step_quotes_the_name_for_the_shell(name: str, cli_command: str) -> None:
+    """The CLI command in the hint is one safe shell word after ``--``, for any valid name."""
+    next_step = _probe_next_step(name)
+    assert f"`{cli_command}`" in next_step
+    command = next_step.split("`")[1]
+    assert shlex.split(command) == ["meho", "targets", "probe", "--", name]
 
 
 async def _stored_vpn_required(name: str) -> bool:
@@ -447,7 +487,7 @@ async def test_bad_name_and_host_are_rejected(
     ).json()
     assert body["error"]["code"] == INVALID_PARAMS
     message = body["error"]["message"]
-    # The message is cut short, so check the error count and the first error.
-    assert "2 validation errors" in message
+    # The call is refused before it can wait; the answer names the first field.
+    assert "1 validation error" in message
     assert "name must not contain spaces" in message
     assert await _count(TargetORM) == 0

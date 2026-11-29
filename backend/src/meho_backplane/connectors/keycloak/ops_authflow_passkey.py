@@ -60,6 +60,11 @@ from meho_backplane.connectors.keycloak.ops_authflow import get_admin_list_stric
 from meho_backplane.connectors.keycloak.ops_authflow_passkey_schemas import (
     ENSURE_PASSKEY_CODE_SKIP_OP_ID,
 )
+from meho_backplane.connectors.keycloak.ops_authflow_rights import (
+    names_missing_rights,
+    register_rights_check,
+)
+from meho_backplane.connectors.keycloak.ops_write_current_state import with_current_binding
 from meho_backplane.connectors.keycloak.ops_write_delete_lookup import (
     KeycloakUnexpectedResponseError,
 )
@@ -68,8 +73,9 @@ from meho_backplane.connectors.keycloak.ops_write_merge import (
     unrequested_changes,
 )
 from meho_backplane.connectors.keycloak.ops_write_preview import _managed_realm
-from meho_backplane.connectors.keycloak.session import quote_segment, resolve_realm_config
-from meho_backplane.operations._preview import PreviewContext, register_preview_builder
+from meho_backplane.connectors.keycloak.realm_params import check_answered_realm
+from meho_backplane.connectors.keycloak.session import resolve_realm_config
+from meho_backplane.operations._preview import PreviewContext
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -82,6 +88,7 @@ __all__ = [
     "PASSKEY_FLOW_ALIAS",
     "KeycloakPasskeyFlowError",
     "keycloak_authflow_ensure_passkey_code_skip",
+    "passkey_copy_difference",
 ]
 
 BUILT_IN_BROWSER_FLOW = "browser"
@@ -94,6 +101,8 @@ _CONDITION_CONFIG = {"credentials": _PASSKEY_CREDENTIAL, "included": "false"}
 _CONDITION_CONFIG_ALIAS = f"{PASSKEY_FLOW_ALIAS} - skip code after passkey"
 #: Keycloak joins several credential types in one config value with ``##``.
 _CONFIG_DELIMITER = "##"
+#: The realm-management role the run needs: it copies a flow and changes the realm.
+_ROLES = ("manage-realm",)
 #: A flow step row and its settings (``None`` when it has none).
 _Step = tuple[dict[str, Any], dict[str, Any] | None]
 
@@ -182,9 +191,7 @@ async def _read_steps(
     realm: str,
     alias: str,
 ) -> list[dict[str, Any]]:
-    path = fill_path(
-        _AUTH_FLOW_EXECUTIONS_PATH, {"realm": realm, "flowAlias": quote_segment(alias)}
-    )
+    path = fill_path(_AUTH_FLOW_EXECUTIONS_PATH, {"realm": realm, "flowAlias": alias})
     return _rows(await get_admin_list_strict(connector, target, path, operator=operator))
 
 
@@ -199,7 +206,7 @@ async def _read_config(
     config_id = row.get("authenticationConfig")
     if not isinstance(config_id, str) or not config_id:
         return None
-    path = fill_path(_AUTH_CONFIG_PATH, {"realm": realm, "id": quote_segment(config_id)})
+    path = fill_path(_AUTH_CONFIG_PATH, {"realm": realm, "id": config_id})
     body = await connector._get_admin_json(target, path, operator=operator)
     config = body.get("config")
     return config if isinstance(config, dict) else {}
@@ -323,7 +330,7 @@ async def _finish_copy(
     if step_added:
         path = fill_path(
             _AUTH_FLOW_ADD_STEP_PATH,
-            {"realm": realm, "flowAlias": quote_segment(_name(rows[sub]))},
+            {"realm": realm, "flowAlias": _name(rows[sub])},
         )
         await connector._write_admin(
             target,
@@ -366,7 +373,7 @@ async def _set_up_condition(
     if row.get("requirement") != "REQUIRED":
         path = fill_path(
             _AUTH_FLOW_EXECUTIONS_PATH,
-            {"realm": realm, "flowAlias": quote_segment(PASSKEY_FLOW_ALIAS)},
+            {"realm": realm, "flowAlias": PASSKEY_FLOW_ALIAS},
         )
         await connector._write_admin(
             target,
@@ -379,7 +386,7 @@ async def _set_up_condition(
     if not has_config:
         path = fill_path(
             _AUTH_EXECUTION_CONFIG_PATH,
-            {"realm": realm, "executionId": quote_segment(str(row["id"]))},
+            {"realm": realm, "executionId": str(row["id"])},
         )
         await connector._write_admin(
             target,
@@ -406,12 +413,62 @@ async def _move_after_user_configured(
     wanted = names.index(_USER_CONFIGURED) + 1
     path = fill_path(
         _AUTH_EXECUTION_RAISE_PRIORITY_PATH,
-        {"realm": realm, "executionId": quote_segment(str(rows[children[position]]["id"]))},
+        {"realm": realm, "executionId": str(rows[children[position]]["id"])},
     )
     for _ in range(position - wanted):
         await connector._write_admin(
             target, "POST", path, operator=operator, idempotent_conflict=False
         )
+
+
+async def _condition_in_place(
+    connector: KeycloakConnector,
+    operator: Operator,
+    target: KeycloakTargetLike,
+    realm: str,
+    rows: list[dict[str, Any]],
+    sub: int,
+) -> bool:
+    """``True`` when the step is right after the user check, required, with the passkey config."""
+    names = [_name(rows[child]) for child in _children(rows, sub)]
+    in_place = _USER_CONFIGURED in names and names[names.index(_USER_CONFIGURED) + 1 :][:1] == [
+        _CONDITION
+    ]
+    return in_place and await _step_is_there(connector, operator, target, realm, rows, sub)
+
+
+async def passkey_copy_difference(
+    connector: KeycloakConnector,
+    operator: Operator,
+    target: KeycloakTargetLike,
+    realm: str,
+) -> str | None:
+    """How flow ``browser with passkeys`` differs from what this op makes, or ``None``.
+
+    Read only. The flow must be the built-in ``browser`` flow, step for step
+    and setting for setting, plus the condition step: required, with the
+    passkey settings, right after ``conditional-user-configured``. The flow
+    can be edited, so its name alone proves nothing.
+    """
+    source = await _read_steps(connector, operator, target, realm, BUILT_IN_BROWSER_FLOW)
+    rows = await _read_steps(connector, operator, target, realm, PASSKEY_FLOW_ALIAS)
+    try:
+        sub = _code_subflow(rows)
+    except KeycloakPasskeyFlowError:
+        return "it has more than one conditional sub-flow with the one-time code"
+    difference = _copy_difference(
+        await _with_configs(connector, operator, target, realm, source),
+        await _with_configs(connector, operator, target, realm, rows),
+        sub,
+    )
+    if difference is not None or sub is None:
+        return difference
+    if not await _condition_in_place(connector, operator, target, realm, rows, sub):
+        return (
+            f"its {_CONDITION!r} step is not required with the passkey settings right "
+            f"after {_USER_CONFIGURED!r}"
+        )
+    return None
 
 
 async def _check_copy(
@@ -423,15 +480,7 @@ async def _check_copy(
     """Read the copy again: the step must be required, configured, after the user check."""
     rows = await _read_steps(connector, operator, target, realm, PASSKEY_FLOW_ALIAS)
     sub = _code_subflow(rows)
-    names = [_name(rows[child]) for child in _children(rows, sub)] if sub is not None else []
-    in_place = _USER_CONFIGURED in names and names[names.index(_USER_CONFIGURED) + 1 :][:1] == [
-        _CONDITION
-    ]
-    if (
-        sub is None
-        or not in_place
-        or not await _step_is_there(connector, operator, target, realm, rows, sub)
-    ):
+    if sub is None or not await _condition_in_place(connector, operator, target, realm, rows, sub):
         raise KeycloakPasskeyFlowError(
             "check_failed",
             f"flow {PASSKEY_FLOW_ALIAS!r} does not read back with the condition step right "
@@ -454,7 +503,17 @@ async def _bind(
     must not be written back to its old value. The op stops when the realm's
     browser flow is no longer *expected_flow*.
     """
+    managed = resolve_realm_config(target).managed_realm
     before = await connector._get_admin_json(target, realm_path, operator=operator)
+    try:
+        check_answered_realm(ENSURE_PASSKEY_CODE_SKIP_OP_ID, before, target)
+    except ValueError:
+        raise KeycloakPasskeyFlowError(
+            "realm_changed",
+            f"Keycloak did not answer with the realm {managed!r} right before the bind. "
+            f"MEHO has written flow {PASSKEY_FLOW_ALIAS!r} with the step, and did not bind "
+            "the realm's browser flow to it. Check the managed realm of the target.",
+        ) from None
     if before.get("browserFlow") != expected_flow:
         raise KeycloakPasskeyFlowError(
             "realm_changed",
@@ -472,6 +531,17 @@ async def _bind(
         idempotent_conflict=False,
     )
     after = await connector._get_admin_json(target, realm_path, operator=operator)
+    try:
+        check_answered_realm(ENSURE_PASSKEY_CODE_SKIP_OP_ID, after, target)
+    except ValueError:
+        raise KeycloakPasskeyFlowError(
+            "check_failed",
+            f"Keycloak did not answer with the realm {managed!r} when MEHO read it back "
+            f"after the bind. MEHO has written flow {PASSKEY_FLOW_ALIAS!r} with the step, and "
+            f"has sent the bind of the realm's browser flow to {PASSKEY_FLOW_ALIAS!r}. MEHO "
+            "could not check which realm the bind reached. Check the managed realm of the "
+            "target and its browser flow.",
+        ) from None
     if after.get("browserFlow") != PASSKEY_FLOW_ALIAS:
         raise KeycloakPasskeyFlowError(
             "check_failed",
@@ -481,6 +551,7 @@ async def _bind(
     return unrequested_changes(before, after, requested)
 
 
+@names_missing_rights(ENSURE_PASSKEY_CODE_SKIP_OP_ID, _ROLES)
 async def keycloak_authflow_ensure_passkey_code_skip(
     self: KeycloakConnector,
     operator: Operator,
@@ -490,13 +561,13 @@ async def keycloak_authflow_ensure_passkey_code_skip(
     """Give the realm's browser flow the step that skips the code after a passkey."""
     del params  # the op takes no params; the schema refuses any
     realm = resolve_realm_config(target).managed_realm
-    segment = quote_segment(realm)
-    realm_path = fill_path(_ADMIN_REALM_PATH, {"realm": segment})
+    realm_path = fill_path(_ADMIN_REALM_PATH, {"realm": realm})
     before = await self._get_admin_json(target, realm_path, operator=operator)
+    check_answered_realm(ENSURE_PASSKEY_CODE_SKIP_OP_ID, before, target)
     bound = before.get("browserFlow")
     if not isinstance(bound, str) or not bound:
         raise KeycloakUnexpectedResponseError("the realm has no browserFlow")
-    rows = await _read_steps(self, operator, target, segment, bound)
+    rows = await _read_steps(self, operator, target, realm, bound)
     sub = _code_subflow(rows)
     answer: dict[str, Any] = {
         "realm": realm,
@@ -508,9 +579,9 @@ async def keycloak_authflow_ensure_passkey_code_skip(
         "binding_changed": False,
         "unrequested_changes": [],
     }
-    if sub is not None and await _step_is_there(self, operator, target, segment, rows, sub):
+    if sub is not None and await _step_is_there(self, operator, target, realm, rows, sub):
         return {**answer, "flow_steps": _listed(rows)}
-    flows = await _top_level_flows(self, operator, target, segment)
+    flows = await _top_level_flows(self, operator, target, realm)
     built_in = any(flow.get("alias") == bound and flow.get("builtIn") is True for flow in flows)
     if bound != BUILT_IN_BROWSER_FLOW or not built_in:
         raise KeycloakPasskeyFlowError(
@@ -533,9 +604,7 @@ async def keycloak_authflow_ensure_passkey_code_skip(
         )
     copied = not any(flow.get("alias") == PASSKEY_FLOW_ALIAS for flow in flows)
     if copied:
-        path = fill_path(
-            _AUTH_FLOW_COPY_PATH, {"realm": segment, "flowAlias": quote_segment(bound)}
-        )
+        path = fill_path(_AUTH_FLOW_COPY_PATH, {"realm": realm, "flowAlias": bound})
         await self._write_admin(
             target,
             "POST",
@@ -544,7 +613,7 @@ async def keycloak_authflow_ensure_passkey_code_skip(
             json={"newName": PASSKEY_FLOW_ALIAS},
             idempotent_conflict=False,
         )
-    copy_rows, step_added = await _finish_copy(self, operator, target, segment, rows)
+    copy_rows, step_added = await _finish_copy(self, operator, target, realm, rows)
     unrequested = await _bind(self, operator, target, realm_path, bound)
     return {
         **answer,
@@ -581,4 +650,6 @@ async def _passkey_code_skip_preview(ctx: PreviewContext) -> dict[str, Any] | No
     }
 
 
-register_preview_builder(ENSURE_PASSKEY_CODE_SKIP_OP_ID, _passkey_code_skip_preview)
+register_rights_check(
+    ENSURE_PASSKEY_CODE_SKIP_OP_ID, _ROLES, with_current_binding()(_passkey_code_skip_preview)
+)

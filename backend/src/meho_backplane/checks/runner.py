@@ -63,8 +63,12 @@ Overlap + concurrency bounds
 
 Evaluations are tracked in a per-process ``dict[sensor_id, Task]``. If a
 sensor's previous evaluation is still running when it comes due again, the tick
-skips the new dispatch and logs ``sensor_evaluation_overlap_skipped`` -- the
-missed instant becomes staleness, consistent with the at-most-once contract.
+leaves the row due (it does not advance ``next_fire_at``) and logs
+``sensor_evaluation_overlap_skipped``. A later tick claims the row again once
+the running evaluation is done, so a due instant is deferred, never lost and
+never fired twice. This matters for an edit (:mod:`.sensor_edit`): it makes
+the sensor due at once so the new settings run promptly, also when the old
+settings are still being checked.
 Concurrent evaluations are bounded by a fixed-constant
 :class:`asyncio.Semaphore` and each evaluation by an :func:`asyncio.timeout`
 that maps to ``unknown``. Residual cross-replica overlap (an evaluation
@@ -133,6 +137,8 @@ from datetime import UTC, datetime, timedelta
 from typing import cast
 
 import structlog
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.runner_identity import (
@@ -140,8 +146,15 @@ from meho_backplane.auth.runner_identity import (
     reset_check_runner_token_cache,
 )
 from meho_backplane.checks.assertions import AssertionOutcome, AssertionSpec
+from meho_backplane.checks.auth_park import (
+    AUTH_FAILED_ERROR_CODE,
+    AUTH_PARK_REASON,
+    count_auth_outcome,
+)
 from meho_backplane.checks.evaluate import evaluate_assertion
-from meho_backplane.checks.investigate import investigate_on_transition
+from meho_backplane.checks.events import publish_sensor_changed, publish_sensor_parked
+from meho_backplane.checks.investigate import investigate_on_transition, is_worsening
+from meho_backplane.checks.park_notify import ParkNotice, schedule_sensor_parked_notification
 from meho_backplane.checks.repository import (
     accelerate_sensor_next_fire,
     advance_sensor_next_fire,
@@ -153,13 +166,15 @@ from meho_backplane.checks.watchdog import note_tick_completed, reset_watchdog_s
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.advisory import advisory_lock
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import Sensor
+from meho_backplane.db.models import Sensor, SensorStatus
 from meho_backplane.metrics import note_loop_tick
-from meho_backplane.op_classes import is_safe_write
+from meho_backplane.op_classes import call_always_waits, is_safe_write
 from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
+from meho_backplane.operations._secret_values import split_reveal_secret
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.meta_tools import _resolve_target_or_error
 from meho_backplane.operations.reducer import FullResultCapture, full_result_capture_var
+from meho_backplane.operations.shutdown_drain import is_draining
 from meho_backplane.scheduler.cron import (
     InvalidCronExpressionError,
     InvalidTimezoneError,
@@ -332,6 +347,32 @@ async def _sensor_operator(snap: _SensorSnapshot) -> Operator:
         # is configured, so a bounded role can scope background dispatch.
         # principal_kind stays USER (see above) so the policy gate is unchanged.
         check_runner_dispatch=True,
+        in_code_kind="system",
+    )
+
+
+#: ``reason`` of an ``unknown`` outcome where the call to the target did not
+#: succeed (or did not run). A target that does not resolve also has no
+#: successful call; its outcome carries ``dispatch_error`` in the evidence.
+_NO_DISPATCH_OK_REASONS = frozenset(
+    {
+        "op_descriptor_missing",
+        "op_not_safe_at_dispatch",
+        "op_is_write_at_dispatch",
+        "evaluation_timeout",
+        "dispatch_error",
+        "dispatch_not_ok",
+    }
+)
+
+
+def _dispatch_was_ok(outcome: AssertionOutcome) -> bool:
+    """Whether *outcome* comes from a call to the target that succeeded."""
+    if outcome.state != "unknown":
+        return True
+    evidence = outcome.evidence
+    return (
+        evidence.get("reason") not in _NO_DISPATCH_OK_REASONS and "dispatch_error" not in evidence
     )
 
 
@@ -381,7 +422,9 @@ async def _safe_tier_floor(snap: _SensorSnapshot) -> AssertionOutcome | None:
     closed to ``unknown`` when it is missing or no longer ``safe``. A ``safe`` op
     that its connector marks as a safe write
     (:func:`~meho_backplane.op_classes.is_safe_write`) is also ``unknown``:
-    it needs no approval, but it is a write. A still-safe read returns ``None``
+    it needs no approval, but it is a write. A call that waits for a person
+    on every call (:func:`~meho_backplane.op_classes.call_always_waits`) is
+    ``unknown`` too. A still-safe read returns ``None``
     and dispatches unchanged. ``parse_connector_id`` is
     forgiving (never raises); a descriptor read that errors rides
     :func:`_run_evaluation`'s never-raises contract to ``unknown`` as well.
@@ -405,6 +448,11 @@ async def _safe_tier_floor(snap: _SensorSnapshot) -> AssertionOutcome | None:
         # A ``safe`` write (for example a GitHub ticket write) needs no
         # approval, but it is not a read: never run it on a tick.
         return _unknown_outcome("op_is_write_at_dispatch", safety_level=descriptor.safety_level)
+    if call_always_waits(snap.op_id, snap.params):
+        # A call that waits for a person on every call (a read inside a
+        # guest, for example) never runs on a tick, and never fills the
+        # approval queue with a request per tick.
+        return _unknown_outcome("op_waits_for_person", safety_level=descriptor.safety_level)
     return None
 
 
@@ -455,13 +503,17 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
             # the shortened result, so the rule runs over every row.
             capture = FullResultCapture()
             token = full_result_capture_var.set(capture)
+            # A Sensor always reads the default view, with secret values
+            # hidden. The create, edit and import checks refuse
+            # ``reveal_secret``; a stored row that has it runs without it.
+            params, _ = split_reveal_secret(dict(snap.params))
             try:
                 result = await dispatch(
                     operator=operator,
                     connector_id=snap.connector_id,
                     op_id=snap.op_id,
                     target=resolved_target,
-                    params=snap.params,
+                    params=params,
                 )
             finally:
                 full_result_capture_var.reset(token)
@@ -478,10 +530,14 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
         return _unknown_outcome("dispatch_error", error=str(exc))
 
     if result.status != "ok":
+        extra: dict[str, object] = {}
+        if (result.extras or {}).get("error_code") == AUTH_FAILED_ERROR_CODE:
+            extra["error_code"] = AUTH_FAILED_ERROR_CODE
         return _unknown_outcome(
             "dispatch_not_ok",
             dispatch_status=result.status,
             dispatch_error=result.error,
+            **extra,
         )
 
     try:
@@ -536,6 +592,55 @@ def _evaluate_result(
     return summary_outcome.model_copy(update={"evidence": evidence})
 
 
+async def _count_auth_outcome(
+    session: AsyncSession,
+    snap: _SensorSnapshot,
+    row: Sensor | None,
+    outcome: AssertionOutcome,
+    evaluated_at: datetime,
+) -> ParkNotice | None:
+    """Count a refused login. Pause the Sensor at the limit.
+
+    Only a result whose call to the target succeeded sets the count back
+    to 0.
+
+    Runs in the open transaction of :func:`_persist_outcome`, so the count,
+    the pause and the event commit together with the result. Returns the
+    warning mail to send once that transaction commits, or ``None``.
+    """
+    settings = get_settings()
+    parked = await count_auth_outcome(
+        session,
+        snap.id,
+        auth_failed=outcome.evidence.get("error_code") == AUTH_FAILED_ERROR_CODE,
+        dispatch_ok=_dispatch_was_ok(outcome),
+        threshold=settings.sensor_auth_failure_park_threshold,
+    )
+    if not parked or row is None:
+        return None
+    _log().warning("sensor_paused", sensor_id=str(snap.id), reason=AUTH_PARK_REASON)
+    if settings.checks_agent_events:
+        await publish_sensor_parked(
+            session,
+            tenant_id=snap.tenant_id,
+            sensor_id=row.id,
+            sensor_name=row.name,
+            target=row.target,
+            connector_id=row.connector_id,
+            op_id=row.op_id,
+            parked_at=evaluated_at,
+        )
+    return ParkNotice(
+        tenant_id=snap.tenant_id,
+        sensor_id=row.id,
+        sensor_name=row.name,
+        target=row.target,
+        connector_id=row.connector_id,
+        op_id=row.op_id,
+        parked_at=evaluated_at,
+    )
+
+
 async def _persist_outcome(snap: _SensorSnapshot, outcome: AssertionOutcome) -> None:
     """Write *outcome* onto the sensor's latest-state projection (own session).
 
@@ -559,7 +664,10 @@ async def _persist_outcome(snap: _SensorSnapshot, outcome: AssertionOutcome) -> 
     result (not only state changes) because a ``for:`` hold expiring flips a
     Dashboard non-green with no sensor-state change. An *unconfirmed*
     reading never changes ``last_state``, so the fold the detector
-    recomputes sees no edge from it.
+    recomputes sees no edge from it. The detector is also told when this
+    result ended the Sensor's acknowledgement because its time was up
+    (#4128): no memo moves then, so the detector itself puts the warning
+    mail back for a Sensor that still fails.
     """
     evaluated_at = datetime.now(UTC)
     # #2756: persist a per-tick evidence-history row alongside the projection
@@ -567,10 +675,16 @@ async def _persist_outcome(snap: _SensorSnapshot, outcome: AssertionOutcome) -> 
     # disables the feature (no history rows -- the pre-#2756 latest-only
     # behaviour); the append rides ``record_sensor_result``'s own transaction
     # so it commits or rolls back atomically with the projection update.
-    record_history = get_settings().checks_evidence_retention_days > 0
+    settings = get_settings()
+    record_history = settings.checks_evidence_retention_days > 0
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
-        await record_sensor_result(
+        previous_state: str | None = None
+        if settings.checks_agent_events:
+            # #6180: remember the committed state before the persist moves it.
+            before = await session.get(Sensor, snap.id)
+            previous_state = before.last_state if before is not None else None
+        recorded = await record_sensor_result(
             session,
             sensor_id=snap.id,
             state=outcome.state,
@@ -583,14 +697,50 @@ async def _persist_outcome(snap: _SensorSnapshot, outcome: AssertionOutcome) -> 
         # a missing row means it was deleted mid-evaluation -- nothing to
         # accelerate).
         row = await session.get(Sensor, snap.id)
+        park_notice = await _count_auth_outcome(session, snap, row, outcome, evaluated_at)
         if row is not None and row.pending_state is not None:
             await accelerate_sensor_next_fire(
                 session,
                 snap.id,
                 not_later_than=evaluated_at + timedelta(seconds=row.retry_backoff_seconds),
             )
+        if settings.checks_agent_events and recorded.changed and row is not None:
+            # #6180: the event shares this transaction with ``last_state``, so
+            # both commit, or neither does.
+            await publish_sensor_changed(
+                session,
+                tenant_id=snap.tenant_id,
+                sensor_id=row.id,
+                sensor_name=row.name,
+                previous_state=previous_state or "unknown",
+                state=row.last_state,
+                severity=row.severity,
+                worsening=is_worsening(previous_state or "unknown", row.last_state),
+                target=row.target,
+                connector_id=row.connector_id,
+                op_id=row.op_id,
+                evaluated_at=evaluated_at,
+            )
         await session.commit()
-    await investigate_on_transition(sensor_id=snap.id, tenant_id=snap.tenant_id)
+    if park_notice is not None:
+        schedule_sensor_parked_notification(park_notice)
+    await investigate_on_transition(
+        sensor_id=snap.id,
+        tenant_id=snap.tenant_id,
+        acknowledgement_expired=recorded.acknowledgement_ended == "expired",
+    )
+
+
+async def _still_active(sensor_id: uuid.UUID) -> bool:
+    """True when the Sensor still exists and is ``active``.
+
+    A claimed evaluation can wait for a free slot. In that time an operator
+    may pause the Sensor (or delete it), so the check runs right before the
+    call to the target.
+    """
+    async with get_sessionmaker()() as session:
+        status = await session.scalar(select(Sensor.status).where(Sensor.id == sensor_id))
+    return status == SensorStatus.ACTIVE.value
 
 
 async def _evaluate_and_record(snap: _SensorSnapshot) -> None:
@@ -604,6 +754,13 @@ async def _evaluate_and_record(snap: _SensorSnapshot) -> None:
     """
     try:
         async with _eval_semaphore():
+            if not await _still_active(snap.id):
+                _log().info(
+                    "sensor_evaluation_skipped_not_active",
+                    sensor_id=str(snap.id),
+                    sensor_name=snap.name,
+                )
+                return
             outcome = await _run_evaluation(snap)
         await _persist_outcome(snap, outcome)
         _log().info(
@@ -622,21 +779,31 @@ async def _evaluate_and_record(snap: _SensorSnapshot) -> None:
         )
 
 
+def _evaluation_in_flight(sensor_id: uuid.UUID) -> bool:
+    """True while a previous evaluation of *sensor_id* is still running."""
+    existing = _IN_FLIGHT.get(sensor_id)
+    return existing is not None and not existing.done()
+
+
+def _log_overlap_skipped(sensor_id: uuid.UUID, sensor_name: str) -> None:
+    _log().info(
+        "sensor_evaluation_overlap_skipped",
+        sensor_id=str(sensor_id),
+        sensor_name=sensor_name,
+    )
+
+
 def _spawn_evaluation(snap: _SensorSnapshot) -> bool:
     """Spawn a background evaluation for *snap* unless one is still in flight.
 
     Returns ``True`` when a task was spawned, ``False`` on an overlap skip. The
-    overlap guard is the only per-sensor serialization: a sensor whose previous
-    evaluation is not ``done()`` skips this dispatch and logs
-    ``sensor_evaluation_overlap_skipped``. Runs outside the advisory lock.
+    overlap guard is the only per-sensor serialization. The claim loop in
+    :func:`_claim_and_spawn_due` already checks it before it advances a row;
+    this check is the last line for a task that started in between. Runs
+    outside the advisory lock.
     """
-    existing = _IN_FLIGHT.get(snap.id)
-    if existing is not None and not existing.done():
-        _log().info(
-            "sensor_evaluation_overlap_skipped",
-            sensor_id=str(snap.id),
-            sensor_name=snap.name,
-        )
+    if _evaluation_in_flight(snap.id):
+        _log_overlap_skipped(snap.id, snap.name)
         return False
     task = asyncio.create_task(
         _evaluate_and_record(snap),
@@ -661,9 +828,10 @@ async def run_one_sensor_tick() -> int:
     due sensors under the advisory lock, advances each claimed row's
     ``next_fire_at`` (committing before dispatch), parks a row whose persisted
     cadence no longer parses, then -- after releasing the lock -- spawns a
-    backgrounded evaluation per claimed row (subject to the overlap guard). The
-    tick never awaits the evaluations, so it returns promptly and the lock is
-    held for the DB work only.
+    backgrounded evaluation per claimed row. A row whose previous evaluation
+    is still running is neither advanced nor spawned: it stays due for a
+    later tick (the overlap guard). The tick never awaits the evaluations, so
+    it returns promptly and the lock is held for the DB work only.
 
     Every *completed* tick -- including the lock-not-acquired no-op -- stamps
     the #2763 watchdog via :func:`~meho_backplane.checks.watchdog.note_tick_completed`
@@ -696,6 +864,9 @@ async def _claim_and_spawn_due() -> tuple[bool, int]:
     drawing any other connection would skip silently (#3010's observed
     ~35-50 % cadence).
     """
+    if is_draining():
+        # #5024: a stopping pod claims no sensor. The next pod checks it.
+        return (False, 0)
     now = datetime.now(UTC)
     to_dispatch: list[_SensorSnapshot] = []
     async with advisory_lock(_SENSOR_RUNNER_ADVISORY_LOCK_KEY, subsystem="sensor_runner") as locked:
@@ -709,6 +880,12 @@ async def _claim_and_spawn_due() -> tuple[bool, int]:
             rows = await claim_due_sensors(session, now=now, limit=_CLAIM_BATCH_LIMIT)
             for row in rows:
                 try:
+                    if _evaluation_in_flight(row.id):
+                        # Leave the row due: the advance would commit before
+                        # the overlap skip and lose this instant (an edit's
+                        # "run at once" would wait a whole cadence).
+                        _log_overlap_skipped(row.id, row.name)
+                        continue
                     try:
                         advanced = await advance_sensor_next_fire(session, row, fire_instant=now)
                     except (InvalidCronExpressionError, InvalidTimezoneError) as exc:

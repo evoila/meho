@@ -16,8 +16,17 @@ Every command accepts the global flags below.
 ## Global flags
 
 - `--config` — path to the meho config file (default: `$XDG_CONFIG_HOME/meho/config.json`).
+- `--profile` — named login to use (default: `$MEHO_PROFILE`, else `default`). Each profile keeps its own login, so one person can hold several identities side by side. `meho login <url> --profile <name>` stores the login under that name. The flag wins over `$MEHO_PROFILE`.
 - `--verbose`, `-v` — enable verbose output.
-- `--work-ref` — external change-ticket reference (`gh:<owner>/<repo>#<n>`, default: `$MEHO_WORK_REF`). The CLI sends it as the `Meho-Work-Ref` header on every backplane request, so the audit rows carry it. Five commands have their own `--work-ref` flag that tags the run with the reference: `operation call`, `scheduler create`, `runbook start`, `agent run`, and `broadcast announce`. On those commands only `$MEHO_WORK_REF` is sent as the header. List commands filter by reference with `--filter-work-ref`.
+- `--work-ref` — external change-ticket reference, any ticket id on one line (for example `gh:evoila/meho#13` or `CHG0012345`; default: `$MEHO_WORK_REF`). The CLI sends it as the `Meho-Work-Ref` header on every backplane request, so the audit rows carry it. Five commands have their own `--work-ref` flag that tags the run with the reference: `operation call`, `scheduler create`, `runbook start`, `agent run`, and `broadcast announce`. On those commands only `$MEHO_WORK_REF` is sent as the header. List commands filter by reference with `--filter-work-ref`. The backplane cleans every ticket id with one rule: it removes white space at both ends, refuses an empty value, control characters (also a tab inside the id) and invisible characters, allows at most 256 characters, and stores the text in Unicode form NFC.
+
+## Version flag
+
+`meho --version` prints the CLI version line, the same line as `meho version`, and exits. It does not contact a backplane and has no short form. The flag works only on `meho` itself, not on a subcommand: some subcommands, such as `meho targets add`, have their own `--version` flag for a product version.
+
+## Login session
+
+`meho login` makes a random id for the login session and stores it with the login. Every command sends it in the `Meho-Session-Id` header, next to `Meho-Work-Ref`. MEHO stores it as the session id of the audit rows of the request and marks those rows with `session_from_client: true`, so a CLI call is not counted as an agent session. A token refresh keeps the id; the next `meho login` makes a new one.
 
 ## Current tenant
 
@@ -102,7 +111,7 @@ Idempotently provision the public CLI + MCP clients in a Keycloak realm
 meho admin keycloak bootstrap-clients [flags]
 ```
 
-- `--add-tenant` — also make the five groups `MEHO-<name>-<Role>` of one more tenant with this short name
+- `--add-tenant` — also make the three groups `MEHO-<name>-<Role>` of one more tenant with this short name
 - `--add-tenant-id` — the UUID of the `--add-tenant` tenant (default: the UUID its groups already carry, else a new one, printed at the end)
 - `--admin-user-email` — optional email for the new admin user
 - `--admin-user-username` — username of the admin user to provision in MEHO-Admins and MEHO-Platform-Admins (required unless --skip-user-provisioning)
@@ -117,21 +126,92 @@ meho admin keycloak bootstrap-clients [flags]
 - `--keycloak-ca-bundle` — path to a PEM CA bundle to verify the Keycloak server certificate against (keeps chain + hostname verification ON while trusting an internal realm CA). Preferred over --insecure-skip-tls-verify; the two are mutually exclusive
 - `--mcp-client-id` — public client_id for the MCP browser-flow client
 - `--mcp-offline-session-idle` — how many seconds an unused MCP login stays valid: sets the `client.offline.session.idle.timeout` attribute on the MCP browser-flow client. Default 48h. Without it the realm's Offline Session Idle applies (30 days by default)
+- `--mcp-profile` — also make a login client `meho-mcp-profile-<name>` for this MCP tool profile (repeat for more). Every token of that client carries the claim `mcp_profile: <name>`, and MEHO takes it only at `/mcp?profile=<name>`
 - `--mcp-redirect-uri` — redirect URI(s) for the MCP browser-flow client (default: loopback localhost + <ip>, any port/path)
 - `--mcp-resource-uri` — audience the `meho-mcp-audience` mapper emits, e.g. https://meho.example.com/mcp (no trailing slash)
 - `--mcp-web-origin` — CORS web origin(s) for the MCP browser-flow client (default: `+` — allow the redirect-URI origins)
 - `--realm` — target realm name (NOT the master realm — that's where the admin token is minted)
-- `--skip-user-provisioning` — skip the admin user step (use when people come from a directory or another login system); the five role groups are still created
-- `--tenant-id` — tenant UUID written as the `tenant_id` attribute on the five MEHO role groups (default: the all-zero UUID). Changing it later moves everyone to a new tenant
-- `--tenant-name` — the first tenant's short name (lowercase letters, digits, dashes), written into the `meho_tenant` attribute of the five MEHO role groups
+- `--skip-user-provisioning` — skip the admin user step (use when people come from a directory or another login system); the three role groups are still created
+- `--tenant-id` — tenant UUID written as the `tenant_id` attribute on the three MEHO role groups (default: the all-zero UUID). Changing it later moves everyone to a new tenant
+- `--tenant-name` — the first tenant's short name (lowercase letters, digits, dashes), written into the `meho_tenant` attribute of the three MEHO role groups
+- `--web-approve-client-id` — the console's approval sign-in client_id (matches the backplane's UI_KEYCLOAK_APPROVE_CLIENT_ID); when the realm has it, it is bound to the approval sign-in flow
+- `--web-client-id` — the console's client_id; when the realm has it, it gets the login flow with the passkey touch level
+
+### `meho admin tools`
+
+Admin work on the tool logins of people in your tenant
+
+```
+meho admin tools
+```
+
+#### `meho admin tools sign-out`
+
+Sign out one tool of a person; their other tools keep working
+
+```
+meho admin tools sign-out [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from the most recent `meho login`)
+- `--json` — emit the full OperationResult envelope as JSON
+- `--tool` — the tool kind: cli, claude-code, claude-desktop or other-mcp (required)
+- `--user` — the person: Keycloak user id or exact username (required)
 
 ## `meho agent`
 
-Manage agent definitions (list / show / create / edit / delete)
+Manage agent definitions, runs and grants (list / show / create / edit / delete / run / grant)
 
 ```
 meho agent
 ```
+
+### `meho agent budget`
+
+Set, show and clear the spend caps of an agent login (tenant_admin)
+
+```
+meho agent budget
+```
+
+#### `meho agent budget clear`
+
+Remove the spend cap of an agent login for one window (tenant_admin)
+
+```
+meho agent budget clear <principal> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — emit raw AgentBudgetRead JSON
+- `--window` — daily | weekly | monthly (required)
+
+#### `meho agent budget set`
+
+Set the spend cap of an agent login for one window (tenant_admin)
+
+```
+meho agent budget set <principal> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--cost-limit` — cost cap for the window, in USD
+- `--json` — emit raw AgentBudgetRead JSON
+- `--request-limit` — cap on the number of runs in the window
+- `--token-limit` — token cap for the window
+- `--window` — daily | weekly | monthly (required)
+
+#### `meho agent budget show`
+
+Show the caps of an agent login and what is used so far (tenant_admin)
+
+```
+meho agent budget show <principal> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — emit raw AgentBudgetListResponse JSON
+- `--window` — show one window only: daily | weekly | monthly
 
 ### `meho agent create`
 
@@ -143,11 +223,13 @@ meho agent create <name> [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--disabled` — create the definition parked (enabled=false; default is enabled)
+- `--grants` — the agent's first grants: none, read-everything or read-targets. none: no grant; with AGENT_GRANT_REQUIRED=on the agent runs nothing until an admin adds a grant. read-everything: safe operations run at once on every target; everything else waits for a person's approval. read-targets: safe operations run at once on the targets you name with --target; with AGENT_GRANT_REQUIRED=on, only there. Note: with AGENT_GRANT_REQUIRED off (the default) or observe, the agent can also run safe operations that no grant covers, on any target
 - `--identity-ref` — reference to the agent principal whose permissions bound the toolset
 - `--json` — emit raw AgentDefinitionRead JSON instead of the human summary
 - `--model-tier` — logical model tier: standard | fast | deep
 - `--output-schema` — optional structured-output JSON Schema as a JSON object: inline JSON, @<path>, or @-
 - `--system-prompt` — the agent's standing rules, the same for every run; the task for one run goes in the --input flag of meho agent run (guide: https://evoila.github.io/meho/latest/guides/hosted-agents/)
+- `--target` — a target name for --grants read-targets; repeat the flag for more targets
 - `--toolset` — allowed-tools spec as a JSON object: inline JSON, @<path>, or @- (default {}); fields and tool names: https://evoila.github.io/meho/latest/guides/hosted-agents/
 - `--turn-budget` — max model turns the runtime allows (1..1000)
 
@@ -174,11 +256,13 @@ meho agent edit <name> [flags]
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--disabled` — disable (park) the definition
 - `--enabled` — enable the definition
+- `--grants` — the agent's first grants: none, read-everything or read-targets. none: no grant; with AGENT_GRANT_REQUIRED=on the agent runs nothing until an admin adds a grant. read-everything: safe operations run at once on every target; everything else waits for a person's approval. read-targets: safe operations run at once on the targets you name with --target; with AGENT_GRANT_REQUIRED=on, only there. Note: with AGENT_GRANT_REQUIRED off (the default) or observe, the agent can also run safe operations that no grant covers, on any target
 - `--identity-ref` — new identity reference
 - `--json` — emit raw AgentDefinitionRead JSON instead of the human summary
 - `--model-tier` — new model tier: standard | fast | deep
 - `--output-schema` — new output schema as a JSON object: inline JSON, @<path>, or @-
 - `--system-prompt` — new system prompt: the agent's standing rules (guide: https://evoila.github.io/meho/latest/guides/hosted-agents/)
+- `--target` — a target name for --grants read-targets; repeat the flag for more targets
 - `--toolset` — new toolset spec as a JSON object: inline JSON, @<path>, or @-; fields and tool names: https://evoila.github.io/meho/latest/guides/hosted-agents/
 - `--turn-budget` — new turn budget (1..1000)
 
@@ -321,7 +405,7 @@ meho agent run-list [flags]
 
 - `--agent-name` — filter by agent definition name (exact match); an unknown name returns an empty list
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
-- `--filter-work-ref` — filter by external change-ticket reference
+- `--filter-work-ref` — filter by ticket id (whole id; white space at the ends is ignored)
 - `--json` — emit the raw []AgentRunSummaryResponse JSON instead of the table
 - `--limit` — max runs per page (1..500, server default 100 when omitted)
 - `--offset` — rows to skip for paging into the result set (default 0)
@@ -378,8 +462,10 @@ meho agent-principal register <name> [flags]
 ```
 
 - `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
+- `--grants` — the agent's first grants: none, read-everything or read-targets. none: no grant; with AGENT_GRANT_REQUIRED=on the agent runs nothing until an admin adds a grant. read-everything: safe operations run at once on every target; everything else waits for a person's approval. read-targets: safe operations run at once on the targets you name with --target; with AGENT_GRANT_REQUIRED=on, only there. Note: with AGENT_GRANT_REQUIRED off (the default) or observe, the agent can also run safe operations that no grant covers, on any target
 - `--json` — emit raw AgentPrincipalRead JSON instead of the human summary
 - `--owner-sub` — OIDC sub of the kill-switch owner (defaults to the caller's sub)
+- `--target` — a target name for --grants read-targets; repeat the flag for more targets
 
 ### `meho agent-principal revoke`
 
@@ -394,7 +480,7 @@ meho agent-principal revoke <name> [flags]
 
 ## `meho approvals`
 
-Manage approval requests (list / show / result / approve / reject / withdraw)
+Manage approval requests (list / show / result / approve / reject / withdraw / mark-checked)
 
 ```
 meho approvals
@@ -413,6 +499,7 @@ meho approvals approve <id> [<id>...] | --filter-work-ref REF --in-order [flags]
 - `--in-order` — approve every pending request of --filter-work-ref oldest first; stop at the first failure
 - `--json` — emit raw JSON response instead of summary
 - `--reason` — optional rationale for the approval; the command help explains the Instructed-by: layout
+- `--wait` — wait until the approved operation has ended, then print how it ended (asks again every few seconds)
 
 ### `meho approvals list`
 
@@ -423,12 +510,26 @@ meho approvals list [flags]
 ```
 
 - `--backplane` — backplane URL (defaults to the URL from `meho login`)
-- `--filter-work-ref` — filter by external change-ticket reference, exact match
+- `--filter-work-ref` — filter by ticket id (whole id; white space at the ends is ignored)
 - `--json` — emit raw JSON array instead of the human table
 - `--limit` — max requests to return (1..500; no limit when omitted)
 - `--offset` — skip this many requests first (default 0)
 - `--order` — sort order: oldest or newest (default: newest; oldest when --filter-work-ref is set)
+- `--outcome-unknown` — list approved changes whose outcome MEHO does not know, for you to check
 - `--status` — filter by status: pending, approved, rejected, expired, withdrawn, all (default: pending)
+
+### `meho approvals mark-checked`
+
+Record what you found on the target of a run with an unknown outcome
+
+```
+meho approvals mark-checked <id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — emit raw JSON response instead of summary
+- `--note` — what you checked (required)
+- `--outcome` — what you found: happened or did-not-happen (required)
 
 ### `meho approvals reject`
 
@@ -453,6 +554,63 @@ meho approvals result <id> [flags]
 - `--backplane` — backplane URL (defaults to the URL from `meho login`)
 - `--json` — emit the raw JSON answer instead of the human-readable view
 
+### `meho approvals runs`
+
+Approve the operation list of one automation run once (list / show / approve / revoke)
+
+```
+meho approvals runs
+```
+
+#### `meho approvals runs approve`
+
+Approve the whole operation list of one run, once
+
+```
+meho approvals runs approve <run-approval-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--confirm` — approve without showing the list and asking
+- `--json` — emit raw RunApprovalRead JSON
+
+#### `meho approvals runs list`
+
+List run approvals (default: pending ones)
+
+```
+meho approvals runs list [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — emit raw RunApprovalListResponse JSON
+- `--limit` — the most rows to show (1-500)
+- `--principal` — only the run approvals of this service principal (token subject)
+- `--status` — pending, approved, revoked, ended, expired or all
+
+#### `meho approvals runs revoke`
+
+Revoke a run approval; the next listed call waits for approval
+
+```
+meho approvals runs revoke <run-approval-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — emit raw RunApprovalRead JSON
+- `--reason` — optional reason, stored with the revoke
+
+#### `meho approvals runs show`
+
+Show one run approval and its operation list
+
+```
+meho approvals runs show <run-approval-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — emit raw RunApprovalRead JSON
+
 ### `meho approvals show`
 
 Inspect a pending approval request
@@ -463,6 +621,7 @@ meho approvals show <id> [flags]
 
 - `--backplane` — backplane URL (defaults to the URL from `meho login`)
 - `--json` — emit raw JSON instead of the human-readable view
+- `--script-page` — print this page (from 1) of the script of a linux.script.run request
 
 ### `meho approvals withdraw`
 
@@ -711,7 +870,7 @@ meho audit count [flags]
 
 - `--audit-id` — count only this audit-id (UUID)
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
-- `--filter-work-ref` — count only the rows of one change-ticket reference
+- `--filter-work-ref` — count only the rows of one ticket id (whole id; white space at the ends is ignored)
 - `--json` — print the backplane's answer as it came instead of the summary
 - `--op-class` — count only one op-class (read|write|credential_read|audit_query|other)
 - `--op-id` — count only one op-id (glob with * wildcards)
@@ -747,17 +906,19 @@ meho audit query [flags]
 - `--audit-id` — exact audit-id lookup (UUID)
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--cursor` — opaque forward-pagination cursor from a prior page's NEXT line
-- `--filter-work-ref` — narrow to one external change-ticket reference — "show every write authorised by ticket X"
+- `--filter-work-ref` — filter by ticket id (whole id; white space at the ends is ignored) — "show every write authorised by ticket X"
+- `--full-row-lost` — only the short rows: the database refused the full row, so MEHO stored the row without the target's answer and the error text
 - `--json` — emit raw AuditQueryResult JSON instead of the human table
 - `--limit` — max rows per page (1..1000, server default 100 when omitted)
 - `--op-class` — narrow to one op-class (read|write|credential_read|audit_query|other)
 - `--op-id` — narrow to one op-id (glob with * wildcards)
 - `--parent-audit-id` — narrow to the rows whose parent is this audit-id (UUID); e.g. the decision and run rows of one approval request
 - `--principal` — narrow to one operator (part of the user id or the name; case does not matter)
-- `--result-status` — narrow to one result-status (ok|error|denied|pending|withdrawn); pending is history: the run stopped to wait for approval and the row stays pending after the decision; use 'meho approvals list' to see what waits now
+- `--result-status` — narrow to one result-status (ok|error|denied|pending|withdrawn); pending is history: the run stopped to wait for approval and the row stays pending after the decision; use 'meho approvals list' to see what waits now; a retry row (approval.reuse) reads by the state of the request it found, so a failed run reads error
 - `--session-id` — narrow to one agent session (UUID); the flat companion to `meho audit replay`
 - `--since` — earliest occurred_at; accepts 24h / 7d / 30m / 2w shorthand or ISO-8601
 - `--target` — narrow to one target (name or alias; server-side resolution)
+- `--text-changed` — only the rows where MEHO replaced a character or a number (for example a NUL character) so the database could store the row
 - `--until` — latest occurred_at; accepts the same shorthand as --since
 
 ### `meho audit recent`
@@ -801,6 +962,8 @@ meho audit replay <session-id> [flags]
 ### `meho audit show`
 
 Fetch a single audit row by id
+
+The summary prints `secret_read_as` when the row has it. It is the id of the login that the secret store accepted when the secret this call used was read. That read can be in this call, or in an earlier call when the call used a login MEHO kept in memory. So a value does not prove that this call read the store again. It can also be one of three fixed texts: `meho` (the store saw MEHO's own identity), `check-runner` (the check runner read it, and its login has no id), or `kept-login:reader-unknown` (the call used a login MEHO kept in memory, and it is not known whose login read it). The line is missing when no login read a secret for this call. The backplane sends the field only while the switch `AUDIT_SECRET_READ_AS` is on (off by default).
 
 ```
 meho audit show <audit-id> [flags]
@@ -930,6 +1093,7 @@ meho bind9 config apply-views <local-views.conf> <zones-dir> [flags]
 - `--primary-path` — which staged file's content the audit row captures (defaults to first key sorted)
 - `--target` — target slug to dispatch against
 - `--verify-fqdn` — sample FQDN to dig-verify post-reload (optional)
+- `--verify-source` — server address the --verify-fqdn dig is sent from, to reach one view (optional)
 
 #### `meho bind9 config backup`
 
@@ -989,7 +1153,7 @@ meho bind9 record add <fqdn> <ip> [flags]
 - `--target` — target slug to dispatch against
 - `--type` — record type (A / AAAA). Omitted → handler default (A).
 - `--view` — split-horizon view owning the zone. Required only when the zone is in multiple views.
-- `--zone` — owning zone (e.g. example.com). Omitted → handler resolves via longest-suffix match.
+- `--zone` — owning zone (e.g. example.test). Omitted → handler resolves via longest-suffix match.
 
 #### `meho bind9 record get`
 
@@ -1016,7 +1180,7 @@ meho bind9 record remove <fqdn> [flags]
 - `--json` — emit the full OperationResult envelope as JSON
 - `--target` — target slug to dispatch against
 - `--view` — split-horizon view owning the zone. Required only when the zone is in multiple views.
-- `--zone` — owning zone (e.g. example.com). Omitted → handler resolves via longest-suffix match.
+- `--zone` — owning zone (e.g. example.test). Omitted → handler resolves via longest-suffix match.
 
 ### `meho bind9 zone`
 
@@ -1052,7 +1216,7 @@ meho bind9 zone read <zone> [flags]
 
 ## `meho broadcast`
 
-Manage broadcast-detail overrides (overrides list / set / remove)
+Read, announce and watch agent announcements, and manage broadcast-detail overrides (recent / announce / watch / overrides)
 
 ```
 meho broadcast
@@ -1133,11 +1297,11 @@ Read recent agent announcements for the operator's tenant
 meho broadcast recent [flags]
 ```
 
-- `--active-only` — exclude expired TTL claims
+- `--active-only` — keep only active claims (not completed, TTL not run out)
 - `--actor-sub` — exact delegated-agent filter
 - `--backplane` — backplane URL
 - `--cursor` — ISO-8601 window start, or next_cursor from a previous page
-- `--filter-work-ref` — exact work-reference filter
+- `--filter-work-ref` — filter by ticket id (whole id; white space at the ends is ignored)
 - `--json` — emit JSON
 - `--limit` — maximum events (1-1000)
 - `--op-class` — exact op class filter
@@ -1160,7 +1324,7 @@ meho broadcast watch [flags]
 
 ## `meho connector`
 
-spec-ingestion + review workflow (ingest / list / catalog / review / edit / enable / enable-reads / disable / delete)
+Ingest vendor specs and review connectors (ingest / ingest-status / list / catalog / review / edit-group / edit-op / enable / enable-reads / disable / delete / overrides / remove-override / tenant-setting)
 
 ```
 meho connector
@@ -1184,6 +1348,25 @@ meho connector catalog list [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit machine-readable JSON to stdout instead of the human table
+
+### `meho connector classify`
+
+Set the category, labels or "always wait" of operations, one at a time or by pattern
+
+```
+meho connector classify [flags]
+```
+
+- `--always-wait` — every call of a matched operation waits for approval
+- `--apply` — ask for the change (without it: dry run only)
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--category` — a category of the taxonomy, for example network
+- `--connector` — connector id pattern, for example vault-1.x
+- `--group` — operation group key pattern
+- `--json` — emit machine-readable JSON to stdout instead of the human summary
+- `--label` — a key=value label (repeat for more); replaces the labels of this entry
+- `--no-always-wait` — back to the operation's own approval value (never below it); refused when the install's policy makes a matched operation always wait
+- `--op` — operation id pattern, for example 'k8s.deployment.*'
 
 ### `meho connector delete`
 
@@ -1218,7 +1401,9 @@ meho connector edit-group <connector_id> <group_key> [flags]
 ```
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--category` — a category of the taxonomy, for example network
 - `--json` — emit machine-readable JSON to stdout instead of the human summary
+- `--label` — a key=value label (repeat for more); replaces the labels of this entry
 - `--name` — replacement display name; supports `@<path>` to read from a file
 - `--when-to-use` — replacement when_to_use text; supports `@<path>` to read from a file
 
@@ -1231,10 +1416,12 @@ meho connector edit-op <connector_id> <op_id> [flags]
 ```
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--category` — a category of the taxonomy, for example network
 - `--custom-description` — replacement custom_description; supports `@<path>` to read from a file
 - `--disable` — set is_enabled=false on this op
 - `--enable` — set is_enabled=true on this op
 - `--json` — emit machine-readable JSON to stdout instead of the human summary
+- `--label` — a key=value label (repeat for more); replaces the labels of this entry
 - `--no-requires-approval` — clear the requires_approval flag
 - `--reason` — why you make this change; written to the audit row and required to turn approval off
 - `--requires-approval` — mark the op as requiring an approval workflow
@@ -1486,7 +1673,7 @@ meho conventions show <slug> [flags]
 
 ## `meho dashboard`
 
-Manage deterministic-check dashboards (list / show / create / delete)
+Manage deterministic-check dashboards (list / show / create / edit / delete / export / import)
 
 ```
 meho dashboard
@@ -1522,6 +1709,52 @@ meho dashboard delete <dashboard_id> [flags]
 - `--json` — emit a structured JSON result instead of plain text
 - `--tenant` — target tenant UUID (platform_admin cross-tenant delete)
 
+### `meho dashboard edit`
+
+Change members, name or mail settings of one dashboard (tenant_admin)
+
+```
+meho dashboard edit <dashboard_id> [flags]
+```
+
+- `--add-sensor` — sensor UUID to add (repeatable)
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit raw DashboardDetail JSON instead of the human summary
+- `--name` — new dashboard name (unique per tenant)
+- `--notify-email` — new comma-separated mail recipient(s)
+- `--notify-min-state` — new mail floor: degraded or critical
+- `--notify-off` — turn transition mail off
+- `--remove-sensor` — sensor UUID to remove (repeatable)
+- `--tenant` — target tenant UUID (platform_admin cross-tenant edit)
+
+### `meho dashboard export`
+
+Write one dashboard and its sensors to a file
+
+```
+meho dashboard export <name> [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit errors as structured JSON
+- `--output`, `-o` — write the file here instead of stdout
+- `--tenant` — target tenant UUID (platform_admin cross-tenant export)
+
+### `meho dashboard import`
+
+Create or update a dashboard and its sensors from a file (tenant_admin)
+
+```
+meho dashboard import <file> [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--dry-run` — show what would change and write nothing
+- `--force` — import a sensor even when its connector does not fit the mapped target
+- `--json` — emit the raw import result JSON instead of the summary
+- `--map-target` — map a placeholder to a target of this site: <placeholder>=<target> (repeatable)
+- `--tenant` — target tenant UUID (platform_admin cross-tenant import)
+
 ### `meho dashboard list`
 
 List dashboards in your tenant
@@ -1555,6 +1788,21 @@ Search the meho-docs vendor-document add-on
 ```
 meho docs
 ```
+
+### `meho docs ask`
+
+Ask one vendor-document collection a question (cited answer)
+
+```
+meho docs ask <question> [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--collection` — collection key to ask (required; exactly one)
+- `--json` — emit the raw AskDocsResponse JSON (answer, citations, answer_source)
+- `--limit` — max chunks to ground the answer on (1..50, server default 10 when omitted)
+- `--product` — optional vendor-product refinement
+- `--version` — optional product-version refinement
 
 ### `meho docs collections`
 
@@ -2832,7 +3080,7 @@ meho k8s service list [flags]
 
 ## `meho kb`
 
-Operate the MEHO knowledge base (ingest / search / list / show / add / delete)
+Operate the MEHO knowledge base (ingest / search / list / show / add / delete / export)
 
 ```
 meho kb
@@ -2840,7 +3088,7 @@ meho kb
 
 ### `meho kb add`
 
-Create or re-index one kb entry (tenant_admin)
+Create or update one kb entry (tenant_admin)
 
 ```
 meho kb add <slug> [flags]
@@ -2848,6 +3096,9 @@ meho kb add <slug> [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--body` — entry body: inline text, @<path> to read a file, or @- to read from stdin
+- `--create-anyway` — create the new entry even when similar entries exist
+- `--dry-run` — write nothing; list the similar entries and say whether the write would go through
+- `--expected-revision` — revision_id of the entry as you read it (required to update an existing slug)
 - `--json` — emit raw KbEntry JSON instead of the human summary
 - `--metadata` — comma-separated key=value pairs to attach as entry metadata (e.g. owner=ops,source=runbook)
 
@@ -2862,6 +3113,18 @@ meho kb delete <slug> [flags]
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--confirm` — skip the stdin confirmation prompt
 - `--json` — emit a machine-readable success envelope instead of the human line
+
+### `meho kb export`
+
+Write the generic kb entries as Markdown pages into a local folder (operator)
+
+```
+meho kb export <directory> [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--dry-run` — list what would be added, changed and removed, and write nothing
+- `--json` — emit the plan as JSON instead of the human summary
 
 ### `meho kb ingest`
 
@@ -2887,7 +3150,8 @@ meho kb list [flags]
 - `--filter` — narrow entries by a SQL LIKE pattern (e.g. `vcenter%`)
 - `--json` — emit raw KbListResponse JSON instead of the human table
 - `--limit` — max entries per page (1..500, server default 100 when omitted)
-- `--offset` — offset into the slug-sorted result set (default 0)
+- `--offset` — offset into the result set, in the chosen order (default 0)
+- `--order` — sort order: slug (A to Z) or newest (most recently updated first) (default: slug)
 
 ### `meho kb search`
 
@@ -3205,7 +3469,7 @@ meho keycloak realm create [flags]
 
 #### `meho keycloak realm delete`
 
-Delete a whole Keycloak realm (destructive, a second person must approve)
+Delete a whole Keycloak realm (destructive, approval cannot be turned off)
 
 ```
 meho keycloak realm delete [flags]
@@ -3214,7 +3478,7 @@ meho keycloak realm delete [flags]
 - `--backplane` — backplane URL (defaults to the URL from the most recent `meho login`)
 - `--json` — emit the full OperationResult envelope as JSON
 - `--preview-hash` — the preview_hash from a first run of this command; with it, the delete waits for approval
-- `--realm` — the name of the realm to delete (required)
+- `--realm` — the name of the realm to delete: the target's managed realm (required)
 - `--target` — target slug to dispatch against (required)
 
 #### `meho keycloak realm get`
@@ -3239,7 +3503,7 @@ meho keycloak realm update [flags]
 
 - `--backplane` — backplane URL (defaults to the URL from the most recent `meho login`)
 - `--json` — emit the full OperationResult envelope as JSON
-- `--realm` — realm to update (defaults to the target's managed realm)
+- `--realm` — realm to update: must be the target's managed realm (the default); another realm is refused
 - `--representation-file`, `-f` — path to a JSON file with the partial RealmRepresentation body (required)
 - `--target` — target slug to dispatch against (required)
 
@@ -3646,7 +3910,7 @@ meho nsx transport-zone list [flags]
 
 ## `meho operation`
 
-operation meta-tool surface (groups / search / call / preview / result-query / subops)
+operation meta-tool surface (groups / search / call / run-status / preview / result-query / subops)
 
 ```
 meho operation
@@ -3660,6 +3924,7 @@ Invoke an operation through the dispatcher
 meho operation call <connector_id> <op_id> [flags]
 ```
 
+- `--async` — start the operation in the background and return at once with a run id; read it with `meho operation run-status`
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit the full OperationResult envelope as JSON instead of the human render
 - `--params` — operation params as inline JSON or @<file>; omitted means no params
@@ -3676,6 +3941,9 @@ meho operation groups <connector_id> [flags]
 ```
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--cursor` — the next_cursor of the previous page, to list the next page
+- `--group` — list only this group (matters only while the backplane switch GROUP_LISTING_OPERATIONS is on)
+- `--include-raw` — also count raw operations made from the vendor API description (matters only while the backplane switch SEARCH_TYPED_FIRST is on)
 - `--json` — emit machine-readable JSON to stdout instead of the human table
 
 ### `meho operation preview`
@@ -3711,6 +3979,18 @@ meho operation result-query <handle_id> [flags]
 - `--select` — query: projection column to return (repeatable; omit for all columns)
 - `--where` — query: WHERE predicate "<field> <op> [value]" (repeatable; op = != < <= > >= IN 'IS NULL')
 
+### `meho operation run-status`
+
+Show the state and result of a background operation run
+
+```
+meho operation run-status <run_id> [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit the server's answer as JSON instead of the human render
+- `--wait` — check every few seconds until the run ends, then print the result
+
 ### `meho operation search`
 
 Search a connector's operations, or show one operation's call contract
@@ -3721,6 +4001,7 @@ meho operation search <connector_id> [query] [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--group` — narrow the search to one group_key within the connector
+- `--include-raw` — also show raw operations made from the vendor API description (matters only while the backplane switch SEARCH_TYPED_FIRST is on)
 - `--json` — emit machine-readable JSON to stdout instead of the human table
 - `--limit` — max hits to return (1..50, clamped by the API at 50)
 - `--op-id` — show this one operation's call contract instead of ranked hits
@@ -3934,6 +4215,153 @@ meho pfsense version [flags]
 - `--json` — emit the full OperationResult envelope as JSON instead of the human render
 - `--target` — target slug to dispatch against (required)
 
+## `meho policy`
+
+Manage the policy file (validate / diff / import / export / history / explain / carry-over)
+
+```
+meho policy
+```
+
+### `meho policy carry-over`
+
+List every saved "always wait" and what changes if MEHO reads it as destructive
+
+```
+meho policy carry-over --dry-run [flags]
+```
+
+- `--backplane` — backplane URL to call (defaults to the URL recorded by the most recent `meho login`)
+- `--dry-run` — list the settings; change nothing (required)
+- `--json` — print the server's answer as JSON
+- `--scope` — tenant (your tenant's policy) or install (the whole install; platform admins only)
+
+### `meho policy diff`
+
+Show what importing a policy file would change (dry run)
+
+```
+meho policy diff FILE [flags]
+```
+
+- `--backplane` — backplane URL to call (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — print the server's answer as JSON
+- `--scope` — tenant (your tenant's policy) or install (the whole install; platform admins only)
+
+### `meho policy explain`
+
+Say if a call runs, waits or is denied, and why.
+
+Who may approve is a list of MEHO group kinds (MEHO-<kind>), not the names of the login groups of your install.
+
+```
+meho policy explain [CONNECTOR_ID OP_ID] [flags]
+```
+
+- `--backplane` — backplane URL to call (defaults to the URL recorded by the most recent `meho login`)
+- `--file` — a policy file that is not imported
+- `--groups` — ask for a login in these groups: Readers, Operators, SA-Operators, Admins, Approvers
+- `--json` — print the server's answer as JSON
+- `--me` — ask for yourself
+- `--principal` — with --groups: person, agent or service
+- `--request` — show the rule stored on this approval request
+- `--scope` — with --file: tenant or install
+- `--target` — the target's name
+- `--via` — for a person: web or token (default: as you call with --me, token with --groups)
+
+### `meho policy export`
+
+Write the stored policy as a policy file
+
+```
+meho policy export [flags]
+```
+
+- `--backplane` — backplane URL to call (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — print the server's answer as JSON
+- `--output`, `-o` — write the file here instead of stdout
+- `--scope` — tenant (your tenant's policy) or install (the whole install; platform admins only)
+
+### `meho policy history`
+
+List the imported policy files, newest first
+
+```
+meho policy history [flags]
+```
+
+- `--backplane` — backplane URL to call (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — print the server's answer as JSON
+- `--limit` — how many entries to show (1 to 20)
+- `--scope` — tenant (your tenant's policy) or install (the whole install; platform admins only)
+
+### `meho policy import`
+
+Ask to import a policy file; an admin approves it in the web console
+
+```
+meho policy import FILE [flags]
+```
+
+- `--backplane` — backplane URL to call (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — print the server's answer as JSON
+- `--scope` — tenant (your tenant's policy) or install (the whole install; platform admins only)
+
+### `meho policy validate`
+
+Check a policy file and list every mistake
+
+```
+meho policy validate FILE [flags]
+```
+
+- `--backplane` — backplane URL to call (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — print the server's answer as JSON
+- `--scope` — tenant (your tenant's policy) or install (the whole install; platform admins only)
+
+## `meho principal`
+
+Block and unblock people in MEHO (tenant_admin)
+
+```
+meho principal
+```
+
+### `meho principal block`
+
+Block a person in MEHO (tenant_admin)
+
+```
+meho principal block <sub> --reason <text> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit raw JSON instead of the human summary
+- `--reason` — why the person is blocked: 1 to 500 characters, at least one that is not a blank (required)
+
+### `meho principal blocked`
+
+List the blocked people (tenant_admin)
+
+```
+meho principal blocked [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit raw JSON instead of the human summary
+
+### `meho principal unblock`
+
+Unblock a person in MEHO (tenant_admin; a platform admin for their own block)
+
+```
+meho principal unblock <sub> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit raw JSON instead of the human summary
+- `--reason` — why the block is removed: 1 to 500 characters, at least one that is not a blank (required on your own login; kept in the audit log)
+
 ## `meho promote`
 
 Promote one memory to a strictly broader scope (POST /api/v1/memory/{scope}/{slug}/promote)
@@ -3981,41 +4409,25 @@ meho remember <body> [flags]
 
 ## `meho retrieval`
 
-Retrieval-quality + migration-decision tooling
+Retrieval usage and operation-pick telemetry
 
 ```
 meho retrieval
 ```
 
-### `meho retrieval eval`
+### `meho retrieval picks`
 
-Run the checked-in eval corpus + report precision@5 / MRR / coverage
-
-```
-meho retrieval eval [flags]
-```
-
-- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
-- `--baseline` — baseline kind to also run; only `grep` is supported in v0.2 (kb surface only)
-- `--compare-baseline` — compare today's eval against this saved baseline; exit 1 on any per-metric regression
-- `--json` — emit a machine-readable JSON envelope on stdout instead of the human table
-- `--save-baseline` — write the eval result to this file for future regression comparison
-- `--surface` — retrieval surface to evaluate (kb|memory|operations|all)
-
-### `meho retrieval retire-checklist`
-
-Run the 5-criterion retire-decision checklist per retrieval surface
+Show if calls used an operation the search returned (per connector and day)
 
 ```
-meho retrieval retire-checklist [flags]
+meho retrieval picks [flags]
 ```
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
-- `--baseline-file` — JSON file containing per-surface baseline metrics (output of `meho retrieval eval --baseline grep --save-baseline ...`); without it, criterion 4 stays yellow
-- `--gh-repo` — GitHub repo to query for `retrieval-migration-blocker` issues
-- `--json` — emit the structured RetireChecklistReport on stdout instead of the human table
-- `--no-blockers` — skip the gh lookup; the backplane reports criterion 5 as REVIEW MANUALLY
-- `--surface` — retrieval surface to evaluate (kb|memory|operations|all)
+- `--connector` — show only this connector id (for example `k8s-1.x`)
+- `--json` — print the raw OperationPickReport instead of the table
+- `--since` — window start; accepts relative (`30d`, `7d`, `24h`) or ISO-8601 date (`2026-04-01`)
+- `--tenant` — tenant UUID (platform admin only; others get a 403)
 
 ### `meho retrieval usage`
 
@@ -4111,6 +4523,7 @@ meho runbook next <run_id> [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit raw NextStepResponse JSON instead of the human block
+- `--retry` — run the check of a failed step again (after you fixed the cause)
 - `--verify-response` — answer for a confirm-typed verify: yes|no|escalate (omit to prompt interactively)
 
 ### `meho runbook publish-template`
@@ -4147,7 +4560,7 @@ meho runbook runs [flags]
 
 - `--assignee` — filter by assignee subject (tenant_admin only; operators see own regardless)
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
-- `--filter-work-ref` — filter by external change-ticket reference
+- `--filter-work-ref` — filter by ticket id (whole id; white space at the ends is ignored)
 - `--json` — emit raw RunbookListRunsResponse JSON instead of the human table
 - `--limit` — max runs per page (1..500, server default 100 when omitted)
 - `--status` — filter by run state: in_progress, completed, or abandoned
@@ -4201,14 +4614,14 @@ meho runner-principal list [flags]
 
 ### `meho runner-principal register`
 
-Register a new runner principal (tenant_admin)
+Register a new runner principal (a person with tenant_admin)
 
 ```
 meho runner-principal register <name> [flags]
 ```
 
 - `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
-- `--json` — emit raw RunnerPrincipalRead JSON instead of the human summary
+- `--json` — emit raw JSON instead of the human summary; it holds the runner and its one-time enrollment code
 - `--owner-sub` — OIDC sub of the kill-switch owner (defaults to the caller's sub)
 
 ### `meho runner-principal revoke`
@@ -4264,13 +4677,18 @@ meho scheduler create [flags]
 - `--agent-definition` — UUID of the agent definition to fire
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--cron-expr` — 5-field cron expression (required when --kind=cron)
-- `--event-filter` — event-match filter JSON object (required when --kind=event; inline JSON, @<path>, or @-)
+- `--event-filter` — event-match filter JSON object (required when --kind=event; inline JSON, @<path>, or @-); for webhook events it must name the event source (source.slug or source.id)
 - `--fire-at` — ISO 8601 fire time (required when --kind=one_off)
 - `--identity-sub` — identity sub the scheduler impersonates at fire time (default '__scheduler__')
 - `--in-flight-policy` — killed-mid-flight policy: fail_into_audit | resume (default fail_into_audit)
 - `--inputs` — optional inputs JSON object forwarded as the agent run's input (inline JSON, @<path>, or @-)
 - `--json` — emit raw Trigger JSON instead of the human summary
 - `--kind` — trigger kind: cron | one_off | event
+- `--on-any-dashboard` — start on any Dashboard; needs --kind=event, not with --event-filter
+- `--on-any-sensor` — start on any Sensor; needs --kind=event, not with --event-filter
+- `--on-dashboard` — start on this Dashboard (name or id); needs --kind=event, not with --event-filter
+- `--on-sensor` — start on this Sensor (name or id); needs --kind=event, not with --event-filter
+- `--only-worse` — with an --on-* flag: start only when the state gets worse
 - `--tenant` — target tenant UUID (tenant_admin cross-tenant create)
 - `--timezone` — IANA timezone name for cron evaluation (default 'UTC')
 - `--work-ref` — external change-ticket reference inherited by every dispatched run
@@ -4284,7 +4702,7 @@ meho scheduler list [flags]
 ```
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
-- `--filter-work-ref` — filter by external change-ticket reference
+- `--filter-work-ref` — filter by ticket id (whole id; white space at the ends is ignored)
 - `--json` — emit raw ListResponse JSON instead of the human table
 - `--kind` — filter by trigger kind: cron | one_off | event
 - `--limit` — max triggers per page (1..500, server default 100 when omitted)
@@ -4533,6 +4951,7 @@ meho secret move [flags]
 - `--backplane` — backplane URL (defaults to the URL from the most recent `meho login`)
 - `--from` — source '<kind>:<ref>' reference the credential is read from (required)
 - `--json` — emit the full OperationResult envelope as JSON
+- `--merge` — keep the other fields of the sink secret; change only the named field (Vault sinks)
 - `--reason` — justification recorded for the approver and the audit trail (required)
 - `--to` — sink '<kind>:<ref>' reference the credential is written to (required)
 
@@ -4541,20 +4960,35 @@ meho secret move [flags]
 Pipe a single raw secret field to stdout (pipe-only, audited)
 
 ```
-meho secret read <mount> <path> [flags]
+meho secret read <mount> <path> | read --approval <id> [flags]
 ```
 
+- `--approval` — id of an approved read request: run it once and write its --field value instead of sending a new read
 - `--backplane` — backplane URL (defaults to the URL from the most recent `meho login`)
 - `--field` — key within the secret's data map whose raw value is written to stdout (required)
 - `--target` — Vault target slug to dispatch against (resolved server-side)
 
 ## `meho sensor`
 
-Manage deterministic-check sensors (list / create / delete)
+Manage deterministic-check sensors (list / create / edit / pause / resume / run / delete / results / ack)
 
 ```
 meho sensor
 ```
+
+### `meho sensor ack`
+
+Acknowledge a sensor finding until a set time, with a reason (operator role)
+
+```
+meho sensor ack <sensor_id> [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit the raw acknowledgement JSON instead of the summary
+- `--note` — short text that says why; required
+- `--reason` — accepted_risk | fix_planned | false_alarm; required
+- `--until` — end time (RFC 3339) or duration from now (e.g. 72h); required
 
 ### `meho sensor create`
 
@@ -4570,6 +5004,7 @@ meho sensor create [flags]
 - `--connector-id` — connector id of the operation to evaluate
 - `--cron-expr` — 5-field cron expression (required when --cadence-kind=cron)
 - `--for-seconds` — hold-time hysteresis in seconds a failing state must persist (default 0)
+- `--force` — create the sensor even when its connector does not fit the target's product and version
 - `--identity-sub` — identity sub the runner dispatches under (default '__sensor__')
 - `--interval-seconds` — interval in seconds, 5..86400 (required when --cadence-kind=interval)
 - `--json` — emit raw Sensor JSON instead of the human summary
@@ -4578,6 +5013,7 @@ meho sensor create [flags]
 - `--params` — optional op-params JSON object (inline JSON, @<path>, or @-)
 - `--retry-backoff-seconds` — accelerated re-check spacing in seconds while a state change is pending, 5..300 (omitted when unset; the server then applies its default of 15)
 - `--retry-times` — consecutive confirming re-checks required before a state change commits, 0..5 (default 0 = off)
+- `--runner` — name of a runner that runs the check at its site (needs RUNNER_CHECKS_ENABLED)
 - `--severity` — worst rollup state a failing assertion drives: degraded | critical (default critical)
 - `--target` — optional dispatch-target JSON object (inline JSON, @<path>, or @-)
 - `--tenant` — target tenant UUID (platform_admin cross-tenant create)
@@ -4595,6 +5031,28 @@ meho sensor delete <sensor_id> [flags]
 - `--json` — emit a structured JSON result instead of plain text
 - `--tenant` — target tenant UUID (platform_admin cross-tenant delete)
 
+### `meho sensor edit`
+
+Change some fields of one sensor (tenant_admin)
+
+```
+meho sensor edit <sensor_id> [flags]
+```
+
+- `--assertion` — new assertion spec JSON object (inline JSON, @<path>, or @-)
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--cadence-kind` — new cadence kind: interval | cron
+- `--connector-id` — new connector id
+- `--cron-expr` — new 5-field cron expression
+- `--interval-seconds` — new interval in seconds, 5..86400
+- `--json` — emit raw Sensor JSON instead of the human summary
+- `--name` — new sensor name (unique per tenant)
+- `--op-id` — new operation id (must be safe)
+- `--params` — new op-params JSON object (inline JSON, @<path>, or @-)
+- `--severity` — new severity: degraded | critical
+- `--tenant` — target tenant UUID (platform_admin cross-tenant edit)
+- `--timezone` — new IANA timezone for cron evaluation
+
 ### `meho sensor list`
 
 List sensors in your tenant
@@ -4611,6 +5069,18 @@ meho sensor list [flags]
 - `--status` — filter by sensor status: active | paused
 - `--tenant` — target tenant UUID (platform_admin only; operator role is locked to its own tenant)
 
+### `meho sensor pause`
+
+Pause one sensor (tenant_admin)
+
+```
+meho sensor pause <sensor_id> [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit raw Sensor JSON instead of the human summary
+- `--tenant` — target tenant UUID (platform_admin cross-tenant change)
+
 ### `meho sensor results`
 
 Show a sensor's per-tick evidence history (trend query)
@@ -4626,6 +5096,30 @@ meho sensor results <sensor_id> [flags]
 - `--limit` — max rows per page (1..500, server default 100 when omitted)
 - `--state` — filter by state: ok | degraded | critical | unknown | skip
 - `--to` — inclusive upper bound on evaluated_at (RFC 3339, e.g. 2026-08-02T00:00:00Z)
+
+### `meho sensor resume`
+
+Resume a paused sensor (tenant_admin)
+
+```
+meho sensor resume <sensor_id> [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit raw Sensor JSON instead of the human summary
+- `--tenant` — target tenant UUID (platform_admin cross-tenant change)
+
+### `meho sensor run`
+
+Run one sensor once now (tenant_admin)
+
+```
+meho sensor run <sensor_id> [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit a structured JSON result instead of plain text
+- `--tenant` — target tenant UUID (platform_admin cross-tenant run)
 
 ## `meho service-principals`
 
@@ -4747,6 +5241,78 @@ meho service-principals read-scope show <principal-sub> [flags]
 - `--backplane` — backplane URL (defaults to the URL from `meho login`)
 - `--json` — emit raw ServiceReadScopeRead JSON
 
+## `meho sessions`
+
+Upload, list, show, download and delete stored agent sessions
+
+```
+meho sessions
+```
+
+### `meho sessions delete`
+
+Delete one stored agent session and its files (DELETE /api/v1/sessions/{session_id})
+
+```
+meho sessions delete <session-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by `meho login`)
+- `--confirm` — do not ask before deleting
+- `--json` — print the result as JSON
+
+### `meho sessions get`
+
+Download one stored agent session as whole files
+
+```
+meho sessions get <session-id> <folder> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by `meho login`)
+- `--json` — print what was written as JSON
+
+### `meho sessions list`
+
+List the stored agent sessions of your tenant (GET /api/v1/sessions)
+
+```
+meho sessions list [flags]
+```
+
+- `--all` — follow every page to the end
+- `--backplane` — backplane URL (defaults to the URL recorded by `meho login`)
+- `--json` — print the sessions as JSON
+- `--limit` — sessions per page (1 to 200)
+- `--project` — only sessions of this project
+- `--since` — only sessions with an upload at or after this time (RFC 3339 with a time zone, for example 2026-11-02T00:00:00Z)
+- `--state` — only sessions in this state: open, ended or unfinished
+- `--until` — only sessions that started before this time (RFC 3339 with a time zone)
+
+### `meho sessions push`
+
+Upload the agent sessions in your local outbox (POST /api/v1/sessions)
+
+```
+meho sessions push [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by `meho login`)
+- `--dry-run` — show what would be sent, and send nothing
+- `--json` — print the result as JSON
+- `--outbox` — outbox folder (defaults to the setting, then <meho config folder>/session-outbox)
+
+### `meho sessions show`
+
+Show one stored agent session (GET /api/v1/sessions/{session_id})
+
+```
+meho sessions show <session-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by `meho login`)
+- `--json` — print the session as JSON
+
 ## `meho status`
 
 Show operator identity + backplane health; --watch streams live activity
@@ -4756,6 +5322,7 @@ meho status [flags]
 ```
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--first-start` — show the first-start checks (DNS name, certificate, clock, network, reachability of the systems) as a red/green list; needs a login as a tenant admin or a platform admin
 - `--json` — emit a single JSON document on stdout instead of the human summary
 - `--op-class` — filter --watch events by op_class (read, write, credential_read, audit_query)
 - `--principal` — filter --watch events by principal_sub (JWT subject claim)
@@ -4863,6 +5430,18 @@ meho targets list [flags]
 - `--limit` — max targets per page (1..500, server default 100 when omitted)
 - `--product`, `-p` — filter by product slug (exact match)
 
+### `meho targets outside-folder`
+
+List targets whose secret path is outside the tenant's folder
+
+```
+meho targets outside-folder [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit machine-readable JSON to stdout instead of the human table
+- `--tenant` — tenant id to list (platform admin: a tenant you are not a member of, or the tenant chosen with `meho tenants use`; default: your own tenant, or every tenant for a platform admin)
+
 ### `meho targets probe`
 
 Probe a target's connector and refresh its fingerprint
@@ -4896,15 +5475,18 @@ meho targets update <name, alias or id> [flags]
 - `--product` — new connector product slug
 - `--secret-field` — connector_field=source_field to add or replace in the secret field map; connector_field= removes it (repeatable)
 - `--secret-ref` — Vault path of the target's credential
+- `--set-extra` — key=value to set in the extras map as text; the other keys stay (repeatable)
+- `--set-extra-json` — key=<json> to set in the extras map with its JSON type, e.g. retries=3 or tags=["a"] (repeatable)
 - `--tls-ca-pin` — PEM CA bundle to pin for this target
 - `--tls-server-name` — TLS SNI / certificate-verification hostname, decoupled from --host
+- `--unset-extra` — key to remove from the extras map; the other keys stay (repeatable)
 - `--verify-tls` — verify the target's TLS certificate; pass --verify-tls=false to opt out
 - `--version` — operator-asserted product version
 - `--vpn-required` — mark that a VPN must be up to reach the target; pass --vpn-required=false to clear it
 
 ## `meho tenants`
 
-Choose the current tenant and operate per-tenant policy (flight-recorder capture, mail-recipient allowlist)
+Choose the current tenant and operate per-tenant policy (flight-recorder capture, mail-recipient allowlist, model prices)
 
 ```
 meho tenants
@@ -4926,12 +5508,12 @@ Update the tenant flight-recorder capture policy (tenant_admin)
 meho tenants flight-recorder-policy set [flags]
 ```
 
-- `--agent-readable` — agent-read override (F5): true | false | inherit (inherit clears to the capture default)
+- `--agent-readable` — agent-read override: true | false | inherit (inherit clears to the capture default)
 - `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
 - `--clear-retention` — clear the retention override back to the global default
-- `--enabled` — per-tenant capture default (F1); send true or false
+- `--enabled` — per-tenant capture default; send true or false
 - `--json` — emit the resolved policy as JSON instead of the human summary
-- `--retention-days` — per-tenant trace retention window in days (F4; 1..365)
+- `--retention-days` — per-tenant trace retention window in days (1..365)
 
 #### `meho tenants flight-recorder-policy show`
 
@@ -4965,6 +5547,49 @@ meho tenants mail-recipient-policy set [flags]
 - `--clear` — clear the per-tenant override back to inheriting the instance floor
 - `--json` — emit the resolved policy as JSON instead of the human summary
 
+### `meho tenants model-prices`
+
+Prices for agent models MEHO has no price for (tenant_admin)
+
+```
+meho tenants model-prices
+```
+
+#### `meho tenants model-prices list`
+
+List the tenant's model prices (tenant_admin)
+
+```
+meho tenants model-prices list [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit the tenant's prices as JSON instead of a table
+
+#### `meho tenants model-prices remove`
+
+Remove the price of one model (tenant_admin)
+
+```
+meho tenants model-prices remove <model> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit the tenant's prices as JSON instead of a table
+
+#### `meho tenants model-prices set`
+
+Set the price of one model, in USD per million tokens (tenant_admin)
+
+```
+meho tenants model-prices set <model> --input <usd> --output <usd> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
+- `--input` — price of one million input tokens, in USD
+- `--json` — emit the tenant's prices as JSON instead of a table
+- `--output` — price of one million output tokens, in USD
+
 ### `meho tenants use`
 
 Choose the tenant every command works in; without a name, list your tenants
@@ -4978,7 +5603,7 @@ meho tenants use [<name|id>] [flags]
 
 ## `meho topology`
 
-Query and refresh the MEHO topology graph (refresh / dependents / dependencies / path / timeline / diff / history / annotate / unannotate / list-edges)
+Query and refresh the MEHO topology graph (refresh / dependents / dependencies / path / timeline / diff / history / annotate / unannotate / bulk-import / list-edges)
 
 ```
 meho topology

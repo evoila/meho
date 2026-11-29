@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.14"
 license = "Apache-2.0"
 dependencies = [
-    "fastapi>=0.141.1,<0.147",
+    "fastapi>=0.141.1,<0.163",
     "uvicorn[standard]>=0.52.3",
     "pydantic[email]>=2.13.4",
     "structlog>=26.1.0",
@@ -78,7 +78,7 @@ dependencies = [
     # by :mod:`meho_backplane.redaction.presidio` so a Tier-1-only
     # policy never imports them at runtime (the dep is still installed
     # but stays untouched until a policy with a ``tier2`` block fires).
-    "presidio-analyzer==2.2.364",
+    "presidio-analyzer==2.2.366",
     "presidio-anonymizer==2.2.362",
     # G3.11-T1 (#1221) — GitHub App authentication mints a 10-minute
     # RS256 JWT (claims iat/exp/iss) and exchanges it for an
@@ -143,6 +143,18 @@ dependencies = [
     # Floor at 50.0.0: CVE-2026-69247 (PKCS#7 EnvelopedData Bleichenbacher
     # oracle) is fixed there and the trivy image gate fails on anything older.
     "cryptography>=50.0.0",
+    # S3-compatible object storage for the agent session store (#4901). Was
+    # already installed through ``pydantic-ai-slim[bedrock]``; declared here
+    # because the session store imports it directly.
+    "boto3>=1.43.0",
+    # The shared brand package: the evoila design tokens, the light theme
+    # and the webfonts. One copy for all three MEHO web interfaces.
+    #
+    # Resolves from PyPI like every other dependency here, so a clone of
+    # this repository still builds with no credentials. Its own
+    # repository stays private; only the wheel is public -- the reasoning
+    # is decision #13 in ``docs/decisions/locked-decisions.md``.
+    "meho-ui>=0.9.0",
 ]
 
 [dependency-groups]
@@ -194,6 +206,21 @@ build = [
 # the first square bracket, and the comment below has one.
 exclude-newer = "7 days"
 
+# The wait is lifted for meho-ui, and only for meho-ui, on the operator's
+# instruction. The wait exists because a third-party release can carry
+# harmful code when someone takes over a maintainer's account, and such
+# releases are usually found and removed within days. That threat does
+# not describe this package: it is evoila's own, built from a private
+# repository, uploaded by its release workflow through PyPI trusted
+# publishing with no token to steal, and its contents were reviewed
+# before release.
+#
+# Remove this line once 0.2.0 is seven days old (2026-11-23) and run
+# `uv lock` again; uv then keeps the version and drops the exception
+# from uv.lock. Removing it earlier drops the dependency back to a
+# version that does not exist on the index.
+exclude-newer-package = { meho-ui = false }
+
 # Transitive-version floors the resolver MUST honour without promoting the
 # packages to first-class runtime dependencies. ``constraint-dependencies``
 # bounds a version wherever it appears in the graph but — unlike a
@@ -244,6 +271,7 @@ artifacts = [
     "src/meho_backplane/operations/ingest/specs/*.json",
     "src/meho_backplane/connectors/profiles/*.yaml",
     "src/meho_backplane/connectors/profiles/*.json",
+    "src/meho_backplane/policy/profiles/*.yaml",
 ]
 
 [tool.hatch.build.targets.wheel.force-include]
@@ -350,6 +378,9 @@ extend-immutable-calls = [
 [tool.mypy]
 strict = true
 python_version = "3.14"
+# The backplane runs only on Linux. Without this, mypy on macOS fails on
+# Linux-only names such as socket.MSG_ERRQUEUE.
+platform = "linux"
 files = ["src"]
 
 # authlib publishes no type stubs (the maintainer migrated typing
@@ -367,6 +398,13 @@ ignore_missing_imports = true
 # place. If hvac later ships stubs, drop this override.
 [[tool.mypy.overrides]]
 module = ["hvac.*"]
+ignore_missing_imports = true
+
+# boto3 / botocore (the session store's S3-compatible object storage,
+# #4901) ship no ``py.typed`` marker; the client is ``Any`` and its use is
+# kept inside :mod:`meho_backplane.session_store.object_store`.
+[[tool.mypy.overrides]]
+module = ["boto3.*", "botocore.*"]
 ignore_missing_imports = true
 
 # ``requests`` is hvac's transport dependency. We only catch its
@@ -585,7 +623,7 @@ pythonpath = ["."]
 # wins. The load suite also self-skips when ``MEHO_RUN_LOAD_TESTS``
 # is unset, so a bare ``pytest -m load`` reports the gating contract
 # instead of running the timing loop.
-addopts = ["-m", "not load"]
+addopts = ["-m", "not load and not long_form"]
 # Custom markers — registered so ``pytest --strict-markers`` (when CI
 # flips it on) does not warn. Currently:
 # * ``slow`` — opt-in only via ``MEHO_RUN_SLOW_TESTS=1``. Used by
@@ -599,6 +637,8 @@ addopts = ["-m", "not load"]
 markers = [
     "slow: opt-in network/IO-heavy tests; gate via MEHO_RUN_SLOW_TESTS=1.",
     "load: opt-in resolver/cache microbenchmarks; gate via MEHO_RUN_LOAD_TESTS=1.",
+    "long_form: the long form of a test (many rounds); the default options leave it out, the non-required 'Python timing tests' job runs it.",
+    "slow_runner_tolerant: compares real elapsed time with a wide fixed limit (tests/_time_limits.py); required CI jobs turn the limit off, the non-required 'Python timing tests' job checks it.",
 ]
 # Note: ``authlib.deprecate`` calls ``warnings.simplefilter("always",
 # AuthlibDeprecationWarning)`` at import time, so the

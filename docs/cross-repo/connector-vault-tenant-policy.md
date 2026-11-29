@@ -23,6 +23,24 @@ Enterprise namespaces
 ([Vault — ACL policy templating tutorial](https://developer.hashicorp.com/vault/tutorials/policies/policy-templating),
 [Vault — identity ACL policy templates](https://developer.hashicorp.com/vault/docs/secrets/identity/deduplication/acl-policy-templates)).
 
+**Built-in OpenBao.** With the built-in OpenBao
+(`coreVault.enabled: true`, the chart default since 0.45.0), the setup
+Job writes the three policies of §2 and needs none of §3 and §4. Two
+differences:
+
+- The policies read the tenant from the login's metadata
+  (`{{identity.entity.aliases.<jwt accessor>.metadata.tenant_id}}`), which
+  the `meho-mcp` role copies from the token's `tenant_id` claim at each
+  login. No entity metadata is written.
+- There are three groups in all, one per `tenant_role` value
+  (`meho-tenant-read-only`, `meho-tenant-operator`, `meho-tenant-admin`),
+  shared by every tenant. The login's `tenant_role` claim picks the
+  group.
+
+The policy files are in
+[`deploy/charts/meho/files/openbao/policies/`](../../deploy/charts/meho/files/openbao/policies/).
+The rest of this page is the recipe for a Vault you bring yourself.
+
 ## Why per-tenant templated, not per-operator copies
 
 The shipped layout stored secrets **per operator `sub`**
@@ -191,7 +209,7 @@ vault policy write meho-tenant-admin     meho-tenant-admin.hcl
 operator's Vault identity entity carries a `tenant_id` metadata key**. The
 JWT carries the claim (`tenant_id` by default,
 [`settings.py`](../../backend/src/meho_backplane/settings.py)
-`tenant_id_claim`;
+`jwt_tenant_claim_name`, env `JWT_TENANT_CLAIM_NAME`;
 [`auth/jwt.py`](../../backend/src/meho_backplane/auth/jwt.py)
 `_extract_tenant_id`), and MEHO materialises it on every
 [`Operator`](../../backend/src/meho_backplane/auth/operator.py)
@@ -218,6 +236,14 @@ vault write identity/entity \
   name="<operator-sub>" \
   metadata=tenant_id="<tenant-uuid>"
 ```
+
+The JWT login finds its entity by the alias (the `sub` claim on the
+accessor of the `jwt` mount), not by the entity `name`. So link the login
+to this entity with an alias, or, when the operator has already logged in,
+set the metadata on the entity of that login. The commands for both cases
+are in [`vault-provisioning.md`](./vault-provisioning.md) §3.
+An entity holds one `tenant_id`, so a person who works in more than one
+tenant needs a separate login identity for each tenant (same §3).
 
 > **The metadata value is the canonical dashed-lowercase UUID string**
 > (`str(UUID)`), matching the tenant UUID's spelling in audit rows, JWT
@@ -289,13 +315,14 @@ makes the path template render; the second grants the capability set.
 Acquire the **operator's** Vault token by logging in with their Keycloak
 JWT against the `meho-mcp` role (not a root token, which would mask a
 missing grant — same procedure as
-[`connector-vault-policy.md`](./connector-vault-policy.md) §4). Then:
+[`connector-vault-policy.md`](./connector-vault-policy.md) §4). Log in
+from one of MEHO's addresses (for example, from a MEHO pod): the role's
+`token_bound_cidrs` refuses a login from any other address. Then:
 
 ```bash
-# 1. The entity carries the tenant_id metadata the template needs.
-vault read -format=json identity/entity/name/<operator-sub> \
-  | jq '.data.metadata'
-# Expect: {"tenant_id": "<tenant-uuid>"}
+# 1. This login uses the entity that carries the tenant_id metadata.
+vault token lookup -format=json | jq -r '.data.entity_id'
+# Expect: the entity id you set the tenant_id metadata on (§3)
 
 # 2. The operator can read a secret under their OWN tenant.
 vault kv get -mount=secret -format=json "tenants/<tenant-uuid>/<target>" \
@@ -344,7 +371,7 @@ policy and its groups), follow
   [`connectors/vault/ops_sys_policy.py`](../../backend/src/meho_backplane/connectors/vault/ops_sys_policy.py)
 - `tenant_id` JWT claim plumbing:
   [`auth/jwt.py`](../../backend/src/meho_backplane/auth/jwt.py) `_extract_tenant_id`,
-  [`settings.py`](../../backend/src/meho_backplane/settings.py) (`tenant_id_claim`)
+  [`settings.py`](../../backend/src/meho_backplane/settings.py) (`jwt_tenant_claim_name`)
 - Vault — [ACL policy templating tutorial](https://developer.hashicorp.com/vault/tutorials/policies/policy-templating)
 - Vault — [identity ACL policy templates](https://developer.hashicorp.com/vault/docs/secrets/identity/deduplication/acl-policy-templates)
 - Vault — [policy templating constraints](https://developer.hashicorp.com/vault/docs/concepts/policies)

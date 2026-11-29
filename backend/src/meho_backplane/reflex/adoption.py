@@ -27,7 +27,7 @@ key, migration ``0014``). Two row shapes matter here:
 * **MCP meta-tool envelope rows** — one per ``tools/call`` invocation,
   written by :func:`meho_backplane.mcp.audit.write_mcp_audit_row` with
   ``method="MCP"`` and ``path = f"{MCP_TOOL_PATH_PREFIX}{tool_name}"``.
-  The reflex meta-tools ``call_operation`` / ``broadcast_recent`` /
+  The reflex meta-tools ``call_operation`` / ``meho_broadcast_recent`` /
   ``add_to_knowledge`` / ``add_to_memory`` are counted from these rows,
   the same path-prefix filter #444 uses for the retrieval search tools.
 * **Dispatch rows** — one per connector operation, written by
@@ -49,7 +49,9 @@ of ``agent_session_id`` on the row:
 * ``agent`` — rows **with** ``agent_session_id`` (MCP/agent-run
   traffic, where client-side reflex levers such as plugin hooks apply).
 * ``cli_rest`` — rows **without** ``agent_session_id`` (CLI/REST
-  traffic, which can only ever receive server-side levers).
+  traffic, which can only ever receive server-side levers). A row whose
+  ``agent_session_id`` is the CLI login session (payload key
+  ``session_from_client``) counts here too, as a row without a session.
 
 The split is the comparison the reflex work needs: read-before-act and
 write-back are structurally computable only on the ``agent`` surface
@@ -67,7 +69,8 @@ Let a *session* be a distinct non-null ``agent_session_id``.
 1. **read-before-act** (``read_before_act_pct``) — of the sessions with
    at least one ``call_operation``, the fraction whose **first**
    ``call_operation`` is strictly preceded, in the same session, by a
-   ``broadcast_recent``. Denominator: sessions with ≥1
+   ``meho_broadcast_recent`` (or, in old rows, ``broadcast_recent``).
+   Denominator: sessions with ≥1
    ``call_operation``. ``None`` when that denominator is 0 (the
    ``cli_rest`` surface, and any window with no agent operations).
 
@@ -90,6 +93,15 @@ Let a *session* be a distinct non-null ``agent_session_id``.
 
 4. **surface split** — every metric above, reported once per surface
    (``agent`` / ``cli_rest``).
+
+Learning numbers
+----------------
+
+The report also carries ``learning``: the repeat-mistake rate, the hit
+rate and the precision of retrieved knowledge and memory entries, and the
+time to the first correct action on a known system. They are defined and
+computed in :mod:`meho_backplane.lessons.metrics`, from ``audit_log``
+dispatch rows and the recorded retrievals.
 
 Request usage events (#3734)
 ----------------------------
@@ -118,7 +130,7 @@ References
 * Parent Initiative #3128; Task #3134.
 * #444 — the ``audit_log`` aggregation + REST + CLI precedent reused here.
 * #2544 — the structured announce-claim store (:class:`AgentAnnouncement`).
-* Delineation from evoila-bosnia/meho-internal#200: taint metrics
+* Delineation: taint metrics
   measure meho-vs-local-fallback *adoption*; these reflex KPIs measure
   *in-session discipline*. Related, not merged.
 """
@@ -136,6 +148,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.broadcast.events import classify_op
 from meho_backplane.db.models import AgentAnnouncement, AuditLog
+from meho_backplane.lessons.metrics import LearningMetrics, compute_learning_metrics
+from meho_backplane.operations._audit import agent_session_rows
 from meho_backplane.request_usage.reader import (
     MCP_TOOL_ROUTE_PREFIX,
     UsageSource,
@@ -154,13 +168,16 @@ from meho_backplane.retrieval.usage import (
 
 __all__ = [
     "ADD_TOOLS",
+    "BROADCAST_READ_TOOLS",
     "BROADCAST_RECENT_TOOL",
     "CALL_OPERATION_TOOL",
     "DEFAULT_SINCE",
     "DISPATCH_METHOD",
     "MCP_TOOL_PATH_PREFIX",
+    "OLD_BROADCAST_RECENT_TOOL",
     "SUCCESS_STATUS",
     "WRITE_OP_CLASSES",
+    "LearningMetrics",
     "ReflexReport",
     "SinceValueError",
     "SurfaceMetrics",
@@ -172,7 +189,16 @@ __all__ = [
 #: from the envelope rows written with
 #: ``path = f"{MCP_TOOL_PATH_PREFIX}{tool_name}"``.
 CALL_OPERATION_TOOL: Final[str] = "call_operation"
-BROADCAST_RECENT_TOOL: Final[str] = "broadcast_recent"
+BROADCAST_RECENT_TOOL: Final[str] = "meho_broadcast_recent"
+
+#: The read tool's name without the ``meho_`` prefix. Only old rows carry it.
+OLD_BROADCAST_RECENT_TOOL: Final[str] = "broadcast_recent"
+
+#: Every name a broadcast read is counted under for read-before-act.
+BROADCAST_READ_TOOLS: Final[tuple[str, ...]] = (
+    BROADCAST_RECENT_TOOL,
+    OLD_BROADCAST_RECENT_TOOL,
+)
 
 #: The write-back meta-tools (knowledge + memory add). Their combined
 #: successful-call count is the write-back numerator.
@@ -241,6 +267,9 @@ class ReflexReport(BaseModel):
     empty window (both surfaces present with zero-valued / ``None``
     metrics). ``tenant_id`` is the scope the report was computed for
     (the operator's own tenant, or a ``platform_admin`` filter).
+    ``learning`` holds the four numbers that show whether stored lessons
+    help (:mod:`meho_backplane.lessons.metrics`); they are not split by
+    surface, because each one is about agent sessions.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -249,10 +278,11 @@ class ReflexReport(BaseModel):
     until: datetime
     tenant_id: UUID | None
     surfaces: list[SurfaceMetrics]
+    learning: LearningMetrics
 
 
 class _MetaToolRow(NamedTuple):
-    """A meta-tool call read from usage events, in the audit row shape."""
+    """A meta-tool call or a dispatch row, in the audit row shape."""
 
     occurred_at: datetime
     agent_session_id: UUID | None
@@ -286,7 +316,7 @@ async def _fetch_meta_tool_rows(
     usage events, with the route label turned back into the audit path
     so the metric helpers stay source-agnostic.
     """
-    tools = [CALL_OPERATION_TOOL, BROADCAST_RECENT_TOOL, *ADD_TOOLS]
+    tools = [CALL_OPERATION_TOOL, *BROADCAST_READ_TOOLS, *ADD_TOOLS]
     if source == "request_usage":
         usage_stmt = select_finished_events(
             since=since,
@@ -333,13 +363,16 @@ async def _fetch_dispatch_rows(
     Returns ``(occurred_at, agent_session_id, path)``. ``path`` is the
     descriptor ``op_id``; the write-class filter is applied in Python via
     :func:`classify_op` because the classifier is match-order-significant
-    Python, not expressible in portable SQL.
+    Python, not expressible in portable SQL. A row whose session id is the
+    CLI login session comes back without a session id, so it stays on the
+    ``cli_rest`` surface.
     """
     stmt = (
         select(
             AuditLog.occurred_at,
             AuditLog.agent_session_id,
             AuditLog.path,
+            agent_session_rows().label("agent_session"),
         )
         .where(AuditLog.occurred_at >= since)
         .where(AuditLog.occurred_at <= until)
@@ -348,7 +381,14 @@ async def _fetch_dispatch_rows(
     )
     if tenant_id is not None:
         stmt = stmt.where(AuditLog.tenant_id == tenant_id)
-    return list((await session.execute(stmt)).all())
+    return [
+        _MetaToolRow(
+            occurred_at=row.occurred_at,
+            agent_session_id=row.agent_session_id if row.agent_session else None,
+            path=row.path,
+        )
+        for row in (await session.execute(stmt)).all()
+    ]
 
 
 async def _fetch_announce_first_seen(
@@ -390,11 +430,11 @@ def _read_before_act(
     """Return ``(read_first_sessions, sessions_with_call_op)`` for *surface*.
 
     A session (distinct ``agent_session_id``) counts once it has ≥1
-    ``call_operation``; it is "read-first" when a ``broadcast_recent``
-    strictly precedes the session's first ``call_operation``.
+    ``call_operation``; it is "read-first" when a broadcast read (any name
+    in :data:`BROADCAST_READ_TOOLS`) strictly precedes the session's first ``call_operation``.
     """
     call_path = _tool_path(CALL_OPERATION_TOOL)
-    recent_path = _tool_path(BROADCAST_RECENT_TOOL)
+    recent_paths = {_tool_path(tool) for tool in BROADCAST_READ_TOOLS}
     first_call: dict[UUID, datetime] = {}
     first_recent: dict[UUID, datetime] = {}
     for row in meta_rows:
@@ -405,7 +445,7 @@ def _read_before_act(
             current = first_call.get(sid)
             if current is None or row.occurred_at < current:
                 first_call[sid] = row.occurred_at
-        elif row.path == recent_path:
+        elif row.path in recent_paths:
             current = first_recent.get(sid)
             if current is None or row.occurred_at < current:
                 first_recent[sid] = row.occurred_at
@@ -546,9 +586,16 @@ async def compute_reflex_report(
         )
         for surface in _SURFACES
     ]
+    learning = await compute_learning_metrics(
+        session,
+        since=since,
+        until=until,
+        tenant_id=tenant_id,
+    )
     return ReflexReport(
         since=since,
         until=until,
         tenant_id=tenant_id,
         surfaces=surfaces,
+        learning=learning,
     )

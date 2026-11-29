@@ -5,6 +5,7 @@ package auth
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,19 +79,26 @@ func (e *DiscoveryError) Error() string {
 func (e *DiscoveryError) Unwrap() error { return e.Underlying }
 
 // FetchDiscovery loads the OAuth 2.0 / OIDC discovery document at the
-// supplied URL. The URL should end in either
+// supplied URL. The URL must end in either
 // .well-known/openid-configuration (OIDC) or
 // .well-known/oauth-authorization-server (RFC 8414). Both shapes
 // expose the device-authorization-endpoint field we depend on, so we
 // don't differentiate at the call site.
 //
+// The discovery URL itself, every redirect on the way, the issuer
+// and the endpoints of the document must use https (http only to a
+// loopback host), and the issuer must be the realm address the URL
+// was built from. Login, token refresh and the approval sign-in all
+// load the document here, so all of them get these checks.
+//
 // httpClient is injectable so tests can pass an httptest.Server's
 // client; pass nil to use http.DefaultClient (which is what every
 // production call site does).
 func FetchDiscovery(ctx context.Context, httpClient *http.Client, discoveryURL string) (*DiscoveryDocument, error) {
-	if httpClient == nil {
-		httpClient = http.DefaultClient
+	if err := checkEndpointURL("discovery URL", discoveryURL); err != nil {
+		return nil, &DiscoveryError{URL: discoveryURL, Underlying: err}
 	}
+	httpClient = WithRedirectCheck(httpClient)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, discoveryURL, http.NoBody)
 	if err != nil {
 		return nil, &DiscoveryError{URL: discoveryURL, Underlying: err}
@@ -138,6 +146,9 @@ func FetchDiscovery(ctx context.Context, httpClient *http.Client, discoveryURL s
 			Underlying: errors.New("discovery document missing token_endpoint"),
 		}
 	}
+	if err := checkDiscoveryDocument(discoveryURL, &doc); err != nil {
+		return nil, &DiscoveryError{URL: discoveryURL, Underlying: err}
+	}
 	return &doc, nil
 }
 
@@ -152,8 +163,8 @@ func FetchDiscovery(ctx context.Context, httpClient *http.Client, discoveryURL s
 func DiscoveryURLs(realmURL string) []string {
 	base := strings.TrimRight(realmURL, "/")
 	return []string{
-		base + "/.well-known/openid-configuration",
-		base + "/.well-known/oauth-authorization-server",
+		base + oidcWellKnownPath,
+		base + oauthWellKnownPath,
 	}
 }
 
@@ -254,14 +265,9 @@ func RunDeviceFlow(ctx context.Context, doc *DiscoveryDocument, clientID string,
 
 	// Push the HTTPClient through the oauth2 context handle — that's
 	// the package's documented mechanism for injecting an
-	// http.Client. http.DefaultClient is fine when no override is
-	// supplied; oauth2 falls back to it on its own when the context
-	// key is absent, but we set it explicitly for symmetry with the
-	// FetchDiscovery call earlier in the chain.
-	httpClient := opts.HTTPClient
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
+	// http.Client. The redirect check applies to the device-code
+	// request and to every token request, as it does to discovery.
+	httpClient := WithRedirectCheck(opts.HTTPClient)
 	flowCtx := context.WithValue(ctx, oauth2.HTTPClient, httpClient)
 
 	scopes := opts.Scopes
@@ -330,6 +336,15 @@ var (
 	lastCheckMargin = 2 * time.Second
 )
 
+// pollNow, pollSleep and pollDeadline are the clock, the wait and the
+// code's deadline of the polling loop. Tests replace them with a clock
+// they control, so no test has to wait in real time.
+var (
+	pollNow      = time.Now
+	pollSleep    = sleepCtx
+	pollDeadline = context.WithDeadline
+)
+
 // errDeviceCodeExpired is returned when the code's lifetime ran out
 // before the IdP approved it — either because the IdP said so
 // (expired_token) or because our own last check before the end was
@@ -366,7 +381,7 @@ func pollDeviceToken(ctx context.Context, httpClient *http.Client, tokenURL, cli
 	pollCtx := ctx
 	if !da.Expiry.IsZero() {
 		var cancel context.CancelFunc
-		pollCtx, cancel = context.WithDeadline(ctx, da.Expiry)
+		pollCtx, cancel = pollDeadline(ctx, da.Expiry)
 		defer cancel()
 	}
 	// codeEnded reports whether the code's own deadline, and not the
@@ -382,11 +397,11 @@ func pollDeviceToken(ctx context.Context, httpClient *http.Client, tokenURL, cli
 
 	first := true
 	for {
-		delay, last, ok := nextCheck(time.Now(), wait, first, da.Expiry)
+		delay, last, ok := nextCheck(pollNow(), wait, first, da.Expiry)
 		if !ok {
 			return nil, errDeviceCodeExpired
 		}
-		if err := sleepCtx(pollCtx, delay); err != nil {
+		if err := pollSleep(pollCtx, delay); err != nil {
 			if codeEnded() {
 				return nil, errDeviceCodeExpired
 			}
@@ -675,6 +690,7 @@ func ConvertOAuthToken(tok *oauth2.Token, backplaneURL, issuer, clientID string)
 		RefreshToken: tok.RefreshToken,
 		TokenType:    tok.TokenType,
 		Expiry:       tok.Expiry,
+		SessionID:    NewSessionID(),
 	}
 	// id_token rides in the oauth2.Token Extra() map — it's not a
 	// first-class field because the OAuth 2.0 spec doesn't define it
@@ -738,4 +754,16 @@ func IsInvalidScope(err error) bool {
 		Error string `json:"error"`
 	}
 	return json.Unmarshal(retr.Body, &payload) == nil && payload.Error == "invalid_scope"
+}
+
+// NewSessionID returns a random version-4 UUID in its text form. Login
+// calls it once; the value is the session id of that login.
+func NewSessionID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("meho: no random bytes for the session id: " + err.Error())
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }

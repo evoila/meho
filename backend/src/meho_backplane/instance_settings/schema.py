@@ -29,9 +29,6 @@ Key semantics, shared by the parser and the service:
 
 from __future__ import annotations
 
-import base64
-import binascii
-import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -52,18 +49,21 @@ from pydantic import (
 from meho_backplane.broadcast.events import is_secret_param_name
 from meho_backplane.connectors.mail.allowlist import parse_recipient_allowlist
 from meho_backplane.conventions.schemas import ConventionKind
+from meho_backplane.redaction.secret_shapes import secret_shape
 from meho_backplane.targets.schemas import AuthModel
 
 __all__ = [
     "API_VERSION",
     "KIND",
     "MAX_FILE_BYTES",
+    "MAX_STRING_CHARS",
     "ParsedSettings",
     "SettingsConvention",
     "SettingsFile",
     "SettingsTarget",
     "SettingsTenant",
     "TenantPolicies",
+    "find_over_long_strings",
     "find_secret_shaped_values",
     "format_validation_errors",
     "parse_settings_file",
@@ -77,6 +77,10 @@ KIND: Final[str] = "Settings"
 #: Refuse anything larger before parsing it. A settings file for a large
 #: site (hundreds of targets, dozens of conventions) is well under 1 MiB.
 MAX_FILE_BYTES: Final[int] = 4 * 1024 * 1024
+
+#: The longest text the file holds in one place: a convention body. A longer
+#: string or key is refused before the secret check reads it.
+MAX_STRING_CHARS: Final[int] = 64_000
 
 
 # ---------------------------------------------------------------------------
@@ -104,6 +108,16 @@ class TenantPolicies(_Strict):
     announce_gate_enabled: StrictBool | None = None
     flight_recorder: FlightRecorderPolicy | None = None
     mail_recipient_allowlist: str | None = None
+    run_approval_target_kinds: StrictBool | None = None
+    knowledge_wiki_collection: Annotated[str, Field(max_length=128)] | None = None
+
+    @field_validator("knowledge_wiki_collection")
+    @classmethod
+    def _blank_wiki_collection_is_none(cls, value: str | None) -> str | None:
+        # An empty value means "no wiki": lessons live in MEHO only (#5976).
+        if value is None or not value.strip():
+            return None
+        return value.strip()
 
     @field_validator("mail_recipient_allowlist")
     @classmethod
@@ -131,7 +145,7 @@ class SettingsConvention(_Strict):
 
     slug: str = Field(min_length=1, max_length=128, pattern=r"^[a-z0-9][a-z0-9-]*$")
     title: str = Field(default="", min_length=1, max_length=200)
-    body: str = Field(min_length=1, max_length=64_000)
+    body: str = Field(min_length=1, max_length=MAX_STRING_CHARS)
     kind: ConventionKind = ConventionKind.REFERENCE
     priority: StrictInt = Field(default=0, ge=-32768, le=32767)
 
@@ -214,14 +228,19 @@ def render_path(loc: tuple[int | str, ...] | list[int | str]) -> str:
     """Render a location tuple as ``spec.tenants[0].targets[3].host``.
 
     A key name that itself looks like a secret is shown as ``<redacted>``, so a
-    sentence about it never repeats it.
+    sentence about it never repeats it. A key name longer than
+    :data:`MAX_STRING_CHARS` is shown as ``<long key>`` and never checked.
     """
     out = ""
     for part in loc:
         if isinstance(part, int):
             out += f"[{part}]"
             continue
-        name = "<redacted>" if _secret_kind(str(part)) else str(part)
+        text = str(part)
+        if len(text) > MAX_STRING_CHARS:
+            name = "<long key>"
+        else:
+            name = "<redacted>" if _secret_kind(text) else text
         out += f".{name}" if out else name
     return out or "(file)"
 
@@ -284,6 +303,30 @@ def format_validation_errors(
 # ---------------------------------------------------------------------------
 
 
+#: What PyYAML's constructors raise for a value they cannot build: ``KeyError``
+#: (``!!bool maybe``), ``AttributeError`` (``!!timestamp abc``), ``ValueError``
+#: (``!!int abc``), and the rest for the same kind of fault.
+_BUILD_ERRORS: Final[tuple[type[Exception], ...]] = (
+    ArithmeticError,
+    AttributeError,
+    LookupError,
+    TypeError,
+    ValueError,
+)
+
+
+def unbuilt_value_mistake(line: int, yaml_type: str | None) -> str:
+    """The sentence for a value YAML cannot build; it never repeats the value.
+
+    *yaml_type* is the tag the file wrote on the value, ``None`` without one.
+    """
+    if yaml_type is None:
+        return f"Line {line}: the value cannot be read; fix the value or put it in quotes."
+    return (
+        f"Line {line}: the value cannot be read as `!!{yaml_type}`; fix the value or drop the tag."
+    )
+
+
 class _DuplicateKeyLoader(yaml.SafeLoader):  # type: ignore[misc]  # yaml has no stubs here
     """``SafeLoader`` that records repeated mapping keys instead of dropping them.
 
@@ -296,13 +339,64 @@ class _DuplicateKeyLoader(yaml.SafeLoader):  # type: ignore[misc]  # yaml has no
         self.duplicates: list[tuple[str, int]] = []
         self.unreadable: list[int] = []
         self.refused: list[tuple[int, str]] = []
+        self.unbuilt: list[tuple[int, str | None]] = []
+        self.tagged: set[yaml.Node] = set()
+
+    def construct_object(self, node: yaml.Node, deep: bool = False) -> Any:
+        # A value PyYAML cannot build (``!!bool maybe``, ``!!int abc``, an
+        # untagged ``0b_``) raises a plain Python error from inside the
+        # library; a known tag on the wrong kind of value (``!!bool [true]``)
+        # raises a ConstructorError for that node. Record the line, and the
+        # tag when the file wrote one, and build nothing; the caller refuses
+        # the file.
+        old_deep: bool = self.deep_construct  # type: ignore[has-type]  # yaml has no stubs here
+        try:
+            return super().construct_object(node, deep=deep)
+        except _BUILD_ERRORS:
+            pass
+        except yaml.constructor.ConstructorError as exc:
+            # Only the innermost node the error came from, only a known tag
+            # the file wrote, and only when the error is at that node's own
+            # start (its kind is wrong, not a child inside it); anything else
+            # stays a YAML syntax mistake.
+            if not hasattr(exc, "meho_node"):
+                exc.meho_node = node
+            at_node = getattr(exc.problem_mark, "index", None) == node.start_mark.index
+            if exc.meho_node is not node or not at_node or not self._known_tag_written(node):
+                raise
+        self.recursive_objects.pop(node, None)
+        self.deep_construct = old_deep
+        written = node.tag.rsplit(":", 1)[-1] if node in self.tagged else None
+        self.unbuilt.append((node.start_mark.line + 1, written))
+        return None
+
+    def _known_tag_written(self, node: yaml.Node) -> bool:
+        return node in self.tagged and node.tag in self.yaml_constructors
+
+    def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node:
+        # Refuse anchors (``&name``) and aliases (``*name``) before any node is
+        # built: each alias would count as a full copy in every later walk.
+        event = self.peek_event()
+        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
+            raise _AnchorRefusedError(problem_mark=event.start_mark)
+        node: yaml.Node = super().compose_node(parent, index)
+        if getattr(event, "tag", None) not in (None, "!"):
+            self.tagged.add(node)
+        return node
+
+
+class _AnchorRefusedError(yaml.composer.ComposerError):  # type: ignore[misc]  # yaml has no stubs here
+    """A YAML anchor or alias: the settings file writes every value out."""
 
 
 def _construct_mapping_checked(loader: _DuplicateKeyLoader, node: yaml.MappingNode) -> Any:
     loader.flatten_mapping(node)
     seen: set[Any] = set()
     for key_node, _value_node in node.value:
+        unbuilt_before = len(loader.unbuilt)
         key = loader.construct_object(key_node, deep=True)
+        if len(loader.unbuilt) > unbuilt_before:
+            continue  # a key YAML cannot build is its own mistake, never a repeat
         try:
             repeated = key in seen
             seen.add(key)
@@ -348,94 +442,22 @@ _DuplicateKeyLoader.add_constructor("tag:yaml.org,2002:timestamp", _construct_ti
 # Secret-shaped values
 # ---------------------------------------------------------------------------
 
-_PEM_PRIVATE_KEY_RE: Final = re.compile(
-    r"-----BEGIN ([A-Z0-9 ]+ )?PRIVATE KEY-----.+?-----END ([A-Z0-9 ]+ )?PRIVATE KEY-----",
-    re.DOTALL,
-)
-_JWT_RE: Final = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")
-_BASE64_RE: Final = re.compile(r"^[A-Za-z0-9+/_-]+={0,2}$")
-#: Raw symmetric-key sizes (AES-128/192/256, HMAC-384/512, Fernet = 32).
-_BINARY_KEY_LENGTHS: Final[frozenset[int]] = frozenset({16, 24, 32, 48, 64})
 #: A mask is never "keep the stored value"; it is refused like any other secret.
 _MASK_RE: Final = re.compile(
     r"^(\*+|<\s*(keep|redacted|masked|secret|unchanged|hidden)\s*>)$", re.I
 )
 
 
-def _compact(text: str) -> str:
-    # Line breaks only: base64 is often wrapped, but a value with spaces is
-    # prose, and joining prose would turn a sentence into "valid base64".
-    return re.sub(r"[\r\n]+", "", text.strip())
-
-
-def _b64_decode(text: str) -> bytes | None:
-    compact = _compact(text)
-    if len(compact) < 22 or not _BASE64_RE.match(compact):
-        return None
-    padded = compact + "=" * (-len(compact) % 4)
-    try:
-        if "-" in compact or "_" in compact:
-            return base64.urlsafe_b64decode(padded)
-        return base64.b64decode(padded, validate=True)
-    except (binascii.Error, ValueError):
-        return None
-
-
-def _is_binary(data: bytes) -> bool:
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return True
-    return any(ord(c) < 0x20 and c not in "\t\r\n" for c in text)
-
-
-def _looks_like_der_private_key(data: bytes) -> bool:
-    # PKCS#1 / PKCS#8 / SEC1 private keys open with SEQUENCE then INTEGER 0
-    # (``02 01 00``) within the first few bytes; X.509 certificates do not.
-    return len(data) >= 64 and data[0] == 0x30 and b"\x02\x01\x00" in data[2:8]
-
-
-def _jwt_shaped(text: str) -> bool:
-    for match in _JWT_RE.finditer(text):
-        header = match.group(0).split(".", 1)[0]
-        try:
-            decoded = json.loads(base64.urlsafe_b64decode(header + "=" * (-len(header) % 4)))
-        except (binascii.Error, ValueError):
-            continue
-        if isinstance(decoded, dict) and "alg" in decoded:
-            return True
-    return False
-
-
 def _secret_kind(text: str) -> str | None:
-    """Name what *text* looks like ("a private key", "a JWT", ...) or ``None``."""
+    """Name what *text* looks like ("a private key", "a JWT", ...) or ``None``.
+
+    The secret shapes are the one list of the redaction package
+    (:func:`~meho_backplane.redaction.secret_shapes.secret_shape`); the
+    approval card and the stored result hide the same shapes.
+    """
     if _MASK_RE.match(text.strip()):
         return "a mask"
-    if _PEM_PRIVATE_KEY_RE.search(text):
-        return "a private key"
-    if _jwt_shaped(text):
-        return "a JWT"
-    decoded = _b64_decode(text)
-    if decoded is None:
-        return None
-    if not _is_binary(decoded):
-        inner = decoded.decode("utf-8")
-        if _PEM_PRIVATE_KEY_RE.search(inner):
-            return "a base64-encoded private key"
-        if _jwt_shaped(inner):
-            return "a base64-encoded JWT"
-        return None
-    if _looks_like_der_private_key(decoded):
-        return "a base64-encoded private key"
-    compact = _compact(text)
-    mixed = (
-        any(c.isupper() for c in compact)
-        and any(c.islower() for c in compact)
-        and any(c.isdigit() for c in compact)
-    )
-    if len(decoded) in _BINARY_KEY_LENGTHS and mixed:
-        return "a base64-encoded key"
-    return None
+    return secret_shape(text)
 
 
 def contains_secret(text: str) -> bool:
@@ -448,10 +470,11 @@ def contains_secret(text: str) -> bool:
 def find_secret_shaped_values(data: Any, loc: tuple[int | str, ...] = ()) -> list[str]:
     """Walk *data* and return one sentence per string that looks like a secret.
 
-    Checks every string value and every mapping key: a full ``PRIVATE KEY``
-    PEM block, a JWT, the same after one base64 decode, base64 that decodes
-    to a raw or DER key, and masks such as ``*`` or ``<keep>``. A
-    ``CERTIFICATE`` block passes, so ``tls_ca_pin`` works. Under ``extras``, a
+    Checks every string value and every mapping key against the secret
+    shapes of :func:`~meho_backplane.redaction.secret_shapes.secret_shape`
+    (a private key, a JWT, a vendor access token, a password in a link, ...,
+    also after one base64 decode) and refuses masks such as ``*`` or
+    ``<keep>``. A ``CERTIFICATE`` block passes, so ``tls_ca_pin`` works. Under ``extras``, a
     key named like a credential (``password``, ``api_key``, ...) is refused
     whatever its value, since an ordinary password has no shape to find; the
     name rule is :func:`~meho_backplane.broadcast.events.is_secret_param_name`,
@@ -478,6 +501,34 @@ def find_secret_shaped_values(data: Any, loc: tuple[int | str, ...] = ()) -> lis
             sentences.extend(find_secret_shaped_values(item, (*loc, index)))
     elif isinstance(data, str) and (kind := _secret_kind(data)):
         sentences.append(_secret_sentence(loc, kind, is_key=False))
+    return sentences
+
+
+def find_over_long_strings(data: Any, loc: tuple[int | str, ...] = ()) -> list[str]:
+    """Walk *data* and return one sentence per string or key over the limit.
+
+    The limit is :data:`MAX_STRING_CHARS`. A long key is named by the path of
+    its mapping, never by itself, and its value is not walked.
+    """
+    sentences: list[str] = []
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if isinstance(key, str) and len(key) > MAX_STRING_CHARS:
+                sentences.append(
+                    f"`{render_path(loc)}` has a key name longer than "
+                    f"{MAX_STRING_CHARS:,} characters; the settings file holds no text "
+                    f"that long."
+                )
+                continue
+            sentences.extend(find_over_long_strings(value, (*loc, str(key))))
+    elif isinstance(data, list | tuple | set | frozenset):
+        for index, item in enumerate(data):
+            sentences.extend(find_over_long_strings(item, (*loc, index)))
+    elif isinstance(data, str) and len(data) > MAX_STRING_CHARS:
+        sentences.append(
+            f"`{render_path(loc)}` is longer than {MAX_STRING_CHARS:,} characters; "
+            f"the settings file holds no text that long."
+        )
     return sentences
 
 
@@ -535,45 +586,71 @@ def _repeated_item_mistakes(model: SettingsFile) -> list[str]:
     return mistakes
 
 
-def parse_settings_file(content: bytes) -> ParsedSettings:
-    """Parse and check *content*; collect every mistake as one sentence each.
+def _missing_tenant_id_mistakes(model: SettingsFile) -> list[str]:
+    tenants = model.spec.tenants
+    if len(tenants) < 2:
+        return []
+    return [
+        f"`spec.tenants[{ti}].id` is required when the file names more than one tenant."
+        for ti, tenant in enumerate(tenants)
+        if tenant.id is None
+    ]
 
-    Order: size and encoding, YAML syntax, repeated keys, refused YAML types, ``apiVersion``,
-    secret-shaped values, the model, repeated items. All checks that can run
-    do run, so a file with an unknown key, an unknown ``apiVersion`` and a
-    target with no host yields three sentences. The one exception is a
-    secret: once one is found nothing else is checked and no model is
-    returned, so no later check (or the import) ever handles the value.
-    """
-    if len(content) > MAX_FILE_BYTES:
-        return ParsedSettings(
-            None, [f"The file is larger than {MAX_FILE_BYTES // (1024 * 1024)} MiB."]
+
+def _yaml_error_sentence(exc: yaml.MarkedYAMLError) -> str:
+    # Only the line: PyYAML's problem text can quote the input (an unknown
+    # tag, say), and nothing here has been checked for secrets yet.
+    mark = exc.problem_mark or exc.context_mark
+    where = f" on line {mark.line + 1}" if mark is not None else ""
+    if isinstance(exc, _AnchorRefusedError):
+        return (
+            f"The file is not valid YAML{where}: anchors (`&`) and aliases (`*`) "
+            "are not accepted; write each value out."
         )
+    return f"The file is not valid YAML{where}."
+
+
+def _load_yaml(content: bytes) -> tuple[Any, _DuplicateKeyLoader] | str:
+    """Size, encoding and YAML syntax: the loaded data and its loader, or one mistake."""
+    if len(content) > MAX_FILE_BYTES:
+        return f"The file is larger than {MAX_FILE_BYTES // (1024 * 1024)} MiB."
     try:
         text = content.decode("utf-8")
     except UnicodeDecodeError:
-        return ParsedSettings(None, ["The file is not UTF-8 text."])
+        return "The file is not UTF-8 text."
 
     try:
         loader = _DuplicateKeyLoader(text)
     except yaml.YAMLError:
         # The reader refuses control characters before parsing starts.
-        return ParsedSettings(
-            None, ["The file is not valid YAML: it holds characters YAML refuses."]
-        )
+        return "The file is not valid YAML: it holds characters YAML refuses."
     try:
-        raw = loader.get_single_data()
+        return loader.get_single_data(), loader
     except yaml.MarkedYAMLError as exc:
-        # Only the line: PyYAML's problem text can quote the input (an unknown
-        # tag, say), and nothing here has been checked for secrets yet.
-        mark = exc.problem_mark or exc.context_mark
-        where = f" on line {mark.line + 1}" if mark is not None else ""
-        return ParsedSettings(None, [f"The file is not valid YAML{where}."])
+        return _yaml_error_sentence(exc)
     except (yaml.YAMLError, ValueError, TypeError, OverflowError, RecursionError):
         # Any other value PyYAML cannot convert; never a server error.
-        return ParsedSettings(None, ["The file is not valid YAML."])
+        return "The file is not valid YAML."
     finally:
         loader.dispose()
+
+
+def parse_settings_file(content: bytes) -> ParsedSettings:
+    """Parse and check *content*; collect every mistake as one sentence each.
+
+    Order: size and encoding, YAML syntax (anchors and aliases are refused),
+    repeated keys, refused YAML types, ``apiVersion``, over-long strings,
+    secret-shaped values, the model, repeated items. All checks that can run do run, so a file with
+    an unknown key, an unknown ``apiVersion`` and a
+    target with no host yields three sentences. The exceptions are an
+    over-long string and a secret: once one is found nothing else is checked
+    and no model is returned, so no later check (or the import) ever handles
+    the value.
+    """
+    loaded = _load_yaml(content)
+    if isinstance(loaded, str):
+        return ParsedSettings(None, [loaded])
+    raw, loader = loaded
 
     mistakes = [
         f"Line {line}: the key `{render_path((key,))}` appears twice in the same block."
@@ -583,13 +660,14 @@ def parse_settings_file(content: bytes) -> ParsedSettings:
         f"Line {line}: the value looks like a date but is not a real date."
         for line in loader.unreadable
     )
-    if loader.refused:
+    if loader.refused or loader.unbuilt:
         # Stop like a secret does: the value was never decoded or checked.
         mistakes.extend(
             f"Line {line}: `!!{yaml_type}` values are not accepted; the settings file "
             f"holds only text, numbers, true/false, lists and mappings."
             for line, yaml_type in dict.fromkeys(loader.refused)
         )
+        mistakes.extend(unbuilt_value_mistake(*each) for each in dict.fromkeys(loader.unbuilt))
         return ParsedSettings(None, mistakes)
     if not isinstance(raw, dict):
         mistakes.append("The file must be a mapping with apiVersion, kind, metadata and spec.")
@@ -598,6 +676,10 @@ def parse_settings_file(content: bytes) -> ParsedSettings:
     api_version = raw.get("apiVersion")
     if api_version is not None and api_version != API_VERSION:
         mistakes.append(f"`apiVersion` is not a file format this MEHO reads; use `{API_VERSION}`.")
+    too_long = find_over_long_strings(raw)
+    if too_long:
+        # Stop like a secret does: the secret check never read these values.
+        return ParsedSettings(None, [*mistakes, *too_long])
     secrets = find_secret_shaped_values(raw)
     if secrets:
         # Stop here: no later check may see, and so repeat, a refused value.
@@ -610,13 +692,7 @@ def parse_settings_file(content: bytes) -> ParsedSettings:
         mistakes.extend(format_validation_errors(exc))
     if model is not None:
         mistakes.extend(_repeated_item_mistakes(model))
-        if len(model.spec.tenants) > 1 and any(t.id is None for t in model.spec.tenants):
-            for ti, tenant in enumerate(model.spec.tenants):
-                if tenant.id is None:
-                    mistakes.append(
-                        f"`spec.tenants[{ti}].id` is required when the file names "
-                        f"more than one tenant."
-                    )
+        mistakes.extend(_missing_tenant_id_mistakes(model))
     if mistakes:
         return ParsedSettings(None if model is None else model, mistakes, raw)
     return ParsedSettings(model, [], raw)

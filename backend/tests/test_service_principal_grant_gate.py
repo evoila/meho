@@ -47,6 +47,11 @@ from meho_backplane.operations._validate import (
     policy_gate,
 )
 from meho_backplane.operations.composite import enforce_subop_policy
+from meho_backplane.operations.service_grant_schemas import ServiceGrantCreate
+from meho_backplane.operations.service_grants import (
+    GrantValidationError,
+    ServicePrincipalGrantService,
+)
 from meho_backplane.settings import get_settings
 
 _TENANT_ID = uuid.UUID("00000000-0000-0000-0000-0000000032a4")
@@ -618,7 +623,7 @@ async def test_null_target_grant_parks_target_scoped_dispatch_with_hint() -> Non
     verdict, reason = await policy_gate(
         operator=_operator(principal_kind=PrincipalKind.SERVICE),
         descriptor=_caution_descriptor(),
-        target=SimpleNamespace(id=uuid.uuid4(), product="vmware", name="esx-dc19"),
+        target=SimpleNamespace(id=uuid.uuid4(), product="vmware", name="esx-host19"),
         connector_id=_CONNECTOR,
     )
     assert verdict is PermissionVerdict.NEEDS_APPROVAL
@@ -630,7 +635,7 @@ async def test_null_target_grant_parks_target_scoped_dispatch_with_hint() -> Non
 @pytest.mark.asyncio
 async def test_selector_grant_auto_executes_for_runtime_created_target() -> None:
     """A selector grant clears the gate for a target that did not exist at create time."""
-    grant_id = await _seed_selector_grant(target_product="vmware", target_name_pattern="esx-dc*")
+    grant_id = await _seed_selector_grant(target_product="vmware", target_name_pattern="esx-host*")
 
     result = await enforce_subop_policy(
         operator=_operator(principal_kind=PrincipalKind.SERVICE),
@@ -638,7 +643,7 @@ async def test_selector_grant_auto_executes_for_runtime_created_target() -> None
         op_id=_OP,
         safety_level="caution",
         requires_approval=False,
-        target=SimpleNamespace(id=uuid.uuid4(), product="vmware", name="esx-dc19"),
+        target=SimpleNamespace(id=uuid.uuid4(), product="vmware", name="esx-host19"),
         params=_PARAMS,
     )
     assert result is None  # auto-executed
@@ -648,14 +653,14 @@ async def test_selector_grant_auto_executes_for_runtime_created_target() -> None
     assert rows[0].payload.get("matched_by") == "selector"
     assert rows[0].payload["target_selector"] == {
         "target_product": "vmware",
-        "target_name_pattern": "esx-dc*",
+        "target_name_pattern": "esx-host*",
     }
 
 
 @pytest.mark.asyncio
 async def test_selector_grant_parks_on_fingerprint_mismatch() -> None:
     """A selector grant does not clear the gate for a non-matching target fingerprint."""
-    await _seed_selector_grant(target_product="vmware", target_name_pattern="esx-dc*")
+    await _seed_selector_grant(target_product="vmware", target_name_pattern="esx-host*")
 
     result = await enforce_subop_policy(
         operator=_operator(principal_kind=PrincipalKind.SERVICE),
@@ -669,3 +674,53 @@ async def test_selector_grant_parks_on_fingerprint_mismatch() -> None:
     assert result is not None
     assert result.status == "awaiting_approval"
     assert not await _grant_use_rows()
+
+
+# ---------------------------------------------------------------------------
+# a credential read is never covered by a standing grant
+# ---------------------------------------------------------------------------
+
+_SECRET_OP = "vault.kv.read"
+_SECRET_CONNECTOR = "vault-1.x"
+
+
+@pytest.mark.asyncio
+async def test_grant_create_refuses_a_credential_read_op() -> None:
+    with pytest.raises(GrantValidationError) as exc:
+        await ServicePrincipalGrantService().create(
+            _TENANT_ID,
+            "op-admin",
+            ServiceGrantCreate(
+                principal_sub=_PRINCIPAL,
+                op_id=_SECRET_OP,
+                connector_id=_SECRET_CONNECTOR,
+                reason="unattended build",
+            ),
+            creator_role=TenantRole.TENANT_ADMIN,
+        )
+    assert str(exc.value) == (
+        f"A standing grant, an agent grant or a run approval never covers {_SECRET_OP!r}: "
+        "it reads, writes or makes a credential, so a person approves each call. "
+        "Leave it out."
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("safety_level, requires_approval", [("caution", False), ("safe", True)])
+async def test_stored_grant_never_clears_a_credential_read_wait(
+    safety_level: str, requires_approval: bool
+) -> None:
+    """A grant row that exists anyway (older than the rule) still waits for a person."""
+    grant_id = await _seed_grant(op_id=_SECRET_OP, connector_id=_SECRET_CONNECTOR)
+    result = await enforce_subop_policy(
+        operator=_operator(principal_kind=PrincipalKind.SERVICE),
+        connector_id=_SECRET_CONNECTOR,
+        op_id=_SECRET_OP,
+        safety_level=safety_level,
+        requires_approval=requires_approval,
+        target=None,
+        params={},
+    )
+    assert result is not None
+    assert result.status == "awaiting_approval"
+    assert not await _grant_use_rows(grant_id)

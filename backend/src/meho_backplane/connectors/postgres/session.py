@@ -56,6 +56,7 @@ __all__ = [
     "DEFAULT_PORT",
     "DEFAULT_STATEMENT_TIMEOUT_MS",
     "DEFAULT_TRUST_USER",
+    "MAX_SQL_LENGTH",
     "PostgresReadOnlyError",
     "assert_read_only_sql",
     "connect_read_only",
@@ -86,6 +87,13 @@ DEFAULT_CONNECT_TIMEOUT_S = 10.0
 #: one slow statement cannot hold a backend open for longer than this. Sent
 #: as a startup parameter like the read-only flag below.
 DEFAULT_STATEMENT_TIMEOUT_MS = 30_000
+
+#: The longest ``sql`` text (in characters) that ``postgres.query`` accepts:
+#: 1 MiB. A hand-written or generated read query is a few kilobytes at most,
+#: so no real query comes near it. The parameter schema carries it as
+#: ``maxLength``, so the dispatcher answers ``invalid_params`` for a longer
+#: text before the policy check and before the statement checks read it.
+MAX_SQL_LENGTH = 1_048_576
 
 #: The first-keyword allowlist for the free-form ``postgres.query`` op. Every
 #: entry begins a read-only statement in PostgreSQL:
@@ -128,8 +136,9 @@ def first_significant_keyword(sql: str) -> str:
     """Return the upper-cased first keyword of *sql*, skipping comments/whitespace.
 
     Leading whitespace, SQL line comments (``-- …`` to end of line), C-style
-    block comments (``/* … */``), and wrapping ``(`` characters are stepped
-    over so a query like ``/* audit */ (SELECT 1)`` resolves to ``SELECT``.
+    block comments (``/* … */``, nested the way PostgreSQL nests them), and
+    wrapping ``(`` characters are stepped over so a query like
+    ``/* audit */ (SELECT 1)`` resolves to ``SELECT``.
     Returns ``""`` when no alphabetic keyword is found (an empty or
     punctuation-only statement), which :func:`assert_read_only_sql` treats as
     a rejection.
@@ -141,16 +150,37 @@ def first_significant_keyword(sql: str) -> str:
             i += 1
             continue
         if sql.startswith("--", i):
-            newline = sql.find("\n", i)
-            i = n if newline == -1 else newline + 1
+            i += 2
+            while i < n and sql[i] not in "\r\n":
+                i += 1
+            i += 1
             continue
         if sql.startswith("/*", i):
-            end = sql.find("*/", i + 2)
-            i = n if end == -1 else end + 2
+            i = _skip_block_comment(sql, i)
             continue
         break
     match = _KEYWORD_RE.match(sql, i)
     return match.group(0).upper() if match else ""
+
+
+def _skip_block_comment(sql: str, start: int) -> int:
+    """Return the index just past the block comment that opens at *start*.
+
+    PostgreSQL nests block comments: each ``/*`` inside a comment opens one
+    more level and the comment ends only when every level is closed. A comment
+    that never closes runs to the end of *sql*.
+    """
+    depth, i, n = 1, start + 2, len(sql)
+    while i < n and depth:
+        if sql.startswith("/*", i):
+            depth += 1
+            i += 2
+        elif sql.startswith("*/", i):
+            depth -= 1
+            i += 2
+        else:
+            i += 1
+    return i
 
 
 def assert_read_only_sql(sql: str) -> None:
@@ -234,4 +264,4 @@ async def connect_read_only(
     async def _open(address: str) -> asyncpg.Connection:
         return await asyncpg.connect(host=address, **connect_kwargs)
 
-    return await connect_checked(target.host, _open)
+    return await connect_checked(target.host, _open, port=connect_kwargs["port"])

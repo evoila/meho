@@ -41,6 +41,7 @@ Fingerprint reads ``server_version`` / ``pg_is_in_recovery()`` /
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -121,23 +122,29 @@ def _classify_fingerprint_error(exc: Exception) -> FingerprintFailureReason:
     return "connect_failed"
 
 
+def _check_statement_text(sql: str) -> None:
+    """Run the first-keyword gate, then the admin function deny list."""
+    assert_read_only_sql(sql)
+    assert_no_admin_functions(sql)
+
+
 class PostgresConnector(Connector):
     """Read-only PostgreSQL connector over the wire protocol via ``asyncpg``.
 
     Registry v2 triple ``("postgres", "16", "postgres-wire")``. ``priority`` is
     ``1`` so a future ``GenericRestConnector`` auto-shim registering the same
-    product loses the resolver tie-break. ``supported_version_range`` starts at
-    PostgreSQL 13 (12 is EOL as of 2024-11): the catalog + statistics views this
-    connector reads are stable across 13-17, and ``pg_stat_wal_receiver`` (read
-    by ``postgres.replication``) only gained the ``written_lsn`` / ``flushed_lsn``
-    columns -- which replaced 12's single ``received_lsn`` -- in 13, so
-    advertising 12 would parse-error that op on a 12 standby.
+    product loses the resolver tie-break. ``supported_version_range`` is the PostgreSQL releases the
+    vendor still supports (15 to 18); CI runs the container tests on 16, 17 and
+    18. The catalog + statistics views this connector reads are stable across
+    them. ``strict_version_range`` makes the fallback registration refuse a
+    target whose known version is outside the range.
     """
 
     product = "postgres"
     version = "16"
     impl_id = "postgres-wire"
-    supported_version_range = ">=13,<18"
+    supported_version_range = ">=15,<19"
+    strict_version_range = True
     priority = 1
 
     # ------------------------------------------------------------------
@@ -237,10 +244,13 @@ class PostgresConnector(Connector):
         (:func:`assert_not_superuser`, unless the target allows it). Then the
         statement runs on the server-enforced read-only session with its
         statement timeout.
+
+        The two text checks run in a worker thread: for a text near the
+        schema's ``maxLength`` they take a noticeable fraction of a second,
+        and the event loop keeps serving other calls meanwhile.
         """
         sql = params["sql"]
-        assert_read_only_sql(sql)
-        assert_no_admin_functions(sql)
+        await asyncio.to_thread(_check_statement_text, sql)
         max_rows = int(params.get("max_rows") or _DEFAULT_MAX_ROWS)
         async with self._connection(target, operator, database=params.get("database")) as conn:
             await assert_not_superuser(conn, target)
@@ -436,6 +446,7 @@ class PostgresConnector(Connector):
             raw_jwt="",
             tenant_id=UUID(int=0),
             tenant_role=TenantRole.OPERATOR,
+            in_code_kind="system",
         )
         connector_id = f"{self.impl_id}-{self.version}"
         return await dispatch(

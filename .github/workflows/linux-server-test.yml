@@ -30,13 +30,22 @@
 # small flat apt repository that the test signs, so the signature check and
 # the format of the OS-package file are proven with the apt of the runner.
 # MEHO_REQUIRE_APT_CHECK=1 makes those tests fail, not skip, when apt-get,
-# gpg or gpgv is missing.
+# gpg or gpgv is missing. The appliance's release file tests also need
+# apt-ftparchive (from apt-utils) and dpkg-deb, and the same setting.
 #
 # The chart is a trigger too: a test checks that every image repository of
 # the chart has a licence line for the download
 # (deploy/linux-server/packaging/image-sources.txt), and a test renders the
 # chart with values-single-node.yaml and the place values install.sh
 # writes, with the Helm version the download ships (#4735).
+#
+# The job also tests the scripts that CI jobs use to get their tools
+# (scripts/ci), with fake commands and no network.
+#
+# The custom policy check script (scripts/acceptance/custom-policy-check.sh)
+# and its docs page are triggers too: job test runs shellcheck on it, and job
+# custom-policy-check runs its tests against recorded answers and stand-in
+# curl and meho programs. They contact no install and use no secret.
 #
 # Advisory (non-required) and path-scoped, like plugin-test.yml: a required
 # check would need the `changes`-job + job-`if:` shape ci.yml uses.
@@ -51,6 +60,16 @@ on:
       - 'deploy/appliance/**'
       - 'deploy/charts/meho/**'
       - '.github/workflows/linux-server-test.yml'
+      - 'scripts/ci/install_tool.sh'
+      - 'scripts/ci/install_spacy_model.sh'
+      - 'scripts/ci/fetch_with_retry.sh'
+      - 'scripts/ci/retry.sh'
+      - 'scripts/tests/test_ci_tool_scripts.py'
+      - 'scripts/acceptance/custom-policy-check.sh'
+      - 'scripts/tests/test_custom_policy_check.py'
+      - 'scripts/tests/test_custom_policy_check_live.py'
+      - 'scripts/tests/custom_policy_check_fixture.py'
+      - 'docs/acceptance/custom-policy-check.md'
   workflow_dispatch:
 
 permissions:
@@ -63,7 +82,7 @@ concurrency:
 jobs:
   test:
     name: Run shellcheck and the install script tests
-    # Untrusted-PR runner isolation (F06, meho-internal#268). The job runs
+    # Untrusted-PR runner isolation. The job runs
     # PR-controlled scripts. It needs no internal route, deployment
     # credential or build cache, so a fork PR runs on a disposable
     # GitHub-hosted runner, and same-repo PRs stay on the internal pool.
@@ -79,6 +98,9 @@ jobs:
         with:
           python-version: '3.14'
 
+      - name: Run the tests of the CI tool scripts
+        run: python -m unittest discover -s scripts/tests -p 'test_ci_tool_scripts.py' -v
+
       - name: Install shellcheck
         # Pinned version and checksum. The checksum is the sha256 digest that
         # GitHub records for the release file. The install target is
@@ -89,9 +111,9 @@ jobs:
           SC_VER=v0.11.0
           SC_SHA=b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6
           SC_TAR="${RUNNER_TEMP}/shellcheck.tar.gz"
-          curl -fsSL -o "${SC_TAR}" \
-            "https://github.com/koalaman/shellcheck/releases/download/${SC_VER}/shellcheck-${SC_VER}.linux.x86_64.tar.gz"
-          echo "${SC_SHA}  ${SC_TAR}" | sha256sum -c -
+          "${GITHUB_WORKSPACE}/scripts/ci/fetch_with_retry.sh" \
+            "https://github.com/koalaman/shellcheck/releases/download/${SC_VER}/shellcheck-${SC_VER}.linux.x86_64.tar.gz" \
+            "${SC_TAR}" "${SC_SHA}"
           tar -xzf "${SC_TAR}" -C "${RUNNER_TEMP}" "shellcheck-${SC_VER}/shellcheck"
           mkdir -p "${HOME}/.local/bin"
           install -m 0755 "${RUNNER_TEMP}/shellcheck-${SC_VER}/shellcheck" "${HOME}/.local/bin/shellcheck"
@@ -106,8 +128,8 @@ jobs:
           HELM_VER=v3.16.4
           HELM_SHA=fc307327959aa38ed8f9f7e66d45492bb022a66c3e5da6063958254b9767d179
           HELM_TAR="${RUNNER_TEMP}/helm.tar.gz"
-          curl -fsSL -o "${HELM_TAR}" "https://get.helm.sh/helm-${HELM_VER}-linux-amd64.tar.gz"
-          echo "${HELM_SHA}  ${HELM_TAR}" | sha256sum -c -
+          "${GITHUB_WORKSPACE}/scripts/ci/fetch_with_retry.sh" \
+            "https://get.helm.sh/helm-${HELM_VER}-linux-amd64.tar.gz" "${HELM_TAR}" "${HELM_SHA}"
           tar -xzf "${HELM_TAR}" -C "${RUNNER_TEMP}" linux-amd64/helm
           install -m 0755 "${RUNNER_TEMP}/linux-amd64/helm" "${HOME}/.local/bin/helm"
           "${HOME}/.local/bin/helm" version --short
@@ -121,15 +143,18 @@ jobs:
               grep -rlE --exclude-dir=tests '^#!(/usr/bin/env |/bin/)(ba)?sh' deploy/linux-server deploy/appliance || true
             } | sort -u
           )
+          scripts+=(scripts/acceptance/custom-policy-check.sh)
           printf 'checking %s\n' "${scripts[@]}"
           shellcheck "${scripts[@]}"
 
       - name: Check that the test fixture is the upstream local-path manifest
         run: |
           set -euo pipefail
-          curl -fsSL \
+          work=$(mktemp -d)
+          "${GITHUB_WORKSPACE}/scripts/ci/fetch_with_retry.sh" \
             https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.37/deploy/local-path-storage.yaml \
-            | cmp - deploy/linux-server/tests/fixtures/local-path-storage-v0.0.37.yaml
+            "${work}/local-path-storage.yaml"
+          cmp "${work}/local-path-storage.yaml" deploy/linux-server/tests/fixtures/local-path-storage-v0.0.37.yaml
 
       - name: Check the CIS fixtures and the Traefik rule of the pinned RKE2
         # The install's pod security file is RKE2's own file for its CIS
@@ -148,7 +173,7 @@ jobs:
           fixtures=deploy/linux-server/tests/fixtures
           work=$(mktemp -d)
           for file in pkg/rke2/psa.go pkg/rke2/np.go bundle/share/rke2/rke2-cis-sysctl.conf; do
-            curl -fsSL -o "${work}/${file##*/}" "${base}/${file}"
+            "${GITHUB_WORKSPACE}/scripts/ci/fetch_with_retry.sh" "${base}/${file}" "${work}/${file##*/}"
           done
           awk '/psRestrictedConfig := `/ { on = 1; sub(/.*`/, ""); print; next }
                on && /`/ { sub(/`.*/, ""); print; exit }
@@ -169,7 +194,7 @@ jobs:
             exit 1
           fi
 
-      - name: Install nftables and iproute2 for the firewall file check
+      - name: Install nftables, iproute2 and apt-utils for the tests
         # Same `sudo -n apt-get` pattern as the php-cli step in ci.yml. A
         # failed index refresh is a warning: the install below fails on its
         # own when the Ubuntu indexes are missing. nft and ip are in
@@ -184,6 +209,9 @@ jobs:
           fi
           if ! command -v ip >/dev/null 2>&1 && [ ! -x /usr/sbin/ip ]; then
             packages+=(iproute2)
+          fi
+          if ! command -v apt-ftparchive >/dev/null 2>&1; then
+            packages+=(apt-utils)
           fi
           if ((${#packages[@]} > 0)); then
             if ! sudo -n DEBIAN_FRONTEND=noninteractive apt-get update -y; then
@@ -212,5 +240,31 @@ jobs:
       - name: Run the appliance build unit tests
         # The clean script against a fake build VM, the OVF rewrite against
         # the Ubuntu cloud image's descriptor, and build.sh against a stub
-        # govc. No vCenter.
+        # govc. No vCenter. The release file tests sign a real apt
+        # repository; they must run here, not skip.
+        env:
+          MEHO_REQUIRE_APT_CHECK: '1'
         run: python -m unittest discover -s deploy/appliance/tests -v
+
+  custom-policy-check:
+    name: Run the tests of the custom policy check script
+    # Same runner choice as job test: a fork PR runs on a disposable
+    # GitHub-hosted runner. The tests start the script many times, so the
+    # job has more time than job test.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || 'meho-runners-ci' }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+
+      - name: Check that jq is there
+        # The tests skip without jq, and a skipped test proves nothing.
+        run: jq --version
+
+      - name: Run the tests
+        run: python -m unittest discover -s scripts/tests -p 'test_custom_policy_check*.py' -v

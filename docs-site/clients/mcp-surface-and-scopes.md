@@ -37,6 +37,10 @@ Four of the 26 — the grounded-documentation add-on tools `ask_docs`,
 has provisioned the `meho-docs` capability. A session without that
 capability lists the other 22.
 
+One more working-surface tool, `meho_automation_list`, is listed only
+while an automation add-on is paired with MEHO and healthy. It is not
+one of the 26.
+
 The working surface is the same across every connector. An agent picks a
 connector, lists its operation groups, searches for the operation it
 needs, previews it, and calls it — the vendor's own identifiers stay in
@@ -56,13 +60,101 @@ A useful session almost always walks the same rungs:
 5. `result_query` — page a large, set-shaped result back from its
    handle.
 
+## A smaller tool list for small models (tool profiles)
+
+A small model has a small context window. The 26 tools use a large part
+of it before the user asks anything. So a client can ask for a
+**tool profile**: add `?profile=<name>` to the MEHO MCP URL.
+
+| Profile | What the session can do | Tools |
+|---|---|---|
+| `investigate` | Find and read: connectors, targets, operations, results, knowledge and memory. | `meho_status`, `meho_connector_list`, `list_targets`, `list_operation_groups`, `search_operations`, `call_operation`, `result_query`, `search_knowledge`, `search_memory` |
+| `operate` | Everything in `investigate`, plus preview a change and tell other agents about it. | the 9 above, plus `preview_operation`, `meho_broadcast_recent`, `meho_broadcast_announce`, `meho_broadcast_watch` |
+
+Example URL: `https://<meho-host>/mcp?profile=investigate`.
+
+- Without a profile, the session sees the full list, as before.
+- A profile only removes tools. It never gives a tool the session may
+  not use, and it ignores `mcp:admin`.
+- A tool outside the profile is also refused when called. The error
+  says it is not in the profile.
+- A wrong profile name is refused with HTTP 400, so a typo never gives
+  the full list by mistake.
+- The session-start instructions follow the profile. They do not name
+  a tool the session cannot see.
+- A profile does not change what the person may do. `call_operation`
+  still runs under the person's role, and changes still wait for
+  approval when the rules say so.
+
+### Profiles that limit the connectors
+
+An admin can add profiles that also limit what the session may do. They
+are set on the backplane with `MCP_CONNECTOR_PROFILES` and count only
+while `MCP_PROFILE_CONNECTOR_LISTS` is on (both off by default). Example:
+
+```json
+{"k8s": {"tools": "investigate", "connectors": ["kubernetes"]}}
+```
+
+A session at `https://<meho-host>/mcp?profile=k8s` then:
+
+- may use only the connectors of the profile. Each name counts for every
+  version of that connector. Any other `connector_id` in `call_operation`,
+  `preview_operation`, `search_operations` or `list_operation_groups` is
+  refused with "not in your profile".
+- may use only targets whose connector is in the profile. A call or a
+  preview on another target is refused, also when the `connector_id` is
+  in the profile.
+- sees only those connectors in `meho_connector_list`, and only their
+  targets in `list_targets`.
+- in a read-only profile (the default), cannot change anything: MEHO
+  refuses every operation that changes something, and the profile has
+  none of MEHO's own write tools.
+- reads back only the stored results and background runs it made
+  itself, under this profile.
+
+A connector name in a profile counts for every connector whose id starts
+with the name and a dash. Keep the names as narrow as you can: `vmware`
+counts for every `vmware-...` connector, `vmware-rest` only for the
+`vmware-rest` connectors.
+
+After a person approves a request that waited, the approved run is not
+checked against the profile again.
+
+MEHO applies the stricter of the person's rules and the profile's rules.
+Every audit row names the profile in its `mcp_profile` field.
+
+A login client can be tied to one profile, so its token works only at
+that profile's URL. See "A login client for one tool profile" on the
+Keycloak realm setup page. The MCP resources (`resources/list`,
+`resources/read`) are not limited by a profile; they hold no connector
+data.
+
+A small model also gains from shorter tool texts. Add `texts=short` to
+the URL, for example `https://<meho-host>/mcp?texts=short`, or together
+with a profile: `https://<meho-host>/mcp?profile=investigate&texts=short`.
+The biggest tools then show a short description. They accept the same
+inputs as before. Other sessions keep the full texts. A value other than
+`short` is refused with HTTP 400.
+
+A client that reads `structuredContent` can get each result once. Add
+`results=structured` to the URL, for example
+`https://<meho-host>/mcp?results=structured`. A tool that declares an
+output schema then sends one short line as its text, and the full result
+only in `structuredContent`. Errors and tools without an output schema
+still send the full text. Use it only with a client that gives the model
+`structuredContent`: a client that reads only the text (for example
+Cursor) would see only the short line. With `texts=short`, no tool
+declares an output schema, so this option then changes nothing. A value
+other than `structured` is refused with HTTP 400.
+
 ## The operator planes (behind `mcp:admin`)
 
 The governance and lifecycle tools — connector lifecycle and ingest,
 agents / principals / grants, scheduler, sensors, broadcast overrides,
 runbook **template authoring**, topology **mutations**, target
-registration, doc-collection create/delete, memory promotion, approvals
-**read**, and audit query — form a second tier of **53 operator-plane
+registration and change, doc-collection create/delete, memory promotion, approvals
+**read**, and audit query — form a second tier of **55 operator-plane
 tools**. They are absent from a default session's tool list and refused
 at call time, and they appear **only** for a session that explicitly
 requested the `mcp:admin` OAuth scope.
@@ -166,6 +258,6 @@ right saves a round of `-32602` errors:
 
 This page describes the tiering, not every row. The complete per-tool
 inventory — each tool, its surface tier, and the claim that gates it —
-is published as a generated MCP tool reference in the
-[Reference](../reference/index.md) section, generated from the live
-`tools/list` snapshot so it cannot drift from the product.
+is the generated [MCP tool reference](../reference/mcp-tools.md). It is
+generated from the backplane's tool registry, and a CI check fails when
+the page and the registry disagree.

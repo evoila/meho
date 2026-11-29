@@ -13,7 +13,8 @@ reloading the firewall -- into governed, previewable, audited operations.
 Tier table:
 
 * ``linux.file.write`` -- ``dangerous`` + approval (group ``file``). Atomic
-  backup -> write (``umask 077`` temp + rename) -> optional
+  backup -> write (``umask 077`` temp + rename, keeping an existing file's
+  mode and owner) -> optional
   ``validate_command`` -> rollback-on-fail of a path-confined, allow-listed
   config file. Its ``content`` may carry secrets, so it is pinned
   ``credential_write`` in the broadcast clamp and previews only at park time
@@ -26,7 +27,9 @@ Tier table:
   ``umask 077`` temp path and execute it (optionally under sudo), capturing
   stdout / stderr / exit. Its ``arguments`` / ``env`` may carry secrets, so it
   is pinned ``credential_write`` and previews only at park time via its
-  bespoke builder (never the body / argument values / env values). A credential
+  bespoke builder: the approver reads the script body and its SHA-256
+  (:mod:`~meho_backplane.connectors.linux.script_preview`) and each ``env``
+  name with its value, never the argument values. A credential
   the script needs is instead passed by reference via ``secret_env``
   (``ENV_NAME -> "<vault-path>#<field>"``), resolved from Vault server-side at
   execution time (the same ``_resolve_secret`` seam the sudo password uses) and
@@ -59,17 +62,21 @@ write-root allow-list *before* any SSH command is constructed.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import shlex
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.vault_creds import (
     CredentialsReadError,
+    TargetSecretForbiddenError,
+    TargetSecretNotFoundError,
     check_param_secret_ref,
     strip_credential_value,
 )
+from meho_backplane.connectors.base import ConnectorOwnMessage
 from meho_backplane.connectors.linux._sudo import run_remote_bash_with_sudo
 from meho_backplane.connectors.linux.ops import (
     SSH_TRANSPORT_NOTE,
@@ -82,6 +89,14 @@ from meho_backplane.connectors.linux.ops_host import (
     validate_sysctl_key,
     validate_unit_name,
 )
+from meho_backplane.connectors.linux.script_preview import (
+    SCRIPT_MAX_BYTES,
+    has_secret_shape,
+    script_matches_expected,
+    script_preview_fields,
+    script_too_large_message,
+)
+from meho_backplane.redaction.command_line import is_secret_shaped_name
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -89,6 +104,7 @@ if TYPE_CHECKING:
     from meho_backplane.operations._preview import PreviewContext
 
 __all__ = [
+    "ENV_NOTE",
     "FIREWALL_BACKENDS",
     "LINUX_WRITE_ROOTS",
     "SERVICE_ACTIONS",
@@ -120,6 +136,14 @@ class LinuxWriteError(ValueError):
 
     A :class:`ValueError` subclass so the dispatcher's handler-exception catch
     maps it to a ``connector_error`` result rather than an unhandled crash.
+    """
+
+
+class LinuxWriteOwnMessageError(ConnectorOwnMessage, LinuxWriteError):
+    """A :class:`LinuxWriteError` whose message is a fixed sentence of MEHO.
+
+    The message holds no host output and no secret, so an operation that sends
+    a secret still shows it (:class:`ConnectorOwnMessage`).
     """
 
 
@@ -166,6 +190,12 @@ FIREWALL_BACKENDS: tuple[str, ...] = ("nft", "iptables")
 #: The default interpreter for ``linux.script.run`` when none is declared.
 _DEFAULT_INTERPRETER: str = "/bin/bash"
 
+#: The remote command of ``linux.script.run`` without sudo. The command MEHO
+#: sends over SSH is this fixed text and holds no value. The wrapper goes on
+#: stdin: it holds the script, every ``env`` and ``secret_env`` value, and
+#: the ``arguments``, which the interpreter gets as its own arguments.
+_SCRIPT_RUN_REMOTE_CMD: str = "bash -s"
+
 #: Suffix of the sibling backup ``linux.file.write`` writes before replacing an
 #: existing file, so the park-time preview can echo a deterministic path and
 #: the rollback-on-validate-failure restores from a known location.
@@ -189,17 +219,101 @@ _ENV_NAME_CHARSET: frozenset[str] = frozenset(
     "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
 )
 
+#: The same POSIX name rule as a JSON Schema ``pattern``: the charset above, not
+#: starting with a digit. ``linux.script.run``'s ``secret_env`` schema uses it in
+#: ``propertyNames``, so the dispatcher refuses a bad name before the call waits
+#: for approval. :func:`_validate_secret_env` still checks every name at run time.
+#: It ends with ``(?![\s\S])``, not ``$``: Python's ``$`` also matches before a
+#: final newline, so ``"NAME\n"`` would pass. The lookahead works in Python and
+#: in ECMA-262 regex.
+_ENV_NAME_PATTERN: str = r"^[A-Za-z_][A-Za-z0-9_]*(?![\s\S])"
+
 #: Upper bound on the number of ``secret_env`` entries one ``script.run`` may
 #: declare -- a bounded fan-out of per-call Vault reads, not an open-ended loop.
 _MAX_SECRET_ENV: int = 32
 
-#: env-var names ``secret_env`` must NOT bind: the ``script.run`` wrapper's own
-#: shell variables (:func:`build_script_run_wrapper` sets ``tmp`` and, when
-#: arguments are present, ``args``; the sudo primitive uses ``f``). Binding one
-#: from a resolved secret would clobber the wrapper's control state -- the temp
-#: path it executes and then removes -- so a collision is refused *before* any
-#: Vault read. ``env`` is left unchanged; this guard is ``secret_env``-only.
-_RESERVED_ENV_NAMES: frozenset[str] = frozenset({"tmp", "args", "f"})
+#: The line the ``linux.script.run`` approval card shows next to the ``env``
+#: values.
+ENV_NOTE: Final[str] = "The approver sees every env value. Put secrets in secret_env, not in env."
+
+#: env-var names that ``env`` and ``secret_env`` must NOT bind. The approver
+#: never sees a ``secret_env`` value (it is read from Vault only at run time),
+#: so such a value must not change which code runs. ``env`` values are on the
+#: approval card, and ``env`` keeps the same list as a second guard. Three
+#: groups:
+#:
+#: * the ``script.run`` wrapper's own shell variables
+#:   (:func:`build_script_run_wrapper` sets ``tmp`` and, when arguments are
+#:   present, ``args``; the sudo primitive uses ``f``);
+#: * names that control how a shell or an interpreter starts, how the wrapper
+#:   splits words, where commands are found, or which libraries are loaded;
+#: * bash variables whose assigned value bash evaluates as arithmetic. An
+#:   arithmetic value can run a command substitution, so the wrapper's own
+#:   ``export`` line would run it.
+#:
+#: Names that start with one of :data:`_RESERVED_ENV_PREFIXES` are refused too.
+#: A script that needs one of these can set it in its own body, where the
+#: approver reads it.
+_RESERVED_ENV_NAMES: frozenset[str] = frozenset(
+    {
+        # The wrapper's own variables.
+        "tmp",
+        "args",
+        "f",
+        # Shell start and word splitting.
+        "ENV",
+        "SHELLOPTS",
+        "BASHOPTS",
+        "PS4",
+        "IFS",
+        "GLOBIGNORE",
+        "CDPATH",
+        "PROMPT_COMMAND",
+        "ZDOTDIR",
+        "HOME",
+        # Bash evaluates a value assigned to these as arithmetic.
+        "HISTCMD",
+        "OPTIND",
+        "RANDOM",
+        "SRANDOM",
+        # Where commands and libraries are found.
+        "PATH",
+        "GCONV_PATH",
+        # Interpreter start options.
+        "JAVA_TOOL_OPTIONS",
+        "JDK_JAVA_OPTIONS",
+        "_JAVA_OPTIONS",
+    }
+)
+
+#: Name prefixes that ``env`` and ``secret_env`` must NOT bind: bash
+#: (``BASH_ENV``, ``BASH_XTRACEFD``, ...), the dynamic loader (``LD_PRELOAD``,
+#: ``LD_LIBRARY_PATH``, ...) and the start options of common interpreters
+#: (``PYTHONPATH``, ``PYTHONSTARTUP``, ``PERL5OPT``, ``RUBYOPT``,
+#: ``NODE_OPTIONS``, ...).
+_RESERVED_ENV_PREFIXES: tuple[str, ...] = ("BASH_", "LD_", "NODE_", "PERL", "PYTHON", "RUBY")
+
+#: The reserved names and prefixes as one JSON Schema. The ``env`` and
+#: ``secret_env`` schemas put it under ``propertyNames`` -> ``not``, so the
+#: dispatcher refuses a reserved name before the call waits for approval.
+_RESERVED_ENV_NAME_SCHEMA: dict[str, Any] = {
+    "anyOf": [
+        {"enum": sorted(_RESERVED_ENV_NAMES)},
+        {"pattern": "^(?:" + "|".join(_RESERVED_ENV_PREFIXES) + ")"},
+    ]
+}
+
+#: The ``propertyNames`` schema of ``env`` and ``secret_env``: a POSIX name
+#: that is not reserved.
+_ENV_PROPERTY_NAMES_SCHEMA: dict[str, Any] = {
+    "pattern": _ENV_NAME_PATTERN,
+    "not": _RESERVED_ENV_NAME_SCHEMA,
+    "description": (
+        "ENV_NAME: letters, digits and '_'; must not start with a digit. "
+        "Refused names: " + ", ".join(sorted(_RESERVED_ENV_NAMES)) + ", and every "
+        "name that starts with " + ", ".join(_RESERVED_ENV_PREFIXES) + "."
+    ),
+}
 
 #: Hard cap + default for ``linux.script.run``'s wall-clock timeout.
 _DEFAULT_TIMEOUT_S: int = 120
@@ -269,7 +383,7 @@ async def _resolve_sudo_password(
     secret = await connector._resolve_secret(target, operator)
     password = secret.get("sudo_password") or secret.get("password")
     if not password:
-        raise LinuxWriteError(
+        raise LinuxWriteOwnMessageError(
             "the target's Vault secret carries no sudo_password / password; a "
             "governed root write needs a sudo credential"
         )
@@ -303,7 +417,11 @@ def build_file_write_script(
     """Render the root-owned atomic file-write bash script.
 
     Backup (optional) -> atomic write (``umask 077``, base64 -> same-dir temp ->
-    rename) -> optional ``validate_command`` -> rollback-on-fail. The content
+    rename) -> optional ``validate_command`` -> rollback-on-fail. When the file
+    already exists, the temp file takes its mode and owner before the rename, so
+    the write does not change who can read the file. If they cannot be copied,
+    the script stops before the rename and the original file stays as it was.
+    A new file is created ``0600`` and owned by root. The content
     and the validate command are base64-carried (never spliced raw); every path
     is ``shlex.quote``d. ``set -e`` is deliberately *not* used so a non-zero
     validate exit routes to the rollback branch rather than aborting the script
@@ -328,6 +446,11 @@ def build_file_write_script(
         'tmp="$(mktemp "$dir/.meho-write.XXXXXX")" || { echo "===MEHO_WRITE_ERR:mktemp===" >&2; exit 4; }',  # noqa: E501
         f'if ! printf %s {q_b64} | base64 -d > "$tmp"; then rm -f "$tmp"; echo "===MEHO_WRITE_ERR:decode===" >&2; exit 4; fi',  # noqa: E501
         'chmod 0600 "$tmp"',
+        # Keep the mode and owner of a file that is already there: the rename
+        # would otherwise leave it 0600 root:root and lock out a non-root daemon.
+        'if [ -f "$path" ]; then',
+        '  owner="$(stat -L -c %u:%g "$path")" && mode="$(stat -L -c %a "$path")" && chown "$owner" "$tmp" && chmod "$mode" "$tmp" || { rm -f "$tmp"; echo "===MEHO_WRITE_ERR:mode===" >&2; exit 4; }',  # noqa: E501
+        "fi",
         'if ! mv -f "$tmp" "$path"; then rm -f "$tmp"; echo "===MEHO_WRITE_ERR:mv===" >&2; exit 4; fi',  # noqa: E501
     ]
     if validate_command is not None:
@@ -498,20 +621,50 @@ def _validate_abspath(raw: Any, field: str) -> str:
     return raw
 
 
+def _is_reserved_env_name(name: str) -> bool:
+    """Return whether *name* is a reserved env-var name (exact or by prefix)."""
+    return name in _RESERVED_ENV_NAMES or name.startswith(_RESERVED_ENV_PREFIXES)
+
+
+def _check_env_name(name: Any, field: str) -> str:
+    """Return *name* when it is a valid, non-reserved env-var name.
+
+    Raises :class:`LinuxWriteSafetyError` naming *field* (``env`` or
+    ``secret_env``) otherwise.
+    """
+    if not isinstance(name, str) or not name or not set(name) <= _ENV_NAME_CHARSET:
+        raise LinuxWriteSafetyError(f"{field} var name {name!r} is not a valid POSIX name")
+    if name[0].isdigit():
+        raise LinuxWriteSafetyError(f"{field} var name {name!r} must not start with a digit")
+    if _is_reserved_env_name(name):
+        raise LinuxWriteSafetyError(
+            f"{field} var name {name!r} is reserved: it is a wrapper variable or it "
+            "controls how the interpreter starts"
+        )
+    return name
+
+
 def _validate_env(raw: Any) -> dict[str, str]:
-    """Return a validated ``{name: value}`` env map (names charset-checked)."""
+    """Return a validated ``{name: value}`` env map.
+
+    Each name must be a POSIX name and must not be reserved
+    (:data:`_RESERVED_ENV_NAMES`, :data:`_RESERVED_ENV_PREFIXES`).
+    """
     if raw is None:
         return {}
     if not isinstance(raw, dict):
         raise LinuxWriteSafetyError("env must be an object of name -> value")
     env: dict[str, str] = {}
     for name, value in raw.items():
-        if not isinstance(name, str) or not name or not set(name) <= _ENV_NAME_CHARSET:
-            raise LinuxWriteSafetyError(f"env var name {name!r} is not a valid POSIX name")
-        if name[0].isdigit():
-            raise LinuxWriteSafetyError(f"env var name {name!r} must not start with a digit")
-        env[name] = str(value)
+        env[_check_env_name(name, "env")] = str(value)
+        if "\x00" in env[name]:
+            raise LinuxWriteSafetyError(_nul_byte_message(f"env var {name!r}"))
     return env
+
+
+def _nul_byte_message(what: str) -> str:
+    """The refusal for a value with a NUL byte; *what* names the value, never shows it."""
+    return f"The value of {what} holds a NUL byte. A value passed to a script cannot hold one."
 
 
 def _bounded_timeout(raw: Any) -> int:
@@ -546,8 +699,8 @@ def _validate_secret_env(raw: Any, *, env_names: set[str]) -> dict[str, tuple[st
     """Validate the ``secret_env`` mapping into ``{ENV_NAME: (vault_path, field)}``.
 
     Each key is a POSIX env-var name (the ``env`` charset, not starting with a
-    digit) that must not collide with a reserved wrapper variable
-    (:data:`_RESERVED_ENV_NAMES`) or with a name already declared in ``env`` --
+    digit) that must not be reserved (:data:`_RESERVED_ENV_NAMES`,
+    :data:`_RESERVED_ENV_PREFIXES`) or a name already declared in ``env`` --
     a name resolved from Vault and a name set literally must be unambiguous.
     Each value is a ``"<vault-path>#<field>"`` reference: exactly one ``#``, a
     non-empty logical KV-v2 path (same convention ``load_vault_secret_data``
@@ -570,14 +723,7 @@ def _validate_secret_env(raw: Any, *, env_names: set[str]) -> dict[str, tuple[st
         )
     refs: dict[str, tuple[str, str]] = {}
     for name, ref in raw.items():
-        if not isinstance(name, str) or not name or not set(name) <= _ENV_NAME_CHARSET:
-            raise LinuxWriteSafetyError(f"secret_env var name {name!r} is not a valid POSIX name")
-        if name[0].isdigit():
-            raise LinuxWriteSafetyError(f"secret_env var name {name!r} must not start with a digit")
-        if name in _RESERVED_ENV_NAMES:
-            raise LinuxWriteSafetyError(
-                f"secret_env var name {name!r} collides with a reserved wrapper variable"
-            )
+        _check_env_name(name, "secret_env")
         if name in env_names:
             raise LinuxWriteSafetyError(
                 f"secret_env var name {name!r} is also declared in env; a name must not "
@@ -638,6 +784,16 @@ async def _resolve_secret_env(
             check_param_secret_ref(operator, path, param="secret_env")
             try:
                 secret_data = await connector._resolve_secret(stub, operator)
+            except TargetSecretNotFoundError as exc:
+                raise LinuxWriteError(
+                    f"secret_env[{name!r}] could not resolve vault reference {path}#{field}: "
+                    "Vault has no secret at that path"
+                ) from exc
+            except TargetSecretForbiddenError as exc:
+                raise LinuxWriteError(
+                    f"secret_env[{name!r}] could not resolve vault reference {path}#{field}: "
+                    "Vault refused to read that path"
+                ) from exc
             except (VaultClientError, CredentialsReadError) as exc:
                 # The underlying errors name the target / field / secret_ref
                 # path, never a credential value; add the ENV for the operator.
@@ -649,7 +805,10 @@ async def _resolve_secret_env(
             raise LinuxWriteError(
                 f"secret_env[{name!r}] vault path {path!r} has no field {field!r}"
             )
-        resolved[name] = strip_credential_value(secret_data[field])
+        value = strip_credential_value(secret_data[field])
+        if "\x00" in value:
+            raise LinuxWriteSafetyError(_nul_byte_message(f"secret_env[{name!r}] in Vault"))
+        resolved[name] = value
     return resolved
 
 
@@ -683,8 +842,14 @@ def build_script_run_wrapper(
         'chmod 0700 "$tmp"',
     ]
     for name, value in env.items():
+        # Command substitution drops the line breaks at the end of the value.
+        # ``$'\n'`` adds the same number back. No pattern is matched, so the
+        # host's locale cannot change the bytes: the script gets the value
+        # byte for byte as the approval card shows it.
         q_val = shlex.quote(_b64(value))
-        lines.append(f'export {name}="$(printf %s {q_val} | base64 -d)"')
+        breaks = "\\n" * (len(value) - len(value.rstrip("\n")))
+        tail = f"$'{breaks}'" if breaks else ""
+        lines.append(f'export {name}="$(printf %s {q_val} | base64 -d)"{tail}')
     if working_directory is not None:
         q_wd = shlex.quote(working_directory)
         lines.append(f'cd {q_wd} || {{ echo "===MEHO_RUN_ERR:chdir===" >&2; exit 4; }}')
@@ -726,6 +891,8 @@ async def linux_script_run(
     script = params["script"]
     if not isinstance(script, str):
         raise LinuxWriteSafetyError("script must be a string")
+    if script_matches_expected(script, params.get("expected_sha256")) is False:
+        raise LinuxWriteSafetyError("the script does not match expected_sha256")
     interpreter = _validate_abspath(
         params.get("interpreter") or _DEFAULT_INTERPRETER, "interpreter"
     )
@@ -771,8 +938,17 @@ async def linux_script_run(
             timeout=float(timeout),
         )
     else:
-        cmd = f"bash -c {shlex.quote(wrapper)}"
-        proc = await connector._run_command(target, cmd, operator=operator, timeout=float(timeout))
+        # The command sent over SSH is fixed and holds no value. The wrapper
+        # goes on stdin, the same as the sudo path: the script, the ``env``
+        # and ``secret_env`` values, and the ``arguments``, which the
+        # interpreter gets as its own arguments.
+        proc = await connector._run_command(
+            target,
+            _SCRIPT_RUN_REMOTE_CMD,
+            operator=operator,
+            timeout=float(timeout),
+            stdin=wrapper,
+        )
 
     stdout_lines = _stdout(proc).splitlines()
     return {
@@ -914,12 +1090,25 @@ async def linux_firewall_load(
     Applies / replaces the host firewall ruleset atomically, **validating it
     before applying** (``nft -c -f`` / ``iptables-restore --test``): a ruleset
     that fails validation never touches the live firewall. Returns
-    ``{applied, backend, validated, rolled_back?}``.
+    ``{applied, backend, validated, rolled_back?}``. With
+    ``rollback_after_seconds`` it first starts a timer that puts the old rules
+    back (:mod:`~meho_backplane.connectors.linux.ops_firewall_rollback`) and
+    also returns ``rollback_id`` and ``rollback_due_at``.
     """
     ruleset = params["ruleset"]
     if not isinstance(ruleset, str) or not ruleset.strip():
         raise LinuxWriteSafetyError("ruleset must be a non-empty string")
     backend = bound_firewall_backend(params.get("backend"))
+    if params.get("rollback_after_seconds") is not None:
+        from meho_backplane.connectors.linux.ops_firewall_rollback import (
+            bound_rollback_seconds,
+            load_firewall_with_rollback,
+        )
+
+        seconds = bound_rollback_seconds(params["rollback_after_seconds"])
+        return await load_firewall_with_rollback(
+            connector, target, ruleset, backend, seconds, operator
+        )
 
     sudo_password = await _resolve_sudo_password(connector, target, operator)
     script = build_firewall_load_script(ruleset, backend)
@@ -951,9 +1140,11 @@ async def _linux_file_write_preview(ctx: PreviewContext) -> dict[str, Any] | Non
     """Preview builder for ``linux.file.write`` -- path + byte size, never content.
 
     ``linux.file.write`` classifies ``credential_write`` (its ``content`` may
-    carry secrets), so ``preview_operation`` returns ``preview_unavailable`` for
-    it; this bespoke builder is the deliberate exception that runs *at park
-    time* (a bespoke builder owns its own field discipline). It echoes the
+    carry secrets). ``preview_operation`` returns ``preview_unavailable`` for
+    it, unless the ``PREVIEW_TYPED_WRITES`` switch is on: then its preview
+    shows only this builder's plan and never copies the params. The builder
+    also runs *at park time* (a bespoke builder owns its own field
+    discipline). It echoes the
     target, the path, the content byte size, the deterministic backup path, and
     the validate command (not a secret) -- never the ``content``. Declines
     (``None``) on malformed params.
@@ -973,17 +1164,25 @@ async def _linux_file_write_preview(ctx: PreviewContext) -> dict[str, Any] | Non
 
 
 async def _linux_script_run_preview(ctx: PreviewContext) -> dict[str, Any] | None:
-    """Preview builder for ``linux.script.run`` -- program identity, never values.
+    """Preview builder for ``linux.script.run`` -- the script and the ``env`` values.
 
     ``linux.script.run`` classifies ``credential_write`` (its ``arguments`` /
-    ``env`` may carry secrets), so ``preview_operation`` returns
-    ``preview_unavailable`` for it; this bespoke builder runs *at park time* and
-    echoes only the *shape*: the target, the interpreter, the script byte size,
-    the argument byte size, the env-var NAMES, the ``secret_env`` reference
-    mapping (non-secret ``ENV -> path#field`` Vault pointers), the working
-    directory, the sudo intent, and the timeout -- never the script body, the
-    argument values, or the env values (mirrors the guest program-run
-    precedent). Declines (``None``) on malformed params.
+    ``env`` may carry secrets). ``preview_operation`` returns
+    ``preview_unavailable`` for it, unless the ``PREVIEW_TYPED_WRITES``
+    switch is on: then its preview shows only this builder's plan and never
+    copies the params. The builder also runs *at park time*.
+    The script body is the change the approver decides on, so the preview
+    shows it with its SHA-256 and the optional check against a reviewed copy
+    (:func:`~meho_backplane.connectors.linux.script_preview.script_preview_fields`).
+    Next to it: the target, the interpreter, the argument byte size, the
+    env-var names, each ``env`` name with its value (``env``, sorted by name,
+    each value as the handler exports it) and the line :data:`ENV_NOTE`, the
+    ``secret_env`` reference mapping (non-secret ``ENV -> path#field`` Vault
+    pointers), the working directory, the sudo intent, and the timeout --
+    never the argument values. An ``env`` value can change which code the
+    script runs (``TAR_OPTIONS``, ``GIT_SSH_COMMAND``), so the approver reads
+    every one; the params hash binds them to the approved run.
+    Declines (``None``) on malformed params.
     """
     script = ctx.params.get("script")
     if not isinstance(script, str):
@@ -992,7 +1191,7 @@ async def _linux_script_run_preview(ctx: PreviewContext) -> dict[str, Any] | Non
     preview: dict[str, Any] = {
         "target": _target_label(ctx.target),
         "interpreter": interpreter,
-        "script_bytes": len(script.encode("utf-8")),
+        **await asyncio.to_thread(script_preview_fields, ctx.params),
         "use_sudo": bool(ctx.params.get("use_sudo", False)),
     }
     arguments = ctx.params.get("arguments")
@@ -1001,6 +1200,13 @@ async def _linux_script_run_preview(ctx: PreviewContext) -> dict[str, Any] | Non
     env = ctx.params.get("env")
     if isinstance(env, dict) and env:
         preview["env_var_names"] = sorted(str(name) for name in env)
+    if isinstance(env, dict) and env and not ctx.agent_preview:
+        # The values are for the person only: the agent's own
+        # preview_operation answer keeps the names, as before.
+        preview["env"] = {
+            str(name): str(value) for name, value in sorted(env.items(), key=lambda kv: str(kv[0]))
+        }
+        preview["env_note"] = ENV_NOTE
     secret_env = ctx.params.get("secret_env")
     if isinstance(secret_env, dict) and secret_env:
         # The references are non-secret Vault pointers (``path#field``) -- the
@@ -1018,6 +1224,97 @@ async def _linux_script_run_preview(ctx: PreviewContext) -> dict[str, Any] | Non
     return preview
 
 
+#: The ``linux.script.run`` card keys only a person reads. Every read of a
+#: stored request by an agent or a token gets the ``env`` names only.
+_PERSON_ONLY_SCRIPT_RUN_KEYS: Final[frozenset[str]] = frozenset({"env", "env_note"})
+
+_SEND_IN_SECRET_ENV: Final[str] = (
+    "Send it in secret_env, as a Vault path and field, not in env: "
+    "the approver sees every env value."
+)
+
+
+def _refuse_nul_byte(params: dict[str, Any]) -> str | None:
+    """Refuse an ``env`` value or a ``secret_env`` reference with a NUL byte.
+
+    A value passed to a script cannot hold a NUL byte: bash would cut it.
+    A ``secret_env`` value is read from Vault only when the approved run
+    starts, so :func:`_resolve_secret_env` checks it then.
+    """
+    for key in ("env", "secret_env"):
+        mapping = params.get(key)
+        if not isinstance(mapping, dict):
+            continue
+        for name, value in mapping.items():
+            if isinstance(value, str) and "\x00" in value:
+                return _nul_byte_message(f"{key} var {str(name)!r}")
+    return None
+
+
+async def _refuse_before_wait(ctx: PreviewContext) -> str | None:
+    """The check of ``linux.script.run`` before the call waits for approval."""
+    return _refuse_nul_byte(ctx.params) or await _refuse_secret_in_env(ctx)
+
+
+async def _refuse_secret_in_env(ctx: PreviewContext) -> str | None:
+    """Refuse a ``linux.script.run`` call with a secret in ``env``, before it waits.
+
+    The approval card shows every ``env`` value, so a secret must not be
+    there. Refused are a name with a secret word (the command-line rule:
+    ``PASSWORD``, ``TOKEN``, ``SECRET``, ``KEY``, ...) and a value with a
+    secret shape (the rules of the script text: a password in a URL, a
+    JWT, a bearer token, a private key block, a token with a known vendor
+    prefix). The answer names the env name, never the value.
+    """
+    env = ctx.params.get("env")
+    if not isinstance(env, dict):
+        return None
+    for name, value in env.items():
+        if is_secret_shaped_name(str(name)):
+            return f"env var {str(name)!r} has a secret word in its name. {_SEND_IN_SECRET_ENV}"
+        if await asyncio.to_thread(has_secret_shape, str(value)):
+            return f"The value of env var {str(name)!r} looks like a secret. {_SEND_IN_SECRET_ENV}"
+    return None
+
+
+def _person_only_keys_shown_to_agents() -> bool:
+    return False
+
+
+def _check_script_size(params: dict[str, Any]) -> dict[str, Any] | None:
+    """Params check of ``linux.script.run``: refuse a script over the size limit.
+
+    A script that is not valid UTF-8 (it holds a lone surrogate) is refused
+    too, with a plain sentence, since it has no size in bytes and cannot run.
+
+    Runs before the call can wait for approval. The schema ``maxLength``
+    counts characters; this counts UTF-8 bytes, which is what the limit means.
+    When ``maxLength`` fails too, this plain sentence replaces its error
+    (``params_errors``).
+    """
+    script = params.get("script")
+    if not isinstance(script, str):
+        return None
+    from meho_backplane.operations._validate import params_problem
+
+    try:
+        size = len(script.encode("utf-8"))
+    except UnicodeEncodeError:
+        # A lone surrogate (JSON ``"\ud800"``) has no UTF-8 form.
+        return params_problem(
+            "script",
+            "a script that is valid UTF-8 text",
+            "The script is not valid UTF-8 text. Send the script as UTF-8 text.",
+        )
+    if size <= SCRIPT_MAX_BYTES:
+        return None
+    return params_problem(
+        "script",
+        f"a script of at most {SCRIPT_MAX_BYTES:,} bytes",
+        script_too_large_message(size),
+    )
+
+
 def register_linux_write_previews() -> None:
     """Register the two credential-class bespoke preview builders (import-time).
 
@@ -1029,10 +1326,20 @@ def register_linux_write_previews() -> None:
     non-secret dangerous ops (``sysctl.write`` / ``firewall.load``) register no
     bespoke builder -- they preview via the generic params-echo default.
     """
-    from meho_backplane.operations._preview import register_preview_builder
+    from meho_backplane.operations._park_check import register_park_check
+    from meho_backplane.operations._preview import (
+        register_person_only_preview_keys,
+        register_preview_builder,
+    )
+    from meho_backplane.operations._validate import register_params_check
 
     register_preview_builder("linux.file.write", _linux_file_write_preview)
     register_preview_builder("linux.script.run", _linux_script_run_preview)
+    register_params_check("linux.script.run", _check_script_size)
+    register_park_check("linux.script.run", _refuse_before_wait)
+    register_person_only_preview_keys(
+        "linux.script.run", _person_only_keys_shown_to_agents, _PERSON_ONLY_SCRIPT_RUN_KEYS
+    )
 
 
 # ===========================================================================
@@ -1052,6 +1359,9 @@ _FILE_WRITE_OP = LinuxOp(
         "backup=false), write the new content atomically (umask 077, temp + "
         "rename) as root, then -- if validate_command is set -- run it and roll "
         "back to the backup when it fails, so a bad config never stays live. "
+        "An existing file keeps its mode and owner (for example 0644 root:root "
+        "stays 0644 root:root); a new file is created 0600, owned by root. "
+        "Root runs need sudo_password (or password) in the target's Vault secret. "
         "safety_level=dangerous, requires_approval=true: a dispatch parks for a "
         "human before anything changes. Returns {written, path, backup_path, "
         "validated, rolled_back}; the content is never echoed."
@@ -1104,13 +1414,20 @@ _FILE_WRITE_OP = LinuxOp(
     tags=("write", "config", "linux"),
     safety_level="dangerous",
     requires_approval=True,
+    hard_to_undo="overwrites",
+    changes_rights=True,
     llm_instructions={
         "when_to_use": (
             "Call to write or repair a config file on a Linux host -- the "
             "missing config the first-boot run never wrote, a corrected "
             "directive -- with a backup and an optional validate/rollback gate. "
             "Approval-gated: it parks for a human. Do NOT put bare secrets in "
-            "content (it is stored verbatim for the approval re-dispatch). " + SSH_TRANSPORT_NOTE
+            "content (it is stored verbatim for the approval re-dispatch). "
+            "An existing file keeps its mode and owner. A new file is created "
+            "0600 and owned by root; if a non-root service must read it, "
+            "change the mode afterwards. The target's Vault secret needs a "
+            "sudo_password (or password) field: a key-only target fails after "
+            "approval with 'carries no sudo_password / password'. " + SSH_TRANSPORT_NOTE
         ),
         "parameter_hints": {
             "path": "Absolute path under an allowed write root.",
@@ -1221,7 +1538,29 @@ _SCRIPT_RUN_OP = LinuxOp(
             },
             "script": {
                 "type": "string",
-                "description": "The script body to run. Do NOT embed bare secrets.",
+                "maxLength": SCRIPT_MAX_BYTES,
+                "description": (
+                    "The script body to run, at most 1,048,576 bytes. The "
+                    "approver reads it page by page, and its SHA-256. Do NOT "
+                    "embed bare secrets."
+                ),
+            },
+            "script_ref": {
+                "type": "string",
+                "maxLength": 512,
+                "description": (
+                    "Optional. Where the reviewed copy of the script lives (a "
+                    "commit, a pull request, a file path). Shown to the approver."
+                ),
+            },
+            "expected_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{64}$",
+                "description": (
+                    "Optional SHA-256 (hex) of the reviewed script. The approver "
+                    "sees whether the script matches it; a script that does not "
+                    "match is refused when it would run."
+                ),
             },
             "arguments": {
                 "type": "string",
@@ -1233,14 +1572,24 @@ _SCRIPT_RUN_OP = LinuxOp(
             },
             "env": {
                 "type": "object",
+                # Checked by the dispatcher before the call waits for approval,
+                # so a name that changes how the script starts is refused at once.
+                "propertyNames": _ENV_PROPERTY_NAMES_SCHEMA,
                 "additionalProperties": {"type": "string"},
                 "description": (
                     "Optional env map. Do NOT put bare secrets in values -- use "
-                    "secret_env for credentials."
+                    "secret_env for credentials. Names that the wrapper uses or "
+                    "that control how the interpreter starts (for example PATH, "
+                    "BASH_ENV, LD_PRELOAD, PYTHONPATH) are refused; set them in "
+                    "the script instead."
                 ),
             },
             "secret_env": {
                 "type": "object",
+                # Checked by the dispatcher before the call waits for approval,
+                # so a bad name or too many entries fail at once (#3554).
+                "propertyNames": _ENV_PROPERTY_NAMES_SCHEMA,
+                "maxProperties": _MAX_SECRET_ENV,
                 "additionalProperties": {"type": "string"},
                 "description": (
                     "Optional map of ENV_NAME -> '<vault-path>#<field>'. Each "
@@ -1253,7 +1602,10 @@ _SCRIPT_RUN_OP = LinuxOp(
                     "params, the result, or a log -- only this ENV_NAME -> "
                     "reference mapping is persisted. Use this instead of putting a "
                     "bare secret in arguments/env. A name must not repeat an env "
-                    "name or a reserved wrapper variable."
+                    "name or be a reserved name (the same list as env). "
+                    "ENV_NAME uses letters, "
+                    "digits and '_' and does not start with a digit; at most 32 "
+                    "entries."
                 ),
             },
             "timeout_seconds": {
@@ -1287,6 +1639,8 @@ _SCRIPT_RUN_OP = LinuxOp(
     tags=("write", "exec", "linux"),
     safety_level="dangerous",
     requires_approval=True,
+    hard_to_undo="deletes",
+    changes_rights=True,
     llm_instructions={
         "when_to_use": (
             "Call to run an operator-declared remediation script on a Linux host "
@@ -1298,10 +1652,15 @@ _SCRIPT_RUN_OP = LinuxOp(
             "Vault server-side at run time and never persisted. " + SSH_TRANSPORT_NOTE
         ),
         "parameter_hints": {
-            "script": "The script body; no bare secrets.",
+            "script": "The script body; no bare secrets. The approver reads it.",
+            "script_ref": "Optional; where the reviewed copy is (commit, PR, path).",
+            "expected_sha256": "Optional; SHA-256 hex of the reviewed script.",
             "interpreter": "Absolute path; defaults to /bin/bash.",
             "arguments": "Optional command line; word-split.",
-            "env": "Optional; no bare secrets in values.",
+            "env": (
+                "Optional; no bare secrets in values. PATH, BASH_*, LD_*, "
+                "PYTHON* and similar start-up names are refused."
+            ),
             "secret_env": (
                 "Optional; ENV_NAME -> '<vault-path>#<field>' resolved from Vault "
                 "at run time (never persisted). Use for credentials."
@@ -1366,6 +1725,7 @@ _SYSCTL_WRITE_OP = LinuxOp(
     tags=("write", "sysctl", "linux"),
     safety_level="dangerous",
     requires_approval=True,
+    changes_rights=True,
     llm_instructions={
         "when_to_use": (
             "Call to correct a kernel parameter the first-boot config should "
@@ -1396,7 +1756,8 @@ _FIREWALL_LOAD_OP = LinuxOp(
         "touches the live firewall. safety_level=dangerous, "
         "requires_approval=true: it parks for a human. Non-secret, so a human "
         "previews the ruleset via preview_operation before approving. Returns "
-        "{applied, backend, validated}."
+        "{applied, backend, validated}; with rollback_after_seconds also "
+        "{rollback_id, rollback_due_at}."
     ),
     parameter_schema={
         "type": "object",
@@ -1411,6 +1772,16 @@ _FIREWALL_LOAD_OP = LinuxOp(
                 "enum": list(FIREWALL_BACKENDS),
                 "description": "Firewall backend (default nft).",
             },
+            "rollback_after_seconds": {
+                "type": "integer",
+                "minimum": 60,
+                "maximum": 1800,
+                "description": (
+                    "Start a timer on the host first. When it ends without "
+                    "linux.firewall.confirm, the host loads the old rules again. "
+                    "Needs systemd."
+                ),
+            },
         },
         "required": ["ruleset"],
         "additionalProperties": False,
@@ -1421,6 +1792,8 @@ _FIREWALL_LOAD_OP = LinuxOp(
             "applied": {"type": "boolean"},
             "backend": {"type": "string"},
             "validated": {"type": "boolean"},
+            "rollback_id": {"type": "string"},
+            "rollback_due_at": {"type": "string", "format": "date-time"},
         },
         "required": ["applied", "backend", "validated"],
         "additionalProperties": True,
@@ -1429,20 +1802,32 @@ _FIREWALL_LOAD_OP = LinuxOp(
     tags=("write", "firewall", "linux"),
     safety_level="dangerous",
     requires_approval=True,
+    hard_to_undo="overwrites",
+    changes_rights=True,
     llm_instructions={
         "when_to_use": (
             "Call to load the default-deny firewall ruleset the first-boot "
             "script was meant to apply, or to replace a broken one -- validated "
             "before it goes live. Approval-gated: it parks for a human, who sees "
-            "the full ruleset in the preview. " + SSH_TRANSPORT_NOTE
+            "the full ruleset in the preview. For every change of a remote "
+            "host's rules, set rollback_after_seconds: a rule with good syntax "
+            "can still cut the SSH path, and the timer then puts the old rules "
+            "back. Run your checks over new connections, then call "
+            "linux.firewall.confirm before the timer ends. " + SSH_TRANSPORT_NOTE
         ),
         "parameter_hints": {
             "ruleset": "The full ruleset text.",
             "backend": "Optional; nft (default) or iptables.",
+            "rollback_after_seconds": (
+                "60 to 1800. Leave time for your checks and for a person to approve "
+                "linux.firewall.confirm. Only one timed change per host can wait for "
+                "its confirm at a time; a second load is refused until then."
+            ),
         },
         "output_shape": (
             "{applied, backend, validated}; validated=false with the live "
-            "firewall unchanged when the ruleset failed the pre-apply check."
+            "firewall unchanged when the ruleset failed the pre-apply check. "
+            "With the timer also rollback_id and rollback_due_at (UTC)."
         ),
     },
 )

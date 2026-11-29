@@ -5,18 +5,21 @@ Keycloak stays in front: it checks who the person is. MEHO's built-in
 Keycloak sends people to yours, gets back their groups, and puts each
 person into the matching MEHO group.
 
-MEHO always ships its own Keycloak. You do not replace it with yours.
+In this recipe, MEHO keeps its built-in Keycloak, and yours stays in
+front of it. To use your Keycloak in place of the built-in one
+(`coreKeycloak.enabled: false`), follow
+[Keycloak realm setup](../keycloak-realm.md) instead.
 
 **What stays where:**
 
 | On your side (your Keycloak) | On MEHO's side (realm `meho`) |
 |---|---|
-| Your people and your user directory | The five MEHO groups |
+| Your people and your user directory | The three MEHO role groups |
 | Passwords, MFA, login checks | Tenant and role, from the MEHO group |
 | Which of your groups may use MEHO | The tokens that MEHO accepts |
 
-MEHO accepts only tokens from its own Keycloak. A token from your
-Keycloak does not work at MEHO directly.
+In this setup, MEHO accepts only tokens from its built-in Keycloak. A
+token from your Keycloak does not work at MEHO directly.
 
 On MEHO's side you set this up with Helm values
 (`coreKeycloak.companyLogin`), not by hand in the Keycloak admin
@@ -26,7 +29,7 @@ explains the same values in more detail.
 
 **Before you start:**
 
-- The realm is set up and the five MEHO groups exist. See
+- The realm is set up and the MEHO role groups exist. See
   [Company login](index.md).
 - You are an admin in your Keycloak.
 - You know the address of your MEHO, for example
@@ -82,9 +85,7 @@ for example:
 |---|---|
 | `meho-readers` | `MEHO-Readers` |
 | `meho-operators` | `MEHO-Operators` |
-| `meho-sa-operators` | `MEHO-SA-Operators` |
 | `meho-admins` | `MEHO-Admins` |
-| `meho-approvers` | `MEHO-Approvers` |
 
 Put each person who may use MEHO in **one** of them. People in none of
 them cannot use MEHO.
@@ -95,10 +96,16 @@ Put the secret from step 1 into a Kubernetes Secret in MEHO's
 namespace. The chart reads it by name and never prints it.
 
 ```bash
-read -rs CLIENT_SECRET     # paste the client secret; it is not shown
-kubectl create secret generic meho-company-login -n meho \
-  --from-literal=client_secret="$CLIENT_SECRET"
-unset CLIENT_SECRET
+{
+  printf 'Paste the client secret (not shown): '; IFS= read -rs CLIENT_SECRET; echo
+  if [ -n "$CLIENT_SECRET" ]; then
+    printf '%s' "$CLIENT_SECRET" \
+      | kubectl create secret generic meho-company-login -n meho --from-file=client_secret=/dev/stdin
+  else
+    echo 'No secret was typed. Nothing was made.'
+  fi
+  unset CLIENT_SECRET
+}
 ```
 
 If a private CA signs your Keycloak's certificate, also store the CA
@@ -126,9 +133,7 @@ coreKeycloak:
     groupMap:                         # your group -> MEHO group
       meho-readers: MEHO-Readers
       meho-operators: MEHO-Operators
-      meho-sa-operators: MEHO-SA-Operators
       meho-admins: MEHO-Admins
-      meho-approvers: MEHO-Approvers
     autoRedirect: false               # true later: go straight to your Keycloak
 ```
 
@@ -170,6 +175,56 @@ Your Keycloak's own checks stay in place: its password policy, MFA and
 blocked accounts. They run when MEHO's Keycloak sends the person to
 yours.
 
+**Passkeys.** With a company login, the person signs in at your
+Keycloak, so passkeys (Face ID, Touch ID, a fingerprint or Windows
+Hello) are turned on there, not in MEHO's realm. In your Keycloak 26.4
+or newer, in the realm of your people, set the passkey rows of the
+table in
+[Remember the browser, and passkeys](../keycloak-realm.md#remember-the-browser-and-passkeys):
+**Enable Passkeys** on, and in the **Webauthn Passwordless Policy**
+**User verification requirement** and **Discoverable credential** at
+**Required**. A realm made before Keycloak 26.4 also needs the step that
+skips the one-time code after a passkey (see
+[A realm that already runs](../keycloak-realm.md#a-realm-that-already-runs)).
+Your people then add a passkey on your Keycloak's account page. For a
+company login of another kind (Entra ID, authentik), turn passkeys on in
+that system. When you use your Keycloak in place of MEHO's, set the same
+rows in the realm `meho`.
+
+## 5. Check the approval sign-in (required)
+
+`meho approvals approve` signs in through its own login flow in realm
+`meho`: `meho approval sign-in level`, bound to the client
+`meho-cli-approve`. The flow asks for the password, and for the one-time
+code when the person has set one up. It has no other step. It gives the
+sign-in the approval level `meho-approve` (level 2 of the realm's sign-in
+levels); a sign-in through your company login does not get it. With the
+default `APPROVAL_SIGN_IN_LEVEL=auto`, MEHO requires the level as soon as
+its check of the approval sign-in is `ok`
+([The approval level](../keycloak-realm.md#the-approval-level)). Every install needs this flow and
+its binding.
+
+- **MEHO's built-in Keycloak in front of yours (this page):** the install
+  makes the flow and binds it at every `helm upgrade`. On an older install
+  the install may stop and ask you to give `meho-admin` the role
+  `manage-realm` once
+  ([The bootstrap Job needs `manage-realm`](../upgrades.md#the-bootstrap-job-needs-manage-realm)).
+- **Your Keycloak in place of MEHO's (`coreKeycloak.enabled: false`):**
+  set it up yourself, in one of two ways:
+    - by hand, as
+      [The approval client `meho-cli-approve`](../keycloak-realm.md#the-approval-client-meho-cli-approve)
+      says ("Its own login flow");
+    - with the operation `keycloak.authflow.ensure_approval_flow`
+      ([Add the approval flow to a running realm through MEHO](../keycloak-realm.md#add-the-approval-flow-to-a-running-realm-through-meho)).
+      It waits for approval.
+
+Then check it. `meho doctor` shows the line `approval sign-in`, and
+`GET /api/v1/health` shows `approvals.sign_in.state`. Both must say `ok`.
+`flow_missing`, `not_bound` or `flow_differs` mean the flow or its
+binding is not right; `meho doctor` names the fix. `not_checked` with
+`no_right_to_read_login_flows` means MEHO's Keycloak admin client needs
+the realm-management role `view-realm`.
+
 ## The rules
 
 - **One MEHO group per person.** Put each person in one of your MEHO
@@ -182,9 +237,11 @@ yours.
   Keycloak reads your groups only at that login: a session the person
   already has with MEHO's Keycloak keeps its group until it ends. To
   cut access at once, also end their sessions in MEHO's Keycloak
-  (**Users → the person → Sessions → Sign out**).
-- **MEHO accepts only tokens from its own Keycloak.** A token issued by
-  your Keycloak is refused.
+  (**Users → the person → Sessions → Sign out**), and revoke any session
+  of type **Offline**. An offline login, for example of Claude Code,
+  lasts up to 48 hours without use.
+- **MEHO accepts only tokens from its built-in Keycloak.** A token
+  issued by your Keycloak is refused.
 
 ## Lab test
 
@@ -192,6 +249,7 @@ Use a test person from your Keycloak who is not an admin.
 
 - [ ] `meho login https://<meho-host>` works with the account from your
       Keycloak. `meho status` shows the right tenant and role.
+- [ ] `meho doctor` shows `approval sign-in` as OK.
 - [ ] The web UI (`https://<meho-host>/ui/`) logs in with the same
       account and shows the same role.
 - [ ] Claude (MCP) logs in through the browser and can call a MEHO

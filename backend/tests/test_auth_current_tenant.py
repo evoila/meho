@@ -43,7 +43,7 @@ from meho_backplane.connectors.vault.tenant_scope import (
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Tenant
 from meho_backplane.operations.approval_queue import (
-    SelfApprovalForbiddenError,
+    ApprovalRule,
     _check_self_approval,
 )
 from meho_backplane.settings import get_settings
@@ -146,8 +146,8 @@ async def test_no_list_gives_the_same_operator_as_today() -> None:
         raw_jwt="raw.jwt.token",
         tenant_id=_TENANT_A,
         tenant_role=TenantRole.OPERATOR,
-        approver=True,
     )
+    # MEHO does not read the ``approver`` claim, so the flag stays off.
     operator = _operator(approver=True)
     assert operator == expected
     assert await select_current_tenant(operator, None) == expected
@@ -243,7 +243,7 @@ async def test_several_tenants_allow_unchosen_marks_the_operator() -> None:
     [
         ("lab-a", _TENANT_A, TenantRole.READ_ONLY, False),
         (str(_TENANT_B), _TENANT_B, TenantRole.OPERATOR, False),
-        ("team3", _TENANT_C, TenantRole.READ_ONLY, True),
+        ("team3", _TENANT_C, TenantRole.READ_ONLY, False),
     ],
 )
 async def test_several_tenants_header_for_one_of_them(
@@ -393,14 +393,16 @@ async def test_platform_admin_unknown_tenant_is_refused_and_makes_no_row() -> No
     assert await _tenant_count() == before
 
 
-async def test_platform_admin_cannot_approve_own_change() -> None:
+async def test_platform_admin_approves_own_change_as_an_admin() -> None:
+    """There the person has the ``tenant_admin`` role, and admins may self-approve (#5969)."""
     await _seed_tenant(_TENANT_C, "team3")
     picked = await select_current_tenant(
         _operator(platform_admin=True, meho_tenants=[_ENTRY_A_READERS]), "team3"
     )
+    assert picked.self_approver is False
     request = SimpleNamespace(id=uuid.uuid4(), principal_sub=picked.sub, proposed_effect={})
-    with pytest.raises(SelfApprovalForbiddenError):
-        _check_self_approval(picked, request)  # type: ignore[arg-type]
+    rule = _check_self_approval(picked, request)  # type: ignore[arg-type]
+    assert rule == ApprovalRule.SA_OPERATOR_SELF_APPROVAL
 
 
 async def test_platform_admin_role_is_noted_on_audit_rows() -> None:
@@ -616,7 +618,12 @@ def test_status_without_a_chosen_tenant_lists_tenants_and_roles(
         },
         {"tenant_id": str(_TENANT_B), "name": "lab-b", "tenant_role": "operator", "current": False},
     ]
-    assert body["vault"] == {"reachable": False, "read_ok": False, "detail": "tenant_not_chosen"}
+    assert body["vault"] == {
+        "reachable": False,
+        "read_ok": False,
+        "checked": False,
+        "detail": "tenant_not_chosen",
+    }
     assert body["pairings"] == []
     assert seeded == []
 

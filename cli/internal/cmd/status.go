@@ -44,6 +44,7 @@ func newStatusCmd() *cobra.Command {
 		jsonOut           bool
 		backplaneOverride string
 		watch             bool
+		firstStart        bool
 		opClass           string
 		principal         string
 		target            string
@@ -65,6 +66,13 @@ func newStatusCmd() *cobra.Command {
 			"is not allowed. status then shows the identity, the tenants and " +
 			"the database state from /api/v1/health/live, and says that the " +
 			"other checks need the operator role.\n\n" +
+			"With --first-start the command reads /api/v1/first-start with " +
+			"the login stored by `meho login` (a tenant admin or a platform " +
+			"admin) and " +
+			"prints one line per check: the DNS name, the certificate, the " +
+			"clock, the network and the reachability of the systems of the " +
+			"current tenant (of all tenants for a platform admin). A red " +
+			"line says what to fix. Exit code 6 when any line is red.\n\n" +
 			"With --watch the command subscribes to /api/v1/feed and streams " +
 			"one rendered line per broadcast event until the operator hits " +
 			"Ctrl-C. Filters (--op-class, --principal, --target) forward to " +
@@ -93,6 +101,13 @@ func newStatusCmd() *cobra.Command {
 			if err != nil {
 				return output.RenderError(cmd.ErrOrStderr(), output.AuthExpired(err.Error()), jsonOut)
 			}
+			if firstStart {
+				if watch {
+					return output.RenderError(cmd.ErrOrStderr(),
+						output.Usage("--first-start and --watch cannot be used together"), jsonOut)
+				}
+				return runFirstStart(cmd, backplaneURL, jsonOut)
+			}
 			if watch {
 				return runWatch(cmd.Context(), watchOptions{
 					BackplaneURL: backplaneURL,
@@ -114,6 +129,8 @@ func newStatusCmd() *cobra.Command {
 		"backplane URL to query (defaults to the URL recorded by the most recent `meho login`)")
 	cmd.Flags().BoolVarP(&watch, "watch", "w", false,
 		"stream a live SSE feed of broadcast events (one line per event; Ctrl-C to exit)")
+	cmd.Flags().BoolVar(&firstStart, "first-start", false,
+		"show the first-start checks (DNS name, certificate, clock, network, reachability of the systems) as a red/green list; needs a login as a tenant admin or a platform admin")
 	cmd.Flags().StringVar(&opClass, "op-class", "",
 		"filter --watch events by op_class (read, write, credential_read, audit_query)")
 	cmd.Flags().StringVar(&principal, "principal", "",
@@ -185,6 +202,7 @@ func runOneShot(cmd *cobra.Command, backplaneURL string, jsonOut bool) error {
 	if jsonOut {
 		return output.PrintJSON(cmd.OutOrStdout(), resp.JSON200)
 	}
+	printProfile(cmd.OutOrStdout(), cmd)
 	return output.PrintHealth(cmd.OutOrStdout(), resp.JSON200)
 }
 
@@ -211,6 +229,7 @@ func runLiveness(cmd *cobra.Command, client *api.AuthedClient, backplaneURL stri
 	if jsonOut {
 		return output.PrintJSON(cmd.OutOrStdout(), live.JSON200)
 	}
+	printProfile(cmd.OutOrStdout(), cmd)
 	return output.PrintLiveness(cmd.OutOrStdout(), live.JSON200)
 }
 

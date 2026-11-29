@@ -48,8 +48,8 @@ See `docs/codebase/audit_query.md` § *Loose rows: the standing check*.
 - `meho_backplane.db.models.Sensor` — the ORM row. 30 columns: identity
   (`connector_id` + `op_id`), `params`/`target`, `assertion` (JSON), the
   cadence union, `severity`/`for_seconds`, the confirmation knobs
-  `retry_times`/`retry_backoff_seconds` (#2799, create-only like every
-  other sensor knob), the latest-result projection (including the
+  `retry_times`/`retry_backoff_seconds` (#2799, set at create; the edit
+  path does not change them), the latest-result projection (including the
   soft-state window `pending_state`/`pending_count`), and
   `status`/`status_reason`. `pending_state`'s CHECK admits `CheckState`
   minus `skip` (`skip` is a rollup-side derivation, never an evaluation
@@ -79,7 +79,7 @@ See `docs/codebase/audit_query.md` § *Loose rows: the standing check*.
   `list_results` (the trend query) + the guard exceptions
   (`SensorIdentitySubForbiddenError`, `SensorOperationNotFoundError`,
   `SensorRequiresSafeOperationError`, `SensorNameConflictError`,
-  `SensorResultsCursorError`), each carrying an `error_code` the transports
+  `SensorConnectorMismatchError`, `SensorResultsCursorError`), each carrying an `error_code` the transports
   surface verbatim.
 - `meho_backplane.checks.evidence_retention` — the lifespan-owned retention
   prune sweeper for `sensor_results` (#2756).
@@ -90,7 +90,14 @@ See `docs/codebase/audit_query.md` § *Loose rows: the standing check*.
 
 1. The wire schema validates the cadence union (`interval_seconds`
    5..86400 XOR `cron_expr` + timezone), parses the `assertion` into
-   `AssertionSpec`, and caps its serialized size (≤ 8 KiB).
+   `AssertionSpec`, and caps its serialized size (≤ 8 KiB). It also
+   refuses `reveal_secret` in `params` (`SensorParams` in
+   `checks/schemas.py`; the edit body and the dashboard file use the same
+   type). A Sensor runs with no person at the call and stores what it
+   reads where operators, agents and service logins see it, so it always
+   reads the default view, with secret values hidden. The runner takes the
+   flag off the params of a stored row before each run, and
+   `meho dashboard export` leaves it out of the file.
 2. **Identity-attribution guard (#2699)**: `identity_sub` is the `sub` the
    runner dispatches — and audit-attributes (`AuditLog.operator_sub` /
    broadcast `principal_sub`) — every evaluation under. The service accepts
@@ -107,15 +114,15 @@ See `docs/codebase/audit_query.md` § *Loose rows: the standing check*.
    connector row when it has one, otherwise the built-in row). No descriptor ⇒ 422 `sensor_operation_not_found`.
 4. **Safe-only guard**: `descriptor.safety_level != "safe"` ⇒ 422
    `sensor_requires_safe_operation`. This is the create-time half of a
-   two-point enforcement. The dispatch-time policy gate
-   (`operations/dispatcher.dispatch`) does **not** re-consult
-   `safety_level` for the runner's synthetic `USER` operator (it parks
-   only the `destructive` / `requires_approval` tiers), so the runner
-   itself re-asserts the safe floor at dispatch (#303, `checks/runner.py`
-   `_run_evaluation`, "Dispatch identity"): a descriptor re-ingested
-   above `safe` after create records `unknown`
-   (`reason: op_not_safe_at_dispatch`) instead of auto-executing on
-   schedule. A `safe` operation that its connector marks as a safe write
+   two-point enforcement. The runner dispatches as a synthetic `USER`
+   operator with no web session, so the policy gate
+   (`operations/_validate.policy_gate`) follows the token rule: only a
+   `safe` op runs at once, anything else would wait for approval. The
+   runner does not leave it to that gate. It checks the safe floor
+   itself before it dispatches (`checks/runner.py` `_safe_tier_floor`,
+   "Dispatch identity"): a descriptor re-ingested above `safe` after
+   create records `unknown` (`reason: op_not_safe_at_dispatch`) and the
+   op does not run. A `safe` operation that its connector marks as a safe write
    (`declare_safe_writes` / `is_safe_write` in `meho_backplane.op_classes`, for example the
    GitHub ticket writes, which need no approval) is refused the same way:
    422 `sensor_requires_safe_operation` at create
@@ -130,7 +137,21 @@ See `docs/codebase/audit_query.md` § *Loose rows: the standing check*.
    `ingest_safety_class_changed` warning per change, so the operator
    knows which sensors to re-audit (see
    `docs/codebase/spec-ingestion.md`, `IngestionResult`).
-5. `create_sensor` inserts the row, materialising `next_fire_at`
+   A `safe` read whose call waits for a person on every call
+   (`call_always_waits` in `meho_backplane.op_classes`, for example a
+   `proxmox.api.get` of a file inside a guest) is refused too: 422
+   `sensor_requires_safe_operation` at create and edit
+   (`SensorRequiresNoPersonError`) and `unknown`
+   (`reason: op_waits_for_person`) at dispatch, so a tick never adds an
+   approval request.
+5. **Connector fit check (#5858)**: when the body names a target, the
+   service looks it up in the Sensor's tenant and checks the connector
+   against the target's product and version (see **Connector fit** below).
+   A connector that does not fit ⇒ 422 `sensor_connector_mismatch` (the
+   validation-error list shape, `msg` is the plain warning), unless the
+   body sets `force: true`. A target that is not found does not block the
+   create; the runner reports it, as before.
+6. `create_sensor` inserts the row, materialising `next_fire_at`
    (`now + interval_seconds` for interval; `next_fire_after(cron_expr, …)`
    for cron) so #2505's claim query (`status='active' AND next_fire_at <= now`)
    is uniform across kinds. A duplicate `(tenant_id, name)` ⇒ 409
@@ -154,10 +175,17 @@ accepted call, and commits `last_state`/`state_since` through the
   `ok` is confirmed too — deliberately unlike Nagios' immediate hard
   recovery, because the observed flap's second nuisance mail was a
   flapping all-clear); `unknown` participates like any state.
+- A new Sensor starts as `unknown` with no `state_since`. When its first
+  result is `unknown` too, the state does not change, but `state_since` is
+  set to the Sensor's `created_at`: the `unknown` has held since then. So
+  a Sensor that has a `state_since` always has a confirmed state. A
+  `for_seconds` hold also counts from `created_at`. Such a Sensor alerts
+  as `degraded` once `created_at` plus `for_seconds` has passed, so an
+  old Sensor alerts at once and is not held again after an upgrade.
 
-The gate lives in the repository function — not the runner task — so
-runner-local and satellite-gateway batch-posted results are confirmed
-identically. Returns `True` iff the *committed* state changed. A
+The gate lives in the repository function — not the runner task. Only
+the central check loop calls it today; results from a remote runner are
+stored apart and are not counted (not built yet). Returns `True` iff the *committed* state changed. A
 monotonicity guard ignores a result whose `evaluated_at` is not strictly
 newer than the row's last (a stale / reordered / duplicate persist),
 leaving the projection untouched. Downstream, `state_since` marks the
@@ -180,6 +208,65 @@ transaction** as the projection update, gated on retention being enabled —
 history and projection can never diverge. The row records the *observed*
 outcome of each evaluation (committed, soft/pending, or re-confirmed), so a
 flapping reading that never commits still lands in history.
+
+### A check that runs at a site (`runner_name`)
+
+`sensor.runner_name` (nullable) names a runner of the same tenant. A Sensor
+with a `runner_name` runs on that runner, never in the central check loop
+while `RUNNER_CHECKS_ENABLED` is on (`claim_due_sensors` then leaves it out;
+with the switch off the central loop runs it). Create accepts `runner_name` only when
+`RUNNER_CHECKS_ENABLED` is on and the runner exists, is not revoked and
+belongs to the tenant, and the op is one the runner can run unattended
+(`checks/runner_binding.py`, 422 `sensor_runner_checks_disabled`,
+`sensor_runner_unknown` or `sensor_runner_op_unsupported`). An edit, and a
+Dashboard file import, of a bound Sensor refuse such an op too. The REST
+body field is not nullable in the schema, so a typed client leaves it out
+when unset. `meho sensor create --runner` and the MCP tool (input shown only
+while the switch is on) set it. The runner's
+results set the state through `record_sensor_result`, the same write path as
+the central loop: see `docs/codebase/satellite-runner.md`, "Checks that run
+at a site". The dashboard member view carries `runner_name`, and the console
+row says "runs at: runner <name>". Every answer (REST, MCP, CLI JSON, the
+dashboard member view) leaves `runner_name` out unless it is set and the
+switch is on, so with the switch off the answers keep their old shape and
+the console names no runner.
+
+### Connector fit (#5858)
+
+`checks/connector_fit.py` answers one question: does the Sensor's
+connector work with its target's product and version? The answer is
+`SensorRead.connector_fit` (`SensorConnectorFit`: `target_product`,
+`target_version`, `warning`, `matching_connector_id`). It is not a column.
+`SensorAdminService.list_` and `create` fill it on every read, so a new
+probe that changes the target's version shows in the next list.
+
+- The target version is `resolve_target_version` (the probed version, else
+  the version an operator set), the same value the dispatcher reads.
+- The match is `connectors.resolver.connector_serves_target`: the
+  resolver's own candidate filter (product equal, version inside the
+  connector's `supported_version_range`). No second version check exists.
+- The connector also fits when the resolver picks a subclass of its class
+  for the target. The subclass runs the same operations, as the dispatcher
+  does (for example a Sensor on `vault-1.x` and an OpenBao 2.x target,
+  served by `OpenBaoConnector`).
+- The connector named in the warning is the one `resolve_connector_or_label`
+  picks for the target, when it is another connector. The resolver returns
+  a class, and a class can also be registered as a fallback that accepts
+  every version. So the id built from the class is checked with
+  `connector_serves_target` first. When it does not fit, the warning says
+  no connector fits.
+- No warning when MEHO cannot tell: no target, a target not found, no
+  product, an unknown version, or a `connector_id` with no registered
+  class.
+
+Targets are looked up once per name, in the Sensor's tenant, with
+`targets.resolver.resolve_target` (name, then alias). The lookup runs
+inside `structlog.contextvars.bound_contextvars`, so it does not leave a
+`target_id` on the audit row of the list call.
+
+Surfaces: the `connector_fit` field on REST and MCP, the `CONNECTOR` and
+`TARGET` columns plus a warning line in `meho sensor list`, and the
+`Target` column plus a warning under the operation on `/ui/sensors`.
 
 ### The rule runs over the full result (#4117)
 
@@ -250,6 +337,14 @@ evidence dict every surface already renders — the latest-result projection, th
 per-tick `sensor_results` rows, the sensor detail view, notification mails
 (clipped), and the investigator briefing — so no consumer needed a change.
 
+### Changes as events (#6180)
+
+With `CHECKS_AGENT_EVENTS` on, `_persist_outcome` writes one
+`check.sensor.changed` event in the same transaction as `last_state` when the
+confirmed state changed. A reading held by the re-check window writes none.
+With the switch off nothing is written. Payload: `docs/codebase/events.md`,
+"Check events".
+
 ### Per-tick evidence history (#2756)
 
 `meho_backplane.db.models.SensorResult` (`sensor_results` table, migration
@@ -303,10 +398,212 @@ Surfaces: REST (`api/v1/sensors.py`, registered in `main.py`), MCP
 (`mcp/tools/sensors.py`, auto-loaded), Go CLI (`cli/internal/cmd/sensor/`).
 Each surface carries the four verbs — `list` / `create` / `delete` plus the
 `results` trend query (#2756): `GET /api/v1/sensors/{id}/results`, the
-`meho_sensor_results` MCP tool, and `meho sensor results <id>`. There is
-**no** update / pause / resume path — `status` is server-initialized to
-`active` at create (clients cannot supply it; a body carrying `status` is a
-422) and transitions to `paused` only via #2505's runner parking.
+`meho_sensor_results` MCP tool, and `meho sensor results <id>`. REST and
+the CLI also carry **edit** (`PATCH /api/v1/sensors/{id}`,
+`meho sensor edit <id>`; see **Edit** below). **Pause and resume** are on
+all three surfaces (see **Pause and resume** below). A client cannot supply
+`status` at create (a body carrying it is a 422).
+
+**Pause and resume** (`PATCH /api/v1/sensors/{id}` with `{"status":
+"paused"}` or `{"status": "active"}`, `meho sensor pause <id>` /
+`meho sensor resume <id>`, MCP `meho_sensor_pause` / `meho_sensor_resume`,
+all `tenant_admin`; code in `checks/sensor_pause.py`). A paused Sensor is
+not claimed by the runner, so it makes no call to its target. The row, its
+`sensor_results` history and its Dashboard memberships stay.
+
+- `status` is sent alone. Mixed with other fields, it is a 422.
+- Pause sets `status_reason='paused_by_operator'`. Resume sets
+  `status='active'`, clears the reason, sets `auth_failure_count` to 0 and
+  makes the Sensor due at once.
+- Both are safe to send twice: a Sensor already in the asked status is not
+  written again.
+- The audit row (`op_id=sensor.edit` for REST, `sensor.pause` /
+  `sensor.resume` for MCP) carries the status before and after.
+- An edit that does not name `status` keeps a paused Sensor paused. Only a
+  Sensor the runner parked for a broken cadence (`invalid_cadence:*`)
+  becomes `active` again. A Dashboard file import that changes the Sensor
+  follows the same rule.
+
+**Run once now** (`POST /api/v1/sensors/{id}/run`, `meho sensor run <id>`,
+`tenant_admin`, op id `sensor.run`; code in `checks/sensor_run.py`). The
+route does not run the operation. It calls `accelerate_sensor_next_fire`
+with `not_later_than=now`, so the runner claims the Sensor at its next tick
+and runs it as on its schedule. It answers 202 with the Sensor id and its
+`next_fire_at`. A paused Sensor is 409 `sensor_paused`; an unknown id or
+the id of another tenant is 404. A Sensor that is already due keeps its due
+time, so the call is safe to send twice. There is no MCP tool for it.
+
+**Pause after refused logins** (`checks/auth_park.py`). When the credential
+of a target is no longer valid, every run starts a new login that fails.
+So the runner counts
+the runs in a row where the dispatcher answered `connector_auth_failed`
+(the run's evidence then carries `error_code`). The count is the column
+`sensor.auth_failure_count` (migration `0164`). It reaches
+`SENSOR_AUTH_FAILURE_PARK_THRESHOLD` (default 3): the runner sets
+`status='paused'` with `status_reason='auth_failed:ConnectorAuthError'` and
+stops calling the target. Only a run whose call to the target succeeded
+sets the count back to 0; a timeout or another failed call leaves it as it
+is. The count,
+the pause and the result commit in one transaction. After the commit, the
+runner mails a warning (reason `target_credential_stale`,
+`checks/park_notify.py`) to the `notify_email` of every Dashboard that holds
+the Sensor. The mail uses the checks mail path: the recipient allowlist, the
+`last_mail_*` columns of the Dashboard and the alert-mail audit row (see
+`checks-notifications.md`). It does not depend on `CHECKS_AGENT_EVENTS`.
+With `CHECKS_AGENT_EVENTS` on, the pause also writes a `check.sensor.parked`
+event (same reason, `checks/events.py`) that an event trigger can match. A
+resume re-arms the Sensor: if the credential is still stale, it is paused
+again after the same number of refused logins.
+
+A claimed evaluation can wait for a free slot (at most 16 run at once). Right
+before it calls the target, it reads the Sensor's status again. A Sensor that
+was paused or deleted in the meantime is not run, and no result is written
+(log event `sensor_evaluation_skipped_not_active`).
+
+**Edit** (`PATCH /api/v1/sensors/{id}` → `checks/sensor_edit.edit_sensor`)
+changes a Sensor in place, so its id, its `sensor_results` history and its
+Dashboard memberships stay:
+
+1. The body (`SensorUpdate`, `extra="forbid"`) can change `name`,
+   `connector_id`, `op_id`, `params`, `assertion`, the cadence
+   (`cadence_kind`, `interval_seconds`, `cron_expr`, `timezone`) and
+   `severity`. A field left out or sent as `null` keeps its value; an
+   empty body is a 422. Sending `cadence_kind` clears the field of the
+   other kind.
+2. In one transaction: the shared connector-usage lock, then the row with
+   `SELECT ... FOR UPDATE`, so two edits cannot overwrite each other.
+3. The row merged with the body must be a valid `SensorCreate` (else 422
+   `sensor_edit_invalid`), and its operation must exist and be a safe read
+   — the same checks as create (422 `sensor_operation_not_found` /
+   `sensor_requires_safe_operation`). A taken name is 409.
+4. When a value really changes: the row is updated, `next_fire_at` is set
+   to now (the runner checks it on its next tick), the soft-state window
+   (`pending_state` / `pending_count`) is cleared because it was measured
+   with the old settings, and a Sensor the runner had parked is `active`
+   again (its new cadence passed the create check). `last_state` stays
+   until that run. When nothing changes, the row is not written.
+5. The route binds `audit_before` / `audit_after` with only the changed
+   fields, after `scrub_secret_fields` hides secret-named values, so the
+   audit row of the request (`op_id=sensor.edit`) carries the old and new
+   values.
+
+`identity_sub`, `target`, `for_seconds` and the retry knobs are not
+editable. When an edit changes `connector_id`, `op_id`, `params` or
+`assertion`, and `identity_sub` is another person (not the editor, not
+`__sensor__`), MEHO sets `identity_sub` to `__sensor__` and adds the change
+to `before` / `after`. So a Sensor never runs as a person who did not choose
+its operation. The rule is one function,
+`checks/sensor_edit.identity_after_change`; the Dashboard file import uses it
+too (see "Export and import as a file").
+
+A Dashboard has the same edit (`PATCH /api/v1/checks/dashboards/{id}` →
+`checks/dashboard_edit.edit_dashboard`, `meho dashboard edit <id>`):
+`add_sensor_ids` / `remove_sensor_ids`, `name`, `notify_email` (an empty
+string turns mail off) and `notify_min_state`. The id stays. Adding a
+member that is already there, or removing one that is not, changes
+nothing, so the same edit is safe to send twice. An added Sensor that is
+not in the tenant is 422 `sensor_not_found`; more than 200 members is 422
+`dashboard_edit_invalid`. The audit row (`op_id=dashboard.edit`) carries
+`before` / `after`, with `sensor_ids` as sorted lists when the members
+change.
+
+### Acknowledged findings (#4128)
+
+A person can acknowledge a Sensor that is not green: until when, why
+and who. Code: `checks/acknowledgement.py`, table
+`sensor_acknowledgements` (migration `0144`), model
+`SensorAcknowledgement`.
+
+- **Create.** `POST /api/v1/sensors/{id}/acknowledgement`
+  (`api/v1/sensor_acknowledgements.py`), `meho sensor ack`. Body
+  `SensorAcknowledgementCreate`: `expires_at` (required, with a time
+  zone), `reason` (`accepted_risk` / `fix_planned` / `false_alarm`),
+  `note` (1..500 characters). Gate `require_approvals_access` (role
+  `operator` or higher, or the `approver` flag, which MEHO keeps in the
+  code and no role gives today) and `require_human_principal`: agent,
+  service and runner tokens get 403, also with the `approver` flag.
+  No MCP tool. Refusals: no or naive `expires_at` (422 at the body), an
+  end time in the past or more than 90 days away (422
+  `sensor_ack_invalid_end_time`), a green or never-checked Sensor (422
+  `sensor_ack_not_failing`), an active acknowledgement already there
+  (409 `sensor_ack_already_open`; a partial unique index on
+  `sensor_id WHERE ended_at IS NULL` also stops a race), another
+  tenant (404). The request's audit row (`op_id=sensor.acknowledge`)
+  carries the new row under `after`.
+- **Active** means `ended_at IS NULL` and `expires_at` in the future. Every
+  reader checks the time itself, so an acknowledgement stops counting at
+  its end time.
+- **End.** `settle_acknowledgement` runs inside `record_sensor_result`,
+  after the confirmation gate, in the same transaction. Past its end time
+  it ends as `expired` (`ended_at = expires_at`); when the committed state
+  ranks worse than `acked_state` (`ok`/`skip` < `unknown`/`degraded` <
+  `critical`) it ends as `state_worse`. Each end adds an `INTERNAL` audit
+  row (`operator_sub=system:checks-acknowledgement`, path
+  `sensor.acknowledgement.expire` or `sensor.acknowledgement.end`) to the
+  same transaction. So the expiry row is written at the Sensor's next
+  result after the end time, not at the end time itself; a paused Sensor
+  gets it only when it runs again. `record_sensor_result` returns a
+  `RecordedResult` that says how the acknowledgement ended; the runner
+  passes an `expired` end to `investigate_on_transition`, which mails
+  that the acknowledgement ended when the Sensor still fails
+  (`checks-notifications.md`).
+- **Effects.** The advisory (`checks-advisory.md`) says `acknowledged`
+  for a Dashboard whose every non-green member is acknowledged, and its
+  warning comes back at once when the acknowledgement ends. The
+  warning mail (`checks-notifications.md`) is skipped when every Sensor
+  it is about is acknowledged, and comes back as an "acknowledgement
+  ended" mail when the time is up and the Sensor still fails. The Dashboard detail
+  (`DashboardMemberView.acknowledgement`, REST and `/ui/checks/{id}`)
+  shows who, until when and why next to the real states. The rollup, the
+  states and the investigator do not change.
+
+### Export and import as a file
+
+A Dashboard and its Sensors can move to another site as one JSON file
+(`checks/dashboard_file.py`, `checks/dashboard_file_schemas.py`, routes in
+`api/v1/checks_dashboard_files.py`).
+
+- **Export** (`GET /api/v1/checks/dashboard-files/export?name=<name>`,
+  `meho dashboard export <name> [--output <file>]`, role `operator`): the
+  file (`format: meho-dashboard/1`) holds the Dashboard's description,
+  `notify_min_state` and `investigator_prompt`, and for each member Sensor
+  the fields of a create: operation, params, rule, cadence, severity,
+  `for_seconds` and the retry settings. It holds no ids, no state and no
+  mail address. Each Sensor's target is a placeholder: its target name at
+  this site. Other keys of a stored target are left out.
+- **Import** (`POST /api/v1/checks/dashboard-files/import`,
+  `meho dashboard import <file> --map-target <placeholder>=<target>`, role
+  `tenant_admin`): MEHO checks the whole file first and refuses it, with
+  422 and one entry per problem, when a placeholder has no entry in
+  `target_map` (`dashboard_import_unmapped_target`), a mapped target is not
+  found (`dashboard_import_target_not_found`), an operation is not found or
+  is not a safe read (`dashboard_import_unknown_operation` /
+  `dashboard_import_unsafe_operation`), or a connector does not fit its
+  target (`dashboard_import_connector_mismatch`, unless `force`). Nothing is
+  written then.
+- Then, in one transaction with the shared connector-usage lock, Sensors and
+  the Dashboard are matched by name in the tenant. A missing one is created,
+  a different one is updated (like an edit: due at once, the soft-state
+  window cleared; a Sensor paused by an operator or after refused logins
+  stays paused, only one paused for a broken cadence becomes `active`), an
+  equal one is not written. An update that changes the Sensor's
+  `connector_id`, `op_id`, `target`, `params` or `assertion` follows the
+  identity rule of an edit: when the Sensor runs as another person (not the
+  importer, not `__sensor__`), its `identity_sub` becomes `__sensor__`. The
+  Sensor's entry in the result then has `identity_sub_before` and
+  `identity_sub_after`. The Dashboard's members
+  become the Sensors of the file; a member that is not in the file leaves
+  the Dashboard but is not deleted. The Dashboard's mail address stays. So
+  the same file imported twice changes nothing the second time
+  (`changed: false`). A name taken by a parallel write is 409
+  `dashboard_import_conflict`; running the import again is safe.
+- `dry_run` answers with the same result (what would be created, updated or
+  left) and writes nothing; the request counts as a preview for the audit.
+- The audit row (`op_id=dashboard.import`) carries the Dashboard name and
+  id, `dry_run`, the `target_map` and what happened to each Sensor and to
+  the members, and under `identity_sub` the before and after value of each
+  Sensor whose identity the import set to `__sensor__`. It carries no
+  params.
 
 ## Dependencies
 
@@ -338,6 +635,17 @@ Each surface carries the four verbs — `list` / `create` / `delete` plus the
   `unknown` forever. That is the expected shape on a Vault deploy; on a
   `credentialBackend=gsm` deploy using per-operator WIF it is the failure
   mode `checkRunner.*` exists to fix (see `docs/deploying.md` § GSM).
+- **A Sensor with no login on an SSH `about` read says "no login".** With
+  no check-runner login, the call has no token and cannot read the
+  target's secret. The `about` read of each SSH connector (`linux`,
+  `bind9`, `hyperv`, `msad`, `pfsense`, `rke2`, `windows_dns`, `winsrv`,
+  `wsfc`) then fails with `ConnectorLoginRequiredError`, and the Sensor
+  reads `unknown` / `reason: dispatch_not_ok` with
+  `dispatch_error: connector_error: ConnectorLoginRequiredError`. A real
+  network failure or a failed sign-in is still
+  `ConnectorUnreachableError`. The probe route is unchanged: it answers
+  `reachable=false` either way. The fix for the Sensor is to give the
+  check runner a login (see above).
 - **A connector that refuses to execute must fail the dispatch, not
   return a reading.** The runner synthesizes only `unknown`, so a
   connector that answers `status="ok"` with a plausible-looking payload
@@ -357,12 +665,21 @@ Each surface carries the four verbs — `list` / `create` / `delete` plus the
   itself. See
   `docs/codebase/connectors-net-diagnostics.md` § *Refusal is a dispatch
   error, not a reading*.
+- **An evaluation that is already running when an edit commits** still
+  records its result, measured with the old settings. The run the edit
+  makes due is not lost: the runner leaves a row due while its previous
+  evaluation is running (it does not advance `next_fire_at`), so the new
+  settings run on the first tick after that evaluation ends.
 - The safe-only guard's descriptor read and the insert are in separate
   sessions (a TOCTOU window); acceptable because the runner re-asserts the
-  safe-tier floor at dispatch (#303), so a race that lands a non-safe
+  safe-tier floor at dispatch, so a race that lands a non-safe
   descriptor records `unknown` rather than executing.
-- **The `identity_sub` ownership guard (#2699) is create-time only.** There
-  is no update route, so it covers every new row, but any `sensor` row
+- **The `identity_sub` ownership guard (#2699) is create-time only.** No
+  route sets `identity_sub` to a person: a create takes only `__sensor__`
+  or the creator, a Dashboard file import creates with `__sensor__`, and
+  an edit or an import that changes what a Sensor runs sets another
+  person's identity to `__sensor__` (`identity_after_change`). So it covers
+  every new row and every changed row, but any `sensor` row
   persisted *before* the guard landed with a spoofed `identity_sub` keeps
   dispatching (and audit-attributing) under it — no data migration
   normalises historical rows. Deployments that ran the pre-guard build

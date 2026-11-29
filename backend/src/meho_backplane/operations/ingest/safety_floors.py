@@ -5,11 +5,17 @@
 
 Four sources raise the parsed safety of an ingested operation:
 
-* a connector-owned floor, registered in code by the connector module;
+* a connector-owned floor, registered in code by the connector module. It
+  sees the full answer schema of the operation, with the shared schemas it
+  uses, and it may set the op class of the operation (``op_class``), to
+  ``credential_read`` or ``write`` only. MEHO stores the class on the row,
+  so every process applies it;
 * the per-spec ``safety_overlay`` declared on the catalog row; and
 * the op class of the operation: a read whose answer holds credentials
-  (``credential_read``, see :mod:`meho_backplane.op_classes`) is at least
-  ``caution`` and waits for a person's approval; and
+  (``credential_read``, see :mod:`meho_backplane.operations.credential_read`)
+  is at least ``caution`` and waits for a person's approval, and an
+  operation that writes or makes a credential (``credential_write``,
+  ``credential_mint``) waits for a person's approval; and
 * the caller-address marker: an operation with a parameter that holds an
   address MEHO connects to (``x-meho-caller-address: true``, see
   :mod:`meho_backplane.operations.caller_address`) is at least ``caution``
@@ -25,19 +31,38 @@ catalog row and no overlay list: a marker on the operation is enough.
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Final
 
-from meho_backplane.broadcast.events import classify_op
+from meho_backplane.broadcast.events import resolve_op_class
+from meho_backplane.op_classes import CREDENTIAL_CHANGE_OP_CLASSES
 from meho_backplane.operations.caller_address import (
     has_caller_address,
     raise_for_caller_address,
 )
+from meho_backplane.operations.credential_read import (
+    has_credential_read_floor,
+    raise_for_credential_read,
+)
 from meho_backplane.operations.ingest.catalog import safety_overlay_for
+from meho_backplane.operations.ingest.exceptions import InvalidOpClassError
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto, SafetyLevel
+from meho_backplane.operations.switch_registration import check_switch_names
 
-__all__ = ["apply_safety_floor", "has_safety_floor", "register_ingest_safety_floor"]
+__all__ = [
+    "FLOOR_OP_CLASSES",
+    "apply_safety_floor",
+    "has_safety_floor",
+    "register_ingest_safety_floor",
+]
 
 IngestSafetyFloor = Callable[[str, EndpointDescriptorProto], EndpointDescriptorProto]
 _FLOORS: dict[tuple[str, str], IngestSafetyFloor] = {}
+
+#: The classes a connector floor may set. MEHO has a rule for each of them
+#: on every call that reads the stored class. ``credential_mint`` and
+#: ``credential_write`` are not allowed yet: some places still read the
+#: class from the op id only (``docs/codebase/spec-ingestion.md``).
+FLOOR_OP_CLASSES: Final[frozenset[str]] = frozenset({"credential_read", "write"})
 
 _SAFETY_RANK: dict[SafetyLevel, int] = {"safe": 0, "caution": 1, "dangerous": 2, "destructive": 3}
 
@@ -80,12 +105,32 @@ def _apply_credential_read_floor(proto: EndpointDescriptorProto) -> EndpointDesc
     otherwise, so :func:`has_safety_floor` sees every credential read as
     governed.
     """
-    if classify_op(proto.op_id) != "credential_read":
+    if not has_credential_read_floor(proto.op_id, stored_op_class=proto.op_class):
         return proto
-    safety_level = proto.safety_level
-    if _SAFETY_RANK[safety_level] < _SAFETY_RANK["caution"]:
-        safety_level = "caution"
-    return proto.model_copy(update={"safety_level": safety_level, "requires_approval": True})
+    safety_level, requires_approval = raise_for_credential_read(
+        proto.op_id,
+        stored_op_class=proto.op_class,
+        safety_level=proto.safety_level,
+        requires_approval=proto.requires_approval,
+    )
+    return proto.model_copy(
+        update={"safety_level": safety_level, "requires_approval": requires_approval}
+    )
+
+
+_CREDENTIAL_CHANGE_CLASSES: Final[frozenset[str]] = CREDENTIAL_CHANGE_OP_CLASSES
+
+
+def _apply_credential_change_floor(proto: EndpointDescriptorProto) -> EndpointDescriptorProto:
+    """Turn approval on for an operation that writes or makes a credential.
+
+    Returns *proto* itself when the op is not such an operation, and a copy
+    otherwise, so :func:`has_safety_floor` sees every such operation as
+    governed. The risk level stays as it is.
+    """
+    if resolve_op_class(proto.op_id, proto.op_class) not in _CREDENTIAL_CHANGE_CLASSES:
+        return proto
+    return proto.model_copy(update={"requires_approval": True})
 
 
 def _apply_caller_address_floor(proto: EndpointDescriptorProto) -> EndpointDescriptorProto:
@@ -106,10 +151,20 @@ def _apply_caller_address_floor(proto: EndpointDescriptorProto) -> EndpointDescr
     )
 
 
+def _check_op_class(proto: EndpointDescriptorProto) -> None:
+    """Refuse an op class that a connector floor set and that is not allowed."""
+    if proto.op_class is not None and proto.op_class not in FLOOR_OP_CLASSES:
+        raise InvalidOpClassError(
+            f"operation {proto.op_id!r}: a safety floor set the op class "
+            f"{proto.op_class!r}, which is not allowed. Allowed classes: "
+            f"{', '.join(sorted(FLOOR_OP_CLASSES))}."
+        )
+
+
 def has_safety_floor(
     *, product: str, version: str, impl_id: str, proto: EndpointDescriptorProto
 ) -> bool:
-    """Return whether any of the four floors governs *proto*."""
+    """Return whether any of the five floors governs *proto*."""
     applied = apply_safety_floor(product=product, version=version, impl_id=impl_id, proto=proto)
     return applied is not proto
 
@@ -117,8 +172,12 @@ def has_safety_floor(
 def apply_safety_floor(
     *, product: str, version: str, impl_id: str, proto: EndpointDescriptorProto
 ) -> EndpointDescriptorProto:
-    """Apply the connector floor, the catalog overlay, then the two marker floors, to *proto*."""
+    """Apply the connector floor, the catalog overlay, then the three marker floors, to *proto*."""
+    check_switch_names(proto.parameter_schema, op_id=proto.op_id)
     floor = _FLOORS.get((product, impl_id))
     floored = floor(version, proto) if floor is not None else proto
+    _check_op_class(floored)
     overlaid = _apply_catalog_overlay(product=product, version=version, proto=floored)
-    return _apply_caller_address_floor(_apply_credential_read_floor(overlaid))
+    return _apply_caller_address_floor(
+        _apply_credential_change_floor(_apply_credential_read_floor(overlaid))
+    )

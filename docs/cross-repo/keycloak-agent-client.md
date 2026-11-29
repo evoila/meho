@@ -30,6 +30,13 @@ the operator follows.
 Without these settings every `register` and `revoke` call returns
 **`503 keycloak_admin_not_configured`**.
 
+**Built-in Keycloak.** With the built-in Keycloak
+(`coreKeycloak.enabled: true`, the chart default since 0.45.0), Steps 1–3
+are done for you. The realm file has the `meho-admin` client, the install
+makes its secret (`<release>-core-keycloak-admin`), and the chart sets the
+three `KEYCLOAK_ADMIN_*` env vars to it. Start at Step 4. Steps 1–3 are
+for a Keycloak you bring yourself.
+
 ## Concepts
 
 ### Agent principal
@@ -92,8 +99,8 @@ provisioned set:
 - Keycloak admin access to the realm where MEHO agents authenticate.
 - A Keycloak **confidential client** (e.g. `meho-admin`) in that realm
   with `serviceAccountsEnabled=true`. Its service account must hold the
-  Keycloak built-in role `manage-clients` in the target realm (see
-  Step 2 below).
+  Keycloak built-in roles `manage-clients` and `manage-users` in the
+  target realm (see Step 2 below).
 - The backplane already runs with `KEYCLOAK_ISSUER_URL` set and
   validated (`meho status` returns green).
 - Keycloak version **22+** (Admin REST API v2 path shape).
@@ -111,7 +118,7 @@ In the Keycloak Admin Console for your realm:
 5. **Credentials** tab → note the **Client secret** → copy it to
    `KEYCLOAK_ADMIN_CLIENT_SECRET`
 
-## Step 2 — Grant `manage-clients` to the service account
+## Step 2 — Grant `manage-clients` and `manage-users` to the service account
 
 The service account that backs `meho-admin` needs permission to
 create and update clients. In Keycloak 22+:
@@ -119,12 +126,22 @@ create and update clients. In Keycloak 22+:
 1. **Clients → `meho-admin` → Service account roles** tab
 2. **Assign role** → filter by **Client** → select the realm's
    `realm-management` client → assign `manage-clients`
+3. In the same way, assign `manage-users`. The "Sign out this tool"
+   button of the account page needs it: it reads a person's logins and
+   ends the logins of one tool. Without it, Keycloak answers 403 and the
+   page says that the right is missing.
 
 > **Security note**: `manage-clients` allows creating any client in the
 > realm. Restrict the `meho-admin` service account to only those
 > operations if your realm's threat model requires it (Keycloak fine-
 > grained admin permissions, available since Keycloak 24, can scope this
 > to clients whose `clientId` starts with `agent:`).
+>
+> `manage-users` is a strong right too. With it, the client can change
+> any user of the realm: their details, their passwords, their roles and
+> their logins. MEHO uses it only for "Sign out this tool": it lists the
+> logins of the signed-in person and ends that person's logins of one
+> tool. MEHO does not use it to read or change other users.
 
 ## Step 3 — Set the backplane env vars
 
@@ -185,14 +202,23 @@ wiring for the full operator recipe.
 
 ```shell
 # CLI
-meho agent-principal register deploy-bot
+meho agent-principal register deploy-bot --grants none
 
 # REST
 curl -X POST https://meho.example.com/api/v1/agent-principals \
   -H "Authorization: Bearer <operator-token>" \
   -H "Content-Type: application/json" \
-  -d '{"name": "deploy-bot"}'
+  -d '{"name": "deploy-bot", "starting_grants": {"set": "none"}}'
 ```
+
+`--grants` (REST: `starting_grants`) picks the agent's first grants:
+`none`, `read-everything`, or `read-targets` with one `--target <name>`
+per target. MEHO needs the pick when the switch `AGENT_GRANT_REQUIRED`
+is `observe` or `on`. Without it, MEHO answers
+`422 starting_grants_required` and creates nothing. This example picks
+`none`: with the switch `on`, the agent runs nothing until you add a
+grant with `meho agent grant create`. See
+[Hosted agents](../../docs-site/guides/hosted-agents.md#starting-grants-pick-them-when-you-create-the-agent).
 
 On success you get back the record including:
 
@@ -259,7 +285,9 @@ curl -H "Authorization: Bearer <admin-token>" \
 ## MCP surface
 
 The same lifecycle is also available via MCP tools for agents that
-manage their own sub-principals:
+manage their own sub-principals. They are operator tools: an MCP
+session lists them only when it asked for the `mcp:admin` scope
+([`../codebase/mcp.md`](../codebase/mcp.md)).
 
 | Tool | Role | Description |
 |------|------|-------------|
@@ -284,7 +312,7 @@ manage their own sub-principals:
 - [`mcp-client-setup.md`](mcp-client-setup.md) — MCP browser-flow client
   provisioning (for human-facing MCP sessions, not agent clients)
 - [`../codebase/approvals.md`](../codebase/approvals.md) §
-  "Single-operator tenants" — a single operator in MEHO-SA-Operators
+  "Single-operator tenants" — a single operator in MEHO-Admins
   approves their own change; an `agent:<name>` principal (a distinct
   `sub`) as the requester is the other way, instead of the
   `APPROVAL_ALLOW_SELF_APPROVAL` break-glass

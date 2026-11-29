@@ -177,6 +177,7 @@ def _make_operator(
     *,
     check_runner_dispatch: bool = False,
     tenant_id: str = _DEFAULT_TEST_TENANT,
+    agent_role_capped: bool = False,
 ) -> Operator:
     """Build a minimal :class:`Operator` for the forward-auth tests.
 
@@ -194,6 +195,7 @@ def _make_operator(
         tenant_id=tenant_id,
         tenant_role="operator",
         check_runner_dispatch=check_runner_dispatch,
+        agent_role_capped=agent_role_capped,
     )
 
 
@@ -266,6 +268,21 @@ async def test_vault_client_for_operator_logs_in_and_yields_authenticated_client
     ]
     # Token was revoked on context exit.
     assert fake.auth.token.revoke_calls == 1
+
+
+async def test_agent_token_that_says_tenant_admin_gets_no_vault_login(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Vault reads the role from the token, so MEHO does not send a capped agent token."""
+    fake = _install_fake_client(monkeypatch)
+    operator = _make_operator(jwt="old-agent-jwt", agent_role_capped=True)
+
+    with pytest.raises(VaultRoleDeniedError, match="register it again"):
+        async with vault_client_for_operator(operator):
+            pass  # pragma: no cover - the login is refused first
+
+    assert fake.auth.jwt.login_calls == []
+    assert fake.auth.token.revoke_calls == 0
 
 
 async def test_vault_client_for_operator_revokes_token_even_when_body_raises(
@@ -715,7 +732,7 @@ async def test_operator_tenant_maps_to_dedicated_role_when_configured(
 
     This is the core: a sandbox-tenant operator's target-less ``vault.kv.*``
     and ``secret_ref`` reads run under a role whose ``bound_claims`` + policy
-    it satisfies, so one fixed role stops spanning tenants (meho-internal#356).
+    it satisfies, so one fixed role stops spanning tenants.
     """
     monkeypatch.setenv("VAULT_OIDC_ROLE_BY_TENANT", f"{_TENANT_A}=meho-mcp-sandbox")
     get_settings.cache_clear()
@@ -837,7 +854,7 @@ async def test_explicit_mount_path_override_wins_over_settings(
 ) -> None:
     """An explicit ``mount_path`` logs in against that JWT auth mount.
 
-    The ``rdc-vault-teardown`` target's role lives on the ``jwt-meho`` auth
+    The ``vault-teardown`` target's role lives on the ``jwt-meho`` auth
     mount (``extras["vault_mount"]``); absent, the settings-global mount
     stands. The role is untouched when only the mount is overridden.
     """
@@ -921,3 +938,115 @@ async def test_explicit_role_denial_fails_closed_without_falling_back(
     assert fake.auth.jwt.login_calls == [
         {"role": "meho-teardown", "jwt": "op-jwt", "path": "jwt"},
     ]
+
+
+_TENANT_C = "cccccccc-0000-4000-8000-00000000cccc"
+
+
+async def test_listed_tenant_gets_shared_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VAULT_OIDC_ROLE_TENANTS", _TENANT_A)
+    get_settings.cache_clear()
+    fake = _install_fake_client(monkeypatch)
+
+    async with vault_client_for_operator(_make_operator(jwt="op-jwt", tenant_id=_TENANT_A)):
+        pass
+
+    assert fake.auth.jwt.login_calls == [{"role": "meho-mcp", "jwt": "op-jwt", "path": "jwt"}]
+
+
+async def test_unlisted_tenant_without_role_is_refused_before_login(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VAULT_OIDC_ROLE_TENANTS", _TENANT_A)
+    get_settings.cache_clear()
+    fake = _install_fake_client(monkeypatch)
+
+    with pytest.raises(VaultRoleDeniedError) as exc_info:
+        async with vault_client_for_operator(_make_operator(jwt="op-jwt", tenant_id=_TENANT_B)):
+            pass
+
+    assert _TENANT_B in str(exc_info.value)
+    assert "VAULT_OIDC_ROLE_BY_TENANT" in str(exc_info.value)
+    assert "op-jwt" not in str(exc_info.value)
+    assert fake.auth.jwt.login_calls == []
+
+
+async def test_unlisted_tenant_with_map_entry_gets_its_own_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VAULT_OIDC_ROLE_TENANTS", _TENANT_A)
+    monkeypatch.setenv("VAULT_OIDC_ROLE_BY_TENANT", f"{_TENANT_C}=meho-mcp-c")
+    get_settings.cache_clear()
+    fake = _install_fake_client(monkeypatch)
+
+    async with vault_client_for_operator(_make_operator(jwt="op-jwt", tenant_id=_TENANT_C)):
+        pass
+
+    assert fake.auth.jwt.login_calls == [{"role": "meho-mcp-c", "jwt": "op-jwt", "path": "jwt"}]
+
+
+async def test_check_runner_operator_of_unlisted_tenant_keeps_runner_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VAULT_OIDC_ROLE_TENANTS", _TENANT_A)
+    monkeypatch.setenv("VAULT_CHECK_RUNNER_ROLE", "meho-check-runner")
+    get_settings.cache_clear()
+    fake = _install_fake_client(monkeypatch)
+    operator = _make_operator(jwt="runner-jwt", tenant_id=_TENANT_B, check_runner_dispatch=True)
+
+    async with vault_client_for_operator(operator):
+        pass
+
+    assert fake.auth.jwt.login_calls == [
+        {"role": "meho-check-runner", "jwt": "runner-jwt", "path": "jwt"}
+    ]
+
+
+async def test_check_runner_of_unlisted_tenant_without_runner_role_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VAULT_OIDC_ROLE_TENANTS", _TENANT_A)
+    monkeypatch.delenv("VAULT_CHECK_RUNNER_ROLE", raising=False)
+    get_settings.cache_clear()
+    fake = _install_fake_client(monkeypatch)
+    operator = _make_operator(jwt="runner-jwt", tenant_id=_TENANT_B, check_runner_dispatch=True)
+
+    with pytest.raises(VaultRoleDeniedError) as exc_info:
+        async with vault_client_for_operator(operator):
+            pass
+
+    assert _TENANT_B in str(exc_info.value)
+    assert fake.auth.jwt.login_calls == []
+
+
+@pytest.mark.parametrize(
+    ("tenant", "by_tenant"),
+    [(_TENANT_A, ""), (_TENANT_C, f"{_TENANT_C}=meho-mcp-c")],
+)
+async def test_check_runner_of_allowed_tenant_without_runner_role_gets_shared_role(
+    monkeypatch: pytest.MonkeyPatch, tenant: str, by_tenant: str
+) -> None:
+    monkeypatch.setenv("VAULT_OIDC_ROLE_TENANTS", _TENANT_A)
+    monkeypatch.setenv("VAULT_OIDC_ROLE_BY_TENANT", by_tenant)
+    monkeypatch.delenv("VAULT_CHECK_RUNNER_ROLE", raising=False)
+    get_settings.cache_clear()
+    fake = _install_fake_client(monkeypatch)
+    operator = _make_operator(jwt="runner-jwt", tenant_id=tenant, check_runner_dispatch=True)
+
+    async with vault_client_for_operator(operator):
+        pass
+
+    assert fake.auth.jwt.login_calls == [{"role": "meho-mcp", "jwt": "runner-jwt", "path": "jwt"}]
+
+
+async def test_empty_tenant_list_gives_shared_role_to_unmapped_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("VAULT_OIDC_ROLE_TENANTS", raising=False)
+    get_settings.cache_clear()
+    fake = _install_fake_client(monkeypatch)
+
+    async with vault_client_for_operator(_make_operator(jwt="op-jwt", tenant_id=_TENANT_B)):
+        pass
+
+    assert fake.auth.jwt.login_calls == [{"role": "meho-mcp", "jwt": "op-jwt", "path": "jwt"}]

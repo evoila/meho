@@ -12,7 +12,7 @@ this module adds the "Runs" tab: list the runs you own (or, for a
 
 This is a pure UI/BFF build over the in-process
 :class:`~meho_backplane.runbooks.run_service.RunbookRunService` -- the
-``require_ui_session`` gate + a direct service call, never the Bearer
+``require_ui_operator`` gate + a direct service call, never the Bearer
 ``/api/v1`` surface (the same posture the read surface uses calling
 :class:`~meho_backplane.runbooks.service.RunbookTemplateService` in
 process). The REST run routes (G12.3-T5 #1311,
@@ -125,11 +125,11 @@ from meho_backplane.runbooks.service import (
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
     require_ui_operator,
-    require_ui_session,
 )
 from meho_backplane.ui.csrf import mint_csrf_token
 from meho_backplane.ui.query_filters import EMPTY_STR_TO_NONE
 from meho_backplane.ui.routes.runbooks.editor import set_csrf_cookie
+from meho_backplane.ui.routes.work_ref_form import form_work_ref
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["register_runs_routes"]
@@ -165,19 +165,13 @@ _PUBLISHED_PICKER_LIMIT: Final[int] = 200
 _MAX_SLUG_LENGTH: Final[int] = 256
 _MAX_TARGET_LENGTH: Final[int] = 512
 
-#: Cap on the ``work_ref`` form field (an opaque external change-ticket
-#: reference -- a GitHub issue ref, a Jira key, a CR id).
-_MAX_WORK_REF_LENGTH: Final[int] = 512
-
 #: Cap on the raw ``params`` JSON textarea before parsing. A substitution
 #: context is small; this guards the JSON parser against an unbounded paste.
 _MAX_PARAMS_JSON_LENGTH: Final[int] = 16_384
 
-#: Module-level ``Depends`` closure for the operator-session gate (B008
-#: idiom -- no call in a default arg). Matches the read surface's
-#: ``_require_session``.
-_require_session = Depends(require_ui_session)
-#: The ``operator`` role floor of the start POST (matching REST ``start_run``).
+#: Module-level ``Depends`` closure (B008 idiom -- no call in a default
+#: arg). The ``operator`` role floor of the runs list, the start modal and
+#: the start POST, the same floor as the REST run routes.
 _require_operator = Depends(require_ui_operator)
 
 
@@ -382,7 +376,7 @@ async def _build_start_request(
     if not target:
         return await _render_start_error(request, session, "Target is required.")
     params = _parse_params_or_422(form.params_raw)
-    work_ref = form.work_ref.strip() or None
+    work_ref = form_work_ref(form.work_ref)
     return StartRunRequest(template_slug=slug, target=target, params=params, work_ref=work_ref)
 
 
@@ -454,7 +448,7 @@ def register_runs_routes(router: APIRouter) -> None:
     @router.get("/ui/runbooks/runs", response_class=HTMLResponse)
     async def runbooks_runs(
         request: Request,
-        session: UISessionContext = _require_session,
+        session: UISessionContext = _require_operator,
         assignee: str | None = Query(default=None, max_length=_MAX_ASSIGNEE_LENGTH),
         status: Annotated[_RunStateFilter | None, EMPTY_STR_TO_NONE, Query()] = None,
     ) -> HTMLResponse:
@@ -463,7 +457,7 @@ def register_runs_routes(router: APIRouter) -> None:
     @router.get("/ui/runbooks/runs/start", response_class=HTMLResponse)
     async def runbooks_runs_start_modal(
         request: Request,
-        session: UISessionContext = _require_session,
+        session: UISessionContext = _require_operator,
     ) -> HTMLResponse:
         return await _render_start_modal(request, session)
 
@@ -474,7 +468,7 @@ def register_runs_routes(router: APIRouter) -> None:
         template_slug: str = Form(default="", max_length=_MAX_SLUG_LENGTH),
         target: str = Form(default="", max_length=_MAX_TARGET_LENGTH),
         params: str = Form(default="", max_length=_MAX_PARAMS_JSON_LENGTH),
-        work_ref: str = Form(default="", max_length=_MAX_WORK_REF_LENGTH),
+        work_ref: str = Form(default=""),
     ) -> HTMLResponse:
         form = _StartForm(
             template_slug=template_slug,

@@ -18,10 +18,11 @@ Covers:
   required service_account_email; no key material in the row schema.
 - ``register_gcloud_typed_operations`` — idempotent; AttributeError on
   missing handler; raises on unknown group_key.
-- GCLOUD_OPS has 18 entries; all ops are safe + non-approving except the
+- GCLOUD_OPS has 23 entries; all ops are safe + non-approving except the
   workload identity changes (pool create and delete, provider create and key
   update) and the service-account binding add and removal,
-  which wait for approval (handlers tested in
+  which wait for approval, as do the bucket changes and the service account create
+  (handlers tested in
   ``test_connectors_gcloud_workload_identity.py`` and
   ``test_connectors_gcloud_workload_identity_write.py``).
 
@@ -36,6 +37,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
+import jsonschema
 import pytest
 import respx
 
@@ -131,8 +133,8 @@ def _make_connector(token: str = "test-bearer-token") -> GcloudConnector:
 # ---------------------------------------------------------------------------
 
 
-def test_gcloud_ops_has_eighteen_entries() -> None:
-    assert len(GCLOUD_OPS) == 18
+def test_gcloud_ops_has_twenty_three_entries() -> None:
+    assert len(GCLOUD_OPS) == 23
 
 
 def test_gcloud_ops_op_ids_are_unique() -> None:
@@ -146,8 +148,14 @@ _APPROVAL_OPS = {
     "gcloud.iam.workload_identity_pools.providers.create",
     "gcloud.iam.workload_identity_pools.providers.update_keys",
     "gcloud.iam.service_accounts.binding.add",
+    "gcloud.storage.buckets.access.add",
 }
-_CAUTION_OPS = {"gcloud.iam.workload_identity_pools.create"}
+_CAUTION_OPS = {
+    "gcloud.iam.workload_identity_pools.create",
+    "gcloud.storage.buckets.create",
+    "gcloud.storage.buckets.update_settings",
+    "gcloud.iam.service_accounts.create",
+}
 
 
 def test_gcloud_ops_are_safe_except_the_approval_writes() -> None:
@@ -190,6 +198,11 @@ def test_all_gcloud_ops_have_expected_op_ids() -> None:
         "gcloud.iam.workload_identity_pools.providers.create",
         "gcloud.iam.workload_identity_pools.providers.update_keys",
         "gcloud.iam.service_accounts.binding.add",
+        "gcloud.storage.buckets.create",
+        "gcloud.storage.buckets.update_settings",
+        "gcloud.storage.buckets.read",
+        "gcloud.storage.buckets.access.add",
+        "gcloud.iam.service_accounts.create",
     }
     actual = {op.op_id for op in GCLOUD_OPS}
     assert actual == expected
@@ -963,6 +976,80 @@ async def test_gcloud_compute_subnetworks_list_follows_pagination() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Zone, region and service account values that go into the Google path
+# ---------------------------------------------------------------------------
+
+_PATH_VALUE_CASES = [
+    ("gcloud_compute_instances_list", "zone", "a/b"),
+    ("gcloud_compute_instances_list", "zone", ".."),
+    ("gcloud_compute_instances_list", "zone", "Europe-west3-a"),
+    ("gcloud_compute_subnetworks_list", "region", "a/b"),
+    ("gcloud_compute_subnetworks_list", "region", ".."),
+    ("gcloud_compute_subnetworks_list", "region", "x" * 64),
+    ("gcloud_iam_service_account_keys_list", "service_account_email", "a/b"),
+    ("gcloud_iam_service_account_keys_list", "service_account_email", "a@b?x="),
+    ("gcloud_iam_service_account_keys_list", "service_account_email", ""),
+    ("gcloud_compute_instances_list", "zone", "europe-west3-a\n"),
+    ("gcloud_compute_subnetworks_list", "region", "europe-west3\n"),
+    (
+        "gcloud_iam_service_account_keys_list",
+        "service_account_email",
+        "svc@my-proj.iam.gserviceaccount.com\n",
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("handler", "key", "value"), _PATH_VALUE_CASES)
+async def test_gcloud_read_handler_refuses_a_value_that_is_not_a_plain_name(
+    handler: str, key: str, value: str
+) -> None:
+    """The handler raises before any request when the value is not a plain name."""
+    connector = _make_connector()
+    _adc_loader, patch_fn, _mc = _make_adc_loader()
+    with (
+        patch("google.auth.impersonated_credentials.Credentials", side_effect=patch_fn),
+        respx.mock(assert_all_called=False) as mock,
+    ):
+        route = mock.route().respond(200, json={})
+        with pytest.raises(ValueError, match=key):
+            await getattr(connector, handler)(_OPERATOR, _TARGET, params={key: value})
+    assert route.call_count == 0
+    await connector.aclose()
+
+
+@pytest.mark.parametrize(("handler", "key", "value"), _PATH_VALUE_CASES)
+def test_gcloud_read_schema_refuses_a_value_that_is_not_a_plain_name(
+    handler: str, key: str, value: str
+) -> None:
+    """The parameter schema of the operation refuses the same values."""
+    op = next(o for o in GCLOUD_OPS if o.handler_attr == handler)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({key: value}, op.parameter_schema)
+
+
+@pytest.mark.asyncio
+async def test_gcloud_iam_service_account_keys_list_calls_the_account_path() -> None:
+    """A normal service account e-mail reaches Google in the keys path."""
+    connector = _make_connector()
+    _adc_loader, patch_fn, _mc = _make_adc_loader()
+    email = "svc@my-project-123.iam.gserviceaccount.com"
+    with (
+        patch("google.auth.impersonated_credentials.Credentials", side_effect=patch_fn),
+        respx.mock() as mock,
+    ):
+        route = mock.get(
+            f"https://iam.googleapis.com/v1/projects/my-project-123/serviceAccounts/{email}/keys"
+        ).respond(200, json={"keys": []})
+        result = await connector.gcloud_iam_service_account_keys_list(
+            _OPERATOR, _TARGET, params={"service_account_email": email}
+        )
+    assert route.call_count == 1
+    assert result["total"] == 0
+    await connector.aclose()
+
+
+# ---------------------------------------------------------------------------
 # gcloud.iam.policy.read
 # ---------------------------------------------------------------------------
 
@@ -1071,8 +1158,8 @@ async def test_register_gcloud_typed_operations_idempotent() -> None:
     ):
         await GcloudConnector.register_gcloud_typed_operations()
         await GcloudConnector.register_gcloud_typed_operations()
-    # 18 ops x 2 calls = 36 total register invocations
-    assert mock_register.call_count == 36
+    # 23 ops x 2 calls = 46 total register invocations
+    assert mock_register.call_count == 46
 
 
 @pytest.mark.asyncio
@@ -1098,7 +1185,7 @@ async def test_register_gcloud_typed_operations_accepts_embedding_service_kwarg(
     ):
         # Mirrors run_typed_op_registrars: the kwarg is always supplied.
         await GcloudConnector.register_gcloud_typed_operations(embedding_service=None)
-    assert mock_register.call_count == 18
+    assert mock_register.call_count == 23
 
 
 @pytest.mark.asyncio

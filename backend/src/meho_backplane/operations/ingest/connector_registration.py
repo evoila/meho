@@ -53,12 +53,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 import structlog
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors._shared.log_host import origin_for_log
 from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.base import Connector, ShimKind, shim_kind
 from meho_backplane.connectors.registry import register_connector_v2
@@ -120,6 +122,9 @@ class GenericRestConnector(HttpConnector):
     # resolver / dispatcher / ingest / delete sites classify them via
     # shim_kind() without an issubclass check. See base.ShimKind.
     _shim_kind: ShimKind = "bare"
+
+    # The shim exists only to carry the operations of an ingested catalog.
+    accepts_ingested_operations: bool = True
 
     #: Default base URL the auto-shim uses when the target carries
     #: no explicit base URL of its own. Set by the class factory
@@ -328,8 +333,8 @@ def _profiled_class_name(product: str, version: str) -> str:
 
     The shape ``ProfiledRestConnector_<product>_<version>`` mirrors the
     ``requires_connector_class`` placeholder the profile-backed catalog rows
-    document (``ProfiledRestConnector_fixture_1_0`` for the ``fixture/1.0``
-    row). Non-alnum characters in *product* / *version* are replaced with
+    document (``ProfiledRestConnector_mehoauto_0_1_0`` for the
+    ``mehoauto/0.1.0`` row). Non-alnum characters in *product* / *version* are replaced with
     underscores so the result is a valid Python identifier even when the
     inputs carry dots or dashes.
     """
@@ -560,7 +565,7 @@ def ensure_connector_class_registered(
         impl_id=impl_id,
         cls=cls.__name__,
         supported_version_range=cls.supported_version_range,
-        base_url=base_url,
+        base_url=origin_for_log(base_url) if base_url is not None else None,
     )
     return True
 
@@ -630,6 +635,16 @@ def sibling_handrolled_impl_id(
     return None
 
 
+def _is_ingest_stand_in(cls: type[Connector]) -> bool:
+    """True when *cls* was made by an ingest, not written by hand.
+
+    :func:`_synthesise_shim_class` and :func:`synthesise_profiled_class` both
+    set ``__module__`` to this module. A hand-coded class lives in its own
+    connector module.
+    """
+    return cls.__module__ == __name__
+
+
 def _find_class_covering_version(
     *,
     product: str,
@@ -639,7 +654,8 @@ def _find_class_covering_version(
     """Scan the v2 registry for classes on ``(product, impl_id)`` covering *version*.
 
     Returns ``(candidates, accepted_by)``: every registered class for
-    the ``(product, impl_id)`` pair as a
+    the ``(product, impl_id)`` pair (stand-in classes from earlier
+    ingests are left out, #4728) as a
     ``(version, impl_id, class_name, range)`` tuple, plus the first one
     whose ``supported_version_range`` accepts *parsed_version* (``None``
     when none does). An empty / ``None`` range counts as "accepts any
@@ -655,6 +671,11 @@ def _find_class_covering_version(
     accepted_by: tuple[str, str, str, str] | None = None
     for (entry_product, entry_version, entry_impl_id), cls in all_connectors_v2().items():
         if entry_product != product or entry_impl_id != impl_id:
+            continue
+        if _is_ingest_stand_in(cls):
+            # A stand-in class from an earlier ingest covers only the label
+            # it was made for. It is not a reason to refuse another label
+            # under the same name (#4728).
             continue
         spec_str = cls.supported_version_range
         candidate = (entry_version, entry_impl_id, cls.__name__, spec_str or "")
@@ -752,6 +773,11 @@ def check_version_covered_by_registered_class(
     advertising ``">=2.0,<3.0"`` covers an ingest at
     ``(harbor, "2.11", harbor-rest)``.
 
+    Only hand-coded classes count. A stand-in class made by an earlier ingest
+    (a bare auto-shim, or the profiled class made when ``auth_scheme`` is set)
+    covers just its own label, so a second version under the
+    same name (``networker-rest`` 19.14, then 19.12) is not refused (#4728).
+
     Three outcomes by registry state (full prose:
     ``docs/codebase/spec-ingestion.md`` §``check_version_covered_by_registered_class``):
 
@@ -831,15 +857,20 @@ class _EnableTimeTarget:
     own ``version`` label stands in for the fingerprinted version
     (``fingerprint=None`` makes the resolver fall back to
     ``target.version``) and no operator preference participates.
+    ``tenant_id`` is the connector's scope, so a tenant's own login setup
+    counts for that tenant's connector (``None`` for the built-in scope).
     """
 
     product: str
     version: str
     fingerprint: None = None
     preferred_impl_id: None = None
+    tenant_id: UUID | None = None
 
 
-def resolved_auto_shim_class(*, product: str, version: str) -> str | None:
+def resolved_auto_shim_class(
+    *, product: str, version: str, tenant_id: UUID | None = None
+) -> str | None:
     """Return the auto-shim class name dispatch would resolve to, or ``None``.
 
     G0.23-T4 (#1630). Enable-time counterpart of the dispatch-time
@@ -883,7 +914,7 @@ def resolved_auto_shim_class(*, product: str, version: str) -> str | None:
     )
 
     try:
-        cls = resolve_connector(_EnableTimeTarget(product=product, version=version))
+        cls = resolve_connector(_EnableTimeTarget(product, version, tenant_id=tenant_id))
     except (NoMatchingConnector, AmbiguousConnectorResolution) as exc:
         _log.debug(
             "edit_op_auto_shim_probe_unresolved",
@@ -897,7 +928,9 @@ def resolved_auto_shim_class(*, product: str, version: str) -> str | None:
     return None
 
 
-def resolved_profiled_connector_class(*, product: str, version: str) -> str | None:
+def resolved_profiled_connector_class(
+    *, product: str, version: str, tenant_id: UUID | None = None
+) -> str | None:
     """Return the profiled connector class name dispatch would resolve to, or ``None``.
 
     G0.28-T5 (#1971). The profiled-tier counterpart of
@@ -929,7 +962,7 @@ def resolved_profiled_connector_class(*, product: str, version: str) -> str | No
     )
 
     try:
-        cls = resolve_connector(_EnableTimeTarget(product=product, version=version))
+        cls = resolve_connector(_EnableTimeTarget(product, version, tenant_id=tenant_id))
     except (NoMatchingConnector, AmbiguousConnectorResolution) as exc:
         _log.debug(
             "edit_op_profiled_probe_unresolved",
@@ -949,6 +982,7 @@ def resolve_authoring_kind(
     version: str,
     enabled_operation_count: int,
     has_code_shipped_op: bool = False,
+    tenant_id: UUID | None = None,
 ) -> tuple[ConnectorAuthoringKind, bool]:
     """Project the connector's authoring-mode ``(kind, dispatchable)`` for the wire.
 
@@ -999,7 +1033,8 @@ def resolve_authoring_kind(
     rollup (#1636), standing in for "review gate cleared" without a
     second DB round-trip. *has_code_shipped_op* is the sibling rollup:
     ``True`` when any descriptor row carries a code-shipped
-    ``source_kind`` (``'typed'`` / ``'composite'``).
+    ``source_kind`` (``'typed'`` / ``'composite'``). *tenant_id*: see
+    :class:`_EnableTimeTarget`.
     """
     from meho_backplane.connectors.resolver import (
         AmbiguousConnectorResolution,
@@ -1008,7 +1043,7 @@ def resolve_authoring_kind(
     )
 
     try:
-        cls = resolve_connector(_EnableTimeTarget(product=product, version=version))
+        cls = resolve_connector(_EnableTimeTarget(product, version, tenant_id=tenant_id))
     except NoMatchingConnector:
         if has_code_shipped_op:
             _log.debug(

@@ -21,7 +21,20 @@ direction (the retrieval-metadata-filter precedent,
 :mod:`meho_backplane.retrieval.retriever`). A filter that is a subset of the
 payload matches; a payload that is a subset of the filter does **not**
 (unless they are equal). An empty filter (``{}``) contains no constraints and
-so matches every event of the tenant.
+so matches every internal event of the tenant. It matches no external event
+(see below).
+
+External events need a source in the filter
+============================================
+
+An event that came in over the webhook intake (``event_kind`` starts with
+``external.``) fires a trigger only when the trigger's filter names an event
+source by ``slug`` or ``id`` (``{"source": {"slug": "am-prod"}, ...}``), and
+the containment check then holds it to that source. The ingest envelope
+writes ``source`` itself (:func:`meho_backplane.events.ingest.service._normalise`),
+so a sender cannot set it. A filter without a source (for example one
+written for ``agent_run.completed``) never matches an external event, even
+when the body carries the same fields.
 
 The containment check is a single pure-Python predicate
 (:func:`_payload_contains`) used on **both** dialects rather than the native
@@ -74,11 +87,13 @@ so the check-then-fire dedupe never races itself in production.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
 
 import structlog
 from sqlalchemy import select
 
+from meho_backplane.agent.in_flight import has_in_flight_run
 from meho_backplane.agent.invocation import AgentInvoker
 from meho_backplane.agent.run import prompt_is_effectively_empty
 from meho_backplane.db.engine import get_sessionmaker
@@ -106,6 +121,29 @@ _log = structlog.get_logger(__name__)
 #: ``event:{event_id}:{trigger_id}`` -- unique per (event, trigger) pair, so it
 #: doubles as the fire-dedupe key on ``agent_run_tenant_work_ref_idx``.
 _EVENT_WORK_REF_PREFIX = "event:"
+
+#: Longest ``coalesce_key`` used as is in a run key. A longer key is replaced by
+#: a short stable hash so the ``work_ref`` stays small.
+_COALESCE_KEY_MAX_LEN = 200
+
+
+def _coalesce_work_ref(trigger: ScheduledTrigger, event: EventOutbox) -> str | None:
+    """Return the keyed run key for *event*, or ``None`` when it has no key.
+
+    A non-empty string ``coalesce_key`` in the payload gives
+    ``event:{trigger_id}:c:{coalesce_key}``; a key over 200 characters is
+    replaced by its SHA-256 hex digest (first 32 characters). The key is
+    stripped first, because the invoker strips the work_ref it stores: the
+    lookup and the stored run must use the same key.
+    """
+    key = event.payload.get("coalesce_key")
+    if not isinstance(key, str) or not key.strip():
+        return None
+    key = key.strip()
+    if len(key) > _COALESCE_KEY_MAX_LEN:
+        key = hashlib.sha256(key.encode()).hexdigest()[:32]
+    return f"{_EVENT_WORK_REF_PREFIX}{trigger.id}:c:{key}"
+
 
 #: The ``_coerce_inputs`` render of an empty ``inputs`` dict. ``{}`` is
 #: non-whitespace, so ``prompt_is_effectively_empty`` reads it as a real prompt;
@@ -151,8 +189,30 @@ def _payload_contains(container: object, subset: object) -> bool:
     return container == subset
 
 
+#: ``event_kind`` prefix of an event that came in over the webhook intake.
+_EXTERNAL_EVENT_KIND_PREFIX = "external."
+
+
+def _filter_names_a_source(event_filter: object) -> bool:
+    """Return ``True`` when *event_filter* names an event source by slug or id."""
+    if not isinstance(event_filter, dict):
+        return False
+    source = event_filter.get("source")
+    return isinstance(source, dict) and ("slug" in source or "id" in source)
+
+
+def _trigger_matches(event: EventOutbox, trigger: ScheduledTrigger) -> bool:
+    """Return ``True`` when *event* fires *trigger* (see the module docstring)."""
+    event_filter = trigger.event_filter or {}
+    if event.event_kind.startswith(_EXTERNAL_EVENT_KIND_PREFIX) and not _filter_names_a_source(
+        event_filter
+    ):
+        return False
+    return _payload_contains(event.payload, event_filter)
+
+
 async def _matching_event_triggers(event: EventOutbox) -> list[ScheduledTrigger]:
-    """Return the tenant's active event triggers whose filter the payload contains.
+    """Return the tenant's active event triggers that *event* fires.
 
     A fresh session (separate from the drain's claim transaction) reads the
     candidate rows -- ``kind=event`` triggers have ``next_fire_at IS NULL`` so
@@ -171,7 +231,7 @@ async def _matching_event_triggers(event: EventOutbox) -> list[ScheduledTrigger]
             )
         )
         triggers = list(result.scalars().all())
-    return [t for t in triggers if _payload_contains(event.payload, t.event_filter or {})]
+    return [t for t in triggers if _trigger_matches(event, t)]
 
 
 async def _run_exists_for_work_ref(tenant_id: object, work_ref: str) -> bool:
@@ -274,8 +334,24 @@ async def _fire_event_trigger(
         # event does not fire it and a later matching event re-attempts once
         # the operator fixes the cause.
         return False
-    work_ref = f"{_EVENT_WORK_REF_PREFIX}{event.event_id}:{trigger.id}"
-    if await _run_exists_for_work_ref(trigger.tenant_id, work_ref):
+    coalesce_ref = _coalesce_work_ref(trigger, event)
+    if coalesce_ref is not None:
+        # One unfinished run per (trigger, cause): a second event for the same
+        # cause, or a redelivery of the same event, while that run works is
+        # skipped. A finished run does not block.
+        if await has_in_flight_run(trigger.tenant_id, coalesce_ref):
+            _log.info(
+                "event_trigger_coalesced",
+                event_id=event.event_id,
+                trigger_id=str(trigger.id),
+                coalesce_key=event.payload.get("coalesce_key"),
+                work_ref=coalesce_ref,
+            )
+            return False
+        work_ref = coalesce_ref
+    else:
+        work_ref = f"{_EVENT_WORK_REF_PREFIX}{event.event_id}:{trigger.id}"
+    if coalesce_ref is None and await _run_exists_for_work_ref(trigger.tenant_id, work_ref):
         _log.info(
             "event_trigger_deduped",
             event_id=event.event_id,

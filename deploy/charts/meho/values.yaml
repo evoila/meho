@@ -42,6 +42,37 @@ global:
 # -- Number of backplane replicas. v0.1 is single-replica; HA lands in v0.2.
 replicaCount: 1
 
+# -- How Kubernetes replaces the backplane pod on an update (#5024).
+# `Recreate` (the default) stops the old pod before it starts the new one.
+# So two releases never work on the database at the same time, and a start
+# that fails leaves the operation rows of the old release as they were. The
+# cost is about one to two minutes without MEHO per update. Set
+# `type: RollingUpdate` (with an optional `rollingUpdate` block) only for an
+# install with several pods; see docs/acceptance/rollback.md first.
+updateStrategy:
+  type: Recreate
+
+# -- Seconds Kubernetes waits for a new backplane pod to get Ready before it
+# marks the rollout as failed (`ProgressDeadlineExceeded`). `kubectl rollout
+# status` and Argo CD then report a failure, even though the pod may still be
+# starting. Keep this higher than `probes.startup.failureThreshold` ×
+# `probes.startup.periodSeconds` (900s by default), plus time to pull the
+# image. The default is 1200s (20 min).
+progressDeadlineSeconds: 1200
+
+# -- How the backplane pod stops (#5024, docs/codebase/shutdown-drain.md).
+# The pod's grace period is preStopSleepSeconds + drainSeconds + 30 seconds.
+shutdown:
+  # Seconds the pod keeps serving after Kubernetes decided to stop it, so the
+  # Service and the ingress stop sending it new requests first. Without this
+  # wait, a request can reach the pod while it closes, and the caller gets a
+  # short 502. 0 turns the wait off.
+  preStopSleepSeconds: 5
+  # Seconds running operations may take to finish after the stop signal.
+  # New calls are refused from the signal on. An operation that still runs
+  # at the limit is recorded as unfinished (a log line and an audit row).
+  drainSeconds: 60
+
 image:
   # -- Image repository. The G2.4 pipeline publishes to `ghcr.io/evoila/meho`.
   repository: ghcr.io/evoila/meho
@@ -176,7 +207,7 @@ netdiag:
   # `probeAllowlist` (`TENANT_PROBE_ALLOWLIST_ENV`). Format: semicolon-
   # separated `<tenant-uuid>=<comma-separated CIDRs/IPs/hostnames>`
   # entries (each value uses the same grammar as `probeAllowlist`), e.g.
-  # `11111111-1111-1111-1111-111111111111=10.3.0.0/20,10.3.5.5;22222222-2222-2222-2222-222222222222=`.
+  # `11111111-1111-1111-1111-111111111111=192.0.2.0/24,192.0.2.5;22222222-2222-2222-2222-222222222222=`.
   #   * a tenant ABSENT from the map inherits `probeAllowlist` (the
   #     default — existing deployments unchanged);
   #   * a tenant PRESENT with a populated scope is bounded to exactly that
@@ -469,8 +500,7 @@ config:
   # with the device-grant flow enabled and an audience mapper that
   # injects `keycloakAudience` into the issued access token's `aud`
   # claim — see `deploy/values-examples/README.md` § meho-cli public
-  # client for the realm-side recipe. G0.9.1-T9 (RDC dogfood Signal
-  # #16, 2026-05-21).
+  # client for the realm-side recipe.
   keycloakCliClientId: ""
   # -- Public OAuth client_id of the fresh browser sign-in of `meho
   # approvals approve` (#5515). Rendered into `KEYCLOAK_CLI_APPROVE_CLIENT_ID`
@@ -551,8 +581,7 @@ config:
   # this value to wherever the content lives. A chassis-only deploy
   # that never ingests carries the default harmlessly.
   kbIngestRoot: "/opt/meho/kb-ingest"
-  # -- Reverse-proxy trust list (Issue #730 / Signal #3, RDC dogfood
-  # 2026-05-20). The backplane Dockerfile invokes uvicorn with
+  # -- Reverse-proxy trust list. The backplane Dockerfile invokes uvicorn with
   # `--proxy-headers`, which honours `X-Forwarded-Proto` /
   # `X-Forwarded-For` from upstream proxies so a TLS-terminating
   # Ingress' `https://` scheme survives FastAPI's trailing-slash 307
@@ -564,13 +593,11 @@ config:
   # (equivalent to the `--forwarded-allow-ips` CLI flag). uvicorn's
   # secure default is `127.0.0.1` only, which fails-closed in a
   # cluster: the Ingress controller's pod IP is never the loopback
-  # and the chain breaks shut. Operators MUST override with the
-  # Ingress controller's pod CIDR (preferred) — e.g. `10.42.0.0/16`
-  # for the RKE2 default pod CIDR, or the specific `nginx-ingress` /
-  # `traefik` namespace pod IPs once they're known. `*` disables the
-  # allow-list entirely and is acceptable only for ephemeral CI
-  # clusters where every connecting peer is the cluster's own proxy
-  # — never for production. See
+  # and the chain breaks shut. Operators MUST override it with the
+  # Ingress controller's own address (a `/32`, or the tightest slice
+  # you have subnetted the controller onto). Never use the whole pod
+  # network, and never `*`: any workload that can reach the backplane
+  # could then forge the client address. See
   # `docs/cross-repo/reverse-proxy-contract.md` for the operator-
   # side trust contract.
   forwardedAllowIps: "127.0.0.1"
@@ -585,6 +612,13 @@ config:
   # settings.py. Comma-separated exemptions: CIDR ranges (`10.0.0.0/8`),
   # bare IPs (`192.168.7.10`), and/or hostname literals
   # (`vcenter.lab.internal`); whitespace around commas is ignored.
+  # A host name or IP entry may end in a port (`vcenter.lab.internal:8443`,
+  # `[fd00::5]:8443`): it then admits that host on that port only, while
+  # a plain entry admits every port.
+  # Port entries apply to target registration and to target connections
+  # (HTTP, Postgres, MSSQL, MongoDB, SSH). They do not cover corpus
+  # sources, secret hand-off or Kubernetes connections: for those, use a
+  # plain entry.
   #
   # Default `""` keeps the guard fully on (default-deny) — a genuine
   # no-op render. MEHO is on-prem: registering appliances on private
@@ -621,9 +655,9 @@ config:
   # Set `"true"` ONLY for a genuine, audited emergency. It is **not** the
   # single-operator answer — enabling it posture-wide re-opens, for every
   # op, the single-account request+grant hole the guard closes. The
-  # endorsed single-operator posture is an **agent-requester** (park the
-  # write under a scheduled agent run whose distinct subject clears the
-  # gate with no flag). Even under break-glass the self-approval is
+  # endorsed single-operator posture is the **MEHO-Admins** group:
+  # its members approve their own changes on purpose, with a click in the
+  # web interface. Even under break-glass the self-approval is
   # forensically visible: it writes a decision audit row (requester ==
   # approver), emits a WARNING `approval_self_approval_break_glass` log,
   # and flips `GET /ready` → `features.approval_queue.effective_posture`
@@ -677,6 +711,118 @@ config:
   # `APPROVAL_ONE_TIME_CODE_ACR_VALUES`. Empty (the default) turns the
   # one-time code step off. The sign-in must still be recent.
   approvalOneTimeCodeAcrValues: ""
+  # -- Does an approve on the command line or REST need the approval level
+  # (`acr` `meho-approve`) that only the approval sign-in flow gives
+  # (#6281)? Rendered into `APPROVAL_SIGN_IN_LEVEL`. `"auto"` (the
+  # default): refuses a sign-in without the level while MEHO's check of
+  # the approval sign-in (`approvals.sign_in` in `/api/v1/health`) is
+  # `ok` or could not read the realm; only logs it while the check shows
+  # the realm does not give the level. `"off"`: no level check. `"observe"`:
+  # approves as before and logs `approval_sign_in_level_missing`.
+  # `"required"`: always refuses a sign-in without the level.
+  approvalSignInLevel: "auto"
+  # -- Switches for what the agent sees. Each is off (`"false"`) by default
+  # and stays off until model tests show it helps.
+  # `teamKnowledgeRecall` is rendered into `TEAM_KNOWLEDGE_RECALL`. When
+  # `"true"`, `preview_operation` and `call_operation` show what the team
+  # knows about a known target, and the MCP start text and hosted runs
+  # carry the caller's newest Memory notes. See `docs/codebase/recall.md`.
+  teamKnowledgeRecall: "false"
+  # -- `kbSimilarCheck` is rendered into `KB_SIMILAR_CHECK`. When `"true"`,
+  # a new knowledge entry is not written while similar entries exist; the
+  # writer gets the list instead. See `docs/codebase/kb.md`.
+  kbSimilarCheck: "false"
+  # -- `kbSearchWordHint` is rendered into `KB_SEARCH_WORD_HINT`. When
+  # `"true"`, `search_knowledge` tells the agent to search with a few key
+  # words, and its answer has `word_match` (`some` or `none`). Off until a
+  # measurement shows it helps. See `docs/codebase/kb.md`.
+  kbSearchWordHint: "false"
+  # -- `kbWikiFilteredSearch` is rendered into `KB_WIKI_FILTERED_SEARCH`.
+  # When `"true"`, a product or version filter on `search_knowledge` can
+  # still search the wiki. Off until a measurement shows it helps. See
+  # `docs/codebase/kb.md`.
+  kbWikiFilteredSearch: "false"
+  # -- `kbWikiInterleave` is rendered into `KB_WIKI_INTERLEAVE`. When
+  # `"true"`, `search_knowledge` mixes wiki hits into the knowledge hits
+  # in turns. Off until a measurement shows it helps. See
+  # `docs/codebase/kb.md`.
+  kbWikiInterleave: "false"
+  # -- `fileRefParams` is rendered into `FILE_REF_PARAMS`. When `"true"`,
+  # the operation parameters that wait behind this switch show to agents
+  # and people and are accepted. See `docs/codebase/mcp.md`.
+  fileRefParams: "false"
+  # -- `mcpShortToolTexts` is rendered into `MCP_SHORT_TOOL_TEXTS`. When
+  # `"true"`, the biggest tools on the default MCP tool list send a short
+  # text, and no tool sends an output schema. The inputs they accept stay
+  # the same. See `docs/codebase/mcp.md`.
+  mcpShortToolTexts: "false"
+  # -- `mcpProfileConnectorLists` is rendered into
+  # `MCP_PROFILE_CONNECTOR_LISTS`. When `"true"`, the profiles of
+  # `mcpConnectorProfiles` count: a session at `/mcp?profile=<name>` may use
+  # only the connectors of that profile. See `docs/codebase/mcp.md`.
+  mcpProfileConnectorLists: "false"
+  # -- `mcpConnectorProfiles` is rendered into `MCP_CONNECTOR_PROFILES`: the
+  # extra MCP tool profiles as one JSON object, for example
+  # `{"k8s": {"tools": "investigate", "connectors": ["kubernetes"]}}`. Empty
+  # means none. A bad value stops the start. See `docs/codebase/mcp.md`.
+  mcpConnectorProfiles: ""
+  # -- `mcpClientPerToolKind` is rendered into `MCP_CLIENT_PER_TOOL_KIND`.
+  # When `"true"`, Claude Code and Claude Desktop sign in with their own
+  # login client (`meho-mcp-code`, `meho-mcp-desktop`). MEHO lists a client
+  # only when it finds it in Keycloak, through the admin client. See
+  # `docs-site/install/keycloak-realm.md`.
+  mcpClientPerToolKind: "false"
+  # -- Policy switches. `policy.classification` is rendered into
+  # `POLICY_CLASSIFICATION`. When `"true"`, each connector, operation
+  # group and operation can carry a category, labels and an "always wait"
+  # mark, and an operation takes the values of its group and connector.
+  # When `CUSTOM_POLICY` and `POLICY_CLASSIFICATION` are `"false"` (the
+  # default), MEHO reads none of it. See
+  # `docs/codebase/policy-classification.md`.
+  # `policy.engineShadow` is rendered into `POLICY_ENGINE_SHADOW`. When
+  # `"true"`, the policy evaluator works out its own answer next to
+  # today's checks and logs every difference. It also writes the rule it
+  # matched on audit rows and approval requests, and a preview shows the
+  # rule and who may approve. It decides nothing. When `CUSTOM_POLICY`
+  # and `POLICY_ENGINE_SHADOW` are `"false"` (the default), it does not
+  # run. See
+  # `docs/codebase/policy-evaluator.md`.
+  # `policy.approverRouting` is rendered into `POLICY_APPROVER_ROUTING`.
+  # When `"true"`, a waiting request stores the login group kinds that may
+  # approve it, from the policy file's `routing` section, and MEHO checks
+  # them at the click. The `bindings` of the tenant's policy file give login
+  # groups, matched by full path or group attribute, a group kind and
+  # categories. When `CUSTOM_POLICY` and `POLICY_APPROVER_ROUTING` are
+  # `"false"` (the default), MEHO reads no binding and today's rule
+  # decides who may approve. See `docs/codebase/approvals.md`
+  # and `docs/codebase/policy-bindings.md`.
+  # `policy.customPolicy` is rendered into `CUSTOM_POLICY`, the one switch
+  # of the custom policy model. When `"true"`, the three switches above
+  # count as on; each of them still works alone. When `"false"` (the
+  # default), the three parts follow their own switches. See
+  # `docs/codebase/policy.md`.
+  policy:
+    classification: "false"
+    engineShadow: "false"
+    approverRouting: "false"
+    customPolicy: "false"
+  # -- Tenants whose knowledge entries marked `shared` every tenant on
+  # this instance can read. Comma-separated tenant ids. Rendered into
+  # `KB_SHARED_TENANT_IDS`. Empty (the default): no tenant may share, and
+  # no entry is shared. Only the owner tenant can change a shared entry.
+  # See `docs/codebase/kb.md`.
+  kbSharedTenantIds: ""
+  # -- The weekly knowledge upkeep job. It merges duplicate entries,
+  # retires expired ones and writes one report per tenant.
+  # `knowledgeUpkeepEnabled` is rendered into `KNOWLEDGE_UPKEEP_ENABLED`.
+  # Off by default (`"false"`): the job changes which entries knowledge
+  # search returns, so an operator turns it on with `"true"`.
+  # `knowledgeUpkeepIntervalSeconds` is
+  # rendered into `KNOWLEDGE_UPKEEP_INTERVAL_SECONDS`: how often it runs,
+  # from 60 to 604800 seconds (one week, the default). See
+  # `docs/codebase/kb.md`.
+  knowledgeUpkeepEnabled: "false"
+  knowledgeUpkeepIntervalSeconds: 604800
   # -- Operator-console (`/ui/*`) OAuth client_id (#2594, Goal #336). The
   # browser BFF login (`GET /ui/auth/login`) runs an OAuth 2.1
   # authorization-code + PKCE grant server-side against the operator's
@@ -695,6 +841,37 @@ config:
   # requires all of them (the console is all-or-nothing). See
   # `deploy/values-examples/README.md` § operator-console (browser BFF).
   uiKeycloakClientId: ""
+  # -- Agent session store: MEHO keeps the agent sessions that people
+  # upload, in S3-compatible object storage that you bring. It is off
+  # until `endpoint`, `bucket` and `credentialsVaultPath` are all set.
+  # Each value is rendered into its `SESSION_STORE_*` variable. An empty
+  # value renders nothing, so MEHO uses its own default (in brackets).
+  # Numbers are strings, like the other values here. Operator guide:
+  # docs-site/guides/agent-sessions.md. Code: `session_store/config.py`.
+  sessionStore:
+    # -- URL of the object storage, for example `https://objects.example.com`.
+    endpoint: ""
+    # -- The bucket (the top folder) for the session files.
+    bucket: ""
+    # -- Vault KV-v2 API path (`secret/data/...`) of a secret with the
+    # fields `access_key_id` and `secret_access_key`. MEHO reads it with
+    # its scheduler token. With the built-in OpenBao use
+    # `secret/data/services/session-store`: the scheduler policy allows it.
+    credentialsVaultPath: ""
+    # -- Region name sent to the store (`us-east-1`).
+    region: ""
+    # -- Days a tenant's sessions are kept when the tenant set no period (`90`).
+    retentionDaysDefault: ""
+    # -- Largest compressed archive in bytes (`26214400`, 25 MiB).
+    maxUploadBytes: ""
+    # -- Largest unpacked archive in bytes (`268435456`, 256 MiB).
+    maxUnpackedBytes: ""
+    # -- Most entries (files and folders) in one archive (`2000`).
+    maxFiles: ""
+    # -- `"true"` or `"false"`: run the cleanup job (`true`).
+    cleanupEnabled: ""
+    # -- Seconds between cleanup runs, at least 60 (`3600`).
+    cleanupIntervalSeconds: ""
 
 # Memory layer (G5.2 #374). The backplane ships an in-process
 # memory-expiry sweeper that runs in the FastAPI lifespan and removes
@@ -937,8 +1114,8 @@ gsm:
   # and the SA-direct Phase-1 path runs unchanged.
   #
   # A per-operator-WIF install must also decide how *background* dispatch
-  # (sensor evaluations, scheduled topology refreshes, runbook verify
-  # dispatch — no calling operator, so no JWT to federate) gets an
+  # (sensor evaluations, scheduled topology refreshes — no calling
+  # operator, so no JWT to federate) gets an
   # identity: either an ambient pod identity (GKE Workload Identity), or
   # the `checkRunner` service principal below. Neither ⇒ credentialed
   # Sensors cannot evaluate. Connector `probe()` / `fingerprint()` are not
@@ -1022,14 +1199,18 @@ checkRunner:
   # ship this block).
   enabled: false
   # -- `client_id` of the confidential Keycloak client the check-runner
-  # authenticates as. Required (non-empty) when `checkRunner.enabled: true`.
+  # authenticates as. Required (non-empty) when `checkRunner.enabled: true`,
+  # unless `coreKeycloak.enabled` is on: then leave it empty (the chart uses
+  # `meho-check-runner`) or set exactly that.
   clientId: ""
   # -- Confidential client secret, wired via `secretKeyRef` only.
   clientSecret:
     # -- Name of the Kubernetes Secret holding the client secret. Referenced
     # by name only — provisioning is the consumer's responsibility (a
     # GSM-synced ExternalSecret, a sealed-secret, or a directly-applied
-    # Secret). Required (non-empty) when `checkRunner.enabled: true`.
+    # Secret). Required (non-empty) when `checkRunner.enabled: true`,
+    # unless `coreKeycloak.enabled` is on: then leave it empty (the chart uses
+    # `<release>-core-check-runner`, which the install makes).
     secretName: ""
     # -- Key within `secretName` whose value is the client secret.
     secretKey: client_secret
@@ -1086,6 +1267,39 @@ agent:
   # 21000 the request is sent as a stream. The default 4096 keeps requests
   # as they were before this setting existed.
   maxOutputTokens: 4096
+  # -- Which model backend every agent run uses (`AGENT_MODEL_BACKEND`):
+  # `anthropic`, `openai` (the endpoint in `agent.openai` below), `bedrock`
+  # or `vcf-paif`. Empty: the chart does not set it, and the backplane uses
+  # its own default (`anthropic`). Plain value, not a secret.
+  modelBackend: ""
+  # An OpenAI-compatible model endpoint (#5851): a server that accepts the
+  # same requests as OpenAI's API, for example vLLM, Ollama or OpenAI itself.
+  # Separate from `agent.enabled`: you can turn on this block, the Anthropic
+  # key above, or both. Off by default; then the chart sets nothing here.
+  # The network policy blocks the endpoint until you open it in
+  # `networkPolicy.extraEgress` (examples there).
+  openai:
+    # -- Whether to set `OPENAI_API_KEY`, `OPENAI_BASE_URL` and
+    # `OPENAI_DEFAULT_MODEL` in the backplane Deployment. Turn on and give
+    # the key's Secret: either `secretName` below or
+    # `eso.agentOpenai.enabled: true`.
+    enabled: false
+    # -- Base URL of the endpoint (`OPENAI_BASE_URL`), for example
+    # `https://model.example.internal/v1`. Empty: the chart does not set it,
+    # and the backplane uses OpenAI's own service.
+    baseUrl: ""
+    # -- Model id the endpoint serves (`OPENAI_DEFAULT_MODEL`), for example
+    # `openai:meta-llama/Llama-3.1-8B-Instruct`. Empty: the chart does not
+    # set it, and the backplane uses its own default.
+    defaultModel: ""
+    # -- Name of the Kubernetes Secret that holds the endpoint's API key
+    # (`OPENAI_API_KEY`). The key comes only from a Secret, never from a
+    # plain value. Leave empty when `eso.agentOpenai.enabled: true`: the
+    # chart then uses the `<release>-agent-openai` Secret it makes.
+    # A model server without a key still needs some value in the Secret.
+    secretName: ""
+    # -- Key within the Secret whose value is the API key.
+    secretKey: api_key
 
 # Keycloak Admin API credentials (G11.2 #803). The
 # `KeycloakAdminClient` (`meho_backplane.auth.keycloak_admin`) is what
@@ -1107,18 +1321,22 @@ keycloakAdmin:
   # -- Whether to wire the three `KEYCLOAK_ADMIN_*` env vars into the
   # backplane Deployment. Default `false`: agent-principal endpoints
   # return `503 keycloak_admin_not_configured` (no behaviour change vs.
-  # a chart that doesn't ship this block).
+  # a chart that doesn't ship this block). With the built-in Keycloak
+  # (`coreKeycloak.enabled`) the chart always wires them: this switch and
+  # `url` / `clientId` are not needed.
   enabled: false
   # -- Admin REST API base URL for the Keycloak realm managing MEHO
   # principals, e.g. `https://keycloak.example.com/admin/realms/meho`.
   # Plain env (`KEYCLOAK_ADMIN_URL`) — not a secret. Required and
-  # non-empty when `keycloakAdmin.enabled: true`.
+  # non-empty when `keycloakAdmin.enabled: true`, unless
+  # `coreKeycloak.enabled` is on: then leave it empty.
   url: ""
   # -- `client_id` of the confidential Keycloak client backing the Admin
   # REST API (suggested `meho-admin`; see
   # `docs/cross-repo/keycloak-agent-client.md` § Step 1). Plain env
   # (`KEYCLOAK_ADMIN_CLIENT_ID`) — not a secret. Required and non-empty
-  # when `keycloakAdmin.enabled: true`.
+  # when `keycloakAdmin.enabled: true`, unless `coreKeycloak.enabled` is on:
+  # then leave it empty (the chart uses `meho-admin`) or set exactly that.
   clientId: ""
   clientSecret:
     # -- Name of the Kubernetes Secret holding the admin client secret.
@@ -1177,17 +1395,21 @@ uiConsole:
   # -- Whether to wire `UI_KEYCLOAK_CLIENT_SECRET` +
   # `UI_SESSION_ENCRYPTION_KEY` into the backplane Deployment. Default
   # `false`: the operator console stays disabled and the two env vars are
-  # not rendered. Flip to `true` and provide `secretName` (+ set
-  # `config.uiKeycloakClientId`) to enable the browser console — the
-  # schema requires both under `enabled: true`, so a half-configured
-  # console fails at `helm install` rather than 503-ing at first login.
+  # not rendered. Flip to `true` to enable the browser console. With the
+  # built-in Keycloak (`coreKeycloak.enabled`) that is all: the chart fills
+  # in `secretName` and `config.uiKeycloakClientId`. With your own Keycloak
+  # also provide both; the schema requires them under `enabled: true`, so a
+  # half-configured console fails at `helm install` rather than 503-ing at
+  # first login.
   enabled: false
   # -- Name of the Kubernetes Secret holding BOTH the confidential web
   # client secret and the session encryption key. Referenced by name only
   # (like `postgres.credentialsSecret`) — provisioning is the consumer's
   # responsibility (GSM-synced ExternalSecret, a sealed-secret, or a
   # directly-applied Secret). Required and non-empty when
-  # `uiConsole.enabled: true`.
+  # `uiConsole.enabled: true`, unless `coreKeycloak.enabled` is on: then
+  # leave it empty (the chart uses `<release>-core-ui-auth`, which the
+  # install makes).
   secretName: ""
   # -- Key within `secretName` whose value is the confidential web
   # client's `client_secret` (rendered into `UI_KEYCLOAK_CLIENT_SECRET`).
@@ -1206,7 +1428,8 @@ uiConsole:
 # must wait for approval. While this block is off, the pod gets no
 # APPROVAL_HANDOFF_ENCRYPTION_KEY and MEHO denies every such operation
 # instead of letting it wait for approval. `GET /ready` shows the state under
-# `features.approval_custody`.
+# `features.approval_custody`. With `metricsAuth` on (the default), `/ready`
+# shows it only to a caller that sends the metrics token (see `metricsAuth`).
 #
 # With a built-in core part on, it is on by default (#4047): the install
 # makes the key in `<release>-core-approval-handoff`. Without one, create a
@@ -1221,6 +1444,38 @@ approvalHandoff:
   # -- Your own Secret with the key. Empty = `<release>-core-approval-handoff`.
   secretName: ""
   secretKey: approval_handoff_encryption_key
+
+# The key of the params hashes and value fingerprints that audit rows and
+# approval requests carry. It is wired only by secretKeyRef, as
+# PARAMS_HASH_KEY. It is a secret of its own, so a new database password
+# keeps every hash and fingerprint as it is.
+#
+# With a built-in core part on, the install makes the key in
+# `<release>-core-params-hash` and keeps it on every upgrade. Without one,
+# store at least 32 random characters in a Kubernetes Secret and set
+# `secretName`. With no Secret, MEHO makes the key from DATABASE_URL, and a
+# new database password changes it. Steps and key rotation:
+# docs/codebase/approvals.md.
+paramsHashKey:
+  # -- Your own Secret with the key. Empty = `<release>-core-params-hash`
+  # with a built-in core part, no key without one.
+  secretName: ""
+  secretKey: params_hash_key
+
+# Approval notifications in the browser (web push). Off by default. With it
+# on, a person can switch on "Notify me about approvals in this browser" on
+# the account page. The push key (VAPID) is wired only by secretKeyRef, as
+# WEB_PUSH_VAPID_PRIVATE_KEY; it is never logged or shown. With a built-in
+# core part on, the install makes the key in `<release>-core-web-push` and
+# keeps it on every upgrade. Without one, make a key (the base64url form of
+# a raw 32-byte P-256 private key), store it in a Secret and set
+# `secretName`. See docs/codebase/ui.md, "Approval notifications".
+webPush:
+  enabled: false
+  # -- Your own Secret with the key. Empty = `<release>-core-web-push`
+  # with a built-in core part.
+  secretName: ""
+  secretKey: vapid_private_key
 
 # Built-in core (#3974): PostgreSQL, Keycloak and OpenBao, each on by
 # default, and wired to the backplane by the chart (#4591, #4047). An install
@@ -1335,14 +1590,19 @@ coreKeycloak:
   # `-core-keycloak-admin`, `-core-ui-auth` and `-core-check-runner`, and
   # deploys the Keycloak subchart (`charts/keycloak/`): Keycloak on the
   # official image at `https://<host>/auth`, with the MEHO realm loaded at
-  # the first start. Needs `corePostgres.enabled: true`. Every other key is
-  # described in `charts/keycloak/values.yaml`; set it here.
+  # the first start. Works with the built-in PostgreSQL or with your own: with
+  # `corePostgres.enabled: false`, set `database.host` and either a password
+  # Secret or `database.create` (see `charts/keycloak/values.yaml`). Every
+  # other key is described in `charts/keycloak/values.yaml`; set it here.
   #
   # While `coreKeycloak.enabled` is on, `corePostgres.existingSecrets.keycloak`,
   # `keycloakAdmin.clientSecret.secretName`, `uiConsole.secretName` and
   # `checkRunner.clientSecret.secretName` must stay empty or name the
   # `<release>-core-…` Secret, because Keycloak reads only that name; the
-  # render stops otherwise.
+  # render stops otherwise. `config.uiKeycloakClientId`, `checkRunner.clientId`,
+  # `keycloakAdmin.url` and `keycloakAdmin.clientId` must stay empty or equal
+  # the value the chart uses, for the same reason. So `uiConsole.enabled`,
+  # `checkRunner.enabled` and `keycloakAdmin.enabled` each need no other value.
   #
   # When on, the chart also sets the backplane's Keycloak settings itself:
   # the issuer `https://<hostname>/auth/realms/meho`, the Service address
@@ -1350,9 +1610,8 @@ coreKeycloak:
   # `meho-backplane`, the client ids `meho-cli` and `meho-web`, and
   # `KEYCLOAK_ADMIN_*` for the `meho-admin` client. Leave
   # `config.keycloakIssuerUrl` and `keycloak.issuer` empty (the render
-  # stops otherwise); `config.keycloakAudience`, `config.keycloakCliClientId`,
-  # `config.uiKeycloakClientId` and `keycloakAdmin.url` / `clientId` are
-  # not used. Pods call Keycloak over plain HTTP inside the namespace (see
+  # stops otherwise); `config.keycloakAudience` and
+  # `config.keycloakCliClientId` are not used. Pods call Keycloak over plain HTTP inside the namespace (see
   # docs/codebase/devops.md, "How the backplane uses it").
   enabled: true
   # -- MEHO's public DNS name. Set the same value as `ingress.host`.
@@ -1360,13 +1619,12 @@ coreKeycloak:
   # -- The first tenant's id (a UUID). Pick one per install and keep it.
   firstTenantId: ""
   # -- The first tenant's short name (lowercase letters, digits, dashes).
-  # The five role groups carry it in the `meho_tenant` attribute.
+  # The role groups carry it in the `meho_tenant` attribute.
   tenantName: main
   # -- More tenants, as a list of `{name, id}` (`id` is a UUID you pick and
-  # keep). The bootstrap Job makes five groups for each one:
-  # `MEHO-<name>-Readers`, `-Operators`, `-SA-Operators`, `-Admins` and
-  # `-Approvers`. Empty by default: a site with one tenant needs nothing
-  # here. Putting people in these groups waits for a second person's
+  # keep). The bootstrap Job makes three groups for each one:
+  # `MEHO-<name>-Readers`, `-Operators` and `-Admins`. Empty by default: a
+  # site with one tenant needs nothing here. Putting people in these groups waits for a second person's
   # approval when done through MEHO.
   tenants: []
   ingress:
@@ -1379,15 +1637,17 @@ coreKeycloak:
     # `client_id` and `client_secret`). Empty = the install makes
     # `<release>-core-keycloak-bootstrap`.
     bootstrap: ""
-  # The two people the install makes at the first start (the realm stage of
-  # the bootstrap Job, docs/codebase/core-bootstrap.md). Their temporary
-  # passwords are in `<release>-core-first-login`; Keycloak asks for a new
+  # The one person the install makes at the first start (the realm stage of
+  # the bootstrap Job, docs/codebase/core-bootstrap.md). Its temporary
+  # password is in `<release>-core-first-login`; Keycloak asks for a new
   # password at the first login. A change here after the first install has
-  # no effect: the Secret and the users already exist.
+  # no effect: the Secret and the user already exist.
   firstLogin:
-    # -- User name of the first admin (in MEHO-Admins, with platform_admin).
+    # -- User name of the one Admin login (in MEHO-Admins and
+    # MEHO-Platform-Admins, with platform_admin).
     adminUsername: admin
-    # -- User name of the second person, who can approve (MEHO-SA-Operators).
+    # -- Not used. MEHO ignores this value: the install makes only one Admin
+    # login. The key stays so that an existing values file still works.
     approverUsername: approver
     # -- User name of the console admin: a user of realm `master` who
     # administers realm `meho` in the Keycloak admin console (every role of
@@ -1458,6 +1718,16 @@ coreKeycloak:
     caBundle:
       configMapName: ""
       key: ca.crt
+  # -- A private CA that Keycloak trusts for every outgoing TLS call, also
+  # with the company login off. Use it when an AD or LDAP directory (LDAPS
+  # or StartTLS) has a certificate from your own CA. A ConfigMap in the
+  # release namespace with the CA certificate (PEM), for example
+  # `kubectl create configmap directory-ca --from-file=ca.crt=<CA file>`.
+  # Empty `configMapName` = off. With `companyLogin.caBundle` too, Keycloak
+  # trusts both. Keycloak keeps trusting the usual public CAs.
+  trustedCaBundle:
+    configMapName: ""
+    key: ca.crt
 
 coreVault:
   # -- Built-in OpenBao, the password safe (ADR 0008). When on, the install
@@ -1710,7 +1980,7 @@ retrieval:
 # Kubernetes Secrets *by name* (e.g. `postgres.credentialsSecret`) and
 # leaves the sync mechanism to the consumer's GitOps repo. This matches
 # Goal #11's cross-repo convention where
-# `evoila-bosnia/claude-rdc-hetzner-dc` owns the ExternalSecret manifests.
+# the consumer's own GitOps repository owns the ExternalSecret manifests.
 #
 # Flipping `enabled: true` makes the chart render ExternalSecret CRs for
 # `postgres.credentialsSecret` and (when `eso.keycloak.enabled: true`) the
@@ -1767,6 +2037,19 @@ eso:
     # Must match `agent.secretKey` (default `api_key`) so the
     # Deployment's `secretKeyRef.key` resolves.
     remoteProperty: api_key
+  agentOpenai:
+    # -- Render an ExternalSecret for the API key of the OpenAI-compatible
+    # model endpoint (#5851). When `true`, the chart makes a
+    # `<release>-agent-openai` Secret keyed `agent.openai.secretKey` (default
+    # `api_key`) from `<eso.agentOpenai.remoteKey | default
+    # "<vault.paths.kv>/agent-openai">`. Also set `agent.openai.enabled:
+    # true` and leave `agent.openai.secretName` empty. Needs
+    # `eso.secretStore.name`; independent of `eso.enabled`.
+    enabled: false
+    # -- Vault KV path holding the API key. Empty: `<vault.paths.kv>/agent-openai`.
+    remoteKey: ""
+    # -- Property within the remote KV entry that holds the API key.
+    remoteProperty: api_key
   keycloakAdmin:
     # -- Render an ExternalSecret for the Keycloak admin client secret
     # (`KEYCLOAK_ADMIN_CLIENT_SECRET`). When `true`, the chart
@@ -1795,9 +2078,24 @@ networkPolicy:
   # etc.) — disabling without a replacement removes the chart's least-
   # privilege egress story.
   enabled: true
-  # -- Namespace label value selecting the ingress controller. RKE2 ships with
-  # `ingress-nginx`; override per-cluster.
+  # -- Namespace label value selecting the ingress controller. `ingress-nginx`
+  # is only an example. RKE2 and k3s run Traefik in `kube-system`; set the
+  # namespace of your own controller.
   ingressControllerNamespace: ingress-nginx
+  # -- Let the backplane reach its own console address (`ingress.host`).
+  # The first-start `certificate` check opens a TLS connection to it. A
+  # NetworkPolicy is checked after a host port or a Service sends the
+  # connection on to the ingress controller Pod, so the rule names those
+  # Pods (in `ingressControllerNamespace`) and their HTTPS port, not the
+  # address. Empty `podLabels` (the default): no rule. A separate key and
+  # not an `extraEgress` entry, because a later values file that sets
+  # `extraEgress` replaces the whole list. Install form 2 sets it for
+  # RKE2's Traefik in `values-single-node.yaml`.
+  ingressControllerEgress:
+    # -- Labels of the ingress controller Pods.
+    podLabels: {}
+    # -- The Pod port of the HTTPS entry point (Traefik: 8443).
+    port: 8443
   # -- PostgreSQL egress CIDR. Required and pattern-validated by the schema
   # only when `networkPolicy.enabled: true` (the default); when disabled the
   # template skips the NetworkPolicy resource and this field may be left blank.
@@ -1846,6 +2144,25 @@ networkPolicy:
   #               app.kubernetes.io/name: traefik
   #       ports:
   #         - port: 8443
+  #           protocol: TCP
+  # For the OpenAI-compatible model endpoint (`agent.openai`), open the
+  # endpoint's address range and port, or, for a model server in the same
+  # cluster, its Pods by namespace and label:
+  #     - to:
+  #         - ipBlock:
+  #             cidr: 198.51.100.0/28
+  #       ports:
+  #         - port: 443
+  #           protocol: TCP
+  #     - to:
+  #         - namespaceSelector:
+  #             matchLabels:
+  #               kubernetes.io/metadata.name: model-server
+  #           podSelector:
+  #             matchLabels:
+  #               app.kubernetes.io/name: vllm
+  #       ports:
+  #         - port: 8000
   #           protocol: TCP
   extraEgress: []
 

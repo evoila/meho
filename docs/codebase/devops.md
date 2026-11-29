@@ -2532,6 +2532,12 @@ these files:
   `backend/tests/migrations/`,
 - a file under `backend/src/meho_backplane/`, except the console
   templates (`ui/templates/`) and `.md` files,
+- a shared test file that the migration tests use from outside their
+  folder: `backend/tests/conftest.py` (its fixture runs
+  `alembic upgrade head` for them), `backend/tests/__init__.py`,
+  `backend/tests/_hashed_tokens.py`, `backend/tests/_oidc_jwt_helpers.py`,
+  `backend/tests/_pgvector_image.py`, `backend/tests/fixtures/__init__.py`
+  and `backend/tests/fixtures/synthetic_n_plus_1.py`,
 - `scripts/ci/check_migration_compat.py`,
   `scripts/ci/check_migration_heads.py` or
   `scripts/ci/recheck_migration_prs.py`,
@@ -2544,7 +2550,7 @@ ran on a pull request only for migration files, so this kind of change
 first failed in the merge queue.
 
 A pull request that changes only docs, the CLI, console templates or
-tests outside `backend/tests/migrations/` skips the job. A skipped job
+other tests outside `backend/tests/migrations/` skips the job. A skipped job
 reports success, so the required check is met. A fork pull request
 always skips it. The job takes about 17 minutes (median of ten merge
 queue runs, November 2026: 15.8 to 18.6 minutes) on the

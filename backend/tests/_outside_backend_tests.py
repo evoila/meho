@@ -160,6 +160,7 @@ OUTSIDE_BACKEND_TESTS: tuple[str, ...] = (
     "tests/test_ssh_host_key_pins_script.py",
     "tests/test_targets_file_schema.py",
     "tests/test_ui_principal_blocks.py",
+    "tests/test_ui_settings_export_history.py",
     "tests/test_upgrade_rows.py",
     "tests/test_vault_tenant_admin_policy_doc.py",
     "tests/test_vcf_api_contract_manifest.py",

@@ -353,26 +353,34 @@ async def register_policy_enable_writes_operation(
             op_ids=(POLICY_ENABLE_WRITES_OP_ID,),
         )
         return
-    summary = "Switch imported write operations of a connector on."
-    await register_typed_operation(
-        product="policy",
-        version="1.x",
-        impl_id="policy-registry",
-        op_id=POLICY_ENABLE_WRITES_OP_ID,
-        handler=policy_enable_imported_writes,
-        group_key=GROUP_KEY,
-        when_to_use=GROUP_WHEN_TO_USE,
-        summary=summary,
-        description=(
-            f"{summary} A change of the policy: it waits until an admin approves it "
-            "in the web console. Only a person asks for it."
+    # Same shape as the registrar of ``policy.op_edit``: one row per entry.
+    rows = (
+        (
+            POLICY_ENABLE_WRITES_OP_ID,
+            policy_enable_imported_writes,
+            "Switch imported write operations of a connector on.",
         ),
-        parameter_schema=PARAMETER_SCHEMA,
-        response_schema=_RESPONSE_SCHEMA,
-        tags=["policy", "write", "rights"],
-        safety_level="dangerous",
-        requires_approval=True,
-        changes_rights=True,
-        llm_instructions=_LLM_INSTRUCTIONS,
-        embedding_service=embedding_service,
     )
+    for op_id, handler, summary in rows:
+        await register_typed_operation(
+            product="policy",
+            version="1.x",
+            impl_id="policy-registry",
+            op_id=op_id,
+            handler=handler,
+            group_key=GROUP_KEY,
+            when_to_use=GROUP_WHEN_TO_USE,
+            summary=summary,
+            description=(
+                f"{summary} A change of the policy: it waits until an admin approves it "
+                "in the web console. Only a person asks for it."
+            ),
+            parameter_schema=PARAMETER_SCHEMA,
+            response_schema=_RESPONSE_SCHEMA,
+            tags=["policy", "write", "rights"],
+            safety_level="dangerous",
+            requires_approval=True,
+            changes_rights=True,
+            llm_instructions=_LLM_INSTRUCTIONS,
+            embedding_service=embedding_service,
+        )

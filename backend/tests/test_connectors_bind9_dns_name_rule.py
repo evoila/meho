@@ -70,7 +70,7 @@ _REFUSED_NAMES = [
     "b\u00fccher.test",
 ]
 
-#: Plain names that still run, also one-label names that are class or type words.
+#: Plain names that run ``dig``, also one-label names that are class or type words.
 _PLAIN_NAMES = ["www.example.test", "www.example.test.", "*.example.test", "IN", "CH", "A"]
 
 #: Each schema property that holds a DNS name.

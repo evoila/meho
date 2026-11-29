@@ -328,7 +328,10 @@ pipeline inside one `_remote_bash_with_sudo` invocation:
 1. **Snapshot.** `tar -czf` the bind config root to a per-call
    `/tmp/meho-bind9-snapshot-<token>.tar.gz`. Captures every file
    under the bind root, not just the affected zonefile -- callbacks
-   may transitively edit `named.conf.local` or fragment files.
+   may transitively edit `named.conf.local` or fragment files. A
+   single-file write also keeps a copy of its file (`cp -p`), and the
+   rollback writes that copy back, so a zone file outside the bind
+   root is restored too. A file that did not exist is removed.
 2. **Capture state_before.** `cat` the caller-supplied audit-slice
    path with sentinel framing so the Python side can split the
    slice content out of the script's progress output.
@@ -344,7 +347,9 @@ pipeline inside one `_remote_bash_with_sudo` invocation:
    new file is readable only by root until its final mode is set. The
    tar of `config.apply_views` is unpacked in a private folder (mode
    700) in the bind root; the script sets the final mode and owner of
-   each file there and only then moves it to its live path. The member
+   each file there and only then moves it to its live path. A missing
+   folder on the way gets mode 750 and owner `root:bind`, so named can
+   reach the file in it. The member
    names are read with `tar --quoting-style=literal`, so they are the
    exact file names.
 4. **Validate.** Run the caller-supplied `BIND9_VALIDATE_CMD`. Record
@@ -767,15 +772,19 @@ Tests: `tests/test_connectors_dns_topology.py`.
 - `backend/tests/test_connectors_bind9_dns_name_rule.py` -- the DNS name
   rule through the real dispatcher: a refused `fqdn` or `verify_fqdn` gives
   `invalid_params`, sends no command and stores no approval request; plain
-  names (also with a trailing `.` or a `*`) still run `dig`; the schema
+  names (also with a trailing `.` or a `*`) run `dig`; the schema
   accepts exactly what the handler accepts; the record write handlers
   refuse a bad name before any command; every `dig` has the name after
   `-q`.
 - `backend/tests/test_connectors_bind9_write_script.py` -- the write
   script run for real under bash in a temp folder: modes and owners of
   written files, the private stage folder of an archive write, a failed
-  `chown` rolling back, the real-path step of a config write, and a
-  failed write through a symlinked bind root restoring the old bytes.
+  `chown` rolling back, the real-path step of a config write (a file or
+  its folder outside the bind root, or a folder at a file's place, is
+  refused), the mode and owner set back on exactly the named file, new
+  folders with mode 750 and `root:bind`, a failed write through a
+  symlinked bind root restoring the old bytes, and a failed record write
+  restoring a zone file outside the bind root.
 - `backend/tests/test_connectors_bind9_atomic.py` -- T3 unit suite.
   Covers (1) the longest-suffix `resolve_zone_for_fqdn` resolver
   including label-boundary, root-zone-excluded, ambiguous, and

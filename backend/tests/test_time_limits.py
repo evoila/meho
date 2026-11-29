@@ -178,7 +178,10 @@ def _pytest_env(job_name: str) -> dict[str, Any]:
     return cast(dict[str, Any], pytest_steps[0].get("env", {}))
 
 
-_FACTOR_FOR_EVENT = "${{ github.event_name == 'schedule' && '1' || '3' }}"
+_FACTOR_FOR_EVENT = (
+    "${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
+    " && '1' || '3' }}"
+)
 
 
 @pytest.mark.parametrize(
@@ -194,9 +197,15 @@ def test_required_test_jobs_scale_the_limits_except_at_night(job_name: str) -> N
     assert _pytest_env(job_name).get("MEHO_TIME_LIMIT_FACTOR") == _FACTOR_FOR_EVENT
 
 
-def test_the_workflow_runs_only_on_pull_request_merge_queue_and_night() -> None:
-    # The factor expression above gives 3 to every event that is not the
-    # nightly schedule; a new trigger must decide its factor first.
+def test_the_workflow_runs_on_pull_request_merge_queue_night_and_by_hand() -> None:
+    # The factor expression above gives 1 to the nightly schedule and to a
+    # run started by hand (workflow_dispatch), and 3 to pull_request and
+    # merge_group; a new trigger must decide its factor first.
     doc = yaml.safe_load(_WORKFLOW.read_text())
     triggers = doc.get(True) or doc["on"]
-    assert sorted(triggers) == ["merge_group", "pull_request", "schedule"]
+    assert sorted(triggers) == [
+        "merge_group",
+        "pull_request",
+        "schedule",
+        "workflow_dispatch",
+    ]

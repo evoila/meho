@@ -2119,9 +2119,10 @@ Time limits in tests come in two kinds (`backend/tests/_time_limits.py`):
 - `wallclock_limit(seconds)`: the limit counts in every job, but it is
   multiplied by `MEHO_TIME_LIMIT_FACTOR`. The pytest steps of the unit
   shards and the integration shards set it to 3 on a pull request and in
-  the merge queue, and to 1 on the nightly run, so the real limits are
-  checked once a night (#7220). Unset means 1. A test that waits for a
-  condition with a timeout takes the timeout from it too.
+  the merge queue, and to 1 on the nightly run and on a run started by
+  hand, so the real limits are checked once a night and in each run by
+  hand (#7220). Unset means 1. A test that waits for a condition with a
+  timeout takes the timeout from it too.
   `test_time_limits.py` fails when a test file gets a new `assert` that
   compares a measured time (`elapsed`, `took`, `duration`, a name ending
   in `_ms`, `monotonic()`, `perf_counter()`, `loop.time()`) with a

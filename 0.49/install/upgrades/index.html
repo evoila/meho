@@ -4405,6 +4405,11 @@ Rows of the next release are in this table at once.</p>
 <td>The open runner enrollment route (<code>POST /api/v1/runner-principals/enroll</code>) now limits requests per source address: 60 per minute by default. Over the limit it answers 429 <code>enrollment_rate_limited</code> with a <code>Retry-After</code> header. When the request counter (Valkey) cannot be reached, it answers 503 <code>enrollment_limit_unavailable</code>, and the runner tries again at its next start. Behind a proxy, MEHO uses the client address only when the proxy is trusted (<code>FORWARDED_ALLOW_IPS</code>). Otherwise all callers share the proxy address and one limit. A runner now also gets at most one refusal audit row per reason and minute.</td>
 <td>Many runners that enroll at the same time from one address (for example behind one NAT or an untrusted proxy) may need a higher limit: set <code>RUNNER_ENROLL_RATE_PER_MINUTE</code>. <code>0</code> turns the limit off and makes no Valkey call. The migration adds the table <code>runner_enroll_refusal</code>; no manual schema action.</td>
 </tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>When the secret store (Vault or OpenBao) refuses or fails a login, a read or a write, the answer holds a fixed MEHO sentence, for example "The secret store refused the request.", and not the store's own text or address. The error codes and the fields stay the same. The server log events <code>vault_login_failed</code> and <code>vault_request_failed</code> hold the store's text, with the address and secret values replaced by a mark.</td>
+<td>None for most installs. A script or an agent prompt that reads the store's text from <code>error</code> or <code>exception_message</code> reads <code>error_code</code> instead. An admin finds the store's text in the server log.</td>
+</tr>
 </tbody>
 </table>
 <p>New rows come from one small file per row in

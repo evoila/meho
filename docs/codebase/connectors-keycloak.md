@@ -213,7 +213,7 @@ rejects a whitespace-only secret rather than setting an empty password.
 
 ## What a target needs
 
-Extra settings: `managed_realm` (required, MEHO has no default; the check in `targets/required_extras.py` is unchanged) and `admin_realm` (optional, default `master`). Two ways to log in: `client` (`client_id`, `client_secret`) and `password` (`username`, `password`). Test read: `keycloak.realm.get`.
+Extra settings: `managed_realm` (required, MEHO has no default; the check in `targets/required_extras.py` is unchanged) and `admin_realm` (optional, default `master`). Two ways to log in: `client` (`client_id`, `client_secret`) and `password` (`username`, `password`, and an optional `client_id` that defaults to `admin-cli`). Test read: `keycloak.realm.get`.
 See [connector-target-form.md](connector-target-form.md).
 
 ## Control flow

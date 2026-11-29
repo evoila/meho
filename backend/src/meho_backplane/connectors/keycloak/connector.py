@@ -402,6 +402,13 @@ class KeycloakConnector(HttpConnector):
             fields=(
                 CredentialField(name="username", label="User name", hidden=False),
                 CredentialField(name="password", label="Password"),
+                CredentialField(
+                    name="client_id",
+                    label="Client ID",
+                    help="The client the login uses. Leave it empty to use admin-cli.",
+                    required=False,
+                    hidden=False,
+                ),
             ),
         ),
     )

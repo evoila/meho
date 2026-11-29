@@ -90,7 +90,7 @@ _EXPECTED: dict[str, tuple[int | None, tuple[str, ...], dict[str, tuple[str, ...
         ("managed_realm", "admin_realm"),
         {
             "client": ("client_id", "client_secret"),
-            "password": ("username", "password"),
+            "password": ("username", "password", "client_id"),
         },
         "keycloak.realm.get",
     ),
@@ -201,7 +201,10 @@ def test_the_declared_names_are_the_names_the_code_reads() -> None:
     assert way_fields("GitHubRestConnector", "app") == _GH_APP_FIELDS
     assert way_fields("GitHubRestConnector", "token") == (_GH_PAT_FIELD,)
     assert way_fields("KeycloakConnector", "client") == keycloak_session._CLIENT_FIELDS
-    assert way_fields("KeycloakConnector", "password") == keycloak_session._PASSWORD_FIELDS
+    assert way_fields("KeycloakConnector", "password") == (
+        *keycloak_session._PASSWORD_FIELDS,
+        "client_id",
+    )
     assert target_field("KeycloakConnector", "admin_realm").default == (
         keycloak_session.DEFAULT_ADMIN_REALM
     )

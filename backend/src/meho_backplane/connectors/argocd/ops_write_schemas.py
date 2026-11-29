@@ -171,7 +171,7 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         deletes=True,
         cannot_be_undone=True,
         runs_caller_code=False,
-        turns_off_safeguard=False,
+        turns_off_safeguard=True,
         interrupts_service=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
@@ -238,7 +238,7 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         deletes=True,
         cannot_be_undone=True,
         runs_caller_code=False,
-        turns_off_safeguard=False,
+        turns_off_safeguard=True,
         interrupts_service=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
@@ -411,7 +411,7 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         deletes=True,
         cannot_be_undone=True,
         runs_caller_code=False,
-        turns_off_safeguard=False,
+        turns_off_safeguard=True,
         interrupts_service=False,
         hard_to_undo="deletes",
         llm_instructions={

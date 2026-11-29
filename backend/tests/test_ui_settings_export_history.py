@@ -36,6 +36,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
@@ -370,6 +371,27 @@ def test_an_apply_that_changes_nothing_swaps_nothing_out_of_band() -> None:
     assert len(_revisions()) == 1
     assert "data-settings-no-change" in answer
     assert "hx-swap-oob" not in answer
+
+
+def test_a_failed_history_read_after_an_apply_keeps_the_confirmation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The apply is saved, so a failed history read still shows its result."""
+
+    async def _fail(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        raise OperationalError("SELECT 1", {}, Exception("the database went away"))
+
+    _seed_tenant()
+    client, mock, csrf = _client()
+    monkeypatch.setattr("meho_backplane.ui.routes.settings.list_history", _fail)
+    try:
+        response = _apply(client, csrf, _ONE_TARGET)
+    finally:
+        mock.stop()
+    assert response.status_code == 200
+    assert "data-settings-applied" in response.text
+    assert "hx-swap-oob" not in response.text
+    assert len(_revisions()) == 1
 
 
 # --- The preview shows the rows of the CLI ---------------------------------

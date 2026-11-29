@@ -527,8 +527,14 @@ async def _result_context(
     }
     if result.revision_id is not None:
         # The page drew the history and the first-login card when it loaded.
-        context["history_oob"] = True
-        context["revisions"] = await _history_rows(db_session, operator)
+        # The apply is saved here, so a failed read must not hide its result.
+        try:
+            revisions = await _history_rows(db_session, operator)
+        except SQLAlchemyError as exc:
+            _log.warning("ui_settings_history_after_apply_failed", reason=type(exc).__name__)
+        else:
+            context["history_oob"] = True
+            context["revisions"] = revisions
     return context
 
 

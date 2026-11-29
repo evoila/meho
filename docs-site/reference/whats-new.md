@@ -26,7 +26,8 @@ notes.
   write, every `k8s.apply` and `k8s.exec`, Kubernetes labels, and a new
   target made with a token or by an agent. No standing grant or run
   approval covers them. Some cases still run at once, for example
-  `vault.kv.list` and a target that a person makes in the web console.
+  `vault.kv.list`, a target that a person makes in the web console, and
+  `k8s.delete` under a delete grant in sandbox mode.
 - **Four default roles.** Reader, Operator, Admin and Platform Admin. MEHO
   reads the old groups as the new roles. An admin can make a change of
   rights alone in the web console, after a fresh sign-in, with limits that

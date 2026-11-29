@@ -252,20 +252,28 @@ upgrade" first.
   - MEHO's own login realm,
   - `master`,
   - each target's admin realm.
-- Plan a person to approve each call that always waits. Find the grants and
+- Plan a person to approve each call that always waits. List the grants and
   run approvals that name such operations with `meho service-principals
-  grants list`, `meho agent grant list`, `meho approvals runs list --status
-  approved --limit 500 --json` and `meho approvals runs list --status
-  pending --limit 500 --json`, and remove them or leave them. When one of
-  the two run lists holds 500 rows, read the next page with `GET
+  grants list --limit 500 --offset 0 --json`, `meho agent grant list --limit
+  500 --offset 0 --json`, `meho approvals runs list --status approved
+  --limit 500 --json` and `meho approvals runs list --status pending --limit
+  500 --json`. Each list shows 100 rows by default. When a grant list holds
+  500 rows, run it again with `--offset 500`, then `--offset 1000`, until a
+  page holds fewer than 500 rows. For the run approvals, read the next page
+  with `GET
   /api/v1/service-principals/run-approvals?status=<status>&limit=500&offset=500`,
-  then `offset=1000`, until a page holds fewer than 500 rows. The text
-  output of `meho approvals runs list` shows only the number of operations
-  of each run, so use `--json`. A grant for a read, or for a Kubernetes
-  `/status` or `/scale` write, still works: keep it. A check that runs a
-  call that must wait shows `unknown`. Remove such checks (#6648, #6656,
-  #6741, #6752, #6756, #6757, #6779, #6780, #6781).
-
+  and so on. Keep every agent grant with the effect `deny`: it refuses the
+  call, and without it the call would reach an approver. A service login's
+  standing grant, an agent grant with `auto-execute` or `needs-approval` and
+  a run approval that name such an operation do not let the call run; you
+  may leave them or remove them. A grant or run approval that also names
+  other operations still covers those. Keep a grant for a Kubernetes
+  `/status` or `/scale` write, a grant for a read that does not wait, and in
+  sandbox mode a delete grant for `k8s.delete`: these keep their rules. A
+  grant for a read that waits anyway (for example `k8s.secret.read_to_ref`,
+  or a read of a Secret through an imported Kubernetes API file) covers no
+  call. A check that runs a call that must wait shows `unknown`. Remove such
+  checks (#6648, #6656, #6741, #6752, #6756, #6757, #6779, #6780, #6781).
 - Before the upgrade, run `meho connector overrides` as a platform admin
   and check each override that raises a risk level or sets the approval
   flag. After the upgrade, a step of a multi-step operation that an
@@ -460,8 +468,9 @@ the start of this section.
   for its own approval, also when an Admin approved the run in the web
   console. A step whose stored risk level is `destructive` is refused with
   `preview_binding_required`; it does not wait. A step with only the plain
-  "always ask" mark goes ahead under the approval of the whole run
-  (#7133).
+  "always ask" mark goes ahead under the approval of the whole run when the
+  person who approved the run may approve the step's risk level; otherwise
+  it waits for its own approval (#7133, #7196).
 - With `CUSTOM_POLICY` on, `meho policy explain` (REST `POST
   /api/v1/policy/explain`) has a new part `own_approval` for a call that
   waits. It says whether the person who asked may approve the request
@@ -484,9 +493,12 @@ the start of this section.
 - With `CUSTOM_POLICY` on, the plain "always ask" mark does not decide by
   itself. A `safe` or `caution` operation with the plain mark counts as
   `dangerous`, so only an Admin approves another person's request for it. 50
-  built-in operations move from `caution` to `dangerous`. Each direct call
-  still waits. `APPROVAL_ALLOW_SELF_APPROVAL` never covers `dangerous`
-  (#7179).
+  built-in operations move from `caution` to `dangerous`. A direct call
+  waits for a person, except a call of a service login with a matching
+  standing grant, which runs at once. Inside an approved multi-step run,
+  such a step runs under the run's approval only when the person who
+  approved the run may approve `dangerous`; otherwise it waits for its own
+  approval. `APPROVAL_ALLOW_SELF_APPROVAL` never covers `dangerous` (#7179).
 - `topology.delete_node` says that it is hard to undo (`hard_to_undo:
   deletes`): a node made again gets a new id, and the edges of the old node
   do not come back. With `CUSTOM_POLICY` on, a standing grant or a run

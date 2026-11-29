@@ -167,6 +167,12 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         tags=("write", "argocd", "gitops", "sync"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
             "parameter_hints": {
@@ -228,6 +234,12 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         tags=("write", "argocd", "gitops", "rollback"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
             "parameter_hints": {
@@ -281,6 +293,12 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         tags=("write", "argocd", "gitops"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
             "parameter_hints": {
@@ -327,6 +345,12 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         tags=("write", "argocd", "gitops", "refresh"),
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
             "parameter_hints": {
@@ -383,6 +407,12 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         tags=("write", "argocd", "gitops", "delete"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         hard_to_undo="deletes",
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
@@ -431,6 +461,12 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         tags=("write", "argocd", "gitops", "appproject"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
         hard_to_undo="overwrites",
         changes_rights=True,
         llm_instructions={
@@ -476,6 +512,12 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         tags=("write", "argocd", "gitops", "appproject"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
         hard_to_undo="overwrites",
         changes_rights=True,
         llm_instructions={

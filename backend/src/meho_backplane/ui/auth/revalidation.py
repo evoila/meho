@@ -98,6 +98,7 @@ if TYPE_CHECKING:
     from meho_backplane.ui.auth.session_store import DecryptedSession
 
 __all__ = [
+    "StoredTokenTenantRemovedError",
     "is_menu_admin",
     "mark_session_validated",
     "reset_read_revalidation_cache_for_testing",
@@ -146,6 +147,15 @@ _tenant_admins: dict[uuid.UUID, tuple[uuid.UUID, bool]] = {}
 #: token, or the person switched tenant), the next request checks the token
 #: again before the answer is used.
 _platform_admin_roles: dict[uuid.UUID, tuple[uuid.UUID, bytes, bool]] = {}
+
+
+class StoredTokenTenantRemovedError(TenantRemovedError):
+    """:class:`TenantRemovedError` of a check that ran only for a newly stored token.
+
+    Another route stored a new token, and the session middleware checked it
+    before the route's own token check could. The middleware answers with
+    the same ``303`` that the route's token check gives.
+    """
 
 
 def reset_read_revalidation_cache_for_testing() -> None:
@@ -301,8 +311,11 @@ async def revalidate_read_session(
             decrypted,
             expected_audience=settings.keycloak_audience,
         )
-    except TenantRemovedError:
+    except TenantRemovedError as exc:
         _forget(decrypted.id)
+        if fresh and has_block and has_role:
+            # The check ran only because another route stored a new token.
+            raise StoredTokenTenantRemovedError() from exc
         raise
     except HTTPException as exc:
         _forget(decrypted.id)

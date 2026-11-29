@@ -120,6 +120,7 @@ from meho_backplane.sandbox_mode import (
 )
 from meho_backplane.ui.audit import bind_ui_view_audit
 from meho_backplane.ui.auth.revalidation import (
+    StoredTokenTenantRemovedError,
     revalidate_read_session,
     session_client_block,
     session_role_from_platform_admin,
@@ -414,10 +415,17 @@ async def _stash_ui_readiness(scope_state: dict[str, object], *, path: str) -> N
 _TENANT_CHOICE_PATHS: Final[frozenset[str]] = frozenset({TENANT_PICKER_PATH, TENANT_SWITCH_PATH})
 
 
-async def _send_redirect(send: Send, location: str, *, is_htmx: bool) -> None:
-    """Answer the request with a redirect to *location* (see :func:`_redirect_to`)."""
-    status_code, headers = _redirect_to(location, is_htmx=is_htmx)
-    await send({"type": "http.response.start", "status": status_code, "headers": headers})
+async def _send_redirect(
+    send: Send, location: str, *, is_htmx: bool, status_code: int = status.HTTP_302_FOUND
+) -> None:
+    """Answer the request with a redirect to *location* (see :func:`_redirect_to`).
+
+    *status_code* is the status of a page load; an htmx request gets ``204``.
+    """
+    sent_status, headers = _redirect_to(location, is_htmx=is_htmx)
+    if not is_htmx:
+        sent_status = status_code
+    await send({"type": "http.response.start", "status": sent_status, "headers": headers})
     await send({"type": "http.response.body", "body": b"", "more_body": False})
 
 
@@ -579,14 +587,21 @@ class UISessionMiddleware:
         cookie_value = read_session_cookie(scope)
         try:
             session_context = await _load_session_context(cookie_value, path=path)
-        except TenantRemovedError:
+        except TenantRemovedError as exc:
             # #5240: the token no longer allows the session's tenant. The
             # row already moved (to the only tenant left, or back to "not
-            # chosen"); the picker says so in plain words.
+            # chosen"); the picker says so in plain words. A check that ran
+            # only for a token another route stored answers like the token
+            # check of a route (303).
             await _send_redirect(
                 send,
                 f"{TENANT_PICKER_PATH}?notice={TENANT_REMOVED_NOTICE}",
                 is_htmx=_request_is_htmx(scope),
+                status_code=(
+                    status.HTTP_303_SEE_OTHER
+                    if isinstance(exc, StoredTokenTenantRemovedError)
+                    else status.HTTP_302_FOUND
+                ),
             )
             return
         except PrincipalBlockedError:

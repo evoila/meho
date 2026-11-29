@@ -82,7 +82,8 @@ jobs:
       - name: Install gh and the SSH client
         # The lab runner image has no `gh` (#3171), and the first run of
         # this workflow stopped on that. build.sh also needs ssh, scp and
-        # ssh-keygen. Same `sudo -n apt-get` pattern as ci.yml.
+        # ssh-keygen. scripts/ci/apt_install.sh tries again when the
+        # package mirror fails.
         run: |
           set -euo pipefail
           missing=()
@@ -94,8 +95,7 @@ jobs:
             echo "gh and the SSH client are already installed"
             exit 0
           fi
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get update -y
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
+          scripts/ci/apt_install.sh "${missing[@]}"
           gh --version
 
       - name: Install govc
@@ -335,8 +335,7 @@ jobs:
         run: |
           set -euo pipefail
           command -v apt-ftparchive >/dev/null 2>&1 && exit 0
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get update -y
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends apt-utils
+          scripts/ci/apt_install.sh apt-utils
 
       - name: Make and sign the OS-package file
         # The key is an environment secret of "release", so only a release

@@ -3510,6 +3510,20 @@ A job must not fail because a download failed once. The rules:
   last.
 - `scripts/ci/retry.sh` runs any download command (the language model
   warm-up) with the same three tries.
+- `scripts/ci/apt_install.sh <package>...` installs Ubuntu packages. Every
+  workflow step that runs `apt-get` uses it. The Ubuntu package mirror
+  sometimes answers with an error (520 or 522) for a minute, and apt's
+  own retry of a file lasts only a few seconds. So each try runs
+  `apt-get update` and then `apt-get install`, up to five tries, with
+  waits of 10, 20, 40 and 60 s. A failed update is only a warning, because
+  one dead mirror makes it fail even when the Ubuntu indexes downloaded.
+  After the last try the step fails with apt's exit code, and apt's error
+  is in the log. It runs apt as root, or with `sudo -n` when the job is
+  not root. Three steps keep their own apt commands: "Install PHP CLI"
+  and "Install the GBK locale data" in `ci.yml` have their own two tries
+  and a package cache, and the quality gate job must not run files from
+  its checkout. `backend/tests/test_ci_apt_install.py` tests the script
+  with a stand-in `apt-get` and checks that no other step runs `apt-get`.
 - `scripts/ci/pull_test_images.sh` pulls the test images in the step
   "Pull the test images", before pytest, in every job that starts test
   containers. It pulls each `MEHO_TEST_*_IMAGE` and `RYUK_CONTAINER_IMAGE`

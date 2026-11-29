@@ -311,6 +311,8 @@ def _build_new_descriptor(
         op_class=ctx.proto.op_class,
         hard_to_undo=None,
         changes_rights=None,
+        effect=None,
+        deletes=None,
         is_enabled=False,
         needs_reingest=False,
         embedding=embedding,
@@ -355,12 +357,14 @@ def _apply_safety_metadata(existing: EndpointDescriptor, ctx: UpsertContext) -> 
     class stays, like the stored risk level: a re-ingest never weakens a row.
     A stored ``credential_read`` is never replaced by another class.
 
-    An imported operation has no ``hard_to_undo`` and no ``changes_rights``:
-    only the code of a typed operation sets them. So each re-import clears
-    both, also a value stored on the row before.
+    An imported operation has no ``hard_to_undo``, ``changes_rights``,
+    ``effect`` or ``deletes``: only the code of a typed operation sets them.
+    So each re-import clears all four, also a value stored on the row before.
     """
     existing.hard_to_undo = None
     existing.changes_rights = None
+    existing.effect = None
+    existing.deletes = None
     if ctx.proto.op_class is not None and existing.op_class != "credential_read":
         existing.op_class = ctx.proto.op_class
     if not _keeps_stored_policy(existing, ctx):

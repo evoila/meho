@@ -2197,6 +2197,13 @@ class EndpointDescriptor(Base):
     # ops leave both NULL. See ``docs/codebase/policy-classification.md``.
     hard_to_undo: Mapped[str | None] = mapped_column(Text, nullable=True)
     changes_rights: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    # Two more facts from the op's own definition in code. ``effect`` is
+    # ``read`` (a call changes nothing in the target and nothing in MEHO's
+    # stores) or ``change``. ``deletes`` is true when a call removes an
+    # object, an entry or a membership. NULL means "not declared". No rule
+    # reads them yet. Ingested ops leave both NULL.
+    effect: Mapped[str | None] = mapped_column(Text, nullable=True)
+    deletes: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -2251,6 +2258,10 @@ class EndpointDescriptor(Base):
         sa.CheckConstraint(
             "hard_to_undo IN ('deletes', 'stops', 'overwrites')",
             name="ck_endpoint_descriptor_hard_to_undo",
+        ),
+        sa.CheckConstraint(
+            "effect IN ('read', 'change')",
+            name="ck_endpoint_descriptor_effect",
         ),
     )
 

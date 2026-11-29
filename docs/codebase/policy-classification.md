@@ -336,18 +336,37 @@ column. A row with the scope "whole install" holds for every tenant and
 shows the install's values; a tenant's own rules can make the operation
 stricter for that tenant. The page says so.
 
-## What a call does: `hard_to_undo` and `changes_rights`
+## What a call does: `hard_to_undo`, `changes_rights`, `effect` and `deletes`
 
-These two facts come from the operation's own definition in code, not from
+These facts come from the operation's own definition in code, not from
 a policy. A typed or multi-step operation sets them when it registers
 (`register_typed_operation` and `register_composite_operation` in
 `operations/typed_register.py`). A connector package sets them through the
-connector kit (kit 1.7 or higher).
+connector kit (`hard_to_undo` and `changes_rights` from kit 1.7, `effect`
+and `deletes` from kit 1.9).
 
 | Field | Values | Means |
 |---|---|---|
 | `hard_to_undo` | `deletes`, `stops`, `overwrites`, or none (the default) | A call can delete, stop or overwrite something, and no later call of the same connector brings it back. |
 | `changes_rights` | yes or no (the default) | A call that changes who or what may reach or use something in the target system: a login, a group or role, an access list, a firewall rule. |
+| `effect` | `read`, `change`, or not declared (the default) | `read` means that with any parameters the call changes nothing in the target system and nothing in MEHO's stores. MEHO's own record of the call (audit row, stored result, cache) does not count. Anything else is `change`. |
+| `deletes` | yes, no, or not declared (the default) | The call removes an object, an entry or a membership, in the target system or in a MEHO store. |
+
+`effect` and `deletes` are optional, and no operation declares them yet.
+
+- Registration refuses any `effect` word other than `read` and `change`.
+  The error names the operation, and the start stops.
+- Both are stored on the operation's row: `endpoint_descriptor.effect` (a
+  CHECK allows only the two words) and `endpoint_descriptor.deletes`
+  (migration `0193`). NULL means "not declared". Each start writes the
+  values from the code again. Operations from an imported API spec write
+  both as NULL.
+- No rule of MEHO reads `effect` or `deletes`. No call waits, runs or is
+  refused because of them, and no risk level changes.
+- The approval table (`backend/tests/snapshots/approval_table.json`) shows
+  them on every row, next to `credential`, `changes_rights`,
+  `caller_address` and `hard_to_undo`, so a pull request diff shows each
+  change of a declared fact.
 
 The mark means the same thing in every built-in connector. Three rules say
 when a write gets `hard_to_undo: overwrites`:

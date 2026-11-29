@@ -56,6 +56,8 @@ from meho_backplane.operations.ingest import (
     build_upstream_not_spec_detail,
     build_version_mismatch_detail,
 )
+from meho_backplane.operations.ingest.error_envelopes import build_attributes_not_confirmable_detail
+from meho_backplane.operations.ingest.group_attributes import AttributesNotConfirmableError
 
 # Op-class strings keep parity with the audit table conventions used
 # by :mod:`meho_backplane.broadcast.classify` for the credential /
@@ -191,6 +193,7 @@ SPEC_ERROR_TYPES: Final = (
     LlmOutputInvalid,
     ProductImplIdMismatch,
     ImplIdEndsInDigitsError,
+    AttributesNotConfirmableError,
 )
 
 
@@ -238,6 +241,8 @@ def raise_invalid_params_for_spec_error(exc: Exception) -> None:
         data = build_llm_output_invalid_detail(exc)
     elif isinstance(exc, ProductImplIdMismatch | ImplIdEndsInDigitsError):
         data = build_connector_name_detail(exc)
+    elif isinstance(exc, AttributesNotConfirmableError):
+        data = build_attributes_not_confirmable_detail(exc)
     else:  # pragma: no cover — defensive; caller funnels only SPEC_ERROR_TYPES
         raise exc
     raise McpInvalidParamsError(str(exc), data=data) from exc

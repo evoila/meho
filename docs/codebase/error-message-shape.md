@@ -140,6 +140,11 @@ Examples in current use:
   `meho connector enable-reads`; REST `410`: MEHO no longer switches on
   reads by the HTTP verb, and the message names `meho connector
   confirm-group` — #7327)
+- `attributes_not_confirmable` (an import whose pack
+  `attributes_overlay` declares a credential class or caller-address
+  mark that differs from what the connector's code and spec corrections
+  set; the import writes nothing; REST `422`, MCP `-32602`; the body
+  carries `op_id`)
 - `connector_legacy_tenant_copy` (connector review / enable /
   disable / edits / confirm-group: the operator's tenant has rows for
   the `connector_id` only under a former product name, so the copy can

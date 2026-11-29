@@ -296,10 +296,12 @@ from meho_backplane.operations.ingest.api_schemas import (
     GroupingResultModel,
     IngestionResultModel,
 )
+from meho_backplane.operations.ingest.error_envelopes import build_attributes_not_confirmable_detail
 from meho_backplane.operations.ingest.exceptions import (
     READS_BY_VERB_REFUSAL,
     ReadsByVerbRetiredError,
 )
+from meho_backplane.operations.ingest.group_attributes import AttributesNotConfirmableError
 from meho_backplane.operations.ingest.list_connectors import (
     next_step_for_registered_connector,
 )
@@ -1269,6 +1271,13 @@ def _raise_ingest_http_error(
         ) from exc
     if isinstance(exc, UpstreamNotSpecError):
         raise _upstream_not_spec_http_exception(exc, catalog_entry=catalog_entry) from exc
+    if isinstance(exc, AttributesNotConfirmableError):
+        # A pack's attributes overlay that differs from the floors. The
+        # import wrote nothing; the body names the op id.
+        raise HTTPException(
+            http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            build_attributes_not_confirmable_detail(exc),
+        ) from exc
     if isinstance(
         exc,
         (

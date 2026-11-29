@@ -51,8 +51,10 @@ from meho_backplane.operations.ingest.exceptions import (
     UnsupportedSpecError,
     VersionMismatchError,
 )
+from meho_backplane.operations.ingest.group_attributes import AttributesNotConfirmableError
 
 __all__ = [
+    "build_attributes_not_confirmable_detail",
     "build_catalog_entry_malformed_detail",
     "build_catalog_entry_not_found_detail",
     "build_catalog_entry_typed_connector_detail",
@@ -470,6 +472,23 @@ def build_unsupported_spec_detail(exc: UnsupportedSpecError) -> dict[str, Any]:
     """
     return {
         "detail": "unsupported_spec",
+        "message": str(exc),
+    }
+
+
+def build_attributes_not_confirmable_detail(
+    exc: AttributesNotConfirmableError,
+) -> dict[str, Any]:
+    """Structured detail for :class:`AttributesNotConfirmableError` on import.
+
+    A pack's ``attributes_overlay`` declares a credential class or a
+    caller-address mark for an operation that is not what the connector's
+    code and its spec corrections set. The import stops and writes nothing.
+    ``op_id`` names the operation.
+    """
+    return {
+        "detail": "attributes_not_confirmable",
+        "op_id": exc.op_id,
         "message": str(exc),
     }
 

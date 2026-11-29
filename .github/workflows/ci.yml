@@ -416,9 +416,13 @@ jobs:
               1) ;;
               *) reason="quote check failed (grep exit ${rc})"; return 1 ;;
             esac
-            # --- migration classification (#2140, #7299) ---
+            # --- migration classification (#2140, #7299, #7312) ---
             # Files that make the migration suite meaningful to run: the
-            # alembic tree, the migration test suite, the compat and
+            # alembic tree, the migration test suite, the shared test
+            # helpers it uses from outside its folder (#7312: the parent
+            # conftest with the fixture that runs `alembic upgrade head`,
+            # the `tests` and `tests/fixtures` package files, and the
+            # helper modules the suite imports), the compat and
             # single-head scripts, the workflows that define this gate, and
             # (#7299) the backend source. Backend code can change how a
             # stored row is built (for example a hook on an audit row),
@@ -426,7 +430,7 @@ jobs:
             # `.md` files under the source cannot build a row, so they do
             # not count.
             rc=0
-            grep -qE '^(backend/alembic/|backend/tests/migrations/|scripts/ci/(check_migration_(compat|heads)|recheck_migration_prs)\.py$|\.github/workflows/(ci|migration-compat|migration-heads)\.yml$)' "${list}" || rc=$?
+            grep -qE '^(backend/alembic/|backend/tests/migrations/|backend/tests/(conftest|__init__|_hashed_tokens|_oidc_jwt_helpers|_pgvector_image)\.py$|backend/tests/fixtures/(__init__|synthetic_n_plus_1)\.py$|scripts/ci/(check_migration_(compat|heads)|recheck_migration_prs)\.py$|\.github/workflows/(ci|migration-compat|migration-heads)\.yml$)' "${list}" || rc=$?
             case "${rc}" in
               0) c_migrations=true; echo "migration-related change detected -> migrations=true" ;;
               1) c_migrations=false ;;

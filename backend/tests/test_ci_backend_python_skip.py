@@ -355,6 +355,42 @@ def test_pull_request_without_backend_source_or_migration_change_skips_migration
     assert _detect(tmp_path, "pull_request", changed)["migrations"] == "false"
 
 
+# The shared test files the migration suite uses from outside its own folder
+# (#7312): the parent conftest runs `alembic upgrade head` for it, and the
+# rest are package files and helper modules it imports.
+@pytest.mark.parametrize(
+    "path",
+    [
+        "backend/tests/conftest.py",
+        "backend/tests/__init__.py",
+        "backend/tests/_hashed_tokens.py",
+        "backend/tests/_oidc_jwt_helpers.py",
+        "backend/tests/_pgvector_image.py",
+        "backend/tests/fixtures/__init__.py",
+        "backend/tests/fixtures/synthetic_n_plus_1.py",
+    ],
+)
+def test_pull_request_with_a_shared_migration_test_helper_runs_migration_tests(
+    tmp_path: Path, path: str
+) -> None:
+    assert _detect(tmp_path, "pull_request", [path])["migrations"] == "true"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "backend/tests/test_audit_caller_kind.py",
+        "backend/tests/integration/conftest.py",
+        "backend/tests/fixtures/audit_rows_seed.py",
+        "backend/tests/_unit_shard_split.py",
+    ],
+)
+def test_pull_request_with_another_test_file_skips_migration_tests(
+    tmp_path: Path, path: str
+) -> None:
+    assert _detect(tmp_path, "pull_request", [path])["migrations"] == "false"
+
+
 def test_merge_group_always_runs_migration_tests(tmp_path: Path) -> None:
     assert _detect(tmp_path, "merge_group", ["docs/x.md"])["migrations"] == "true"
 

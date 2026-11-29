@@ -34,7 +34,13 @@ from meho_backplane.policy.approvals_part import (
 from meho_backplane.policy.classification import OpCoordinates
 from meho_backplane.policy.document import canonical_sha256, document_of, parse_policy_file
 from meho_backplane.policy.named_actions import NAMED_ACTIONS
-from meho_backplane.policy.service import apply_policy, build_plan, export_policy
+from meho_backplane.policy.service import (
+    POLICY_TOO_LARGE_TO_EXPORT,
+    PolicyExportError,
+    apply_policy,
+    build_plan,
+    export_policy,
+)
 from meho_backplane.policy.validate import KnownOp, check_document
 from meho_backplane.settings import get_settings
 
@@ -346,6 +352,35 @@ async def test_a_tenant_file_with_agents_is_accepted_and_exported_with_the_switc
         text = await export_policy(session, scope="tenant", tenant_id=tenant_id)
     assert "caller: service_agent" in text
     assert "up_to: dangerous" in text
+
+
+@pytest.mark.asyncio
+async def test_with_the_switch_off_an_export_too_large_to_import_is_refused() -> None:
+    tenant_id = uuid.uuid4()
+    rules = [
+        {
+            "name": f"robots-{index}",
+            "caller": "service_agent",
+            "roles": ["Admin"],
+            "up_to": "caution",
+            "connectors": [f"c{index:03d}-{name:03d}".ljust(40, "x") for name in range(200)],
+        }
+        for index in range(200)
+    ]
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            TenantPolicy(
+                tenant_id=tenant_id,
+                document={"classifications": [], "agents": rules},
+                set_by_sub="tenant-admin",
+                set_at=datetime.now(UTC),
+            )
+        )
+    async with get_sessionmaker()() as session:
+        with pytest.raises(PolicyExportError) as error:
+            await export_policy(session, scope="tenant", tenant_id=tenant_id)
+    assert str(error.value) == POLICY_TOO_LARGE_TO_EXPORT
+    assert "risk-level" not in str(error.value)
 
 
 # ---------------------------------------------------------------------------

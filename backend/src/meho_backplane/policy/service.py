@@ -122,11 +122,11 @@ SMALL_TEAM_PROFILE: Final[str] = "small-team.yaml"
 _INSTALL_LOCK_ID: Final[uuid.UUID] = uuid.UUID(int=0)
 
 
-#: Why the export with the switch on wrote no file: the import could not read it.
+#: Why the export wrote no file: the import could not read it.
 POLICY_TOO_LARGE_TO_EXPORT: Final[str] = (
     f"The policy file would be larger than {MAX_POLICY_BYTES // 1024} KiB, the most the import "
-    "reads, so nothing is exported and no part is left out. Remove the risk-level edits you no "
-    "longer need, or shorten their reasons, then export again."
+    "reads, so nothing is exported and no part is left out. Remove entries that you do not "
+    "need, or shorten their texts, then export again."
 )
 
 
@@ -704,7 +704,7 @@ async def export_policy(
     it off, the exported file imports again. The file has no ``risk_levels``
     part when *scope* has no risk-level edit. Each text of the part reads
     back exactly as stored (:func:`~meho_backplane.policy.risk_levels.exact_texts`).
-    With the switch on, a file larger than the import reads raises
+    With any state of the switch, a file larger than the import reads raises
     :class:`PolicyExportError` instead (:data:`POLICY_TOO_LARGE_TO_EXPORT`).
     The export only reads.
 
@@ -752,7 +752,7 @@ async def export_policy(
         if routes:
             body += _noted("routing", routes, route_notes, "Has no effect where wider")
     rest = _dump(end) if end else ""
-    if custom_policy and _room(body, rest) < 0:
+    if _room(body, rest) < 0:
         raise PolicyExportError(POLICY_TOO_LARGE_TO_EXPORT)
     return body + _shipped_bindings_note(shipped, room=_room(body, rest)) + rest
 

@@ -184,7 +184,7 @@ def test_no_package_is_a_usage_error(tmp_path: Path) -> None:
     assert _apt_calls(calls) == []
 
 
-_APT_LINE = re.compile(r"^\s*[^#\s].*\bapt-get\b", re.MULTILINE)
+_APT_LINE = re.compile(r"^(?!\s*#).*\bapt-get\b", re.MULTILINE)
 
 
 def _steps(node: Any) -> Iterator[dict[str, Any]]:
@@ -216,3 +216,17 @@ def test_every_apt_step_uses_the_shared_script() -> None:
     assert found >= _OWN_APT_STEPS, "a step in _OWN_APT_STEPS was renamed or removed"
     wrong = sorted(found - _OWN_APT_STEPS)
     assert wrong == [], f"these steps run apt-get without scripts/ci/apt_install.sh: {wrong}"
+
+
+@pytest.mark.parametrize(
+    ("run", "found"),
+    [
+        ("apt-get update\napt-get install -y make\n", True),
+        ("  apt-get install -y make\n", True),
+        ("sudo apt-get install -y make\n", True),
+        ("# apt-get install -y make\n", False),
+        ("bash scripts/ci/apt_install.sh make\n", False),
+    ],
+)
+def test_the_workflow_check_finds_every_apt_get_line(run: str, found: bool) -> None:
+    assert bool(_APT_LINE.search(run)) is found

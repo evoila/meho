@@ -46,6 +46,7 @@ The new model has one source of truth for the level, one grid, one approve rule 
 - **Fixed rule:** a rule in the code that no admin and no setting can change.
 - **Outer limit:** how far a tenant may loosen its policy. The platform admin sets it.
 - **Fresh sign-in:** the person signed in again a short time before the action.
+- **Standing grant** and **run approval:** permissions given ahead of time, so that a later call does not wait for a person.
 - **Signature:** one touch with a passkey (fingerprint, face or a security key) that approves one waiting request.
 - **Install variable:** a value set when MEHO starts, by the person who runs the install.
 - **Dangerous setting:** a setting that can change who may do what, or what a call may do.
@@ -92,7 +93,7 @@ The new model has one source of truth for the level, one grid, one approve rule 
 
 - The highest rule that fits wins.
 - The coder may set a higher level, with a written reason. Never a lower one.
-- A missing attribute counts as the strictest case.
+- A missing attribute counts as the strictest case. For an operation in MEHO's own code, a missing attribute fails CI and stops the registration. For an operation from a connector package or an import, the operation is `destructive` and waits for a person.
 - An attribute never depends on a parameter of the call. Attributes are set when the operation is written; parameters are known only when the call runs. An operation whose effect depends on a parameter is split into two operations, each with one level. Example: a sync, and a sync with "prune".
 - Keep the number of attributes as low as possible. A new one comes only when a case truly does not fit the existing ones.
 
@@ -112,7 +113,7 @@ The new model has one source of truth for the level, one grid, one approve rule 
 
 **The double check:**
 
-- When an operation registers, a missing attribute or a level below the table stops it. CI fails.
+- When an operation in MEHO's own code registers, a missing attribute or a level below the table stops it. CI fails. An operation from a connector package or an import with a missing attribute is `destructive` and waits for a person.
 - A guard test fails when a decision reads a name, an HTTP verb or a name pattern.
 - Imported operations never run without approval until a person confirms them (decision 9).
 - Every pull request that changes a level lists the operation and the rule that moved it. Every pull request that sets "cannot be undone: no" on a delete names the operation.
@@ -163,6 +164,7 @@ One rule. No special cases.
 - A Reader never approves. An agent never approves.
 - A person approves with a click. Where the install asks for it, the person also signs (decision 7).
 - Rules that name who must approve may come in release 0.51.
+- **What a grant covers:** a standing grant and a run approval cover a waiting call up to `dangerous`. This also holds for an operation that reads or uses a credential. They never cover `destructive`.
 
 **Approval chains (release 0.51).** A multi-step run can touch the network and the storage, and maybe no single person may approve both. Then MEHO asks for more approvals, one after another, until every step is covered by a person who may approve it. The policy works out the chain; nobody writes chains down. One person who may approve all steps is enough.
 
@@ -266,7 +268,7 @@ MEHO reads 319 install variables today. A check of every one sorted them into 28
 - These move into the platform policy too: the longest time a request may wait (`APPROVAL_DEFAULT_TTL_SECONDS`), the freshness time for dangerous settings (`PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`), the passkey touch (`APPROVAL_PRESENCE_TOUCH_VALID_SECONDS`), and the login labels that count as a one-time code for a signature (`APPROVAL_ONE_TIME_CODE_ACR_VALUES`).
 - The rule that an agent login with no matching grant is refused (`AGENT_GRANT_REQUIRED`) stays a rule in the platform policy. It does not become the default.
 - The stop of all agent runs (`AGENT_RUNS_DISABLED_GLOBAL`) goes to the platform policy. It works without a restart.
-- **The agent stop for one tenant** (`AGENT_RUNS_DISABLED_TENANTS`): each tenant admin can stop the agents of their own tenant. The platform admin can stop any tenant. A tenant admin cannot lift a stop that the platform admin set.
+- **The agent stop for one tenant** (`AGENT_RUNS_DISABLED_TENANTS`): each tenant admin can stop the agents of their own tenant. The platform admin can stop any tenant. A tenant admin cannot lift a stop that the platform admin set. This stop is part of the tenant policy.
 - Whether an approval needs a signature, and for which levels, is set on the running system. A tenant adds levels only after the platform admin turned signatures on.
 - Test mode `YOLO_MODE` is an install variable. The two login clients for approving (`KEYCLOAK_CLI_APPROVE_CLIENT_ID`, `UI_KEYCLOAK_APPROVE_CLIENT_ID`) stay install variables.
 
@@ -326,7 +328,7 @@ MEHO reads 319 install variables today. A check of every one sorted them into 28
 - **Release 0.49.0** is an interim release. It holds the new attribute fields, but not the new policy model.
 - **Release 0.50** holds the core: declared attributes, the new levels, the default policy, the one approve rule, no switch, and test mode `YOLO_MODE`.
 - **Release 0.51** brings approval chains, signatures, the connector wizard and the policy tables in the console.
-- **After release 0.50:** custom roles, and lowering a level by an admin.
+- **After release 0.50:** custom roles.
 
 ## What goes away
 
@@ -381,7 +383,12 @@ The older records keep their text. Each one should get one status line at the to
 - **When the other settings move.** The move from install variables to the running system is planned for the release after the policy core, but only the move of `JWT_ROLE_GROUPS` is decided for that release.
 - **The rule for all dangerous settings of the map.** That every setting the map marks as "a dangerous setting" needs a fresh sign-in and writes an audit row is proposed. Decided so far: the login-group setting needs one; four lists that protect systems become dangerous settings; the dangerous settings of decision 7 keep a fresh sign-in.
 - **Where the rows that MEHO already stores belong** (targets, flight recorder values, the policy file rows, one operation's level, run approvals for a kind of target): proposed, not decided.
-- **Test mode and the dangerous settings:** whether test mode also skips the fresh sign-in for dangerous settings for the robot login.
+- **Keycloak writes (planning default):** the platform admin rule for Keycloak realms stays. A Keycloak write in MEHO's own login realm, in `master` or in the target's admin realm is approved only by a platform admin. A standing grant or a run approval never covers it. As a step of a multi-step run, it runs under the run's approval only when a platform admin approved the run.
+- **Releases (planning default):** lowering a level by an admin, and the sign-in rules in the platform policy, come after release 0.50.
+- **Test mode and a change of the policy (open):** test mode lets an agent change the policy, but a change of the policy is a dangerous setting and needs a fresh sign-in by a person. Which one holds is open.
+- **Test mode and the robot login (open):** whether test mode turns off the fresh sign-in for the robot login, also for dangerous settings.
+- **Freshness with signatures off (open):** signatures are off by default. On such an install, how fresh the sign-in must be for an approval on the command line, for a reject, and for a `destructive` approval.
+- **A person and `dangerous` (open):** whether an admin may let a person run `dangerous` at once, or whether a person always waits there.
 - **The announce check and the remote runner path:** whether the check that an agent announced its work, and the path through a remote runner, stay outside the one decision.
 - **Edge cases of single attributes** that the nine rules do not settle, for example data sent to a fixed place and how far "address from the caller" reaches. Until they are decided, the build takes the stricter answer and each pull request lists it.
 - **Smaller points with a working default** (for example: a connector wizard warning for a missing description, one freshness time for all dangerous settings). They are working defaults, not decisions.

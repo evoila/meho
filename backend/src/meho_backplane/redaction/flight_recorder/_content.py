@@ -72,16 +72,16 @@ _CONTENT_POLICY: Final[RedactionPolicy] = RedactionPolicy.model_validate(
                 "reason": "TSIG / rndc key secret in a BIND config file",
             },
             {
-                "name": "fr-pem-private-key",
-                "pattern": "pem_private_key",
-                "action": "redact",
-                "reason": "PEM private key block",
-            },
-            {
                 "name": "fr-pem-private-key-tail",
                 "pattern": "pem_private_key_tail",
                 "action": "redact",
                 "reason": "end of a PEM private key whose BEGIN line is before the text",
+            },
+            {
+                "name": "fr-pem-private-key",
+                "pattern": "pem_private_key",
+                "action": "redact",
+                "reason": "PEM private key block",
             },
             {
                 "name": "fr-authorization-header",

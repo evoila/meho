@@ -39,6 +39,16 @@ rules:
     action: redact
     reason: "TSIG / rndc key secret in a BIND config file"
 
+  # Before the rule of the whole key block. A read that starts inside a
+  # key holds its END line but no BEGIN line; this rule hides the text
+  # from the start up to that END line. It reads the text before the
+  # block rule changes it, so a block of another key that lies over that
+  # END line does not hide the END line from it.
+  - name: strip-pem-private-key-tail
+    pattern: pem_private_key_tail
+    action: redact
+    reason: "end of a PEM private key whose BEGIN line is before the text"
+
   # Before the api_key rule: a ``private_key=-----BEGIN ...`` pair would
   # otherwise lose only its first line to that rule, and the key body
   # would stay.
@@ -46,14 +56,6 @@ rules:
     pattern: pem_private_key
     action: redact
     reason: "PEM private key block in payload"
-
-  # Right after the rule above, which hides every whole key block first.
-  # A read that starts inside a key holds its END line but no BEGIN
-  # line; this rule hides the text from the start up to that END line.
-  - name: strip-pem-private-key-tail
-    pattern: pem_private_key_tail
-    action: redact
-    reason: "end of a PEM private key whose BEGIN line is before the text"
 
   - name: strip-authorization-header
     pattern: authorization_header

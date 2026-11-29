@@ -1205,6 +1205,25 @@ def test_pem_private_key_tail_stays_fast_on_long_text() -> None:
     assert elapsed < 1.0, f"redaction took {elapsed:.2f}s"
 
 
+def test_default_policy_hides_both_bodies_of_two_mixed_keys() -> None:
+    """Rows of two keys mixed in one text: each body is hidden up to its own END line."""
+    text = "\n".join(
+        [
+            "madeuprsabody",
+            _key_line("BEGIN", "EC "),
+            "madeupecbody",
+            _key_line("END", "RSA "),
+            _key_line("END", "EC "),
+            "after",
+        ]
+    )
+    result = redact(text, get_default_policy())
+    assert isinstance(result.redacted, str)
+    assert "madeuprsabody" not in result.redacted
+    assert "madeupecbody" not in result.redacted
+    assert result.redacted.endswith("\nafter")
+
+
 @pytest.mark.parametrize("resource", [DEFAULT_POLICY_RESOURCE, "example.yaml"])
 def test_packaged_policies_hide_a_labelled_private_key_whole(resource: str) -> None:
     """``private_key: -----BEGIN ...`` loses the whole block, and the label stays."""

@@ -4939,7 +4939,8 @@ CLI) the token must prove it:
     with `max_age=300`;
   - the sign-in must not have approved anything else, and must not have
     removed the person's own block (`principal.unblock` audit row with the
-    same sign-in key; `auth/sign_in_use.py` reads both kinds of row); else
+    same sign-in key; `auth/sign_in_use.py` reads both kinds of row; a
+    reject row is no use); else
     `ApprovalSignInReusedError`, mapped to 401
     `fresh_sign_in_already_used:` with `max_age=300`;
   - after it, that sign-in approves nothing more: its audit row carries

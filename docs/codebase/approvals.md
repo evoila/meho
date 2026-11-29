@@ -6529,7 +6529,7 @@ Details: [`service-principal-grants.md`](service-principal-grants.md#sandbox-mod
 
 The table holds, for every operation of the core: its class, its risk
 level, whether it needs approval, and why no grant can cover it (the kind
-from `never_covered_reason`, or `null`). It also holds six facts that the
+from `never_covered_reason`, or `null`). It also holds ten facts that the
 operation declares in its code (see "What a call does" in
 [policy-classification.md](policy-classification.md)):
 
@@ -6543,6 +6543,8 @@ operation declares in its code (see "What a call does" in
 - `caller_address`: `true` when a parameter is a host or web address that
   MEHO or the target then connects to (`has_caller_address`).
 - `hard_to_undo`: `deletes`, `stops`, `overwrites` or `null`.
+- `cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard` and
+  `interrupts_service`: each `true`, `false` or `null` (not declared).
 
 A change of one of these shows in the diff of this file. The file is
 `backend/tests/snapshots/approval_table.json`. A row is one typed operation

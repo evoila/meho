@@ -1105,12 +1105,23 @@ def _validate_deletes(op_id: str, *, deletes: bool | None) -> None:
         )
 
 
+def _validate_yes_no_facts(op_id: str, **facts: bool | None) -> None:
+    """Refuse a yes/no fact other than True, False or None. The message names the op and fact."""
+    for name, value in facts.items():
+        if value is not None and not isinstance(value, bool):
+            raise ValueError(
+                f"op {op_id!r}: {name} must be True, False or None (received {value!r})"
+            )
+
+
 class _Marks(NamedTuple):
     """The risk level of an operation and the marks it sets in its code."""
 
     safety_level: str
     hard_to_undo: str | None
     changes_rights: bool
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
 
 
 def _hard_to_undo_on_safe(marks: _Marks) -> str | None:
@@ -1133,13 +1144,21 @@ def _changes_rights_on_safe(marks: _Marks) -> str | None:
     )
 
 
-#: The checks of an operation's marks against its risk level. Each returns
+def _delete_without_undo_answer(marks: _Marks) -> str | None:
+    if marks.deletes is not True or marks.cannot_be_undone is not None:
+        return None
+    return "a delete must answer cannot_be_undone with True or False"
+
+
+#: The checks of an operation's marks against its risk level and against
+#: each other (a delete must answer ``cannot_be_undone``). Each returns
 #: why the marks do not fit, or ``None``. An operation that fails one is
 #: left out at registration (:func:`_left_out_for_misfit`), and the start
 #: goes on. A new check is one more entry here.
 _MARK_FIT_CHECKS: tuple[Callable[[_Marks], str | None], ...] = (
     _hard_to_undo_on_safe,
     _changes_rights_on_safe,
+    _delete_without_undo_answer,
 )
 
 
@@ -1152,7 +1171,7 @@ def _left_out_for_misfit(
     handler_ref: str,
     marks: _Marks,
 ) -> bool:
-    """Leave *op_id* out when a mark does not fit its risk level; ``True`` when left out.
+    """Leave *op_id* out when its marks do not fit (:data:`_MARK_FIT_CHECKS`); ``True`` if so.
 
     MEHO writes and deletes nothing for a left-out op. A row that an earlier
     start, an import or a tenant stored under that key stays as it is. The
@@ -1468,6 +1487,10 @@ async def register_typed_operation(
     changes_rights: bool = False,
     effect: Literal["read", "change"] | None = None,
     deletes: bool | None = None,
+    cannot_be_undone: bool | None = None,
+    runs_caller_code: bool | None = None,
+    turns_off_safeguard: bool | None = None,
+    interrupts_service: bool | None = None,
     llm_instructions: dict[str, Any] | None = None,
     custom_description: str | None = None,
     session: AsyncSession | None = None,
@@ -1577,7 +1600,25 @@ async def register_typed_operation(
         ``True`` when a call removes an object, an entry or a membership,
         in the target system or in a MEHO store; ``False`` when it does
         not. ``None`` (default) means not declared. Stored on the row; no
-        rule reads it yet.
+        rule reads it yet. An op with ``deletes=True`` must also answer
+        ``cannot_be_undone``; without the answer it is left out at
+        registration (:data:`_MARK_FIT_CHECKS`).
+    cannot_be_undone
+        ``True`` when, after a call, no later call of the same connector
+        brings the old state back with nothing lost.
+    runs_caller_code
+        ``True`` when a parameter is code, a command or a query that the
+        target runs as given (a shell command, a script, SQL).
+    turns_off_safeguard
+        ``True`` when a call can turn off a protection: logging, audit, a
+        backup, a lock, a password rule.
+    interrupts_service
+        ``True`` when a call stops, restarts or moves running work that a
+        later call of the same connector brings back.
+
+        Each of these four is ``True``, ``False`` or ``None`` (default, not
+        declared); any other value raises :class:`ValueError`. Stored on
+        the row; no rule reads them yet.
     llm_instructions
         Optional structured agent guidance ("when to call",
         "parameter hints", "output format"). The agent prompt
@@ -1655,6 +1696,13 @@ async def register_typed_operation(
     _validate_hard_to_undo(op_id, hard_to_undo=hard_to_undo)
     _validate_effect(op_id, effect=effect)
     _validate_deletes(op_id, deletes=deletes)
+    _validate_yes_no_facts(
+        op_id,
+        cannot_be_undone=cannot_be_undone,
+        runs_caller_code=runs_caller_code,
+        turns_off_safeguard=turns_off_safeguard,
+        interrupts_service=interrupts_service,
+    )
     when_to_use = _validate_when_to_use_pairing(group_key, when_to_use)
     _reject_composite_handler(handler)
     handler_ref = derive_handler_ref(handler)
@@ -1680,7 +1728,13 @@ async def register_typed_operation(
         impl_id=impl_id,
         op_id=op_id,
         handler_ref=handler_ref,
-        marks=_Marks(safety_level, hard_to_undo, changes_rights),
+        marks=_Marks(
+            safety_level,
+            hard_to_undo,
+            changes_rights,
+            deletes=deletes,
+            cannot_be_undone=cannot_be_undone,
+        ),
     ):
         return
 
@@ -1708,6 +1762,10 @@ async def register_typed_operation(
             changes_rights=changes_rights,
             effect=effect,
             deletes=deletes,
+            cannot_be_undone=cannot_be_undone,
+            runs_caller_code=runs_caller_code,
+            turns_off_safeguard=turns_off_safeguard,
+            interrupts_service=interrupts_service,
             llm_instructions=llm_instructions,
             custom_description=custom_description,
             embedding_service=embedding_service,
@@ -1738,6 +1796,10 @@ async def register_typed_operation(
             changes_rights=changes_rights,
             effect=effect,
             deletes=deletes,
+            cannot_be_undone=cannot_be_undone,
+            runs_caller_code=runs_caller_code,
+            turns_off_safeguard=turns_off_safeguard,
+            interrupts_service=interrupts_service,
             llm_instructions=llm_instructions,
             custom_description=custom_description,
             embedding_service=embedding_service,
@@ -1769,6 +1831,10 @@ async def register_composite_operation(
     changes_rights: bool = False,
     effect: Literal["read", "change"] | None = None,
     deletes: bool | None = None,
+    cannot_be_undone: bool | None = None,
+    runs_caller_code: bool | None = None,
+    turns_off_safeguard: bool | None = None,
+    interrupts_service: bool | None = None,
     llm_instructions: dict[str, Any] | None = None,
     custom_description: str | None = None,
     session: AsyncSession | None = None,
@@ -1831,6 +1897,8 @@ async def register_composite_operation(
         composites override at the call site.
     hard_to_undo, changes_rights, effect, deletes
         Identical to :func:`register_typed_operation`.
+    cannot_be_undone, runs_caller_code, turns_off_safeguard, interrupts_service
+        Identical to :func:`register_typed_operation`.
     llm_instructions, custom_description, session, embedding_service
         Identical to :func:`register_typed_operation`.
 
@@ -1891,6 +1959,13 @@ async def register_composite_operation(
     _validate_hard_to_undo(op_id, hard_to_undo=hard_to_undo)
     _validate_effect(op_id, effect=effect)
     _validate_deletes(op_id, deletes=deletes)
+    _validate_yes_no_facts(
+        op_id,
+        cannot_be_undone=cannot_be_undone,
+        runs_caller_code=runs_caller_code,
+        turns_off_safeguard=turns_off_safeguard,
+        interrupts_service=interrupts_service,
+    )
     when_to_use = _validate_when_to_use_pairing(group_key, when_to_use)
     validate_composite_handler_signature(handler)
     handler_ref = derive_handler_ref(handler)
@@ -1916,7 +1991,13 @@ async def register_composite_operation(
         impl_id=impl_id,
         op_id=op_id,
         handler_ref=handler_ref,
-        marks=_Marks(safety_level, hard_to_undo, changes_rights),
+        marks=_Marks(
+            safety_level,
+            hard_to_undo,
+            changes_rights,
+            deletes=deletes,
+            cannot_be_undone=cannot_be_undone,
+        ),
     ):
         return
 
@@ -1944,6 +2025,10 @@ async def register_composite_operation(
             changes_rights=changes_rights,
             effect=effect,
             deletes=deletes,
+            cannot_be_undone=cannot_be_undone,
+            runs_caller_code=runs_caller_code,
+            turns_off_safeguard=turns_off_safeguard,
+            interrupts_service=interrupts_service,
             llm_instructions=llm_instructions,
             custom_description=custom_description,
             embedding_service=embedding_service,
@@ -1974,6 +2059,10 @@ async def register_composite_operation(
             changes_rights=changes_rights,
             effect=effect,
             deletes=deletes,
+            cannot_be_undone=cannot_be_undone,
+            runs_caller_code=runs_caller_code,
+            turns_off_safeguard=turns_off_safeguard,
+            interrupts_service=interrupts_service,
             llm_instructions=llm_instructions,
             custom_description=custom_description,
             embedding_service=embedding_service,
@@ -2008,6 +2097,10 @@ async def _register_in_session(
     changes_rights: bool,
     effect: str | None,
     deletes: bool | None,
+    cannot_be_undone: bool | None,
+    runs_caller_code: bool | None,
+    turns_off_safeguard: bool | None,
+    interrupts_service: bool | None,
     llm_instructions: dict[str, Any] | None,
     custom_description: str | None,
     embedding_service: EmbeddingService | None,
@@ -2134,12 +2227,18 @@ async def _register_in_session(
             safety_level=safety_level,
             requires_approval=requires_approval,
         )
-        # The two facts follow the code on every start, also when a later
-        # release takes one away. Nothing else writes them.
+        # The facts of what a call does follow the code on every start, also
+        # when a later release takes one away: hard_to_undo, changes_rights,
+        # effect, deletes, cannot_be_undone, runs_caller_code,
+        # turns_off_safeguard and interrupts_service. Nothing else writes them.
         existing.hard_to_undo = hard_to_undo
         existing.changes_rights = changes_rights
         existing.effect = effect
         existing.deletes = deletes
+        existing.cannot_be_undone = cannot_be_undone
+        existing.runs_caller_code = runs_caller_code
+        existing.turns_off_safeguard = turns_off_safeguard
+        existing.interrupts_service = interrupts_service
 
         existing_text = build_embedding_text(
             summary=existing.summary or "",
@@ -2245,6 +2344,10 @@ async def _register_in_session(
         changes_rights=changes_rights,
         effect=effect,
         deletes=deletes,
+        cannot_be_undone=cannot_be_undone,
+        runs_caller_code=runs_caller_code,
+        turns_off_safeguard=turns_off_safeguard,
+        interrupts_service=interrupts_service,
         is_enabled=True,
         embedding=embedding,
         custom_description=custom_description,

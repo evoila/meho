@@ -66,7 +66,7 @@ Your package imports MEHO only through one module:
 import meho_connector_kit as kit
 ```
 
-The kit version this page describes: **1.9**.
+The kit version this page describes: **1.10**.
 
 The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
@@ -268,6 +268,25 @@ The inputs of `register_typed_operation`:
 
   Both are optional: leave one out (`None`) and it is "not declared".
   MEHO stores both on the operation. No rule of MEHO reads them yet.
+- **Four more yes/no facts** (kit 1.10 or higher). Each is `True`,
+  `False`, or left out (`None`, "not declared"). MEHO refuses any other
+  value.
+  - `cannot_be_undone`: after the call, no later call of your connector
+    brings the old state back with nothing lost (an overwrite that keeps
+    no copy, a wipe, a delete that loses data).
+  - `runs_caller_code`: a parameter is code, a command or a query that
+    the target runs as given (a shell command, a script, SQL). A host or
+    web address is not code.
+  - `turns_off_safeguard`: the call can turn off a protection, such as
+    logging, audit, a backup, a lock or a password rule. Who may reach
+    what is not a safeguard here (that is `changes_rights`).
+  - `interrupts_service`: the call stops, restarts or moves running work,
+    and a later call of your connector brings it back.
+
+  An operation with `deletes=True` must also set `cannot_be_undone` to
+  `True` or `False`. Without it, MEHO leaves the operation out at
+  registration, and the log line names it. MEHO stores all four on the
+  operation. No rule of MEHO reads them yet.
 - **Texts for agents:** `summary`, `description`, `group_key`,
   `when_to_use` and `llm_instructions`. An agent picks your operation
   from these texts, so write them with care.

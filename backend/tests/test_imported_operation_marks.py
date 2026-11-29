@@ -4,8 +4,9 @@
 """An operation from an imported API spec declares no facts of what a call does.
 
 Only the code of a typed operation sets ``hard_to_undo``,
-``changes_rights``, ``effect`` and ``deletes``. An import of an API spec
-writes all four as NULL: on a fresh import, on a re-import (also over a
+``changes_rights``, ``effect``, ``deletes``, ``cannot_be_undone``,
+``runs_caller_code``, ``turns_off_safeguard`` and ``interrupts_service``.
+An import of an API spec writes all of them as NULL: on a fresh import, on a re-import (also over a
 value stored on the row before) and on an import into one tenant. An import
 never changes a built-in typed row.
 
@@ -35,9 +36,20 @@ from tests.approval_table import register_all_descriptors
 
 #: ``(product, version, impl_id, op_id)``.
 RowKey = tuple[str, str, str, str]
-#: ``(hard_to_undo, changes_rights, effect, deletes)``.
-Marks = tuple[str | None, bool | None, str | None, bool | None]
-_NONE: Marks = (None, None, None, None)
+#: ``(hard_to_undo, changes_rights, effect, deletes, cannot_be_undone,
+#: runs_caller_code, turns_off_safeguard, interrupts_service)``.
+Marks = tuple[
+    str | None,
+    bool | None,
+    str | None,
+    bool | None,
+    bool | None,
+    bool | None,
+    bool | None,
+    bool | None,
+]
+_NONE: Marks = (None,) * 8
+_YES_NO = ("cannot_be_undone", "runs_caller_code", "turns_off_safeguard", "interrupts_service")
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000007148")
 _SPEC_SOURCE = "widgets.yaml"
@@ -130,7 +142,13 @@ async def _rows(**where: Any) -> list[EndpointDescriptor]:
 
 
 def _row_marks(row: EndpointDescriptor) -> Marks:
-    return (row.hard_to_undo, row.changes_rights, row.effect, row.deletes)
+    return (
+        row.hard_to_undo,
+        row.changes_rights,
+        row.effect,
+        row.deletes,
+        *(getattr(row, name) for name in _YES_NO),
+    )
 
 
 def _marks(rows: list[EndpointDescriptor]) -> dict[str, Marks]:
@@ -165,12 +183,18 @@ async def test_an_import_and_a_re_import_write_no_mark(
         changed = await session.execute(
             update(EndpointDescriptor)
             .filter_by(**imported)
-            .values(hard_to_undo="overwrites", changes_rights=True, effect="change", deletes=True)
+            .values(
+                hard_to_undo="overwrites",
+                changes_rights=True,
+                effect="change",
+                deletes=True,
+                **dict.fromkeys(_YES_NO, True),
+            )
         )
         await session.commit()
     assert changed.rowcount == 3
     marked = await _rows(**imported)
-    assert set(_marks(marked).values()) == {("overwrites", True, "change", True)}
+    assert set(_marks(marked).values()) == {("overwrites", True, "change", True) + (True,) * 4}
     # With the switch on, the delete-sign check reads the stored value.
     assert _delete_signs(marked)["GET:/widgets"] is not None
     assert fresh_signs["GET:/widgets"] is None
@@ -184,7 +208,7 @@ async def test_an_import_and_a_re_import_write_no_mark(
 
 @pytest.fixture
 def code_marks(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[RowKey, Marks]]:
-    """Run every registrar for real and note the four values each register call writes.
+    """Run every registrar for real and note the eight values each register call writes.
 
     The suite replays the rows of its first registration pass; that is off
     here, so each register call runs and passes the values of its
@@ -204,6 +228,7 @@ def code_marks(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[RowKey, Marks]]
             kwargs["changes_rights"],
             kwargs["effect"],
             kwargs["deletes"],
+            *(kwargs[name] for name in _YES_NO),
         )
         await write(*args, **kwargs)
 

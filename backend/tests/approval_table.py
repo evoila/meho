@@ -7,10 +7,12 @@
 typed connectors of this repository register: the operation id, the
 connector id, the op class, the risk level (``safety_level``), whether the
 call needs approval, and why no grant can cover it (the kind, or ``null``).
-Each row also shows six facts the operation declares in its code:
+Each row also shows ten facts the operation declares in its code:
 ``effect``, ``deletes``, ``credential``, ``changes_rights``,
-``caller_address`` and ``hard_to_undo``. They come only from declared
-sources: the stored columns, the parameter schema, and the op class.
+``caller_address``, ``hard_to_undo``, ``cannot_be_undone``,
+``runs_caller_code``, ``turns_off_safeguard`` and ``interrupts_service``.
+They come only from declared sources: the stored columns, the parameter
+schema, and the op class.
 ``tests/test_approval_table_snapshot.py`` fails when the code and the file
 differ. The CI job "Secret hiding compared with the base branch" also judges
 the file against the base branch (``scripts/ci/approval_table_judge.py``).
@@ -103,6 +105,10 @@ def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
                 "changes_rights": bool(descriptor.changes_rights),
                 "caller_address": has_caller_address(descriptor.parameter_schema),
                 "hard_to_undo": descriptor.hard_to_undo,
+                "cannot_be_undone": descriptor.cannot_be_undone,
+                "runs_caller_code": descriptor.runs_caller_code,
+                "turns_off_safeguard": descriptor.turns_off_safeguard,
+                "interrupts_service": descriptor.interrupts_service,
             }
         )
     return sorted(rows, key=lambda row: (row["op_id"], row["connector_id"]))

@@ -72,6 +72,10 @@ _FIELDS = {
     "changes_rights",
     "caller_address",
     "hard_to_undo",
+    "cannot_be_undone",
+    "runs_caller_code",
+    "turns_off_safeguard",
+    "interrupts_service",
 }
 
 

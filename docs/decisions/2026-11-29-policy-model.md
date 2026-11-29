@@ -102,7 +102,7 @@ The new model has one source of truth for the level, one grid, one approve rule 
 1. "Cannot be undone" only when something that existed is lost: data, a key, a state. A call that only adds a record, a file or a check run is a normal change. A power-off is "interrupts service".
 2. The login MEHO always uses for a target (an SSH login, a sudo password, a session token) is not "uses a credential". Only a credential that is a parameter or the subject of the call counts.
 3. A read is "a read that can hold a secret" by what a returned field means. Hiding fields by a list of names counts as safe only for a fixed set of fields. Plain log or comment text does not count.
-4. A pure read query stays a read, so it stays `safe`: metrics, a log search, or a SQL read that the connector checks is read-only.
+4. A pure read query stays a read: metrics, a log search, or a SQL read that the connector checks is read-only. This rule answers one question only: does the call change data, or run code that the caller gives. It does not answer the other questions. Each declared fact of an operation counts by itself, and the strictest one gives the level. So an operation that is declared as "its answer can hold a secret" is `dangerous`, also when it is a read-only query.
 5. Overwriting a password or a key that cannot be read back is "cannot be undone", so `destructive`.
 6. A way back that needs several calls still counts as "can be undone", when MEHO has an operation for every step.
 7. A way back that is refused only in a special case still counts as "can be undone": only for a time, or only above a size limit. It is "cannot be undone" only when the call can make a state from which no operation leads back.

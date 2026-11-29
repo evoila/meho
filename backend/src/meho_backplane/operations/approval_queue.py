@@ -2843,6 +2843,9 @@ async def approve_request(
         # Read when the risk level of the call goes up before it runs again
         # (:mod:`~meho_backplane.operations.approved_run_rights`).
         "approver_may_approve_high_risk": may_approve_high_risk(operator),
+        # Read when a step of the approved run changes MEHO's own login realm
+        # (:mod:`~meho_backplane.operations.run_step_rules`).
+        "approver_platform_admin": operator.platform_admin,
         **grant_audit_fields(request, operator),
         **_behind_audit_fields(operator.sub, request),
     }

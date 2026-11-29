@@ -18,7 +18,11 @@ words stay, so the approver still reads what runs. Hidden are:
 * the shapes of the one list of secret shapes (:mod:`.secret_shapes`) that
   are not one of the labels above, wherever they are: vendor access tokens
   with a clear prefix (``ghp_...``, ``AKIA...``), signed tokens, private
-  key blocks and password hashes.
+  key blocks, password hashes and BIND key secrets (a script that writes a
+  ``named.conf`` or an rndc key file holds one). The whole value of a BIND
+  key is hidden before the word-by-word rules below run, so a ``NAME=``
+  inside the value (base64 can hold ``pwd`` and ends in ``=``) never leaves
+  the head of the key readable.
 
 :func:`hide_shell_script` runs all of these over a whole shell script. There
 ``-p`` is a secret flag only in a command that takes a password with it
@@ -111,7 +115,7 @@ _URL_PASSWORD = re.compile(
 
 #: The shapes of the one list that the command preview leaves out, with the
 #: reason. Every other shape (vendor tokens, signed tokens, key blocks,
-#: password hashes) is hidden wherever it is.
+#: password hashes, BIND key secrets) is hidden wherever it is.
 _LABEL_STAYS = "its match holds the label too, and the approver must read the label"
 _COMMAND_LEAVES_OUT: Final[dict[str, str]] = {
     "url_secret": "the link password has its own rule here, which keeps the user readable",
@@ -120,7 +124,6 @@ _COMMAND_LEAVES_OUT: Final[dict[str, str]] = {
     "bearer_token": _LABEL_STAYS,
     "ceph_key": _LABEL_STAYS,
     "kubeconfig": "its match runs to the next blank line, over the commands after it",
-    "bind_key_secret": "it reads BIND config, and a shell script is not BIND config",
 }
 
 #: The patterns of the one list that run over the whole command text.

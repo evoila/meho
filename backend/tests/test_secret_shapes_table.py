@@ -19,7 +19,9 @@ Shapes go down, places go across:
 
 Each shape is checked alone, inside a sentence, and after a secret-like
 label (``api_key=``). The settings check gives the free-text answer for
-each row. Every value is made up at run time. A new shape is
+each row. Every value is made up at run time, from a fixed seed per test
+row (:func:`seed`), so a row gives the same result on every run. A failed
+row prints its seed and its input. A new shape is
 added in one place: the named patterns of
 :mod:`meho_backplane.redaction.patterns`, and one row here.
 """
@@ -28,8 +30,9 @@ from __future__ import annotations
 
 import base64
 import json
-import secrets
+import random
 import string
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -51,10 +54,25 @@ _UPPER_DIGITS = string.ascii_uppercase + string.digits
 _ALNUM = string.ascii_letters + string.digits
 # Built from parts, so no line of this file holds a whole key line.
 _KEY_LINE = "PRIVATE " + "KEY-----"
+#: Makes every value of the table. :func:`seed` seeds it before each test.
+_RNG = random.Random()
+
+
+@pytest.fixture(autouse=True)
+def seed(request: pytest.FixtureRequest) -> int:
+    """The fixed seed of this test row, from its name; :data:`_RNG` starts from it."""
+    value = zlib.crc32(request.node.name.encode())
+    _RNG.seed(value)
+    return value
+
+
+def _input(seed: int, value: str) -> str:
+    """What a failed row prints: its seed and its input."""
+    return f"seed {seed}, input {value!r}"
 
 
 def _word(length: int, alphabet: str = _ALNUM) -> str:
-    return "".join(secrets.choice(alphabet) for _ in range(length))
+    return "".join(_RNG.choice(alphabet) for _ in range(length))
 
 
 def _b64url(data: bytes) -> str:
@@ -69,7 +87,7 @@ def _signed_token(indent: int | None = None) -> str:
 
 def _key_base64() -> str:
     while True:
-        text = base64.b64encode(secrets.token_bytes(32)).decode()
+        text = base64.b64encode(_RNG.randbytes(32)).decode()
         kinds = (str.isupper, str.islower, str.isdigit)
         if all(any(kind(c) for c in text) for kind in kinds):
             return text
@@ -173,7 +191,24 @@ def _slack_digits(*lengths: int) -> str:
 
 def _cookie_part() -> str:
     # A fixed digit, so the row never depends on chance.
-    return _word(19) + secrets.choice(string.digits)
+    return _word(19) + _RNG.choice(string.digits)
+
+
+#: The HMAC algorithms of a BIND key (``tsig-keygen -a``).
+_BIND_ALGORITHMS = (
+    "hmac-md5",
+    "hmac-sha1",
+    "hmac-sha224",
+    "hmac-sha256",
+    "hmac-sha384",
+    "hmac-sha512",
+)
+#: Made-up BIND key values, by their ``=`` padding.
+_BIND_VALUES = {"=": "keyQDwKWoxbmpQATtEAJLTNHx=", "==": "pWDqDwKWoxbmpQATtEAJLTNH=="}
+
+
+def _bind_key(algorithm: str, value: str) -> str:
+    return f'key "rndc-key" {{ algorithm {algorithm}; secret "{value}"; }};'
 
 
 _SURE = {"hidden": True, "refused": True}
@@ -203,7 +238,7 @@ SHAPES = (
     Shape("chat xoxb", lambda: "xo" + f"xb-{_slack_digits(12, 13)}-{_word(24)}", **_TOKEN),
     Shape(
         "chat xoxp",
-        lambda: "xo" + f"xp-{_slack_digits(12, 12, 13)}-{secrets.token_hex(16)}",
+        lambda: "xo" + f"xp-{_slack_digits(12, 12, 13)}-{_RNG.randbytes(16).hex()}",
         **_TOKEN,
     ),
     Shape("chat xoxe refresh", lambda: "xo" + "xe-1-" + _word(140, _UPPER_DIGITS), **_TOKEN),
@@ -214,7 +249,7 @@ SHAPES = (
     ),
     Shape(
         "chat xoxc client",
-        lambda: "xo" + f"xc-{_slack_digits(12, 12, 13)}-{secrets.token_hex(32)}",
+        lambda: "xo" + f"xc-{_slack_digits(12, 12, 13)}-{_RNG.randbytes(32).hex()}",
         **_TOKEN,
     ),
     Shape(
@@ -384,13 +419,27 @@ SHAPES = (
             + '=="; };'
         ),
         **_HIDDEN_ONLY,
-        others=_PAGE_AND_SESSION,
+        others=_OTHERS,
         pattern="bind_key_secret",
+    ),
+    # Fixed BIND key commands. Each value holds a secret word right before
+    # its ``=`` padding, so the whole value must be hidden, not only the
+    # part after the first ``=``.
+    *(
+        Shape(
+            f"BIND key {algorithm} ends in {padding}",
+            lambda text=text: text,
+            **_HIDDEN_ONLY,
+            others=_OTHERS,
+        )
+        for algorithm in _BIND_ALGORITHMS
+        for padding, value in _BIND_VALUES.items()
+        for text in (_bind_key(algorithm, value),)
     ),
     # No clear prefix: shown unless a label stands in front of it.
     Shape("three random parts", lambda: f"{_word(20)}.{_word(30)}.{_word(30)}", **_SHOWN),
-    Shape("checksum (64 hex)", lambda: secrets.token_hex(32), **_SHOWN),
-    Shape("commit id (40 hex)", lambda: secrets.token_hex(20), **_SHOWN),
+    Shape("checksum (64 hex)", lambda: _RNG.randbytes(32).hex(), **_SHOWN),
+    Shape("commit id (40 hex)", lambda: _RNG.randbytes(20).hex(), **_SHOWN),
 )
 
 
@@ -407,19 +456,20 @@ def _cases() -> list[object]:
 
 
 @pytest.mark.parametrize(("shape", "place"), _cases())
-def test_a_shape_alone(shape: Shape, place: Place) -> None:
+def test_a_shape_alone(shape: Shape, place: Place, seed: int) -> None:
     value = shape.make()
-    assert (value in place.run(value)) is (place.name not in shape.caught)
+    left = place.run(value)
+    assert (value in left) is (place.name not in shape.caught), f"{_input(seed, value)}: {left!r}"
 
 
 @pytest.mark.parametrize(("shape", "place"), _cases())
-def test_a_shape_in_a_sentence(shape: Shape, place: Place) -> None:
+def test_a_shape_in_a_sentence(shape: Shape, place: Place, seed: int) -> None:
     value = shape.make()
     sentence = _sentence(value)
     left = place.run(sentence)
-    assert (value in left) is (place.name not in shape.caught)
+    assert (value in left) is (place.name not in shape.caught), f"{_input(seed, value)}: {left!r}"
     if place.name not in _REFUSING:
-        assert left.startswith("the run on Monday used ")
+        assert left.startswith("the run on Monday used "), f"{_input(seed, value)}: {left!r}"
 
 
 @pytest.mark.parametrize(
@@ -431,9 +481,36 @@ def test_a_shape_in_a_sentence(shape: Shape, place: Place) -> None:
         if shape.name.startswith("chat ") and place.name in _TOKEN_MARKERS
     ],
 )
-def test_a_chat_token_is_hidden_whole(shape: Shape, place: Place) -> None:
-    left = place.run(_sentence(shape.make()))
-    assert left == _sentence(_TOKEN_MARKERS[place.name])
+def test_a_chat_token_is_hidden_whole(shape: Shape, place: Place, seed: int) -> None:
+    value = shape.make()
+    left = place.run(_sentence(value))
+    assert left == _sentence(_TOKEN_MARKERS[place.name]), _input(seed, value)
+
+
+#: What a hiding place puts in place of a BIND key value.
+_BIND_MARKERS = {
+    "card": "[REDACTED:bind_key_secret]",
+    "stored": "[REDACTED:bind_key_secret]",
+    "session": "[REDACTED:bind_key_secret]",
+    "command": HIDDEN,
+}
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "padding", "place"),
+    [
+        pytest.param(algorithm, padding, place, id=f"{algorithm}-{padding}-{place.name}")
+        for algorithm in _BIND_ALGORITHMS
+        for padding in _BIND_VALUES
+        for place in PLACES
+        if place.name in _BIND_MARKERS
+    ],
+)
+def test_a_bind_key_is_hidden_whole(algorithm: str, padding: str, place: Place) -> None:
+    value = _BIND_VALUES[padding]
+    left = place.run(_sentence(_bind_key(algorithm, value)))
+    hidden = _bind_key(algorithm, value).replace(f'"{value}"', _BIND_MARKERS[place.name])
+    assert left == _sentence(hidden)
 
 
 @pytest.mark.parametrize(
@@ -445,32 +522,33 @@ def test_a_chat_token_is_hidden_whole(shape: Shape, place: Place) -> None:
         if place.name != "free_text"
     ],
 )
-def test_a_shape_after_a_label(shape: Shape, place: Place) -> None:
+def test_a_shape_after_a_label(shape: Shape, place: Place, seed: int) -> None:
     value = shape.make()
-    assert value not in place.run("api_key=" + value)
+    left = place.run("api_key=" + value)
+    assert value not in left, f"{_input(seed, value)}: {left!r}"
 
 
 @pytest.mark.parametrize("shape", SHAPES, ids=lambda s: s.name)
-def test_the_settings_check_gives_the_free_text_answer(shape: Shape) -> None:
+def test_the_settings_check_gives_the_free_text_answer(shape: Shape, seed: int) -> None:
     value = shape.make()
     mistakes = find_secret_shaped_values({"notes": value})
-    assert len(mistakes) == (1 if shape.refused else 0)
-    assert all(value not in mistake for mistake in mistakes)
+    assert len(mistakes) == (1 if shape.refused else 0), _input(seed, value)
+    assert all(value not in mistake for mistake in mistakes), _input(seed, value)
 
 
 @pytest.mark.parametrize("shape", [s for s in SHAPES if s.refused], ids=lambda s: s.name)
-def test_the_settings_import_refuses_a_shape(shape: Shape) -> None:
+def test_the_settings_import_refuses_a_shape(shape: Shape, seed: int) -> None:
     value = shape.make()
-    assert len(find_secret_shaped_values({"notes": value})) == 1
+    assert len(find_secret_shaped_values({"notes": value})) == 1, _input(seed, value)
     content = (
         "apiVersion: meho.evoila.com/v1\nkind: Settings\nspec:\n  tenants:\n"
         "    - targets:\n        - name: t\n          product: ssh\n          host: h\n"
         f"          notes: {json.dumps(value)}\n"
     ).encode()
     parsed = parse_settings_file(content)
-    assert parsed.model is None
-    assert any("notes" in mistake for mistake in parsed.mistakes)
-    assert all(value not in mistake for mistake in parsed.mistakes)
+    assert parsed.model is None, _input(seed, value)
+    assert any("notes" in mistake for mistake in parsed.mistakes), _input(seed, value)
+    assert all(value not in mistake for mistake in parsed.mistakes), _input(seed, value)
 
 
 def test_every_rule_of_the_default_policy_has_words_and_a_row() -> None:

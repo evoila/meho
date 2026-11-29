@@ -225,8 +225,11 @@ one list of secret shapes. These places use it:
   `listed_patterns` in `secret_shapes.py`. A place that leaves a shape out
   names it there, with the reason. The command preview leaves out the shapes
   whose match holds a label (`api_key`, `Authorization:`, `Bearer`, `key =`),
-  the link rule (it has its own, which keeps the user), `kubeconfig` and
-  `bind_key_secret`. The knowledge page check leaves out `kubeconfig`;
+  the link rule (it has its own, which keeps the user) and `kubeconfig`. It
+  hides a BIND key secret (a script that writes a `named.conf` or an rndc key
+  file holds one) whole, before its word-by-word rules run, so a `NAME=`
+  inside the base64 value never leaves the head of the key readable. The
+  knowledge page check leaves out `kubeconfig`;
 * the check of `meho sessions push` on the laptop, in Go
   (`cli/internal/cmd/sessions/secretcheck.go`). Go cannot read the Python
   list, so the Go file keeps a copy of `VENDOR_TOKEN_SHAPES`.
@@ -269,6 +272,10 @@ table test checks every shape in every place (hidden, and refused or not,
 and for the command preview, the knowledge page check and the session upload
 check, caught or not): alone, inside a sentence, and after a secret-like
 label. It also checks that every rule of the default policy has a row.
+The made-up values come from a fixed seed per row, so a row gives the same
+result on every run. A failed row prints its seed and its input. Fixed rows
+keep BIND key commands whose base64 value ends in `=` or `==`, for each HMAC
+algorithm BIND knows, in every place.
 
 ## Errors, diagnostics and saved test captures (#5031)
 

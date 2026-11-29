@@ -2233,7 +2233,7 @@ RECORD_OPS: tuple[Bind9Op, ...] = (
         cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=False,
-        interrupts_service=False,
+        interrupts_service=True,
     ),
     Bind9Op(
         op_id="bind9.record.delete",
@@ -2264,6 +2264,6 @@ RECORD_OPS: tuple[Bind9Op, ...] = (
         cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=False,
-        interrupts_service=False,
+        interrupts_service=True,
     ),
 )

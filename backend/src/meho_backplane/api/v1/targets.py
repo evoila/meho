@@ -685,6 +685,16 @@ def _enforce_merged_tls_trust_exclusion(t: TargetORM, updates: dict[str, Any]) -
     )
 
 
+#: The 422 text of a CA-pin sent with ``verify_tls=false``. It is fixed text.
+TLS_PIN_EXCLUSION_DETAIL = (
+    "tls_ca_pin and verify_tls=false are mutually exclusive: a "
+    "CA-pin already reaches a self-signed / internal-CA endpoint "
+    "securely (verification stays on against the pinned CA), so "
+    "disabling verification as well is contradictory. Clear one "
+    "of the two."
+)
+
+
 def _enforce_tls_trust_exclusion(ca_pin: str | None, verify_tls: bool) -> None:
     """Reject the contradictory ``tls_ca_pin`` + ``verify_tls=false`` combo.
 
@@ -698,16 +708,7 @@ def _enforce_tls_trust_exclusion(ca_pin: str | None, verify_tls: bool) -> None:
     persisted row. Raises a structured 422; a no-op otherwise.
     """
     if ca_pin is not None and verify_tls is False:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                "tls_ca_pin and verify_tls=false are mutually exclusive: a "
-                "CA-pin already reaches a self-signed / internal-CA endpoint "
-                "securely (verification stays on against the pinned CA), so "
-                "disabling verification as well is contradictory. Clear one "
-                "of the two."
-            ),
-        )
+        raise HTTPException(status_code=422, detail=TLS_PIN_EXCLUSION_DETAIL)
 
 
 def _audit_target_tls_writes(

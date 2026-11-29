@@ -83,6 +83,7 @@ from __future__ import annotations
 
 import shlex
 import uuid
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
@@ -102,11 +103,12 @@ from meho_backplane.connectors.targets.schemas import (
     TARGETS_REMOVE_PARAMETER_SCHEMA,
     TARGETS_REMOVE_RESPONSE_SCHEMA,
 )
+from meho_backplane.connectors.targets.service_refusal import service_refusal_text
 from meho_backplane.connectors.vault.tenant_paths import tenant_secret_ref
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import PermissionVerdict
 from meho_backplane.db.models import Target as TargetORM
-from meho_backplane.input_refusal import refusal_entries, refusal_path, refusal_text
+from meho_backplane.input_refusal import placed_path, refusal_entries, refusal_text
 from meho_backplane.operations._audit import policy_decision_var
 from meho_backplane.operations._preview import _redact_echoed_params
 from meho_backplane.operations._validate import params_problem, register_params_check
@@ -202,29 +204,34 @@ _LLM_INSTRUCTIONS: dict[str, Any] = {
 }
 
 
-def model_refusal(exc: ValidationError) -> str:
+def model_refusal(exc: ValidationError, sent: Mapping[str, Any]) -> str:
     """The text of a refused model check: each field, message and kind, never the input.
 
     The text reaches the answer, the stored result and the audit row, and
-    the input can hold a value of ``extras``.
+    the input can hold a value of ``extras``. A map key in *sent* (the
+    checked fields) is named by its place, not by its text.
     """
-    return f"invalid target parameters: {refusal_text(exc)}"
+    return f"invalid target parameters: {refusal_text(exc, sent=sent)}"
 
 
 def model_params_problem(model: type[BaseModel], fields: dict[str, Any]) -> dict[str, Any] | None:
     """Check *fields* with *model* before a call can wait for approval.
 
     Returns the :func:`params_problem` entry of the first error, without
-    the input, or ``None``. The destination screen with the port is skipped
+    the input, or ``None``. The check runs again when an approved call
+    starts, and its answer is then stored, so the path names a sent map
+    key by its place (:func:`~meho_backplane.input_refusal.placed_path`).
+    The destination screen with the port is skipped
     (:data:`~meho_backplane.targets.schemas.NO_DESTINATION_SCREEN`), because
     it can do a DNS lookup; the handler runs it.
     """
     try:
         model.model_validate(fields, context={NO_DESTINATION_SCREEN: True})
     except ValidationError as exc:
-        first = refusal_entries(exc.errors(include_input=False, include_url=False))[0]
+        error = exc.errors(include_input=False, include_url=False)[0]
+        first = refusal_entries([error])[0]
         return params_problem(
-            refusal_path(first["loc"]),
+            placed_path(error["loc"], fields, kind=str(first["type"])),
             f"{first['msg']} ({first['type']})",
             "Fix this field and send the call again. Nothing was stored.",
         )
@@ -265,7 +272,7 @@ async def targets_register(
     try:
         body = TargetCreate(**params)
     except ValidationError as exc:
-        raise ValueError(model_refusal(exc)) from None
+        raise ValueError(model_refusal(exc, params)) from None
 
     sessionmaker = get_sessionmaker()
     try:
@@ -275,7 +282,7 @@ async def targets_register(
                 raise ValueError(refusal)
             created = await create_target(body=body, operator=operator, session=session)
     except HTTPException as exc:
-        raise ValueError(_http_exception_message(exc)) from exc
+        raise ValueError(service_refusal_text(exc)) from exc
 
     return {
         "target_id": str(created.id),
@@ -353,49 +360,6 @@ def _probe_next_step(name: str) -> str:
         f"{TARGETS_REGISTRY_CONNECTOR_ID!r}, op_id 'targets.probe' and params "
         f"{{'name': {name!r}}}, or `{cli_command}` in the CLI."
     )
-
-
-#: Kinds of a structured service ``detail`` whose other keys quote a sent value.
-_KINDS_THAT_QUOTE_INPUT: frozenset[str] = frozenset(
-    {
-        "unknown_product",
-        "unknown_preferred_impl_id",
-        "secret_ref_outside_tenant_scope",
-        "secret_ref_project_not_allowed",
-    }
-)
-
-#: Keys of a structured service ``detail`` that hold no sent value. Any other
-#: key (``product``, ``secret_ref``, ``message``, ...) can quote the input.
-_DETAIL_KEYS_WITHOUT_INPUT: tuple[str, ...] = (
-    "kind",
-    "error",
-    "field",
-    "setting",
-    "valid_products",
-    "valid_impl_ids",
-    "tenant_prefix",
-    "expected_secret_ref",
-)
-
-
-def _http_exception_message(exc: HTTPException) -> str:
-    """Flatten a service ``HTTPException`` to a single operator-facing line.
-
-    ``create_target`` raises structured 422s (``detail`` is a dict for the
-    unknown-product and out-of-scope-``secret_ref`` cases) and plain-string
-    409/422s. A string detail is returned as it is. A structured detail of a
-    kind in :data:`_KINDS_THAT_QUOTE_INPUT` is its status and the keys of
-    :data:`_DETAIL_KEYS_WITHOUT_INPUT`: the text reaches the answer and the
-    stored result of an approved run, so it names the kind of error and the
-    valid choices, never the sent value. Any other structured detail is shown
-    with its status.
-    """
-    detail = exc.detail
-    if not isinstance(detail, dict) or detail.get("kind") not in _KINDS_THAT_QUOTE_INPUT:
-        return detail if isinstance(detail, str) else f"{exc.status_code}: {detail}"
-    parts = [f"{key}={detail[key]!r}" for key in _DETAIL_KEYS_WITHOUT_INPUT if key in detail]
-    return f"{exc.status_code}: {', '.join(parts) or 'invalid target parameters'}"
 
 
 async def register_targets_registry_operations(
@@ -588,7 +552,7 @@ async def targets_remove(operator: Operator, target: Any, params: dict[str, Any]
             name = row.name
             await soft_delete_target(session, row, operator=operator, force=force)
     except HTTPException as exc:
-        raise ValueError(_http_exception_message(exc)) from exc
+        raise ValueError(service_refusal_text(exc)) from exc
     return {"status": "removed", "target_id": str(target_id), "name": name}
 
 

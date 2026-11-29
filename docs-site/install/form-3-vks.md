@@ -780,7 +780,7 @@ install is left.
 |---|---|
 | Traefik's `EXTERNAL-IP` stays `<pending>`, with `VirtualMachineService IP not found` | The Supervisor cannot give the address in `loadBalancerIP`. It is not in the Supervisor's range, or it is in use. See the end of Step 1.4. |
 | `error: Cannot read file tls.crt` | The certificate files are not in the folder where you ran the command (Step 1.7). |
-| "unbound immediate PersistentVolumeClaims" for some seconds | Normal on vSAN. It goes away when vSphere has made the disk. If it stays, the cluster has no default storage class (Step 1.5). |
+| "unbound immediate PersistentVolumeClaims" for some seconds | Normal on vSAN. It goes away when vSphere has made the disk. If it stays, check the storage class of Step 1.5: the cluster has no default, or the class named in your `values.yaml` is not in the list of `kubectl get storageclass`. |
 | A pod stays in `ImagePullBackOff` | With your own registry: check the digest copy (Step 2.2), the pull secret (Step 2.4) and the trust of the nodes (Step 2.3). |
 | `x509: certificate signed by unknown authority` in a pull | The nodes do not trust your registry (Step 2.3). |
 | `https://meho.example.com/ui/` shows an error 503 | Your `values-vks.yaml` is an old copy without the web console. Take it again (Step 3.1) and run `helm upgrade` with the same command as Step 4. |

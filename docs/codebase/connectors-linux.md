@@ -395,8 +395,8 @@ the Vault config under `/etc/vault.d` and its data under `/var/lib/vault`,
 the MySQL maintenance login `/etc/mysql/debian.cnf`, the container
 `config.json` files under `/run/containerd/io.containerd.runtime.v2.task`
 and `/run/k3s/containerd` (container environment), the APT repository
-logins under `/etc/apt/auth.conf.d`, the systemd credentials under
-`/etc/credstore`, the RabbitMQ `/var/lib/rabbitmq/.erlang.cookie`, the
+logins `/etc/apt/auth.conf` and under `/etc/apt/auth.conf.d`, the systemd
+credentials under `/etc/credstore` and `/run/credstore`, the RabbitMQ `/var/lib/rabbitmq/.erlang.cookie`, the
 kubelet registry logins `/var/lib/kubelet/config.json`, every backup of
 `shadow` and `gshadow` (`shadow-`, `shadow.bak`, `shadow~`), and every path
 that contains `secret` or `credential`. The match ignores upper and lower

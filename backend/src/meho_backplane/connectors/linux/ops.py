@@ -186,9 +186,11 @@ LINUX_READ_DENY: tuple[str, ...] = (
     "/run/containerd/io.containerd.runtime.v2.task/*/config.json",
     "/run/k3s/containerd/*/config.json",
     # APT repository logins.
+    "/etc/apt/auth.conf",
     "/etc/apt/auth.conf.d/*",
     # systemd service credentials.
     "/etc/credstore/*",
+    "/run/credstore/*",
     # RabbitMQ cluster cookie: it lets a node join and control the cluster.
     "/var/lib/rabbitmq/.erlang.cookie",
     # Kubelet image registry logins.

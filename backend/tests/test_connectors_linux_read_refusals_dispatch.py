@@ -46,8 +46,10 @@ _REFUSED_PATHS: list[str] = [
     "/etc/mysql/debian.cnf",
     "/run/containerd/io.containerd.runtime.v2.task/k8s.io/abc123/config.json",
     "/run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/abc123/config.json",
+    "/etc/apt/auth.conf",
     "/etc/apt/auth.conf.d/vendor.conf",
     "/etc/credstore/db.password",
+    "/run/credstore/db.password",
     "/var/lib/rabbitmq/.erlang.cookie",
     "/var/lib/kubelet/config.json",
 ]

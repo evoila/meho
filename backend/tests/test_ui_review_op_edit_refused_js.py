@@ -35,7 +35,10 @@ requires_node = pytest.mark.skipif(
 
 # Loads the script, then calls the listener once per case. A case is
 # [status, headers, fromEditForm]; the answer is
-# [returned, shouldSwap, isError, targetIsSlot, swapOverride].
+# [returned, shouldSwap, isError, targetIsSlot, swapOverride, shownLevel,
+# resets]. The row's edit form holds a risk-level <select> drawn with
+# "destructive" that shows "caution", the level the admin picked; its
+# ``reset()`` puts the select back to the drawn option, as a browser does.
 _DRIVER = r"""
 "use strict";
 const fs = require("fs");
@@ -50,14 +53,19 @@ const out = cases.map(([status, headers, fromEditForm]) => {
   for (const [k, v] of Object.entries(headers)) lower[k.toLowerCase()] = v;
   const xhr = { status, getResponseHeader: (name) => lower[name.toLowerCase()] ?? null };
   const slot = { slot: true };
-  const row = { querySelector: (sel) => (sel === "[data-review-op-error]" ? slot : null) };
-  const form = { closest: (sel) => (fromEditForm && sel === "[data-review-op-edit]" ? form
-                                     : sel === "[data-review-op-row]" ? row : null) };
+  const select = { drawn: "destructive", value: "caution" };
+  let resets = 0;
+  const form = { reset: () => { resets += 1; select.value = select.drawn; },
+                 closest: (sel) => (fromEditForm && sel === "[data-review-op-edit]" ? form
+                                    : sel === "[data-review-op-row]" ? row : null) };
+  const row = { querySelector: (sel) => (sel === "[data-review-op-error]" ? slot : null),
+                querySelectorAll: (sel) => (sel === "[data-review-op-edit]" ? [form] : []) };
   const oldTarget = { old: true };
   const detail = { xhr, requestConfig: { elt: form }, target: oldTarget,
                    shouldSwap: false, isError: true, swapOverride: null };
   const returned = listener({ detail });
-  return [returned, detail.shouldSwap, detail.isError, detail.target === slot, detail.swapOverride];
+  return [returned, detail.shouldSwap, detail.isError, detail.target === slot, detail.swapOverride,
+          select.value, resets];
 });
 process.stdout.write(JSON.stringify(out));
 """
@@ -83,7 +91,19 @@ def _run(cases: list[tuple[int, dict[str, str], bool]]) -> list[list[object]]:
 def test_a_refused_edit_is_swapped_into_the_row_slot(status: int) -> None:
     (answer,) = _run([(status, _REFUSED, True)])
 
-    assert answer == [True, True, False, True, "innerHTML"]
+    assert answer[:5] == [True, True, False, True, "innerHTML"]
+
+
+@requires_node
+@pytest.mark.parametrize("status", [400, 403])
+def test_a_refused_edit_shows_the_stored_level_again(status: int) -> None:
+    """The refused edit did not land, so the select shows the drawn level."""
+    (answer,) = _run([(status, _REFUSED, True)])
+
+    _returned, _swap, _error, target_is_slot, _override, shown_level, resets = answer
+    assert target_is_slot is True
+    assert shown_level == "destructive"
+    assert resets == 1
 
 
 @requires_node
@@ -101,4 +121,4 @@ def test_a_refused_edit_is_swapped_into_the_row_slot(status: int) -> None:
 def test_every_other_error_answer_is_left_alone(case: tuple[int, dict[str, str], bool]) -> None:
     (answer,) = _run([case])
 
-    assert answer == [False, False, True, False, None]
+    assert answer == [False, False, True, False, None, "caution", 0]

@@ -16,7 +16,8 @@
 // This module listens for ``htmx:beforeSwap`` on <body>. For an answer with
 // that header, to a request sent by an edit form, it turns the swap on and
 // puts the panel into the row's ``data-review-op-error`` slot (innerHTML).
-// The row itself stays, because the edit did not land. Every other answer
+// The row itself stays, because the edit did not land, and its edit forms
+// are reset, so each control shows the stored value again. Every other answer
 // is left as it is, so no other error answer of the console is swapped.
 //
 // Loaded with ``defer`` from the connector registry page. Plain first-party
@@ -45,15 +46,32 @@
     );
   }
 
-  // The error slot of the row whose edit form sent the request, or ``null``.
-  function errorSlot(detail) {
+  // The row whose edit form sent the request, or ``null``.
+  function editRow(detail) {
     var config = detail && detail.requestConfig;
     var elt = config && config.elt;
     if (!elt || typeof elt.closest !== "function" || !elt.closest("[" + EDIT_ATTR + "]")) {
       return null;
     }
-    var row = elt.closest("[" + ROW_ATTR + "]");
+    return elt.closest("[" + ROW_ATTR + "]");
+  }
+
+  // The error slot of the row whose edit form sent the request, or ``null``.
+  function errorSlot(detail) {
+    var row = editRow(detail);
     return row ? row.querySelector("[" + SLOT_ATTR + "]") : null;
+  }
+
+  // Put every edit control of the row back to the value it was drawn with,
+  // which is the stored value, because the refused edit did not land.
+  // ``reset()`` sends no ``change`` event, so no new request starts.
+  function resetEditForms(row) {
+    var forms = row.querySelectorAll("[" + EDIT_ATTR + "]");
+    for (var i = 0; i < forms.length; i++) {
+      if (typeof forms[i].reset === "function") {
+        forms[i].reset();
+      }
+    }
   }
 
   // Swap a refused edit into its row. Returns true when it did, so a test
@@ -63,10 +81,12 @@
     if (!detail || detail.shouldSwap || !isRefusal(detail.xhr)) {
       return false;
     }
-    var slot = errorSlot(detail);
+    var row = editRow(detail);
+    var slot = row ? row.querySelector("[" + SLOT_ATTR + "]") : null;
     if (!slot) {
       return false;
     }
+    resetEditForms(row);
     detail.shouldSwap = true;
     detail.isError = false;
     detail.target = slot;

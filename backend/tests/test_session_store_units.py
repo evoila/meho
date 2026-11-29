@@ -306,10 +306,12 @@ def test_check_key_inside_one_json_line_does_not_open_a_block() -> None:
 # Two spaces between the words of the label: the BEGIN and END lines are
 # still the marks of one key block.
 _WIDE_KEY = (
-    b"-----BEGIN RSA  " + b"PRIVATE KEY-----\n"
+    b"-----BEGIN RSA  "
+    + b"PRIVATE KEY-----\n"
     + b"MadeUpKeyMaterialLineOne\n"
     + b"MadeUpKeyMaterialLineTwo\n"
-    + b"-----END RSA  " + b"PRIVATE KEY-----\n"
+    + b"-----END RSA  "
+    + b"PRIVATE KEY-----\n"
 )
 
 

@@ -9,7 +9,8 @@ cannot read the Python list, so the Go file keeps a copy of the vendor
 token forms (``vendorTokenShapes``). These tests fail when the copy and
 :data:`~meho_backplane.redaction.patterns.VENDOR_TOKEN_SHAPES` differ in
 one form, and when the Go check names a pattern that the server's upload
-check does not replace.
+check does not replace (other than the two names that the CLI of v0.48.0
+wrote).
 """
 
 from __future__ import annotations
@@ -50,6 +51,11 @@ def test_a_form_taken_out_of_the_go_list_is_found(index: int) -> None:
     assert go_vendor_token_shapes(source.replace(line, "", 1)) != VENDOR_TOKEN_SHAPES
 
 
+#: The names of the CLI of v0.48.0 that the Go check keeps, with their
+#: patterns, so the lines that it sent of an open session keep their bytes.
+_OLD_CLI_NAMES = frozenset({"github_token", "aws_access_key"})
+
+
 def test_the_go_check_names_only_patterns_of_the_server_check() -> None:
     names = {match["name"] for match in _GO_NAME.finditer(_GO_FILE.read_text())}
-    assert names == set(KNOWN_SECRET_PATTERNS)
+    assert names == set(KNOWN_SECRET_PATTERNS) | _OLD_CLI_NAMES

@@ -324,7 +324,11 @@ the outbox.
    names the file and the reason, never the value. Go's `regexp` has no
    look-around, so a leading character is matched and kept instead. Vendor
    access tokens are found with `vendorTokenShapes`, a copy of the server's
-   list that a backend test compares with it. Secrets in links
+   list that a backend test compares with it. The two patterns of the CLI
+   of v0.48.0 (`github_token`, `aws_access_key`) run first, word for word
+   and with their names, so the lines of an open session that the earlier
+   CLI sent keep their bytes and the next push adds only the new lines. The
+   other vendor token forms get `[REDACTED:vendor_token]`. Secrets in links
    (`urlsecret.go`) and BIND key secrets (`bindsecret.go`) are found by
    code, ported from the server's `url_secret.py` and `bind_secret.py`.
    The check reads one line at a time, so it then reads all text lines

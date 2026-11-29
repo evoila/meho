@@ -66,6 +66,12 @@ var (
 		{name: "ceph_key", re: regexp.MustCompile(
 			`(?i:key)['"]?\s*[=:]\s*['"]?AQ[A-Za-z0-9+/]{30,}={0,2}['"]?`)},
 		{name: "bind_key_secret", find: bindSecretSpans},
+		// The two patterns of the CLI of v0.48.0, word for word and with
+		// their names, so the lines that it sent of an open session keep
+		// their bytes and the next push adds only the new lines. The other
+		// vendor token forms follow as vendor_token.
+		{name: "github_token", re: regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})`)},
+		{name: "aws_access_key", re: regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)},
 		{name: "vendor_token", find: vendorTokenSpans},
 		{name: "api_key", re: regexp.MustCompile(
 			`(?i)(?:^|[^A-Za-z0-9])(?P<s>(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token` +
@@ -115,14 +121,19 @@ func isTokenChar(b byte) bool {
 	return b == '_' || b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
 }
 
-// vendorTokenSpans finds the vendor tokens in text. As on the server, a
-// letter, a digit or "_" right before or after a token makes it part of a
-// longer name, so it is not a token. Go regexps have no look-around, so
-// the check is here.
+// vendorTokenSpans finds the vendor tokens in text.
 func vendorTokenSpans(text string) [][2]int {
+	return tokenSpans(vendorTokenRe, text)
+}
+
+// tokenSpans finds the matches of re in text that are whole tokens. As on
+// the server, a letter, a digit or "_" right before or after a match makes
+// it part of a longer name, so it is not a token. Go regexps have no
+// look-around, so the check is here.
+func tokenSpans(re *regexp.Regexp, text string) [][2]int {
 	var spans [][2]int
 	for pos := 0; pos < len(text); {
-		loc := vendorTokenRe.FindStringIndex(text[pos:])
+		loc := re.FindStringIndex(text[pos:])
 		if loc == nil {
 			break
 		}

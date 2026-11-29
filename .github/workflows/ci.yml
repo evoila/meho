@@ -3467,8 +3467,10 @@ jobs:
         # #5642. The map says which tests run each source file. Pull
         # requests use it to run only the tests their change can break (the
         # `changes` job, step `map`). Only the nightly run makes it (also
-        # when started by hand), and pull requests take only a map of a run
-        # on `main`. It is made only when all 10 shards delivered their
+        # when started by hand), and only on `main`: pull requests take only
+        # a map of a run on `main`, and the list they read holds only the
+        # newest maps. The branch is checked in the shell, where `!=` is
+        # exact (an `if:` compares names without regard to case). It is made only when all 10 shards delivered their
         # data: a map from partial data would pick too few tests. The download steps and the
         # junit count below are not proof of that: a crashed worker leaves
         # a junit file but no coverage data, and the download still works.
@@ -3490,6 +3492,10 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::notice::not a run on main (${GITHUB_REF}); no test map"
+            exit 0
+          fi
           mapfile -t junit < <(ls pytest-coverage-junit-*.xml 2>/dev/null)
           if [ "${#junit[@]}" -ne 10 ]; then
             echo "::warning::found ${#junit[@]} of 10 junit files; no test map tonight"

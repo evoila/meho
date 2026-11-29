@@ -2787,9 +2787,9 @@ run, not a broken `main`.
   Run workflow, or `gh workflow run ci.yml --ref main`. It runs the same
   jobs as the nightly run and has its own concurrency group, so it cancels
   no pull request or merge queue run (#7236). A run started by hand on
-  another branch also makes a map, but pull requests take only a map of a
-  run on `main`, and `quality-gate.yml` still analyzes only the nightly run
-  on its clock.
+  another branch makes no map: pull requests take only a map of a run on
+  `main`. `quality-gate.yml` still analyzes only the nightly run on its
+  clock, and a run by hand never cancels that analysis.
 - **The alarm.** `.github/workflows/unit-test-map-check.yml` runs after
   each nightly CI run, and after a run started by hand on `main`. It is
   red when that run uploaded no `unit-test-map` artifact, and its summary lists the coverage jobs that did not pass.

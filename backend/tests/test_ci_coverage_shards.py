@@ -283,6 +283,37 @@ def test_map_step_runs_on_the_nightly_run_also_started_by_hand(ci_jobs: dict[str
     assert "pull_request" not in condition, "a labelled pull request makes no map"
 
 
+@pytest.mark.parametrize(
+    ("ref", "made"),
+    [
+        ("refs/heads/main", True),
+        ("refs/heads/Main", False),
+        ("refs/heads/fix/x", False),
+    ],
+)
+def test_only_a_run_on_main_makes_a_map(
+    ci_jobs: dict[str, Any], tmp_path: Path, ref: str, made: bool
+) -> None:
+    """A map of another branch would push the maps of `main` off the list pull requests read."""
+    script = tmp_path / "step.sh"
+    script.write_text(
+        _step(ci_jobs["python-coverage-combine"], "Make the unit test map")["run"],
+        encoding="utf-8",
+    )
+    run = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin", "GITHUB_REF": ref, "GITHUB_SHA": "abc"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    # With no junit files, a run on main gets as far as counting them.
+    assert ("found 0 of 10 junit files" in run.stdout) is made, run.stdout
+    assert ("not a run on main" in run.stdout) is not made, run.stdout
+
+
 def _concurrency(ci_workflow: dict[Any, Any], event: str, ref: str) -> tuple[str, bool]:
     context = {"github.event_name": event, "github.ref": ref}
     group = re.sub(

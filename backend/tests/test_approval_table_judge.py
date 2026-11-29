@@ -413,6 +413,19 @@ def test_a_lost_answer_passes_with_an_entry(tmp_path: Path) -> None:
     assert _judge(tmp_path, [_answers()], [head], _entry("lost_answer")) == 0
 
 
+def test_one_lost_answer_entry_covers_every_lost_column_of_its_row(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    head = _answers()
+    del head["answer"]["personal_agent"]
+    del head["answer"]["service_agent"]
+    entry = _entry("lost_answer")
+    assert _judge(tmp_path, [_answers()], [head], entry) == 0
+    twice = entry + entry.removeprefix("approved:\n")
+    assert _judge(tmp_path, [_answers()], [head], twice) == 1
+    assert "matches no change (stale)" in capfd.readouterr().out
+
+
 @pytest.mark.parametrize("side", ["base", "head"])
 @pytest.mark.parametrize("word", ["allow", "RUN", "", None, 1, ["run"], {"run": "run"}])
 def test_an_unknown_answer_word_is_refused(tmp_path: Path, side: str, word: Any) -> None:

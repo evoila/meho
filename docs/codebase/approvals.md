@@ -6635,7 +6635,9 @@ repository, no operation made from an API file at run time.
   `lost_never`, `left_credential`, `removed` or `lost_answer`) and `reason`. A `runs_more`
   entry has `change: runs_more`, `rule` (the rule id) and `reason`, and no
   `op_id`: one entry approves every `runs_more` change whose head row names
-  that rule for that caller column. Only entries
+  that rule for that caller column. One `lost_answer` entry covers every
+  caller column that its row loses; a second entry for the same row is
+  stale. Only entries
   that the pull request adds count. An entry that matches no change is
   stale and fails the job. An entry already on the base branch approves
   nothing and never fails. Write each value on one line: plain text, or

@@ -676,19 +676,23 @@ async def _probe_transport_verify(target: Any) -> tuple[Any, _FakeAsyncClient]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("server_name", "expected_sni"),
-    [(None, "pinned.test.invalid"), ("cert-san.test.invalid", "cert-san.test.invalid")],
-    ids=["dial-host", "tls-server-name"],
+    ("host", "server_name", "expected_sni"),
+    [
+        ("pinned.test.invalid", None, "pinned.test.invalid"),
+        ("pinned.test.invalid", "cert-san.test.invalid", "cert-san.test.invalid"),
+        ("[2001:db8::1]", None, "2001:db8::1"),
+    ],
+    ids=["dial-host", "tls-server-name", "ipv6-host"],
 )
 async def test_probe_checks_the_certificate_against_a_pinned_ca(
-    server_name: str | None, expected_sni: str
+    host: str, server_name: str | None, expected_sni: str
 ) -> None:
     """A target with a pinned CA: the probe checks the certificate against it."""
     from tests.test_targets_schemas import _make_ca_pem
 
     target = _TlsStubTarget(
         name="pinned",
-        host="pinned.test.invalid",
+        host=host,
         port=6443,
         secret_ref="k8s/pinned",
         tls_ca_pin=_make_ca_pem(),

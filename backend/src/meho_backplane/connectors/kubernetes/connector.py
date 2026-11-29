@@ -474,14 +474,17 @@ def _probe_tls(target: KubernetesTargetLike) -> tuple[ssl.SSLContext | bool, dic
     A target with a pinned CA (``tls_ca_pin``) gets the Supervisor login's
     rule (:func:`~meho_backplane.connectors.kubernetes.wcp._wcp_tls`): a TLS
     context that trusts the pinned CA, and the certificate name
-    ``tls_server_name`` (else the host) as SNI. A target without one gets
-    ``False``, with no extensions.
+    ``tls_server_name`` (else the host, an IPv6 address without its
+    brackets) as SNI. A target without one gets ``False``, with no extensions.
     """
     ca_pem = getattr(target, "tls_ca_pin", None)
     if not ca_pem:
         return False, {}  # NOSONAR S4830 — no known CA before the kubeconfig; see probe()
+    host = target.host
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
     tls = _wcp_tls(
-        host=target.host,
+        host=host,
         verify_tls=bool(getattr(target, "verify_tls", True)),
         ca_pem=ca_pem,
         tls_server_name=getattr(target, "tls_server_name", None),

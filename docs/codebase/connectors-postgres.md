@@ -118,12 +118,9 @@ before the policy check: no connection is opened and no approval request is
 stored. A real read query is a few kilobytes, so the limit only stops texts
 no query needs.
 
-The first-keyword gate and the admin function deny list read the whole text.
-For the longest text they take up to a few tenths of a second together
-(about 0.07 s for one block comment of 1 MiB, about 0.16 s for the word scan
-of a text made of many short words). So `run_query` runs both in a worker
-thread (`asyncio.to_thread`), and the event loop keeps serving other calls
-while they run.
+`run_query` runs the first-keyword gate and the admin function deny list in
+a worker thread (`asyncio.to_thread`). So the event loop keeps serving other
+calls while the two checks read the text.
 
 ### Statement timeout
 

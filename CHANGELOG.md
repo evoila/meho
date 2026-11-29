@@ -119,17 +119,19 @@ still changes these things:
   changes".
 
 **More calls wait for a person on every call.** For example: a call that
-writes or makes a credential, a credential read that returns a secret
-value, every `k8s.apply` and `k8s.exec`, `k8s.label`, `k8s.annotate` and
-`k8s.namespace.create`, `k8s.delete` outside sandbox mode, a Kubernetes
-write through an imported API file, `proxmox.api.write`,
-`argocd.app.set` and the Argo CD project writes, and a new target made
-with a token or by an agent. No standing grant, agent grant or run
-approval covers them. Some cases still run at once, for example
-`vault.kv.list` and a target that a person makes in the web console; the
-entries below and the upgrade rows name them (#6648, #6656, #6741,
-#6752, #6756, #6757, #6779, #6781, #7171). Plan who approves these
-calls.
+writes or makes a credential, most credential reads (the five that keep
+their own rules are named below), every `k8s.apply` and `k8s.exec`,
+`k8s.label`, `k8s.annotate` and `k8s.namespace.create`, `k8s.delete`
+outside sandbox mode, a Kubernetes write through an imported API file (a
+`/status` or `/scale` write right after the object name keeps the rules
+of its operation), `proxmox.api.write`, `argocd.app.set` and the Argo CD
+project writes, and a new target made with a token or by an agent. No
+standing grant, agent grant or run approval covers them. Some cases
+still run at once, for example `vault.kv.list`, a target that a person
+makes in the web console, and `k8s.delete` under a delete grant in
+sandbox mode; the entries below and the upgrade rows name them (#6648,
+#6656, #6741, #6752, #6756, #6757, #6779, #6781, #7171). Plan who
+approves these calls.
 
 **Four default roles.** MEHO has the roles Reader, Operator, Admin and
 Platform Admin, and reads the old groups as the new roles (#6691). An
@@ -252,12 +254,18 @@ upgrade" first.
   - each target's admin realm.
 - Plan a person to approve each call that always waits. Find the grants and
   run approvals that name such operations with `meho service-principals
-  grants list`, `meho agent grant list` and `meho approvals runs list
-  --status all --json`, and remove them or leave them. Without `--status`,
-  `meho approvals runs list` shows only pending run approvals, and its text
-  output shows only the number of operations of each run. A check that
-  runs a call that must wait shows `unknown`. Remove such checks (#6648,
-  #6656, #6741, #6752, #6756, #6757, #6779, #6780, #6781).
+  grants list`, `meho agent grant list`, `meho approvals runs list --status
+  approved --limit 500 --json` and `meho approvals runs list --status
+  pending --limit 500 --json`, and remove them or leave them. When one of
+  the two run lists holds 500 rows, read the next page with `GET
+  /api/v1/service-principals/run-approvals?status=<status>&limit=500&offset=500`,
+  then `offset=1000`, until a page holds fewer than 500 rows. The text
+  output of `meho approvals runs list` shows only the number of operations
+  of each run, so use `--json`. A grant for a read, or for a Kubernetes
+  `/status` or `/scale` write, still works: keep it. A check that runs a
+  call that must wait shows `unknown`. Remove such checks (#6648, #6656,
+  #6741, #6752, #6756, #6757, #6779, #6780, #6781).
+
 - Before the upgrade, run `meho connector overrides` as a platform admin
   and check each override that raises a risk level or sets the approval
   flag. After the upgrade, a step of a multi-step operation that an
@@ -554,11 +562,13 @@ the start of this section.
 - A call that reads, writes or makes a credential (the classes
   `credential_read`, `credential_write` and `credential_mint`, for example
   `vault.kv.put`, `vault.token.create` or `vault.kv.generate`) waits for a
-  person on every call, except a credential read that returns no secret
-  value (named below). No standing grant, agent grant, run approval or
-  approved parent run covers it. A credential read that returns no secret
-  value runs at once: `vault.kv.list`, `vault.kv.compare`,
-  `k8s.secret.compare_to_ref`, and `vault.kv.read` without `reveal_secret`.
+  person on every call, except five credential reads that are marked in
+  code as returning no secret value (named below). No standing grant, agent
+  grant, run approval or approved parent run covers it. These five keep
+  the rules of their operation: `vault.kv.list`, `vault.kv.compare`,
+  `k8s.secret.compare_to_ref`, `bind9.config.show`, and `vault.kv.read`
+  without `reveal_secret`. Every other credential read waits, also one
+  whose answer holds only a reference, such as `k8s.secret.read_to_ref`.
   An operation that writes or makes a credential always has the approval
   flag, and an override that turns approval off leaves it on. Creating a
   grant, a run approval or an `auto-execute` agent grant for such an
@@ -650,8 +660,10 @@ the start of this section.
   started or handed over its runbook run. Such a person may approve the
   request only where they may approve their own change. An Admin behind the
   agent approves its change of rights only with a click in the web console;
-  with a token MEHO refuses the approval. When MEHO knows nobody behind the
-  login, only an Admin may approve. The approval card, `meho approvals show`
+  with a token MEHO refuses the approval. A request that can change the
+  sign-in that MEHO asks for before an approval needs a platform admin who
+  is not behind the agent. When MEHO knows nobody behind the login, only an
+  Admin may approve. The approval card, `meho approvals show`
   and the REST answer (`people_behind`) name these people (#6704).
 - An agent, runner, add-on or other service login reads only the audit rows
   of its own calls, whatever role it has. This holds for every audit read:
@@ -804,8 +816,9 @@ the start of this section.
   `/apis/<group>/<version>`). No standing grant, agent grant or run
   approval covers such a call, also not as a step. Grant create and run
   approval create refuse them, and a sensor of such a call reads `unknown`.
-  The approval card of `k8s.apply` names every command of the manifest
-  (#6757).
+  A read, and a `/status` or `/scale` write right after the object name,
+  keep the rules of their operation. The approval card of `k8s.apply` names
+  every command of the manifest (#6757).
 - For a hosted agent with a `connectors` list, a target name whose matches
   are all outside the list answers `no_target` with no close names. An
   answer never names a target outside the list or its product. This holds
@@ -1202,10 +1215,12 @@ the start of this section.
   own clients use the same check (#7038).
 - An operation's own definition can say that a call is hard to undo
   (`hard_to_undo`: `deletes`, `stops` or `overwrites`) or changes rights
-  (`changes_rights`). MEHO stores both on the operation's row. No rule reads
-  them, so no call waits, runs or is refused because of them. Registration
-  refuses `hard_to_undo` on a `safe` operation. The connector kit passes
-  both through (kit 1.7) (#7047).
+  (`changes_rights`). MEHO stores both on the operation's row. With
+  `CUSTOM_POLICY` off, no call waits, runs or is refused because of them.
+  With it on, `hard_to_undo` counts as a delete sign for a service login's
+  grant; see the `CUSTOM_POLICY` part (#7099). Registration refuses
+  `hard_to_undo` on a `safe` operation. The connector kit passes both
+  through (kit 1.7) (#7047).
 - `meho policy carry-over --dry-run` (REST `GET
   /api/v1/policy/carry-over/dry-run`) lists every saved "always wait"
   setting of a tenant, or of the install with `--scope install`: each
@@ -1225,8 +1240,8 @@ the start of this section.
   `effect` (`"read"` or `"change"`) and `deletes` (`True` or `False`). Both
   are optional. Registration refuses any other value and names the operation
   and the field. MEHO stores both on the operation (migration `0193`). An
-  imported operation stores none. No rule of MEHO reads them yet. Connector
-  kit 1.9 (#7294).
+  imported operation stores none. No call decision reads them. Connector kit
+  1.9 (#7294).
 - A typed or multi-step operation can declare four more facts in its code:
   `cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard` and
   `interrupts_service`. Each is `True`, `False` or left out. Registration
@@ -1236,8 +1251,8 @@ the start of this section.
   log line `operation_left_out` names it with "a delete must answer
   cannot_be_undone with True or False". No built-in operation sets
   `deletes=True` yet, so no built-in operation is left out. MEHO stores the
-  four facts on the operation (migration `0194`). No rule of MEHO reads them
-  yet. Connector kit 1.10 (#7309).
+  four facts on the operation (migration `0194`). No call decision reads
+  them. Connector kit 1.10 (#7309).
 
 ### Changed
 - An approved change on SSH, Kubernetes, a database or Vault whose answer
@@ -1310,8 +1325,7 @@ the start of this section.
   `limits` are read only with `CUSTOM_POLICY` on (#7049).
 - MEHO has one shared set of names for the kind of caller (`person`,
   `personal_agent`, `service_agent`, `runner`, `system`) and for other facts
-  that the policy work builds on. No decision reads them yet. No call
-  decision reads them yet (#7073).
+  that the policy work builds on. No call decision reads them (#7073).
 - One place in the code decides if `CUSTOM_POLICY` is on. Nothing a user
   sees changes (#7084).
 - The Vault and secret broker operations, and MEHO's own connectors for
@@ -1338,9 +1352,10 @@ the start of this section.
   changes. Each start writes the marks onto the stored rows; no step is
   needed (#7118).
 - The audit row has a new column `caller_kind` for the kind of caller
-  (`person`, `personal_agent`, `service_agent`, `runner` or `system`).
-  Nothing writes or reads it in this change, so it is empty in every row.
-  Migration `0191` adds it without rewriting the audit table (#7134).
+  (`person`, `personal_agent`, `service_agent`, `runner` or `system`). With
+  `CUSTOM_POLICY` off, nothing writes it, so it stays empty. With it on,
+  MEHO fills it; see the `CUSTOM_POLICY` part (#7215). Migration `0191` adds
+  it without rewriting the audit table (#7134).
 - At start, MEHO leaves out one operation whose mark in its code does not
   fit its risk level, for example `hard_to_undo` on a `safe` operation, and
   the start goes on. The log line `operation_left_out` names the operation
@@ -1673,8 +1688,8 @@ the start of this section.
   counts a second login as a second person. A person with two logins asks a
   colleague to approve (#6688).
 - The checks runner page and the sensor page say what the results of a
-  remote runner do in this change: MEHO stores them, and only the central
-  check loop counts results (#6702).
+  remote runner do with `RUNNER_CHECKS_ENABLED` off: MEHO stores them, and
+  only the central check loop counts results (#6702).
 - The satellite gateway guide says what a runner does today: it runs only
   `safe` reads, and changes through a satellite are not built yet. A new
   section lists the parts that are not built yet (#6703).

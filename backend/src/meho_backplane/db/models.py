@@ -5389,7 +5389,7 @@ class RunnerPrincipal(Base):
 
 
 class RunnerEnrollRefusal(Base):
-    """The refusal audit rows of one runner and reason (migration 0189).
+    """The refusal audit rows of one runner and reason (migration 0195).
 
     The open enrollment route writes at most one refusal audit row per runner
     and reason each minute. ``last_row_at`` is when the newest such row was

@@ -1123,7 +1123,7 @@ database read. A code that is not valid UTF-8 (a lone surrogate sent as a
 JSON escape) matches no stored code and is refused like any wrong code. A
 runner gets at most one refusal row per reason and minute
 (`auth/runner_enrollment_limits.py`). The state is the database table
-`runner_enroll_refusal` (migration 0189): one row per runner and reason, with
+`runner_enroll_refusal` (migration 0195): one row per runner and reason, with
 the time of the newest refusal row (`last_row_at`) and the refusals since then
 that got no row (`left_out`). A refusal less than a minute from `last_row_at`
 adds one to `left_out`. Any other refusal writes its audit row with

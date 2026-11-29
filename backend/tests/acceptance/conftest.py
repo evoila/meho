@@ -249,7 +249,7 @@ _TRUNCATE_TABLES: tuple[str, ...] = (
     # a table referenced in a foreign key constraint``.
     "runner_principal",
     # ``runner_enroll_refusal`` FKs ``runner_principal`` with ``ON DELETE
-    # CASCADE`` (migration ``0189``). PG rejects truncating ``runner_principal``
+    # CASCADE`` (migration ``0195``). PG rejects truncating ``runner_principal``
     # unless every referencing table is in the same statement.
     "runner_enroll_refusal",
     # ``runner_write_allowlist.tenant_id`` is a real ``REFERENCES tenant(id)``

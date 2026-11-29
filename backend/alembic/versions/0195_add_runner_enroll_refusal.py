@@ -3,8 +3,8 @@
 
 """Add the ``runner_enroll_refusal`` table.
 
-Revision ID: 0189
-Revises: 0188
+Revision ID: 0195
+Revises: 0194
 Create Date: 2026-11-25
 
 One row per runner and refusal reason of the open enrollment route:
@@ -25,8 +25,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0189"
-down_revision: str | None = "0188"
+revision: str = "0195"
+down_revision: str | None = "0194"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

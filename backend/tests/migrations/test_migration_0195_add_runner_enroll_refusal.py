@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Tests for Alembic migration ``0189_add_runner_enroll_refusal``.
+"""Tests for Alembic migration ``0195_add_runner_enroll_refusal``.
 
 The migration adds the ``runner_enroll_refusal`` table. The tests check that
 ``upgrade`` adds it with the model's columns and key, that ``downgrade``
@@ -24,8 +24,8 @@ from meho_backplane.db.migrations import alembic_config
 from meho_backplane.db.models import RunnerEnrollRefusal
 from meho_backplane.settings import get_settings
 
-_REVISION = "0189"
-_DOWN_REVISION = "0188"
+_REVISION = "0195"
+_DOWN_REVISION = "0194"
 _TABLE = "runner_enroll_refusal"
 
 
@@ -35,7 +35,7 @@ def alembic_cfg(
     tmp_path: Path,
 ) -> Iterator[tuple[Config, str]]:
     """Pin env, reset caches, return an Alembic config + sync URL."""
-    db_path = tmp_path / "migration_0189.db"
+    db_path = tmp_path / "migration_0195.db"
     async_url = f"sqlite+aiosqlite:///{db_path}"
     sync_url = f"sqlite:///{db_path}"
     monkeypatch.setenv("DATABASE_URL", async_url)

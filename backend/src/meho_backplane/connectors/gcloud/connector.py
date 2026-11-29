@@ -111,7 +111,12 @@ from meho_backplane.connectors.gcloud.session import (
     gcp_project,
     load_credentials_from_vault,
 )
-from meho_backplane.connectors.gcloud.workload_identity import WorkloadIdentityOps
+from meho_backplane.connectors.gcloud.workload_identity import (
+    LOCATION_PATTERN,
+    SERVICE_ACCOUNT_PATTERN,
+    WorkloadIdentityOps,
+    _checked,
+)
 from meho_backplane.connectors.gcloud.workload_identity_write import WorkloadIdentityWriteOps
 from meho_backplane.connectors.schemas import (
     AuthModel,
@@ -1039,12 +1044,12 @@ class GcloudConnector(
         set in one response (unlike the ``serviceAccounts.list`` sibling), so
         this is a single GET rather than a pagination loop.
         """
-        email = params.get("service_account_email")
-        if not isinstance(email, str) or not email.strip():
-            raise ValueError(
-                "gcloud.iam.service_account_keys.list requires a non-empty "
-                "'service_account_email' param (the service account to inspect)."
-            )
+        email = _checked(
+            params,
+            "service_account_email",
+            SERVICE_ACCOUNT_PATTERN,
+            "a service account e-mail (...gserviceaccount.com) or numeric ID",
+        )
 
         query_params: dict[str, Any] = {}
         key_types = params.get("key_types")
@@ -1089,7 +1094,11 @@ class GcloudConnector(
         The response envelope (``rows`` + ``total``) is compatible with
         the JSONFlux reducer.
         """
-        zone: str | None = params.get("zone")
+        zone: str | None = None
+        if params.get("zone"):
+            zone = _checked(
+                params, "zone", LOCATION_PATTERN, "a zone name such as 'europe-west3-a'"
+            )
         rows: list[dict[str, Any]] = []
         page_token: str | None = None
 
@@ -1191,7 +1200,11 @@ class GcloudConnector(
         when no region is specified, or the per-region API when
         ``params.region`` is set. Follows ``nextPageToken`` pagination.
         """
-        region: str | None = params.get("region")
+        region: str | None = None
+        if params.get("region"):
+            region = _checked(
+                params, "region", LOCATION_PATTERN, "a region name such as 'europe-west3'"
+            )
         rows: list[dict[str, Any]] = []
         page_token: str | None = None
 

@@ -103,6 +103,15 @@ def test_a_step_is_worked_out_with_its_own_overrides() -> None:
     assert answer.level == "dangerous"
 
 
+def test_a_step_of_a_step_counts() -> None:
+    disk_list = Step(
+        _row("safe", "lvl.disk.list"),
+        steps={"lvl.disk.wipe": Step(_row("destructive", "lvl.disk.wipe"))},
+    )
+    answer = level_in_force(_row("safe", "lvl.flow.run"), steps={"lvl.disk.list": disk_list})
+    assert answer == LevelInForce("destructive", ("code_level", "highest_step:lvl.disk.list"))
+
+
 def test_a_declared_step_with_no_row_is_destructive() -> None:
     answer = level_in_force(_row("caution", "lvl.flow.run"), steps={"lvl.widget.gone": None})
     assert answer == LevelInForce(

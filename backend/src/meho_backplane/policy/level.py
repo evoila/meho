@@ -49,10 +49,15 @@ class Override(Protocol):
 
 @dataclass(frozen=True)
 class Step:
-    """One declared step of a multi-step operation: its row and its overrides."""
+    """One declared step of a multi-step operation.
+
+    Its row, its overrides, and its own declared steps, in the same form as
+    the *steps* argument of :func:`level_in_force`.
+    """
 
     row: EndpointDescriptor
     overrides: Sequence[Override] = ()
+    steps: Mapping[str, Step | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -108,7 +113,7 @@ def level_in_force(
         step_level = (
             "destructive"
             if step is None
-            else level_in_force(step.row, overrides=step.overrides).level
+            else level_in_force(step.row, overrides=step.overrides, steps=step.steps).level
         )
         if LEVELS.index(step_level) > LEVELS.index(level):
             level = step_level

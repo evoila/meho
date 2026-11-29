@@ -11,9 +11,9 @@
   login still gets the challenge.
 * With test mode on, a robot login with the Reader role is refused, as a
   Reader is.
-* On its own change of rights the robot login gets the sign-in rule of
-  every other admin. Another person's change of rights it approves as any
-  other request.
+* The robot login approves every waiting change of rights or of the
+  policy with no sign-in, also its own, and its Approve button asks for
+  none.
 * A robot reject carries the same mark and rule. Another person's reject
   carries neither. The step events of robot decisions carry the mark.
 * The red banner is on the console pages, also the standalone ones, only
@@ -47,6 +47,7 @@ from meho_backplane.yolo_mode import (
 )
 from tests.test_ui_approvals import (
     _REQUESTER_SUB,
+    _RESOLVE_OPERATOR,
     _REVIEWER_SUB,
     _TENANT_A,
     _assert_sign_in_asked,
@@ -100,14 +101,14 @@ def _robot_admin(sign_in_age: int = _OLD_SIGN_IN) -> Operator:
     return robot.model_copy(update={"tenant_role": TenantRole.TENANT_ADMIN, "web_session": True})
 
 
-def _rights_change(principal_sub: str) -> uuid.UUID:
-    """A waiting change of rights asked by *principal_sub*."""
+def _rights_change(principal_sub: str, op_id: str = "demo.change") -> uuid.UUID:
+    """A waiting change of rights (*op_id*) asked by *principal_sub*."""
     _seed_tenant(_TENANT_A, "tenant-a")
     rid = _seed_request(
         tenant_id=_TENANT_A,
         principal_sub=principal_sub,
-        op_id="demo.change",
-        proposed_effect={"op_id": "demo.change", "safety_level": "caution"},
+        op_id=op_id,
+        proposed_effect={"op_id": op_id, "safety_level": "caution"},
     )
 
     async def _mark() -> None:
@@ -314,26 +315,39 @@ def test_another_persons_reject_has_no_mark(monkeypatch: pytest.MonkeyPatch, on:
     assert all("test_mode_robot" not in event for event in events)
 
 
-def test_robot_own_change_of_rights_asks_for_a_fresh_sign_in(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("op_id", ["demo.change", "policy.apply"])
+def test_robot_approves_its_own_change_of_rights_with_no_sign_in(
+    monkeypatch: pytest.MonkeyPatch, op_id: str
 ) -> None:
-    """The robot's own change of rights gets the sign-in rule of every other admin."""
+    """Its own change of rights or of the policy: no sign-in, the robot mark."""
     _turn_on(monkeypatch)
-    rid = _rights_change(_ROBOT_SUB)
-    resume_mock = AsyncMock(return_value=_dispatch_result())
+    rid = _rights_change(_ROBOT_SUB, op_id)
 
-    response = _post_decision(_robot_admin(), rid, resume_mock=resume_mock)
-
-    _assert_sign_in_asked(response, rid, resume_mock)
-
-    response = _post_decision(_robot_admin(sign_in_age=30), rid)
+    response = _post_decision(_robot_admin(), rid)
 
     assert response.status_code == 200, response.text  # type: ignore[attr-defined]
     assert _request_status(rid) == ApprovalRequestStatus.APPROVED.value
     payload = _decision_payload(rid)
-    assert payload["approval_auth"]["method"] == "fresh_sign_in"
-    assert "test_mode_robot" not in payload["approval_auth"]
-    assert "rule" not in payload
+    assert payload["approval_auth"]["test_mode_robot"] is True
+    assert payload["approval_auth"]["method"] == "test_mode_robot_session"
+    assert payload["rule"] == TEST_MODE_ROBOT_RULE
+
+
+def test_robot_approve_button_on_its_own_change_of_rights_asks_for_no_sign_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _turn_on(monkeypatch)
+    rid = _rights_change(_ROBOT_SUB)
+    session_id = _seed_session_sync(tenant_id=_TENANT_A, operator_sub=_ROBOT_SUB)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        with patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=_robot_admin()):
+            response = client.get(f"/ui/approvals/{rid}")
+
+    assert response.status_code == 200, response.text
+    assert 'data-action="approve"' in response.text
+    assert 'data-action="sign-in-to-approve"' not in response.text
 
 
 def test_robot_approves_another_persons_change_of_rights(

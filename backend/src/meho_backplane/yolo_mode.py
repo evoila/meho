@@ -38,7 +38,6 @@ import structlog
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
-    from meho_backplane.db.models import ApprovalRequest
     from meho_backplane.settings import Settings
 
 __all__ = [
@@ -49,7 +48,6 @@ __all__ = [
     "YoloModeConfigError",
     "check_yolo_settings",
     "is_test_mode_robot",
-    "robot_skips_sign_in",
     "set_yolo_banner_on",
     "start_yolo_mode",
     "yolo_banner_on",
@@ -120,21 +118,6 @@ def is_test_mode_robot(operator: Operator, settings: Settings | None = None) -> 
         settings = get_settings()
     robot_sub = settings.yolo_mode_robot_sub.strip()
     return yolo_mode_active(settings) and bool(robot_sub) and operator.sub == robot_sub
-
-
-def robot_skips_sign_in(operator: Operator, request: ApprovalRequest) -> bool:
-    """Whether the robot login approves *request* without the approval sign-in.
-
-    True for the robot login of test mode (:func:`is_test_mode_robot`),
-    except on its own change of rights or of the policy: there it gets the
-    same sign-in rule as every other admin.
-    """
-    if not is_test_mode_robot(operator):
-        return False
-    from meho_backplane.operations.approval_queue import is_self_approval
-    from meho_backplane.operations.grant_approval import is_rights_change
-
-    return not (is_rights_change(request) and is_self_approval(operator.sub, request))
 
 
 def check_yolo_settings(settings: Settings) -> None:

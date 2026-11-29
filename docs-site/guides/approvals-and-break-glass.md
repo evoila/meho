@@ -708,17 +708,17 @@ refuses to start when test mode is on and no robot login is named.
 
 What changes, and what does not:
 
-- The robot login approves and rejects in the web console without the
-  approval sign-in. The audit row of the approve or reject says so:
+- The robot login approves and rejects every waiting request in the web
+  console without the approval sign-in, also its own change of rights or
+  of the policy. The audit row of the approve or reject says so:
   `approval_auth.test_mode_robot: true`,
   `approval_auth.method: test_mode_robot_session` and
   `rule: test_mode:robot_approval`.
 - The robot login keeps its role. A robot login with the Reader role
   cannot approve. The rules of [Who may approve](#who-may-approve) hold.
-- The robot login still needs a fresh sign-in for the dangerous settings:
-  turning approval off, an admin's own change of rights, a change of the
-  policy. This holds also for its own change of rights that waits for
-  approval.
+- A direct console run of a dangerous setting (turning approval off, an
+  admin's own change of rights, a change of the policy) still asks the
+  robot login for a fresh sign-in.
 - Every other person keeps every sign-in rule.
 - A decision made on someone else's instruction (`Instructed-by:`) is
   allowed.

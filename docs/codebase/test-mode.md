@@ -16,18 +16,17 @@ Never turn test mode on for an install that reaches real systems.
   Keycloak user that a robot uses in the web console. With `YOLO_MODE` on
   and `YOLO_MODE_ROBOT_SUB` empty, MEHO refuses to start with a plain
   message.
-- With test mode on, the robot login approves in the web console without
-  the approval sign-in. Every other login keeps every sign-in rule.
+- With test mode on, the robot login approves every waiting request in
+  the web console without the approval sign-in, also its own change of
+  rights or of the policy. Every other login keeps every sign-in rule.
 - The robot login keeps its role. A robot login with the Reader role is
   refused like any Reader. The approve rules (who may approve which risk
   level, the self-approval rule) hold as for a person.
-- The fresh sign-in for the dangerous settings still holds for the robot
-  login: turning approval off, an admin's own change of rights, a change
-  of the policy. This holds also when the robot approves its own change of
-  rights or of the policy that waits in the queue: there it gets the
-  sign-in rule of every other admin. Another person's change of rights it
-  approves like any other request. The robot can sign in again by itself
-  for those.
+- A direct console run of a dangerous setting (turning approval off, an
+  admin's own change of rights, a change of the policy) still asks the
+  robot login for a fresh sign-in (`console_run_auth`). The robot can sign
+  in again by itself for those. A REST or CLI approve of a change of
+  rights keeps its answer.
 - A delegated decision (an approve or reject whose reason ends with an
   `Instructed-by:` block) is allowed only while test mode is on.
 - Test mode replaces the old sandbox mode (`MEHO_SANDBOX_MODE`). Its code
@@ -58,8 +57,6 @@ All in `backend/src/meho_backplane/yolo_mode.py`:
   templates read only this flag, so drawing a page reads no settings.
 - `is_test_mode_robot(operator)`: true only when test mode is on, the
   robot login is set, and the login's `sub` is exactly that value.
-- `robot_skips_sign_in(operator, request)`: true for the robot login,
-  except on its own change of rights or of the policy.
 - `start_yolo_mode(settings)`: the start step (called from `main.py`,
   right after the sandbox mode step). It refuses an empty robot login
   (`YoloModeConfigError`). With test mode on it writes the audit row and
@@ -81,30 +78,30 @@ A console approve (`POST /ui/approvals/{id}/approve`):
 
 1. The route calls `web_approval_auth`
    (`ui/routes/approvals/sign_in.py`). When `is_test_mode_robot` is true,
-   it reads the request. When `robot_skips_sign_in` is true, it returns
-   `test_mode_robot_auth(operator)` and asks no approval sign-in. For the
-   robot's own change of rights, and for every other login, it runs the
-   approval sign-in check as before.
+   it returns `test_mode_robot_auth(operator)` and asks no approval
+   sign-in, for every request. For every other login it runs the approval
+   sign-in check as before.
 2. `approve_request` (`operations/approval_queue.py`) checks the role,
    the approve rules and the request as for every approve.
 3. For a robot proof (`_is_test_mode_robot_proof`: the proof is marked,
-   the login is still the robot with test mode on, and the request is not
-   its own change of rights), the sign-in age and one-use checks are not
-   asked. Any other proof keeps them.
+   and the login is still the robot with test mode on), the sign-in age
+   and one-use checks are not asked. Any other proof keeps them.
 4. The `approval.decision` audit row carries `approval_auth` with
    `test_mode_robot: true` and `method: test_mode_robot_session`, and
    `rule: "test_mode:robot_approval"`. The `approval.approved` step event
    carries `test_mode_robot: true`.
 
 The Approve button: `approve_sign_in_state` tells the console that the
-robot login needs no sign-in on the request, so the button is active. On
-its own change of rights the button asks for the sign-in.
+robot login needs no sign-in, so the button is active on every request.
 
 A console reject (`POST /ui/approvals/{id}/reject`) needs no new sign-in
 for anyone. A reject by the robot login passes `test_mode_robot_auth` to
 `reject_request`, so its decision row carries the same `approval_auth`
 and `rule`, and its `approval.rejected` step event carries
 `test_mode_robot: true`. Another person's reject is recorded as before.
+A reject row never counts as a use of a sign-in, also when it holds
+`approval_auth` (`auth/sign_in_use.py`), so a robot reject does not use
+up a sign-in that a later approve needs.
 
 A REST or CLI approve builds its proof with
 `check_fresh_approval_sign_in`, which never marks a proof as a robot

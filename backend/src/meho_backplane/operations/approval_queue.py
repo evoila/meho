@@ -231,7 +231,7 @@ from meho_backplane.policy.routing import (
 from meho_backplane.policy.routing_floor import load_install_floor
 from meho_backplane.version import running_release_id
 from meho_backplane.work_ref import work_ref_filter_values
-from meho_backplane.yolo_mode import TEST_MODE_ROBOT_RULE, is_test_mode_robot, robot_skips_sign_in
+from meho_backplane.yolo_mode import TEST_MODE_ROBOT_RULE, is_test_mode_robot
 
 __all__ = [
     "EXPIRED_REASON_MESSAGES",
@@ -2668,26 +2668,17 @@ async def _check_sign_in_use(
     return destructive
 
 
-def _is_test_mode_robot_proof(
-    approval_auth: ApprovalAuth | None,
-    operator: Operator,
-    request: ApprovalRequest | None = None,
-) -> bool:
+def _is_test_mode_robot_proof(approval_auth: ApprovalAuth | None, operator: Operator) -> bool:
     """Whether *approval_auth* is a test mode robot proof that still holds.
 
     The console marks the proof of the robot login of test mode
     (``YOLO_MODE``). It counts only while test mode is on and *operator*
-    is that login. For an approve (*request* given) it does not count on
-    the robot's own change of rights
-    (:func:`~meho_backplane.yolo_mode.robot_skips_sign_in`). Where it
-    counts, the sign-in age and one-use checks are not asked. Any other
-    proof keeps them.
+    is that login. Then the sign-in age and one-use checks are not asked.
+    Any other proof keeps them.
     """
     if approval_auth is None or not approval_auth.test_mode_robot:
         return False
-    if request is None:
-        return is_test_mode_robot(operator)
-    return robot_skips_sign_in(operator, request)
+    return is_test_mode_robot(operator)
 
 
 #: The longest ``User-Agent`` value stored on a decision row.
@@ -2843,7 +2834,7 @@ async def approve_request(
     delegation = parse_delegation(reason)
     _check_delegated_allowed(delegation, request=request, operator=operator, decision="approved")
     single_use = False
-    robot = _is_test_mode_robot_proof(approval_auth, operator, request)
+    robot = _is_test_mode_robot_proof(approval_auth, operator)
     if approval_auth is not None and not robot:
         single_use = await _check_sign_in_use(session, request, operator, approval_auth)
 

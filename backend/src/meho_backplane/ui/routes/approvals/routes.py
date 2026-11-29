@@ -1092,7 +1092,7 @@ async def _render_detail_modal(
     right = approve_right(operator, approval, floor=await current_install_floor())
     self_approval_blocked = not right.may_approve and right.reason == ApproveRightReason.OWN_CHANGE
     approve_needs_sign_in, sign_in_url = await approve_sign_in_state(
-        operator, session.session_id, _APPROVALS_PATH, approval
+        operator, session.session_id, _APPROVALS_PATH
     )
     csrf_token = mint_csrf_token(str(session.session_id))
     context: dict[str, object] = {
@@ -1247,9 +1247,7 @@ async def _commit_decision(
     try:
         async with sessionmaker() as db_session:
             if decision == "approved":
-                approval_auth = await web_approval_auth(
-                    operator, session_id, db_session=db_session, request_id=request_id
-                )
+                approval_auth = await web_approval_auth(operator, session_id)
                 request = await approve_request(
                     db_session,
                     request_id,

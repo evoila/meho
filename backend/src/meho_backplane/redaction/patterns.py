@@ -145,7 +145,8 @@ _JWT = re.compile(
 #   ``api[_-]?key``, ``access[_-]?token``, ``refresh[_-]?token``,
 #   ``auth[_-]?token``, ``session[_-]?token``, ``token`` (bare),
 #   ``secret(?:[_-]?(?:key|id))?``, ``private[_-]?key``,
-#   ``password``, ``passwd``, ``pwd``, ``client[_-]?secret``
+#   ``password``, ``passwd``, ``pwd``, ``client[_-]?secret``,
+#   and ``bindpw`` / ``rootpw`` as the first word of a line (see below)
 #
 # More-specific ``*_token`` / ``secret[_-]?id`` / ``private[_-]?key``
 # members are listed before the broad bare ``token`` member so that the
@@ -192,6 +193,19 @@ MASK_CHARS: Final[str] = "*\u2022\u25cf\u00b7"
 # that is mask characters to its end is skipped: ``****abc123`` goes on
 # after the masks and is redacted whole.
 _NOT_A_MASK: Final[str] = r"(?![" + MASK_CHARS + "]+(?!" + _VALUE_CHARS + "))"
+# A second form has no ``=`` or ``:``: the nslcd ``bindpw`` and the slapd
+# ``rootpw`` settings write the label, a space and the value. Only a line
+# whose first word (after spaces) is one of these labels matches, and the
+# rest of the line is the value, so a value with a space is hidden whole.
+# The label in the middle of a sentence does not match. A value that is a
+# placeholder or only mask characters to the end of the line is left
+# alone, like above.
+_LINE_LABEL_SECRET: Final[str] = (
+    r"(?m:^)[ \t]*(?:bindpw|rootpw)[ \t]+"
+    r"(?!\[REDACTED:[^\]\s'\"]+\][ \t]*\r?(?m:$))"
+    r"(?![" + MASK_CHARS + r"]+[ \t]*\r?(?m:$))"
+    r"\S[^\r\n]*"
+)
 _API_KEY = re.compile(
     r"(?<![A-Za-z0-9])(?:"
     r"api[_-]?key"
@@ -211,7 +225,9 @@ _API_KEY = re.compile(
     + _VALUE_CHARS
     + "{8,"
     + str(_VALUE_MAX)
-    + r"}['\"]?",
+    + r"}['\"]?"
+    + "|"
+    + _LINE_LABEL_SECRET,
     re.IGNORECASE,
 )
 

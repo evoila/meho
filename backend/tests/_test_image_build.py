@@ -26,8 +26,8 @@ def build_test_image(dockerfile: str, tag: str, buildargs: dict[str, str]) -> No
 
     with tempfile.TemporaryDirectory() as build_dir:
         (Path(build_dir) / "Dockerfile").write_text(dockerfile)
-        image = DockerImage(path=build_dir, tag=tag, buildargs=buildargs, pull=False)
         try:
+            image = DockerImage(path=build_dir, tag=tag, buildargs=buildargs, pull=False)
             image.build()
         except docker.errors.DockerException as exc:
             raise RuntimeError(

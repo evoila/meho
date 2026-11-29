@@ -168,9 +168,11 @@ class _StandInDocker:
     registry_calls: ClassVar[list[str]] = []
     dockerfiles: ClassVar[list[str]] = []
     fail_with: ClassVar[Exception | None] = None
+    fail_on_start: ClassVar[Exception | None] = None
 
     def __init__(self, **kwargs: object) -> None:
-        pass
+        if self.fail_on_start is not None:
+            raise self.fail_on_start
 
     def build(self, path: str, **kwargs: Any) -> tuple[object, list[object]]:
         type(self).dockerfiles.append((Path(path) / kwargs["dockerfile"]).read_text())
@@ -189,6 +191,7 @@ def docker_stand_in(monkeypatch: pytest.MonkeyPatch) -> type[_StandInDocker]:
     monkeypatch.setattr(_StandInDocker, "registry_calls", [])
     monkeypatch.setattr(_StandInDocker, "dockerfiles", [])
     monkeypatch.setattr(_StandInDocker, "fail_with", None)
+    monkeypatch.setattr(_StandInDocker, "fail_on_start", None)
     return _StandInDocker
 
 
@@ -222,6 +225,20 @@ def test_a_failed_build_names_only_the_tag(
     docker_stand_in: type[_StandInDocker], error: Exception
 ) -> None:
     docker_stand_in.fail_with = error
+    with pytest.raises(RuntimeError) as caught:
+        _test_image_build.build_test_image(
+            "FROM ${DEBIAN_IMAGE}\n", "meho-test-x:1", {"DEBIAN_IMAGE": _BASE}
+        )
+    assert "meho-test-x:1" in str(caught.value)
+    assert _NOISE not in str(caught.value)
+    assert caught.value.__cause__ is None
+    assert caught.value.__suppress_context__
+
+
+def test_a_docker_that_does_not_start_names_only_the_tag(
+    docker_stand_in: type[_StandInDocker],
+) -> None:
+    docker_stand_in.fail_on_start = docker.errors.DockerException(f"{_NOISE} connect")
     with pytest.raises(RuntimeError) as caught:
         _test_image_build.build_test_image(
             "FROM ${DEBIAN_IMAGE}\n", "meho-test-x:1", {"DEBIAN_IMAGE": _BASE}

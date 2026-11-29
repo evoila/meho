@@ -28,6 +28,7 @@ from structlog.testing import capture_logs
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError
+from meho_backplane.connectors._shared.log_host import REDIRECT_TEXT_WITHHELD
 from meho_backplane.connectors._shared.login_mark import mark_as_login
 from meho_backplane.connectors.adapters import http as http_adapter
 from meho_backplane.connectors.adapters.http import (
@@ -536,9 +537,9 @@ async def test_direct_client_call_puts_no_redirect_into_the_trace() -> None:
 class _BlockAfterFirstAnswer:
     """The block check of the caller's login, which refuses once the first answer came back.
 
-    It stands in for main's check before each send
-    (``raise_if_send_refused``, run by the client's request hook), so the
-    caller is blocked between the first answer and the next request.
+    It stands in for the check before each send (``raise_if_send_refused``,
+    run by the client's request hook ``check_before_send``), so the caller
+    is blocked between the first answer and the next request.
     """
 
     def __init__(self) -> None:
@@ -559,7 +560,7 @@ class _BlockAfterFirstAnswer:
 
     def patched(self) -> Any:
         return patch(
-            "meho_backplane.connectors.adapters.http.raise_if_send_refused",
+            "meho_backplane.auth.principal_block.raise_if_send_refused",
             side_effect=self.check,
         )
 
@@ -845,7 +846,8 @@ async def test_trace_of_another_operation_keeps_the_path() -> None:
 @pytest.mark.asyncio
 async def test_stored_redirect_entry_of_a_keycloak_write_has_no_body() -> None:
     # The 307 body holds a value that Keycloak's own masking hides. The
-    # redirect entry records no body, so the value stays out of the trace.
+    # redirect entry records only the fixed sentence, so the value stays
+    # out of the trace.
     conn = KeycloakConnector(credentials_loader=_kc_loader)
     with _real_capture("keycloak.group.update") as spans:
         async with respx.mock(base_url=_KC_BASE) as mock:
@@ -871,7 +873,7 @@ async def test_stored_redirect_entry_of_a_keycloak_write_has_no_body() -> None:
         ("PUT", "307"),
         ("PUT", "204"),
     ]
-    assert not spans[0].attributes["response_body"]
+    assert spans[0].attributes["response_body"] == REDIRECT_TEXT_WITHHELD
     assert "kc-hidden-value" not in _dumped(spans)
 
 

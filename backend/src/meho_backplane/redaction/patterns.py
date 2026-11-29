@@ -296,6 +296,42 @@ _PEM_PRIVATE_KEY = re.compile(
     re.DOTALL,
 )
 
+#: The ``BEGIN`` or ``END`` line of a private key, with the same label
+#: forms as :data:`_PEM_PRIVATE_KEY`.
+_PEM_PRIVATE_KEY_MARK = re.compile(r"-----(BEGIN|END) ((?:[A-Z0-9]+ +)*)PRIVATE KEY-----")
+
+
+class _PemPrivateKeyTail:
+    """The part of a private key from the start of the text to its ``END`` line.
+
+    A log read returns a window of the log: the last lines, a time range,
+    or an answer cut from the front at a size limit. When the window starts
+    inside a key, the text holds the key body and the ``END`` line but no
+    ``BEGIN`` line, so :data:`_PEM_PRIVATE_KEY` finds nothing. An ``END``
+    line with no ``BEGIN`` line of the same label before it shows that all
+    text before it is inside that key. So this finder reports one span:
+    from the start of the text to the end of the last such ``END`` line.
+
+    One pass over the text, so the scan time grows in step with its length.
+    The text is not judged by its shape: without an ``END`` line, nothing
+    is reported.
+    """
+
+    def secret_spans(self, text: str) -> list[tuple[int, int]]:
+        """Return ``[(0, end)]`` up to the last ``END`` line with no ``BEGIN`` before it."""
+        begun: set[str] = set()
+        tail_end = 0
+        for mark in _PEM_PRIVATE_KEY_MARK.finditer(text):
+            kind, label = mark.group(1, 2)
+            if kind == "BEGIN":
+                begun.add(label)
+            elif label not in begun:
+                tail_end = mark.end()
+        return [(0, tail_end)] if tail_end else []
+
+
+_PEM_PRIVATE_KEY_TAIL = _PemPrivateKeyTail()
+
 # Kubeconfig: the giveaway is ``apiVersion: v1`` + ``kind: Config``
 # nearby in the same blob. We match the whole document by locking onto
 # the YAML preamble and then sweeping until the next blank line OR end
@@ -407,6 +443,7 @@ NAMED_PATTERNS: Final[dict[str, re.Pattern[str] | SecretFinder]] = {
     "vendor_token": _VENDOR_TOKEN,
     "kubeconfig": _KUBECONFIG,
     "pem_private_key": _PEM_PRIVATE_KEY,
+    "pem_private_key_tail": _PEM_PRIVATE_KEY_TAIL,
     "password_hash": _PASSWORD_HASH,
     "ceph_key": _CEPH_KEY,
     "bind_key_secret": BIND_KEY_SECRET,

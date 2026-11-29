@@ -36,6 +36,14 @@ rules:
     action: redact
     reason: "PEM private key block in payload"
 
+  # Right after the rule above, which hides every whole key block first.
+  # A read that starts inside a key holds its END line but no BEGIN
+  # line; this rule hides the text from the start up to that END line.
+  - name: strip-pem-private-key-tail
+    pattern: pem_private_key_tail
+    action: redact
+    reason: "end of a PEM private key whose BEGIN line is before the text"
+
   - name: strip-authorization-header
     pattern: authorization_header
     action: redact

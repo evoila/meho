@@ -56,6 +56,7 @@ from meho_backplane.connectors.kubernetes.ops_logs import (
     resolve_pod_and_container,
     truncate_lines_to_byte_cap,
 )
+from meho_backplane.redaction import apply_connector_boundary_redaction
 
 # ---------------------------------------------------------------------------
 # Target stub + kubeconfig
@@ -608,6 +609,33 @@ async def test_k8s_logs_body_over_cap_truncates_from_front() -> None:
         len(result["lines"]) - 1, 0
     )
     assert kept_bytes <= MAX_BODY_BYTES
+
+
+@pytest.mark.asyncio
+async def test_k8s_logs_cut_from_the_front_inside_a_key_hides_the_key_rest() -> None:
+    # The size limit cuts the answer inside a key: what is left of the key is hidden.
+    key_begin = "-----BEGIN " + "PRIVATE " + "KEY-----"
+    key_end = "-----END " + "PRIVATE " + "KEY-----"
+    filler = [f"L{i:04d}-{'x' * (1024 - 6)}" for i in range(1100)]
+    key_body = [f"madeupkeybody{i:02d}" for i in range(20)]
+    body = "\n".join([key_begin, *filler, *key_body, key_end, "after the key"]) + "\n"
+    config_patch, core_v1_patch, _core_v1 = _patch_api(log_body=body)
+    with config_patch, core_v1_patch:
+        result = await k8s_logs(
+            connector=_make_connector(),
+            target=_TARGET,
+            operator=_make_operator(),
+            params={"pod_name": "argocd-server", "namespace": "argocd"},
+        )
+    assert result["truncated"] is True
+    assert key_begin not in result["lines"]
+    redacted = apply_connector_boundary_redaction(
+        result, connector_id="kubernetes", tenant=None, op="k8s.logs"
+    ).redacted
+    lines = redacted["lines"]
+    assert lines[-1] == "after the key"
+    assert set(lines[:-1]) == {"[REDACTED:pem_private_key_tail]"}
+    assert len(lines) == len(result["lines"])
 
 
 # ---------------------------------------------------------------------------

@@ -48,6 +48,7 @@ _EXPECTED_NAMES = {
     "vendor_token",
     "kubeconfig",
     "pem_private_key",
+    "pem_private_key_tail",
     "password_hash",
     "ceph_key",
     "bind_key_secret",
@@ -126,6 +127,7 @@ _PEM_PRIVATE_KEY_FIXTURE_POS = (
 _PEM_PUBLIC_KEY_FIXTURE_NEG = (
     "-----BEGIN " + "PUBLIC KEY-----\nMFkwmadeup\n-----END PUBLIC KEY-----"
 )
+_PEM_PRIVATE_KEY_TAIL_FIXTURE_POS = "MHcCAQEEmadeup\n-----END " + "EC PRIVATE KEY-----\nafter"
 
 
 def test_catalog_lists_expected_patterns() -> None:
@@ -722,6 +724,9 @@ def test_get_pattern_unknown_raises() -> None:
         # pem_private_key: a private key block, not a public key
         ("pem_private_key", _PEM_PRIVATE_KEY_FIXTURE_POS, True),
         ("pem_private_key", _PEM_PUBLIC_KEY_FIXTURE_NEG, False),
+        # pem_private_key_tail: an END line with no BEGIN line before it
+        ("pem_private_key_tail", _PEM_PRIVATE_KEY_TAIL_FIXTURE_POS, True),
+        ("pem_private_key_tail", _PEM_PRIVATE_KEY_FIXTURE_POS, False),
         # bind_key_secret: the quoted value after the ``secret`` keyword
         (
             "bind_key_secret",
@@ -875,6 +880,8 @@ _PATTERN_TEST_ROWS: list[tuple[str, str, bool]] = [
     ("kubeconfig", "apiVersion: v1\nkind: Pod\n", False),
     ("pem_private_key", _PEM_PRIVATE_KEY_FIXTURE_POS, True),
     ("pem_private_key", _PEM_PUBLIC_KEY_FIXTURE_NEG, False),
+    ("pem_private_key_tail", _PEM_PRIVATE_KEY_TAIL_FIXTURE_POS, True),
+    ("pem_private_key_tail", _PEM_PRIVATE_KEY_FIXTURE_POS, False),
     ("bind_key_secret", _BIND_KEY_SECRET_FIXTURE_POS, True),
     ("bind_key_secret", _BIND_KEY_SECRET_FIXTURE_NEG, False),
     ("url_secret", _URL_SECRET_FIXTURE_POS, True),
@@ -1128,6 +1135,74 @@ def test_default_policy_redacts_a_private_key_split_over_log_rows() -> None:
         *(["[REDACTED:pem_private_key]"] * len(key_rows)),
         "after",
     ]
+
+
+def _key_line(kind: str, label: str) -> str:
+    return _PEM_DASHES + kind + " " + label + "PRIVATE " + "KEY" + _PEM_DASHES
+
+
+_KEY_TAIL_HIDDEN = "[REDACTED:pem_private_key_tail]"
+_KEY_HIDDEN = "[REDACTED:pem_private_key]"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        *(
+            pytest.param(
+                "madeupbody1\nmadeupbody2\n" + _key_line("END", label) + "\nafter\n",
+                _KEY_TAIL_HIDDEN + "\nafter\n",
+                id=f"end-line-only-{label.strip().lower() or 'plain'}",
+            )
+            for label in ("RSA ", "EC ", "OPENSSH ", "", "ENCRYPTED ", "RSA  ")
+        ),
+        pytest.param(
+            "before\n"
+            + _key_line("BEGIN", "RSA ")
+            + "\nbody\n"
+            + _key_line("END", "RSA ")
+            + "\nafter",
+            "before\n" + _KEY_HIDDEN + "\nafter",
+            id="full-block",
+        ),
+        pytest.param(
+            "before\n" + _key_line("BEGIN", "EC ") + "\nbody",
+            "before\n" + _KEY_HIDDEN,
+            id="begin-line-only",
+        ),
+        pytest.param(
+            "body\n" + _key_line("END", "EC ") + "\nlog\n" + _PEM_PRIVATE_KEY_FIXTURE_POS + "\nend",
+            _KEY_TAIL_HIDDEN + "\nlog\n" + _KEY_HIDDEN + "\nend",
+            id="end-line-then-full-block",
+        ),
+        pytest.param(
+            "a\n" + _key_line("END", "RSA ") + "\nb\n" + _key_line("END", "RSA ") + "\nc",
+            _KEY_TAIL_HIDDEN + "\nc",
+            id="two-end-lines",
+        ),
+        pytest.param("chain\n" + _CERTIFICATE_FIXTURE + "\nafter", None, id="certificate-end-line"),
+        pytest.param(_PEM_PUBLIC_KEY_FIXTURE_NEG + "\nafter", None, id="public-key-end-line"),
+        pytest.param("plain log row\nanother row\n", None, id="no-key-mark"),
+    ],
+)
+def test_default_policy_hides_a_key_whose_begin_line_is_before_the_text(
+    text: str, expected: str | None
+) -> None:
+    """An END line with no BEGIN line before it hides the text up to it; the rest stays."""
+    result = redact(text, get_default_policy())
+    assert result.redacted == (text if expected is None else expected)
+
+
+def test_pem_private_key_tail_stays_fast_on_long_text() -> None:
+    """A text of about 1 MB with many END lines is read in one pass."""
+    row = "madeupbody\n" + _key_line("END", "RSA ") + "\n"
+    text = row * (1_000_000 // len(row))
+    policy = load_policy_yaml(DEFAULT_POLICY_PACKAGE, DEFAULT_POLICY_RESOURCE)
+    started = time.perf_counter()
+    result = redact(text, policy)
+    elapsed = time.perf_counter() - started
+    assert result.redacted == _KEY_TAIL_HIDDEN + "\n"
+    assert elapsed < 1.0, f"redaction took {elapsed:.2f}s"
 
 
 @pytest.mark.parametrize("resource", [DEFAULT_POLICY_RESOURCE, "example.yaml"])

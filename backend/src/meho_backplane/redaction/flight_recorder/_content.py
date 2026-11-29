@@ -78,6 +78,12 @@ _CONTENT_POLICY: Final[RedactionPolicy] = RedactionPolicy.model_validate(
                 "reason": "PEM private key block",
             },
             {
+                "name": "fr-pem-private-key-tail",
+                "pattern": "pem_private_key_tail",
+                "action": "redact",
+                "reason": "end of a PEM private key whose BEGIN line is before the text",
+            },
+            {
                 "name": "fr-authorization-header",
                 "pattern": "authorization_header",
                 "action": "redact",

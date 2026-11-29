@@ -3519,6 +3519,12 @@ own. It has none of the three names.</p>
   starts and the caller has chosen a tenant. The row holds the name and
   version that the tool sends about itself. They are empty when the tool
   sends none.</li>
+<li>With the setting <code>CUSTOM_POLICY</code> on, the audit row names the kind of
+  caller in <code>caller_kind</code>: <code>person</code>, <code>personal_agent</code>, <code>service_agent</code>,
+  <code>runner</code> or <code>system</code> (MEHO's own work). The row of a personal agent
+  also has the block <code>caller</code>: the login client (<code>azp</code>) and, in an MCP
+  session, the tool name. The tool name is what the tool reports about
+  itself. A waiting request and its approval card name the kind too.</li>
 </ul>
 
 

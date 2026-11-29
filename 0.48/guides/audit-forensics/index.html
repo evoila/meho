@@ -3426,6 +3426,10 @@ behind a single dispatch — one level below the audit row — see the
 <td>the agent that acted for the person in <code>principal_sub</code>, in an agent run the person started (<code>agent:&lt;name&gt;</code>, and the name alone); empty when nobody acted for another login</td>
 </tr>
 <tr>
+<td><code>caller_kind</code></td>
+<td>the kind of caller, written only while <code>CUSTOM_POLICY</code> is on: <code>person</code> (the web console), <code>personal_agent</code> (a person's token: the command line, REST or MCP), <code>service_agent</code> (an agent or service login, and every hosted or scheduled agent run), <code>runner</code>, or <code>system</code> (MEHO's own work). A <code>personal_agent</code> row also has <code>payload.caller</code>: the login client (<code>azp</code>) and the <code>tool</code> name that an MCP client reports about itself (empty outside MCP). The row of a call that runs after an approval names the kind of who runs it, the same login as <code>principal_sub</code>. The answer has no <code>caller_kind</code> field for a row without a kind (an older row, or the switch was off)</td>
+</tr>
+<tr>
 <td><code>method</code> / <code>path</code> / <code>status_code</code> / <code>duration_ms</code> / <code>payload</code></td>
 <td>the request particulars. A refused call keeps why under <code>payload.error</code>: a <code>reason_code</code> (for example <code>agent_grant_denied</code> or <code>role_insufficient</code>) and a short <code>reason</code> text</td>
 </tr>

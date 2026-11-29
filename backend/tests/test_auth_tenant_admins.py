@@ -793,10 +793,10 @@ async def test_the_note_of_a_change_the_asker_never_approves_has_no_self_approva
 
 
 @pytest.mark.parametrize("member", [{"username": "no-id"}, {"id": "", "username": "empty"}])
-async def test_a_platform_admin_with_no_id_makes_the_count_not_known(
+async def test_a_platform_admin_with_no_id_is_skipped_and_gives_no_note(
     member: dict[str, Any],
 ) -> None:
-    """A tenant admin is found, but one platform admin cannot be counted."""
+    """The count skips a member with no id; the platform admins are then not known."""
     with respx.mock(assert_all_called=False) as mock:
         _mount(
             mock,
@@ -804,8 +804,38 @@ async def test_a_platform_admin_with_no_id_makes_the_count_not_known(
             {"g-admins": [_user(_ADMIN_A)], "g-platform": [_user(_PLATFORM_P), member]},
         )
         assert await platform_admin_count(_TENANT) is None
-        assert await admin_count(_TENANT) is None
+        assert await admin_count(_TENANT) == 2
         assert await only_admin_note(_TENANT, _ADMIN_A) is None
+
+
+@pytest.mark.parametrize("member", [{"username": "no-id"}, {"id": "", "username": "empty"}])
+async def test_one_admin_and_a_member_with_no_id_health_counts_one_and_no_note(
+    monkeypatch: pytest.MonkeyPatch, member: dict[str, Any]
+) -> None:
+    """Health counts one admin, so ``meho doctor`` warns; the note stays out."""
+
+    async def vault(*_args: object, **_kwargs: object) -> VaultStatus:
+        return VaultStatus(reachable=True, read_ok=True, detail=None)
+
+    async def sign_in() -> ApprovalSignInStatus:
+        return ApprovalSignInStatus(state="ok", client="meho-cli-approve")
+
+    monkeypatch.setattr("meho_backplane.api.v1.health._probe_federation", vault)
+    monkeypatch.setattr("meho_backplane.api.v1.health.read_approval_sign_in", sign_in)
+    operator = Operator(
+        sub=_ADMIN_A,
+        raw_jwt="<jwt>",
+        tenant_id=_TENANT,
+        tenant_role=TenantRole.OPERATOR,
+        principal_kind=PrincipalKind.USER,
+    )
+    with respx.mock(assert_all_called=False) as mock:
+        _mount(mock, [_admins_group()], {"g-admins": [_user(_ADMIN_A), member]})
+        response = await build_health_response(operator)
+        note = await only_admin_note(_TENANT, _ADMIN_A)
+    assert response.approvals is not None
+    assert response.approvals.rights_change_admins == 1
+    assert note is None
 
 
 async def test_a_realm_with_no_admin_group_member_is_not_known() -> None:

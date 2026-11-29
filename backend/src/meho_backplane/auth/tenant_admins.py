@@ -34,7 +34,7 @@ The answer is ``None`` ("not known") when MEHO cannot count:
 
 * the admin client is not set up;
 * a read fails, times out, is refused, or has an odd answer (also a group
-  or a group member with no id);
+  with no id);
 * platform admins come from a realm role (``JWT_PLATFORM_ADMIN_ROLE_NAME``),
   which the group read cannot see;
 * the realm has no admin group for the tenant, or the groups have no enabled
@@ -142,10 +142,15 @@ _MAX_GROUPS: Final[int] = 1000
 
 @dataclass(frozen=True)
 class _Admins:
-    """The admins of one tenant: everyone, and the platform admins among them."""
+    """The admins of one tenant: everyone, and the platform admins among them.
+
+    *every_id_read* is false when a group member had no id. The count skips
+    such a member, and the platform admins are then not known.
+    """
 
     everyone: frozenset[str]
     platform: frozenset[str]
+    every_id_read: bool = True
 
 
 #: The kept answers: (admin URL, tenant) -> (when read, in monotonic seconds; the admins).
@@ -252,19 +257,21 @@ async def _admins(
 ) -> _Admins:
     ids: set[str] = set()
     platform: set[str] = set()
+    every_id_read = True
     for group_id, gives_platform in await _admin_groups(kc, tenant_id):
         path = f"/groups/{quote(group_id, safe='')}/members"
         for user in await _read_list(kc, path, briefRepresentation="true"):
             user_id = user.get("id")
             if not isinstance(user_id, str) or not user_id:
-                raise _CannotCountError("a group member has no id")
+                every_id_read = False
+                continue
             if user.get("enabled") is not False and not _is_service_account(
                 user, service_account_prefix
             ):
                 ids.add(user_id.casefold())
                 if gives_platform:
                     platform.add(user_id.casefold())
-    return _Admins(frozenset(ids), frozenset(platform))
+    return _Admins(frozenset(ids), frozenset(platform), every_id_read)
 
 
 async def _read(settings: Settings, tenant_id: uuid.UUID) -> _Admins | None:
@@ -315,7 +322,7 @@ async def platform_admin_ids(
 ) -> frozenset[str] | None:
     """The user ids (lower case) of the tenant's platform admins, or ``None`` when not known."""
     admins = await _tenant_admins(tenant_id, settings)
-    return None if admins is None else admins.platform
+    return None if admins is None or not admins.every_id_read else admins.platform
 
 
 async def admin_count(tenant_id: uuid.UUID) -> int | None:
@@ -353,10 +360,11 @@ async def only_admin_note(
     * With *asker_never_approves* the note leaves out the sentence about
       approving it yourself: the person who asked is always refused.
     * ``None`` when another platform admin is found, when *login_realm* is
-      false, and when the count is not known: then MEHO says nothing new.
+      false, and when the count is not known (also when a group member has
+      no id): then MEHO says nothing new.
     """
     admins = await _tenant_admins(tenant_id)
-    if admins is None:
+    if admins is None or not admins.every_id_read:
         return None
     if not admins.everyone:
         return f"{NO_ADMIN} See {RIGHTS_CHANGE_GUIDE_URL}"

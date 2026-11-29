@@ -52,6 +52,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, TenantPolicy
 from meho_backplane.mcp.registry import get_tool
 from meho_backplane.mcp.server import McpInvalidParamsError
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations.approval_queue import (
     RightsChangeApprovalError,
@@ -240,19 +241,24 @@ async def test_card_names_the_first_matches_and_counts_the_rest(embedding: Async
 # ---------------------------------------------------------------------------
 
 
+def _app() -> FastAPI:
+    app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
+    app.include_router(router)
+    app.include_router(connector_router)
+    app.include_router(connectors_ingest_router)
+    return app
+
+
 def _call(method: str, path: str, body: dict[str, Any]) -> Any:
     clear_jwks_cache()
     key = _make_rsa_keypair(f"kid-{uuid.uuid4()}")
     token = _mint_token(
         key, sub="admin-a", tenant_role=TenantRole.TENANT_ADMIN.value, tenant_id=str(_TENANT)
     )
-    app = FastAPI()
-    app.include_router(router)
-    app.include_router(connector_router)
-    app.include_router(connectors_ingest_router)
     with respx.mock as mock_router:
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
-        return TestClient(app).request(
+        return TestClient(_app()).request(
             method, path, json=body, headers={"Authorization": f"Bearer {token}"}
         )
 

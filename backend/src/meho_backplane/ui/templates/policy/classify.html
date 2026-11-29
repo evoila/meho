@@ -10,7 +10,8 @@
   rights that a tenant admin makes in the console runs at once.
 
   Context contract:
-    * ``enabled``    -- bool: the POLICY_CLASSIFICATION switch.
+    * ``enabled``    -- bool: classification is on (POLICY_CLASSIFICATION
+                        or CUSTOM_POLICY).
     * ``categories`` -- list[str]: the taxonomy of the admin's tenant.
     * ``match``      -- dict: {connector, group, op}, filled in from the
                         query string (the review drawer links here).
@@ -24,7 +25,7 @@
 <section class="space-y-4" data-classify-page>
   <header class="space-y-1">
     <h1 class="text-2xl font-semibold">Classify operations</h1>
-    <p class="text-sm opacity-70">
+    <p class="text-sm text-muted">
       Give one operation, one group, one connector, or many operations by
       pattern a category, labels or the "always wait" mark. A category
       decides who may approve, so every change waits until another tenant
@@ -35,8 +36,10 @@
 
   {% if not enabled %}
     <p class="alert alert-info text-sm" data-classify-off>
-      Classification is off on this MEHO. An admin turns it on with the
-      POLICY_CLASSIFICATION setting.
+      Classification is off on this MEHO. An admin can turn it on in one of two
+      ways. The POLICY_CLASSIFICATION setting turns on classification only. The
+      CUSTOM_POLICY setting turns on all three policy parts: classification, the
+      policy evaluator and approver routing.
     </p>
   {% else %}
     <form

@@ -562,7 +562,7 @@ async def test_failed_preview_failure_keys_log_the_store_detail(
     async def _builder(_ctx: PreviewContext) -> dict[str, Any] | None:
         raise RuntimeError("no preview")
 
-    def _keys(_ctx: PreviewContext) -> dict[str, Any]:
+    def _keys(_ctx: PreviewContext, _error: Exception) -> dict[str, Any]:
         raise _store_error()
 
     op_id = "test.preview.store_failure_keys"
@@ -730,6 +730,8 @@ async def test_the_dispatcher_logs_a_failed_store_request_and_answers_clean(
             op_id=op_id,
             target=None,
             params={"case": case, "path": "tenants/t/app"},
+            # A credential write always waits for a person: this is the run after the approval.
+            _approved=op_id == "vault.kv.put",
         )
 
     assert result.extras["error_code"] == code, result

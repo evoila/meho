@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import structlog
 
+from meho_backplane.auth.caller_kind import token_login_kind
 from meho_backplane.auth.delegation import ACTOR_SUB_KEY, resolve_actor_sub
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 
@@ -175,7 +176,17 @@ async def requester_policy_preflight(
     as allowed: the approval being asked for satisfies it. This never
     refuses the park; the reviewer sees the verdict and the resume enforces
     it.
+
+    In the re-run of an approved call, a call that waits belongs to the
+    caller who started the run. So the verdict and the record are of that
+    caller, rebuilt from the run's requester record, not of *operator*, who
+    runs the re-run.
     """
+    starter = _run_starter(operator)
+    if starter is not None:
+        operator, act = starter
+        with structlog.contextvars.bound_contextvars(**{ACTOR_SUB_KEY: act}):
+            return await requester_policy_preflight(operator, write, target)
     reason = await _refusal(operator, write, target, approved=True, decide_only=True)
     return {
         "requester": requester_subject(operator),
@@ -184,19 +195,41 @@ async def requester_policy_preflight(
     }
 
 
+def _run_starter(operator: Operator) -> tuple[Operator, str | None] | None:
+    """The caller who started the approved run being re-run, with its ``act``.
+
+    ``None`` outside such a re-run, when *operator* started it, or when the
+    run's request has no readable requester record.
+    """
+    from meho_backplane.operations.approval_queue import resume_requester_var
+
+    requester = resume_requester_var.get()
+    if requester is None or requester.subject is None or requester.sub == operator.sub:
+        return None
+    bound = _Requester(
+        operator.tenant_id, requester.sub, requester.act, requester.subject, requester.kind
+    )
+    try:
+        return _requester_operator(bound, requester.subject), requester.act
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 @contextmanager
 def bind_approved_requester(request: ApprovalRequest) -> Iterator[None]:
     """Bind *request*'s requester while a reviewer runs it.
 
     Who asked comes from the row (``principal_sub`` / ``principal_act``).
-    The card's ``proposed_effect["permission_preflight"]["requester"]``
-    record is kept only when its ``sub`` matches the row. Operations that
+    The card's requester record
+    (:func:`~meho_backplane.operations._preview.stored_requester_record`)
+    is kept only when its ``sub`` matches the row. Operations that
     call :func:`secondary_target_refusal` read the binding, and so does the
     step check of an agent's approved multi-step call
     (:func:`approved_agent_requester`, #6314).
     """
-    preflight = (request.proposed_effect or {}).get("permission_preflight")
-    subject = preflight.get("requester") if isinstance(preflight, dict) else None
+    from meho_backplane.operations._preview import stored_requester_record
+
+    subject = stored_requester_record(request.proposed_effect)
     if not isinstance(subject, Mapping) or subject.get("sub") != request.principal_sub:
         subject = None
     requester = _Requester(
@@ -260,13 +293,16 @@ def approved_requester_subject() -> dict[str, Any] | None:
 
 def _requester_operator(requester: _Requester, subject: Mapping[str, Any]) -> Operator:
     """Rebuild the requester as an :class:`Operator` for the policy gate."""
+    kind = PrincipalKind(subject["principal_kind"])
     return Operator(
         sub=requester.sub,
         raw_jwt="",
         tenant_id=requester.tenant_id,
         tenant_role=TenantRole(subject["tenant_role"]),
-        principal_kind=PrincipalKind(subject["principal_kind"]),
+        principal_kind=kind,
         client_id=subject.get("client_id"),
+        # The requester comes back for the policy gate, never as a web session.
+        in_code_kind=token_login_kind(kind),
     )
 
 

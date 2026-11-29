@@ -61,6 +61,7 @@ import structlog
 from pydantic_core import PydanticSerializationError, to_jsonable_python
 
 from meho_backplane.broadcast.events import classify_op
+from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
 from meho_backplane.operations._secret_values import hides_secret_values
 from meho_backplane.operations._validate import compute_params_hash, params_hash_matches
 from meho_backplane.redaction.secret_fields import scrub_secret_fields
@@ -75,6 +76,7 @@ __all__ = [
     "composite_resume_steps",
     "composite_step_journal",
     "current_step_journal",
+    "earlier_run_sent_a_request",
     "is_credential_read",
     "mark_child_cleared_by_person",
     "step_target_key",
@@ -95,10 +97,6 @@ STEP_RUN_AGAIN = "run_again"
 #: The statuses of a step that a resume does not stop at.
 _FINISHED = frozenset({STEP_DONE, STEP_DONE_NO_RESULT, STEP_RUN_AGAIN})
 
-#: Classes of an operation that writes or makes a credential. MEHO never
-#: stores its result: it may hold a secret under any field name.
-_CREDENTIAL_CHANGE_CLASSES = frozenset({"credential_mint", "credential_write"})
-
 #: The credential reads a resume may send again: each one only reads, and
 #: changes and stores nothing on any system. A credential read that is not
 #: here is never sent again.
@@ -116,8 +114,14 @@ def _may_send_again(op_id: str) -> bool:
 
 
 def _is_credential_change(op_id: str) -> bool:
-    """True when *op_id* writes or makes a credential."""
-    return classify_op(op_id) in _CREDENTIAL_CHANGE_CLASSES
+    """True when *op_id* writes, makes or uses a credential.
+
+    A credential read is in :data:`CREDENTIAL_OP_CLASSES` too, but
+    :meth:`StepJournal.finish` returns for it before it asks this. MEHO never
+    stores the result of such a step: it may hold a secret under any field
+    name.
+    """
+    return classify_op(op_id) in CREDENTIAL_OP_CLASSES
 
 
 def step_target_key(target: Any) -> str | None:
@@ -144,6 +148,8 @@ class StepJournal:
     entries: list[dict[str, Any]] = field(default_factory=list)
     #: Entries of the earlier run that this run has not reached yet.
     replay: list[dict[str, Any]] = field(default_factory=list)
+    #: True when the earlier run of this composite sent a step or a request.
+    earlier_sent: bool = False
     #: The op id of the ``dispatch_child`` read a resume sends again right now.
     sending_again: str | None = None
 
@@ -218,7 +224,7 @@ class StepJournal:
 
         * A step that reads a credential keeps its status (``run_again`` or
           ``started``); *value* is not kept.
-        * A step that writes or makes a credential becomes ``done_no_result``
+        * A step that writes, makes or uses a credential becomes ``done_no_result``
           when *ended_well*; *value* is not kept, whatever its field names.
           When it did not end well it stays ``started``.
         * Any other step becomes ``done`` with *value*. A value that is not
@@ -281,6 +287,7 @@ class _ResumeSteps:
 
     composite_op_id: str
     steps: list[dict[str, Any]]
+    earlier_sent: bool = False
     taken: bool = False
 
 
@@ -319,6 +326,16 @@ def child_read_sent_again(op_id: str) -> bool:
     return journal is not None and journal.sending_again == op_id
 
 
+def earlier_run_sent_a_request(op_id: str) -> bool:
+    """True when *op_id* is about to run again after an approval and had sent something.
+
+    The record of the run that waited: a step or a request of the multi-step
+    operation was sent before it waited.
+    """
+    resume = _resume_steps_var.get()
+    return resume is not None and resume.composite_op_id == op_id and resume.earlier_sent
+
+
 @contextmanager
 def composite_step_journal(op_id: str) -> Iterator[StepJournal]:
     """Bind a new journal for one run of composite *op_id*.
@@ -329,10 +346,12 @@ def composite_step_journal(op_id: str) -> Iterator[StepJournal]:
     """
     resume = _resume_steps_var.get()
     replay: list[dict[str, Any]] = []
+    earlier_sent = False
     if resume is not None and not resume.taken and resume.composite_op_id == op_id:
         resume.taken = True
         replay = [dict(entry) for entry in resume.steps if isinstance(entry, dict)]
-    journal = StepJournal(composite_op_id=op_id, replay=replay)
+        earlier_sent = resume.earlier_sent
+    journal = StepJournal(composite_op_id=op_id, replay=replay, earlier_sent=earlier_sent)
     token = _step_journal_var.set(journal)
     try:
         yield journal
@@ -341,10 +360,17 @@ def composite_step_journal(op_id: str) -> Iterator[StepJournal]:
 
 
 @contextmanager
-def composite_resume_steps(composite_op_id: str, steps: Any) -> Iterator[None]:
-    """Hand the stored *steps* of an approved request to its composite's next run."""
+def composite_resume_steps(
+    composite_op_id: str, steps: Any, *, earlier_sent: bool = False
+) -> Iterator[None]:
+    """Hand the stored *steps* of an approved request to its composite's next run.
+
+    *earlier_sent*: the run that waited had sent a step or a request.
+    """
     stored = steps if isinstance(steps, list) else []
-    token = _resume_steps_var.set(_ResumeSteps(composite_op_id=composite_op_id, steps=stored))
+    token = _resume_steps_var.set(
+        _ResumeSteps(composite_op_id=composite_op_id, steps=stored, earlier_sent=earlier_sent)
+    )
     try:
         yield
     finally:

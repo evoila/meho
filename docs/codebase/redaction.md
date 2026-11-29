@@ -38,8 +38,10 @@ known to the engine, e.g. `bearer_token`, `kubeconfig`, `uuid`) to an
 **action** (`redact` / `mask` / `hash`) and optionally a **scope**
 (connector_id, tenant, op) limiting which calls the rule fires on.
 
-The **engine** walks a nested dict / list / str payload, applies the
-rules in policy order, and returns:
+The **engine** walks a nested dict / list / str payload one time. At
+each string leaf (or list of rows) it runs the rules in policy order,
+each rule on the output of the rule before. So each node is visited
+once, however many rules the policy has. The engine returns:
 
 - `redacted` — same *nesting* as the input, but normalised to
   JSON-shaped containers: `Mapping` subtypes (e.g. `OrderedDict`,
@@ -58,7 +60,8 @@ rules in policy order, and returns:
   secrets in every row costs about the same as its rows one by one.
 - `manifest` — a tuple of `RedactionManifestEntry` records, one per
   rule firing per leaf, carrying `rule`, `pattern`, `action`,
-  `count`, `span`, `reason`, and `path`. C1-b will persist this
+  `count`, `span`, `reason`, and `path`. The entries of the first
+  rule come first, then those of the next rule, each in walk order. C1-b will persist this
   verbatim into the audit row.
 
 The engine is **pure and side-effect-free**: no I/O, no logging, no
@@ -107,13 +110,15 @@ parse time.
                                         connector_id, tenant, op)
                                           |
                                           v
-                              for each rule, in policy order:
-                                   1. scope.matches(...) — skip if no
-                                   2. walk dict/list/str leaves
-                                   3. at each str leaf:
-                                         pat.finditer(leaf)
-                                         pat.sub(replacement, leaf)
-                                         append RedactionManifestEntry
+                              1. keep the rules whose
+                                 scope.matches(...)
+                              2. walk dict/list/str leaves once
+                              3. at each str leaf, for each rule
+                                 in policy order:
+                                    pat.finditer(leaf)
+                                    pat.sub(replacement, leaf)
+                                    append RedactionManifestEntry
+                                    to the rule's own list
                                           |
                                           v
                               RedactionResult(redacted, manifest)
@@ -133,7 +138,8 @@ production traffic cannot reach that branch.
 | `authorization_header` | `Authorization: Bearer ...` / `Basic ...` header lines |
 | `bearer_token` | Bare `Bearer <opaque>` outside an Authorization header |
 | `jwt` | `ey<base64url>.<base64url>.<base64url>` three-segment tokens |
-| `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match |
+| `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match. A line whose first word (after spaces, any case) is `bindpw` or `rootpw` matches too, with no `=` or `:`: the nslcd and slapd configs write the label, a space and the value. The rest of that line is the value and is hidden whole; the label later in a line does not match |
+| `vendor_token` | A vendor access token with a clear prefix (in the default policy and in the flight recorder policy), alone or inside a sentence, with no label needed: GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, and `github_pat_` + 22 letters or digits + `_` + 59 letters or digits), cloud access key ids (`AKIA` / `ASIA` and 16 capitals or digits), chat tokens (`xox` + one letter + `-`, then a number, up to three more numbers and a last part of 20 to 255 letters or digits, all joined by `-`; the same after `xoxe.`; and the cookie `xoxd-` + 40 to 1000 letters, digits or `%` codes; every repeat has an upper bound) and payment secret keys (`sk_live_`, `rk_live_`). A text with no clear prefix (a long hex text, plain base64, three random parts with two dots) is hidden only after a secret-like label or under a secret-named key: a long hex text is also a commit id or a checksum, and results show those whole. Runs after `api_key` in the default policy, so a `token=ghp_...` pair keeps the `api_key` label |
 | `pem_private_key` | A PEM private key block, from the `BEGIN ... PRIVATE KEY` line to the matching `END` line (or to the end of the text when the `END` line is missing). Public keys and certificates do not match. Runs before `api_key` in the default policy, so a `private_key=-----BEGIN ...` pair loses the whole block |
 | `kubeconfig` | YAML kubeconfig blobs (`apiVersion: v1` + `kind: Config`) |
 | `password_hash` | A crypt(3) password hash as in `/etc/shadow`: `$1$`, `$2a$`/`$2b$`/`$2x$`/`$2y$`, `$5$`, `$6$`, `$7$`, `$y$`, `$gy$`, `$sha1$`, `$argon2id$`/`$argon2i$`/`$argon2d$`. The match stops at `:`, so the other `/etc/shadow` columns stay readable |
@@ -202,6 +208,39 @@ cannot survive truncation as an unmatchable cleartext fragment.
 Since #5031 the same sanitizer first replaces the value of each quoted
 secret-named pair in the text (see "Errors, diagnostics and saved test
 captures" below).
+
+## One list of secret shapes
+
+The named patterns above, in the order of the default policy, are MEHO's
+one list of secret shapes. Three places use it:
+
+* the stored result of a call and the parameters on an approval card, through
+  the default policy;
+* the free-text check `contains_secret`, through `secret_shape` in
+  `redaction/secret_shapes.py`. The settings file import, the settings file
+  export and the reason of a policy edit use it.
+
+Each shape has two answers: is it hidden, and is it refused. The approval
+card and the stored result hide every shape of the list. The free-text check
+refuses only a shape that is surely a secret:
+
+* a vendor access token (`vendor_token`);
+* a link that holds a password (`url_secret`, only the `user:password@`
+  part of a link);
+* a full key block: a `BEGIN ... PRIVATE KEY` line and a later `END` line;
+* a JWT whose first part decodes to JSON with an `alg` field;
+* base64 that decodes to a key: a raw key of a usual size, a DER private
+  key, or a text that holds a full key block or such a JWT.
+
+Every other shape of the list is hidden only: it needs a label or a key
+name to be a secret, and normal text can look like it. `REFUSED_PATTERNS`
+in `secret_shapes.py` names the patterns of the list that are refused.
+
+A new shape is a named pattern here, a rule in `policies/default.yaml`, and
+one row of `tests/test_secret_shapes_table.py`. That test checks every shape
+in every place (hidden, and refused or not): alone, inside a sentence, and
+after a secret-like label. It also checks that every rule of the default
+policy has a row.
 
 ## Errors, diagnostics and saved test captures (#5031)
 
@@ -471,7 +510,8 @@ falls through to the packaged **default-safe** policy
 The default-safe policy is the load-bearing guarantee: a connector
 landing without a registered override **still gets credentials
 stripped** (`authorization_header`, `bearer_token`, `jwt`, `api_key`,
-`pem_private_key`, `kubeconfig`, `password_hash`, `ceph_key`, `bind_key_secret`, `url_secret`). Identifier patterns (`uuid` / `ipv4` / `ipv6` / `fqdn`)
+`vendor_token`, `pem_private_key`, `kubeconfig`, `password_hash`, `ceph_key`,
+`bind_key_secret`, `url_secret`). Identifier patterns (`uuid` / `ipv4` / `ipv6` / `fqdn`)
 are deliberately not in the default — most connector responses are
 mostly identifiers, and a global default that redacts them would
 blank operator-facing summaries. Operators wanting them at the global
@@ -723,7 +763,14 @@ Why two new columns rather than one `audit_log.payload` extension:
 - `raw_payload` is potentially **large** (a connector list response
   can be megabytes); keeping it in a dedicated column lets the
   audit-query surface skip it on list endpoints without parsing
-  JSON to find the field.
+  JSON to find the field. The list reads do skip it (#6818): the
+  audit list (`query_audit`, used by REST, CLI, MCP and the console)
+  and the recent-operations lists of the topology drawer and the
+  target page load every column except `raw_payload`
+  (`defer(AuditLog.raw_payload, raiseload=True)`, so a read of it on
+  such a row fails instead of running one more query). The row still
+  keeps the whole raw answer; the policy replay reads it with its own
+  query.
 - `redaction_manifest` is **structured** (a list of dicts with a
   fixed schema); a future GIN index on the JSONB column (e.g.
   "find every audit row where the `kubeconfig` rule fired in the
@@ -1000,6 +1047,184 @@ provisioned.
 
 No new runtime dependencies were added by Task #1070, #1071, or #1073.
 
+## Compare with main
+
+A pull request that changes how MEHO hides secrets is compared with the
+base branch on a fixed set of made-up inputs. The author sees a fault
+before a reviewer reads the pull request.
+
+- **The inputs.** `backend/tests/redaction_compare/inputs.py` builds about
+  1,500 texts and structures from forms (`password=`, `--password`, a URL
+  with a login, JSON, YAML, XML, a command line, a shell script, a nested
+  result), value styles (plain, quoted, with a space, empty) and
+  containers. A fixed seed makes the same inputs on every run. Each
+  planted part has an id: `s...` is a secret value, `p...` is a plain word
+  that must stay visible.
+- **The steps.** `redact` with the default policy, `scrub_content`,
+  `scrub_broadcast_params`, `redact_error_payload`, the default view of an
+  answer, `hide_command_text` and `hide_shell_script`
+  (`backend/tests/redaction_compare/answers.py`).
+- **The snapshot.** `backend/tests/snapshots/redaction_compare.jsonl` has
+  one line for each input, sorted by id: the input id and one sha256
+  checksum (`sum`) over the full answers of all steps the input runs on.
+  It holds no lists of hidden and shown parts.
+  `backend/tests/test_redaction_compare_snapshot.py` fails on any change of
+  any answer, also when a step only starts or stops hiding a value, and
+  names the inputs that changed, are missing or are new. The same file
+  checks three properties on main: a text with no secret comes back
+  unchanged, hiding twice gives the answer of hiding once, and the time
+  grows in a straight line with the size. Each timed run gets its own copy
+  of the input.
+  The snapshot test file takes about 12 seconds of its own time, and
+  `test_redaction_compare_judge.py` about 3 seconds (measured on 12 cores).
+  Both are under 30 seconds in a unit shard. The first test of any shard
+  also pays a one-time session setup of about 33 seconds (it imports every
+  connector); that time belongs to the shard, not to these files.
+- **Write the snapshot again.** From `backend/`:
+  `uv run python ../scripts/ci/redaction_compare.py --write`. Commit the file.
+- **The records.** `redaction_compare.py --records FILE`, run from a
+  `backend/` folder, writes one record for each input and step: the parts
+  the step hides, the parts it shows, a hash of the whole answer (`sha`),
+  and a hash of the answer without its planted parts (`rest`). For `rest`,
+  each planted part (secret or plain) and each hiding marker becomes one
+  `<hidden>` token. A plain part counts as shown only where it stands
+  outside a hiding marker. So `--[REDACTED:password]` in place of
+  `--password <value>` hides the label `password` too, and the job sees it
+  as a plain part now hidden. `--password [REDACTED:password]` hides only
+  the value. A test checks that each planted part, labels too, stands in
+  its input with the same spelling. The records are never committed.
+- **The CI job** "Secret hiding compared with the base branch" makes a
+  second checkout of the base commit and builds the base records there,
+  with the base's own code and input set. It builds the pull request
+  records in a container with no mounted folder: the files go in on stdin
+  and the records come out on stdout. The input holds `backend/tests/`
+  from the base commit and every other file of `backend/` from the pull
+  request (so its `backend/src/` is the code that is compared). The
+  pull request's code can write only its own records. Both files stay in
+  the job's temporary folder. Then it runs
+  the rule of `scripts/ci/redaction_compare.py --judge` on the two record
+  files. It fails when a part that the base hides is now shown, when a
+  plain part that the base shows is now hidden, when the answer changed in
+  another way, or when an input of the base is missing from the pull request's
+  records. A secret part that the base showed and the pull request hides
+  passes: that is the purpose of a fix. When a part is hidden or shown,
+  the job still compares `rest`, so another change of the same answer
+  (lost quotes, a dropped field) fails as `text`, next to the part
+  difference. An approved entry for the part does not cover it: the other
+  change needs its own `text` entry.
+- **A wanted difference.** List it in
+  `backend/tests/snapshots/redaction_compare_approved.yaml`: the input id,
+  the step, the part id (or `text`, or `removed` for a dropped input) and
+  a one-line reason. Only the entries that the pull request adds count:
+  the job reads the base branch's approved file with `git show` too (no
+  file counts as empty). A new entry that matches no difference fails the
+  job. An entry that is already in the base's file approves nothing and
+  never fails the job, so it can stay after the merge. To approve the same
+  input, step and part again, add a new entry (for example with a new
+  reason).
+- **The rules come from the base branch.** The job reads the rule script
+  and the base's approved file of the base commit with `git show` and runs
+  the judge with `python3 -I`. The job definition itself is the pull
+  request's `ci.yml`. The job also lists, with `git diff --name-only --no-renames -z`, each
+  file that the pull request changes under `backend/tests/redaction_compare/`
+  (the input set and the code that reads the answers) and the file
+  `backend/tests/__init__.py` (it runs when the package is imported), and
+  passes the list with `--changed`. A moved file gives its old and its new
+  path. The judge reads the list as bytes and spells each path so that two
+  different paths never get the same spelling: a printable letter other than a space, a
+  quote or a backslash stays as it is (also a letter outside ASCII), a
+  backslash becomes `\\`, a byte that is not UTF-8 becomes `\xNN`, and any
+  other letter becomes `\uNNNN` (for example a line break is `\u000a`). The
+  job runs for any change in that folder, a `.md` file too. Each listed
+  file is a difference and needs its own reviewed entry: an approved entry
+  with `id: compare-package`, the path as the judge spells it as `path`,
+  and `part: changed`.
+  The approved file is the one that the pull request commits: it is the
+  open list that a reviewer reads. The job reads it, the base's approved
+  file and the rule script from git before any code of the pull request
+  runs. The job passes with "no compare on the base branch yet" only when
+  a git lookup of the base tree succeeds and finds no rule script. When
+  the lookup fails, or the base has the script, any failed step fails the
+  job: the lookup, the second checkout, either environment sync, either
+  record build, or the judge.
+- **The job log shows no names and no numbers, on purpose.** The log of
+  a public repo is public, so the judge prints only its summary by
+  default: no input id, no step, no part id and no number, only one
+  closing line, either "no difference is left that
+  is not approved" or "differences are left that are not approved". A
+  stale approved entry is still printed, because it is in the committed
+  approved file already. The exit code is the same with or without
+  `--full-list`. The judge refuses `--full-list` with one fixed message
+  when the variable `GITHUB_ACTIONS` is `true` (GitHub sets it on every
+  Actions runner, also on our own runner pool), and its option parser takes
+  only full option names. The job still passes `--summary-only`, which the
+  judge accepts and which changes nothing, because the job runs the judge
+  of the base commit. The test `test_ci_redaction_compare_summary_only.py`
+  checks the workflow text as a second guard. The error output of both
+  record builds goes to a file in the job's temporary folder that the job
+  never prints. When a record build fails, the job prints one fixed line
+  that says so and points to the local run below, and the job fails.
+- **See the differences locally.** With `--full-list` the judge
+  prints each difference that is not approved (input id, step, kind) and
+  the counts. From the repo root, with the pull request branch checked out
+  and its changes committed, run the block below. It compares the same two
+  trees as CI: it fetches `main` and stops when the branch does not hold
+  the newest `origin/main`, so merge it first. Like CI, it passes the
+  changed files of the compare package with `--changed` only when the
+  judge of `main` knows that option, so a change there needs its approved
+  entry here too. It passes `--full-list` only when the judge of `main`
+  knows that option. Like the job, it builds the pull request records from
+  `backend/tests/` of `origin/main` and every other file of `backend/` from
+  the branch. Like the job, it stops when `backend` or `backend/tests` of
+  the branch is a link and not a folder. It works in a new private folder from `mktemp -d`,
+  stops when a step fails (also either record build), and removes the
+  folder and the second checkout when it ends, so no record file is left
+  behind or read again by a later run.
+
+  ```bash
+  (
+    set -euo pipefail
+    git fetch -q origin main
+    if ! git merge-base --is-ancestor origin/main HEAD; then
+      echo "merge origin/main into this branch first, so the compare uses the trees of CI" >&2
+      exit 1
+    fi
+    tmp="$(mktemp -d)"
+    trap 'git worktree remove --force "$tmp/base" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+    git worktree add --detach "$tmp/base" origin/main
+    rules="$tmp/base/scripts/ci/redaction_compare.py"
+    (cd "$tmp/base/backend" && uv sync --frozen \
+      && uv run python "$rules" --records "$tmp/base.jsonl")
+    mkdir "$tmp/head"
+    git archive HEAD backend | tar -x -C "$tmp/head"
+    if [ -L "$tmp/head/backend" ] || [ ! -d "$tmp/head/backend" ] || [ -L "$tmp/head/backend/tests" ]; then
+      echo "backend or backend/tests of this branch is a link, not a folder: the compare stops" >&2
+      exit 1
+    fi
+    rm -rf "$tmp/head/backend/tests"
+    git archive origin/main backend/tests | tar -x -C "$tmp/head"
+    (cd "$tmp/head/backend" && uv sync --frozen \
+      && uv run python "$rules" --records "$tmp/head.jsonl")
+    git show origin/main:backend/tests/snapshots/redaction_compare_approved.yaml \
+      > "$tmp/base-approved.yaml"
+    changed_args=()
+    if grep -q -e '--changed' "$rules"; then
+      git diff --name-only --no-renames -z origin/main HEAD -- backend/tests/__init__.py backend/tests/redaction_compare > "$tmp/changed.txt"
+      changed_args=(--changed "$tmp/changed.txt")
+    fi
+    full_args=()
+    if grep -q -e '--full-list' "$rules"; then
+      full_args=(--full-list)
+    fi
+    python3 -I "$rules" \
+      --judge "$tmp/base.jsonl" "$tmp/head.jsonl" \
+      ${changed_args[@]+"${changed_args[@]}"} \
+      ${full_args[@]+"${full_args[@]}"} \
+      --approved backend/tests/snapshots/redaction_compare_approved.yaml \
+      --base-approved "$tmp/base-approved.yaml"
+  )
+  ```
+
 ## Known issues / future work
 
 - **Wide patterns benefit from policy ordering.** The engine applies
@@ -1250,7 +1475,7 @@ issuance, password resets, key material — so their bodies are **never
 recorded**, regardless of the path config. The **primary** check is
 single-sourced: `classify_body_exclusion` delegates to the authoritative
 `broadcast.events.classify_op`, and any op it calls `credential_read` /
-`credential_mint` / `credential_write` (its curated `_CREDENTIAL_*_OPS`
+`credential_mint` / `credential_write` / `credential_use` (its curated `_CREDENTIAL_*_OPS`
 sets in `broadcast/events.py`, for example `vault.kv.read` and
 `vault.kv.put`, plus the ops a connector declares in its own
 `op_classes.py`, for example `harbor.robot.create` and

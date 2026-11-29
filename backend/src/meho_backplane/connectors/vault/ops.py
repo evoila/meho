@@ -77,6 +77,7 @@ from typing import Any
 import hvac.exceptions
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.secret_read_as import record_caller_kv_read
 from meho_backplane.auth.store_errors import (
     has_store_detail,
     store_request_id,
@@ -410,6 +411,7 @@ async def vault_kv_read(operator: Operator, target: Any, params: dict[str, Any])
             mount_point=mount,
             raise_on_deleted_version=False,
         )
+        record_caller_kv_read(operator, secret_payload)
         # Structural unwrap -- raises KeyError on a malformed hvac
         # payload (e.g. ``{"data": {}}`` missing the nested ``data`` or
         # ``metadata`` keys). The dispatcher's ``connector_error``
@@ -788,7 +790,9 @@ async def vault_kv_patch(operator: Operator, target: Any, params: dict[str, Any]
 
     1. ``GET /v1/<mount>/data/<path>`` — the current version. Vault
        authorizes this with ``read`` on the data path. A missing secret
-       stops here with ``InvalidPath``; nothing is written.
+       stops here with ``InvalidPath``; nothing is written. A read that
+       returns the secret data notes the caller's login for the audit
+       row, also when step 2 fails.
     2. ``POST /v1/<mount>/data/<path>`` with the supplied fields merged
        over the current top-level keys (``dict.update``, so a nested
        object is replaced as a whole) and ``cas`` set to the version read
@@ -820,13 +824,40 @@ async def vault_kv_patch(operator: Operator, target: Any, params: dict[str, Any]
 
     async with vault_client_for_target(operator, target) as client:
         patch_payload = await asyncio.to_thread(
-            client.secrets.kv.v2.patch,
+            _patch_noting_read,
+            operator,
+            client.secrets.kv.v2,
             path=path,
             secret=secret,
-            mount_point=mount,
+            mount=mount,
         )
         version = patch_payload["data"]["version"]
         return {"version": version}
+
+
+def _patch_noting_read(
+    operator: Operator, kv_v2: Any, *, path: str, secret: dict[str, Any], mount: str
+) -> Any:
+    """Run hvac's ``patch`` and note the caller's login when its read returns the secret.
+
+    hvac's ``patch`` reads the current version through
+    ``self.read_secret_version`` before it writes. The read goes through a
+    wrapper on this client's own KV-v2 object, so the login is noted right
+    after the read, also when the write after it fails. The client is made
+    for this one call, so no other call sees the wrapper.
+    """
+    plain_read = kv_v2.read_secret_version
+
+    def read_and_note(*args: Any, **kwargs: Any) -> Any:
+        payload = plain_read(*args, **kwargs)
+        record_caller_kv_read(operator, payload)
+        return payload
+
+    kv_v2.read_secret_version = read_and_note
+    try:
+        return kv_v2.patch(path=path, secret=secret, mount_point=mount)
+    finally:
+        kv_v2.read_secret_version = plain_read
 
 
 # ---------------------------------------------------------------------------
@@ -1505,6 +1536,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         ),
         "parameter_schema": VAULT_KV_PUT_PARAMETER_SCHEMA,
         "response_schema": _VAULT_KV_PUT_RESPONSE_SCHEMA,
+        "hard_to_undo": "overwrites",
         "tags": ["write", "secret-write"],
         "safety_level": "caution",
         "requires_approval": True,
@@ -1527,6 +1559,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         ),
         "parameter_schema": VAULT_KV_PATCH_PARAMETER_SCHEMA,
         "response_schema": _VAULT_KV_PATCH_RESPONSE_SCHEMA,
+        "hard_to_undo": "overwrites",
         "tags": ["write", "secret-write"],
         "safety_level": "caution",
         "requires_approval": True,
@@ -1568,6 +1601,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         ),
         "parameter_schema": VAULT_KV_DELETE_PARAMETER_SCHEMA,
         "response_schema": _VAULT_KV_DELETE_RESPONSE_SCHEMA,
+        "hard_to_undo": "deletes",
         "tags": ["write", "destructive", "reversible"],
         "safety_level": "dangerous",
         "requires_approval": True,
@@ -1595,6 +1629,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         ),
         "parameter_schema": VAULT_KV_METADATA_DELETE_PARAMETER_SCHEMA,
         "response_schema": _VAULT_KV_METADATA_DELETE_RESPONSE_SCHEMA,
+        "hard_to_undo": "deletes",
         "tags": ["write", "delete", "destructive", "irreversible"],
         "safety_level": "destructive",
         "requires_approval": True,

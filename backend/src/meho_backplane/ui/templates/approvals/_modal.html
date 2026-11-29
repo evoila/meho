@@ -484,6 +484,13 @@
         <dt class="shrink-0 text-subtle">Requested by</dt>
         <dd class="flex flex-wrap items-baseline justify-end gap-1">{{ subject(request.requester) }}</dd>
       </div>
+      {#- The kind of caller who asked (CUSTOM_POLICY). -#}
+      {% if request.caller_line %}
+        <div class="flex items-baseline justify-between gap-4" data-approval-caller-kind>
+          <dt class="shrink-0 text-subtle">Asked by</dt>
+          <dd class="text-right [overflow-wrap:anywhere]">{{ request.caller_line }}</dd>
+        </div>
+      {% endif %}
       {#- The people behind an agent, service or runner login: they count as
           the requester, so the approver sees who is really asking. -#}
       {% if request.people_behind is not none %}
@@ -626,6 +633,11 @@
       {#- Why a call that reads, writes or makes a credential waits. -#}
       {% if effect.get("credential_wait") %}
         <p class="mt-2 text-xs" data-testid="approval-credential-wait">{{ effect.get("credential_wait") }}</p>
+      {% endif %}
+
+      {#- Why a call whose params delete something waits (CUSTOM_POLICY on). -#}
+      {% if effect.get("delete_wait") %}
+        <p class="mt-2 text-xs" data-testid="approval-delete-wait">{{ effect.get("delete_wait") }}</p>
       {% endif %}
 
       {% if effect.get("write_capability_warning") %}

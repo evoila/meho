@@ -135,7 +135,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -196,6 +196,7 @@ __all__ = [
     "register_typed_op_registrar",
     "register_typed_operation",
     "remove_built_in_connector_rows",
+    "remove_built_in_operation_rows",
     "run_typed_op_registrars",
     "validate_composite_handler_signature",
 ]
@@ -664,6 +665,29 @@ async def remove_built_in_connector_rows(*, product: str, version: str, impl_id:
         )
 
 
+async def remove_built_in_operation_rows(
+    *, product: str, version: str, impl_id: str, op_ids: Iterable[str]
+) -> None:
+    """Delete the built-in rows of some operations of one typed connector.
+
+    Like :func:`remove_built_in_connector_rows`, for a registrar whose
+    operations have a switch of their own while the rest of the connector
+    stays. The group rows stay: the connector's other operations use them.
+    """
+    session = _CATALOG_SESSION.get()
+    if session is None:
+        return
+    await session.execute(
+        delete(EndpointDescriptor).where(
+            EndpointDescriptor.tenant_id.is_(None),
+            EndpointDescriptor.product == product,
+            EndpointDescriptor.version == version,
+            EndpointDescriptor.impl_id == impl_id,
+            EndpointDescriptor.op_id.in_(list(op_ids)),
+        )
+    )
+
+
 async def _run_typed_op_registrars(
     *,
     embedding_service: EmbeddingService | None = None,
@@ -759,6 +783,10 @@ _VALID_SAFETY_LEVELS: frozenset[str] = frozenset(_SAFETY_RANK)
 # The three kinds of call that no later call of the same connector undoes.
 # Mirrors the DB CHECK on :attr:`EndpointDescriptor.hard_to_undo`.
 _HARD_TO_UNDO_KINDS: frozenset[str] = frozenset({"deletes", "stops", "overwrites"})
+
+# The two values of ``effect``. Mirrors the DB CHECK on
+# :attr:`EndpointDescriptor.effect`.
+_EFFECTS: frozenset[str] = frozenset({"read", "change"})
 
 
 class HandlerRefError(ValueError):
@@ -1058,6 +1086,22 @@ def _validate_hard_to_undo(op_id: str, *, hard_to_undo: str | None) -> None:
         raise ValueError(
             f"op {op_id!r}: hard_to_undo must be one of {sorted(_HARD_TO_UNDO_KINDS)} "
             f"or None (received {hard_to_undo!r})"
+        )
+
+
+def _validate_effect(op_id: str, *, effect: str | None) -> None:
+    """Refuse an ``effect`` value other than ``read`` or ``change``. The message names the op."""
+    if effect is not None and (not isinstance(effect, str) or effect not in _EFFECTS):
+        raise ValueError(
+            f"op {op_id!r}: effect must be one of {sorted(_EFFECTS)} or None (received {effect!r})"
+        )
+
+
+def _validate_deletes(op_id: str, *, deletes: bool | None) -> None:
+    """Refuse a ``deletes`` value other than True, False or None. The message names the op."""
+    if deletes is not None and not isinstance(deletes, bool):
+        raise ValueError(
+            f"op {op_id!r}: deletes must be True, False or None (received {deletes!r})"
         )
 
 
@@ -1422,6 +1466,8 @@ async def register_typed_operation(
     requires_approval: bool = False,
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None,
     changes_rights: bool = False,
+    effect: Literal["read", "change"] | None = None,
+    deletes: bool | None = None,
     llm_instructions: dict[str, Any] | None = None,
     custom_description: str | None = None,
     session: AsyncSession | None = None,
@@ -1521,6 +1567,17 @@ async def register_typed_operation(
         ``True`` when a call gives or takes rights, a login or an access
         policy in the target system. Default ``False``. Refused on a
         ``safe`` op. Stored on the row.
+    effect
+        ``"read"`` when, with any parameters, a call changes nothing in the
+        target system and nothing in MEHO's stores (MEHO's own record of
+        the call does not count); ``"change"`` otherwise. ``None``
+        (default) means not declared. Any other word raises
+        :class:`ValueError`. Stored on the row; no rule reads it yet.
+    deletes
+        ``True`` when a call removes an object, an entry or a membership,
+        in the target system or in a MEHO store; ``False`` when it does
+        not. ``None`` (default) means not declared. Stored on the row; no
+        rule reads it yet.
     llm_instructions
         Optional structured agent guidance ("when to call",
         "parameter hints", "output format"). The agent prompt
@@ -1559,7 +1616,7 @@ async def register_typed_operation(
         G0.9-T4a #731).
     ValueError
         ``op_id`` empty / whitespace, ``safety_level`` not in the
-        bounded enum, ``hard_to_undo`` an unknown word, or the
+        bounded enum, ``hard_to_undo`` or ``effect`` an unknown word, or the
         ``group_key`` / ``when_to_use`` pairing
         contract is violated (see ``when_to_use`` param description).
     HandlerRefError
@@ -1596,6 +1653,8 @@ async def register_typed_operation(
     _validate_op_id(op_id)
     _validate_safety_level(safety_level)
     _validate_hard_to_undo(op_id, hard_to_undo=hard_to_undo)
+    _validate_effect(op_id, effect=effect)
+    _validate_deletes(op_id, deletes=deletes)
     when_to_use = _validate_when_to_use_pairing(group_key, when_to_use)
     _reject_composite_handler(handler)
     handler_ref = derive_handler_ref(handler)
@@ -1647,6 +1706,8 @@ async def register_typed_operation(
             requires_approval=approval,
             hard_to_undo=hard_to_undo,
             changes_rights=changes_rights,
+            effect=effect,
+            deletes=deletes,
             llm_instructions=llm_instructions,
             custom_description=custom_description,
             embedding_service=embedding_service,
@@ -1675,6 +1736,8 @@ async def register_typed_operation(
             requires_approval=approval,
             hard_to_undo=hard_to_undo,
             changes_rights=changes_rights,
+            effect=effect,
+            deletes=deletes,
             llm_instructions=llm_instructions,
             custom_description=custom_description,
             embedding_service=embedding_service,
@@ -1704,6 +1767,8 @@ async def register_composite_operation(
     requires_approval: bool = True,
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None,
     changes_rights: bool = False,
+    effect: Literal["read", "change"] | None = None,
+    deletes: bool | None = None,
     llm_instructions: dict[str, Any] | None = None,
     custom_description: str | None = None,
     session: AsyncSession | None = None,
@@ -1764,7 +1829,7 @@ async def register_composite_operation(
         (one composite call ⇒ N sub-ops dispatched), so the policy
         gate's approval-queue path is the right default. Read-only
         composites override at the call site.
-    hard_to_undo, changes_rights
+    hard_to_undo, changes_rights, effect, deletes
         Identical to :func:`register_typed_operation`.
     llm_instructions, custom_description, session, embedding_service
         Identical to :func:`register_typed_operation`.
@@ -1782,7 +1847,7 @@ async def register_composite_operation(
         kwarg from G0.9-T4a #731).
     ValueError
         ``op_id`` empty / whitespace, ``safety_level`` not in the
-        bounded enum, ``hard_to_undo`` an unknown word, or the
+        bounded enum, ``hard_to_undo`` or ``effect`` an unknown word, or the
         ``group_key`` / ``when_to_use`` pairing
         contract is violated (see :func:`register_typed_operation`).
     HandlerSignatureError
@@ -1824,6 +1889,8 @@ async def register_composite_operation(
     _validate_op_id(op_id)
     _validate_safety_level(safety_level)
     _validate_hard_to_undo(op_id, hard_to_undo=hard_to_undo)
+    _validate_effect(op_id, effect=effect)
+    _validate_deletes(op_id, deletes=deletes)
     when_to_use = _validate_when_to_use_pairing(group_key, when_to_use)
     validate_composite_handler_signature(handler)
     handler_ref = derive_handler_ref(handler)
@@ -1875,6 +1942,8 @@ async def register_composite_operation(
             requires_approval=approval,
             hard_to_undo=hard_to_undo,
             changes_rights=changes_rights,
+            effect=effect,
+            deletes=deletes,
             llm_instructions=llm_instructions,
             custom_description=custom_description,
             embedding_service=embedding_service,
@@ -1903,6 +1972,8 @@ async def register_composite_operation(
             requires_approval=approval,
             hard_to_undo=hard_to_undo,
             changes_rights=changes_rights,
+            effect=effect,
+            deletes=deletes,
             llm_instructions=llm_instructions,
             custom_description=custom_description,
             embedding_service=embedding_service,
@@ -1935,6 +2006,8 @@ async def _register_in_session(
     requires_approval: bool,
     hard_to_undo: str | None,
     changes_rights: bool,
+    effect: str | None,
+    deletes: bool | None,
     llm_instructions: dict[str, Any] | None,
     custom_description: str | None,
     embedding_service: EmbeddingService | None,
@@ -2065,6 +2138,8 @@ async def _register_in_session(
         # release takes one away. Nothing else writes them.
         existing.hard_to_undo = hard_to_undo
         existing.changes_rights = changes_rights
+        existing.effect = effect
+        existing.deletes = deletes
 
         existing_text = build_embedding_text(
             summary=existing.summary or "",
@@ -2168,6 +2243,8 @@ async def _register_in_session(
         requires_approval=requires_approval,
         hard_to_undo=hard_to_undo,
         changes_rights=changes_rights,
+        effect=effect,
+        deletes=deletes,
         is_enabled=True,
         embedding=embedding,
         custom_description=custom_description,

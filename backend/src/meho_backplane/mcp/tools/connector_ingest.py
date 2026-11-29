@@ -513,13 +513,14 @@ def _job_to_response(job: IngestJob) -> IngestJobStatusResponse:
     Mirrors the REST route's ``_job_to_response`` projection so the MCP
     poll response and the REST poll response carry an identical wire
     shape. A terminal success populates ``ingestion`` (+ optional
-    ``grouping``); a terminal failure populates ``error`` +
+    ``grouping``); a ``degraded`` terminal populates ``ingestion`` and
+    ``error`` + ``error_class``; a terminal failure populates ``error`` +
     ``error_class``; ``running`` leaves both clusters ``None`` so
     clients branch on ``status`` rather than presence-checking.
     """
     ingestion_model = None
     grouping_model = None
-    if job.status == "succeeded" and job.result is not None:
+    if job.status in ("succeeded", "degraded") and job.result is not None:
         ingestion_model, grouping_model = job.result.to_api_models()
     return IngestJobStatusResponse(
         job_id=job.job_id,

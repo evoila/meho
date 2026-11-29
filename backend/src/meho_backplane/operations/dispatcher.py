@@ -306,6 +306,7 @@ import hvac.exceptions
 import structlog
 from sqlalchemy.exc import SQLAlchemyError
 
+from meho_backplane.auth.caller_record import apply_caller_block, caller_columns
 from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.auth.permissions import agent_no_grant_log_scope
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError, raise_if_send_refused
@@ -3654,6 +3655,10 @@ async def _build_proposed_effect(
         # The approval card says in one line why a credential call waits.
         if descriptor_credential_waits(descriptor):
             base["credential_wait"] = descriptor_credential_card_line(descriptor)
+        # With CUSTOM_POLICY on: why a call whose params delete something waits.
+        delete_reason = getattr(descriptor, "delete_call_reason", None)
+        if delete_reason is not None:
+            base["delete_wait"] = delete_reason
         # #3197: promote a destructive op's blast-radius block (object
         # identity, enumerated child objects, irreversibility class) from the
         # builder's ``preview`` sub-dict to the top level of the envelope, so
@@ -3966,7 +3971,9 @@ async def _handle_needs_approval(
     with the pending row's id in ``extras["approval_request_id"]``.
 
     With an ``idempotency_key`` (#3486), a retry of the same call by the
-    same principal returns the existing live row's id (and
+    same caller, asked the same way (``_Asker`` in ``approval_queue``: the
+    kind of login, the people behind it, the ``reveal_secret`` choice, the
+    acting agent and the agent run), returns the existing live row's id (and
     ``extras["approval_request_reused"] = True``) instead of a new row; no
     second ``approval.pending`` event is published. The gates above still
     run first, unchanged. A key held by a different call is refused with
@@ -4336,6 +4343,8 @@ async def dispatch(
             if is_draining() and not _approved:
                 _log.info("dispatch_refused_shutting_down", op_id=op_id, operator_sub=operator.sub)
                 return shutting_down_result(op_id)
+            caller_payload: dict[str, Any] = {}
+            apply_caller_block(caller_payload, operator)
             with agent_no_grant_log_scope(new=True):
                 async with track_operation(
                     op_id=op_id,
@@ -4343,6 +4352,8 @@ async def dispatch(
                     operator_sub=operator.sub,
                     tenant_id=operator.tenant_id,
                     approved_run=_approved,
+                    caller=caller_columns(operator),
+                    caller_payload=caller_payload,
                 ):
                     return await _dispatch_now(
                         operator=operator,
@@ -4746,7 +4757,12 @@ async def _dispatch_now(
                 )
                 if step_refusal is not None:
                     verdict, gate_reason = PermissionVerdict.DENY, step_refusal
-            policy_decision_var.set(verdict.value)
+            # The audit table takes only the three known verdicts. An unknown
+            # one is refused below, so its row says ``deny``.
+            known_verdict = isinstance(verdict, PermissionVerdict)
+            policy_decision_var.set(
+                verdict.value if known_verdict else PermissionVerdict.DENY.value
+            )
             # With CUSTOM_POLICY on, the rule that decided this verdict.
             policy_rule_var.set(row_rule(kept_rule, verdict))
             if verdict is PermissionVerdict.AUTO_EXECUTE and gate_reason == CONSOLE_RUN_REASON:

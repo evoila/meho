@@ -85,7 +85,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
-from typing import Any, Final, Literal, NamedTuple, cast
+from typing import Any, ClassVar, Final, Literal, NamedTuple, cast
 
 import structlog
 from sqlalchemy import CursorResult, and_, or_, select, text, update
@@ -93,6 +93,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.approval_sign_in import ApprovalAuth, approval_sign_in_max_age
+from meho_backplane.auth.caller_kind import caller_kind
+from meho_backplane.auth.caller_record import (
+    CALLER_KIND_KEY,
+    apply_caller_block,
+    caller_columns,
+    caller_record_on,
+)
 from meho_backplane.auth.client_identity import (
     CLIENT_PAYLOAD_KEY,
     apply_client_block,
@@ -210,6 +217,7 @@ from meho_backplane.operations.reducer import handle_owner_sub_var
 from meho_backplane.operations.role_floors import role_floor_denial
 from meho_backplane.operations.shutdown_drain import is_draining, shutting_down_result
 from meho_backplane.operations.uncertain_outcome import envelope_is_uncertain
+from meho_backplane.policy.fixed_rules import AGENT_NEVER_APPROVES
 from meho_backplane.policy.routing import (
     ROUTING_INVALID_RULE,
     group_names,
@@ -700,6 +708,9 @@ class NonHumanApprovalError(UnauthorizedApprovalError):
     same human-only policy.
     """
 
+    #: The fixed rule of this refusal, as ``source:rule_id``.
+    rule: ClassVar[str] = f"floor:{AGENT_NEVER_APPROVES}"
+
     def __init__(self, *, operator_sub: str, principal_kind: str) -> None:
         self.operator_sub = operator_sub
         self.principal_kind = principal_kind
@@ -713,7 +724,7 @@ class NonHumanApprovalError(UnauthorizedApprovalError):
             self,
             f"principal {operator_sub!r} of kind {principal_kind!r} may not "
             "decide an approval request — approval is a human decision "
-            "(v0.1-spec §7)",
+            f"(v0.1-spec §7; rule {self.rule})",
         )
 
 
@@ -1158,20 +1169,26 @@ class _Asker:
 
     *kind* is the kind of login, *people* the casefolded subs of the people
     behind it (:func:`behind_subs`, the compare of the self-approval rule),
-    *reveal_secret* the choice to reveal secret values. A waiting request
-    is given back to a call only when all three are the same.
+    *reveal_secret* the choice to reveal secret values, *act* the acting
+    agent (``principal_act``, ``None`` for a call with none) and *run_id*
+    the agent run (``None`` for a call outside a run). A waiting request is
+    given back to a call only when all five are the same.
     """
 
     kind: str | None
     people: frozenset[str]
     reveal_secret: bool
+    act: str | None
+    run_id: uuid.UUID | None
 
     def asked(self, request: ApprovalRequest) -> bool:
-        """True when *request* was asked by the same kind of login, people and choice."""
+        """True when *request* was asked by the same login, people, choice, agent and run."""
         return (
             request.principal_kind == self.kind
             and bool(request.reveal_secret) == self.reveal_secret
             and behind_subs(request.people_behind) == self.people
+            and request.principal_act == self.act
+            and request.run_id == self.run_id
         )
 
 
@@ -1232,9 +1249,10 @@ async def _find_idempotent_request(
     """Return the live request that holds *idempotency_key* for this caller.
 
     A request of :func:`_key_holders` counts only when *asker* asked it: the
-    same kind of login, the same people behind the login and the same
-    choice to reveal secret values. A request asked otherwise is not
-    returned, so the call gets its own request.
+    same kind of login, the same people behind the login, the same choice
+    to reveal secret values, the same acting agent and the same agent run
+    (:meth:`_Asker.asked`). A request asked otherwise is not returned, so
+    the call gets its own request.
     """
     holders = await _key_holders(
         session,
@@ -1919,6 +1937,8 @@ async def _write_audit_row(
     # a "request" row, the reviewer on a "decision" row), when
     # AUDIT_CLIENT_IDENTITY is on.
     apply_client_block(payload, operator)
+    # The login client and tool of a personal agent who acted (CUSTOM_POLICY).
+    apply_caller_block(payload, operator)
     # Approver routing: the group kinds that may approve the request and
     # the routing entry that set them. Only on a request routed while the
     # POLICY_APPROVER_ROUTING switch was on.
@@ -2022,6 +2042,8 @@ async def _write_audit_row(
         run_id=run_id,
         step_id=step_id,
         **policy_kwargs,
+        # The kind of caller of who acted on this row (CUSTOM_POLICY).
+        **caller_columns(operator),
     )
     session.add(row)
     await session.flush()
@@ -2049,6 +2071,10 @@ class ResumeRequester(NamedTuple):
     #: The people behind the requester (:mod:`~meho_backplane.operations.people_behind`),
     #: so a re-park keeps the list of the first request. ``None`` for a person.
     people_behind: list[dict[str, Any]] | None = None
+    #: The requester's kind of caller from the stored effect
+    #: (``proposed_effect["caller_kind"]``, CUSTOM_POLICY). ``None`` when the
+    #: request has none.
+    caller_kind: str | None = None
 
 
 #: Where the card keeps the requester record (#3898, #6314).
@@ -2144,9 +2170,14 @@ async def create_pending_request(
             ``None`` for a direct-op park (the generic re-dispatch of
             ``op_id`` is used).
         idempotency_key: Optional client-chosen retry key (#3486). When the
-            same principal in the same tenant already has a ``pending`` or
-            ``approved`` request with this key, that request is returned
-            instead of a new one, with no new request row. When
+            same login in the same tenant already has a ``pending`` or
+            ``approved`` request with this key, and that request was asked
+            the same way as this call (:class:`_Asker`: the kind of login,
+            the people behind it, the ``reveal_secret`` choice, the acting
+            agent and the agent run), that request is returned instead of
+            a new one, with no new request row. Otherwise the call gets its
+            own request, and the key is kept for it in
+            ``approval_request_key``. When
             ``APPROVAL_RETRY_OWN_AUDIT_ROW`` is off, the retry writes no
             audit row. When it is on, the retry writes one
             ``approval.reuse`` audit row and the request carries its id as
@@ -2229,7 +2260,12 @@ async def create_pending_request(
     else:
         principal_kind = operator.principal_kind.value
         people_behind = await _own_people_behind(session, operator)
-    asker = _Asker(principal_kind, behind_subs(people_behind), reveal_secret)
+    # The acting agent the new row stores (set below): the key path compares
+    # the same value, so the compare and the stored row never differ.
+    principal_act: str | None = resolve_actor_sub()
+    if requester is not None:
+        principal_act = requester.act
+    asker = _Asker(principal_kind, behind_subs(people_behind), reveal_secret, principal_act, run_id)
 
     if idempotency_key is not None:
         await _take_idempotency_key_lock(
@@ -2296,6 +2332,7 @@ async def create_pending_request(
         client = build_client_block(operator) if requester is None else requester.client
         if client is not None:
             proposed_effect = {**proposed_effect, CLIENT_PAYLOAD_KEY: client}
+    proposed_effect = _with_caller_kind(proposed_effect, operator, requester)
     proposed_effect = _with_requester_record(proposed_effect, operator, requester)
 
     # RFC 8693 ``act`` (#1481): the agent principal acting on the human
@@ -2306,10 +2343,8 @@ async def create_pending_request(
     # human / autonomous-agent call (no delegation bound) resolves to
     # ``None``. The prior ``getattr(operator, "identity_act", None)`` was
     # dead code — ``Operator`` has no such field, so it was always ``None``.
-    principal_act: str | None = resolve_actor_sub()
     if requester is not None:
         principal_sub = requester.sub
-        principal_act = requester.act
         principal_name = requester.name
     else:
         principal_sub = operator.sub
@@ -3870,6 +3905,7 @@ def requester_of(request: ApprovalRequest) -> ResumeRequester:
     effect = request.proposed_effect or {}
     client = effect.get(CLIENT_PAYLOAD_KEY)
     subject = stored_requester_record(effect)
+    kind = effect.get(CALLER_KIND_KEY)
     if not isinstance(subject, dict):
         subject = effect.get(REQUESTER_RECORD_KEY)
     if not isinstance(subject, dict) or subject.get("sub") != request.principal_sub:
@@ -3882,7 +3918,28 @@ def requester_of(request: ApprovalRequest) -> ResumeRequester:
         client if isinstance(client, dict) else None,
         subject if isinstance(subject, dict) else None,
         request.people_behind,
+        kind if isinstance(kind, str) else None,
     )
+
+
+def _with_caller_kind(
+    proposed_effect: dict[str, Any], operator: Operator, requester: ResumeRequester | None
+) -> dict[str, Any]:
+    """Store the requester's kind of caller on the card (``CUSTOM_POLICY``).
+
+    The approval card shows it. A re-park on behalf of an earlier requester
+    keeps that requester's kind: *operator* is then the reviewer. The kind
+    only records who asked; no check reads it.
+    """
+    if not caller_record_on():
+        return proposed_effect
+    if requester is not None:
+        kind = requester.caller_kind
+    else:
+        kind = caller_kind(operator, resolve_actor_sub())
+    if kind is None:
+        return proposed_effect
+    return {**proposed_effect, CALLER_KIND_KEY: kind}
 
 
 def _with_requester_record(

@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.7",
+  "kit_version": "1.9",
   "names": {
     "AuthModel": {
       "kind": "class"
@@ -181,6 +181,9 @@
         }
       }
     },
+    "PrincipalBlockedStepError": {
+      "kind": "class"
+    },
     "ProbeResult": {
       "kind": "class"
     },
@@ -258,6 +261,13 @@
     },
     "VaultCredentialsReadError": {
       "kind": "class"
+    },
+    "check_before_send": {
+      "inputs": [
+        "_request: object = None"
+      ],
+      "kind": "function",
+      "returns": "None"
     },
     "compute_audit_digest_hash": {
       "inputs": [
@@ -377,6 +387,8 @@
         "requires_approval: bool = False",
         "hard_to_undo: Literal['deletes', 'stops', 'overwrites'] | None = None",
         "changes_rights: bool = False",
+        "effect: Literal['read', 'change'] | None = None",
+        "deletes: bool | None = None",
         "llm_instructions: dict[str, Any] | None = None",
         "custom_description: str | None = None",
         "session: AsyncSession | None = None",

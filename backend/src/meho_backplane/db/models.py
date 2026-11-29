@@ -2101,6 +2101,12 @@ class EndpointDescriptor(Base):
     #: call waits for a person, and no standing grant, no agent grant and no
     #: run approval covers it.
     credential_call = False
+    #: Not a column. With the switch ``CUSTOM_POLICY`` on, the sentence of a
+    #: delete check (:func:`~meho_backplane.op_classes.declare_delete_check`)
+    #: on the row of one call whose params delete something. Then the call
+    #: has a delete sign: it waits for a person, and no standing grant and no
+    #: run approval covers it. ``None`` otherwise.
+    delete_call_reason = cast("str | None", None)
     #: Not columns. With the ``POLICY_CLASSIFICATION`` switch on, the
     #: category, the labels and the classification entry that set them
     #: (``rule_ref``) on a row that ``apply_effective_policy`` or
@@ -2191,6 +2197,13 @@ class EndpointDescriptor(Base):
     # ops leave both NULL. See ``docs/codebase/policy-classification.md``.
     hard_to_undo: Mapped[str | None] = mapped_column(Text, nullable=True)
     changes_rights: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    # Two more facts from the op's own definition in code. ``effect`` is
+    # ``read`` (a call changes nothing in the target and nothing in MEHO's
+    # stores) or ``change``. ``deletes`` is true when a call removes an
+    # object, an entry or a membership. NULL means "not declared". No rule
+    # reads them yet. Ingested ops leave both NULL.
+    effect: Mapped[str | None] = mapped_column(Text, nullable=True)
+    deletes: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -2245,6 +2258,10 @@ class EndpointDescriptor(Base):
         sa.CheckConstraint(
             "hard_to_undo IN ('deletes', 'stops', 'overwrites')",
             name="ck_endpoint_descriptor_hard_to_undo",
+        ),
+        sa.CheckConstraint(
+            "effect IN ('read', 'change')",
+            name="ck_endpoint_descriptor_effect",
         ),
     )
 

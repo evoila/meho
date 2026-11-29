@@ -336,18 +336,37 @@ column. A row with the scope "whole install" holds for every tenant and
 shows the install's values; a tenant's own rules can make the operation
 stricter for that tenant. The page says so.
 
-## What a call does: `hard_to_undo` and `changes_rights`
+## What a call does: `hard_to_undo`, `changes_rights`, `effect` and `deletes`
 
-These two facts come from the operation's own definition in code, not from
+These facts come from the operation's own definition in code, not from
 a policy. A typed or multi-step operation sets them when it registers
 (`register_typed_operation` and `register_composite_operation` in
 `operations/typed_register.py`). A connector package sets them through the
-connector kit (kit 1.7 or higher).
+connector kit (`hard_to_undo` and `changes_rights` from kit 1.7, `effect`
+and `deletes` from kit 1.9).
 
 | Field | Values | Means |
 |---|---|---|
 | `hard_to_undo` | `deletes`, `stops`, `overwrites`, or none (the default) | A call can delete, stop or overwrite something, and no later call of the same connector brings it back. |
 | `changes_rights` | yes or no (the default) | A call that changes who or what may reach or use something in the target system: a login, a group or role, an access list, a firewall rule. |
+| `effect` | `read`, `change`, or not declared (the default) | `read` means that with any parameters the call changes nothing in the target system and nothing in MEHO's stores. MEHO's own record of the call (audit row, stored result, cache) does not count. Anything else is `change`. |
+| `deletes` | yes, no, or not declared (the default) | The call removes an object, an entry or a membership, in the target system or in a MEHO store. |
+
+`effect` and `deletes` are optional, and no operation declares them yet.
+
+- Registration refuses any `effect` word other than `read` and `change`.
+  The error names the operation, and the start stops.
+- Both are stored on the operation's row: `endpoint_descriptor.effect` (a
+  CHECK allows only the two words) and `endpoint_descriptor.deletes`
+  (migration `0193`). NULL means "not declared". Each start writes the
+  values from the code again. Operations from an imported API spec write
+  both as NULL.
+- No rule of MEHO reads `effect` or `deletes`. No call waits, runs or is
+  refused because of them, and no risk level changes.
+- The approval table (`backend/tests/snapshots/approval_table.json`) shows
+  them on every row, next to `credential`, `changes_rights`,
+  `caller_address` and `hard_to_undo`, so a pull request diff shows each
+  change of a declared fact.
 
 The mark means the same thing in every built-in connector. Three rules say
 when a write gets `hard_to_undo: overwrites`:
@@ -421,8 +440,12 @@ A create, enable or disable of a login counts too.
 - Both are stored on the operation's row: `endpoint_descriptor.hard_to_undo`
   (a CHECK allows only the three words) and
   `endpoint_descriptor.changes_rights` (migration `0190`). NULL means no.
-  Each start writes the values from the code again. Operations from an
-  imported API spec leave both NULL.
+  Each start writes the values from the code again. An import of an API
+  spec writes both as NULL on each row it writes: on a fresh import, on a
+  re-import (a value stored on the row before goes away) and on an import
+  into one tenant. An import never changes a built-in typed row.
+  `backend/tests/test_imported_operation_marks.py` checks this through the
+  real import.
 - `backend/tests/test_operation_marks_stored.py` checks that each start
   stores the values of the code for every built-in operation, also on an
   upgraded database. It reads the values from the definitions in code, so
@@ -442,6 +465,29 @@ A create, enable or disable of a login counts too.
   runs a workload) carries no `hard_to_undo` on the whole operation. Its
   `changes_rights` stays as it is. `tests/test_delivery_calls_marks.py`
   names these calls and checks their stored rows.
+- With the switch `CUSTOM_POLICY` on, such a call can have a delete sign
+  of its own, read from its params. A connector registers a delete check
+  with `declare_delete_check` (`op_classes.py`). The check gets the params
+  of one call and returns one plain sentence that says what the call
+  deletes, or `None`. A check that fails counts as a call that deletes.
+  `raise_descriptor_for_params` (`operations/wait_when_set.py`) asks the
+  check only with the switch on. It sets `requires_approval` and
+  `delete_call_reason` on the row of that one call; the stored row does
+  not change. The dispatcher and the preview both run it before the
+  policy gate, so the preview shows the same wait as the call.
+  `_delete_shaped_reason_by_descriptor` reads `delete_call_reason` as a
+  delete sign: a standing grant and a run approval do not cover the call,
+  and the fixed rule `floor:delete_waits` names it. The approval card
+  shows the sentence (`proposed_effect.delete_wait`).
+  - `argocd.app.sync` and `argocd.app.rollback`: a call with `prune`
+    `true` waits for a person. A call with `prune` `false` or without
+    `prune` keeps the rules of its operation.
+  - `argocd.app.refresh` has no check: none of its params deletes.
+  - `argocd.app.set`, `k8s.apply`, `k8s.job.create` and `k8s.exec` have no
+    check: each of their calls waits for a person already, with the switch
+    on or off.
+  - `tests/test_delivery_call_delete_sign.py` sends each call through
+    `call_operation` and `preview_operation`, with the switch on and off.
 
 ## Known limits
 

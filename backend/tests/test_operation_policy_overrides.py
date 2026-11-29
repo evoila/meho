@@ -46,6 +46,7 @@ from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationPolicyOverride
 from meho_backplane.mcp.server import McpInvalidParamsError
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations._lookup import lookup_descriptor
 from meho_backplane.operations.change_reason import REASON_HOLDS_SECRET
 from meho_backplane.operations.ingest import (
@@ -946,6 +947,7 @@ def test_fresh_sign_in_max_age_comes_from_the_environment(
 
 def _client() -> TestClient:
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.include_router(overrides_router)
     app.include_router(connectors_ingest_router)
     return TestClient(app)

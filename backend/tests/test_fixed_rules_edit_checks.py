@@ -45,6 +45,7 @@ from meho_backplane.db.models import (
     EndpointDescriptor,
     OperationPolicyOverride,
 )
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.op_classes import (
     _CREDENTIAL_CAPABLE,
     _PER_CALL_APPROVAL,
@@ -247,6 +248,13 @@ async def _add_tenant_copy(op_id: str, **facts: Any) -> None:
         session.add(EndpointDescriptor(**{**values, "tenant_id": uuid.uuid4(), **facts}))
 
 
+def _app() -> FastAPI:
+    app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
+    app.include_router(connectors_ingest_router)
+    return app
+
+
 def _turn_off(op_id: str) -> Any:
     """A platform admin with a fresh sign-in asks over REST to turn approval off."""
     clear_jwks_cache()
@@ -259,11 +267,9 @@ def _turn_off(op_id: str) -> Any:
         platform_admin=True,
         extra_claims={"auth_time": int(time.time()) - 5},
     )
-    app = FastAPI()
-    app.include_router(connectors_ingest_router)
     with respx.mock as mock_router:
         mock_discovery_and_jwks(mock_router, public_jwks(key))
-        return TestClient(app).patch(
+        return TestClient(_app()).patch(
             f"/api/v1/connectors/{_CONNECTOR}/operations/{op_id}",
             json={"requires_approval": False, "reason": "the team checks it by hand"},
             headers={"Authorization": f"Bearer {token}"},

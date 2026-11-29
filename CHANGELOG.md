@@ -253,11 +253,11 @@ upgrade" first.
   - `master`,
   - each target's admin realm.
 - Plan a person to approve each call that always waits. No grant and no run
-  approval needs to change. A grant with the verdict `deny` still refuses
-  the call. An agent grant with the verdict `needs-approval` still lets the
-  agent ask for approval. With `AGENT_GRANT_REQUIRED` on, an agent needs a
-  matching grant to ask at all, so do not remove an agent's grants. A
-  standing grant of a service login, an agent grant with the verdict
+  approval needs to change. An agent grant with the verdict `deny` still
+  refuses the call. An agent grant with the verdict `needs-approval` still
+  lets the agent ask for approval. With `AGENT_GRANT_REQUIRED` on, an agent
+  needs a matching grant to ask at all, so do not remove an agent's grants.
+  A standing grant of a service login, an agent grant with the verdict
   `auto-execute` and a run approval do not let these calls run at once: each
   one waits for a person. A grant still covers the calls of the same
   operation that do not wait. In sandbox mode a delete grant still covers
@@ -372,8 +372,9 @@ Five more new switches, also off by default, are named in other sections:
   the stored result when it ran), or rejected, expired or withdrawn. The
   read runs nothing and writes one `approval.result` audit row. With
   `MCP_REVEAL_FETCH` also on, a call for an approved secret reveal fetches
-  the value, not the state: only the person who asked for the reveal gets
-  it, once, within the time limit of the fetch. An agent login gets
+  the value, not the state: only the login that asked for the reveal (a
+  person or a service login) gets it, once, within the time limit of the
+  fetch. An agent login, or a call made for an agent, gets
   `reveal_agent_refused`. A request of another login answers
   `approval_request_not_found` (#6800).
 - With `KB_WIKI_INTERLEAVE` on, `search_knowledge` lists store hits and
@@ -735,11 +736,11 @@ the start of this section.
   unknown one, counts as `destructive` for the choice of approver. The
   self-approval emergency switch does not cover it (#6727).
 - Only the login that started a hosted agent run or a background operation
-  run, a tenant admin or a platform admin can stop it. Anyone else gets 403
-  with a text that says who may stop the run, and the console's Stop button
-  shows it. For an agent, service or runner login, `POST
-  /api/v1/targets/{name}/probe` checks the same per-target rules as the
-  `targets.probe` operation. A sensor edit or dashboard file import that
+  run, or a person who is a tenant admin or a platform admin can stop it.
+  Anyone else gets 403 with a text that says who may stop the run, and the
+  console's Stop button shows it. For an agent, service or runner login,
+  `POST /api/v1/targets/{name}/probe` checks the same per-target rules as
+  the `targets.probe` operation. A sensor edit or dashboard file import that
   changes what a sensor of another person runs sets its identity to
   `__sensor__` (#6728).
 - In MEHO's own login realm, in `master` and in the target's admin realm, a
@@ -825,8 +826,9 @@ the start of this section.
   agent grant or run approval covers them: every `argocd.app.set`,
   `argocd.appproject.create` and `argocd.appproject.update`, an
   `argocd.app.sync` that names a `revision`, and a `linux.sysctl.write` of a
-  key or value that can make the kernel run a program or write a file. A
-  write that only starts what is already defined keeps its rules.
+  key or value that can make the kernel run a program or write a file. Other
+  calls of these operations keep their rules; with `CUSTOM_POLICY` on, an
+  Argo CD sync or rollback with `prune: true` waits too (#7177).
   `linux.sysctl.read` and `linux.sysctl.write` refuse a key that `sysctl`
   would not read as a parameter name (#6756).
 - Every `k8s.apply` call waits for a person, for every kind of object and

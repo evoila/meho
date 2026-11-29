@@ -19,6 +19,7 @@ Most of this record is not built yet. Where it says "MEHO will", the code does n
 - **Signing in is not approving.** Later, an approval can ask for a signature: one touch for one request. It is off by default.
 - **One test mode, `YOLO_MODE`,** for test installs. It replaces sandbox mode.
 - **No switch** between the old model and the new one. The new model is the only one.
+- **Far fewer install variables.** Of the 319 of today, 128 things stay that a person can set. Most values are fixed in the code or become the default.
 - **Release 0.50 holds the core.** Approval chains, signatures, the connector wizard and the policy tables in the console come after it.
 
 ## Why
@@ -252,42 +253,72 @@ For test installs. It replaces sandbox mode: one switch for this kind of install
 - The secret check runs first. A known secret shape is refused at once, so it never lands in the stored approval request.
 - Memory writes and broadcast texts get the secret check only. They do not wait for approval.
 
-### 11. Where some settings live
+### 11. Where each setting lives
 
-MEHO reads 319 install variables today. A check of every one sorted them into 28 groups. The points below are decided. The rest of the map is not (see "Not decided here").
+MEHO reads 319 install variables today. A check of every one sorted them into 28 groups. All 28 groups are decided. After the change, 128 things stay that a person can set. A few points are still not decided (see "Not decided here").
 
 - **The general rule:** nothing an admin must change in daily work is an install variable.
+- **Three places:** the policy (it changes whether a call runs, waits or is refused, who approves, or how a person signs in or signs), the settings (an admin changes them on the running system, but they change no run, wait or refuse answer), and the install variables (MEHO cannot start without them, they connect MEHO to another system, or they must never be changed with a click). Policy and settings each exist for the platform and for one tenant.
 
 **Policy, sign-in and approval:**
 
-- The sign-in rules live in the platform policy: the session lengths (`UI_SESSION_SLIDING_EXTENSION_SECONDS`, `UI_SESSION_ABSOLUTE_LIFETIME_SECONDS`) and a second factor at sign-in.
-- These move into the platform policy too: the longest time a request may wait (`APPROVAL_DEFAULT_TTL_SECONDS`), the freshness time for dangerous settings (`PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`) and the passkey touch (`APPROVAL_PRESENCE_TOUCH_VALID_SECONDS`).
+- The sign-in rules live in the platform policy: the session lengths (`UI_SESSION_SLIDING_EXTENSION_SECONDS`, `UI_SESSION_ABSOLUTE_LIFETIME_SECONDS`), how often the web console checks a reading person again (`UI_SESSION_READ_REVALIDATION_SECONDS`), and a second factor at sign-in.
+- These move into the platform policy too: the longest time a request may wait (`APPROVAL_DEFAULT_TTL_SECONDS`), the freshness time for dangerous settings (`PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`), the passkey touch (`APPROVAL_PRESENCE_TOUCH_VALID_SECONDS`), and the login labels that count as a one-time code for a signature (`APPROVAL_ONE_TIME_CODE_ACR_VALUES`).
+- The rule that an agent login with no matching grant is refused (`AGENT_GRANT_REQUIRED`) stays a rule in the platform policy. It does not become the default.
 - The stop of all agent runs (`AGENT_RUNS_DISABLED_GLOBAL`) goes to the platform policy. It works without a restart.
+- **The agent stop for one tenant** (`AGENT_RUNS_DISABLED_TENANTS`): each tenant admin can stop the agents of their own tenant. The platform admin can stop any tenant. A tenant admin cannot lift a stop that the platform admin set.
 - Whether an approval needs a signature, and for which levels, is set on the running system. A tenant adds levels only after the platform admin turned signatures on.
 - Test mode `YOLO_MODE` is an install variable. The two login clients for approving (`KEYCLOAK_CLI_APPROVE_CLIENT_ID`, `UI_KEYCLOAK_APPROVE_CLIENT_ID`) stay install variables.
+
+**Settings:**
+
+- **Which login groups give which role** (`JWT_ROLE_GROUPS`) becomes a platform setting, in the release after the policy core. It is a dangerous setting: a platform admin changes it on the running system, with a fresh sign-in and an audit row.
+- **How long data is kept** becomes one platform setting with three levels: short, normal (today's values) or long. It replaces 10 variables, and it also turns request counting on.
+- The knowledge clean-up on or off, how long the same alarm mail waits, and which agent looks into a red check become tenant settings.
 
 **Removed:**
 
 - The four policy switches `CUSTOM_POLICY`, `POLICY_CLASSIFICATION`, `POLICY_APPROVER_ROUTING` and `POLICY_ENGINE_SHADOW`: the new model has no switch.
 - Sandbox mode and its settings `MEHO_SANDBOX_MODE`, `MEHO_SANDBOX_MODE_CONFIRM` and `MEHO_SANDBOX_DELETE_GRANTS_FROM_API`: test mode replaces them.
 - The approval sign-in level `APPROVAL_SIGN_IN_LEVEL` and the approval freshness time `FRESH_SIGN_IN_MAX_AGE_SECONDS`: an approval is a signature, not a sign-in.
+- **A decision on another person's written instruction** (`APPROVAL_ALLOW_DELEGATED_DECISION`): the setting goes away with release 0.50. Such a decision is allowed only while test mode `YOLO_MODE` is on.
 - Three approval exceptions. The risk level and the approve rule of decision 4 decide instead:
   - an agent fetches an approved secret value once (`MCP_REVEAL_FETCH`);
   - a person approves their own request in an emergency (`APPROVAL_ALLOW_SELF_APPROVAL`);
   - a list of operation names that a standing grant may never cover (`SERVICE_GRANT_DELETE_SHAPED_PATTERNS`).
 
-**Eight more groups of variables:**
+**The 28 groups:**
 
 | Group | What happens |
 |---|---|
-| Names of fields in a login token (10 of them) | Fixed in the code. A company with its own Keycloak can no longer rename them. |
+| Names of fields in a login token | 10 are fixed in the code; a company with its own Keycloak can no longer rename them. Which login groups give which role becomes a platform setting. The name of the platform admin role stays an install variable. 2 old names are removed. |
 | Background jobs: on or off, and how often | Fixed times in the code, no setting. The jobs always run. |
-| Keep-times | One platform setting with three levels: short, normal (today's values) or long. It also turns request counting on. |
+| Keep-times | One choice of three levels: short, normal or long. |
 | How much of a large answer an agent sees | Fixed in the code. |
 | Switches for what agents read | Each becomes the default after its model test. Then the switch goes. |
-| Knowledge search and learning switches | Most become the default after their model test, then the switch goes; two are fixed in the code. The knowledge clean-up on or off becomes a tenant setting. |
-| Limits of MEHO's own agents | Fixed in the code. (The stop of all agent runs goes to the platform policy, see above.) |
-| Checks tuning and repeat times for hints | Fixed in the code, except two that become tenant settings: how long the same alarm mail waits, and which agent looks into a red check. |
+| Knowledge search and learning switches | 6 become the default after their model test, then the switch goes. 2 are fixed in the code. The knowledge clean-up becomes a tenant setting. |
+| Limits and stop for MEHO's own agents | 5 are fixed in the code. The stop of all agent runs goes to the platform policy. |
+| Checks tuning and repeat times for hints | 8 are fixed in the code. 2 become tenant settings. |
+| Three approval exceptions | All three are removed. |
+| MEHO's own address, database, login system and caches | Stay install variables; the chart fills all. `MCP_RESOURCE_URI` is fixed: MEHO's address plus `/mcp`. |
+| Login clients and admin access to the login system | Stay install variables; the chart fills them. 1 switch becomes the default. |
+| Keys, passwords and tokens | Stay install variables. The chart makes 10. 8 are only for an add-on. |
+| Vault: address, roles and paths | 9 stay, for an install with its own Vault. 2 are fixed in the code. |
+| Google Secret Manager | Stay, only for installs that use it. |
+| AI model server and model names | 5 model names become platform settings. 6 addresses stay install variables. |
+| Mail, docs add-on, store for uploaded sessions | 11 stay, only when the add-on is used. 2 become settings. 2 timeouts are fixed in the code. |
+| Database tuning, file paths, model files | 6 are fixed in the code. 4 stay; the chart fills 3 of them. |
+| Written by the install (build facts, setup jobs) | Stay, but no person sets them. They are left out of the install docs. |
+| Limits per login, per tenant and per upload | 8 become settings. The chart's values become the code defaults. 3 upload sizes are fixed in the code. |
+| Internal guards and sizes | 18 are fixed in the code. 1 switch becomes the default. The wait when MEHO stops stays; the chart fills it. |
+| Other new behaviour shipped off, with previews and audit extras | Each becomes the default, then the switch goes. The 6 preview and audit extras go at once. |
+| Whole features and add-ons on or off | 3 become settings. The API description pages stay an install variable. 1 becomes the default. |
+| Lists that protect systems | 4 become dangerous settings. 1 stays an install variable. |
+| Values for single tenants, kept in one install variable today | They move into each tenant's row on the running system. |
+| Approval and sign-in rules | All go to the platform policy. |
+| Old policy, sandbox and approval switches | Removed. |
+| The remote runner's own variables | 8 stay. 5 are fixed in the code. |
+| Test hooks and logging of search questions | 5 test hooks stay, out of the install docs. 2 become one switch: "keep the words of search questions". |
 
 ### 12. No switch, and the releases
 
@@ -347,11 +378,9 @@ The older records keep their text. Each one should get one status line at the to
 
 ## Not decided here
 
-- **The other 19 groups of install variables.** What happens to them is proposed, not decided. Examples: which login groups give which role (`JWT_ROLE_GROUPS`) as a platform setting; the model names, the limits and the lists that calls may reach as settings; what stays an install variable.
-- **When the settings move.** The move from install variables to the running system is planned for the release after the policy core, but not decided.
-- **Three approval and sign-in values** that are proposed for the platform policy: the labels that count as a one-time code (`APPROVAL_ONE_TIME_CODE_ACR_VALUES`), how often the web console checks a reading person again (`UI_SESSION_READ_REVALIDATION_SECONDS`), and the rule that an agent login without a grant is refused (`AGENT_GRANT_REQUIRED`).
-- **The agent stop for some tenants** (`AGENT_RUNS_DISABLED_TENANTS`): set only by the platform admin, or also by each tenant admin for their own tenant.
-- **Decisions on another person's written instruction** (`APPROVAL_ALLOW_DELEGATED_DECISION`): whether they go away and are allowed only while test mode is on.
+- **When the other settings move.** The move from install variables to the running system is planned for the release after the policy core, but only the move of `JWT_ROLE_GROUPS` is decided for that release.
+- **The rule for all dangerous settings of the map.** That every setting the map marks as "a dangerous setting" needs a fresh sign-in and writes an audit row is proposed. Decided so far: the login-group setting needs one; four lists that protect systems become dangerous settings; the dangerous settings of decision 7 keep a fresh sign-in.
+- **Where the rows that MEHO already stores belong** (targets, flight recorder values, the policy file rows, one operation's level, run approvals for a kind of target): proposed, not decided.
 - **Test mode and the dangerous settings:** whether test mode also skips the fresh sign-in for dangerous settings for the robot login.
 - **The announce check and the remote runner path:** whether the check that an agent announced its work, and the path through a remote runner, stay outside the one decision.
 - **Edge cases of single attributes** that the nine rules do not settle, for example data sent to a fixed place and how far "address from the caller" reaches. Until they are decided, the build takes the stricter answer and each pull request lists it.

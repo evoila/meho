@@ -115,7 +115,8 @@ def test_an_entry_can_name_a_registered_op_id_of_201_characters() -> None:
             caller_address=False,
         )
     ]
-    document = _document(f"approvals:\n  operations:\n    - {{op_id: {long_id}, approver: Admin}}\n")
+    entry = f"    - {{op_id: {long_id}, approver: Admin}}\n"
+    document = _document(f"approvals:\n  operations:\n{entry}")
     assert check_document(document, scope="install", install_document=document, ops=known) == []
 
 

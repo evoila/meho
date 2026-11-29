@@ -2100,6 +2100,7 @@ changed by a maintainer, never by a pull request.
 | `python-integration-shard` (`Python integration shard N/4`) | `backend/tests/integration/`, split 4 ways | `uv sync --locked --all-groups` -> `pytest -x -rs` over a file set split by measured time, against pgvector / valkey / k3d / vcsim / vault testcontainers via DinD. No xdist inside a shard. Non-required matrix (#5384). Runs only in the merge queue and in the nightly run, never on a pull request. |
 | `python-integration` (`Python (integration testcontainers)`) | fan-in | `needs: [changes, python-integration-shard]`; **required check (#698)** so the lane that exercises real connector dispatch can no longer ship red. Runs on every event, also on a fork PR. On a pull request it passes with the summary line "The integration tests run in the merge queue." In the merge queue and at night it fails when any shard failed, was cancelled or skipped, or the detector is not green. |
 | `python-timing-tests` (`Python timing tests (non-blocking)`) | test files with a `slow_runner_tolerant` test | Runs only the tests that compare real elapsed time with a wide fixed limit (`tests/_time_limits.py`). The required unit and integration shards set `MEHO_SKIP_TIME_LIMITS=1`: those tests still run there, but their time limit does not fail the job. Not a required check, and `continue-on-error`, so a busy runner cannot block a merge with a time limit (#6270). |
+| `python-migration-tests` (`Python (database migrations)`) | `backend/tests/migrations/` | `pytest` over the migration suite, with a pgvector testcontainer. **Required check.** Runs in the merge queue and in the nightly run. On a pull request it runs only when the `changes` job gives `migrations=true`, else it skips and reports success. See [Migration test path rule](#migration-test-path-rule). |
 | `go-lint-test` (`Go (golangci-lint + go test)`) | `cli/` | `golangci-lint` (v9 action, golangci-lint v2) -> `go build ./...` -> `go test -race -cover ./...` |
 | `helm-lint-template` (`Helm (lint + template + kubeconform)`) | `deploy/charts/meho/` | `helm lint` -> `helm template` -> `kubeconform --strict --kubernetes-version 1.28.0` |
 
@@ -2499,6 +2500,37 @@ completes CI in minutes.
   same guard. The integration shards stay on the plain `needs:`+`if:`
   shape (no `always()`) to keep cancel-in-progress on the heavy legs; if
   the detector crashes they skip-cascade, and the fan-in fails closed.
+
+### Migration test path rule
+
+The job `Python (database migrations)` runs the tests in
+`backend/tests/migrations/`. In the merge queue and in the nightly run it
+always runs. On a pull request it runs only when the `changes` job sets
+`migrations=true`. That happens when the pull request changes one of
+these files:
+
+- a file under `backend/alembic/` (the migration files) or under
+  `backend/tests/migrations/`,
+- a file under `backend/src/meho_backplane/`, except the console
+  templates (`ui/templates/`) and `.md` files,
+- `scripts/ci/check_migration_compat.py`,
+  `scripts/ci/check_migration_heads.py` or
+  `scripts/ci/recheck_migration_prs.py`,
+- `ci.yml`, `migration-compat.yml` or `migration-heads.yml`.
+
+Why backend source counts: backend code can change how a stored row is
+built, for example a hook that runs when an audit row object is made.
+Only the migration tests see such a change. Before this rule, the job
+ran on a pull request only for migration files, so this kind of change
+first failed in the merge queue.
+
+A pull request that changes only docs, the CLI, console templates or
+tests outside `backend/tests/migrations/` skips the job. A skipped job
+reports success, so the required check is met. A fork pull request
+always skips it. The job takes about 17 minutes (median of ten merge
+queue runs, November 2026: 15.8 to 18.6 minutes) on the
+`meho-runners-ci` pool. Tests:
+`backend/tests/test_ci_backend_python_skip.py`.
 
 ### No-backend path (#5296)
 
@@ -4012,7 +4044,7 @@ The rollback contract is the **cluster-level** half of the
 forward-compat assurance DoD bullet 3 promises; the
 **unit-level** half lives at
 [`backend/tests/migrations/test_migration_rollback.py`](../../backend/tests/migrations/test_migration_rollback.py)
-and runs on migration-touching PRs via the
+and runs on PRs that change a migration or backend source via the
 `python-migration-tests` job in
 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (relocated
 out of the every-PR unit lane by #2140; a broken chain still fails

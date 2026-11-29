@@ -245,7 +245,7 @@ def test_connector_only_change_selects_the_connector(tmp_path: Path) -> None:
     # change to one connector folder gives the short connector-only run.
     outputs = _detect(tmp_path, "pull_request", _LOKI_CHANGE)
     assert outputs == {
-        "migrations": "false",
+        "migrations": "true",
         "docs_only": "false",
         "backend_python": "true",
         "redaction_compare": "false",
@@ -255,9 +255,9 @@ def test_connector_only_change_selects_the_connector(tmp_path: Path) -> None:
 
 def test_failing_classifier_with_a_connector_change_runs_everything(tmp_path: Path) -> None:
     # The connector selection runs only after every classifier gave an
-    # answer. Here the migration check answers and the docs-only check
-    # (the one `grep -qvE`) fails: the shorter connector-only run must
-    # not be selected.
+    # answer. Here each `grep -qvE` fails (the backend source part of the
+    # migration check and the docs-only check): the shorter connector-only
+    # run must not be selected.
     tool_dir = _fake_tool(tmp_path, "grep", 2, only_with="-qvE")
     outputs = _detect(tmp_path, "pull_request", _LOKI_CHANGE, tool_dir=tool_dir)
     assert outputs == _FULL_RUN
@@ -315,6 +315,63 @@ def test_quoted_path_runs_everything(tmp_path: Path) -> None:
         "redaction_compare": "true",
         "single_connector": "",
     }
+
+
+# --- The migration test gate (#7299) ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        ["backend/src/meho_backplane/auth/principal.py"],
+        ["backend/src/meho_backplane/audit/models.py", "docs/codebase/devops.md"],
+        ["backend/src/meho_backplane/ui/static/src/app/main.js"],
+        ["backend/alembic/versions/0001_x.py"],
+        ["backend/tests/migrations/test_x.py"],
+        [".github/workflows/migration-heads.yml"],
+        ["scripts/ci/check_migration_compat.py"],
+    ],
+)
+def test_pull_request_with_backend_source_or_migration_change_runs_migration_tests(
+    tmp_path: Path, changed: list[str]
+) -> None:
+    assert _detect(tmp_path, "pull_request", changed)["migrations"] == "true"
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        ["docs/codebase/devops.md"],
+        ["cli/main.go"],
+        ["backend/src/meho_backplane/ui/templates/audit/list.html"],
+        ["backend/src/meho_backplane/connectors/loki/README.md"],
+        ["backend/tests/test_x.py", "backend/tests/unit/test_y.py"],
+        ["backend/pyproject.toml"],
+    ],
+)
+def test_pull_request_without_backend_source_or_migration_change_skips_migration_tests(
+    tmp_path: Path, changed: list[str]
+) -> None:
+    assert _detect(tmp_path, "pull_request", changed)["migrations"] == "false"
+
+
+def test_merge_group_always_runs_migration_tests(tmp_path: Path) -> None:
+    assert _detect(tmp_path, "merge_group", ["docs/x.md"])["migrations"] == "true"
+
+
+def test_failing_backend_source_filter_runs_everything(tmp_path: Path) -> None:
+    # The source filter is the one `grep -E` without `-q`. When it fails,
+    # the detector keeps every fail-safe default.
+    tool_dir = _fake_tool(tmp_path, "grep", 2, only_with="-E")
+    outputs = _detect(tmp_path, "pull_request", ["cli/main.go"], tool_dir=tool_dir)
+    assert outputs == _FULL_RUN
+
+
+def test_migration_job_runs_on_the_migrations_output() -> None:
+    gate = _jobs()["python-migration-tests"]["if"]
+    assert "needs.changes.outputs.migrations == 'true'" in gate
+    assert "github.event_name != 'pull_request'" in gate
+    assert _jobs()["python-migration-tests"]["name"] == "Python (database migrations)"
 
 
 @pytest.mark.parametrize(

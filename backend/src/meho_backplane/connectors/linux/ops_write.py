@@ -1441,11 +1441,11 @@ _FILE_WRITE_OP = LinuxOp(
         ),
     },
     effect="change",
-    deletes=False,
+    deletes=True,
     cannot_be_undone=True,
     runs_caller_code=True,
     turns_off_safeguard=True,
-    interrupts_service=False,
+    interrupts_service=True,
 )
 
 
@@ -1514,7 +1514,7 @@ _SERVICE_CONTROL_OP = LinuxOp(
         "output_shape": "{unit, action, daemon_reload, ok}; ok is the systemctl exit verdict.",
     },
     effect="change",
-    deletes=False,
+    deletes=True,
     cannot_be_undone=True,
     runs_caller_code=False,
     turns_off_safeguard=True,
@@ -1761,9 +1761,9 @@ _SYSCTL_WRITE_OP = LinuxOp(
         ),
     },
     effect="change",
-    deletes=False,
+    deletes=True,
     cannot_be_undone=True,
-    runs_caller_code=False,
+    runs_caller_code=True,
     turns_off_safeguard=True,
     interrupts_service=True,
 )
@@ -1855,10 +1855,10 @@ _FIREWALL_LOAD_OP = LinuxOp(
         ),
     },
     effect="change",
-    deletes=False,
+    deletes=True,
     cannot_be_undone=True,
     runs_caller_code=True,
-    turns_off_safeguard=False,
+    turns_off_safeguard=True,
     interrupts_service=False,
 )
 

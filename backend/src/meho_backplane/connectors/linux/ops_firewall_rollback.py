@@ -673,7 +673,7 @@ _FIREWALL_CONFIRM_OP = LinuxOp(
         ),
     },
     effect="change",
-    deletes=False,
+    deletes=True,
     cannot_be_undone=True,
     runs_caller_code=False,
     turns_off_safeguard=True,

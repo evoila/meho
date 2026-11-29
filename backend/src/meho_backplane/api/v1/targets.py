@@ -149,6 +149,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import sys
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Final, NoReturn
@@ -161,6 +162,7 @@ from sqlalchemy import event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import object_session
+from sqlalchemy.orm.attributes import flag_modified
 
 from meho_backplane.api.v1._wait_for_approval import (
     AWAITING_APPROVAL_RESPONSES,
@@ -169,6 +171,7 @@ from meho_backplane.api.v1._wait_for_approval import (
 )
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
+from meho_backplane.auth.store_errors import has_store_detail, store_text_for_log
 from meho_backplane.connectors._shared.credential_backend import split_credential_ref
 from meho_backplane.connectors._shared.gsm_creds import (
     ALLOWED_PROJECTS_SETTING,
@@ -198,6 +201,7 @@ from meho_backplane.db.engine import get_session
 from meho_backplane.db.models import GraphNode
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.flight_recorder.config import invalidate_target_override_cache
+from meho_backplane.operations._errors import connector_failure_text
 from meho_backplane.operations._errors_target_secret import target_secret_error_detail
 from meho_backplane.operations._handler_resolve import (
     forget_target_if_changed,
@@ -205,6 +209,7 @@ from meho_backplane.operations._handler_resolve import (
     get_or_create_connector_instance,
 )
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.extras_changes import extras_change_keys, merge_extras_changes
 from meho_backplane.targets.keycloak_realm_warnings import keycloak_realm_warnings
 from meho_backplane.targets.required_extras import check_keycloak_managed_realm
 from meho_backplane.targets.resolver import (
@@ -328,18 +333,14 @@ def _build_fingerprint_failed_detail(
     the convention codified in ``docs/codebase/error-message-shape.md``
     (T11 #1141): a stable ``error`` code, the failing ``connector_id``
     + ``target_name``, the underlying ``exception_class`` /
-    ``exception_message`` (the latter capped to keep credential-stuffed
-    exception strings from leaking unbounded into the response body),
-    and a ``docs`` back-reference for the operator.
+    ``exception_message`` (redacted and capped, and a sentence MEHO wrote
+    for a secret store error, as in ``connector_error``), and a ``docs``
+    back-reference for the operator.
 
-    Pure builder — no I/O, no logging. The caller logs the full
-    exception via :meth:`structlog.stdlib.BoundLogger.exception` so
-    the stacktrace lands in the structured log; only the capped
-    message lands in the response.
+    The caller logs the failure. Only the store's part of it is logged
+    here, by :func:`connector_failure_text`.
     """
-    message = str(exc)
-    if len(message) > _PROBE_EXC_MESSAGE_CAP:
-        message = message[:_PROBE_EXC_MESSAGE_CAP] + "...<truncated>"
+    message = connector_failure_text(exc, op_id="targets.probe", cap=_PROBE_EXC_MESSAGE_CAP)
     return {
         "error": "fingerprint_failed",
         "connector_id": _connector_id_for(cls),
@@ -586,6 +587,17 @@ def _bind_tls_audit(
         verify_tls_before=before,
         verify_tls_after=after,
         tls_verification_disabled=(after is False),
+    )
+
+
+def _bind_extras_changes_audit(changes: dict[str, Any]) -> None:
+    """Name the extras keys a change sets and removes on the audit row.
+
+    Only key names are recorded, never values. The ``audit_*`` prefix works as
+    in :func:`_bind_tls_audit`.
+    """
+    structlog.contextvars.bind_contextvars(
+        **{f"audit_{key}": names for key, names in extras_change_keys(changes).items()}
     )
 
 
@@ -950,14 +962,16 @@ def _validate_preferred_impl_id(preferred_impl_id: str | None, product: str) -> 
         )
 
 
-def _require_keycloak_managed_realm(product: str, extras: Any, name: str) -> None:
+def _require_keycloak_managed_realm(
+    product: str, extras: Any, name: str, *, quote_value: bool = True
+) -> None:
     """Reject a Keycloak target that names no managed realm, with a 422.
 
     Runs on create and on update, on the target as it will be after the
     write. See :mod:`meho_backplane.targets.required_extras`.
     """
     try:
-        check_keycloak_managed_realm(product, extras, name)
+        check_keycloak_managed_realm(product, extras, name, quote_value=quote_value)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
@@ -1404,9 +1418,12 @@ async def discover_targets(
                 product=product,
                 connector=label,
                 tenant_id=str(operator.tenant_id),
-                error=repr(exc),
+                error_class=type(exc).__name__,
+                error=store_text_for_log(exc),
             )
-            skipped.append(SkippedConnector(name=label, reason=f"{type(exc).__name__}: {exc}"))
+            # No cap here: the reason is the connector's whole message.
+            reason = connector_failure_text(exc, op_id=_DISCOVER_OP_ID, cap=sys.maxsize)
+            skipped.append(SkippedConnector(name=label, reason=f"{type(exc).__name__}: {reason}"))
             continue
         if candidates:
             discovered.extend(candidates)
@@ -1449,13 +1466,14 @@ def _raise_fingerprint_failed(
     past the route and surface as FastAPI's bare 500 with a ``text/plain``
     body. Catch + convert to a structured 500 via
     :func:`_build_fingerprint_failed_detail` (the builder mirrors the
-    dispatcher's ``connector_error`` envelope). Full stacktrace lands in
-    the structured log via :meth:`_log.exception`; only the capped
-    exception message reaches the response body.
+    dispatcher's ``connector_error`` envelope). The stacktrace lands in
+    the structured log, except when it would show the secret store's text
+    or address: ``vault_request_failed`` then has the cleaned detail.
     """
     detail = _build_fingerprint_failed_detail(exc=exc, cls=cls, target_name=t.name)
-    _log.exception(
+    _log.error(
         "probe_fingerprint_failed",
+        exc_info=None if has_store_detail(exc) else exc,
         target_id=str(t.id),
         target_name=t.name,
         tenant_id=str(operator.tenant_id),
@@ -1895,13 +1913,27 @@ def _validate_update_body_fields(
       stored map (``null`` entry removes, ``null`` map clears) and
       ``updates`` is rewritten to the merged result; a merged map above
       the entry limit is a 422. See :func:`merge_secret_field_map`.
+    * **extras_changes** — the sent keys are merged into the stored
+      ``extras`` (``null`` removes a key) and ``updates`` is rewritten to the
+      merged ``extras``, so the three checks of ``extras`` below run on the
+      merged map. See :func:`~meho_backplane.targets.extras_changes.merge_extras_changes`.
     * **extras** — a sent ``extras`` that adds, changes or removes the
       Vault login role or auth mount (``vault_role`` / ``vault_mount``)
       is a 403 unless the operator is a platform admin. See
       :func:`~meho_backplane.targets.vault_login_extras.enforce_vault_login_extras_platform_admin`.
     """
+    # The refusal of an extras_changes call names the field and the reason,
+    # not the value: its error is stored with the audit row and the request.
+    sends_changes = "extras_changes" in updates
+    if sends_changes:
+        updates["extras"] = merge_extras_changes(t.extras, updates.pop("extras_changes"))
     effective_product = _apply_product_patch(updates, t.product)
-    _require_keycloak_managed_realm(effective_product, updates.get("extras", t.extras), t.name)
+    _require_keycloak_managed_realm(
+        effective_product,
+        updates.get("extras", t.extras),
+        t.name,
+        quote_value=not sends_changes,
+    )
     _screen_sent_destination(updates, t)
     _validate_preferred_impl_id(updates.get("preferred_impl_id"), effective_product)
     if updates.get("secret_ref") is not None:
@@ -1942,7 +1974,13 @@ async def update_target(
     id (:func:`resolve_route_target`). The change itself is
     :func:`apply_target_update`.
     """
-    t = await resolve_route_target(session, operator.tenant_id, name)
+    found = await resolve_route_target(session, operator.tenant_id, name)
+    # Lock the row and read it again, so a change of the same target that
+    # commits meanwhile is not overwritten: extras_changes merges into the
+    # extras stored when the lock is taken.
+    t = await resolve_target_by_id(session, operator.tenant_id, found.id, for_update=True)
+    if t is None:
+        raise TargetNotFoundError(name, [])
     return _with_warnings(await apply_target_update(t, body, operator, session))
 
 
@@ -1956,6 +1994,7 @@ async def apply_target_update(
     looked up by name here, so the change lands on the row the caller found.
     """
     updates = body.model_dump(exclude_unset=True)
+    extras_changes = updates.get("extras_changes")
     # T1 (#1780). Snapshot the pre-patch TLS-verification state *before*
     # the ``setattr`` loop below mutates the row, so the audit fold-in
     # can record the before/after transition. ``exclude_unset=True``
@@ -1984,8 +2023,14 @@ async def apply_target_update(
     # all raise before the ``setattr`` loop so a rejected PATCH mutates
     # nothing. See :func:`_validate_update_body_fields`.
     _validate_update_body_fields(updates, t, operator)
+    if extras_changes:
+        _bind_extras_changes_audit(extras_changes)
     for k, v in updates.items():
         setattr(t, k, v)
+    if "extras" in updates:
+        # Python counts 1 == True == 1.0, so without this a change of only
+        # the JSON type of a value (1 to true) would not be written.
+        flag_modified(t, "extras")
     # #2872: PATCH no longer re-homes an unset ``secret_ref``. The #1723
     # auto-home branch that used to derive ``tenants/<tenant_id>/<name>``
     # here — on any PATCH omitting ``secret_ref`` over a NULL row — was

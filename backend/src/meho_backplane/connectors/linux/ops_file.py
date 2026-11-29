@@ -405,6 +405,12 @@ _FILE_READ_OP = LinuxOp(
             "a ``/proc`` or ``/sys`` file gave no content."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 
@@ -471,6 +477,12 @@ _LOG_TAIL_OP = LinuxOp(
             "Large tails spill to a ``result_query`` handle."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 

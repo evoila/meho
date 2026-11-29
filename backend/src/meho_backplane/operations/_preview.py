@@ -51,7 +51,8 @@ Design contract
   reuses the single-sourced sensitivity classification from
   :func:`~meho_backplane.broadcast.events.classify_op` (shipped by
   G11.7-T1 #1401): an op that classifies as a credential class
-  (``credential_read`` / ``credential_mint`` / ``credential_write``) gets
+  (``credential_read`` / ``credential_mint`` / ``credential_write`` /
+  ``credential_use``) gets
   **no generic params-echo default** -- the generic echo can only do
   key-name / value-shape redaction and is not trusted to scrub a
   connector-specific secret shape, so a credential-class op with no
@@ -83,6 +84,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 
 import structlog
 
+from meho_backplane.auth.store_errors import log_store_error, text_without_store_detail
 from meho_backplane.broadcast.events import (
     has_snmp_word,
     is_secret_name_value_pair,
@@ -90,6 +92,7 @@ from meho_backplane.broadcast.events import (
     is_snmp_community_key,
     resolve_op_class,
 )
+from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
 from meho_backplane.redaction import apply_connector_boundary_redaction, get_default_policy, redact
 from meho_backplane.settings import parse_bool_env
 
@@ -106,7 +109,9 @@ __all__ = [
     "PERSON_ONLY_EFFECT_KEYS",
     "PREVIEW_FAILURE_ECHO_KEYS",
     "PREVIEW_REASON_CREDENTIAL_REDACTED",
+    "PREVIEW_REASON_CREDENTIAL_USE_REDACTED",
     "PREVIEW_REASON_NOT_POPULATED",
+    "REQUESTER_RECORD_KEY",
     "SWITCHED_EFFECT_KEYS",
     "PreviewContext",
     "approved_preview",
@@ -121,6 +126,8 @@ __all__ = [
     "has_permission_preflight",
     "has_preview_builder",
     "preview_failure_reason",
+    "preview_reads_target",
+    "preview_target_read_audit_fields",
     "proposed_effect_for_agent",
     "register_agent_preview_filter",
     "register_card_warnings",
@@ -130,6 +137,7 @@ __all__ = [
     "register_preview_builder_switch",
     "register_preview_failure_keys",
     "register_preview_last_step",
+    "register_preview_target_read",
     "stored_requester_record",
     "without_internal_effect_keys",
     "without_person_only_effect_keys",
@@ -141,9 +149,7 @@ _log = structlog.get_logger(__name__)
 #: Sensitivity classes whose preview must never be stored verbatim.
 #: Mirrors the aggregate-only set in
 #: :func:`~meho_backplane.broadcast.events.redact_payload`.
-_SENSITIVE_CLASSES: frozenset[str] = frozenset(
-    {"credential_read", "credential_mint", "credential_write"}
-)
+_SENSITIVE_CLASSES: frozenset[str] = CREDENTIAL_OP_CLASSES
 
 #: Reviewer-facing reason code (#2332) for a ``proposed_effect`` that
 #: collapsed to the op-identity-only default *because the op is a
@@ -153,6 +159,11 @@ _SENSITIVE_CLASSES: frozenset[str] = frozenset(
 #: populated a preview" so the approval surface can style it as
 #: elevated-risk rather than merely incomplete.
 PREVIEW_REASON_CREDENTIAL_REDACTED = "credential_write_redacted"
+
+#: The reason code for the same collapsed envelope when the op is of class
+#: ``credential_use``: the call uses a credential, so the card says that in
+#: place of "credential-class write".
+PREVIEW_REASON_CREDENTIAL_USE_REDACTED = "credential_use_redacted"
 
 #: Reviewer-facing reason code (#2332) for a ``proposed_effect`` that
 #: collapsed to the op-identity-only default for a *non*-credential op —
@@ -246,9 +257,10 @@ def preview_failure_reason(exc: Exception) -> str:
     so the cap cannot cut a secret into a fragment the patterns no
     longer match. If the redactor fails, the message is withheld. A null
     character becomes the two characters ``\\0``, as PostgreSQL cannot
-    store it in the row.
+    store it in the row. A secret store error shows a sentence MEHO wrote,
+    without the store's address.
     """
-    message = str(exc)
+    message = text_without_store_detail(exc)
     if message:
         message = _redact_preview_message(message).replace("\x00", "\\0")
     reason = f"{type(exc).__name__}: {message}" if message else type(exc).__name__
@@ -411,6 +423,9 @@ class PreviewContext:
             agent gets beyond that follows ``PREVIEW_TYPED_WRITES``. A
             builder switch (:func:`register_preview_builder_switch`)
             applies only to the agent's side.
+        reads_target: ``True`` only when the agent's own preview gave the
+            builder the target's connector to read the target
+            (:func:`register_preview_target_read`, while its switch is on).
     """
 
     descriptor: EndpointDescriptor
@@ -420,6 +435,7 @@ class PreviewContext:
     params: dict[str, Any]
     connector_id: str | None = None
     agent_preview: bool = False
+    reads_target: bool = False
 
 
 class PreviewBuilder(Protocol):
@@ -493,6 +509,13 @@ _PREVIEW_LAST_STEPS: dict[str, PreviewLastStep] = {}
 #: approval request a person reads always uses the builder.
 _PREVIEW_BUILDER_SWITCHES: dict[str, Callable[[], bool]] = {}
 
+#: ``op_id`` -> the switch that lets the builder read the target for the
+#: caller's own preview (:func:`register_preview_target_read`).
+_PREVIEW_TARGET_READ_SWITCHES: dict[str, Callable[[], bool]] = {}
+
+#: ``op_id`` -> what the audit row of such a read adds, from the params.
+_PREVIEW_TARGET_READ_AUDIT: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {}
+
 #: ``op_id`` -> the switch, and the keys its builder adds to the preview for
 #: the person only. Off, a caller reads the stored preview without them.
 _PERSON_ONLY_PREVIEW_KEYS: dict[str, tuple[Callable[[], bool], frozenset[str]]] = {}
@@ -512,6 +535,11 @@ _BUILDER_RESULT_KEYS: Final[tuple[str, ...]] = ("preview", "preview_unavailable"
 #: preflight (and no entry in the approval row's ``permission_preflight``).
 _PERMISSION_PREFLIGHTS: dict[str, PermissionPreflight] = {}
 
+#: ``op_id`` -> {parameter name: a function that gives the value of that
+#: parameter with the hiding of the approval card}
+#: (:func:`register_card_param_echo`).
+_CARD_PARAM_ECHOES: dict[str, dict[str, Callable[[PreviewContext], Any]]] = {}
+
 
 def register_preview_builder(op_id: str, builder: PreviewBuilder) -> None:
     """Register *builder* as the preview computation for *op_id*.
@@ -520,6 +548,34 @@ def register_preview_builder(op_id: str, builder: PreviewBuilder) -> None:
     import time so a re-import (test reload) is a no-op-equivalent.
     """
     _PREVIEW_BUILDERS[op_id] = builder
+
+
+def register_card_param_echo(op_id: str, param: str, echo: Callable[[PreviewContext], Any]) -> None:
+    """Show the parameter *param* of *op_id* on a preview through *echo*.
+
+    The preview of the call (``preview_operation``) puts ``echo(ctx)`` in
+    place of the value it would copy from the params. *echo* hides at
+    least what the approval card hides.
+    """
+    _CARD_PARAM_ECHOES.setdefault(op_id, {})[param] = echo
+
+
+def card_param_echoes(ctx: PreviewContext) -> dict[str, Any]:
+    """Each registered parameter of *ctx* (:func:`register_card_param_echo`), shown by its echo.
+
+    Only a parameter present in the params is given. A value whose echo
+    cannot be built is the redaction marker, so nothing shows in clear text.
+    """
+    echoes: dict[str, Any] = {}
+    for param, echo in _CARD_PARAM_ECHOES.get(ctx.descriptor.op_id, {}).items():
+        if param not in ctx.params:
+            continue
+        try:
+            echoes[param] = echo(ctx)
+        except Exception as exc:
+            _log.warning("card_param_echo_failed", param=param, error=type(exc).__name__)
+            echoes[param] = _PARAM_REDACTED
+    return echoes
 
 
 def register_preview_last_step(op_id: str, step: PreviewLastStep) -> None:
@@ -542,6 +598,37 @@ def register_preview_builder_switch(op_id: str, enabled: Callable[[], bool]) -> 
     already sees goes behind a switch this way.
     """
     _PREVIEW_BUILDER_SWITCHES[op_id] = enabled
+
+
+def register_preview_target_read(
+    op_id: str,
+    enabled: Callable[[], bool],
+    *,
+    audit_fields: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+) -> None:
+    """Let the builder of *op_id* read the target for the caller's preview while ``enabled()``.
+
+    Off, ``preview_operation`` builds the plan with no connector, so it never
+    contacts the target. On, it gives the builder the target's connector
+    (``operations._composite_preview``), and records the read in one audit
+    row. *audit_fields* adds fields from the params to that row. The builder
+    must send no change.
+    """
+    _PREVIEW_TARGET_READ_SWITCHES[op_id] = enabled
+    if audit_fields is not None:
+        _PREVIEW_TARGET_READ_AUDIT[op_id] = audit_fields
+
+
+def preview_target_read_audit_fields(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    """What the audit row of the preview's read of the target adds for *op_id*."""
+    fields = _PREVIEW_TARGET_READ_AUDIT.get(op_id)
+    return {} if fields is None else fields(params)
+
+
+def preview_reads_target(op_id: str) -> bool:
+    """True when the caller's preview of *op_id* may read the target now."""
+    switch = _PREVIEW_TARGET_READ_SWITCHES.get(op_id)
+    return switch is not None and switch()
 
 
 def register_person_only_preview_keys(
@@ -616,13 +703,19 @@ SWITCHED_OBJECT_FIELDS: Final[dict[str, tuple[str, str]]] = {
 #: (:mod:`~meho_backplane.operations.approved_run_rights`).
 AGENT_REQUESTER_RECORD_KEY: Final[str] = "agent_requester_record"
 
+#: The key of the record of a person or a service login that asked. A re-run
+#: of the approved call reads it, so a call that waits during the re-run is
+#: checked as the caller who started the run
+#: (:func:`~meho_backplane.operations.approval_queue.requester_of`).
+REQUESTER_RECORD_KEY: Final[str] = "requester_record"
+
 #: Top-level keys of a stored ``proposed_effect`` that MEHO keeps for its own
 #: checks: where a change of rights was asked
 #: (:data:`~meho_backplane.operations.grant_approval.ASKED_IN_WEB_CONSOLE`),
-#: and the record of the agent that asked. The REST and MCP approval tools
+#: and the record of the caller that asked. The REST and MCP approval tools
 #: leave them out.
 INTERNAL_EFFECT_KEYS: Final[frozenset[str]] = frozenset(
-    {"asked_in_web_console", AGENT_REQUESTER_RECORD_KEY}
+    {"asked_in_web_console", AGENT_REQUESTER_RECORD_KEY, REQUESTER_RECORD_KEY}
 )
 
 
@@ -927,7 +1020,10 @@ def _preview_unavailable_marker(
 
     The log line carries the same redacted reason as the row, not the
     raw exception: a builder fault can echo an upstream body (#3876).
+    A secret store failure also writes ``vault_request_failed``, with the
+    store's cleaned text and request id.
     """
+    log_store_error(exc, op_id=op_id)
     reason = preview_failure_reason(exc)
     _log.warning(
         "proposed_effect_preview_failed",
@@ -957,6 +1053,7 @@ def _preview_failure_keys(
     try:
         keys = build(ctx, error)
     except Exception as exc:
+        log_store_error(exc, op_id=op_id)
         _log.warning(
             "proposed_effect_failure_keys_failed",
             op_id=op_id,
@@ -992,6 +1089,8 @@ def describe_preview_provenance(
       - :data:`PREVIEW_REASON_CREDENTIAL_REDACTED` when the op is a
         credential class (its preview is intentionally suppressed absent a
         bespoke builder).
+      - :data:`PREVIEW_REASON_CREDENTIAL_USE_REDACTED` in place of it when
+        that class is ``credential_use``.
       - :data:`PREVIEW_REASON_NOT_POPULATED` otherwise (no builder /
         nothing to echo).
 
@@ -1009,7 +1108,10 @@ def describe_preview_provenance(
     # Collapsed to the identifier-only default: name WHY so the approver
     # sees a deliberately-redacted credential write distinctly from a
     # connector that simply never populated a preview.
-    if resolve_op_class(op_id, stored_op_class) in _SENSITIVE_CLASSES:
+    op_class = resolve_op_class(op_id, stored_op_class)
+    if op_class == "credential_use":
+        return False, PREVIEW_REASON_CREDENTIAL_USE_REDACTED
+    if op_class in _SENSITIVE_CLASSES:
         return False, PREVIEW_REASON_CREDENTIAL_REDACTED
     return False, PREVIEW_REASON_NOT_POPULATED
 
@@ -1136,12 +1238,20 @@ async def _k8s_apply_preview(ctx: PreviewContext) -> dict[str, Any] | None:
     ``resourceVersion`` and no ``uid`` (#3876). For a person, that marker
     still holds the manifest, the subject line, the document the dry run
     stopped at and what each container runs (:func:`_k8s_apply_failure_keys`).
+
+    The caller's own preview (``agent_preview``) gets a connector only while
+    ``K8S_APPLY_PREVIEW_DRY_RUN`` is on. It then gets the dry run of every
+    document instead, which does not stop at a refused one
+    (``connectors/kubernetes/ops_write_apply_dry_run.py``).
     """
     if ctx.connector_instance is None or ctx.target is None:
         return None
 
     from meho_backplane.auth.operator import TenantRole
     from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
+    from meho_backplane.connectors.kubernetes.ops_write_apply_dry_run import (
+        k8s_apply_agent_dry_run,
+    )
     from meho_backplane.connectors.kubernetes.ops_write_apply_summary import (
         ApplySummaries,
         apply_summaries_var,
@@ -1151,6 +1261,9 @@ async def _k8s_apply_preview(ctx: PreviewContext) -> dict[str, Any] | None:
 
     if not isinstance(ctx.connector_instance, KubernetesConnector):
         return None
+    if ctx.agent_preview and ctx.reads_target:
+        # The caller's own preview gets the dry run of every document.
+        return await k8s_apply_agent_dry_run(ctx)
 
     # Force the dry-run flag on regardless of what the caller passed:
     # the preview must never persist, even if the parked call itself was
@@ -1240,14 +1353,13 @@ def _k8s_apply_manifest_echo(
     from meho_backplane.connectors.kubernetes.ops_write_apply_summary import OBJECT_SUMMARY_KEY
     from meho_backplane.connectors.kubernetes.ops_write_preview import (
         RUN_COMMANDS_KEY,
-        apply_manifest_echo,
         apply_run_commands,
         apply_subject,
         plain_copy,
     )
 
     _redact = _k8s_apply_redactor(ctx)
-    echo: dict[str, Any] = {"manifest": apply_manifest_echo(ctx.params["manifest"], redact=_redact)}
+    echo: dict[str, Any] = {"manifest": _k8s_apply_manifest_only(ctx)}
     if not ctx.agent_preview:
         run_commands = apply_run_commands(ctx.params["manifest"], redact=_redact)
         if run_commands:
@@ -1260,10 +1372,46 @@ def _k8s_apply_manifest_echo(
     return echo
 
 
+def _k8s_apply_manifest_only(ctx: PreviewContext) -> list[dict[str, Any]]:
+    """The ``manifest`` of the k8s.apply card, built from the params of *ctx* alone."""
+    from meho_backplane.connectors.kubernetes.ops_write_preview import apply_manifest_echo
+
+    return apply_manifest_echo(ctx.params["manifest"], redact=_k8s_apply_redactor(ctx))
+
+
+def _k8s_apply_manifest_identities(ctx: PreviewContext) -> list[dict[str, Any]]:
+    """The ``manifest`` of a k8s.apply preview: the identity of each document, nothing else.
+
+    Each entry is ``kind`` and ``metadata`` with ``namespace`` and ``name``,
+    read from the top of the parsed document, so the rest of the document
+    is not walked. A field that is not a text is left out. The texts pass
+    the shared hiding of the card (:func:`_k8s_apply_redactor`).
+    """
+    from meho_backplane.connectors.kubernetes._apply_manifest import _parse_manifest
+
+    entries: list[dict[str, Any]] = []
+    for doc in _parse_manifest(ctx.params["manifest"]):
+        raw_metadata = doc.get("metadata")
+        metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+        entry: dict[str, Any] = {"kind": doc["kind"]} if isinstance(doc.get("kind"), str) else {}
+        entry["metadata"] = {
+            key: metadata[key]
+            for key in ("namespace", "name")
+            if isinstance(metadata.get(key), str)
+        }
+        entries.append(entry)
+    return _k8s_apply_redactor(ctx)(entries)
+
+
 def _k8s_apply_redactor(
     ctx: PreviewContext,
 ) -> Callable[[list[dict[str, Any]]], list[dict[str, Any]]]:
-    """The shared params redaction, run over a list of manifest dicts of *ctx*."""
+    """The shared params redaction, run over a list of manifest dicts of *ctx*.
+
+    The value-shape engine also reads each ``key: value`` pair of a mapping
+    entry with a text value, as it reads that line in the manifest text
+    (:func:`_hide_secret_pairs`).
+    """
     tenant = str(ctx.operator.tenant_id) if ctx.operator.tenant_id is not None else None
 
     def _redact(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1273,9 +1421,64 @@ def _k8s_apply_redactor(
             tenant=tenant,
             op_id=ctx.descriptor.op_id,
         )
-        return [doc for doc in redacted.get("manifest", []) if isinstance(doc, dict)]
+        shown = [doc for doc in redacted.get("manifest", []) if isinstance(doc, dict)]
+        _hide_secret_pairs(
+            shown, connector_id=ctx.connector_id, tenant=tenant, op_id=ctx.descriptor.op_id
+        )
+        return shown
 
     return _redact
+
+
+def _text_entries(docs: list[dict[str, Any]]) -> list[tuple[dict[Any, Any], Any]]:
+    """Each ``(mapping, key)`` of *docs*, at any depth, whose value is a text not yet hidden.
+
+    A list or mapping that YAML aliases name many times is read once.
+    """
+    entries: list[tuple[dict[Any, Any], Any]] = []
+    stack: list[Any] = list(docs)
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list | dict):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+        if isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            for key, value in node.items():
+                if not isinstance(value, str):
+                    stack.append(value)
+                elif value != _PARAM_REDACTED:
+                    entries.append((node, key))
+    return entries
+
+
+def _hide_secret_pairs(
+    docs: list[dict[str, Any]], *, connector_id: str | None, tenant: str | None, op_id: str
+) -> None:
+    """Hide in place each text value whose ``key: value`` text the value-shape engine hides.
+
+    Some shapes are known by the key and the value together
+    (``Authorization: Basic ...``, ``key: AQ...==``), so the engine reads
+    the pair as one text, the way it reads the line in the manifest text.
+    When it changes the pair, the value becomes :data:`_PARAM_REDACTED`.
+    """
+    entries = _text_entries(docs)
+    if not entries:
+        return
+    # One mapping entry per pair: the engine reads a list of texts as one
+    # text, so a pair could match together with the pair next to it.
+    pairs = {str(index): f"{key}: {node[key]}" for index, (node, key) in enumerate(entries)}
+    shown = apply_connector_boundary_redaction(
+        pairs, connector_id=connector_id, tenant=tenant, op=op_id
+    ).redacted
+    if not isinstance(shown, dict):
+        shown = {}
+    for index, (node, key) in enumerate(entries):
+        if shown.get(str(index)) != pairs[str(index)]:
+            node[key] = _PARAM_REDACTED
 
 
 def _k8s_apply_failure_keys(ctx: PreviewContext, error: Exception) -> dict[str, Any]:
@@ -1422,6 +1625,7 @@ def _register_builtin_builders() -> None:
     """
     register_preview_builder("k8s.apply", _k8s_apply_preview)
     register_preview_failure_keys("k8s.apply", _k8s_apply_failure_keys)
+    register_card_param_echo("k8s.apply", "manifest", _k8s_apply_manifest_identities)
     for _write_op in (
         "vault.kv.put",
         "vault.kv.patch",

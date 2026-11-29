@@ -1322,6 +1322,12 @@ class PfSenseConnector(SshConnector):
                 requires_approval=op.requires_approval,
                 hard_to_undo=op.hard_to_undo,
                 changes_rights=op.changes_rights,
+                effect=op.effect,
+                deletes=op.deletes,
+                cannot_be_undone=op.cannot_be_undone,
+                runs_caller_code=op.runs_caller_code,
+                turns_off_safeguard=op.turns_off_safeguard,
+                interrupts_service=op.interrupts_service,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(

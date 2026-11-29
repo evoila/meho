@@ -154,6 +154,12 @@ PROXMOX_WRITE_OPS: tuple[ProxmoxOp, ...] = (
                 "proxmox.task.status."
             ),
         },
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=True,
+        turns_off_safeguard=True,
+        interrupts_service=True,
     ),
 )
 

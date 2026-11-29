@@ -2405,9 +2405,18 @@ that an earlier test in the same process used under another setup.
 The autouse fixture `_clear_structlog_contextvars` empties the log context
 (the structlog context variables) before and after each test. A sync test
 that binds keys would otherwise leave them for the next test on the same
-worker. Test apps that write audit rows add `RequestContextMiddleware` just
-outside `AuditMiddleware`, as `main.py` does, so each request starts with an
-empty log context.
+worker. Test apps that write audit rows add `RequestContextMiddleware`
+outside any audit middleware, as `main.py` does, so each request starts with
+an empty log context. `tests/test_audited_test_apps_log_context.py` checks this
+for the shared app builders whose routes write audit rows themselves. Two test
+apps have no such middleware on purpose:
+
+- `_drive_audit_middleware` in `tests/test_audit_work_ref_bind.py` binds
+  `operator_sub` and `tenant_id` itself and then calls `AuditMiddleware`
+  directly. A clear at the start of the request would remove the keys the
+  test checks.
+- `_app_with_middleware` in `tests/test_work_ref_rule.py` wraps a bare app for
+  the header refusal tests, and the file reads no audit row.
 
 ### Sharded integration lane (#5384)
 

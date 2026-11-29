@@ -57,6 +57,7 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import AgentDefinition, AgentRunStatus, AuditLog, Tenant
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
 from meho_backplane.ui.auth import build_router as build_ui_auth_router
@@ -157,6 +158,7 @@ def _fake_valkey(monkeypatch: pytest.MonkeyPatch) -> _FakeValkey:
 def _build_app() -> FastAPI:
     """Construct a minimal FastAPI app wired for the run-console tests."""
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(

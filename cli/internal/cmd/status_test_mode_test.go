@@ -6,7 +6,9 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -74,34 +76,84 @@ func TestStatus_OldBackplanePrintsNoTestModeWarning(t *testing.T) {
 	}
 }
 
-// TestLogin_CheckTestModeWarnsWhenOn: after a login, the check reads the
-// health with the stored login and warns when yolo_mode is on. A refused
-// health read prints nothing.
-func TestLogin_CheckTestModeWarnsWhenOn(t *testing.T) {
+// TestStatus_JSONCarriesTestModeOnlyWhenOn: `meho status --json` prints
+// yolo_mode on stdout only when the health answer says "on". With "off"
+// the JSON is the same as before the field.
+func TestStatus_JSONCarriesTestModeOnlyWhenOn(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		body   []byte
-		status int
-		want   bool
-	}{
-		{"on", testModeHealthBody("on"), http.StatusOK, true},
-		{"off", testModeHealthBody("off"), http.StatusOK, false},
-		{"refused", []byte(`{"detail":"forbidden"}`), http.StatusForbidden, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+		yoloMode string
+		want     bool
+	}{{"on", true}, {"off", false}} {
+		t.Run(tc.yoloMode, func(t *testing.T) {
 			xdg := withTempXDG(t)
-			url, _ := fakeBackplane(t, tc.body, tc.status)
+			url, _ := fakeBackplane(t, testModeHealthBody(tc.yoloMode), http.StatusOK)
 			seedCreds(t, xdg, url, auth.StoredToken{
 				BackplaneURL: url,
 				AccessToken:  jwtMarker,
 				Expiry:       time.Now().Add(time.Hour),
 			})
-			store, err := auth.NewFileStore()
+
+			stdout, stderr, err := runStatus(t, "--json")
 			if err != nil {
-				t.Fatalf("NewFileStore: %v", err)
+				t.Fatalf("status returned error: %v\nstderr:\n%s", err, stderr.String())
 			}
+			var got map[string]any
+			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+				t.Fatalf("stdout is not JSON: %v\n%s", err, stdout.String())
+			}
+			value, ok := got["yolo_mode"]
+			if ok != tc.want || (ok && value != "on") {
+				t.Errorf("yolo_mode in stdout = %v (%v), want present=%v:\n%s", value, ok, tc.want, stdout.String())
+			}
+			if strings.Contains(stderr.String(), testModeWarning) != tc.want {
+				t.Errorf("warning on stderr does not match yolo_mode %q:\n%s", tc.yoloMode, stderr.String())
+			}
+		})
+	}
+}
+
+// versionServer serves GET /version with the given agent switches and
+// counts every request by method and path.
+func versionServer(t *testing.T, switches map[string]bool) (string, *[]string) {
+	t.Helper()
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		if r.URL.Path != "/version" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(mustJSON(map[string]any{
+			"git_sha":        "abc",
+			"build_date":     "2026-11-29",
+			"agent_switches": switches,
+		}))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &calls
+}
+
+// TestLogin_ChecksReadTheVersionOnceAndWarnWhenOn: after the token is
+// stored, `meho login` reads GET /version once, makes no health call, and
+// warns when agent_switches says YOLO_MODE is on.
+func TestLogin_ChecksReadTheVersionOnceAndWarnWhenOn(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		switches map[string]bool
+		want     bool
+	}{
+		{"on", map[string]bool{"YOLO_MODE": true}, true},
+		{"off", map[string]bool{"YOLO_MODE": false}, false},
+		{"old backplane", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			url, calls := versionServer(t, tc.switches)
 			var out bytes.Buffer
-			checkTestMode(context.Background(), http.DefaultClient, store, url, &out)
+			printLoginChecks(context.Background(), http.DefaultClient, url, &out)
+			if got := strings.Join(*calls, ","); got != "GET /version" {
+				t.Errorf("calls after the token is stored = %q, want one GET /version", got)
+			}
 			if got := strings.Contains(out.String(), testModeWarning); got != tc.want {
 				t.Errorf("warning printed = %v, want %v:\n%s", got, tc.want, out.String())
 			}

@@ -219,8 +219,7 @@ func newLoginCmd() *cobra.Command {
 			if profile := auth.ProfileFrom(parentCtx); profile != auth.DefaultProfile {
 				fmt.Fprintf(humanOut, "Profile: %s. Use it with `meho --profile %s <command>` or MEHO_PROFILE=%s.\n", profile, profile, profile)
 			}
-			printVersionSkew(parentCtx, httpClient, backplaneURL, errOut)
-			checkTestMode(parentCtx, httpClient, store, backplaneURL, errOut)
+			printLoginChecks(parentCtx, httpClient, backplaneURL, errOut)
 			printMigrationNudge(humanOut)
 
 			// --print-token contract: the freshly minted bearer is the

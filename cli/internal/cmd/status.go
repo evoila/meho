@@ -201,6 +201,11 @@ func runOneShot(cmd *cobra.Command, backplaneURL string, jsonOut bool) error {
 	printTestModeWarning(resp.JSON200, cmd.ErrOrStderr())
 
 	if jsonOut {
+		// The JSON carries yolo_mode only while test mode is on, so the
+		// output with it off is the same as before the field.
+		if resp.JSON200.YoloMode != nil && *resp.JSON200.YoloMode != "on" {
+			resp.JSON200.YoloMode = nil
+		}
 		return output.PrintJSON(cmd.OutOrStdout(), resp.JSON200)
 	}
 	printProfile(cmd.OutOrStdout(), cmd)
@@ -290,18 +295,20 @@ const versionCheckTimeout = 3 * time.Second
 
 // printVersionSkew compares this CLI's version with the backplane's
 // GET /version and writes a one-line warning to w when they are too
-// far apart. Best effort: any error is ignored, so the check never
-// makes login or status fail.
-func printVersionSkew(ctx context.Context, client *http.Client, backplaneURL string, w io.Writer) {
+// far apart. It returns the answer it read (empty on an error). Best
+// effort: any error is ignored, so the check never makes login or
+// status fail.
+func printVersionSkew(ctx context.Context, client *http.Client, backplaneURL string, w io.Writer) version.Backplane {
 	ctx, cancel := context.WithTimeout(ctx, versionCheckTimeout)
 	defer cancel()
 	bp, err := version.FetchBackplane(ctx, client, backplaneURL)
 	if err != nil {
-		return
+		return version.Backplane{}
 	}
 	if msg := version.SkewWarning(version.Get().Version, bp); msg != "" {
 		fmt.Fprintln(w, msg)
 	}
+	return bp
 }
 
 // testModeWarning is the line `meho status` and `meho login` print when
@@ -317,22 +324,14 @@ func printTestModeWarning(health *api.HealthResponse, w io.Writer) {
 	}
 }
 
-// checkTestMode asks the backplane's health with the stored login and
-// prints testModeWarning when test mode is on. Best effort: any error
-// (also a login that may not read the health) prints nothing, so the
-// check never makes login fail.
-func checkTestMode(ctx context.Context, httpClient *http.Client, store auth.TokenStore, backplaneURL string, w io.Writer) {
-	ctx, cancel := context.WithTimeout(ctx, versionCheckTimeout)
-	defer cancel()
-	client, err := api.NewAuthedClient(ctx, backplaneURL, api.AuthedClientOptions{HTTPClient: httpClient, Store: store})
-	if err != nil {
-		return
+// printLoginChecks runs the checks `meho login` makes after the token
+// is stored: one GET /version for the version warning, and from the
+// same answer testModeWarning when agent_switches says YOLO_MODE is on.
+// It makes no signed-in call.
+func printLoginChecks(ctx context.Context, httpClient *http.Client, backplaneURL string, w io.Writer) {
+	if printVersionSkew(ctx, httpClient, backplaneURL, w).AgentSwitches["YOLO_MODE"] {
+		fmt.Fprintln(w, testModeWarning)
 	}
-	resp, err := client.GetHealth(ctx)
-	if err != nil || resp == nil {
-		return
-	}
-	printTestModeWarning(resp.JSON200, w)
 }
 
 // resolveBackplaneURL picks the backplane to talk to. Priority:

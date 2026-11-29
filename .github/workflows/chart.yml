@@ -728,11 +728,7 @@ jobs:
         shell: bash
         run: |
           python3 -c "import yaml" 2>/dev/null && exit 0
-          if command -v sudo >/dev/null 2>&1; then
-            sudo apt-get update -q && sudo apt-get install -y --no-install-recommends python3-yaml
-          else
-            apt-get update -q && apt-get install -y --no-install-recommends python3-yaml
-          fi
+          scripts/ci/apt_install.sh python3-yaml
 
       - name: Assert the chart creates nothing outside its namespace (#4099)
         # A customer's cluster admin often gives the installer rights in one
@@ -2759,11 +2755,7 @@ jobs:
         shell: bash
         run: |
           if command -v envsubst >/dev/null 2>&1; then exit 0; fi
-          if command -v sudo >/dev/null 2>&1; then
-            sudo apt-get update -q && sudo apt-get install -y --no-install-recommends gettext-base
-          else
-            apt-get update -q && apt-get install -y --no-install-recommends gettext-base
-          fi
+          scripts/ci/apt_install.sh gettext-base
 
       - name: Install cosign
         # Pinned to cosign-installer v4.1.2 (ships cosign v3.0.6 by default).
@@ -2824,11 +2816,7 @@ jobs:
         shell: bash
         run: |
           python3 -c "import yaml" 2>/dev/null && exit 0
-          if command -v sudo >/dev/null 2>&1; then
-            sudo apt-get update -q && sudo apt-get install -y --no-install-recommends python3-yaml
-          else
-            apt-get update -q && apt-get install -y --no-install-recommends python3-yaml
-          fi
+          scripts/ci/apt_install.sh python3-yaml
 
       - name: Stamp Chart.yaml with version + appVersion
         # `helm package` reads `name`, `version`, and `appVersion` from

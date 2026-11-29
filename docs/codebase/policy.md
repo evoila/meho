@@ -627,14 +627,21 @@ it.
   approval tools. It runs the card view first and then the filter of the
   parts only a platform admin reads (`card_without_tenant_parts`, which
   also empties `agents_above_limit` and drops its `Tenant <id>:`
-  warnings). The stored row never changes. With `CUSTOM_POLICY` off,
-  every view shows the card without `agents`, `runs_at_once`,
+  warnings). The stored row never changes. The switch counts as it is at
+  the time of the read, not as it was when the import was asked. With
+  `CUSTOM_POLICY` off, every view shows the card without `limits` (the
+  outer limit part of an install import), `agents`, `runs_at_once`,
   `agents_above_limit` and its warnings, `planned_with_custom_policy` and
-  `planned_with_install_limits`. With it on, no reader gets
+  `planned_with_install_limits`. A click on such a card with the switch
+  off writes no policy, and the stored card stays as it is (the switch is
+  not the same as on the card). A card
+  asked with the switch off has none of these parts, so it reads as
+  stored with the switch off and on. With it on, every view shows the
+  parts of the stored card, with two exceptions: no reader gets
   `planned_with_install_limits` in any view (the REST approvals answers,
   `meho_approvals_get`, `meho_approvals_list`, `preview_operation`, the
   console detail page and the bell panel); it stays in the stored card,
-  where the run reads it. A person over REST and in
+  where the run reads it. And a person over REST and in
   the console reads each role's whole `runs_at_once` list; every MCP
   answer (the approval tools and `preview_operation`, also for a person)
   and an agent or service login over REST get, for each role, `count`,

@@ -93,12 +93,31 @@ async def raise_if_unknown_agent(session: AsyncSession, operator: Operator, sub:
 
 
 async def agents_in_reach(operator: Operator) -> list[str]:
-    """The login names of the agents in the admin's reach, revoked ones too."""
+    """The login names of the agents in the admin's reach, revoked ones too.
+
+    Raises :class:`~meho_backplane.auth.principal_block.PrincipalBlockUnavailableError`
+    when the agents cannot be read.
+    """
+    # The block module imports this module, so it is imported here.
+    from meho_backplane.auth.principal_block import (
+        PrincipalBlockUnavailableError,
+        _database_step,
+    )
+
     query = (
         select(AgentPrincipal.keycloak_client_id)
         .where(_in_reach(operator, AgentPrincipal.tenant_id))
         .distinct()
         .order_by(AgentPrincipal.keycloak_client_id)
     )
-    async with get_sessionmaker()() as session:
-        return [str(name) for name in (await session.execute(query)).scalars()]
+
+    async def _read() -> list[str]:
+        async with get_sessionmaker()() as session:
+            return [str(name) for name in (await session.execute(query)).scalars()]
+
+    return await _database_step(
+        _read,
+        event="principal_block_read_failed",
+        operation="read_agents",
+        error=PrincipalBlockUnavailableError,
+    )

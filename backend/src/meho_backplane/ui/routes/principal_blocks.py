@@ -140,7 +140,7 @@ async def _page(
         "page_title": "Blocked people",
         "active_surface": "blocked-people",
         "blocked": await _readable_blocks(operator),
-        "agents": await agents_in_reach(operator),
+        "agents": await _readable_agents(operator),
         "scope_all": BLOCK_SCOPE_ALL,
         "platform_admin": operator.platform_admin,
         "own_sub": operator.sub,
@@ -162,6 +162,14 @@ async def _readable_blocks(operator: Operator) -> list[BlockedPerson]:
     """The blocks the admin may see; ``503`` when MEHO cannot read the list."""
     try:
         return await list_blocked(operator)
+    except PrincipalBlockUnavailableError as exc:
+        raise _unavailable() from exc
+
+
+async def _readable_agents(operator: Operator) -> list[str]:
+    """The agents the admin may pick; ``503`` when MEHO cannot read them."""
+    try:
+        return await agents_in_reach(operator)
     except PrincipalBlockUnavailableError as exc:
         raise _unavailable() from exc
 

@@ -12,6 +12,9 @@ What these tests check:
 * A typed short name of an agent is stored as a login id.
 * A typed agent name that MEHO does not know is refused with the sentence.
 * A picked agent and a typed login id together are refused.
+* A typed text with a space at its start or end gets the same answer and
+  the same stored rows as on the REST route.
+* The page answers 503 when MEHO cannot read the agents of the form.
 """
 
 from __future__ import annotations
@@ -23,10 +26,14 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import delete
+from sqlalchemy.exc import OperationalError
 
+from meho_backplane.auth import principal_block_agents
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import PrincipalBlock
 from meho_backplane.main import app as main_app
 from meho_backplane.operations import reset_dispatcher_caches
 from tests import _agent_block_paths as agent_paths
@@ -192,3 +199,70 @@ def test_page_refuses_a_form_that_names_no_agent_in_reach(
     assert response.status_code == 422
     assert sentence in response.text
     assert _block_rows() == []
+
+
+def _clear_blocks() -> None:
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            await session.execute(delete(PrincipalBlock))
+
+    asyncio.run(_do())
+
+
+@pytest.mark.parametrize(
+    ("typed", "refused"),
+    [
+        pytest.param(f"{_AGENT} ", True, id="agent-name-space-at-end"),
+        pytest.param(f" {_AGENT}", False, id="agent-name-space-at-start"),
+        pytest.param("left-team ", False, id="login-id-space-at-end"),
+        pytest.param(" left-team", False, id="login-id-space-at-start"),
+    ],
+)
+def test_page_takes_the_typed_text_as_typed_like_the_rest_route(typed: str, refused: bool) -> None:
+    _seed_agents()
+    client, mock, csrf = _client()
+    rest = {"Authorization": f"Bearer {client.token}"}
+    try:
+        console = client.post(
+            _PAGE, data={"sub": typed, "reason": "check"}, headers=_csrf_headers(csrf)
+        )
+        console_rows = _block_rows()
+        _clear_blocks()
+        api = client.post(
+            "/api/v1/principals/blocked", json={"sub": typed, "reason": "check"}, headers=rest
+        )
+        api_rows = _block_rows()
+    finally:
+        mock.stop()
+    if refused:
+        assert console.status_code == 422, console.text
+        assert api.status_code == 422, api.text
+        assert api.json()["detail"][0]["type"] == "unknown_login"
+        assert f"MEHO knows no agent with the login name {typed}." in console.text
+        assert console_rows == api_rows == []
+    else:
+        assert console.status_code == 303, console.text
+        assert api.status_code == 201, api.text
+        assert console_rows == api_rows == [(typed, str(_TENANT_A), "check")]
+
+
+def test_page_answers_503_when_the_agents_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_agents()
+
+    class _DatabaseDown:
+        async def __aenter__(self) -> Any:
+            raise OperationalError("SELECT", {}, Exception("database is down"))
+
+        async def __aexit__(self, *_exc: object) -> bool:
+            return False
+
+    client, mock, _csrf = _client()
+    monkeypatch.setattr(principal_block_agents, "get_sessionmaker", lambda: _DatabaseDown)
+    try:
+        page = client.get(_PAGE)
+    finally:
+        mock.stop()
+    assert page.status_code == 503, page.text
+    assert page.json()["detail"] == "principal_block_check_unavailable"

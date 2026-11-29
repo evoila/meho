@@ -479,9 +479,10 @@ def _mark_named(name: str, value: Any) -> str | None:
 
     The value must fit the mark: a text or ``None`` for ``hard_to_undo``, a
     bool for ``changes_rights``. A local with the exact name of the mark also
-    keeps it when its value is truthy, such as ``changes_rights = 1``.
+    keeps it when its value is truthy, such as ``changes_rights = 1``. For
+    ``deletes``, ``False`` is a mark too: the row stores it, not NULL.
     """
-    if name in _MARK_FIELDS and value:
+    if name in _MARK_FIELDS and (value or (name == "deletes" and isinstance(value, bool))):
         return name
     lowered = name.lower()
     mark = next((mark for mark in _MARK_FIELDS if mark.rpartition("_")[2] in lowered), None)
@@ -1290,6 +1291,48 @@ def test_a_local_mark_that_a_register_call_drops_is_a_problem(
             if any(f"register function {function} " in line for line in found.problems)
         )
         assert functions == ["register_local_name", "register_loop"], found.problems
+
+
+_DELETES_CASE_MODULE = """
+async def _handler():
+    return None
+
+
+async def register_typed_operation(**kwargs):
+    return None
+
+
+async def register_plain():
+    deletes = False
+    await register_typed_operation(op_id="zz.plain", handler=_handler{passed})
+"""
+
+
+@pytest.mark.parametrize("passes_the_mark", [False, True], ids=["dropped", "passed"])
+def test_a_local_deletes_false_that_a_register_call_drops_is_a_problem(
+    passes_the_mark: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``deletes = False`` is a declared "no"; a call that drops it is a problem."""
+    name = f"zz_deletes_case_{'passed' if passes_the_mark else 'dropped'}"
+    path = tmp_path / f"{name}.py"
+    path.write_text(
+        _DELETES_CASE_MODULE.format(passed=", deletes=deletes" if passes_the_mark else "")
+    )
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, module)
+    spec.loader.exec_module(module)
+
+    found = _Definitions()
+    _read_module("zz", module, _Tracked(), found)
+
+    if passes_the_mark:
+        assert found.problems == []
+    else:
+        assert len(found.problems) == 1, found.problems
+        assert "register function register_plain " in found.problems[0]
+        assert "deletes" in found.problems[0]
 
 
 def _fake_row(**facts: Any) -> EndpointDescriptor:

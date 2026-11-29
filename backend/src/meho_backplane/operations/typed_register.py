@@ -1091,9 +1091,17 @@ def _validate_hard_to_undo(op_id: str, *, hard_to_undo: str | None) -> None:
 
 def _validate_effect(op_id: str, *, effect: str | None) -> None:
     """Refuse an ``effect`` value other than ``read`` or ``change``. The message names the op."""
-    if effect is not None and effect not in _EFFECTS:
+    if effect is not None and (not isinstance(effect, str) or effect not in _EFFECTS):
         raise ValueError(
             f"op {op_id!r}: effect must be one of {sorted(_EFFECTS)} or None (received {effect!r})"
+        )
+
+
+def _validate_deletes(op_id: str, *, deletes: bool | None) -> None:
+    """Refuse a ``deletes`` value other than True, False or None. The message names the op."""
+    if deletes is not None and not isinstance(deletes, bool):
+        raise ValueError(
+            f"op {op_id!r}: deletes must be True, False or None (received {deletes!r})"
         )
 
 
@@ -1646,6 +1654,7 @@ async def register_typed_operation(
     _validate_safety_level(safety_level)
     _validate_hard_to_undo(op_id, hard_to_undo=hard_to_undo)
     _validate_effect(op_id, effect=effect)
+    _validate_deletes(op_id, deletes=deletes)
     when_to_use = _validate_when_to_use_pairing(group_key, when_to_use)
     _reject_composite_handler(handler)
     handler_ref = derive_handler_ref(handler)
@@ -1881,6 +1890,7 @@ async def register_composite_operation(
     _validate_safety_level(safety_level)
     _validate_hard_to_undo(op_id, hard_to_undo=hard_to_undo)
     _validate_effect(op_id, effect=effect)
+    _validate_deletes(op_id, deletes=deletes)
     when_to_use = _validate_when_to_use_pairing(group_key, when_to_use)
     validate_composite_handler_signature(handler)
     handler_ref = derive_handler_ref(handler)

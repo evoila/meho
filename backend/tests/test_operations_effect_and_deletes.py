@@ -219,3 +219,71 @@ async def test_each_start_writes_both_facts_from_the_code_again(
     assert await _facts(session, op_id) == ("change", False)
     await _register(session, embedding, op_id, **policy)
     assert await _facts(session, op_id) == (None, None)
+
+
+_POLICY: dict[str, Any] = {"safety_level": "caution", "requires_approval": True}
+
+
+async def _register_kind(
+    session: AsyncSession, embedding: AsyncMock, kind: str, op_id: str, **facts: Any
+) -> None:
+    if kind == "typed":
+        await _register(session, embedding, op_id, **_POLICY, **facts)
+        return
+    await register_composite_operation(
+        **_composite(op_id, **_POLICY, **facts), session=session, embedding_service=embedding
+    )
+    await session.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["typed", "multi-step"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("effect", ["read"]),
+        ("effect", {"k": "read"}),
+        ("effect", "maybe"),
+        ("effect", 1),
+        ("deletes", ["x"]),
+        ("deletes", {"k": 1}),
+        ("deletes", "yes"),
+        ("deletes", 1),
+        ("deletes", 0),
+        ("deletes", 2),
+    ],
+)
+async def test_registration_refuses_a_wrong_value_and_names_the_op_and_the_field(
+    session: AsyncSession, embedding: AsyncMock, kind: str, field: str, value: Any
+) -> None:
+    op_id = "effect-demo.widget.wrong"
+    with pytest.raises(ValueError, match=rf"effect-demo\.widget\.wrong.*{field} must be"):
+        await _register_kind(session, embedding, kind, op_id, **{field: value})
+    assert await _facts(session, op_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["typed", "multi-step"])
+@pytest.mark.parametrize(("effect", "deletes"), [("read", True), ("change", False), (None, None)])
+async def test_an_allowed_value_is_stored_as_given(
+    session: AsyncSession,
+    embedding: AsyncMock,
+    kind: str,
+    effect: str | None,
+    deletes: bool | None,
+) -> None:
+    op_id = "effect-demo.widget.allowed"
+    await _register_kind(session, embedding, kind, op_id, effect=effect, deletes=deletes)
+    assert await _facts(session, op_id) == (effect, deletes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["typed", "multi-step"])
+async def test_a_wrong_deletes_on_an_existing_row_is_refused_before_any_write(
+    session: AsyncSession, embedding: AsyncMock, kind: str
+) -> None:
+    op_id = "effect-demo.widget.kept"
+    await _register_kind(session, embedding, kind, op_id, effect="change", deletes=True)
+    with pytest.raises(ValueError, match=r"effect-demo\.widget\.kept.*deletes must be"):
+        await _register_kind(session, embedding, kind, op_id, effect="change", deletes="yes")
+    assert await _facts(session, op_id) == ("change", True)

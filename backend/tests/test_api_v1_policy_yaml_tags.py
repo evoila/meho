@@ -263,3 +263,19 @@ async def test_a_known_tag_on_the_wrong_kind_of_value_names_the_tag(
     await h.setup_ops(embedding)
     content = f"policy: v1\ndescription: {value}\n"
     await _assert_refused(_ask(client, content), [_tagged(2, yaml_type)], None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("value", "line"),
+    [("!!map\n  <<: 5", 3), ("!!map\n  ? [a]\n  : b", 3)],
+    ids=["bad-merge-inside", "list-key-inside"],
+)
+async def test_a_mistake_inside_a_tagged_value_names_its_own_line_not_the_tag(
+    client: TestClient, embedding: AsyncMock, switch: str, value: str, line: int
+) -> None:
+    await h.setup_ops(embedding)
+    content = f"policy: v1\ndescription: {value}\n"
+    await _assert_refused(
+        _ask(client, content), [f"The file is not valid YAML on line {line}."], None
+    )

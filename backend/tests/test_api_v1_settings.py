@@ -1030,3 +1030,24 @@ async def test_a_value_or_key_yaml_cannot_build_is_one_mistake_with_its_line(
         assert hidden not in preview.text + applied.text
     assert await _rows(InstanceSettingsRevision) == []
     assert await _rows(Target) == []
+
+
+@pytest.mark.asyncio
+async def test_a_mistake_inside_a_tagged_value_names_its_own_line_not_the_tag(
+    client: TestClient,
+) -> None:
+    content = (
+        "apiVersion: meho.evoila.com/v1\nkind: Settings\nmetadata: !!map\n  <<: 5\n"
+        + _SETTINGS_TAIL
+    )
+    expected = ["The file is not valid YAML on line 4."]
+    key = make_rsa_keypair("kid-tagged-child")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        preview = _import(client, _token(key), content, preview=True)
+        applied = _import(client, _token(key), content)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["mistakes"] == expected
+    assert applied.status_code == 422, applied.text
+    assert applied.json()["mistakes"] == expected
+    assert await _rows(InstanceSettingsRevision) == []

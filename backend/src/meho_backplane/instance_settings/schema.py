@@ -355,11 +355,14 @@ class _DuplicateKeyLoader(yaml.SafeLoader):  # type: ignore[misc]  # yaml has no
         except _BUILD_ERRORS:
             pass
         except yaml.constructor.ConstructorError as exc:
-            # Only the innermost node the error came from, and only a known
-            # tag the file wrote; anything else stays a YAML syntax mistake.
+            # Only the innermost node the error came from, only a known tag
+            # the file wrote, and only when the error is at that node's own
+            # start (its kind is wrong, not a child inside it); anything else
+            # stays a YAML syntax mistake.
             if not hasattr(exc, "meho_node"):
                 exc.meho_node = node
-            if exc.meho_node is not node or not self._known_tag_written(node):
+            at_node = getattr(exc.problem_mark, "index", None) == node.start_mark.index
+            if exc.meho_node is not node or not at_node or not self._known_tag_written(node):
                 raise
         self.recursive_objects.pop(node, None)
         self.deep_construct = old_deep

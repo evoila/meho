@@ -236,7 +236,7 @@ FORWARDER_OPS: tuple[WindowsDnsOp, ...] = (
         cannot_be_undone=False,
         runs_caller_code=False,
         turns_off_safeguard=False,
-        interrupts_service=False,
+        interrupts_service=True,
         llm_instructions={
             "when_to_call": (
                 "Call while building a DNS server to set where it sends names it cannot "

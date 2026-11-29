@@ -1255,8 +1255,10 @@ def test_pick_unreadable_time(tmp_path: Path) -> None:
 # --- The picker keeps a full site free ---
 
 
-def _open_runs(*run_ids: int, status: str = "in_progress") -> str:
-    return json.dumps({"workflow_runs": [{"id": i, "status": status} for i in run_ids]})
+def _open_runs(*run_ids: int | str, status: str = "in_progress") -> str:
+    return json.dumps(
+        {"workflow_runs": [{"id": i, "status": status, "event": "pull_request"} for i in run_ids]}
+    )
 
 
 def _site_waiting_jobs(
@@ -1333,7 +1335,12 @@ def test_pick_counts_only_jobs_that_wait_for_the_site(tmp_path: Path, jobs: str)
 
 def test_pick_reads_only_the_runs_that_are_not_completed(tmp_path: Path) -> None:
     runs = json.dumps(
-        {"workflow_runs": [{"id": 7, "status": "completed"}, {"id": 8, "status": "queued"}]}
+        {
+            "workflow_runs": [
+                {"id": 7, "status": "completed", "event": "pull_request"},
+                {"id": 8, "status": "queued", "event": "pull_request"},
+            ]
+        }
     )
     value, _ = _pick_with_queue(
         tmp_path, {"ci.yml": runs}, {7: _site_waiting_jobs(9), 8: _site_waiting_jobs(1)}
@@ -1381,13 +1388,19 @@ def test_pick_reads_the_runs_of_every_site_workflow_of_the_last_three_hours(
         ({"ci.yml": "not json"}, {}),
         ({"ci.yml": "{}"}, {}),
         ({"ci.yml": '{"workflow_runs": "x"}'}, {}),
-        ({"ci.yml": '{"workflow_runs": [{"id": "x", "status": "queued"}]}'}, {}),
-        ({"ci.yml": '{"workflow_runs": [{"id": 7, "status": "queued"}]}'}, {7: "FAIL"}),
-        ({"ci.yml": '{"workflow_runs": [{"id": 7, "status": "queued"}]}'}, {7: "not json"}),
-        ({"ci.yml": '{"workflow_runs": [{"id": 7, "status": "queued"}]}'}, {7: "{}"}),
+        ({"ci.yml": _open_runs("x", status="queued")}, {}),
+        ({"ci.yml": _open_runs(7, status="queued")}, {7: "FAIL"}),
+        ({"ci.yml": _open_runs(7, status="queued")}, {7: "not json"}),
+        ({"ci.yml": _open_runs(7, status="queued")}, {7: "{}"}),
         (
-            {"ci.yml": '{"workflow_runs": [{"id": 7, "status": "queued"}]}'},
+            {"ci.yml": _open_runs(7, status="queued")},
             {7: '{"jobs": [{"status": "queued", "labels": "x"}]}'},
+        ),
+        ({"ci.yml": '{"workflow_runs": {}}'}, {}),
+        ({"ci.yml": _open_runs(7, status="queued")}, {7: '{"jobs": {}}'}),
+        (
+            {"ci.yml": _open_runs(7, status="queued")},
+            {7: json.dumps({"jobs": [{"labels": [_SITE_LABEL]}]})},
         ),
     ],
     ids=[
@@ -1401,6 +1414,9 @@ def test_pick_reads_the_runs_of_every_site_workflow_of_the_last_three_hours(
         "jobs-not-json",
         "jobs-empty-object",
         "labels-not-a-list",
+        "runs-an-object",
+        "jobs-an-object",
+        "site-job-without-status",
     ],
 )
 def test_pick_keeps_today_s_pool_when_the_queue_cannot_be_counted(
@@ -1415,6 +1431,35 @@ def test_pick_and_watchdog_name_the_same_site_and_workflows() -> None:
     assert _pick_script_value("site_label") == _script_value("site_label")
     assert _pick_script_value("site_workflows") == _script_value("site_workflows")
     assert _pick_script_value("max_waiting") == "3"
+    assert _pick_script_value("max_open_runs") == "8"
+
+
+def test_pick_stays_on_our_own_runners_when_too_many_runs_are_open(tmp_path: Path) -> None:
+    run_ids = range(11, 20)
+    value, result = _pick_with_queue(
+        tmp_path,
+        {"ci.yml": _open_runs(*run_ids)},
+        {run_id: _site_waiting_jobs(0) for run_id in run_ids},
+    )
+    assert value == ""
+    assert "the second site is not used because 9 pull request runs of ci.yml are open" in (
+        result.stdout
+    )
+    assert not [call for call in _gh_calls(tmp_path) if "/jobs?per_page=100&filter=all" in call]
+
+
+def test_pick_counts_only_the_pull_request_runs_of_ci(tmp_path: Path) -> None:
+    runs = json.dumps(
+        {
+            "workflow_runs": [
+                {"id": i, "status": "queued", "event": "merge_group"} for i in range(11, 20)
+            ]
+            + [{"id": 7, "status": "queued", "event": "pull_request"}]
+        }
+    )
+    value, result = _pick_with_queue(tmp_path, {"ci.yml": runs}, {7: _site_waiting_jobs(1)})
+    assert value == "on"
+    assert "and 1 jobs wait there" in result.stdout
 
 
 def test_pick_step_can_never_break_the_changes_job() -> None:

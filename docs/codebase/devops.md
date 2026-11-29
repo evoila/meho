@@ -2875,7 +2875,10 @@ shards 5-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
   the runs that are not completed of `ci.yml` and `second-site-smoke.yml`,
   created in the last 3 hours, and their jobs: the same reads as the
   watchdog. The job token cannot list the runners of the site (GitHub
-  answers 403), so the jobs are the only way to see the queue.
+  answers 403), so the jobs are the only way to see the queue. Of `ci.yml`
+  it counts only the open pull request runs, and when more than 8 of them
+  are open (`max_open_runs`) it reads no job list and the run stays on
+  today's pool.
 
 Every doubt (an API error, an odd answer, no smoke run, a queue that
 cannot be counted) gives empty, which

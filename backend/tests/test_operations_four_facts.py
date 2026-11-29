@@ -220,6 +220,29 @@ async def test_a_delete_without_an_undo_answer_is_left_out(
     assert left_out[0]["reason"] == "a delete must answer cannot_be_undone with True or False"
 
 
+@pytest.mark.asyncio
+async def test_the_log_line_names_every_reason_an_op_is_left_out(
+    session: AsyncSession, embedding: AsyncMock
+) -> None:
+    op_id = "facts-demo.widget.remove-rights"
+    with capture_logs() as logs:
+        await _register(
+            session,
+            embedding,
+            "typed",
+            op_id,
+            safety_level="safe",
+            requires_approval=False,
+            changes_rights=True,
+            deletes=True,
+        )
+    assert await _stored(session, op_id) is None
+    left_out = [entry for entry in logs if entry["event"] == "operation_left_out"]
+    assert len(left_out) == 1, logs
+    assert "cannot change rights" in left_out[0]["reason"]
+    assert "a delete must answer cannot_be_undone with True or False" in left_out[0]["reason"]
+
+
 def test_the_left_out_error_names_no_risk_level_as_the_cause() -> None:
     error = result_operation_left_out("facts-demo.widget.remove", "facts-demo-1.x", None, 1.0).error
     assert error is not None

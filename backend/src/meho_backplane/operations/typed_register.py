@@ -1179,11 +1179,11 @@ def _left_out_for_misfit(
     multi-step row under it (unless a registrar wrote that key in the same
     start), and a call answers ``operation_left_out``
     (:mod:`meho_backplane.operations._left_out`).
-    One log line names the op, its connector and the reason.
+    One log line names the op, its connector and every reason.
     """
     key = LeftOutOp(product, version, impl_id, op_id, connector_package_of(handler_ref))
-    reason = next((r for check in _MARK_FIT_CHECKS if (r := check(marks)) is not None), None)
-    if reason is None:
+    reasons = [r for check in _MARK_FIT_CHECKS if (r := check(marks)) is not None]
+    if not reasons:
         note_registered_op(key)
         return False
     structlog.get_logger(__name__).error(
@@ -1193,7 +1193,7 @@ def _left_out_for_misfit(
         version=version,
         impl_id=impl_id,
         connector_package=key.owner_package,
-        reason=reason,
+        reason="; ".join(reasons),
     )
     note_left_out_op(key)
     return True

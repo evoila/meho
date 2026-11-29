@@ -1052,6 +1052,44 @@ def test_a_header_error_in_the_answer_does_not_say_the_request_was_not_sent(
     assert has_store_detail(exc)
 
 
+def _header_text_errors() -> list[BaseException]:
+    """Errors whose text names a header but that no check before sending raised."""
+    answer = requests.exceptions.HTTPError(
+        f"400 Client Error: Invalid header value for url: {_ADDR}/v1/secret/data/x"
+    )
+    errors: list[BaseException] = [
+        answer,
+        ValueError(f"Invalid header value {(_HEADER_TOKEN + chr(10)).encode()!r}"),
+    ]
+    try:
+        raise answer
+    except requests.exceptions.HTTPError as raised:
+        errors.append(raised)
+    try:
+        try:
+            raise answer
+        except requests.exceptions.HTTPError as inner:
+            raise RuntimeError(f"the store call failed: {inner}") from inner
+    except RuntimeError as outer:
+        errors.append(outer)
+    return errors
+
+
+@pytest.mark.parametrize("index", range(4))
+def test_a_header_text_alone_does_not_say_the_request_was_not_sent(index: int) -> None:
+    exc = _header_text_errors()[index]
+
+    result = result_connector_error("vault.kv.write", exc, 1.0)
+
+    assert result.extras["exception_message"] == HEADER_ERROR_UNSURE_TEXT
+    assert "not sent" not in json.dumps(result.extras, default=str)
+    _assert_clean(result)
+    reason = preview_failure_reason(exc)
+    assert HEADER_ERROR_UNSURE_TEXT in reason
+    assert "not sent" not in reason
+    assert _HEADER_TOKEN not in reason
+
+
 def test_a_traceback_stays_for_an_error_without_a_header() -> None:
     assert not has_store_detail(KeyError("made-up-key"))
     assert not has_store_detail(TypeError("unsupported operand"))

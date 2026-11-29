@@ -366,8 +366,6 @@ def _quotes_header(exc: BaseException) -> bool:
 
 def _header_error_before_send(exc: BaseException) -> bool:
     """Say whether *exc* is a header error raised before the request was sent."""
-    if _HEADER_TEXT.search(str(exc)):
-        return True
     return any(
         frame.f_code.co_name in _BEFORE_SEND_CALLS
         for frame, _ in traceback.walk_tb(exc.__traceback__)

@@ -37,16 +37,19 @@ it and keeps no list of its own.
 - a user name or password (`userinfo`) or a fragment (`fragment`);
 - an address whose scheme, host or port differ from every source
   (`no_source`), or whose path is not under the path of a matching source
-  on a `/` boundary (`path_outside_source`). MEHO splits the path at each
-  literal `/` first. Then it decodes each part once, and only the
-  characters that need no encoding (letters, digits, `-`, `.`, `_`, `~`).
-  Every other encoded character stays as written. So an encoded slash
-  (`%2F`) stays inside its part: `/isos%2Fa.iso` is not under `/isos`. A
-  part encoded twice stays another name: `/is%256Fs/a.iso` is not under
-  `/isos`;
+  on a `/` boundary (`path_outside_source`). MEHO first writes the path
+  and the source's path prefix the way the HTTP client sends them: each
+  character that must be encoded is encoded, and a character that is
+  already written encoded stays as written. So the first check and every
+  request the transport sends give the same answer. Then MEHO splits both
+  at each literal `/`. It decodes each part once, and only the characters
+  that need no encoding (letters, digits, `-`, `.`, `_`, `~`). Every other
+  encoded character stays as written. So an encoded slash stays inside its
+  part, and a part that is encoded twice stays another name;
 - a path with a `.` or `..` part after full decoding (`path_dots`). A
-  path is decoded until it stops changing, so `%252e` counts as a dot. A
-  part may carry `;` parameters, so `..;x` counts as `..`;
+  path is decoded until it stops changing, so a dot that is encoded more
+  than once still counts as a dot. A part may carry `;` parameters: a dot
+  part followed by parameters still counts as a dot part;
 - a path that cannot be decoded to the end (`path_undecodable`): a `%`
   without two hex digits, bytes that are not UTF-8, or more than eight
   rounds of encoding.

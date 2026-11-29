@@ -323,6 +323,19 @@ def test_the_field_of_a_static_header_login_is_always_hidden() -> None:
     assert [(f.name, f.hidden) for f in way.fields] == [("client_id", True)]
 
 
+def test_the_password_field_of_a_session_login_basic_login_is_always_hidden() -> None:
+    cls = synthesise_profiled_class(
+        product="demo",
+        version="1.0.0",
+        impl_id="demo-rest",
+        profile=_profile_with_auth(
+            {"scheme": "session_login_basic", "secret_fields": ["username", "client_id"]}
+        ),
+    )
+    (way,) = cls.credential_ways or ()
+    assert [(f.name, f.hidden) for f in way.fields] == [("username", False), ("client_id", True)]
+
+
 def test_a_bare_generic_connector_stays_not_declared() -> None:
     from meho_backplane.operations.ingest.connector_registration import GenericRestConnector
 

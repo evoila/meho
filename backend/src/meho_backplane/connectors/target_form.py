@@ -175,6 +175,8 @@ def credential_ways_from_auth(auth: AuthSpec) -> tuple[CredentialWay, ...] | Non
     The fields are ``auth.secret_fields``, in the same order, each name once.
     The way key is the name of the auth scheme. A profiled connector has no
     other way. A ``static_header`` field is the token, so it is always hidden.
+    The second field of ``session_login_basic`` is the password, so it is
+    always hidden too.
     When a name is blank or too long, this logs one warning and gives
     ``None`` ("not declared"), so a saved profile never stops the start.
     """
@@ -187,6 +189,12 @@ def credential_ways_from_auth(auth: AuthSpec) -> tuple[CredentialWay, ...] | Non
         )
         return None
     always_hidden = auth.scheme == "static_header"
+    # session_login_basic reads the password from the second field, whatever its name.
+    password_field = (
+        auth.secret_fields[1]
+        if auth.scheme == "session_login_basic" and len(auth.secret_fields) > 1
+        else None
+    )
     return (
         CredentialWay(
             key=auth.scheme,
@@ -195,7 +203,9 @@ def credential_ways_from_auth(auth: AuthSpec) -> tuple[CredentialWay, ...] | Non
                 CredentialField(
                     name=name,
                     label=name,
-                    hidden=always_hidden or name not in _PLAIN_FIELD_NAMES,
+                    hidden=(
+                        always_hidden or name == password_field or name not in _PLAIN_FIELD_NAMES
+                    ),
                 )
                 for name in names
             ),

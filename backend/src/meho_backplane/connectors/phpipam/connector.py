@@ -134,6 +134,14 @@ class PhpipamConnector(HttpConnector):
             label="Base path",
             help="The sub-path phpIPAM runs under, for example /phpipam.",
         ),
+        TargetField(
+            key="scheme",
+            label="Scheme",
+            help="How MEHO reaches phpIPAM: https or http.",
+            kind="choice",
+            choices=("https", "http"),
+            default="https",
+        ),
     )
     credential_ways = (
         CredentialWay(

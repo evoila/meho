@@ -114,7 +114,7 @@ _EXPECTED: dict[str, tuple[int | None, tuple[str, ...], dict[str, tuple[str, ...
     ),
     "PhpipamConnector": (
         None,
-        ("app_id", "base_path"),
+        ("app_id", "base_path", "scheme"),
         {"app_code": ("token",), "user": ("username", "password")},
         "phpipam.subnet.list",
     ),
@@ -127,7 +127,12 @@ _EXPECTED: dict[str, tuple[int | None, tuple[str, ...], dict[str, tuple[str, ...
         },
         "proxmox.about",
     ),
-    "RabbitMqConnector": (None, (), {"basic": ("username", "password")}, "rabbitmq.overview"),
+    "RabbitMqConnector": (
+        None,
+        ("scheme",),
+        {"basic": ("username", "password")},
+        "rabbitmq.overview",
+    ),
     "VaultConnector": (None, ("vault_role", "vault_mount"), {}, "vault.sys.policy.list"),
     "OpenBaoConnector": (None, ("vault_role", "vault_mount"), {}, None),
 }
@@ -377,3 +382,10 @@ async def test_the_real_start_accepts_every_declaration_and_the_route_returns_th
     (loki_entry,) = loki["classes"]
     assert loki_entry["default_port"] == 3100
     assert loki_entry["test_operation"] == "loki.labels"
+
+    rabbitmq = client.get("/api/v1/connectors/target-form", params={"product": "rabbitmq"}).json()
+    (rabbitmq_entry,) = rabbitmq["classes"]
+    (scheme,) = rabbitmq_entry["target_fields"]
+    assert scheme["key"] == "scheme"
+    assert scheme["choices"] == ["https", "http"]
+    assert scheme["default"] == "https"

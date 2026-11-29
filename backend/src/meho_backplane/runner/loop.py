@@ -358,9 +358,9 @@ def _load_waiting_notices(spool: ResultSpool, state: RunnerState) -> None:
 
     Runs at the start of a tick while no notice waits, so a runner that
     restarted still tells MEHO about batches it set aside before. A file is
-    marked when the last of its notices is saved or dropped, so a file whose
-    notices went out only in part is sent again in full; MEHO writes each
-    notice once.
+    marked when the last of its notices is saved or dropped, so every notice
+    of a file whose notices went out only in part is sent again; MEHO writes
+    each notice once.
     """
     for name, notices in spool.waiting_notices():
         _queue_notices(spool, state, name, notices)

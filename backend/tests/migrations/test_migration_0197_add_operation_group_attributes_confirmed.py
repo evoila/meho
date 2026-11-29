@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Tests for Alembic migration ``0196_add_operation_group_attributes_confirmed``.
+"""Tests for Alembic migration ``0197_add_operation_group_attributes_confirmed``.
 
 The migration adds two nullable columns to ``operation_group``:
 ``attributes_confirmed_by`` and ``attributes_confirmed_at``. The tests check
@@ -26,8 +26,8 @@ from meho_backplane.db.engine import reset_engine_for_testing
 from meho_backplane.db.migrations import alembic_config
 from meho_backplane.settings import get_settings
 
-_REVISION = "0196"
-_DOWN_REVISION = "0195"
+_REVISION = "0197"
+_DOWN_REVISION = "0196"
 _COLUMNS = ("attributes_confirmed_by", "attributes_confirmed_at")
 
 _ROW_INSERT = (
@@ -45,7 +45,7 @@ def _insert(key: str) -> str:
 @pytest.fixture
 def alembic_cfg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[tuple[Config, str]]:
     """Pin env, reset caches, return an Alembic config + sync URL."""
-    db_path = tmp_path / "migration_0196.db"
+    db_path = tmp_path / "migration_0197.db"
     async_url = f"sqlite+aiosqlite:///{db_path}"
     sync_url = f"sqlite:///{db_path}"
     monkeypatch.setenv("DATABASE_URL", async_url)

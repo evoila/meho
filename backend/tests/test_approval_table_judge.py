@@ -341,8 +341,14 @@ def test_a_runs_more_entry_for_another_rule_does_not_cover(
 def test_a_runs_more_entry_that_matches_no_change_is_stale(
     tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    assert _judge(tmp_path, [_answers()], [_answers()], _runs_more_entry()) == 1
-    assert "matches no change (stale)" in capfd.readouterr().out
+    base, head = [_answers()], [_answers("run", "model:safe_runs")]
+    approved = _runs_more_entry() + _runs_more_entry("model:other").removeprefix("approved:\n")
+    assert _judge(tmp_path, base, head, approved) == 1
+    out = capfd.readouterr().out
+    assert "1 change(s), 1 not approved" in out
+    (stale,) = [line for line in out.splitlines() if "matches no change (stale)" in line]
+    assert "model:other" in stale
+    assert "model:safe_runs" not in stale
 
 
 def test_a_runs_more_entry_without_a_rule_is_refused(tmp_path: Path) -> None:
@@ -351,10 +357,15 @@ def test_a_runs_more_entry_without_a_rule_is_refused(tmp_path: Path) -> None:
         _judge(tmp_path, [_answers()], [_answers("run", "model:safe_runs")], approved)
 
 
-def test_a_head_row_that_names_no_rule_cannot_be_approved(tmp_path: Path) -> None:
+def test_a_head_row_that_names_no_rule_cannot_be_approved(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
     head = _answers("run")
     del head["rule"]
     assert _judge(tmp_path, [_answers()], [head], _runs_more_entry()) == 1
+    out = capfd.readouterr().out
+    assert "vault.kv.put (vault-1.x): runs_more for personal_agent by rule None" in out
+    assert "1 change(s)" in out
 
 
 def test_a_caller_that_runs_less_passes(tmp_path: Path) -> None:

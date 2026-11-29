@@ -91,4 +91,4 @@ other caller of the address guard keeps the allowlist as before.
 
 The connector packages that keep their own list today (`datastore_upload_sources`,
 `file_hosts` and `vdt_sources`) move to this helper in a later change, after
-they pin the new kit version. The kit version is 1.6.
+they pin the new kit version. The kit version is 1.11.

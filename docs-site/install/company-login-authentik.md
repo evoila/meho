@@ -160,10 +160,16 @@ Put the authentik client secret into a Kubernetes Secret in MEHO's
 namespace. The chart reads it by name and never prints it.
 
 ```bash
-read -rs CLIENT_SECRET     # paste the authentik client secret; it is not shown
-kubectl create secret generic meho-company-login -n meho \
-  --from-literal=client_secret="$CLIENT_SECRET"
-unset CLIENT_SECRET
+{
+  printf 'Paste the authentik client secret (not shown): '; IFS= read -rs CLIENT_SECRET; echo
+  if [ -n "$CLIENT_SECRET" ]; then
+    printf '%s' "$CLIENT_SECRET" \
+      | kubectl create secret generic meho-company-login -n meho --from-file=client_secret=/dev/stdin
+  else
+    echo 'No secret was typed. Nothing was made.'
+  fi
+  unset CLIENT_SECRET
+}
 ```
 
 If a private CA signs authentik's certificate, also store the CA in a
@@ -267,10 +273,14 @@ group of a removed or changed line.
 
 ### 4. Check that it works
 
-1. **Command line.** Run `meho login https://meho.example.com`. Open the
-   link it prints. Keycloak sends you to authentik. Log in with your
-   password and MFA. Keycloak may ask once "Grant Access to …": click
-   **Yes**. Then run `meho status`. It must show your tenant and role.
+1. **Command line.** Run `meho login https://meho.example.com`. The CLI
+   prints an address and a short code. Open the address on any device
+   with a browser and enter the code. Keycloak sends you to authentik.
+   Log in with your password and MFA. Keycloak may ask once "Grant
+   Access to …": click **Yes**. No browser opens on the machine where
+   the CLI runs, and the browser does not send you back to the CLI: the
+   CLI sees the login by itself. Then run `meho status`. It must show
+   your tenant and role.
 2. **Web console.** Open `https://meho.example.com/ui/`. You land on
    authentik, then on the MEHO dashboard with your name and role.
 3. **Claude Code.** Log in with the MEHO plugin
@@ -373,12 +383,24 @@ ID:
 The authentik issuer ends with a `/`. Keep it. Then run:
 
 ```bash
-REALM=<realm>
-read -rs CLIENT_SECRET     # paste the authentik client secret; it is not shown
-jq --arg s "$CLIENT_SECRET" '.config.clientSecret = $s' company-idp.json \
-  | kcadm.sh create identity-provider/instances -r "$REALM" -f -
-unset CLIENT_SECRET
+{
+  REALM=<realm>
+  printf 'Paste the authentik client secret (not shown): '; IFS= read -rs CLIENT_SECRET; echo
+  if [ -n "$CLIENT_SECRET" ]; then
+    printf '%s' "$CLIENT_SECRET" \
+      | jq --rawfile s /dev/stdin '.config.clientSecret = $s' company-idp.json \
+      | kcadm.sh create identity-provider/instances -r "$REALM" -f -
+  else
+    echo 'No secret was typed. Nothing was made.'
+  fi
+  unset CLIENT_SECRET
+}
+```
 
+`jq` reads the secret on standard input, so it is not an argument of
+`jq`. Then add the group mappers and the login step:
+
+```bash
 for G in MEHO-Readers MEHO-Operators MEHO-Admins; do
   jq -n --arg g "$G" '{name: ("meho-group-" + $g), identityProviderAlias: "company",
       identityProviderMapper: "oidc-advanced-group-idp-mapper",

@@ -67,21 +67,101 @@ is named. It does so also when the dry
 run fails. The list keeps at most 16 KB. It always keeps room for the
 name of every later container: an entry that is too large keeps
 the start of what it runs, and its `cut` field says so.
-The stored request of a `k8s.apply` of a Secret, or of a manifest with a
-secret-looking value, keeps its manifest only in the encrypted one-time
-handoff of the run, as a credential write does. Such a call needs
-`APPROVAL_HANDOFF_ENCRYPTION_KEY`. An object holds a secret-looking value
-(`manifest_holds_credential` in `op_classes.py`) when:
+The card of a `k8s.apply` also has, for a person only, a short summary
+of each object (`object_summary`, built by `ops_write_apply_summary.py`):
+whether it is new or exists already, which other writers own fields of it,
+and its risky fields after the apply, read only from the places that
+Kubernetes defines. MEHO reads the live object only when the login that
+asked has the role Operator or higher. A `k8s.apply` of a login with the
+Reader role is refused before an approval card is made: the code
+`insufficient_role` and the Reader sentence, and nothing is stored. It
+changes no approval rule. When the dry run fails, the card
+of a person still shows the manifest and the subject line, and names the
+document the dry run stopped at. See `approvals.md`. A manifest that
+is not valid YAML or JSON is refused before the wait, with the document
+number, the line and the column, and one fixed phrase for the kind of
+problem (see "`k8s.apply` manifest form" below). So no card is made for it.
+The storage rule of a `k8s.apply` (`manifest_holds_credential` in
+`op_classes.py`) decides when the stored request keeps the manifest only
+in the encrypted one-time handoff of the run, as a credential write does.
+The card hides a command line as the Job previews do, and it also hides
+every command-line value the storage rule counts. So a command-line value
+that makes MEHO keep a request only in the encrypted hand-off never shows
+on the card. For each item of `command` and `args`, the card joins the two
+answers (`_hide_command_line` with `apply_card=True` in
+`ops_write_preview.py`): when they are equal, or only one of them changed
+the item, the card shows that answer; when both changed the item in
+different ways, the card shows the whole item as one hidden mark. The card
+also hides every `env` and `httpHeaders` value, a whole map or list under
+a secret name, and the `kubectl.kubernetes.io/last-applied-configuration`
+annotation.
+The run after approval applies the manifest the caller sent, unchanged.
+The manifest is kept only in the handoff when:
 
-- a key of its `data`, `stringData` or `binaryData` has a secret name (the name rule of
-  `scrub_secret_named_values` in `broadcast/events.py`), in any kind, for
-  example a ConfigMap;
-- an `env` entry at any depth (the object itself, the containers and init
-  containers of a pod template) has a secret name and a value of its own; an entry that
-  reads its value from a Secret (`valueFrom`) does not count;
-- a text at any depth has a secret shape of its own: the rule of
-  `hide_in_text` in `redaction/command_line.py` (a password in a URL, a
-  token with a known vendor prefix).
+- it holds a Secret object, at the top or at any depth, for example as a
+  template: a map with the kind `Secret` and either its own `metadata` or
+  a `data`, `stringData` or `binaryData` field. A reference to a Secret
+  does not count: for example an entry of a ServiceAccount's `secrets`,
+  with an `apiVersion`, a `kind` and a `name`;
+- a key of a `data`, `stringData` or `binaryData` field has a secret name
+  (the name rule of `scrub_secret_named_values` in `broadcast/events.py`),
+  in any kind, for example a ConfigMap;
+- a key with a secret name at any depth holds a text, a number, a yes/no
+  value or a date (`password: x`, `spec.password: 123456` in a custom
+  kind), and so does the `value` of a `{name, value}` pair whose name is
+  a secret name. `automountServiceAccountToken` does not count: the card
+  shows it;
+- an `env` entry at any depth has a value of its own and a name that
+  holds PASS, PWD, SECRET, TOKEN, KEY, CREDENTIAL or AUTH, or that the
+  name rule marks (`PGPASSWORD`, `API_TOKEN`, also `SSH_AUTH_SOCK` and
+  `PASSWORD_MIN_LENGTH`). An entry that reads its value from a Secret
+  (`valueFrom`) does not count. The card hides every `env` value, with
+  any name;
+- the `command` and `args` of a map at any depth, read as one command
+  line, hold one of these values (`hide_command_secrets` with
+  `p_after_programs=True`). Inside one list item the rule reads words that
+  a space or a line continuation separates, and a new line ends a command
+  for it, as in a shell script:
+  - the value after `NAME=` or `--name=` whose name holds one of the
+    words above (`PGPASSWORD=x`, `--auth-mode=rbac`,
+    `KEYCLOAK_URL=...`);
+  - the value of a flag whose name holds one of these words
+    (`--password x`, `--token-ttl 60`, `--secret-name x`,
+    `--passthrough on`): when the flag is the last word of its list item
+    and no new line follows it, the next list item, whatever it starts
+    with and also when YAML reads it as a number; otherwise the next word
+    after the flag in the same list item (also in the item after `sh -c`,
+    `-ec` or `-lc`), when only white space without a new line, or a line
+    continuation, stands between them and that word does not start with
+    a dash;
+  - the argument after `-p` only in a command of a program that takes a
+    password there: `sshpass`, a word that starts with `mysql`,
+    `mariadb` or `mongo`, or the word `login` (the rule of
+    `hide_shell_script` in `redaction/command_line.py`). There a value
+    glued to `-p` (`-pVALUE`) counts too. `mkdir -p /data`, `-p 8080`,
+    `nc -l -p 8080`, `psql -p 5432` and `ssh -p 22` do not count: such a
+    call waits for approval with its params on the row, also without the
+    key. The card still hides the argument after `-p` there, as the Job
+    previews do, so it shows `mkdir -p` and then the hidden mark;
+  - the password of `user:password` after `-u` or `--user`, also glued
+    to `-u` (`curl -uroot:x`);
+- a text at any depth has a secret shape: a password in a URL, a token
+  with a known vendor prefix (`hide_in_text` in
+  `redaction/command_line.py`), or a value the shared redaction hides
+  with its default rules (for example `Authorization: Bearer ...`);
+- MEHO cannot read the manifest: it is not text, it is not valid YAML
+  or JSON, a document has no kind, or it has more than
+  `MAX_CHECKED_OBJECTS` objects.
+
+This needs `APPROVAL_HANDOFF_ENCRYPTION_KEY`. On an install without it,
+MEHO refuses such a `k8s.apply` at once with this text
+(`HANDOFF_KEY_REFUSAL`): "MEHO cannot keep this request: MEHO keeps this
+manifest only in the encrypted hand-off, because it holds a secret value
+or MEHO cannot read it, and the hand-off needs a key. Set
+APPROVAL_HANDOFF_ENCRYPTION_KEY on the MEHO server (in the Helm chart:
+approvalHandoff), then send the call again." Every other `k8s.apply`
+waits for approval with its params on the row, also without the key.
+Other operations keep their own refusal.
 
 The check reads each value of the manifest once, and the names of each
 `data`, `stringData`, `binaryData` and `env` value once, also when YAML aliases name
@@ -167,6 +247,14 @@ count.
 
 Source: `backend/src/meho_backplane/connectors/kubernetes/`.
 
+## Target form declarations
+
+`KubernetesConnector` declares one credential way, `kubeconfig`, with the one
+field `kubeconfig` on several lines. The test read is `k8s.namespace.list`.
+The connector also accepts the vSphere Supervisor user name and password
+pair (see the WCP section); that way is not declared. See
+[connector-target-form.md](connector-target-form.md).
+
 ## Key types
 
 - **`KubernetesConnector`** (`connector.py`) -- `Connector` subclass.
@@ -184,7 +272,8 @@ Source: `backend/src/meho_backplane/connectors/kubernetes/`.
   A Sensor on such a target gets the fit warning that names the range
   (`checks/connector_fit.py`). Caches one
   `kubernetes_asyncio.client.ApiClient` per target, keyed on the
-  target's `(tenant_id, id)` from `target_cache_key` (see
+  target's `(tenant_id, id)` and secret reference from
+  `target_secret_cache_key` (see
   [`kubernetes-connector.md`](kubernetes-connector.md) for why). The
   credential loader is injectable for tests.
 - **Op metadata** (`ops.py`) -- the `KubernetesOp` dataclass plus the
@@ -433,17 +522,32 @@ reach that loader. It:
   `username`/`password`, and inline `client-certificate-data` /
   `client-key-data` / cluster `certificate-authority-data`.
 
-Enforcement sits at the trust boundary — the Vault/GSM read — in **both**
-production loaders (`load_kubernetes_credential`, the default, and the
-legacy-injectable `load_kubeconfig_from_vault`), immediately after
-`parse_kubeconfig_yaml`. `parse_kubeconfig_yaml` itself stays a pure
-parse; the injectable `kubeconfig_loader=` / `credential_loader=` test
-seams build dicts directly and are trusted (never a tenant secret).
+The check runs at two points:
 
-The **WCP SSO path is unaffected**: a Supervisor secret carries
-`username`/`password`, resolves to a `WcpSsoCredential`, and never
-constructs a kubeconfig dict — so `enforce_passive_kubeconfig` is not on
-that path.
+- **At the Vault/GSM read**, in both production loaders
+  (`load_kubernetes_credential`, the default, and the legacy-injectable
+  `load_kubeconfig_from_vault`), right after `parse_kubeconfig_yaml`. A bad
+  secret fails at credential load. `parse_kubeconfig_yaml` itself stays a
+  pure parse.
+- **At every load into the library.** Two helpers in the same module are
+  the only code in `backend/src` that hands a kubeconfig mapping to
+  `kubernetes_asyncio`: `load_passive_kubeconfig(config, configuration)`
+  (wraps `load_kube_config_from_dict`) and `new_passive_api_client(config)`
+  (wraps `new_client_from_config_dict`). Each runs
+  `enforce_passive_kubeconfig` first and loads only the rebuilt mapping.
+  The connector's read client and exec client (static kubeconfig) and the
+  vSphere Supervisor path (`build_wcp_api_configuration`) all use them. So
+  the `kube_config` in a `/wcp/login` answer, which comes from the
+  Supervisor and not from a tenant secret, passes the same check and fails
+  with the same `UnsupportedKubeconfigError`. A normal Supervisor answer
+  holds only a server, a CA (or the skip flag) and a token, so it passes;
+  the mapping MEHO builds when the answer has no `kube_config` passes too.
+
+The guard test `tests/test_k8s_kubeconfig_loader_one_place.py` scans
+`backend/src` and fails when any other code calls or imports a
+`kubernetes_asyncio` kubeconfig loader. Tests that stub the library patch
+`kubernetes_asyncio.config.<loader>`, which the helpers call through the
+module, so the check still runs in those tests.
 
 No executable-provider facility is retained: `exec` is rejected
 unconditionally, with no parameter or elevation re-enabling it. A
@@ -542,7 +646,7 @@ Pod exec is an HTTP `Upgrade` to a websocket carrying the multiplexed
 through its `kubernetes_asyncio.stream.WsApiClient` subclass. The
 connector therefore keeps a **parallel** per-target cache
 (`KubernetesConnector._ws_api_clients`, keyed on the target's
-`(tenant_id, id)` exactly like `_api_clients`), built lazily from the
+`(tenant_id, id)` and secret reference exactly like `_api_clients`), built lazily from the
 same operator-identity kubeconfig via `_get_ws_api_client` and closed
 alongside the read clients in `aclose` (no open sockets left behind).
 
@@ -740,6 +844,92 @@ secret: the approval preview shows all of them. Any other unknown key is
 rejected (`additionalProperties: false`). `k8s.secret.update` keeps the
 labels and annotations of an existing Secret as they are.
 
+**`k8s.apply` manifest form.** One text, with the documents split by
+`---`. Each document is a mapping with a `metadata` mapping, and its
+`apiVersion`, `kind` and `metadata.name` are texts that are not empty.
+Before the call waits for approval, a check (`_apply_park_check` in
+`ops_write_preview.py`) runs `_parse_manifest` (in `_apply_manifest.py`),
+the same function the run uses, on the text only. Any other form is
+refused at once: nothing waits, no approval request is made and nothing
+goes to the cluster. Examples are a JSON array, a YAML list of documents,
+a document without `kind`, `apiVersion` or `metadata.name`, a `metadata`
+that is plain text, a `kind` or `metadata.name` that is not a text, a
+text with no documents, and text that is not valid YAML. A
+`metadata.name` that YAML reads as a number, a date or true or false (for
+example `2026-11-26` or `2024` without quotes) is refused, and the refusal
+says to put the name in quotes. Before the wait, a document is refused
+as a list object when its `apiVersion` is `v1` and its `kind` is `List`,
+or when its top-level `items` field is a list. Any other document passes
+this check to the wait.
+
+A manifest that is not valid YAML or JSON is refused before the wait with
+"document N is not valid YAML or JSON (KIND, line L, column C)". L and C
+are the line and the column where the YAML reader stopped, counted from
+the start of the whole text. KIND is one fixed phrase that MEHO picks by
+the class of the error:
+
+- "a token YAML refuses" (a scanner error, for example a tab before a key);
+- "a structure YAML refuses" (a parser error, for example a flow mapping
+  that is not closed);
+- "an alias or anchor YAML refuses" (a composer error, for example an
+  alias that is not defined);
+- "a tag or value YAML cannot build" (a constructor error, for example an
+  unknown tag);
+- "a value YAML cannot build" (any other error, for example a date that
+  is not in the calendar, or a `!!bool` tag with a text).
+
+An error with no line and column gives "document N is not valid YAML or
+JSON (KIND)". The refusal holds no text of the manifest and no text of the
+YAML reader, and neither does the audit row or a log.
+
+The refusal names the document by its number, counted from 1 (the first
+document is document 1; an empty document between two `---` lines counts
+too). Two refusals name no document: "the text has no documents", and
+"the text has a character that YAML does not allow, for example a control
+character". The second names no document because the YAML reader checks
+the whole text for such a character (for example a vertical tab or a zero
+byte) before it reads document 1. The refusal names the field that is
+wrong, and shows the document's `apiVersion` and `kind` only when each
+has the shape Kubernetes allows: a `kind` that is a DNS-1035 label of
+at most 63 characters (any case), and an `apiVersion` that is a DNS-1035
+version with an optional group that is a DNS-1123 subdomain of at most
+253 characters. Any other value shows as `(not shown)`, in the refusal, the audit row and the logs. The refusal
+shows no YAML error text and no other value of the manifest. It is at
+most 256 characters. When it would be longer, the line and the column
+are left out first, then a long `apiVersion` or `kind` gives way to
+`(not shown)`, so the sentence about the form is never cut.
+`preview_operation` gives the same refusal. The run's own parse error
+uses the same numbers. When the cluster refuses one document of the text,
+the documents before it stay applied.
+
+All documents of one `k8s.apply` manifest text together are at most
+3145728 characters (3 MiB, the default request size limit of the
+Kubernetes API server) as JSON, with their YAML aliases and merge keys
+written out. MEHO measures each document from its YAML structure before
+YAML builds it (`_written_out_size` in `_apply_manifest.py`) and adds up
+the sizes of the documents. Each part counts at least its length in the
+JSON that the cluster client writes: a list or a mapping its two brackets
+and the separator before each entry after the first, a key its own length
+and the separator after it, a text its quotes and escapes, and null, a
+yes/no value or a number its JSON text. A part that aliases name many
+times is measured once and counted each time it is named. So the check
+costs about as much as reading the text, also for a small text that
+writes out very large. A text over the limit is refused with "document N
+takes the manifest over 3145728 characters when its YAML aliases are
+written out", where N is the document at which the sum goes over the
+limit. A document with a list tagged other than `!!seq` or a mapping
+tagged other than `!!map` is refused with "document N has a list or a
+mapping with a tag other than !!seq or !!map". The check runs as the params check of `k8s.apply`
+(`_apply_size_check` in
+`ops_write_preview.py`): on every call and every preview, before the
+policy gate, with `invalid_params`. So nothing waits, nothing is stored
+and nothing goes to the cluster. `_parse_manifest` runs the same check
+on each document before it builds it. It also keeps the documents of the
+last text it parsed in the running task, so the preview, the check before
+the wait and the approval card parse one manifest once. These callers only
+read the documents. The run (`k8s_apply`) parses the text again and gets
+its own documents.
+
 **`k8s.apply` dry-run preview.** The op supports `dry_run="server"` (maps
 to the API's `?dryRun=All`) so the would-be object is returned without
 mutating -- the diff-preview an agent or reviewer runs before the real
@@ -757,12 +947,15 @@ last-applied annotation. All of this is done at any depth: a Secret nested
 in a custom resource and a pod template's copy of the annotation are hidden
 too. Hiding a value in an `env` or `httpHeaders` entry does not stop the
 walk: the entry's other fields are checked as well. Then the shared
-params redaction of the generic echo runs over the documents. The size
-limit comes last, after all redaction, because a redaction marker can be
-longer than the value it replaces: the echo keeps at most 16 KB in total
-as stored, counting every entry. A document that does not fit whole
-keeps only its identity; when not even that fits, one closing entry
-counts the documents left out.
+params redaction of the generic echo runs over the documents. It also
+reads each `key: value` pair of a map entry with a text value as one
+text, the way it reads that line in the manifest text, so a shape known
+by the key and the value together (`Authorization: Basic ...`) is hidden.
+The size limit comes last, after all redaction, because a redaction
+marker can be longer than the value it replaces: the echo keeps at most
+16 KB in total as stored, counting every entry. A document that does not
+fit whole keeps only its identity; when not even that fits, one closing
+entry counts the documents left out.
 
 **`k8s.apply` and `force_conflicts`.** Kubernetes records which tool owns
 each field of an object. `k8s.apply` applies under the owner `meho`. When

@@ -103,10 +103,12 @@ from meho_backplane.auth.approval_sign_in import (
 from meho_backplane.auth.approval_sign_in_flow import sign_in_level_in_force
 from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.auth.rbac import (
+    HUMAN_ONLY_REST_REMEDIATION,
+    ensure_human_principal,
     require_approvals_access,
     require_fresh_approval_sign_in,
-    require_human_principal,
 )
+from meho_backplane.auth.role_refusal import RoleRefusedError
 from meho_backplane.connectors.linux.script_preview import ScriptPageOutOfRangeError
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
@@ -115,6 +117,7 @@ from meho_backplane.operations._preview import (
     proposed_effect_for_agent,
     without_internal_effect_keys,
     without_person_only_effect_keys,
+    without_switched_object_field,
 )
 from meho_backplane.operations.approval_context import (
     ReviewerContext,
@@ -149,6 +152,7 @@ from meho_backplane.operations.approval_queue import (
     DelegatedDecisionForbiddenError,
     DelegatedReasonInvalidError,
     Delegation,
+    NonHumanApprovalError,
     ParamsMismatchError,
     PreviewBindingMissingError,
     ResultAccessForbiddenError,
@@ -173,6 +177,8 @@ from meho_backplane.operations.approval_rerun import (
     RerunNeedsNewApprovalError,
     RerunNotAllowedError,
     RerunParamsRequiredError,
+    RerunRightsRefusedError,
+    RerunRoleTooLowError,
     rerun_failed_request,
 )
 from meho_backplane.operations.approval_rights import ApproveRight, approve_right
@@ -186,6 +192,8 @@ from meho_backplane.operations.approved_reveal import is_secret_reveal, is_write
 from meho_backplane.operations.grant_approval import is_rights_change
 from meho_backplane.operations.operation_run_service import get_operation_run_service
 from meho_backplane.operations.people_behind import entries_of, people_behind_line
+from meho_backplane.operations.platform_admin_card import card_for_reader
+from meho_backplane.operations.role_floors import READER_CHANGE_CODE, reader_change_refusal
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_OUTCOME, envelope_is_uncertain
 from meho_backplane.policy.routing_floor import current_install_floor, load_install_floor
 from meho_backplane.settings import get_settings
@@ -212,6 +220,16 @@ router = APIRouter(prefix="/api/v1/approvals", tags=["approvals"])
 #: :func:`~meho_backplane.auth.rbac.require_approvals_access`.
 _require_approvals_access = Depends(require_approvals_access)
 
+
+def _require_human_approver(operator: Operator = Depends(verify_jwt_and_bind)) -> Operator:
+    """Refuse a machine login on a decision route; the answer names the fixed rule."""
+    ensure_human_principal(
+        operator,
+        remediation=f"{HUMAN_ONLY_REST_REMEDIATION} Rule: {NonHumanApprovalError.rule}.",
+    )
+    return operator
+
+
 #: Human-only governance gate. Rejects a non-human
 #: ``principal_kind`` (agent / service / runner) before the endpoint runs —
 #: the REST half of :mod:`meho_backplane.mcp.human_only`'s policy, so the
@@ -219,7 +237,7 @@ _require_approvals_access = Depends(require_approvals_access)
 #: every transport. Attached only to the decision routes; the read routes
 #: (list / show / result) keep ``require_approvals_access`` alone so a
 #: service principal's approval bridge can still list the queue.
-_require_human = Depends(require_human_principal)
+_require_human = Depends(_require_human_approver)
 
 #: Approve-only proof that a person is present (#3979, #5515): the token must
 #: come from a fresh approval sign-in, else ``401`` with the RFC 9470
@@ -667,6 +685,11 @@ class RejectResponseBody(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _reads_whole_card(operator: Operator) -> bool:
+    """Whether *operator* is a person, who reads the card as stored."""
+    return is_human_principal(operator) and not is_agent_caller(operator)
+
+
 def _reviewer_context_view(ctx: ReviewerContext) -> ReviewerContextView:
     """Project the shared resolver's dataclass onto the REST view (#3353).
 
@@ -768,9 +791,20 @@ def _proposed_effect_for(operator: Operator, row: ApprovalRequest) -> dict[str, 
     of ``k8s.apply`` stay out. Every other card
     is the stored one, without the person-only keys for a caller that is not
     a person (:func:`without_person_only_effect_keys`). No caller reads the
-    internal keys (:func:`without_internal_effect_keys`).
+    internal keys (:func:`without_internal_effect_keys`). The view of the op
+    and the parts that only a platform admin reads shape the card for its
+    reader in one step
+    (:func:`~meho_backplane.operations.platform_admin_card.card_for_reader`).
     """
-    if is_human_principal(operator) and not is_agent_caller(operator):
+    effect = _effect_for_kind(operator, row)
+    whole = _reads_whole_card(operator)
+    shown: dict[str, Any] = card_for_reader(row.op_id, effect, reader=operator, whole=whole)
+    return shown
+
+
+def _effect_for_kind(operator: Operator, row: ApprovalRequest) -> dict[str, Any]:
+    """The ``proposed_effect`` of *row* for the kind of login *operator* is."""
+    if _reads_whole_card(operator):
         return without_internal_effect_keys(row.proposed_effect)
     if row.op_id not in _PERSON_ONLY_REST_CARD_OPS:
         return without_person_only_effect_keys(row.proposed_effect)
@@ -1178,6 +1212,9 @@ async def get_approval_request(
         # subject / lineage for ``meho approvals show``. Fail-open: the
         # resolver never raises, so a resolution miss just omits the block.
         reviewer_context = _reviewer_context_view(await resolve_reviewer_context(session, row))
+        if not _reads_whole_card(operator):
+            shown = without_switched_object_field(row.op_id, reviewer_context.blast_radius)
+            reviewer_context = reviewer_context.model_copy(update={"blast_radius": shown})
         delegation = await get_decision_delegation(session, row)
         floor = await load_install_floor(session)
     return _view(
@@ -1419,7 +1456,7 @@ async def approve_approval_request(
     on a background task and the route returns HTTP 202 + a durable run
     handle (``{"run_id", "status": "pending", "async": true}``) instead of
     blocking for the resumed op's full duration. The resume runs through the
-    same exactly-one-resumer claim + policy bypass + audit path the inline
+    same exactly-one-resumer claim + approved-run checks + audit path the inline
     resume uses. Default (``async`` absent / false) is byte-identical to the
     pre-#3079 inline resume below.
 
@@ -1746,13 +1783,21 @@ async def rerun_approval_request(
     changed: same params, same target, same preview, same work reference
     (the ``Meho-Work-Ref`` header), the ``expires_at`` deadline has not
     passed, and MEHO was not updated since the request was made. Otherwise
-    the re-run is refused and the requester asks again. Each re-run, and each
-    refused re-run, writes an ``approval.rerun`` audit row.
+    the re-run is refused and the requester asks again. The re-run checks
+    what the first run checks (the grants of an agent that asked, a revoked
+    agent login, a blocked login and the risk level), and also the caller's
+    role and grants from the caller's token now, as for a new call: it
+    needs the ``operator`` role. A refused request stays approved and can
+    run again later. Each re-run, and each refused re-run, writes an
+    ``approval.rerun`` audit row.
 
     HTTP status codes:
 
     * 200 — the request ran again. ``dispatch_status`` is the run's status.
-    * 403 — the caller did not make the request.
+    * 403 — the caller did not make the request, the caller's role is too
+      low (``insufficient_role``; a Reader also gets the plain sentence in
+      ``message``), or a new call of the caller made now
+      would be refused (``approval_rerun_refused``).
     * 404 — request not found (or belongs to another tenant).
     * 409 — the last run did not fail, another re-run is running, or
       something changed and a new approval is needed.
@@ -1786,6 +1831,19 @@ async def rerun_approval_request(
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
             detail=f"approval_rerun_needs_new_approval: {exc}",
+        ) from exc
+    except RerunRoleTooLowError as exc:
+        sentence = reader_change_refusal(operator.tenant_role, is_change=True)
+        if sentence is not None:
+            raise RoleRefusedError(READER_CHANGE_CODE, sentence) from exc
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail="insufficient_role",
+        ) from exc
+    except RerunRightsRefusedError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail=f"approval_rerun_refused: {exc}",
         ) from exc
     except RerunParamsRequiredError as exc:
         raise HTTPException(
@@ -2015,8 +2073,9 @@ async def decide_approval_request(
     )
 
     # Every approval drives the execute (#1503, #2293): stored params
-    # re-hydrate the dispatch; the committed approval is the authorization
-    # (``_approved=True``). The exactly-one-resumer claim inside
+    # re-hydrate the dispatch; the approval is not asked for again
+    # (``_approved=True``), and the run checks again what can change. The
+    # exactly-one-resumer claim inside
     # resume_dispatch_after_approval arbitrates against the in-process
     # agent waiter for a run-bound request — this path executes only when
     # the claim is free (waiter gone), else it no-ops already_resumed —

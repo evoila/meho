@@ -706,6 +706,14 @@ dict / list) is skipped with a warning — copying an unbounded vendor
 object inline would defeat the reduction the hint rides on. `None`
 values are preserved (shape stability across poll states).
 
+A connector can also name fields that every summary of its product keeps
+whole, for a list, a document and an answer over the admission limit
+(`operations/required_fields.py`). The dispatcher passes the names to the
+reducer under `required_fields`. They are not in `llm_instructions`, so the
+operation detail does not show them and an admin's edit does not remove
+them. Keycloak uses it for `managed_realm` while `KEYCLOAK_ANSWER_REALM` is
+on.
+
 Since #3633 the hint is no longer the only way. Without a hint, a
 non-credential op keeps its scalar siblings by default (bounded to 32
 keys and 1 KB of JSON text in total, and no single value over 512 bytes;
@@ -722,7 +730,8 @@ the default copy, outside that budget, but inside the 4,096-byte limit
 of the whole inline summary (#5139, next sections): a hinted value that
 would push the summary over moves out like any other, is counted under
 `omitted_scalar_count`, and is stored with the rows. Credential-class ops
-(`credential_read` / `credential_mint` / `credential_write`) get no
+(`credential_read` / `credential_mint` / `credential_write` /
+`credential_use`) get no
 default copy: for them the hint is still the only path, so a secret-shaped
 scalar is never copied by accident. The registry sweep in
 `tests/test_operations_jsonflux_conformance.py` fails the build when a

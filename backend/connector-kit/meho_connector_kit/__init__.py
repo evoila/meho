@@ -24,6 +24,7 @@ from collections.abc import Mapping
 from typing import Any, Protocol
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.principal_block import PrincipalBlockedStepError, check_before_send
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.cache_key import TenantScopedTargetLike
 from meho_backplane.connectors._shared.cache_key import target_cache_key as _target_cache_key
@@ -59,6 +60,7 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
 from meho_backplane.op_classes import declare_root_shell
 from meho_backplane.operations._preview import (
     PermissionPreflight,
@@ -151,6 +153,8 @@ __all__ = [
     "ConnectorAuthError",
     "ConnectorOwnMessage",
     "ConnectorUpstreamError",
+    "CredentialField",
+    "CredentialWay",
     "CredentialsReadError",
     "EmbeddingService",
     "FileSource",
@@ -162,11 +166,14 @@ __all__ = [
     "PermissionPreflight",
     "PreviewBuilder",
     "PreviewContext",
+    "PrincipalBlockedStepError",
     "ProbeResult",
     "RetiredOp",
     "Target",
+    "TargetField",
     "VaultClientError",
     "VaultCredentialsReadError",
+    "check_before_send",
     "compute_audit_digest_hash",
     "declare_root_shell",
     "file_source_transport",
@@ -200,8 +207,11 @@ _PROMISED_PARTS: dict[str, tuple[str, ...]] = {
         "_get_json",
         "_post_json",
     ),
+    "CredentialField": ("name", "label", "help", "required", "hidden", "multiline"),
+    "CredentialWay": ("key", "label", "fields"),
     "PreviewContext": ("target", "operator", "params", "connector_instance", "connector_id"),
     "Target": ("name", "host", "extras", "auth_model", "verify_tls", "secret_ref"),
+    "TargetField": ("key", "label", "help", "required", "kind", "choices", "default"),
 }
 
 #: Old kit names: name -> what to use instead. An old name stays for one kit

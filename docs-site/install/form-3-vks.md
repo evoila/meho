@@ -319,8 +319,19 @@ certificate.
 certificates): cert-manager keeps the certificate in a Secret in the
 namespace `meho` and renews it there. Ask your cluster admin for the
 name of that Secret. Put that name in `ingress.tls.secretName` in your
-`values.yaml` (Step 3.2). Skip the rest of this step: make no files and
-no Secret. A copy of the Secret would not get the renewed certificate.
+`values.yaml` (Step 3.2). Make no files and no Secret: skip the file
+steps below. A copy of the Secret would not get the renewed certificate.
+If cert-manager gets the certificate from an internal certificate
+authority, every laptop must trust that authority: see
+[Tools for your laptop](laptop-tools.md#step-1-trust-the-sites-own-certificate-authority).
+
+If cert-manager has no certificate for your MEHO name, ask your cluster
+admin which issuer to use. Add its annotation to `ingress.annotations`
+in your `values.yaml`, for example
+`cert-manager.io/cluster-issuer: <the issuer>`, and keep the name in
+`ingress.tls.secretName`. When Step 4 makes the Ingress, cert-manager
+makes that Secret. See
+[The certificate on the ingress](tls-ingress.md#the-certificate-on-the-ingress).
 
 **Without cert-manager**, get them from your certificate team. Ask for:
 

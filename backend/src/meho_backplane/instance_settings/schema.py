@@ -315,8 +315,13 @@ _BUILD_ERRORS: Final[tuple[type[Exception], ...]] = (
 )
 
 
-def unbuilt_value_mistake(line: int, yaml_type: str) -> str:
-    """The sentence for a tagged value YAML cannot build; it never repeats the value."""
+def unbuilt_value_mistake(line: int, yaml_type: str | None) -> str:
+    """The sentence for a value YAML cannot build; it never repeats the value.
+
+    *yaml_type* is the tag the file wrote on the value, ``None`` without one.
+    """
+    if yaml_type is None:
+        return f"Line {line}: the value cannot be read; fix the value or put it in quotes."
     return (
         f"Line {line}: the value cannot be read as `!!{yaml_type}`; fix the value or drop the tag."
     )
@@ -334,20 +339,36 @@ class _DuplicateKeyLoader(yaml.SafeLoader):  # type: ignore[misc]  # yaml has no
         self.duplicates: list[tuple[str, int]] = []
         self.unreadable: list[int] = []
         self.refused: list[tuple[int, str]] = []
-        self.unbuilt: list[tuple[int, str]] = []
+        self.unbuilt: list[tuple[int, str | None]] = []
+        self.tagged: set[yaml.Node] = set()
 
     def construct_object(self, node: yaml.Node, deep: bool = False) -> Any:
-        # A tagged value PyYAML cannot build (``!!bool maybe``, ``!!int abc``)
-        # raises a plain Python error from inside the library. Record the line
-        # and the tag and build nothing; the caller refuses the file.
+        # A value PyYAML cannot build (``!!bool maybe``, ``!!int abc``, an
+        # untagged ``0b_``) raises a plain Python error from inside the
+        # library; a known tag on the wrong kind of value (``!!bool [true]``)
+        # raises a ConstructorError for that node. Record the line, and the
+        # tag when the file wrote one, and build nothing; the caller refuses
+        # the file.
         old_deep: bool = self.deep_construct  # type: ignore[has-type]  # yaml has no stubs here
         try:
             return super().construct_object(node, deep=deep)
         except _BUILD_ERRORS:
-            self.recursive_objects.pop(node, None)
-            self.deep_construct = old_deep
-            self.unbuilt.append((node.start_mark.line + 1, node.tag.rsplit(":", 1)[-1]))
-            return None
+            pass
+        except yaml.constructor.ConstructorError as exc:
+            # Only the innermost node the error came from, and only a known
+            # tag the file wrote; anything else stays a YAML syntax mistake.
+            if not hasattr(exc, "meho_node"):
+                exc.meho_node = node
+            if exc.meho_node is not node or not self._known_tag_written(node):
+                raise
+        self.recursive_objects.pop(node, None)
+        self.deep_construct = old_deep
+        written = node.tag.rsplit(":", 1)[-1] if node in self.tagged else None
+        self.unbuilt.append((node.start_mark.line + 1, written))
+        return None
+
+    def _known_tag_written(self, node: yaml.Node) -> bool:
+        return node in self.tagged and node.tag in self.yaml_constructors
 
     def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node:
         # Refuse anchors (``&name``) and aliases (``*name``) before any node is
@@ -355,7 +376,10 @@ class _DuplicateKeyLoader(yaml.SafeLoader):  # type: ignore[misc]  # yaml has no
         event = self.peek_event()
         if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
             raise _AnchorRefusedError(problem_mark=event.start_mark)
-        return super().compose_node(parent, index)
+        node: yaml.Node = super().compose_node(parent, index)
+        if getattr(event, "tag", None) not in (None, "!"):
+            self.tagged.add(node)
+        return node
 
 
 class _AnchorRefusedError(yaml.composer.ComposerError):  # type: ignore[misc]  # yaml has no stubs here
@@ -366,7 +390,10 @@ def _construct_mapping_checked(loader: _DuplicateKeyLoader, node: yaml.MappingNo
     loader.flatten_mapping(node)
     seen: set[Any] = set()
     for key_node, _value_node in node.value:
+        unbuilt_before = len(loader.unbuilt)
         key = loader.construct_object(key_node, deep=True)
+        if len(loader.unbuilt) > unbuilt_before:
+            continue  # a key YAML cannot build is its own mistake, never a repeat
         try:
             repeated = key in seen
             seen.add(key)

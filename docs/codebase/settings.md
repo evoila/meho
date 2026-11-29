@@ -317,12 +317,16 @@ them at once.
   built: each would hide its contents from the secret check and reach JSON
   as readable text. Nothing else is checked, as with a secret.
 - A tagged value YAML cannot build (`!!bool maybe`, `!!timestamp abc`,
-  `!!int abc`) is a mistake with its line: "Line N: the value cannot be read
-  as `!!bool`; fix the value or drop the tag." The loader
-  (`_DuplicateKeyLoader.construct_object`) catches the plain Python errors
-  PyYAML's constructors raise for any tag, builds nothing and never shows
-  the value. Nothing else is checked, as with a refused type. The policy
-  file uses the same loader and the same sentence.
+  `!!int abc`, or a known tag on the wrong kind of value such as
+  `!!bool [true]`) is a mistake with its line: "Line N: the value cannot be
+  read as `!!bool`; fix the value or drop the tag." A value with no tag that
+  YAML takes for a number and cannot build (`0b_`, a number with thousands
+  of digits) gets "Line N: the value cannot be read; fix the value or put it
+  in quotes." The loader (`_DuplicateKeyLoader.construct_object`) catches
+  these errors, builds nothing and never shows the value. A key that cannot
+  be built is only this mistake, never a repeated key. Nothing else is
+  checked, as with a refused type. The policy file uses the same loader and
+  the same sentences.
 - Stored data is checked too. When a tenant the file names already has a
   secret-shaped value stored (a target's `extras.password`, a JWT in
   `notes`, ...), the preview and the import stop with that path

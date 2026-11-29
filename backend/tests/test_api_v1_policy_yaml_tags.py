@@ -133,6 +133,10 @@ async def _assert_refused(answers: list[Any], expected: list[str], hidden: str |
     assert await _stored() == []
 
 
+_LONG = "9" * 5000
+_UNTAGGED = "the value cannot be read; fix the value or put it in quotes."
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("merge", "line"),
@@ -159,3 +163,103 @@ async def test_a_tagged_merge_value_that_brings_in_risk_levels_is_a_mistake(
     else:
         expected = [not_read_mistake("risk_levels")]
     await _assert_refused(_ask(client, content), expected, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "line", "hidden"),
+    [
+        ("policy: v1\ndescription: 0b_\n", 2, "0b_"),
+        ("policy: v1\ndescription: 0x_\n", 2, "0x_"),
+        ("policy: v1\ndescription: -0b_\n", 2, "0b_"),
+        (f"policy: v1\ndescription: {_LONG}\n", 2, _LONG[:20]),
+        (_FILES["item"][0].format(value="0b_"), 5, "0b_"),
+        (_FILES["item"][0].format(value=_LONG), 5, _LONG[:20]),
+        (
+            "policy: v1\nclassifications:\n- match: {connector: inslim}\n"
+            "  category: compute\n  labels:\n  - a\n  - 0b_\n",
+            7,
+            "0b_",
+        ),
+        (
+            "policy: v1\nclassifications:\n- match: {connector: inslim}\n"
+            f"  category: compute\n  labels:\n  - a\n  - {_LONG}\n",
+            7,
+            _LONG[:20],
+        ),
+        ("policy: v1\n0b_: x\n", 2, "0b_"),
+        ("policy: v1\nrisk_levels:\n- rule: x\n  reason: 0b_\n", 4, "0b_"),
+        (f"policy: v1\nrisk_levels:\n- rule: x\n  reason: {_LONG}\n", 4, _LONG[:20]),
+        ("policy: v1\n<<: {description: 0b_}\n", 2, "0b_"),
+        (f"policy: v1\n<<: {{description: {_LONG}}}\n", 2, _LONG[:20]),
+        ("policy: v1\n._: x\n0b_: y\n", 3, "0b_"),
+    ],
+    ids=[
+        "binary",
+        "hex",
+        "negative-binary",
+        "long-number",
+        "item",
+        "item-long",
+        "block-list",
+        "block-list-long",
+        "key",
+        "risk-levels",
+        "risk-levels-long",
+        "merge",
+        "merge-long",
+        "two-keys",
+    ],
+)
+async def test_an_untagged_value_yaml_cannot_build_names_no_tag(
+    client: TestClient, embedding: AsyncMock, switch: str, content: str, line: int, hidden: str
+) -> None:
+    await h.setup_ops(embedding)
+    expected = [f"Line {line}: {_UNTAGGED}"]
+    await _assert_refused(_ask(client, content), expected, hidden)
+
+
+def _tagged(line: int, yaml_type: str) -> str:
+    return (
+        f"Line {line}: the value cannot be read as `!!{yaml_type}`; fix the value or drop the tag."
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("policy: v1\n!!bool maybe: x\n!!bool nope: y\n", [_tagged(2, "bool"), _tagged(3, "bool")]),
+        ("policy: v1\n!!bool maybe: x\n~: y\n", [_tagged(2, "bool")]),
+        (
+            "policy: v1\nclassifications:\n- match: {connector: inslim}\n"
+            "  category: compute\n  labels: [a]\n  !!int abc: 1\n  !!int def: 2\n",
+            [_tagged(6, "int"), _tagged(7, "int")],
+        ),
+        ("policy: v1\n!!bool maybe: x\n", [_tagged(2, "bool")]),
+        (
+            "policy: v1\n!!bool maybe: x\ndescription: a\ndescription: b\n",
+            ["Line 4: the key `description` appears twice in the same block.", _tagged(2, "bool")],
+        ),
+    ],
+    ids=["two-bad-keys", "bad-key-and-null-key", "two-bad-keys-in-an-item", "one", "real-repeat"],
+)
+async def test_a_key_yaml_cannot_build_is_never_a_repeated_key(
+    client: TestClient, embedding: AsyncMock, switch: str, content: str, expected: list[str]
+) -> None:
+    await h.setup_ops(embedding)
+    await _assert_refused(_ask(client, content), expected, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("value", "yaml_type"),
+    [("!!bool [true]", "bool"), ("!!str {a: 1}", "str"), ("!!seq abc", "seq")],
+    ids=["bool-on-a-list", "str-on-a-mapping", "seq-on-text"],
+)
+async def test_a_known_tag_on_the_wrong_kind_of_value_names_the_tag(
+    client: TestClient, embedding: AsyncMock, switch: str, value: str, yaml_type: str
+) -> None:
+    await h.setup_ops(embedding)
+    content = f"policy: v1\ndescription: {value}\n"
+    await _assert_refused(_ask(client, content), [_tagged(2, yaml_type)], None)

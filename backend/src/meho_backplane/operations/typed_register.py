@@ -448,9 +448,10 @@ async def run_typed_op_registrars(
     own module path in the registrar identity, which points at the
     failing op directly.
 
-    One exception: an operation whose mark does not fit its risk level
-    (for example ``hard_to_undo`` on a ``safe`` op) does not fail its
-    registrar. Registration leaves that one op out with one
+    One exception: an operation with a mark in its code that is not allowed
+    does not fail its registrar: a mark that does not fit its risk level
+    (for example ``hard_to_undo`` on a ``safe`` op), or a delete with no
+    ``cannot_be_undone`` answer. Registration leaves that one op out with one
     ``operation_left_out`` log line, writes and deletes nothing for it,
     and the start goes on (:data:`_MARK_FIT_CHECKS`). Every other check of
     the op still runs and still stops the start.

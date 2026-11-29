@@ -240,8 +240,9 @@ The inputs of `register_typed_operation`:
     call can delete, stop or overwrite something, and no later call of
     your connector brings it back. Leave it out (`None`) otherwise. MEHO
     refuses any other word.
-    MEHO leaves an operation whose mark does not fit its risk level out at
-    registration, and the log line names it. Every other operation
+    MEHO leaves an operation out at registration when a mark in its code
+    is not allowed: a mark that does not fit its risk level, or a delete
+    with no `cannot_be_undone` answer. The log line names it. Every other operation
     registers, and the start goes on. For example, an operation with
     `hard_to_undo` on a `safe` level is left out: look for the log line
     `operation_left_out`. MEHO writes and deletes no row for it, and a

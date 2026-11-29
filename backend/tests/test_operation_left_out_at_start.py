@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""An operation whose mark does not fit its risk level is left out, and the start goes on.
+"""An operation with a mark in its code that is not allowed is left out; the start goes on.
+
+A mark is not allowed when it does not fit the risk level (for example
+``hard_to_undo`` on a ``safe`` level), or when a delete has no
+``cannot_be_undone`` answer.
 
 The tests run the real start (:func:`run_typed_op_registrars`) with every
 built-in registrar plus a stand-in connector package, with the connector

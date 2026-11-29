@@ -426,8 +426,9 @@ rule. This holds at every risk level above `safe`, also `destructive`. A
 create of a group or role counts, also when the new group is still empty.
 A create, enable or disable of a login counts too.
 
-- MEHO leaves an operation whose mark does not fit its risk level out at
-  registration, and the log line names it. Every other operation
+- MEHO leaves an operation out at registration when a mark in its code is
+  not allowed: a mark that does not fit its risk level, or a delete with no
+  `cannot_be_undone` answer. The log line names it. Every other operation
   registers, and the start goes on. The first such mark is
   `hard_to_undo` on a `safe` operation.
 - MEHO leaves an operation that sets `changes_rights` at the risk level

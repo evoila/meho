@@ -716,5 +716,11 @@ OPENVPN_RULE_OPS: tuple[PfSenseOp, ...] = (
                 "``ridentifier``. Check the rules with ``pfsense.firewall.rules``."
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

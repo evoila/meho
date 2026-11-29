@@ -4402,6 +4402,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>In MEHO's own login realm, in <code>master</code> and in the target's admin realm, only a platform admin approves a change of rights. The note on a waiting change of rights counts the platform admins on their own. The note shows when MEHO finds no platform admin in the tenant other than the person who asked, also when the tenant has other admins. Its last sentence is "MEHO found no other platform admin in this tenant." For a change that can change the approval sign-in, and for a change that sets the password of the asker's own login, the note leaves out the sentence "You can approve it yourself only if you are a platform admin and asked for it in the web console." Who may approve does not change.</td>
+<td>When the note shows on a waiting change of rights, add a platform admin other than the person who asks in Keycloak (in <code>MEHO-Platform-Admins</code>). A script that reads the text of the note reads the new text. No schema action.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td><strong>Action needed.</strong> <code>rke2.etcd-snapshot.save</code> is risk level <code>caution</code> and waits for a person to approve each call: from the web console, a person's token, an agent login and a hosted agent run. The snapshot runs as root and writes a file with all cluster data, Secrets too, on the server node. A standing grant of a service login still covers it. A run approval does not cover it.</td>
 <td>Tell the teams whose agents or runbooks save RKE2 snapshots that each call now waits for a person. Plan for a person to approve each call in the console or the CLI. A scheduled snapshot job of a service login needs a standing grant for <code>rke2.etcd-snapshot.save</code> (<code>meho service-principals grants list</code>). No schema action.</td>
 </tr>

@@ -349,9 +349,9 @@ FEATURE_OPS: tuple[WinsrvOp, ...] = (
         requires_approval=True,
         effect="change",
         deletes=True,
-        cannot_be_undone=False,
+        cannot_be_undone=True,
         runs_caller_code=False,
-        turns_off_safeguard=False,
+        turns_off_safeguard=True,
         interrupts_service=True,
         llm_instructions={
             "when_to_use": (

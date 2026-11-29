@@ -16,7 +16,8 @@ check, so the rules are the same everywhere.
 * a user name, a password or a fragment in the address;
 * an address whose scheme, host and port do not match a source, or whose
   path is not under the source's path prefix on a ``/`` boundary. The
-  path is split at each literal ``/``, and each part is decoded once, and
+  path and the prefix are compared the way the HTTP client sends them.
+  Each is split at each literal ``/``, and each part is decoded once, and
   only the characters that need no encoding;
 * a path with a ``.`` or ``..`` part after it is fully decoded (a part may
   carry ``;`` parameters, and may be encoded more than once), and a path
@@ -289,29 +290,42 @@ def _unreserved_decoded(part: str) -> str:
     """Decode *part* once, and only the characters that need no encoding.
 
     Letters, digits, ``-``, ``.``, ``_`` and ``~`` are decoded. Every other
-    encoded character stays as written, and so does a ``%`` that the
-    decoded text holds: ``is%256Fs`` stays ``is%256Fs``.
+    encoded character stays as written. A ``%`` that the decoded text holds
+    stays a ``%``: it is not decoded a second time.
     """
     return _ESCAPE.sub(
         lambda m: chr(int(m[1], 16)) if chr(int(m[1], 16)) in _UNRESERVED else m[0], part
     )
 
 
+def _client_spelling(path: str) -> str:
+    """Write *path* the way the HTTP client sends it.
+
+    The client encodes each character that must be encoded. A character
+    that is already written encoded stays as written.
+    """
+    if not path:
+        return path
+    try:
+        return httpx.URL(f"https://host{path}").raw_path.decode("ascii")
+    except httpx.InvalidURL:
+        raise FileSourceError("path_undecodable") from None
+
+
 def _under(path: str, prefix: str) -> bool:
     """Whether *path* lies under *prefix*, compared part by part.
 
-    Both are split at each literal ``/`` first. Then each part is decoded
-    once, and only the characters that need no encoding (see
-    :func:`_unreserved_decoded`). So an encoded slash stays inside its
-    part (``/isos%2Fa`` is not under ``/isos``), and a part encoded twice
-    stays another name (``/is%256Fs`` is not under ``/isos``). The same
-    rule holds for the first address and for every request the transport
-    sends.
+    Both are first written the way the HTTP client sends them, so the
+    first check and every request the transport sends, also a redirect,
+    give the same answer. Then both are split at each literal ``/``, and
+    each part is decoded once, and only the characters that need no
+    encoding (see :func:`_unreserved_decoded`). So an encoded slash stays
+    inside its part, and a part that is encoded twice stays another name.
     """
     if not prefix:
         return True
-    parts = [_unreserved_decoded(part) for part in path.split("/")]
-    prefix_parts = [_unreserved_decoded(part) for part in prefix.split("/")]
+    parts = [_unreserved_decoded(part) for part in _client_spelling(path).split("/")]
+    prefix_parts = [_unreserved_decoded(part) for part in _client_spelling(prefix).split("/")]
     return parts[: len(prefix_parts)] == prefix_parts
 
 
@@ -460,7 +474,6 @@ def _check_request(url: httpx.URL, source: FileSource) -> None:
         base.port,
     ):
         raise FileSourceError("other_host")
-    # httpx encodes the path its own way; _under decodes each part.
     path = url.raw_path.decode("ascii").split("?", 1)[0]
     _check_path(path)
     if not _under(path, base.path_prefix):

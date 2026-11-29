@@ -487,6 +487,32 @@ async def test_a_redirect_under_the_source_is_followed(monkeypatch: pytest.Monke
     assert seen == [f"{BASE}/a.iso", f"{BASE}/b.iso"]
 
 
+@pytest.mark.parametrize(
+    ("base", "address"),
+    [
+        ("https://files.example.com/café", "https://files.example.com/café/report"),
+        ("https://files.example.com/caf%C3%A9", "https://files.example.com/café/report"),
+        ("https://files.example.com/café", "https://files.example.com/caf%C3%A9/report"),
+    ],
+)
+async def test_a_file_under_a_folder_the_client_encodes_is_fetched(
+    monkeypatch: pytest.MonkeyPatch, base: str, address: str
+) -> None:
+    source = kit.file_sources_from_map({"files": base})[0]
+    assert kit.resolve_file_source(address, [source]) is source
+    seen: list[str] = []
+
+    async def _send(self: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, content=b"file")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _send)
+    async with httpx.AsyncClient(transport=kit.file_source_transport(source)) as client:
+        response = await client.get(address)
+    assert response.content == b"file"
+    assert seen == ["https://files.example.com/caf%C3%A9/report"]
+
+
 async def test_kit_transport_checks_each_request_before_it_connects() -> None:
     """The public transport refuses a request outside the source before any connection."""
     public = kit.file_sources_from_map({"a": "https://192.0.2.10/files"})[0]

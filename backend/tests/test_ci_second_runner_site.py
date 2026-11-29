@@ -1549,6 +1549,25 @@ def test_watchdog_reports_when_it_cannot_stop_the_run(tmp_path: Path) -> None:
     assert _UNDECIDED not in result.stdout
 
 
+def test_watchdog_tries_the_cancel_at_most_three_times_in_all(tmp_path: Path) -> None:
+    # One cancel fails after a read, then the reads fail: the last-resort
+    # cancel uses only the tries that are left.
+    result, calls = _watch(tmp_path, [_WAITING] * (_POLLS + 2) + ["FAIL"], cancel_exit=1)
+    assert result.returncode == 1
+    assert len(_cancels(calls)) == 3, calls
+    assert _HAND_CANCEL in result.stdout
+
+
+def test_watchdog_reads_again_when_a_read_fails_after_the_stop_reason(tmp_path: Path) -> None:
+    # The failed reads before the stop reason do not count for the read after it.
+    result, calls = _watch(
+        tmp_path, [_WAITING] * _POLLS + ["FAIL", "FAIL", _WAITING, "FAIL", _STARTED]
+    )
+    assert result.returncode == 0, result.stdout
+    assert _cancels(calls) == []
+    assert "Nothing to stop." in result.stdout
+
+
 def test_watchdog_reads_only_this_attempt(tmp_path: Path) -> None:
     _, calls = _watch(tmp_path, [_shards(s4="completed", s5="completed", s6="completed")])
     assert calls[0] == f"api repos/{_REPO}/actions/runs/42/attempts/1/jobs?per_page=100"

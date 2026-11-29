@@ -237,6 +237,7 @@ while (( try <= last_tries )); do
           continue
         fi
         stop_reason="${reason}"
+        try=1
         continue
       fi
       echo "::error title=Second runner site::${stop_reason} Re-run it: a re-run uses today's runners. If this repeats, set the repository variable MEHO_CI_SECOND_SITE to off."
@@ -260,13 +261,11 @@ done
 # unless every cancel so far failed.
 if (( cancel_failures < last_tries )); then
   echo "::error title=Second runner site::Could not read this run's jobs in full, so the watchdog cannot tell if unit shards still wait for a runner of the second site. It stops this run, so that the run does not wait on the site. Re-run it: a re-run uses today's runners."
-  try=1
-  while (( try <= last_tries )); do
+  while (( cancel_failures < last_tries )); do
     cancel_run
-    if (( try < last_tries )); then
+    if (( cancel_failures < last_tries )); then
       sleep "${retry_seconds}"
     fi
-    try=$(( try + 1 ))
   done
 fi
 echo "::error title=Second runner site::Could not cancel this run. It may wait on the second site until GitHub ends it after 24 hours, so cancel it by hand."

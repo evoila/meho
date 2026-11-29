@@ -194,7 +194,7 @@ Role rules say who may decide: only an Admin for a change of rights inside MEHO,
 - The approval covers exactly the steps the person was shown. Nothing more.
 - Every way a call comes in goes through one decision and gets the same answer: a single call, a step of a multi-step run, a child call, a preview, and a run after approval.
 - The wait before a secret value is shown follows from the level alone.
-- As in release 0.49, MEHO checks the rights again when the login that asked runs the call itself, and when an agent asked. An approval covers the call. In these two cases, it does not give back a right that the login lost.
+- An approval covers the call that was approved. It does not replace the other checks that MEHO makes when that call runs; those checks stay as in release 0.49.
 - Separate checks for a step and for a child call go away.
 
 ### 6. What an admin can change

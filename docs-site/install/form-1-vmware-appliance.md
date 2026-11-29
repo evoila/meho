@@ -88,12 +88,17 @@ cosign verify-blob \
   --certificate-identity "https://github.com/evoila/meho/.github/workflows/appliance-build.yml@refs/tags/$TAG" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --bundle SHA256SUMS.cosign.bundle SHA256SUMS
-sha256sum -c SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
 ```
 
 Both commands must succeed. cosign checks that the appliance build of
 evoila/meho signed the checksum file for this tag. `sha256sum` prints
-`OK` for each file.
+`OK` for each file that you downloaded.
+
+This check is for a release. A test appliance comes from a build that did
+not start from a tag, so its signature names another ref in place of
+`refs/tags/$TAG`. Ask evoila for the identity of your test build, and give
+it to `--certificate-identity`.
 
 ## Step 3: Import
 
@@ -129,8 +134,8 @@ Then the wizard asks for the settings of the appliance, in this order:
 
 The wizard checks only the length. The appliance checks the other rules
 at the first start. You must change this password at the first login, so
-it is used only once. A password expires after 365 days. The appliance
-warns you 30 days before, on the VM console.
+it is used only once. A password expires after 365 days. When the VM
+starts in the last 30 days before that, the VM console shows a warning.
 
 vCenter keeps the password of the wizard readable in the settings of the
 VM. That is how OVA imports work. The change at the first login makes it
@@ -158,10 +163,11 @@ own disk.
     ```
 
     When a step failed, the screen shows `First start stopped:` and one
-    `[FAIL]` line that says what to fix. A wrong field of the wizard is
-    the usual reason. Power the VM off, change the field in the vApp
-    options of the VM, and power it on again. The first start goes on
-    from the step that failed.
+    `[FAIL]` line that says what to fix. When the line names a field of
+    the wizard, power the VM off, change the field in the vApp options of
+    the VM, and power it on again. For every other `[FAIL]` line, follow
+    the fix that the line names. The first start goes on from the step
+    that failed.
 
 2. **Log in as `admin` and change the password.** Use SSH with your key
    from the admin network, or the VM console. The appliance asks for the
@@ -194,22 +200,40 @@ own disk.
     - The bootloader password is the only way back in after
       [a lost password or a locked account](#a-lost-password-or-a-locked-account).
 
-5. **Log in to MEHO.** From a computer on the management network, open
-   the console address, for example `https://meho.example.com/ui/`. Your
-   browser warns about the certificate: the appliance made its own, and
-   your browser does not know who signed it. Check the address and go on.
+5. **Trust the CA of the appliance on your computer.** The appliance
+   made its own certificate, and signed it with its own CA. Your browser
+   does not know this CA, so it warns. Another server can show the same
+   address and the same warning. So check the CA before you type a
+   password into the browser. On the VM console, print the fingerprint
+   of the CA:
+
+    ```bash
+    sudo openssl x509 -in /var/lib/meho/console-ca.crt -noout -fingerprint -sha256
+    ```
+
+    Copy the file `/var/lib/meho/console-ca.crt` to your computer, and
+    save it as `internal-ca.pem`. The file is not secret. Then follow
+    items 2 to 4 of
+    [Tools for your laptop, step 1](laptop-tools.md#step-1-trust-the-sites-own-certificate-authority):
+    compare the fingerprint with the one of the VM console, and add the
+    file to your system. When the fingerprints differ, stop.
+
+6. **Log in to MEHO.** From the same computer, open the console address,
+   for example `https://meho.example.com/ui/`. When the browser still
+   warns about the certificate, stop: it does not trust the CA yet. Some
+   browsers keep their own list of CAs. Then add the file there too.
    Log in with the first-login password. The login page asks you to set a
    new password and to set up an authenticator app for one-time codes.
    Then it shows twelve recovery codes. Keep them in your key store.
 
-6. **Delete the three files.** MEHO does not need them, and an update
+7. **Delete the three files.** MEHO does not need them, and an update
    does not write them again:
 
     ```bash
     sudo rm /var/lib/meho/first-login-passwords /var/lib/meho/unseal-key /var/lib/meho/bootloader-password
     ```
 
-7. **Check the appliance:**
+8. **Check the appliance:**
 
     ```bash
     sudo meho-host check
@@ -218,7 +242,7 @@ own disk.
     Every line must be `[ok]`. See
     [Check the server](form-2-linux-server.md#check-the-server).
 
-8. **Name the target networks.** The wizard has no field for them, so
+9. **Name the target networks.** The wizard has no field for them, so
    after the first start the list is empty, and MEHO refuses every system
    on a private address. Give the networks of the systems that MEHO
    manages, with commas and no spaces between them:
@@ -231,16 +255,19 @@ own disk.
     rules for the list are in
     [The target networks](form-2-linux-server.md#the-target-networks).
 
-9. **Open the first-start checks** in the console:
+    This step needs MEHO v0.49.0 or later. An appliance with an earlier
+    MEHO version has no `meho-host target-networks`.
+
+10. **Open the first-start checks** in the console:
    `https://meho.example.com/ui/first-start`. The page is described in
    [The first-start checks](first-start-checks.md). With the appliance's
    own certificate, the `certificate` line is red. That is expected.
 
-The `meho` command and the Claude tools on your laptops refuse the
-appliance's own certificate until they trust its CA. The CA is in
-`/var/lib/meho/console-ca.crt`, and it is not secret.
+The `meho` command and the Claude tools on your laptops also refuse the
+appliance's own certificate until they trust its CA. Use the same
+`internal-ca.pem`, checked as in step 5.
 [Tools for your laptop](laptop-tools.md#step-1-trust-the-sites-own-certificate-authority)
-says how a computer trusts it.
+says how.
 
 **You now have a running MEHO and a logged-in admin.** Go on with
 [the setup page and the settings file](setup-page.md). The rest of this
@@ -338,6 +365,10 @@ the OS-package file of the appliance. You do not import a new OVA.
     tar -xf meho-linux-<version>-amd64.tar
     ```
 
+    The script checks that at least 80 GB are free under `/var/lib`, and
+    stops when less is free. So delete the files of an earlier update
+    first.
+
 3. Run the install script of the download with the OS-package file:
 
     ```bash
@@ -354,7 +385,9 @@ the OS-package file of the appliance. You do not import a new OVA.
    with no network. It checks evoila's signature on them. Then it updates
    the built-in Kubernetes and MEHO.
 5. When the script says that the new packages need a restart, restart
-   the appliance with `sudo reboot`. MEHO starts again by itself.
+   the appliance with `sudo reboot`. MEHO starts again by itself. In
+   keyholder mode, OpenBao stays sealed after the restart, and MEHO waits
+   until a keyholder runs `sudo meho-host unseal`. Do this before step 6.
 6. Run `sudo meho-host check`. Every line must be `[ok]`. When a line is
    red and its fix does not help, go back to the snapshot.
 
@@ -376,12 +409,12 @@ restore your backup. See
 ### Who keeps the operating system up to date
 
 evoila does, through releases. Each release has an OS-package file with
-the tested updates of Ubuntu. Fixes for the operating system alone come
+the Ubuntu updates of the day its appliance was built. Fixes for the operating system alone come
 as patch releases.
 
 Do not update packages by hand, and do not point the appliance at another
-package source. The appliance is tested as a whole, and a package from
-somewhere else can break the hardening or MEHO. Also do not install other
+package source. A package from somewhere else can break the hardening or
+MEHO. Also do not install other
 software on it.
 
 ## Daily work
@@ -393,13 +426,15 @@ All commands run as `admin` with `sudo`.
 | `sudo meho-host check` | Prints a red/green list of the appliance. See [Check the server](form-2-linux-server.md#check-the-server). On the appliance the list has one more line, `log-server`. |
 | `sudo meho-host support-bundle` | Writes one file for evoila support. Check it before you send it. See [Get help from support](form-2-linux-server.md#get-help-from-support). |
 | `sudo meho-host admin-network <range>` | Changes the range that may use SSH. See [Change the SSH range](form-2-linux-server.md#change-the-ssh-range). |
-| `sudo meho-host target-networks <list>` | Changes the networks of the systems that MEHO manages. See [Change the target networks](form-2-linux-server.md#change-the-target-networks). |
+| `sudo meho-host target-networks <list>` | Changes the networks of the systems that MEHO manages. See [Change the target networks](form-2-linux-server.md#change-the-target-networks). From v0.49.0. |
 | `sudo meho-host log-server <host>` | Sends the logs of the appliance to your log server. See below. |
 | `sudo meho-host reset-second-factor <user>` | For a person who lost the one-time code app and the recovery codes. See [A person lost the one-time code app](form-2-linux-server.md#a-person-lost-the-one-time-code-app). |
 | `sudo meho doctor` | Shows the same check list, after its own checks. |
 
-**The password of `admin`** expires after 365 days. From 30 days before,
-the VM console shows a warning. Set a new one in time with `passwd`. When
+**The password of `admin`** expires after 365 days. When the VM starts in
+the last 30 days before that, the VM console shows a warning. The
+appliance writes the warning only at a start, so set a new password in
+time with `passwd`. When
 it has expired for more than 45 days, the account is disabled. Then see
 [A lost password or a locked account](#a-lost-password-or-a-locked-account).
 
@@ -429,9 +464,11 @@ server changes, `meho-host check` warns, and you run the command again.
 ## A lost password or a locked account
 
 `admin` is the only Linux login. Without its password you cannot use
-`sudo`, also when your SSH key still logs you in. A disabled or expired
-account refuses SSH keys too. The way back in is the boot menu, with the
-bootloader password from your key store.
+`sudo`, even when your SSH key logs you in. When the password has expired
+and is lost, the key does not help: the login first asks for the current
+password. A disabled account, or an account past its expiry date, refuses
+SSH keys too. The way back in is the boot menu, with the bootloader
+password from your key store.
 
 1. Restart the VM from vCenter or the ESXi Host Client, and open the VM
    console. The boot menu shows for 5 seconds. Press an arrow key to
@@ -446,19 +483,25 @@ bootloader password from your key store.
     ```bash
     mount -o remount,rw /
     passwd admin
+    ```
+
+    `passwd admin` sets a new password.
+
+5. When the VM console said that the account has expired, also run
+   `chage -E -1 admin`. Without it, the account refuses every login, also
+   with the new password.
+6. Run:
+
+    ```bash
     sync
     exec /sbin/init
     ```
 
-    `passwd admin` sets a new password. The appliance then starts as
-    usual.
+    The appliance then starts as usual.
 
-5. When the VM console said that the account has expired, also run
-   `chage -E -1 admin` before `sync`. Without it, the account still
-   refuses every login.
-
-Without the bootloader password there is no way back in. Then import a
-new appliance and restore your backup.
+Without the bootloader password there is no way back in from the VM
+itself. A person with rights in vCenter can reach the disk of the VM. Or
+import a new appliance and restore your backup.
 
 ## Security
 

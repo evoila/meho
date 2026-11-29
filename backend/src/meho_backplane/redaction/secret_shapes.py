@@ -35,9 +35,9 @@ that leaves a shape out names it, with the reason, in its call.
 
 Some texts stay as they are, on purpose:
 
-* a key block with a lower-case label (``-----begin private key-----``):
-  key files use the upper-case labels of RFC 7468, and tools do not read a
-  lower-case block as a key;
+* a key block whose BEGIN line is in lower case: key files use the
+  upper-case labels of RFC 7468, and tools do not read a lower-case block
+  as a key;
 * base64 of a label and a value (``password=...``): a base64 text is
   refused only when it decodes to a key, a key block or a signed token,
   because a short base64 text is often a normal id;

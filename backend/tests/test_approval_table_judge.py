@@ -375,3 +375,62 @@ def test_a_caller_that_runs_less_passes(tmp_path: Path) -> None:
 
 def test_a_base_row_without_answers_does_not_count(tmp_path: Path) -> None:
     assert _judge(tmp_path, [_row()], [_answers("run", "model:safe_runs")]) == 0
+
+
+def test_a_head_row_without_answers_where_the_base_has_them_fails(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    head = _answers()
+    del head["answer"]
+    assert _judge(tmp_path, [_answers()], [head]) == 1
+    out = capfd.readouterr().out
+    for caller in ("person", "personal_agent", "service_agent"):
+        assert f"vault.kv.put (vault-1.x): lost_answer for {caller}" in out
+    assert "3 change(s), 3 not approved" in out
+
+
+def test_a_head_row_with_a_null_answer_fails(tmp_path: Path) -> None:
+    head = _answers()
+    head["answer"] = None
+    assert _judge(tmp_path, [_answers()], [head]) == 1
+
+
+def test_one_caller_column_dropped_in_the_head_fails(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    head = _answers()
+    del head["answer"]["personal_agent"]
+    assert _judge(tmp_path, [_answers()], [head]) == 1
+    out = capfd.readouterr().out
+    assert "vault.kv.put (vault-1.x): lost_answer for personal_agent" in out
+    assert "1 change(s), 1 not approved" in out
+
+
+def test_a_lost_answer_passes_with_an_entry(tmp_path: Path) -> None:
+    head = _answers()
+    del head["answer"]["personal_agent"]
+    assert _judge(tmp_path, [_answers()], [head], _entry("lost_answer")) == 0
+
+
+@pytest.mark.parametrize("side", ["base", "head"])
+@pytest.mark.parametrize("word", ["allow", "RUN", "", None, 1])
+def test_an_unknown_answer_word_is_refused(tmp_path: Path, side: str, word: Any) -> None:
+    odd = _answers()
+    odd["answer"]["personal_agent"] = word
+    base, head = ([odd], [_answers("run")]) if side == "base" else ([_answers()], [odd])
+    with pytest.raises(SystemExit, match=r"unknown answer .* for personal_agent of vault\.kv\.put"):
+        _judge(tmp_path, base, head)
+
+
+def test_an_unknown_answer_word_in_a_new_row_is_refused(tmp_path: Path) -> None:
+    new = _answers(op_id="vault.kv.new")
+    new["answer"]["service_agent"] = "maybe"
+    with pytest.raises(SystemExit, match="unknown answer 'maybe' for service_agent"):
+        _judge(tmp_path, [_row()], [_row(), new])
+
+
+def test_an_answer_that_is_not_a_map_is_refused(tmp_path: Path) -> None:
+    head = _answers()
+    head["answer"] = ["run"]
+    with pytest.raises(SystemExit, match="answer is not a map"):
+        _judge(tmp_path, [_answers()], [head])

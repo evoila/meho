@@ -20,11 +20,14 @@ A row is one operation of one connector. A change is one of:
   removed        the base has the row, the head does not
   runs_more      a caller column of ``answer`` went from "wait" or "refuse"
                  to "run" (a base row with no ``answer`` key does not count)
+  lost_answer    a caller column of the base ``answer`` has no answer in the
+                 head (the head row has no ``answer``, or not that column)
 A new row passes, and so does a change toward more approval or a higher level.
 
 ``answer`` maps each caller column (``person``, ``personal_agent``,
-``service_agent``) to "run", "wait" or "refuse". ``rule`` maps each caller
-column to the id of the rule that gave the answer.
+``service_agent``) to "run", "wait" or "refuse". Any other answer stops the
+judge, in every row of both tables. ``rule`` maps each caller column to the
+id of the rule that gave the answer.
 
 An approved entry names one change (the shape of the file's header):
 
@@ -56,13 +59,29 @@ CREDENTIAL_CLASSES = {"credential_read", "credential_write", "credential_mint", 
 _UNSUPPORTED_START = set("|>&*!%@`[]{},?")
 # The answers of a caller column that stop short of running the call.
 NOT_RUN = {"wait", "refuse"}
+ANSWERS = NOT_RUN | {"run"}
 # The plain values that YAML reads as null.
 _NULLS = {"~", "null", "Null", "NULL"}
 
 
 def load(path: Path) -> dict[tuple[str, str], dict]:
     rows = json.loads(path.read_text(encoding="utf-8"))
+    for row in rows:
+        answers(row)
     return {(row["connector_id"], row["op_id"]): row for row in rows}
+
+
+def answers(row: dict) -> dict:
+    """The ``answer`` map of a row (empty when it has none); stops on an unknown answer."""
+    answer = row.get("answer") or {}
+    if not isinstance(answer, dict):
+        sys.exit(f"answer is not a map for {row['op_id']} ({row['connector_id']}): {answer!r}")
+    for caller, word in answer.items():
+        if word not in ANSWERS:
+            sys.exit(
+                f"unknown answer {word!r} for {caller} of {row['op_id']} ({row['connector_id']})"
+            )
+    return answer
 
 
 def level(row: dict) -> int:
@@ -83,6 +102,8 @@ class Change(NamedTuple):
         text = f"{self.op_id} ({self.connector_id}): {self.kind}"
         if self.kind == "runs_more":
             text += f" for {self.caller} by rule {self.rule}"
+        elif self.kind == "lost_answer":
+            text += f" for {self.caller}"
         return text
 
 
@@ -90,13 +111,19 @@ def runs_more(old: dict, new: dict) -> list[tuple[str, str | None]]:
     """The caller columns that run now and did not before, with the rule of each."""
     if "answer" not in old:
         return []
-    old_answer, new_answer = old["answer"] or {}, new.get("answer") or {}
+    old_answer, new_answer = answers(old), answers(new)
     rules = new.get("rule") or {}
     return [
         (caller, rules.get(caller))
         for caller in sorted(new_answer)
         if new_answer[caller] == "run" and old_answer.get(caller) in NOT_RUN
     ]
+
+
+def lost_answers(old: dict, new: dict) -> list[str]:
+    """The caller columns that have an answer in the base row and none in the head row."""
+    new_answer = answers(new)
+    return [caller for caller in sorted(answers(old)) if caller not in new_answer]
 
 
 def differences(base: dict, head: dict) -> list[Change]:
@@ -117,6 +144,9 @@ def differences(base: dict, head: dict) -> list[Change]:
         found += [
             Change(key[1], key[0], "runs_more", caller, rule)
             for caller, rule in runs_more(old, new)
+        ]
+        found += [
+            Change(key[1], key[0], "lost_answer", caller) for caller in lost_answers(old, new)
         ]
     return found
 

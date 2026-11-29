@@ -6625,10 +6625,14 @@ repository, no operation made from an API file at run time.
   that gave the answer. A caller column whose answer goes from `wait` or
   `refuse` to `run` fails. A base row with no `answer` key does not count. The
   snapshot has no `answer` key yet, so today nothing is found.
+- **A caller that loses its answer (`lost_answer`).** A caller column that
+  has an answer in the base row and none in the head row fails: the head row
+  has no `answer`, or not that column. Any answer other than `run`, `wait` or
+  `refuse`, in any row of either table, stops the judge.
 - **List a wanted change.** Add one entry for each change, with a one-line
   reason, to `backend/tests/snapshots/approval_table_approved.yaml`:
   `op_id`, `connector_id`, `change` (`lowered_level`, `lost_approval`,
-  `lost_never`, `left_credential` or `removed`) and `reason`. A `runs_more`
+  `lost_never`, `left_credential`, `removed` or `lost_answer`) and `reason`. A `runs_more`
   entry has `change: runs_more`, `rule` (the rule id) and `reason`, and no
   `op_id`: one entry approves every `runs_more` change whose head row names
   that rule for that caller column. Only entries

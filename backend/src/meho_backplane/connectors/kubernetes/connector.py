@@ -637,8 +637,8 @@ class KubernetesConnector(Connector):
         (else the dial host). A target without a pinned CA keeps the
         unchecked probe (NOSONAR S4830): the probe runs before any
         kubeconfig is loaded, so the cluster's own CA (often a private
-        one) is not known yet. The probe sends no token, no client
-        certificate and no cookie. A 401 response is treated as success —
+        one) is not known yet. The probe sends no token and no client
+        certificate. A 401 response is treated as success —
         it means the API server is up and speaking TLS; auth surfaces at
         :meth:`execute` time, where the kubeconfig's
         ``certificate-authority-data`` checks the certificate.

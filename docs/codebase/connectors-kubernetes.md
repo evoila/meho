@@ -577,7 +577,7 @@ kubeconfig can cause code execution or file exposure
 ## The reachability check and TLS (`probe()`, `_probe_tls`)
 
 `probe()` sends one `GET /readyz` (then `/healthz` on a 404) with no
-token, no client certificate and no cookie. A 401 counts as reachable.
+token and no client certificate. A 401 counts as reachable.
 
 - **A target with a pinned CA** (`tls_ca_pin`): the probe checks the
   server's certificate against that CA, by the same rule as the Supervisor

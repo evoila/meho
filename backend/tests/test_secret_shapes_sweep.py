@@ -14,8 +14,8 @@ that reads the one list: the stored result, the command preview, the
 knowledge page check and the session upload check. A value that an old
 pattern matches must be hidden (or refused) by the place at this head.
 
-The command preview leaves out four forms of ``_OLD_COMMAND`` on purpose,
-because they are not real token forms (see :data:`_LEFT_OUT_OF_THE_COMMAND`).
+The command preview leaves out some forms on purpose (see
+:data:`_LEFT_OUT_OF_THE_COMMAND`).
 The command line client keeps its own v0.48.0 patterns word for word, and
 ``cli/internal/cmd/sessions/secretcheck_sweep_test.go`` runs the same sweep
 in Go.
@@ -48,19 +48,16 @@ _OLD_COMMAND = re.compile(
     r"|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b"
 )
 
-#: The forms of ``_OLD_COMMAND`` that the command preview leaves out, with
-#: the reason. Every other value it matched is hidden at this head.
+#: Forms left out for the command preview on purpose. Every other value
+#: that ``_OLD_COMMAND`` matched is hidden at this head.
 _LEFT_OUT_OF_THE_COMMAND: dict[str, re.Pattern[str]] = {
-    # The real fine-grained form is 22 and 59 letters or digits.
     "github_pat_ with another length than the real one": re.compile(
         r"github_pat_(?![A-Za-z0-9]{22}_[A-Za-z0-9]{59}$)"
     ),
-    # A real chat token starts with a team number, or is the older bot form.
     "a chat prefix with no team number": re.compile(
         r"xox[abprs]-(?!(?:[0-9]{1,20}(?:-[0-9]{1,20}){0,3}-[A-Za-z0-9]{20,255}"
         r"|(?<=xoxb-)[0-9]{8,14}-[A-Za-z0-9]{18,26})$)"
     ),
-    # The bound keeps the scan time in step with the length of the text.
     "glpat- after the length bound": re.compile(r"glpat-[A-Za-z0-9_-]{256}"),
     "ghp_ and the other GitHub prefixes after the length bound": re.compile(
         r"gh[pousr]_[A-Za-z0-9]{256}"

@@ -237,10 +237,9 @@ one list of secret shapes. These places use it:
 `tests/test_secret_shapes_sweep.py` (and `secretcheck_sweep_test.go` for the
 Go check) keeps the vendor token patterns of v0.48.0 as fixed text. It runs
 made-up values through each place and fails when a place does not hide a
-value that the old pattern of that place hid. The command preview leaves out
-four forms of its old rule that are not real token forms, named in the test:
-`github_pat_` with another length than the real one, a chat prefix with no
-team number, and `glpat-` or `ghp_` past the length bound.
+value that the old pattern of that place hid. Some forms that are not real
+token forms are left out for the command preview, on purpose; the test holds
+them.
 
 Each shape has two answers: is it hidden, and is it refused. The approval
 card and the stored result hide every shape of the list. The free-text check

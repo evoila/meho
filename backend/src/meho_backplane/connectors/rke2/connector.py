@@ -28,8 +28,8 @@ This module ships:
 * :meth:`Rke2SshConnector.service_status` -- the read-only service-state
   probe (``rke2.node.service.status``, #2833 / #2852): live systemd state
   of the ``rke2-server`` / ``rke2-agent`` units via ``systemctl show``.
-* :meth:`Rke2SshConnector.etcd_snapshot_save` -- the
-  ``rke2.etcd-snapshot.save`` op, which waits for approval (T4 #2431): an on-demand managed-etcd
+* :meth:`Rke2SshConnector.etcd_snapshot_save` -- the approval-waiting
+  ``rke2.etcd-snapshot.save`` op (T4 #2431): an on-demand managed-etcd
   snapshot on a server node, returning a snapshot name + path.
 * :meth:`Rke2SshConnector.etcd_snapshot_list` -- the safe, read-only
   ``rke2.etcd-snapshot.list`` op (#2853): enumerates the managed-etcd
@@ -47,10 +47,9 @@ the bind9 anti-shape.
 
 The approval-gated write ops (``rke2.token.rotate`` /
 ``rke2.node.service.restart`` / ``rke2.node.config.update``) land in
-:mod:`~meho_backplane.connectors.rke2.ops_write` (sibling Tasks
-#2429/#2430) and the snapshot ops ``rke2.etcd-snapshot.save``
-(T4 #2431, waits for approval) + ``rke2.etcd-snapshot.list`` (#2853,
-safe) in :mod:`~meho_backplane.connectors.rke2.ops_snapshot`; all are
+:mod:`~meho_backplane.connectors.rke2.ops_write`. The snapshot ops land in
+:mod:`~meho_backplane.connectors.rke2.ops_snapshot`: ``rke2.etcd-snapshot.save``
+waits for approval, and ``rke2.etcd-snapshot.list`` is safe. All are
 composed onto :data:`~meho_backplane.connectors.rke2.ops.RKE2_OPS` and
 their bound-method shims live here. The dispatcher shim does not change.
 """

@@ -1149,3 +1149,9 @@ def test_api_key_hides_the_rest_of_a_bind_password_line(label: str) -> None:
     assert "binddn cn=reader # bindpw is above\n" in redacted
     # The hiding is stable: a second pass changes nothing.
     assert redact(redacted, get_default_policy()).redacted == redacted
+
+
+def test_api_key_hides_a_long_root_password_line_to_its_end() -> None:
+    text = "rootpw " + "x" * 4096 + "TAIL\nnext line\n"
+    redacted = redact(text, get_default_policy()).redacted
+    assert redacted == "[REDACTED:api_key]\nnext line\n"

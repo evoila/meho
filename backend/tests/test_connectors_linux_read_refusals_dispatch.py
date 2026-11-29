@@ -198,3 +198,24 @@ async def test_file_read_hides_a_bind_password_line_in_the_answer_and_audit(labe
     rows = await _audit_rows("linux.file.read")
     assert len(rows) == 1
     assert _BIND_VALUE not in json.dumps(rows[0].payload, default=str)
+
+
+#: A ``rootpw`` value longer than 4,096 characters, with a tail to look for.
+_LONG_VALUE = "x" * 4096 + "TAIL7Qx"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op_id", ["linux.file.read", "linux.log.tail"])
+async def test_read_ops_hide_a_long_root_password_line_to_its_end(op_id: str) -> None:
+    content = f"rootpw {_LONG_VALUE}\nsuffix cn=reader\n"
+    answer = _opened("/var/log/app/slapd.log", content)
+    result, _ = await _run(op_id, {"path": "/var/log/app/slapd.log"}, answer)
+
+    assert result.status == "ok", result
+    dumped = json.dumps(result.model_dump(mode="json"))
+    assert "TAIL7Qx" not in dumped
+    assert "x" * 64 not in dumped
+    assert "suffix cn=reader" in dumped
+    rows = await _audit_rows(op_id)
+    assert len(rows) == 1
+    assert "TAIL7Qx" not in json.dumps(rows[0].payload, default=str)

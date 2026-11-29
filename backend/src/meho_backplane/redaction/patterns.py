@@ -202,9 +202,9 @@ _NOT_A_MASK: Final[str] = r"(?![" + MASK_CHARS + "]+(?!" + _VALUE_CHARS + "))"
 # alone, like above.
 _LINE_LABEL_SECRET: Final[str] = (
     r"(?m:^)[ \t]*(?:bindpw|rootpw)[ \t]+"
-    r"(?!\[REDACTED:[^\]\s'\"]+\][ \t]*(?m:$))"
-    r"(?![" + MASK_CHARS + r"]+[ \t]*(?m:$))"
-    r"\S[^\r\n]{0," + str(_VALUE_MAX - 1) + "}"
+    r"(?!\[REDACTED:[^\]\s'\"]+\][ \t]*\r?(?m:$))"
+    r"(?![" + MASK_CHARS + r"]+[ \t]*\r?(?m:$))"
+    r"\S[^\r\n]*"
 )
 _API_KEY = re.compile(
     r"(?<![A-Za-z0-9])(?:"

@@ -45,6 +45,14 @@ You also need:
   SSH. For example `10.0.50.0/24`.
 - **An SSH key pair.** SSH takes only keys, no passwords. You paste the
   public key into the import.
+- **The networks of the systems that MEHO manages**, for example of your
+  vCenter and your switches. MEHO accepts a system on a private address
+  only inside these networks. You give them after the first start
+  ([Step 4](#step-4-first-start-and-first-login)).
+- **Systems outside two ranges.** The built-in Kubernetes uses
+  `10.42.0.0/16` for its pods and `10.43.0.0/16` for its services. On the
+  appliance these ranges are fixed. MEHO cannot reach a system with an
+  address in one of them.
 - **A key store.** A password manager or a safe, for two keys that the
   appliance makes at the first start.
 - **A computer on the management network with a browser:** Chrome 111,
@@ -210,7 +218,20 @@ own disk.
     Every line must be `[ok]`. See
     [Check the server](form-2-linux-server.md#check-the-server).
 
-8. **Open the first-start checks** in the console:
+8. **Name the target networks.** The wizard has no field for them, so
+   after the first start the list is empty, and MEHO refuses every system
+   on a private address. Give the networks of the systems that MEHO
+   manages, with commas and no spaces between them:
+
+    ```bash
+    sudo meho-host target-networks 10.20.0.0/16,10.30.0.5:443
+    ```
+
+    MEHO restarts for this: the console is away for about a minute. The
+    rules for the list are in
+    [The target networks](form-2-linux-server.md#the-target-networks).
+
+9. **Open the first-start checks** in the console:
    `https://meho.example.com/ui/first-start`. The page is described in
    [The first-start checks](first-start-checks.md). With the appliance's
    own certificate, the `certificate` line is red. That is expected.
@@ -295,6 +316,12 @@ These two parts work as on the Linux server. The commands are the same:
 
 ## Update
 
+!!! warning "Not yet on test appliances"
+
+    Today's test appliances do not have evoila's key for the OS-package
+    file. So `install.sh --os-packages` stops with a `[FAIL]` line and
+    changes nothing. Ask evoila before you update a test appliance.
+
 A new MEHO version comes as two files: the Linux server download of the
 release (`meho-linux-<version>-amd64.tar`, see
 [form 2, Step 2](form-2-linux-server.md#step-2-download-and-check)) and
@@ -337,7 +364,8 @@ It does not write the one-time files again.
 
 **One minor version at a time.** The built-in Kubernetes (RKE2) moves
 only one minor version at a time. When you skipped MEHO releases, the
-script may stop and name the release that must come first. See
+script may stop and name the RKE2 version that must come first. The
+release notes name the RKE2 version of each MEHO release. See
 [Update in the form-2 chapter](form-2-linux-server.md#update).
 
 **When an update cannot be repaired:** go back to the snapshot. Without a
@@ -365,6 +393,7 @@ All commands run as `admin` with `sudo`.
 | `sudo meho-host check` | Prints a red/green list of the appliance. See [Check the server](form-2-linux-server.md#check-the-server). On the appliance the list has one more line, `log-server`. |
 | `sudo meho-host support-bundle` | Writes one file for evoila support. Check it before you send it. See [Get help from support](form-2-linux-server.md#get-help-from-support). |
 | `sudo meho-host admin-network <range>` | Changes the range that may use SSH. See [Change the SSH range](form-2-linux-server.md#change-the-ssh-range). |
+| `sudo meho-host target-networks <list>` | Changes the networks of the systems that MEHO manages. See [Change the target networks](form-2-linux-server.md#change-the-target-networks). |
 | `sudo meho-host log-server <host>` | Sends the logs of the appliance to your log server. See below. |
 | `sudo meho-host reset-second-factor <user>` | For a person who lost the one-time code app and the recovery codes. See [A person lost the one-time code app](form-2-linux-server.md#a-person-lost-the-one-time-code-app). |
 | `sudo meho doctor` | Shows the same check list, after its own checks. |
@@ -399,9 +428,10 @@ server changes, `meho-host check` warns, and you run the command again.
 
 ## A lost password or a locked account
 
-`admin` is the only Linux login. When its password is lost, or the
-account is locked or disabled, SSH keys do not work either. The way back
-in is the boot menu, with the bootloader password from your key store.
+`admin` is the only Linux login. Without its password you cannot use
+`sudo`, also when your SSH key still logs you in. A disabled or expired
+account refuses SSH keys too. The way back in is the boot menu, with the
+bootloader password from your key store.
 
 1. Restart the VM from vCenter or the ESXi Host Client, and open the VM
    console. The boot menu shows for 5 seconds. Press an arrow key to
@@ -451,6 +481,8 @@ operating system may send only DNS, time (NTP), DHCP and ping. A log
 server is reachable only after `meho-host log-server`. MEHO itself
 connects to the systems it manages, as described in
 [What MEHO connects to](form-2-linux-server.md#what-meho-connects-to).
+It accepts a system on a private address only inside the target
+networks.
 
 IPv6 is off.
 

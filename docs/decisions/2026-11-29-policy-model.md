@@ -16,7 +16,7 @@ Most of this record is not built yet. Where it says "MEHO will", the code does n
 - **Only a person approves.** An agent never approves. There is no path for an agent to approve through MCP.
 - **One approve rule:** an Operator approves up to `dangerous`, an Admin also `destructive`. No special cases.
 - **A multi-step operation is one construct,** with one level and one approval.
-- **Signing in is not approving.** Later, an approval can ask for a signature: one touch for one request. It is off by default.
+- **Signing in is not approving.** Later, an approval can ask for a signature: one touch for one request. It is off by default. Until then, a normal session is enough to approve.
 - **One test mode, `YOLO_MODE`,** for test installs. It replaces sandbox mode.
 - **No switch** between the old model and the new one. The new model is the only one.
 - **Far fewer install variables.** Of the 319 of today, 128 things stay that a person can set. Most values are fixed in the code or become the default.
@@ -128,7 +128,7 @@ Two things decide a call: the risk level of the operation and who calls. Every i
 |---|---|---|---|
 | `safe` | runs | runs | runs |
 | `caution` | runs | set by the admin; default: waits for a person | set by the admin; default: waits for a person |
-| `dangerous` | waits | set by the admin; default: waits for a person | set by the admin; default: waits for a person |
+| `dangerous` | set by the admin; default: waits for a person | set by the admin; default: waits for a person | set by the admin; default: waits for a person |
 | `destructive` | waits | waits (fixed rule) | waits (fixed rule) |
 
 - What is `safe`, every caller may run. This includes agents.
@@ -143,13 +143,15 @@ The fixed rules look only at the risk level. They never look at an attribute. No
 
 - A `destructive` operation always waits for a person, for every caller. Only an Admin approves it. It needs a preview first. This is the one hard limit.
 - Only a person approves. An agent never approves, and there is no path for an agent to approve through MCP. The one named exception is test mode `YOLO_MODE` (decision 8).
-- `dangerous` is not a hard limit. It waits by default, and an admin may let agents run it at once, inside the outer limit.
+- `dangerous` is not a hard limit. It waits by default, and an admin may let agents or people run it at once, inside the outer limit.
 
-These rules are no longer fixed rules: "a credential waits", "a change of rights waits", "an address from the caller waits", "a delete waits", "only an Admin approves a change of rights" and "an Admin's own change of rights runs at once in the web console". The attributes give the level, and the level and the approve rule decide.
+These rules are no longer fixed rules: "a credential waits", "a change of rights waits", "an address from the caller waits", "a delete waits", "only an Admin approves a change of rights" and "an Admin's own change of rights runs at once in the web console". The attributes give the level, and the level and the approve rule decide. For a change of rights inside MEHO, only an Admin approves: this is a role rule of decision 4, not a fixed rule.
 
 ### 4. Who approves
 
 One rule. No special cases.
+
+Role rules say who may decide: only an Admin for a change of rights, and only a platform admin in MEHO's own login realm. They are not exceptions to the level rule.
 
 | Role | `caution` | `dangerous` | `destructive` |
 |---|---|---|---|
@@ -163,6 +165,8 @@ One rule. No special cases.
 - Admins can make it stricter: a tenant admin for one tenant, the platform admin for the whole install.
 - A Reader never approves. An agent never approves.
 - A person approves with a click. Where the install asks for it, the person also signs (decision 7).
+- **A change of rights inside MEHO** (a role, a grant for an agent): only an Admin approves it, never an Operator. This is a role rule next to the one approve rule.
+- **Keycloak writes:** the platform admin rule for Keycloak realms stays. A Keycloak write in MEHO's own login realm, in `master` or in the target's admin realm is approved only by a platform admin. A standing grant or a run approval never covers it. As a step of a multi-step run, it runs under the run's approval only when a platform admin approved the run. It is a role rule, like "only an Admin approves a change of rights".
 - Rules that name who must approve may come in release 0.51.
 - **What a grant covers:** a standing grant and a run approval cover a waiting call up to `dangerous`. This also holds for an operation that reads or uses a credential. They never cover `destructive`.
 
@@ -187,9 +191,10 @@ There are three layers. Each one allows less than the layer around it.
    - make anything stricter, at any time;
    - raise a risk level;
    - lower a level, only with a reason and a fresh sign-in, and only inside the outer limit;
-   - set rules for agents: what runs at once.
+   - set rules for agents and people: what runs at once.
 
 - Lowering a level writes an audit row that names the rule.
+- **A person at `dangerous`:** a tenant admin may change the policy so that a person runs `dangerous` calls at once. It works like every lowering: with a reason, the admin's fresh sign-in and an audit row. `destructive` stays the only fixed limit. This comes with lowering a level, after release 0.50.
 - Each person keeps exactly one of the four default roles. Custom roles come on top, after release 0.50.
 - The policy pages show the policy as tables: the grid of decision 2 and the approve table of decision 4. Each cell shows its value, and whether it is the default, set by the platform admin or set by the tenant. Cells that the fixed rules hold show as locked. A change is made in the table itself.
 
@@ -206,15 +211,16 @@ Signing in and approving are two things. The product says so in its words and sc
 
 - A signature is one touch for one request. It is bound to that exact request.
 - Nothing needs a signature by default. The platform admin turns signatures on and picks the levels.
+- Signatures (a passkey) come in release 0.51. They are off by default.
+- **While signatures are off, a normal session is enough to approve.** A signed-in person with the right role approves or rejects with one click, also a `destructive` call. The fresh sign-in at approval goes away in release 0.50.
 - Whether an approval needs a signature is set on the running system, inside MEHO. It is not an install variable, and it needs no restart.
 - When the install has signatures off, a tenant admin cannot turn them on. After the platform admin turned them on, a tenant admin may add levels for their own tenant.
 - A person with no passkey signs with a one-time code. No password is asked for the signature.
 - On the command line, the approval hands over to the browser or the phone for the touch.
 - Only a person signs. An agent, a service login or a runner never does.
-- Approving from the command line stays: `meho approvals approve` opens a browser sign-in by a person.
-- A reject gets the same fresh sign-in as an approve, on the command line and in the REST API. Today a reject needs none.
-- For approvals, "your sign-in is too old, please sign in again" goes away. The separate freshness times for approvals go away too.
-- **Dangerous settings keep a fresh sign-in, not a signature:** turn approval off, lower a risk level, remove a block on your own login, an Admin's own change of rights or of the policy. A signature is only for approving a waiting request.
+- Approving and rejecting from the command line stay: `meho approvals approve` hands over to the browser. While signatures are off, the person's normal session is enough there too: no fresh sign-in, also not for a reject.
+- For approvals, "your sign-in is too old, please sign in again" goes away in release 0.50. The separate freshness times for approvals go away too.
+- **Dangerous settings keep a fresh sign-in, not a signature:** turn approval off, lower a risk level, remove a block on your own login, an Admin's own change of rights or of the policy. A signature is only for approving a waiting request. In test mode the robot login's approval is enough instead (decision 8).
 - The rules of the sign-in itself (session length, a second factor at sign-in) are set in MEHO, in the platform policy. Only a platform admin sets them, with a fresh sign-in.
 
 ### 8. Test mode `YOLO_MODE`
@@ -225,9 +231,11 @@ For test installs. It replaces sandbox mode: one switch for this kind of install
 - It is set when MEHO starts, by the person who runs the install. Nobody turns it on with a click, also not a platform admin. An agent cannot turn it on or off. The policy page only shows that it is on.
 - With it on, a named robot login may approve waiting calls in the web console, by rules. This is the one named exception to "only a person approves".
 - There is no path for an agent to approve through MCP, and the product gets no new approve path.
-- It turns off the signature and the fresh sign-in for that robot login.
+- It turns off the signature and the fresh sign-in for that robot login, for every waiting request.
 - An agent may do anything its person may do in MEHO, settings included. It never goes past what its person may do: a Reader's agent still may not run a change.
-- Test mode does not skip the fresh sign-in for dangerous settings. An agent cannot sign in again, so these settings stay with a person.
+- The robot login's approval is enough for every waiting request: also a change of rights, a change of the policy and a dangerous setting. No fresh sign-in is asked from the robot login. The red banner shows.
+- An install with test mode off is not touched.
+- The robot login approves waiting requests with no sign-in. A direct step at the web console as the robot login keeps the fresh sign-in.
 - It covers everything: credentials, rights, the policy, deletes, `destructive`, and addresses the caller gives. The call still waits for the robot login's approval.
 - Every other rule holds. Refusals from the role stay.
 - When it is on: a red banner in the web console, and warnings in the command line and MCP. The audit row names the test-mode rule.
@@ -282,7 +290,7 @@ MEHO reads 319 install variables today. A check of every one sorted them into 28
 
 - The four policy switches `CUSTOM_POLICY`, `POLICY_CLASSIFICATION`, `POLICY_APPROVER_ROUTING` and `POLICY_ENGINE_SHADOW`: the new model has no switch.
 - Sandbox mode and its settings `MEHO_SANDBOX_MODE`, `MEHO_SANDBOX_MODE_CONFIRM` and `MEHO_SANDBOX_DELETE_GRANTS_FROM_API`: test mode replaces them.
-- The approval sign-in level `APPROVAL_SIGN_IN_LEVEL` and the approval freshness time `FRESH_SIGN_IN_MAX_AGE_SECONDS`: an approval is a signature, not a sign-in.
+- The approval sign-in level `APPROVAL_SIGN_IN_LEVEL` and the approval freshness time `FRESH_SIGN_IN_MAX_AGE_SECONDS`: an approval needs no fresh sign-in. They are removed in release 0.50, not fixed in the code.
 - **A decision on another person's written instruction** (`APPROVAL_ALLOW_DELEGATED_DECISION`): the setting goes away with release 0.50. Such a decision is allowed only while test mode `YOLO_MODE` is on.
 - Three approval exceptions. The risk level and the approve rule of decision 4 decide instead:
   - an agent fetches an approved secret value once (`MCP_REVEAL_FETCH`);
@@ -365,12 +373,12 @@ The older records keep their text. Each one should get one status line at the to
 ### [approval-groups-and-self-approval.md](approval-groups-and-self-approval.md): changed
 
 - **Still holds:** approval is a person's decision; AI tools and agents never approve; a plain API token never approves; approve and reject have no MCP path; approving on the command line with a browser sign-in; every approval records who approved and how.
-- **This record replaces:** the group rules and the self-approval rules (the one approve rule of decision 4); the token rule "only `safe` runs at once" (the default grid); the read or write split by HTTP method (a declared attribute); "reject needs no fresh sign-in" (a reject gets the same fresh sign-in as an approve); the approval freshness times (a signature, off by default); the emergency self-approval switch `APPROVAL_ALLOW_SELF_APPROVAL` (removed).
+- **This record replaces:** the group rules and the self-approval rules (the one approve rule of decision 4); the token rule "only `safe` runs at once" (the default grid); the read or write split by HTTP method (a declared attribute); the approval freshness times (while signatures are off, a normal session is enough to approve or reject; signatures come in release 0.51, off by default); the emergency self-approval switch `APPROVAL_ALLOW_SELF_APPROVAL` (removed).
 
 ### [2026-11-18-four-default-roles.md](2026-11-18-four-default-roles.md): changed
 
 - **Still holds:** the four default roles Reader, Operator, Admin and Platform Admin; each person has exactly one of them; customers add their own roles on top (after release 0.50).
-- **This record replaces:** "only an Admin or a Platform Admin approves their own waiting change" (an Operator approves their own request up to `dangerous`); "an Admin's own change of rights in the web console runs at once" (a change of rights is `dangerous` by its attribute, and the grid and the approve rule decide); "a call that reads, writes or makes a credential always waits" (a credential gives `dangerous`, which an admin may let agents run at once); "the emergency self-approval switch stays exactly as it is" (the switch is removed).
+- **This record replaces:** "only an Admin or a Platform Admin approves their own waiting change" (an Operator approves their own request up to `dangerous`); "an Admin's own change of rights in the web console runs at once" (a change of rights is `dangerous` by its attribute, and the grid and the approve rule decide; for a change of rights inside MEHO, only an Admin approves); "a call that reads, writes or makes a credential always waits" (a credential gives `dangerous`, which an admin may let agents run at once); "the emergency self-approval switch stays exactly as it is" (the switch is removed).
 
 ### Three more records that this record changes
 
@@ -383,12 +391,7 @@ The older records keep their text. Each one should get one status line at the to
 - **When the other settings move.** The move from install variables to the running system is planned for the release after the policy core, but only the move of `JWT_ROLE_GROUPS` is decided for that release.
 - **The rule for all dangerous settings of the map.** That every setting the map marks as "a dangerous setting" needs a fresh sign-in and writes an audit row is proposed. Decided so far: the login-group setting needs one; four lists that protect systems become dangerous settings; the dangerous settings of decision 7 keep a fresh sign-in.
 - **Where the rows that MEHO already stores belong** (targets, flight recorder values, the policy file rows, one operation's level, run approvals for a kind of target): proposed, not decided.
-- **Keycloak writes (planning default):** the platform admin rule for Keycloak realms stays. A Keycloak write in MEHO's own login realm, in `master` or in the target's admin realm is approved only by a platform admin. A standing grant or a run approval never covers it. As a step of a multi-step run, it runs under the run's approval only when a platform admin approved the run.
 - **Releases (planning default):** lowering a level by an admin, and the sign-in rules in the platform policy, come after release 0.50.
-- **Test mode and a change of the policy (open):** test mode lets an agent change the policy, but a change of the policy is a dangerous setting and needs a fresh sign-in by a person. Which one holds is open.
-- **Test mode and the robot login (open):** whether test mode turns off the fresh sign-in for the robot login, also for dangerous settings.
-- **Freshness with signatures off (open):** signatures are off by default. On such an install, how fresh the sign-in must be for an approval on the command line, for a reject, and for a `destructive` approval.
-- **A person and `dangerous` (open):** whether an admin may let a person run `dangerous` at once, or whether a person always waits there.
 - **The announce check and the remote runner path:** whether the check that an agent announced its work, and the path through a remote runner, stay outside the one decision.
 - **Edge cases of single attributes** that the nine rules do not settle, for example data sent to a fixed place and how far "address from the caller" reaches. Until they are decided, the build takes the stricter answer and each pull request lists it.
 - **Smaller points with a working default** (for example: a connector wizard warning for a missing description, one freshness time for all dangerous settings). They are working defaults, not decisions.

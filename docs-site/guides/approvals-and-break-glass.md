@@ -709,14 +709,16 @@ refuses to start when test mode is on and no robot login is named.
 What changes, and what does not:
 
 - The robot login approves and rejects in the web console without the
-  approval sign-in. The audit row of the approve says so:
-  `approval_auth.test_mode_robot: true` and
+  approval sign-in. The audit row of the approve or reject says so:
+  `approval_auth.test_mode_robot: true`,
+  `approval_auth.method: test_mode_robot_session` and
   `rule: test_mode:robot_approval`.
 - The robot login keeps its role. A robot login with the Reader role
   cannot approve. The rules of [Who may approve](#who-may-approve) hold.
 - The robot login still needs a fresh sign-in for the dangerous settings:
   turning approval off, an admin's own change of rights, a change of the
-  policy.
+  policy. This holds also for its own change of rights that waits for
+  approval.
 - Every other person keeps every sign-in rule.
 - A decision made on someone else's instruction (`Instructed-by:`) is
   allowed.
@@ -725,6 +727,7 @@ How you see that test mode is on:
 
 - The web console shows a red banner on every page.
 - `meho status` and `meho login` print a warning.
+  `meho status --json` shows `yolo_mode` only while test mode is on.
 - MCP sessions get a warning block in the server instructions.
 - `GET /api/v1/health` shows `yolo_mode: "on"`.
 - Each start writes one `test_mode.on` audit row and one warning log line.

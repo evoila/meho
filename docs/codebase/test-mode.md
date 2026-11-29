@@ -23,7 +23,11 @@ Never turn test mode on for an install that reaches real systems.
   level, the self-approval rule) hold as for a person.
 - The fresh sign-in for the dangerous settings still holds for the robot
   login: turning approval off, an admin's own change of rights, a change
-  of the policy. The robot can sign in again by itself for those.
+  of the policy. This holds also when the robot approves its own change of
+  rights or of the policy that waits in the queue: there it gets the
+  sign-in rule of every other admin. Another person's change of rights it
+  approves like any other request. The robot can sign in again by itself
+  for those.
 - A delegated decision (an approve or reject whose reason ends with an
   `Instructed-by:` block) is allowed only while test mode is on.
 - Test mode replaces the old sandbox mode (`MEHO_SANDBOX_MODE`). Its code
@@ -33,12 +37,13 @@ Where test mode shows:
 
 | Surface | What it shows |
 |---|---|
-| Web console | A red banner on every page: "Test mode is on. A robot login approves waiting requests on this install. Do not connect real systems." The element has `data-yolo-banner`. |
-| `GET /api/v1/health` | `yolo_mode: "on"` or `"off"`. |
+| Web console | A red banner on every page, also the pages that do not use `base.html` (session ended, tenant choice, tenant refused, broadcast wall): "Test mode is on. A robot login approves waiting requests on this install. Do not connect real systems." The element has `data-yolo-banner`. |
+| `GET /api/v1/health` | `yolo_mode: "on"` or `"off"`, also for a login that chose no tenant yet. |
 | `GET /ready` | `features.approval_queue.yolo_mode` (for a caller with metrics access). |
 | `GET /version` | `YOLO_MODE` in `agent_switches`: it changes what an agent reads. |
 | MCP | The server instructions start with one `<<TEST_MODE>>` … `<<END_TEST_MODE>>` block with the banner sentence. `meho_status` carries `yolo_mode: "on"`. With test mode off, nothing is added to either. |
-| `meho status`, `meho login` | One warning line on stderr. |
+| `meho status` | One warning line on stderr when the health answer says `"on"`. `meho status --json` prints `yolo_mode` only while it is `"on"`, so with test mode off its JSON is as before. |
+| `meho login` | One warning line on stderr when `agent_switches.YOLO_MODE` of `GET /version` is true. Login reads `GET /version` anyway, and makes no signed-in health call for this. |
 | Audit log | One `test_mode.on` row at each start with test mode on. |
 | Log | One `test_mode_on` warning line at each start with test mode on. |
 
@@ -48,8 +53,13 @@ All in `backend/src/meho_backplane/yolo_mode.py`:
 
 - `yolo_mode_active()` and `yolo_mode_label()`: whether test mode is on,
   read from the settings.
+- `yolo_banner_on()` and `set_yolo_banner_on()`: the banner flag of the
+  console. The start step sets it once; it is off when nothing set it. The
+  templates read only this flag, so drawing a page reads no settings.
 - `is_test_mode_robot(operator)`: true only when test mode is on, the
   robot login is set, and the login's `sub` is exactly that value.
+- `robot_skips_sign_in(operator, request)`: true for the robot login,
+  except on its own change of rights or of the policy.
 - `start_yolo_mode(settings)`: the start step (called from `main.py`,
   right after the sandbox mode step). It refuses an empty robot login
   (`YoloModeConfigError`). With test mode on it writes the audit row and
@@ -59,9 +69,11 @@ All in `backend/src/meho_backplane/yolo_mode.py`:
 
 In `backend/src/meho_backplane/auth/approval_sign_in.py`:
 
-- `ApprovalAuth.test_mode_robot`: the proof of a robot approve.
+- `ApprovalAuth.test_mode_robot`: the proof of a robot decision.
 - `test_mode_robot_auth(operator)`: builds that proof from the session's
-  own sign-in (`channel: web`, the session's `auth_time`, `sid` and `acr`).
+  own sign-in (`channel: web`, `method: test_mode_robot_session`, the
+  session's `auth_time`, `sid` and `acr`). The method says that the proof
+  is the robot's existing session, not a fresh sign-in.
 
 ## Control flow
 
@@ -69,21 +81,30 @@ A console approve (`POST /ui/approvals/{id}/approve`):
 
 1. The route calls `web_approval_auth`
    (`ui/routes/approvals/sign_in.py`). When `is_test_mode_robot` is true,
-   it returns `test_mode_robot_auth(operator)` and asks no approval
-   sign-in. For every other login it runs the approval sign-in check as
-   before.
+   it reads the request. When `robot_skips_sign_in` is true, it returns
+   `test_mode_robot_auth(operator)` and asks no approval sign-in. For the
+   robot's own change of rights, and for every other login, it runs the
+   approval sign-in check as before.
 2. `approve_request` (`operations/approval_queue.py`) checks the role,
    the approve rules and the request as for every approve.
-3. For a robot proof (`_is_test_mode_robot_proof`: the proof is marked and
-   the login is still the robot with test mode on), the sign-in age and
-   one-use checks are not asked. Any other proof keeps them.
+3. For a robot proof (`_is_test_mode_robot_proof`: the proof is marked,
+   the login is still the robot with test mode on, and the request is not
+   its own change of rights), the sign-in age and one-use checks are not
+   asked. Any other proof keeps them.
 4. The `approval.decision` audit row carries `approval_auth` with
-   `test_mode_robot: true`, and `rule: "test_mode:robot_approval"`.
+   `test_mode_robot: true` and `method: test_mode_robot_session`, and
+   `rule: "test_mode:robot_approval"`. The `approval.approved` step event
+   carries `test_mode_robot: true`.
 
 The Approve button: `approve_sign_in_state` tells the console that the
-robot login needs no sign-in, so the button is active.
+robot login needs no sign-in on the request, so the button is active. On
+its own change of rights the button asks for the sign-in.
 
-A console reject needs no new sign-in for anyone, so nothing changes there.
+A console reject (`POST /ui/approvals/{id}/reject`) needs no new sign-in
+for anyone. A reject by the robot login passes `test_mode_robot_auth` to
+`reject_request`, so its decision row carries the same `approval_auth`
+and `rule`, and its `approval.rejected` step event carries
+`test_mode_robot: true`. Another person's reject is recorded as before.
 
 A REST or CLI approve builds its proof with
 `check_fresh_approval_sign_in`, which never marks a proof as a robot
@@ -119,13 +140,9 @@ install variables and never in the settings file (see
 - The console approval sign-in: [approvals.md](approvals.md) and
   `auth/web_approval_sign_in.py`.
 - The MCP server instructions: `mcp/server.py` (`_test_mode_band`).
-- The CLI: `cli/internal/cmd/status.go` (`printTestModeWarning`,
-  `checkTestMode`), called from `status.go` and `login.go`.
-
-## Known issues
-
-- The CLI warning after `meho login` reads `/api/v1/health` with the new
-  login. A login that may not read the health gets no warning there.
+- The CLI: `cli/internal/cmd/status.go` (`printTestModeWarning` for
+  `meho status`, `printLoginChecks` for `meho login`, which reads
+  `agent_switches` of `GET /version`).
 
 ## References
 

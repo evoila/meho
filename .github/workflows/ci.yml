@@ -189,10 +189,13 @@ on:
   # the SonarCloud coverage artifact: the 8 `python-coverage` shards and
   # `python-coverage-combine` run here and on a PR with the
   # `ci-coverage-validate` label, not after every merge. quality-gate.yml
-  # analyzes only this run. It starts at 02:17 UTC (#5429): between 00:00
-  # and 04:59 UTC a job waits about 0.2 min for a heavy runner, between
-  # 05:00 and 08:00 UTC it waits 7-12 min. Minute 17, not 0, because
-  # GitHub delays scheduled runs at the start of every hour.
+  # analyzes only this run. It starts at 02:17 UTC (#5429). Minute 17, not
+  # 0, because GitHub delays scheduled runs at the start of every hour.
+  # Coding seats open pull requests at night too. On 28 Nov 2026, between
+  # 02:00 and 04:00 UTC, a pull request job waited a median of about 40 min
+  # for a heavy runner, because the nightly run took them all. So this run
+  # uses at most 6 heavy runners at a time (#7304): see the anchor
+  # `nightly-heavy-max-parallel` in python-unit-shard.
   schedule:
     - cron: '17 2 * * *'
 
@@ -865,6 +868,14 @@ jobs:
       # both are on, this job runs shard 1, python-unit-shard-hosted runs
       # shards 2-3 and the second site runs shards 4-6.
       fail-fast: false
+      # The nightly run's limit on heavy runners (#7304). On a `schedule`
+      # run, each of the two heavy matrices (this one and python-coverage,
+      # which reuses this anchor) runs at most 3 legs at a time: 2 x 3 = 6
+      # heavy runners for the whole nightly run. Change the 3 here only.
+      # Every other event gets 256, the largest matrix GitHub allows, so
+      # pull request and merge queue runs keep running all their legs at
+      # once. tests/test_ci_nightly_heavy_cap.py checks this.
+      max-parallel: &nightly-heavy-max-parallel ${{ github.event_name == 'schedule' && 3 || 256 }}
       matrix:
         shard: ${{ fromJSON((needs.changes.outputs.single_connector != '' || needs.changes.outputs.test_map == 'true') && '[1]' || (needs.changes.outputs.second_site == 'on' && needs.changes.outputs.pr_hosted == 'on') && '[1]' || needs.changes.outputs.second_site == 'on' && '[1, 2, 3]' || needs.changes.outputs.pr_hosted == 'on' && '[4, 5, 6]' || '[1, 2, 3, 4, 5, 6]') }}
     # 35-min cap: hang backstop only. Expected job wall is ~17-21 min (setup
@@ -2845,6 +2856,9 @@ jobs:
       # the header comment. fail-fast off: one shard's red tests must not
       # cancel the other shards' coverage data (partial coverage beats none).
       fail-fast: false
+      # At most 3 shards at a time on the nightly run (#7304), the limit
+      # set in python-unit-shard.
+      max-parallel: *nightly-heavy-max-parallel
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     # RESOLVED 2026-08-27 (#3172; formerly a TODO(ops) asking for a new

@@ -2143,6 +2143,25 @@ nightly `python-coverage-combine` run on the dense `meho-runners-ci` pool
 (4-core): they pull their test images from the internal image mirror or
 read the private vendor spec shelf.
 
+**The nightly run uses at most 6 heavy runners at a time (#7304).** The
+nightly run starts at 02:17 UTC and shares `meho-runners-ci-heavy` with
+pull request runs. It has two heavy matrices: the 6 `python-unit-shard`
+legs and the 10 `python-coverage` shards. On 28 Nov 2026 it took every
+heavy runner, and between 02:00 and 04:00 UTC a pull request job waited a
+median of about 40 minutes for one. So:
+
+- On a `schedule` run, each of the two matrices runs at most 3 legs at a
+  time (`strategy.max-parallel`), 6 heavy runners in total. The other
+  legs wait for a free place in their own matrix. The run still runs
+  every job; it takes longer.
+- On every other event the value is 256 (the largest matrix GitHub
+  allows), so pull request and merge queue runs do not change.
+- The number is set once, on the YAML anchor `nightly-heavy-max-parallel`
+  in `python-unit-shard`; `python-coverage` reuses it.
+  `backend/tests/test_ci_nightly_heavy_cap.py` checks the total, that the
+  other events have no cap, and that no other heavy job runs at night
+  without it.
+
 Since #4626 (step 1), the six small jobs that need nothing from the
 internal network run on GitHub-hosted `ubuntu-latest` runners. The
 `python-integration` fan-in (#5384) joined them later:
@@ -3289,7 +3308,7 @@ so a NUL byte or a `-diff` attribute cannot hide an added line.
 
 Coverage runs **once a night**, not after every merge (#4910). `ci.yml`
 has a `schedule` trigger (`cron: '17 2 * * *'`, 02:17 UTC). That run is a full
-CI run on `main`. The 8 `python-coverage` shards and the
+CI run on `main`. The 10 `python-coverage` shards and the
 `python-coverage-combine` job run only in that run, or on a PR that
 carries the `ci-coverage-validate` label; their `if:` conditions allow
 `schedule` and the label, never `push` or `merge_group`. The combine job
@@ -3310,7 +3329,10 @@ Coverage took about 3,000 heavy-runner minutes a day, and the next merge
 cancelled most of it. Meanwhile the merge queue's unit shards waited for
 a runner or ran over their time budget. Coverage is not a required
 check, so one analysis a day is enough. The nightly run has its own
-concurrency group, so a merge does not cancel it.
+concurrency group, so a merge does not cancel it. It runs at most 3
+coverage shards and 3 unit shards at a time, so it leaves heavy runners
+for pull requests (see "The nightly run uses at most 6 heavy runners at a
+time" above).
 
 History: #726 gated `--cov` to push-only on the belief that pytest-cov
 was the unit job's dominant cost; the #771 diagnostic (#793) disproved

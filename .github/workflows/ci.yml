@@ -1263,7 +1263,7 @@ jobs:
         # `pfSsh.php playback` fragment with the php command-line
         # interpreter against a synthetic config. Without php they skip,
         # so a fragment that changes the wrong user could stay hidden on
-        # main. Same `sudo -n apt-get` pattern as the Go lane's C-toolchain
+        # main. apt runs with `sudo -n`, as in the Go lane's C-toolchain
         # step below. Every shard needs it: the file split can put the
         # test file in any shard.
         #
@@ -4225,6 +4225,8 @@ jobs:
         # The probe compiles a one-liner via `cpp` so a future runner
         # with a non-gcc cc (e.g. clang) still passes the check.
         #
+        # scripts/ci/apt_install.sh tries again when the package mirror
+        # fails, and runs apt with `sudo -n`.
         # `sudo -n` keeps the step fail-fast on a runner that doesn't
         # grant passwordless sudo — that's a runner-pool config gap
         # better surfaced loudly here than buried in a confusing
@@ -4253,8 +4255,7 @@ jobs:
             exit 0
           fi
           echo "C toolchain incomplete (cc=${have_cc} headers=${have_headers}); installing gcc + libc6-dev via apt..."
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get update -y
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev
+          scripts/ci/apt_install.sh gcc libc6-dev
 
       - name: Go test (race + coverage)
         # -race catches data races the CLI may hit when the
@@ -4323,8 +4324,8 @@ jobs:
         # never needed it — it calls `go` directly). Install it via apt so
         # this job can drive the canonical Makefile targets rather than
         # duplicating their commands (which would drift from the Makefile).
-        # Same `sudo -n apt-get` pattern as the go-lint-test C-toolchain
-        # step; baking make into the base image is the long-term fix.
+        # scripts/ci/apt_install.sh tries again when the package mirror
+        # fails; baking make into the base image is the long-term fix.
         # The GitHub-hosted runner this job uses since #4626 ships make,
         # so the step is a no-op there. Merge-queue runs use the internal
         # pool (#6325), where this step is needed.
@@ -4336,8 +4337,7 @@ jobs:
             exit 0
           fi
           echo "make missing; installing via apt..."
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get update -y
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends make
+          scripts/ci/apt_install.sh make
 
       - name: Install uv
         # `make snapshot-openapi` drives the backplane FastAPI app via

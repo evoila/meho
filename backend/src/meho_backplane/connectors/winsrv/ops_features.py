@@ -230,6 +230,12 @@ FEATURE_OPS: tuple[WinsrvOp, ...] = (
         tags=("read-only", "feature", "inventory"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate Windows roles/features and their install "
@@ -281,6 +287,12 @@ FEATURE_OPS: tuple[WinsrvOp, ...] = (
         tags=("write", "feature", "install"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Install a Windows role/feature (e.g. ``Failover-Clustering`` "
@@ -335,6 +347,12 @@ FEATURE_OPS: tuple[WinsrvOp, ...] = (
         tags=("write", "feature", "remove"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
         llm_instructions={
             "when_to_use": (
                 "Remove a Windows role/feature. Disruptive but reversible by "

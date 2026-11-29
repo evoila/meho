@@ -119,6 +119,12 @@ RESOURCE_OPS: tuple[WsfcOp, ...] = (
         tags=("read-only", "resource", "inventory"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate the cluster's resources and their state / "
@@ -147,6 +153,12 @@ RESOURCE_OPS: tuple[WsfcOp, ...] = (
         tags=("read-only", "resource", "dependency"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to see the cluster resources' dependency wiring — what "

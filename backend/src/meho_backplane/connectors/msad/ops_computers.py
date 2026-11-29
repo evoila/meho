@@ -265,6 +265,12 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         tags=("read-only", "computer", "inventory"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate AD computer accounts (bounded by ``limit``). "
@@ -297,6 +303,12 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         tags=("read-only", "computer", "lookup"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one AD computer account's OS / DNS host / enabled "
@@ -350,6 +362,12 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         tags=("write", "computer", "join-prestage"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         changes_rights=True,
         llm_instructions={
             "when_to_use": (
@@ -388,6 +406,12 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         tags=("write", "computer", "unjoin"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         changes_rights=True,
         llm_instructions={
             "when_to_use": (
@@ -421,6 +445,12 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         tags=("write", "computer", "delete"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         hard_to_undo="deletes",
         changes_rights=True,
         llm_instructions={

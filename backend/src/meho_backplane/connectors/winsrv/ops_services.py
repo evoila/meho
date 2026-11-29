@@ -29,7 +29,7 @@ References
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.winsrv.ops import SSH_TRANSPORT_NOTE, WinsrvOp, normalise_json_rows
@@ -198,7 +198,19 @@ _ACTION_RESPONSE_SCHEMA: dict[str, Any] = {
 }
 
 
-def _action_op(op_id: str, handler_attr: str, verb: str, cmdlet: str) -> WinsrvOp:
+def _action_op(
+    op_id: str,
+    handler_attr: str,
+    verb: str,
+    cmdlet: str,
+    *,
+    effect: Literal["read", "change"],
+    deletes: bool,
+    cannot_be_undone: bool,
+    runs_caller_code: bool,
+    turns_off_safeguard: bool,
+    interrupts_service: bool,
+) -> WinsrvOp:
     """Build one caution-tier service lifecycle op (start / stop / restart)."""
     return WinsrvOp(
         op_id=op_id,
@@ -222,6 +234,12 @@ def _action_op(op_id: str, handler_attr: str, verb: str, cmdlet: str) -> WinsrvO
         tags=("write", "service", verb),
         safety_level="caution",
         requires_approval=False,
+        effect=effect,
+        deletes=deletes,
+        cannot_be_undone=cannot_be_undone,
+        runs_caller_code=runs_caller_code,
+        turns_off_safeguard=turns_off_safeguard,
+        interrupts_service=interrupts_service,
         llm_instructions={
             "when_to_use": (
                 f"{verb.capitalize()} a named Windows service (e.g. restart "
@@ -251,6 +269,12 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         tags=("read-only", "service", "inventory"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate Windows services or find a service's short "
@@ -290,6 +314,12 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         tags=("read-only", "service", "lookup"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one named Windows service's current state "
@@ -299,7 +329,40 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
             "output_shape": "{'name', 'rows': [<service object>], 'total': <int>}.",
         },
     ),
-    _action_op("winsrv.service.start", "winsrv_service_start", "start", "Start-Service"),
-    _action_op("winsrv.service.stop", "winsrv_service_stop", "stop", "Stop-Service"),
-    _action_op("winsrv.service.restart", "winsrv_service_restart", "restart", "Restart-Service"),
+    _action_op(
+        "winsrv.service.start",
+        "winsrv_service_start",
+        "start",
+        "Start-Service",
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+    ),
+    _action_op(
+        "winsrv.service.stop",
+        "winsrv_service_stop",
+        "stop",
+        "Stop-Service",
+        effect="change",
+        deletes=False,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
+    ),
+    _action_op(
+        "winsrv.service.restart",
+        "winsrv_service_restart",
+        "restart",
+        "Restart-Service",
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
+    ),
 )

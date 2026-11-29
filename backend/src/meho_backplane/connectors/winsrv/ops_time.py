@@ -198,6 +198,12 @@ TIME_OPS: tuple[WinsrvOp, ...] = (
         tags=("read-only", "time", "ntp"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_call": (
                 "Call to check the time source of a server, for example of the first "
@@ -265,6 +271,12 @@ TIME_OPS: tuple[WinsrvOp, ...] = (
         tags=("write", "time", "ntp"),
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_call": (
                 "Call while building a server, for example the first domain controller, "

@@ -72,6 +72,7 @@ from meho_backplane.db.models import (
     Target,
     Tenant,
 )
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations._errors import (
     result_already_resumed,
     result_target_gone_since_approval,
@@ -177,6 +178,7 @@ def _build_app() -> FastAPI:
     stubs), ``UISessionMiddleware`` outermost + ``CSRFMiddleware`` next.
     """
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(

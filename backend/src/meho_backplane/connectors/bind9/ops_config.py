@@ -81,6 +81,14 @@ symlink cannot get around either check, the handler asks the
 nameserver for the real path (``realpath``) of the file and of the
 root, and runs both checks again on the real path before ``cat``.
 
+The two writes (``apply_file`` and ``apply_views``) also ask the
+nameserver for the real path (``realpath -m``) of every file they write
+and of the root, and refuse the write when a real path is outside the
+real root. This check runs before anything is written. The write script
+then runs the same check as root, under the write lock and before the
+snapshot, and that check decides; the snapshot, the write and the
+rollback use the real root.
+
 References
 ----------
 
@@ -111,7 +119,12 @@ from typing import TYPE_CHECKING, Any
 import structlog.contextvars
 
 from meho_backplane.connectors._shared.vault_creds import strip_credential_value
-from meho_backplane.connectors.bind9._atomic import atomic_apply
+from meho_backplane.connectors.bind9._atomic import (
+    AtomicApplyError,
+    AtomicApplyResult,
+    atomic_apply,
+)
+from meho_backplane.connectors.bind9._dns_name import dns_name_property, ensure_dns_name
 from meho_backplane.connectors.bind9._served_check import build_served_serial_check, is_zone_file
 from meho_backplane.connectors.bind9.ops import Bind9Op
 
@@ -170,7 +183,8 @@ def ensure_path_under_root(requested: str, allowed_root: str) -> str:
 
     Returns the canonicalised absolute path the handler should ``cat``.
     Raises :class:`ConfigPathRejectedError` when the path lands outside
-    the root, when it includes shell-control bytes, or when either
+    the root, when it includes shell-control bytes, when it ends in a
+    space or a tab, or when either
     input is degenerate.
 
     The check is lexical (uses :func:`posixpath.normpath` to collapse
@@ -206,6 +220,12 @@ def ensure_path_under_root(requested: str, allowed_root: str) -> str:
     # apples-to-apples (a trailing slash on *allowed_root* otherwise
     # gives a spurious match).
     canonical_root = posixpath.normpath(allowed_root)
+    # The write script reads back "<mode> <owner> <path>" lines with
+    # ``read``, which drops a space or tab at the end of a line. So the
+    # path must not end in one (also not after ``normpath`` took off a
+    # final ``/`` or ``/.``): the mode is always set back on the same file.
+    if requested.endswith((" ", "\t")) or candidate.endswith((" ", "\t")):
+        raise ConfigPathRejectedError("requested path ends in a space or a tab; refusing")
 
     # The candidate must equal the root *or* be one of its descendants.
     # The trailing-slash sentinel forces the descendant check to require
@@ -252,25 +272,48 @@ async def _real_paths(
     connector: Bind9Connector,
     target: Any,
     root: str,
-    path: str,
+    paths: list[str],
     operator: Operator | None,
-) -> tuple[str, str]:
-    """Ask the nameserver for the real path of *root* and of *path*.
+    *,
+    missing_ok: bool = False,
+) -> tuple[str, list[str]]:
+    """Ask the nameserver for the real path of *root* and of each of *paths*.
 
-    ``realpath`` follows every symlink, so the caller can check where the
-    file really is before it reads it. Any doubt (an error, a missing
-    line) raises :class:`ConfigPathRejectedError`.
+    ``realpath`` follows every symlink, so the caller can check where a
+    file really is before it reads or writes it. *missing_ok* adds
+    ``-m``, so a file (or folder) that a write will create still gets a
+    real path. Any doubt (an error, a missing line) raises
+    :class:`ConfigPathRejectedError`.
     """
-    proc = await connector._run_command(
-        target,
-        f"realpath -- {shlex.quote(root)} {shlex.quote(path)}",
-        operator=operator,
-    )
+    flag = "-m " if missing_ok else ""
+    quoted = " ".join(shlex.quote(p) for p in [root, *paths])
+    proc = await connector._run_command(target, f"realpath {flag}-- {quoted}", operator=operator)
     stdout = getattr(proc, "stdout", None)
     lines = stdout.splitlines() if isinstance(stdout, str) else []
-    if getattr(proc, "exit_status", None) != 0 or len(lines) != 2:
-        raise ConfigPathRejectedError(f"could not resolve the real path of {path!r}")
-    return lines[0], lines[1]
+    if getattr(proc, "exit_status", None) != 0 or len(lines) != len(paths) + 1:
+        raise ConfigPathRejectedError(f"could not resolve the real path of {paths!r}")
+    return lines[0], lines[1:]
+
+
+async def _ensure_write_paths_in_root(
+    connector: Bind9Connector,
+    target: Any,
+    bind_root: str,
+    paths: list[str],
+    operator: Operator | None,
+) -> None:
+    """Refuse a write early when the real path of a file leaves the real bind root.
+
+    Runs as the SSH login, before anything is written. It is an early
+    refusal only: the write script runs the same check again as root,
+    under the write lock (:func:`_apply_config_write`), and that check
+    decides.
+    """
+    real_root, real_paths = await _real_paths(
+        connector, target, bind_root, paths, operator, missing_ok=True
+    )
+    for real_path in real_paths:
+        ensure_path_under_root(real_path, real_root)
 
 
 async def bind9_config_show(
@@ -321,7 +364,9 @@ async def bind9_config_show(
     # never reaches the wire, and again on the real path, so a symlink
     # inside the root cannot point the read at a key file or outside it.
     resolved = ensure_config_file_name(ensure_path_under_root(requested, allowed_root))
-    real_root, real_path = await _real_paths(connector, target, allowed_root, resolved, operator)
+    real_root, (real_path,) = await _real_paths(
+        connector, target, allowed_root, [resolved], operator
+    )
     ensure_config_file_name(ensure_path_under_root(real_path, real_root))
 
     # shlex.quote handles any embedded special chars (single quotes,
@@ -479,9 +524,10 @@ def pack_views_tar(
             payload = content.encode("utf-8")
             info = tarfile.TarInfo(name=archive_member)
             info.size = len(payload)
-            # Pin the mode bits at 0o644 so a future operator-typed
-            # archive cannot smuggle a setuid bit through this op.
-            info.mode = 0o644
+            # 0o640 is the mode of a new file. The extract step of the
+            # atomic-apply script sets the old mode and owner back on a
+            # file that already exists.
+            info.mode = 0o640
             # A member without a time gets 1970-01-01. BIND skips a zone
             # whose file is not newer than the zone's last load, so a
             # changed zone file must carry the time of the apply.
@@ -557,6 +603,24 @@ _WRITE_WARNING = (
 )
 
 
+async def _apply_config_write(
+    connector: Bind9Connector, target: Any, **kwargs: Any
+) -> AtomicApplyResult:
+    """Run :func:`atomic_apply` for a config write, with the real-path step on.
+
+    The write script (as root, under the lock, before the snapshot) finds
+    the real path of the bind root and of each file it writes. When one
+    is outside the real root, nothing is written and this raises
+    :class:`ConfigPathRejectedError`.
+    """
+    try:
+        return await atomic_apply(connector, target, check_real_paths=True, **kwargs)
+    except AtomicApplyError as exc:
+        if exc.step == "path":
+            raise ConfigPathRejectedError(exc.detail) from exc
+        raise
+
+
 # ---------------------------------------------------------------------------
 # bind9.config.apply_file
 # ---------------------------------------------------------------------------
@@ -575,7 +639,9 @@ async def bind9_config_apply_file(
     1. Resolve the bind root from the target's fingerprint.
     2. Path-filter the requested target path -- traversal / outside-root
        inputs are rejected pre-stage with no remote IO past the
-       fingerprint call.
+       fingerprint call. Then the real path of the file (``realpath``
+       on the nameserver) must also be under the real root; the write
+       script checks this again as root, under the lock.
     3. :func:`atomic_apply` stages the new content (single-file mode),
        runs ``named-checkconf -p > /dev/null``, ``rndc reload``, and the
        verify predicate; rolls back on any failure.
@@ -594,6 +660,7 @@ async def bind9_config_apply_file(
 
     bind_root = await _resolve_bind_root(connector, target, operator)
     resolved_path = ensure_path_under_root(requested, bind_root)
+    await _ensure_write_paths_in_root(connector, target, bind_root, [resolved_path], operator)
     sudo_password = await _sudo_password_for_target(connector, target, operator)
 
     # Verify predicate: the live-loaded config must still parse. A
@@ -602,7 +669,7 @@ async def bind9_config_apply_file(
     # after include-stitching with sibling fragments) trips this.
     verify_cmd = "named-checkconf > /dev/null"
 
-    apply_result = await atomic_apply(
+    apply_result = await _apply_config_write(
         connector,
         target,
         operator=operator,
@@ -733,7 +800,10 @@ async def bind9_config_apply_views(
     1. Resolve the bind root from the target's fingerprint.
     2. Pack *files* into a tar archive via :func:`pack_views_tar`.
        Each relative path passes through :func:`ensure_path_under_root`
-       so an operator-typed traversal is rejected pre-stage.
+       so an operator-typed traversal is rejected pre-stage. Then the
+       real path of each file (``realpath`` on the nameserver) must
+       also be under the real root; the write script checks this again
+       as root, under the lock.
     3. :func:`atomic_apply` extracts the archive over the live bind
        tree, runs ``named-checkconf -p > /dev/null``, ``rndc reload``,
        and the verify predicate; rolls back on any failure.
@@ -771,6 +841,8 @@ async def bind9_config_apply_views(
 
     if not files:
         raise ValueError("bind9.config.apply_views requires a non-empty 'files' mapping")
+    if verify_fqdn is not None:
+        ensure_dns_name(verify_fqdn, field="verify_fqdn")
     if verify_source is not None:
         if verify_fqdn is None:
             raise ValueError("bind9.config.apply_views: verify_source needs verify_fqdn")
@@ -815,6 +887,7 @@ async def bind9_config_apply_views(
     else:
         primary_path = resolved_paths[0]
 
+    await _ensure_write_paths_in_root(connector, target, bind_root, resolved_paths, operator)
     sudo_password = await _sudo_password_for_target(connector, target, operator)
 
     # Verify predicate: the config still parses live. Then the running
@@ -841,12 +914,12 @@ async def bind9_config_apply_views(
         quoted_fqdn = shlex.quote(verify_fqdn)
         if verify_source is not None:
             quoted_source = shlex.quote(verify_source)
-            dig = f"dig -b {quoted_source} @{quoted_source} {quoted_fqdn} +short"
+            dig = f"dig -b {quoted_source} @{quoted_source} -q {quoted_fqdn} +short"
         else:
-            dig = f"dig @localhost {quoted_fqdn} +short"
+            dig = f"dig @localhost -q {quoted_fqdn} +short"
         verify_cmd = f'{verify_cmd} && [ -n "$({dig} 2>/dev/null)" ]'
 
-    apply_result = await atomic_apply(
+    apply_result = await _apply_config_write(
         connector,
         target,
         operator=operator,
@@ -904,18 +977,13 @@ BIND9_CONFIG_APPLY_VIEWS_PARAMETER_SCHEMA: dict[str, Any] = {
                 "write to keep the audit-replay invariant intact."
             ),
         },
-        "verify_fqdn": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": "\\S",
-            "description": (
-                "Optional. A representative FQDN that must resolve "
-                "through one of the new views post-reload. The verify "
-                "predicate is ``dig @localhost <fqdn> +short`` returning "
-                "non-empty. Omit to fall back to ``named-checkconf > "
-                "/dev/null`` (the live-loaded config still parses)."
-            ),
-        },
+        "verify_fqdn": dns_name_property(
+            "Optional. A representative FQDN that must resolve "
+            "through one of the new views post-reload. The verify "
+            "predicate is ``dig @localhost <fqdn> +short`` returning "
+            "non-empty. Omit to fall back to ``named-checkconf > "
+            "/dev/null`` (the live-loaded config still parses)."
+        ),
         "verify_source": {
             "type": "string",
             "minLength": 1,
@@ -1486,6 +1554,12 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         safety_level="safe",
         requires_approval=False,
         llm_instructions=BIND9_CONFIG_SHOW_LLM_INSTRUCTIONS,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     Bind9Op(
         op_id="bind9.config.apply_file",
@@ -1507,6 +1581,12 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         hard_to_undo="overwrites",
         changes_rights=True,
         llm_instructions=BIND9_CONFIG_APPLY_FILE_LLM_INSTRUCTIONS,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
     ),
     Bind9Op(
         op_id="bind9.config.apply_views",
@@ -1531,6 +1611,12 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         hard_to_undo="overwrites",
         changes_rights=True,
         llm_instructions=BIND9_CONFIG_APPLY_VIEWS_LLM_INSTRUCTIONS,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
     ),
     Bind9Op(
         op_id="bind9.config.backup",
@@ -1552,6 +1638,12 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         safety_level="caution",
         requires_approval=False,
         llm_instructions=BIND9_CONFIG_BACKUP_LLM_INSTRUCTIONS,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     Bind9Op(
         op_id="bind9.config.reload",
@@ -1573,5 +1665,11 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         safety_level="caution",
         requires_approval=False,
         llm_instructions=BIND9_CONFIG_RELOAD_LLM_INSTRUCTIONS,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
     ),
 )

@@ -1067,4 +1067,10 @@ async def register_net_http_probe_operations(
         requires_approval=False,
         llm_instructions=_NET_HTTP_PROBE_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     )

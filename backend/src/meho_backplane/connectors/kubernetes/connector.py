@@ -56,13 +56,14 @@ doc/kb lookup and broadcast classifier without an extra round-trip.
 """
 
 import asyncio
+import ssl
 import time
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import structlog
-from kubernetes_asyncio import client, config
+from kubernetes_asyncio import client
 from kubernetes_asyncio.stream.ws_client import WsApiClient
 
 from meho_backplane.auth.operator import Operator
@@ -95,6 +96,10 @@ from meho_backplane.connectors.kubernetes.kubeconfig import (
     WcpSsoCredential,
     load_kubernetes_credential,
 )
+from meho_backplane.connectors.kubernetes.kubeconfig_schema import (
+    load_passive_kubeconfig,
+    new_passive_api_client,
+)
 from meho_backplane.connectors.kubernetes.ops import KUBERNETES_OPS
 from meho_backplane.connectors.kubernetes.ops_core import (
     K8S_CLUSTER_KINDS,
@@ -102,7 +107,7 @@ from meho_backplane.connectors.kubernetes.ops_core import (
     namespace_row,
     node_row,
 )
-from meho_backplane.connectors.kubernetes.wcp import build_wcp_api_configuration
+from meho_backplane.connectors.kubernetes.wcp import _wcp_tls, build_wcp_api_configuration
 from meho_backplane.connectors.schemas import (
     FingerprintResult,
     OperationResult,
@@ -463,6 +468,30 @@ def _kubeconfig_dialing_target(
     return {**config_dict, "clusters": rewritten_clusters}
 
 
+def _probe_tls(target: KubernetesTargetLike) -> tuple[ssl.SSLContext | bool, dict[str, Any]]:
+    """The TLS check of :meth:`KubernetesConnector.probe`: ``(verify, request extensions)``.
+
+    A target with a pinned CA (``tls_ca_pin``) gets the Supervisor login's
+    rule (:func:`~meho_backplane.connectors.kubernetes.wcp._wcp_tls`): a TLS
+    context that trusts the pinned CA, and the certificate name
+    ``tls_server_name`` (else the host, an IPv6 address without its
+    brackets) as SNI. A target without one gets ``False``, with no extensions.
+    """
+    ca_pem = getattr(target, "tls_ca_pin", None)
+    if not ca_pem:
+        return False, {}  # NOSONAR S4830 — no known CA before the kubeconfig; see probe()
+    host = target.host
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    tls = _wcp_tls(
+        host=host,
+        verify_tls=bool(getattr(target, "verify_tls", True)),
+        ca_pem=ca_pem,
+        tls_server_name=getattr(target, "tls_server_name", None),
+    )
+    return tls.verify, {"sni_hostname": tls.server_hostname}
+
+
 class KubernetesConnector(Connector):
     """Kubernetes connector -- reads kubeconfig per target, caches the client."""
 
@@ -601,14 +630,18 @@ class KubernetesConnector(Connector):
     async def probe(self, target: KubernetesTargetLike) -> ProbeResult:
         """Kubeconfig-free reachability check against ``/readyz`` (or ``/healthz``).
 
-        TLS verification is intentionally disabled (NOSONAR S4830): the
-        probe is a reachability signal, not an auth check, and runs
-        before any kubeconfig is loaded, so the CA bundle is not yet
-        known. A 401 response is treated as success — it means the API
-        server is up and speaking TLS; auth surfaces at :meth:`execute`
-        time. Real certificate validation happens via the kubeconfig's
-        ``certificate-authority-data`` once the operator's identity is
-        in play.
+        TLS: when the target pins a CA (``tls_ca_pin``), the probe checks
+        the server's certificate against it, by the same rule as the
+        Supervisor login (:func:`~meho_backplane.connectors.kubernetes.wcp._wcp_tls`):
+        the pinned CA, with the host name check against ``tls_server_name``
+        (else the dial host). A target without a pinned CA keeps the
+        unchecked probe (NOSONAR S4830): the probe runs before any
+        kubeconfig is loaded, so the cluster's own CA (often a private
+        one) is not known yet. The probe sends no token and no client
+        certificate. A 401 response is treated as success —
+        it means the API server is up and speaking TLS; auth surfaces at
+        :meth:`execute` time, where the kubeconfig's
+        ``certificate-authority-data`` checks the certificate.
 
         Endpoint fallback: ``GET /readyz`` first; on HTTP 404 retry
         ``GET /healthz`` (legacy clusters that predate ``/readyz`` or
@@ -620,19 +653,17 @@ class KubernetesConnector(Connector):
         start = time.monotonic()
         probed_at = datetime.now(UTC)
         endpoint = "/readyz"
+        verify, extensions = _probe_tls(target)
         # The pinned transport checks the address and dials only the checked IP.
-        transport = build_pinned_async_transport(
-            screen_dial_addresses,
-            verify=False,  # NOSONAR S4830 — kubeconfig-free reachability probe; see docstring
-        )
+        transport = build_pinned_async_transport(screen_dial_addresses, verify=verify)
         try:
             async with httpx.AsyncClient(
                 transport=transport, timeout=_PROBE_TIMEOUT_SECONDS
             ) as http:
-                resp = await http.get(f"{base_url}{endpoint}")
+                resp = await http.get(f"{base_url}{endpoint}", extensions=extensions)
                 if resp.status_code == 404:
                     endpoint = "/healthz"
-                    resp = await http.get(f"{base_url}{endpoint}")
+                    resp = await http.get(f"{base_url}{endpoint}", extensions=extensions)
         except (httpx.HTTPError, OSError, TargetDestinationBlockedError) as exc:
             return ProbeResult(
                 ok=False,
@@ -2291,7 +2322,7 @@ class KubernetesConnector(Connector):
                     configuration=await self._wcp_configuration(target, credential)
                 )
             else:
-                api_client = await config.new_client_from_config_dict(
+                api_client = await new_passive_api_client(
                     _kubeconfig_dialing_target(credential.config, target)
                 )
             try:
@@ -2374,7 +2405,6 @@ class KubernetesConnector(Connector):
         # Local import: pulled only on the exec path so the read-only
         # ops don't drag the stream sub-package into every import.
         from kubernetes_asyncio.client.configuration import Configuration
-        from kubernetes_asyncio.config import load_kube_config_from_dict
 
         key = self._cache_key(target)
         async with self._lock:
@@ -2391,9 +2421,8 @@ class KubernetesConnector(Connector):
                 ws_config = await self._wcp_configuration(target, credential)
             else:
                 ws_config = type.__call__(Configuration)
-                await load_kube_config_from_dict(
-                    config_dict=_kubeconfig_dialing_target(credential.config, target),
-                    client_configuration=ws_config,
+                await load_passive_kubeconfig(
+                    _kubeconfig_dialing_target(credential.config, target), ws_config
                 )
             ws_client = WsApiClient(configuration=ws_config)
             try:

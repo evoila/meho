@@ -45,8 +45,15 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
+import jsonschema
 from pydantic import ValidationError
 
+from meho_backplane.auth.store_errors import (
+    STORE_REFUSED_TEXT,
+    hide_store_address,
+    log_store_error,
+    text_without_store_detail,
+)
 from meho_backplane.auth.tenant_admins import LOGIN_REALM_APPROVER
 from meho_backplane.connectors import OperationResult, ResultHandle
 from meho_backplane.connectors._shared.credential_backend import (
@@ -71,6 +78,7 @@ from meho_backplane.connectors.base import (
     ConnectorResourceNotFoundError,
     ConnectorUpstreamError,
 )
+from meho_backplane.input_refusal import refusal_text
 from meho_backplane.operations._left_out import left_out_op
 from meho_backplane.operations.deny_reasons import (
     AGENT_NO_GRANT,
@@ -100,6 +108,7 @@ __all__ = [
     "READ_SCOPE_DENIED_CODE",
     "UPSTREAM_SAID",
     "VAULT_SAID",
+    "connector_failure_text",
     "result_already_resumed",
     "result_ambiguous_connector",
     "result_ambiguous_target",
@@ -151,7 +160,6 @@ __all__ = [
     "result_write_capability_denied",
     "status_code_for_result",
     "unknown_connector_message",
-    "validation_error_text",
     "wrap_ok_result",
 ]
 
@@ -215,13 +223,18 @@ def _sanitize_free_text(text: str, *, cap: int = _EXC_MESSAGE_CAP) -> str:
     *cap* defaults to :data:`_EXC_MESSAGE_CAP`; upstream body text passes
     the larger :data:`_UPSTREAM_MESSAGE_CAP` (#3567).
 
+    The configured secret store address (full address and host) is replaced
+    with a fixed mark, so no text of a store error shows where the store is.
+
     Before the Tier-1 pass, the value of each quoted secret-named pair is
     replaced (``"password": "..."`` in a vendor's JSON error body, #5031):
     the Tier-1 patterns need the name right before the ``:`` and do not see
     it behind a quote.
     """
     try:
-        redacted = redact(scrub_secret_fields_in_text(text), get_default_policy()).redacted
+        redacted = redact(
+            hide_store_address(scrub_secret_fields_in_text(text)), get_default_policy()
+        ).redacted
     except Exception:  # fail-closed: never leak, never raise on the error path
         return _TEXT_WITHHELD
     if not isinstance(redacted, str):  # pragma: no cover -- str in, str out
@@ -229,6 +242,16 @@ def _sanitize_free_text(text: str, *, cap: int = _EXC_MESSAGE_CAP) -> str:
     if len(redacted) > cap:
         return redacted[:cap] + "...<truncated>"
     return redacted
+
+
+def connector_failure_text(exc: BaseException, *, op_id: str, cap: int = _EXC_MESSAGE_CAP) -> str:
+    """Return what an answer may show of a connector's error, and log the store's part.
+
+    The dispatcher's ``connector_error``, the target probe and target
+    discovery use this, so a store error reads the same in all three.
+    """
+    log_store_error(exc, op_id=op_id)
+    return _sanitize_free_text(text_without_store_detail(exc), cap=cap)
 
 
 def result_unknown_op(
@@ -358,7 +381,7 @@ def result_connector_package_not_installed(
 def result_operation_left_out(
     op_id: str, connector_id: str, package: str | None, duration_ms: float
 ) -> OperationResult:
-    """Registration left the op out at the start: its mark does not fit its risk level.
+    """Registration left the op out at the start: a mark in its code is not allowed.
 
     MEHO wrote and deleted nothing for the op, so a row an earlier start
     stored stays, hidden, with the operator's settings on it. A later
@@ -369,7 +392,7 @@ def result_operation_left_out(
         op_id=op_id,
         error=(
             f"operation_left_out: operation {op_id!r} of connector {connector_id!r} was "
-            "left out at the start: its mark does not fit its risk level. The MEHO log "
+            "left out at the start: a mark in its code is not allowed. The MEHO log "
             "line 'operation_left_out' names the reason. A fix of the connector code "
             "brings the operation back at the next start."
         ),
@@ -1694,24 +1717,15 @@ def result_composite_terminal_error(
     )
 
 
-def validation_error_text(exc: ValidationError) -> str:
-    """Each field, message and kind of a model's refusal, never the refused input.
-
-    ``str()`` of a :class:`pydantic.ValidationError` shows the start and the
-    end of the input, which can hold a sent value.
-    """
-    return "; ".join(
-        f"{'.'.join(map(str, e['loc'])) or 'params'}: {e['msg']} ({e['type']})"
-        for e in exc.errors(include_input=False, include_url=False)
-    )
-
-
 def result_connector_error(
     op_id: str,
     exc: BaseException,
     duration_ms: float,
 ) -> OperationResult:
     """Connector / handler raised. Class + redacted, capped message land in extras.
+
+    A secret store error shows a sentence MEHO wrote, and the store's text
+    goes to the server log (:func:`connector_failure_text`).
 
     ``str(exc)`` on a connector exception can embed a URL with inline
     credentials, a header dump, or a driver DSN, so the message runs
@@ -1751,10 +1765,15 @@ def result_connector_error(
     redirect gets the text of :func:`followed_redirect_status_text`, with the
     host name only.
     """
+    log_store_error(exc, op_id=op_id)
     msg = _sanitize_free_text(
         redirect_status_text(exc)
         or followed_redirect_status_text(exc)
-        or (validation_error_text(exc) if isinstance(exc, ValidationError) else str(exc))
+        or (
+            refusal_text(exc)
+            if isinstance(exc, ValidationError | jsonschema.ValidationError)
+            else text_without_store_detail(exc)
+        )
     )
     withheld = isinstance(exc, httpx.HTTPStatusError) and redirect_text_withheld(
         exc.response.status_code
@@ -1811,6 +1830,7 @@ def result_vault_credentials_read_error(
     to its prefix and the class of the store error, so the caller and the
     audit row learn where the read failed without the full path.
     """
+    log_store_error(exc, op_id=op_id)
     return OperationResult(
         status="error",
         op_id=op_id,
@@ -3272,9 +3292,11 @@ def result_connector_vault_forbidden(
       refused path (``extras.refused_path``, the path only, never the
       Vault address) and holds no hvac text either.
     * **no target / no ref** (a typed ``vault.*`` op denied by the Vault
-      ACL itself) — a generic Vault-authorization cause, tailed with
-      hvac's text as ``Vault said: ...`` and kept in
-      ``extras.exception_message`` (capped at :data:`_EXC_MESSAGE_CAP`).
+      ACL itself) — a generic Vault-authorization cause that names the
+      requested path in ``error``. ``extras.exception_message`` is a
+      sentence MEHO wrote.
+
+    Every shape logs the store's text as ``vault_request_failed``.
 
     ``target`` is typed :class:`typing.Any` because the dispatcher
     threads the live ORM/duck-typed target (or ``None``) through; only
@@ -3284,6 +3306,7 @@ def result_connector_vault_forbidden(
     ``secret_ref_derived`` / ``expected_secret_ref`` / ``exception_class``
     so an agent can branch without re-parsing the text.
     """
+    log_store_error(exc, op_id=op_id)
     own_ref = isinstance(exc, TargetSecretForbiddenError)
     if isinstance(exc, TargetSecretForbiddenError):
         secret_ref: Any = exc.secret_ref
@@ -3380,14 +3403,12 @@ def result_connector_vault_forbidden(
             "docs/codebase/error-message-shape.md for the dispatch error "
             "convention."
         )
-        # Target-less denial: the raw Vault text is the only detail.
-        msg = str(exc)
-        if len(msg) > _EXC_MESSAGE_CAP:
-            msg = msg[:_EXC_MESSAGE_CAP] + "...<truncated>"
-        if msg:
-            # hvac renders Forbidden as "permission denied, on GET <url>".
-            summary = f"{summary}{VAULT_SAID}{msg}"
-        extras["exception_message"] = msg
+        # Target-less denial: name only the requested path, never the store's
+        # text or address.
+        requested_path = _vault_path_of(exc)
+        if requested_path:
+            summary = f"{summary} The requested path is {requested_path!r}."
+        extras["exception_message"] = STORE_REFUSED_TEXT
     return OperationResult(
         status="error",
         op_id=op_id,
@@ -3469,13 +3490,10 @@ def result_connector_vault_write_forbidden(
     (``error_code`` / ``path`` / ``identity_hint`` / ``doc_ref`` /
     ``exception_class`` / ``exception_message``) so an agent can branch on
     the write-identity gap without re-parsing the text (#1141 convention).
-    The hvac ``Forbidden`` text names only the operator-supplied path — no
-    secret material — and tails the operator-facing string under the
-    :data:`_EXC_MESSAGE_CAP` discipline.
+    ``exception_message`` is a sentence MEHO wrote. The store's text goes
+    to the server log as ``vault_request_failed``.
     """
-    msg = str(exc)
-    if len(msg) > _EXC_MESSAGE_CAP:
-        msg = msg[:_EXC_MESSAGE_CAP] + "...<truncated>"
+    log_store_error(exc, op_id=op_id)
     path_clause = f" on {write_path!r}" if write_path else ""
     identity_clause = (
         f" The write dispatched under identity {identity_hint!r}." if identity_hint else ""
@@ -3512,10 +3530,6 @@ def result_connector_vault_write_forbidden(
         f"backplane's shared Vault policy — the write grant is per-operator "
         f"templated. See {_VAULT_WRITE_POLICY_DOC} §6 for the write-identity contract."
     )
-    if msg:
-        # hvac renders Forbidden as "permission denied, on POST <url>" — the
-        # URL is the operator-supplied data path, never secret material.
-        summary = f"{summary}{VAULT_SAID}{msg}"
     return OperationResult(
         status="error",
         op_id=op_id,
@@ -3527,7 +3541,7 @@ def result_connector_vault_write_forbidden(
             "identity_hint": identity_hint,
             "doc_ref": f"{_VAULT_WRITE_POLICY_DOC}#6-kv-v2-write-surface",
             "exception_class": type(exc).__name__,
-            "exception_message": msg,
+            "exception_message": STORE_REFUSED_TEXT,
         },
     )
 

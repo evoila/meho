@@ -61,7 +61,10 @@ agent reaches every bind9 op via the narrow-waist meta-tools, see the
   `_remote_bash_with_sudo()` primitive (see the
   [Credential-leak postmortem](#credential-leak-postmortem) section —
   this is load-bearing). The SSH user must have `sudo` rights to
-  manage `/etc/bind/` and run `rndc`. Use a dedicated `meho-bind9`
+  manage `/etc/bind/` and run `rndc`. The SSH user must also be in
+  the group `bind`, because the reads run as that user without sudo
+  and a file that MEHO creates can be read only by root and the group
+  `bind`. Use a dedicated `meho-bind9`
   user, kept separate from the operator's personal account. The write
   ops always send a sudo password, so the Vault secret must carry
   `sudo_password` (or `password`); without it they refuse to start.

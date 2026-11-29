@@ -47,6 +47,13 @@
 # in the last 45 minutes. That job names no secret. Every doubt means today's
 # pool. See `docs/codebase/devops.md`, "Second runner site".
 #
+# GitHub-hosted unit shards: unit test shards 1-3 of a pull request can run
+# on GitHub-hosted `ubuntu-latest` runners, in the job
+# `python-unit-shard-hosted`, when a person sets the repository variable
+# MEHO_CI_PR_HOSTED to `on`. That job names no secret, like the second-site
+# job. The merge queue, the nightly run, a fork and a re-run keep today's
+# pool. See `docs/codebase/devops.md`, "GitHub-hosted unit shards".
+#
 # Docs-only fast path (#3252): the `changes` detector also classifies a PR
 # whose diff is PURELY documentation (every path under `docs/` or ending in
 # `.md`). On such a PR the heavy Python lanes — `python-lint` and the six
@@ -179,13 +186,16 @@ on:
   # stale-but-green PR from landing a broken combination on main.
   merge_group:
   # Nightly full run on `main` (#4910). This is the only run that produces
-  # the SonarCloud coverage artifact: the 8 `python-coverage` shards and
+  # the SonarCloud coverage artifact: the 10 `python-coverage` shards and
   # `python-coverage-combine` run here and on a PR with the
   # `ci-coverage-validate` label, not after every merge. quality-gate.yml
-  # analyzes only this run. It starts at 02:17 UTC (#5429): between 00:00
-  # and 04:59 UTC a job waits about 0.2 min for a heavy runner, between
-  # 05:00 and 08:00 UTC it waits 7-12 min. Minute 17, not 0, because
-  # GitHub delays scheduled runs at the start of every hour.
+  # analyzes only this run. It starts at 02:17 UTC (#5429). Minute 17, not
+  # 0, because GitHub delays scheduled runs at the start of every hour.
+  # Coding seats open pull requests at night too. On 28 Nov 2026, between
+  # 02:00 and 04:00 UTC, a pull request job waited a median of about 40 min
+  # for a heavy runner, because the nightly run took them all. So this run
+  # uses at most 6 heavy runners at a time (#7304): see the anchor
+  # `nightly-heavy-max-parallel` in python-unit-shard.
   schedule:
     - cron: '17 2 * * *'
   # A maintainer can start the nightly run by hand (#7236), for example after
@@ -221,7 +231,9 @@ jobs:
     # Single change-detector for TWO downstream gates, both #2140-shaped
     # (job-level `if:` on this job's outputs, NEVER `on.paths`):
     #
-    #   migrations — `true` when a PR touches migration-related files, so the
+    #   migrations — `true` when a PR touches migration-related files or
+    #                backend source under backend/src/meho_backplane/ (not
+    #                the console templates, not `.md`; #7299), so the
     #                required `python-migration-tests` job runs only then.
     #   docs_only  — `true` when a PR's diff is PURELY documentation (every
     #                changed path is under `docs/` or ends in `.md`), so the
@@ -293,6 +305,13 @@ jobs:
     #                check passed in the last 45 minutes. Every doubt gives
     #                empty (today's pool). The step `second-site` decides.
     #
+    #   pr_hosted — `on` when unit test shards 1-3 run on GitHub-hosted
+    #                runners, else empty. Only on a pull request from this
+    #                repository that runs all six shards, on the first
+    #                attempt, when the repository variable MEHO_CI_PR_HOSTED
+    #                is `on`. Every doubt gives empty (today's pool). The
+    #                step `pr-hosted` decides.
+    #
     # No fork-PR guard (#4835): this job runs on a GitHub-hosted runner, with
     # a read-only token and no secret, so a fork pull request may run it. The
     # jobs on our own pool re-check head.repo in their own `if:`.
@@ -314,6 +333,7 @@ jobs:
       # `true` only when the picked tests were also stored.
       test_map: ${{ steps.map.outputs.test_map == 'true' && steps.upload-selection.outcome == 'success' && 'true' || 'false' }}
       second_site: ${{ steps.second-site.outputs.second_site }}
+      pr_hosted: ${{ steps.pr-hosted.outputs.pr_hosted }}
     steps:
       - name: Checkout
         # On a PR, HEAD is the test merge: the PR on top of the newest
@@ -353,7 +373,7 @@ jobs:
           # (error). `set -e` does not stop a command whose status is
           # tested, so the caller reads the code from `$?`.
           classify() {
-            local list non_md rc
+            local list non_md src rc
             # The list of changed files goes into a file under RUNNER_TEMP,
             # and the classifiers get the file as an argument. Not a
             # here-string: bash writes it to a temporary file of its own,
@@ -368,6 +388,10 @@ jobs:
             fi
             if ! non_md="$(mktemp "${RUNNER_TEMP:-/tmp}/changed-files-non-md.XXXXXX")"; then
               reason="could not make the second list file"
+              return 1
+            fi
+            if ! src="$(mktemp "${RUNNER_TEMP:-/tmp}/changed-files-src.XXXXXX")"; then
+              reason="could not make the source list file"
               return 1
             fi
             # HEAD^1, not `github.event.pull_request.base.sha`: the event's
@@ -399,18 +423,44 @@ jobs:
               1) ;;
               *) reason="quote check failed (grep exit ${rc})"; return 1 ;;
             esac
-            # --- migration classification (#2140, unchanged) ---
+            # --- migration classification (#2140, #7299, #7312) ---
             # Files that make the migration suite meaningful to run: the
-            # alembic tree, the relocated migration test suite, the db
-            # migrate/migrations modules under test, the compat script, and
-            # the workflows that define this gate.
+            # alembic tree, the migration test suite, the shared test
+            # helpers it uses from outside its folder (#7312: the parent
+            # conftest with the fixture that runs `alembic upgrade head`,
+            # the `tests` and `tests/fixtures` package files, and the
+            # helper modules the suite imports), the compat and
+            # single-head scripts, the workflows that define this gate, and
+            # (#7299) the backend source. Backend code can change how a
+            # stored row is built (for example a hook on an audit row),
+            # and only this suite then sees it. Console templates and
+            # `.md` files under the source cannot build a row, so they do
+            # not count.
             rc=0
-            grep -qE '^(backend/alembic/|backend/tests/migrations/|backend/src/meho_backplane/db/(migrations|migrate)\.py$|scripts/ci/(check_migration_(compat|heads)|recheck_migration_prs)\.py$|\.github/workflows/(ci|migration-compat|migration-heads)\.yml$)' "${list}" || rc=$?
+            grep -qE '^(backend/alembic/|backend/tests/migrations/|backend/tests/(conftest|__init__|_hashed_tokens|_oidc_jwt_helpers|_pgvector_image)\.py$|backend/tests/fixtures/(__init__|synthetic_n_plus_1)\.py$|scripts/ci/(check_migration_(compat|heads)|recheck_migration_prs)\.py$|\.github/workflows/(ci|migration-compat|migration-heads)\.yml$)' "${list}" || rc=$?
             case "${rc}" in
               0) c_migrations=true; echo "migration-related change detected -> migrations=true" ;;
-              1) c_migrations=false; echo "no migration-related change -> migrations=false" ;;
+              1) c_migrations=false ;;
               *) reason="migration check failed (grep exit ${rc})"; return 1 ;;
             esac
+            if [ "${c_migrations}" = "false" ]; then
+              # The first grep writes the backend source paths to the
+              # source file; it exits 1 when there is none, and the second
+              # grep then finds nothing.
+              rc=0
+              grep -E '^backend/src/meho_backplane/' "${list}" >"${src}" || rc=$?
+              if [ "${rc}" -gt 1 ]; then
+                reason="could not filter the backend source files (grep exit ${rc})"
+                return 1
+              fi
+              rc=0
+              grep -qvE '(^backend/src/meho_backplane/ui/templates/|\.md$)' "${src}" || rc=$?
+              case "${rc}" in
+                0) c_migrations=true; echo "backend source change detected -> migrations=true" ;;
+                1) echo "no migration-related or backend source change -> migrations=false" ;;
+                *) reason="backend source check failed (grep exit ${rc})"; return 1 ;;
+              esac
+            fi
             # --- docs-only classification (allow-list; #3252) ---
             # docs-only IFF every changed path matches the allow-list:
             #   ^docs/   any file under docs/
@@ -629,6 +679,24 @@ jobs:
           # The same value as the job output `test_map` above.
           TEST_MAP: ${{ steps.map.outputs.test_map == 'true' && steps.upload-selection.outcome == 'success' && 'true' || 'false' }}
         run: bash scripts/ci/pick_second_site.sh
+      - name: Pick the runners for unit shards 1-3
+        # The script checks every rule and writes one notice that says why. A
+        # failure or a timeout here leaves the output empty, which means
+        # today's pool, so this step can never fail or hold up the job.
+        id: pr-hosted
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          MEHO_CI_PR_HOSTED: ${{ vars.MEHO_CI_PR_HOSTED }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          DOCS_ONLY: ${{ steps.detect.outputs.docs_only }}
+          BACKEND_PYTHON: ${{ steps.detect.outputs.backend_python }}
+          SINGLE_CONNECTOR: ${{ steps.detect.outputs.single_connector }}
+          # The same value as the job output `test_map` above.
+          TEST_MAP: ${{ steps.map.outputs.test_map == 'true' && steps.upload-selection.outcome == 'success' && 'true' || 'false' }}
+        run: bash scripts/ci/pick_pr_hosted.sh
 
   # ---------------------------------------------------------------------------
   # Required unit lane, sharded (#3251). The pre-#3251 monolithic
@@ -771,6 +839,9 @@ jobs:
     # these legs and the fan-in fails the required context CLOSED. The legs
     # also skip when `backend_python` is `false` (#5296); the job
     # `python-outside-backend` then runs the tests that read outside backend/.
+    # This job always keeps at least one shard on a full pull request run
+    # from this repository, because only this job checks out the spec shelf
+    # and runs the step "Verify spec-shelf provisioned the pinned specs".
     needs: changes
     if: >-
       github.event_name != 'pull_request' ||
@@ -803,9 +874,21 @@ jobs:
       # (tests/_unit_shard_durations.json, see tests/_unit_shard_split.py).
       # Second runner site: when `changes` says `second_site=on`, this job
       # runs shards 1-3 and python-unit-shard-second-site runs shards 4-6.
+      # GitHub-hosted runners: when `changes` says `pr_hosted=on`, this job
+      # runs shards 4-6 and python-unit-shard-hosted runs shards 1-3. When
+      # both are on, this job runs shard 1, python-unit-shard-hosted runs
+      # shards 2-3 and the second site runs shards 4-6.
       fail-fast: false
+      # The nightly run's limit on heavy runners (#7304). On a `schedule`
+      # run, each of the two heavy matrices (this one and python-coverage,
+      # which reuses this anchor) runs at most 3 legs at a time: 2 x 3 = 6
+      # heavy runners for the whole nightly run. Change the 3 here only.
+      # Every other event gets 256, the largest matrix GitHub allows, so
+      # pull request and merge queue runs keep running all their legs at
+      # once. tests/test_ci_nightly_heavy_cap.py checks this.
+      max-parallel: &nightly-heavy-max-parallel ${{ github.event_name == 'schedule' && 3 || 256 }}
       matrix:
-        shard: ${{ fromJSON((needs.changes.outputs.single_connector != '' || needs.changes.outputs.test_map == 'true') && '[1]' || needs.changes.outputs.second_site == 'on' && '[1, 2, 3]' || '[1, 2, 3, 4, 5, 6]') }}
+        shard: ${{ fromJSON((needs.changes.outputs.single_connector != '' || needs.changes.outputs.test_map == 'true') && '[1]' || (needs.changes.outputs.second_site == 'on' && needs.changes.outputs.pr_hosted == 'on') && '[1]' || needs.changes.outputs.second_site == 'on' && '[1, 2, 3]' || needs.changes.outputs.pr_hosted == 'on' && '[4, 5, 6]' || '[1, 2, 3, 4, 5, 6]') }}
     # 35-min cap: hang backstop only. Expected job wall is ~17-21 min (setup
     # ~2-3 min + pytest ~15-19 min). Setup plus the 1500 s budget stays under
     # the cap. So a shard whose pytest ends after 1500 s but before the cap
@@ -1187,7 +1270,7 @@ jobs:
         # `pfSsh.php playback` fragment with the php command-line
         # interpreter against a synthetic config. Without php they skip,
         # so a fragment that changes the wrong user could stay hidden on
-        # main. Same `sudo -n apt-get` pattern as the Go lane's C-toolchain
+        # main. apt runs with `sudo -n`, as in the Go lane's C-toolchain
         # step below. Every shard needs it: the file split can put the
         # test file in any shard.
         #
@@ -1883,45 +1966,60 @@ jobs:
       - *unit-upload-times
       - *unit-peak-memory
 
-  python-unit-shard-hosted-trial:
-    name: Hosted trial, unit shard 6/6 (not required)
-    # A one-day trial (#7187): unit shard 6 of a full pull request run also
-    # runs on a GitHub-hosted runner, beside the normal shard 6, so the wait
-    # and the run time can be compared. The job is removed after the trial.
+  python-unit-shard-hosted:
+    name: Python unit shard ${{ matrix.shard }}/6
+    # GitHub-hosted unit shards. Unit shards 1-3 of a pull request, when the
+    # `changes` job says `pr_hosted=on`: a person set the repository variable
+    # MEHO_CI_PR_HOSTED to `on`, and the run runs all six shards. Which
+    # shards then wait for our heavy runners (python-unit-shard):
+    # - second site off: shards 4-6; this job runs shards 1-3;
+    # - second site on: only shard 1; this job runs shards 2-3, and the
+    #   second site runs shards 4-6.
+    # python-unit-shard always keeps a shard, because only it checks the
+    # pinned vendor API files of the spec shelf. In every other case this
+    # job is skipped and the shards run as before: all six on our heavy
+    # runners, or shards 1-3 there and shards 4-6 on the second site when
+    # that site is on.
     #
-    # It is a copy of python-unit-shard-second-site, with these differences:
-    # - It runs on `ubuntu-latest` and only shard 6.
-    # - It has no step that checks the second site.
-    # - It has no step "Hide the proxy name in the test reports" and no
-    #   upload of the per-test times: the artifact name of the upload is the
-    #   same as the one of the normal shard 6, and the trial times must not
-    #   go into the shard split.
-    # - continue-on-error: a failed trial never fails the run.
+    # The same shape as python-unit-shard-second-site:
+    # - The text of this job names no secret, it has no `environment`, no
+    #   `id-token`, and a read-only token.
+    # - The test images are the public docker.io names, there is no Docker
+    #   Hub login, and the spec-shelf tests skip, as on a fork.
+    # - The steps are the steps of python-unit-shard-second-site, as YAML
+    #   aliases, without the second-site check, the step "Hide the proxy
+    #   name in the test reports" and the upload of the per-test times. The
+    #   per-test times feed the shard split, and times from other machines
+    #   must not go into it.
     #
-    # Rules: no job needs it, so no required check changes. The text of this
-    # job names no secret, so it gets none and does not use the image proxy.
-    # It runs only on a full pull request run from this repository, never in
-    # the merge queue or the nightly run. backend/tests/
-    # test_ci_hosted_unit_shard_trial.py checks this.
+    # Only the free `ubuntu-latest` label, never a larger runner. Never on a
+    # fork pull request, the merge queue, the nightly run or any other event:
+    # the `if:` below, and the pick rules in scripts/ci/pick_pr_hosted.sh.
+    # backend/tests/test_ci_pr_hosted_unit_shards.py checks this.
     needs: changes
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      needs.changes.outputs.docs_only != 'true' &&
-      needs.changes.outputs.backend_python != 'false' &&
-      needs.changes.outputs.single_connector == '' &&
-      needs.changes.outputs.test_map != 'true'
-    runs-on: ubuntu-latest
-    continue-on-error: true
+      needs.changes.outputs.pr_hosted == 'on'
+    # A re-run (run_attempt above 1) always uses today's pool, so one click
+    # gets a run off a GitHub outage, also with "re-run failed jobs", which
+    # keeps the old `changes` output. The job still names no secret there.
+    runs-on: ${{ github.run_attempt == '1' && 'ubuntu-latest' || 'meho-runners-ci-heavy' }}
     permissions:
       contents: read
+    # The job sets `cache-mode: read`, so GitHub lets its token restore
+    # caches and never save one.
     cache-mode: read
     strategy:
       fail-fast: false
       matrix:
-        shard: [6]
+        # Shard 1 stays in python-unit-shard when the second site is on too.
+        shard: ${{ fromJSON(needs.changes.outputs.second_site == 'on' && '[2, 3]' || '[1, 2, 3]') }}
+    # Same cap as python-unit-shard.
     timeout-minutes: 35
     env:
+      # The spec-shelf checkout does not run here, so this folder does not
+      # exist and the spec-backed tests skip, as on a fork.
       MEHO_CONSUMER_DOCS_ROOT: ${{ github.workspace }}/spec-shelf/docs
     defaults:
       run:
@@ -2048,7 +2146,9 @@ jobs:
     name: Secret hiding compared with the base branch
     # Builds, for the base branch and for this pull request, the list of
     # hidden and shown parts of each fixed input on each secret-hiding step,
-    # each side from its own code and input set, and judges the two lists.
+    # and judges the two lists. The base is built from its own code and
+    # input set. The pull request is built from its own backend/src and the
+    # base's backend/tests.
     # A change to a file under backend/tests/redaction_compare/, or to
     # backend/tests/__init__.py, is a difference too and needs its own
     # approved entry.
@@ -2062,24 +2162,29 @@ jobs:
     # are built here, stay under RUNNER_TEMP, and are never uploaded.
     # See docs/codebase/redaction.md, "Compare with main".
     #
-    # The rule script comes from the base commit (`git show`), so a pull
-    # request cannot weaken the check that judges it. The judge runs with
-    # `python3 -I` and uses only the standard library. The rule script, the
-    # base's approved file and the pull request's committed approved file
-    # are read from git before any code of the pull request runs.
+    # The rule script and the base's approved file come from the base commit
+    # (`git show`). The judge runs with `python3 -I` and uses only the
+    # standard library. The rule script, the base's approved file and the
+    # pull request's committed approved file are read from git before any
+    # code of the pull request runs. Each file of the compare package that
+    # the pull request changes needs its own reviewed entry.
     #
-    # The pull request's code runs in a container with no mounted folder:
-    # its files go in on stdin and its records come out on stdout. So it can
-    # write only its own records, and never the rule script, the base
+    # The pull request's code runs only in a container with no mounted
+    # folder: its files go in on stdin and its records come out on stdout.
+    # The files of backend/tests/ in that input come from the base commit,
+    # and every other file of backend/ from the pull request. The container
+    # can write only its own records, and never the rule script, the base
     # records or the approved files that the judge reads.
     #
-    # The job log is public, so the container's error output goes to a file
-    # that is never printed (a failed record build prints one fixed line), and
-    # the judge runs with --summary-only: on
-    # purpose the log shows no input, no step, no part and no number, only
-    # one closing line (and any stale approved entry, which is committed
-    # already). To see the differences, run the steps locally (see
-    # docs/codebase/redaction.md, "Compare with main").
+    # The job log is public, so the error output of both record builds goes
+    # to a file that is never printed (a failed record build prints one fixed
+    # line). The judge prints only its summary by default and refuses
+    # --full-list here. The job also passes --summary-only, because it runs
+    # the judge of the base commit. On purpose the log shows no input, no
+    # step, no part and no number, only one closing line (and any stale
+    # approved entry, which is committed already). To see the differences,
+    # run the steps locally (see docs/codebase/redaction.md, "Compare with
+    # main").
     #
     # It passes with "no compare on the base branch yet" only when a git
     # lookup of the base tree succeeds and finds no rule script. Otherwise
@@ -2188,10 +2293,17 @@ jobs:
           committed_approved "${head}" "${dir}/head-approved.yaml"
           # The base: its own code and input set, on the runner.
           git worktree add --detach "${dir}/base" "${base}"
-          (cd "${dir}/base/backend" && uv sync --frozen \
-            && uv run python "${dir}/redaction_compare.py" --records "${dir}/base.jsonl")
-          # The pull request: its own code and input set, with the base's
-          # rule script, in a container with no mounts and no runner files.
+          # Its error output goes to a file that is never printed: the job
+          # log is public.
+          if ! (cd "${dir}/base/backend" && uv sync --frozen \
+            && uv run python "${dir}/redaction_compare.py" --records "${dir}/base.jsonl") \
+            > /dev/null 2> "${dir}/base.err"; then
+            echo "The records of the base could not be built. Run the compare locally to see why (docs/codebase/redaction.md, \"Compare with main\")."
+            exit 1
+          fi
+          # The pull request: its own backend/src, the base's backend/tests
+          # and the base's rule script, in a container with no mounts and no
+          # runner files.
           # The files of the compare package, and backend/tests/__init__.py
           # (it runs when the package is imported), that the pull request
           # changes are listed from git here. Each listed file is a difference
@@ -2207,6 +2319,15 @@ jobs:
           stage="${dir}/head-input"
           mkdir "${stage}"
           git archive "${head}" backend | tar -x -C "${stage}"
+          # backend/tests/ comes from the base commit; the rest of backend/
+          # comes from the pull request. Both paths must be real folders, so
+          # the rm below stays inside the staged tree.
+          if [ -L "${stage}/backend" ] || [ ! -d "${stage}/backend" ] || [ -L "${stage}/backend/tests" ]; then
+            echo "backend or backend/tests of the pull request is a link, not a folder: the compare stops"
+            exit 1
+          fi
+          rm -rf "${stage}/backend/tests"
+          git archive "${base}" backend/tests | tar -x -C "${stage}"
           cp "${dir}/redaction_compare.py" "$(command -v uv)" "${stage}/"
           # The container's error output goes to a file that is never
           # printed: the job log is public.
@@ -2422,7 +2543,16 @@ jobs:
     #     python-unit-shard-second-site, and both must succeed. When it is
     #     empty, the second-site job must be skipped, and python-unit-shard
     #     alone stands for the shards.
-    needs: [changes, python-lint, python-unit-shard, python-unit-shard-second-site, python-outside-backend]
+    #  6. GitHub-hosted unit shards. When `pr_hosted` is `on`, shards 1-3 run
+    #     in python-unit-shard-hosted and must succeed; python-unit-shard runs
+    #     shards 4-6, or only shard 1 when the second site runs shards 4-6
+    #     (then the hosted job runs shards 2-3). When `pr_hosted` is empty,
+    #     the hosted job must be skipped. So this check keeps its name, and
+    #     it still needs all six shards to pass, wherever they ran.
+    #  7. On a full run, python-unit-shard itself must succeed in every
+    #     switch state: only that job checks the pinned vendor API files of
+    #     the spec shelf.
+    needs: [changes, python-lint, python-unit-shard, python-unit-shard-second-site, python-unit-shard-hosted, python-outside-backend]
     if: always()
     # Short job: it stays hosted in the merge queue too (#6350). It is on the
     # allowlist in test_ci_fork_runner_isolation.py, with its reason.
@@ -2448,6 +2578,8 @@ jobs:
           SHARDS_RESULT: ${{ needs.python-unit-shard.result }}
           CHANGES_SECOND_SITE: ${{ needs.changes.outputs.second_site }}
           SECOND_SITE_RESULT: ${{ needs.python-unit-shard-second-site.result }}
+          CHANGES_PR_HOSTED: ${{ needs.changes.outputs.pr_hosted }}
+          HOSTED_RESULT: ${{ needs.python-unit-shard-hosted.result }}
           OUTSIDE_RESULT: ${{ needs.python-outside-backend.result }}
         run: |
           detect="${CHANGES_RESULT}"
@@ -2464,6 +2596,9 @@ jobs:
           second_site="${CHANGES_SECOND_SITE}"
           site2="${SECOND_SITE_RESULT}"
           echo "second_site='${second_site}' (on = shards 4-6 ran on the second runner site); python-unit-shard-second-site: ${site2}"
+          pr_hosted="${CHANGES_PR_HOSTED}"
+          hosted="${HOSTED_RESULT}"
+          echo "pr_hosted='${pr_hosted}' (on = shards 1-3 ran on GitHub-hosted runners); python-unit-shard-hosted: ${hosted}"
 
           # The detect job MUST have succeeded for its docs_only classification
           # to be trustworthy. If not (failure / cancelled / an unexpected
@@ -2472,6 +2607,21 @@ jobs:
           # fork PR too (#4835).
           if [ "${detect}" != "success" ]; then
             echo "::error title=Python unit lane — detector not green::the change-detector ('changes') result is '${detect}', so the docs-only classification cannot be trusted. Failing the required unit lane closed."
+            exit 1
+          fi
+
+          # GitHub-hosted unit shards. When they are on, shards 1-3 (or 2-3,
+          # when the second site is on too) ran in python-unit-shard-hosted,
+          # and python-unit-shard ran the rest of shards 1-6 that the second
+          # site did not run. When they are off, the hosted job must be
+          # skipped, and any other result fails the lane closed.
+          pool="${shards}"
+          if [ "${pr_hosted}" = "on" ]; then
+            if [ "${shards}" != "success" ] || [ "${hosted}" != "success" ]; then
+              shards="failure (python-unit-shard: ${shards}, shards 1-3 on GitHub-hosted runners: ${hosted})"
+            fi
+          elif [ "${hosted}" != "skipped" ]; then
+            echo "::error title=Python unit lane red::the GitHub-hosted runners are off for this run, but python-unit-shard-hosted reports '${hosted}' instead of 'skipped'. Failing the required unit lane closed."
             exit 1
           fi
 
@@ -2575,6 +2725,13 @@ jobs:
               success|skipped) ;;
               *) fail=1 ;;
             esac
+            # Only python-unit-shard, on our own runners, runs the step
+            # "Verify spec-shelf provisioned the pinned specs". On a full
+            # run it must have run, in every runner switch state.
+            if [ "${pool}" != "success" ]; then
+              echo "::error title=Python unit lane red::python-unit-shard reports '${pool}', so no job checked the pinned vendor API files of the spec shelf. Failing the required unit lane closed."
+              fail=1
+            fi
           fi
 
           if [ "${fail}" -ne 0 ]; then
@@ -2661,9 +2818,9 @@ jobs:
     # serial wall at ~57 min — past the 45-min step cap, the 55-min job cap,
     # and brushing the ~60-min external pod reap, so a monolithic sweep was
     # structurally out of road (proven by run 33149016521: healthy 14Gi pod,
-    # steady progress, killed at 93%). The sweep now runs as 8 stride shards
-    # of the sorted test-file list (~125 files each; #3172 started with 3,
-    # #4748 went to 5, #4758 to 8), fanned into the python-coverage-combine
+    # steady progress, killed at 93%). The sweep now runs as 10 stride shards
+    # of the sorted test-file list (#3172 started with 3, #4748 went to 5,
+    # #4758 to 8, #7103 to 10), fanned into the python-coverage-combine
     # job below which merges all shards' parallel data and uploads the
     # single `python-coverage` artifact — the quality-gate.yml contract is
     # unchanged. A shard's memory grows with the number of tests in its one
@@ -2711,6 +2868,9 @@ jobs:
       # the header comment. fail-fast off: one shard's red tests must not
       # cancel the other shards' coverage data (partial coverage beats none).
       fail-fast: false
+      # At most 3 shards at a time on the nightly run (#7304), the limit
+      # set in python-unit-shard.
+      max-parallel: *nightly-heavy-max-parallel
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     # RESOLVED 2026-08-27 (#3172; formerly a TODO(ops) asking for a new
@@ -2893,9 +3053,9 @@ jobs:
         # `--timeout` on the run below, not this cap.
         # 30 per shard (#3172): set when 3 shards ran ~19 min each (57-min
         # serial total / 3 shards at 13,311 tests). With 8 shards (#4758)
-        # a shard runs ~15-20 min on the 7 GiB heavy runner, so 30 leaves
-        # suite-growth headroom while keeping shard+combine far inside the
-        # 55-min job cap. A shard that hits this cap loses ALL its coverage
+        # a shard ran ~15-20 min, so 30 left headroom inside the 55-min job
+        # cap. The cap is now 45 and the matrix has 10 shards (see the two
+        # notes below). A shard that hits this cap loses ALL its coverage
         # data (its processes are killed before they write), so raise the
         # shard count before any shard gets near it.
         # 45 (#5642): the shards record which test ran each line (the test
@@ -3863,8 +4023,8 @@ jobs:
     # and the 3 pgvector-container forward-compat rollback tests. The
     # required unit lane (the python-unit-shard matrix) excludes
     # tests/migrations from its find, so this job carries the deep
-    # per-migration coverage — but only on
-    # migration-touching PRs, gated by the `changes` job.
+    # per-migration coverage — on a PR only when it touches a migration
+    # file or backend source (#7299), gated by the `changes` job.
     #
     # Safety net: the unit lane's session-scoped `_schema_template_db`
     # fixture still runs `alembic upgrade head` on every PR, so a broken
@@ -3876,8 +4036,8 @@ jobs:
     # not code — #2140 acceptance item B.3).
     needs: changes
     # Run on any non-PR event (merge_group / nightly — never leave a required
-    # check Pending), OR a same-repo PR that touched migration files. A
-    # no-migration same-repo PR (and every fork PR) skips this job via
+    # check Pending), OR a same-repo PR that touched migration files or
+    # backend source. Any other same-repo PR (and every fork PR) skips this job via
     # `if:`, which reports Success and satisfies the required check.
     if: >-
       github.event_name != 'pull_request' ||
@@ -4076,6 +4236,8 @@ jobs:
         # The probe compiles a one-liner via `cpp` so a future runner
         # with a non-gcc cc (e.g. clang) still passes the check.
         #
+        # scripts/ci/apt_install.sh tries again when the package mirror
+        # fails, and runs apt with `sudo -n`.
         # `sudo -n` keeps the step fail-fast on a runner that doesn't
         # grant passwordless sudo — that's a runner-pool config gap
         # better surfaced loudly here than buried in a confusing
@@ -4104,8 +4266,7 @@ jobs:
             exit 0
           fi
           echo "C toolchain incomplete (cc=${have_cc} headers=${have_headers}); installing gcc + libc6-dev via apt..."
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get update -y
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev
+          scripts/ci/apt_install.sh gcc libc6-dev
 
       - name: Go test (race + coverage)
         # -race catches data races the CLI may hit when the
@@ -4174,8 +4335,8 @@ jobs:
         # never needed it — it calls `go` directly). Install it via apt so
         # this job can drive the canonical Makefile targets rather than
         # duplicating their commands (which would drift from the Makefile).
-        # Same `sudo -n apt-get` pattern as the go-lint-test C-toolchain
-        # step; baking make into the base image is the long-term fix.
+        # scripts/ci/apt_install.sh tries again when the package mirror
+        # fails; baking make into the base image is the long-term fix.
         # The GitHub-hosted runner this job uses since #4626 ships make,
         # so the step is a no-op there. Merge-queue runs use the internal
         # pool (#6325), where this step is needed.
@@ -4187,8 +4348,7 @@ jobs:
             exit 0
           fi
           echo "make missing; installing via apt..."
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get update -y
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends make
+          scripts/ci/apt_install.sh make
 
       - name: Install uv
         # `make snapshot-openapi` drives the backplane FastAPI app via

@@ -763,6 +763,11 @@ only tenant left (or back to "not chosen") and raises
 `TenantRemovedError` (409 `tenant_removed`). The middleware and the
 app-level handler in `ui/auth/errors.py` answer with a redirect to
 `/ui/tenant?notice=removed`, where the picker says so in plain words.
+When the middleware checks a token only because another route stored
+it, it answers like the handler: `303` for a page load (`Accept:
+text/html`), `204` + `HX-Redirect` for htmx, and the JSON `409
+tenant_removed` for every other caller. The request does not run, so a
+console write leaves no audit row (`test_ui_tenant_removed_console_writes.py`).
 The shared role probes (`ui/roles.py`, the connectors, agents and
 runbooks lifts, the account page) let this error through instead of
 failing soft. Other fail-soft lifts may still render one page of the

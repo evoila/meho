@@ -105,8 +105,10 @@ _OP_READ_ONLY = "op-read-only"
 #: value-free response must never echo it.
 _SECRET_VALUE = "SUPER-SECRET-VALUE-do-not-leak-9f3a"
 
-_FROM_REF = "vault:secret/db/prod#password"
-_TO_REF = "vault:secret/db/replica#password"
+_FROM_REF = f"vault:tenants/{_TENANT_A}/db/prod#password"
+_TO_REF = f"vault:tenants/{_TENANT_A}/db/replica#password"
+#: A Vault reference outside tenant A's folder.
+_OTHER_REF = "vault:tenants/99999999-0000-0000-0000-000000000000/db/prod#password"
 
 
 @pytest.fixture(autouse=True)
@@ -1183,6 +1185,41 @@ def test_vault_put_blank_mount_outside_tenant_folder_is_refused_before_dispatch(
     assert response.status_code == 200, response.text
     assert 'data-vault-error="tenant_scope"' in response.text
     assert received == []
+
+
+@pytest.mark.parametrize(
+    ("from_ref", "to_ref"),
+    [(_OTHER_REF, _TO_REF), (_FROM_REF, _OTHER_REF)],
+    ids=["source-outside", "destination-outside"],
+)
+def test_vault_move_outside_tenant_folder_shows_scope_message_and_makes_no_approval(
+    _stub_embedding_service: AsyncMock, from_ref: str, to_ref: str
+) -> None:
+    """A move with a source or destination outside the tenant folder stops at once.
+
+    The real dispatch runs, so an approval request would be made if the page
+    sent the move. The page checks both references first: the answer is the
+    "Outside your tenant scope" message and no approval row exists.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_secret_broker_descriptor()
+    _register_secret_broker(_stub_embedding_service)
+    with pytest.MonkeyPatch.context() as mp:
+        install_fake_client(mp, secret={"password": _SECRET_VALUE})
+        client, mock, csrf = _client_with_role_and_csrf(
+            tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+        )
+        with mock:
+            response = client.post(
+                "/ui/vault/move",
+                headers=_csrf_headers(csrf),
+                data={"from": from_ref, "to": to_ref, "reason": "promote replica"},
+            )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="tenant_scope"' in response.text
+    assert "data-approval-request-id" not in response.text
+    assert _SECRET_VALUE not in response.text
+    assert _approval_ops(_TENANT_A) == []
 
 
 def test_vault_put_get_with_query_fields_stores_nothing_and_makes_no_approval() -> None:

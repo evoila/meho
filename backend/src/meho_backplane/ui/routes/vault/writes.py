@@ -134,6 +134,12 @@ from fastapi import APIRouter, Depends, Form, Request, status
 from fastapi.responses import HTMLResponse
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors.secret.endpoints import (
+    UnknownSecretKindError,
+    parse_secret_ref,
+    resolve_secret_endpoint,
+)
+from meho_backplane.connectors.secret.vault_endpoint import VaultKvSecretEndpoint
 from meho_backplane.connectors.vault.tenant_scope import VaultTenantScopeError, enforce_tenant_scope
 from meho_backplane.operations.ingest.list_connectors import list_ingested_connectors
 from meho_backplane.operations.meta_tools import call_operation
@@ -576,6 +582,10 @@ async def _render_move_result(
     if clean_reason:
         params["reason"] = clean_reason
 
+    if _move_outside_tenant_scope(operator, clean_from, clean_to):
+        return await _render_write_result(
+            request, "move", _scope_error_envelope(_OP_MOVE), operator
+        )
     envelope = await _dispatch_write(operator, connector_id, _OP_MOVE, target="", params=params)
     return await _render_write_result(request, "move", envelope, operator)
 
@@ -591,6 +601,31 @@ def _outside_tenant_scope(operator: Operator, mount: str, path: str) -> bool:
     """
     try:
         enforce_tenant_scope(operator, mount=mount or _DEFAULT_MOUNT, path=path, read_only=False)
+    except VaultTenantScopeError:
+        return True
+    return False
+
+
+def _move_outside_tenant_scope(operator: Operator, from_ref: str, to_ref: str) -> bool:
+    """Run the move's own folder checks on both references before the dispatch.
+
+    The source gets the read check of ``read_secret`` and the sink the
+    ``check_write_allowed`` call of the move run, so a Vault reference outside
+    the tenant folder gets the scope message at once and no approval request
+    is made. A reference that does not parse, or a kind that is not known,
+    goes on to the dispatch, which reports it. The move run keeps its checks.
+    """
+    try:
+        source = resolve_secret_endpoint(parse_secret_ref(from_ref))
+        sink = resolve_secret_endpoint(parse_secret_ref(to_ref))
+    except (ValueError, UnknownSecretKindError):
+        return False
+    try:
+        if isinstance(source, VaultKvSecretEndpoint):
+            source.check_read_allowed(operator)
+        check_write_allowed = getattr(sink, "check_write_allowed", None)
+        if check_write_allowed is not None:
+            check_write_allowed(operator)
     except VaultTenantScopeError:
         return True
     return False

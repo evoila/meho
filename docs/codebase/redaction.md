@@ -139,7 +139,7 @@ production traffic cannot reach that branch.
 | `bearer_token` | Bare `Bearer <opaque>` outside an Authorization header |
 | `jwt` | `ey<base64url>.<base64url>.<base64url>` three-segment tokens |
 | `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match. A line whose first word (after spaces, any case) is `bindpw` or `rootpw` matches too, with no `=` or `:`: the nslcd and slapd configs write the label, a space and the value. The rest of that line is the value and is hidden whole; the label later in a line does not match |
-| `vendor_token` | A vendor access token with a clear prefix (in the default policy and in the flight recorder policy), alone or inside a sentence, with no label needed: GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, and `github_pat_` + 22 letters or digits + `_` + 59 letters or digits), cloud access key ids (`AKIA` / `ASIA` and 16 capitals or digits), chat tokens (`xox` + one letter + `-`, then a number, up to three more numbers and a last part of 20 to 255 letters or digits, all joined by `-`; the same after `xoxe.`; and the cookie `xoxd-` + 40 to 1000 letters, digits or `%` codes; every repeat has an upper bound) and payment secret keys (`sk_live_`, `rk_live_`). A text with no clear prefix (a long hex text, plain base64, three random parts with two dots) is hidden only after a secret-like label or under a secret-named key: a long hex text is also a commit id or a checksum, and results show those whole. Runs after `api_key` in the default policy, so a `token=ghp_...` pair keeps the `api_key` label |
+| `vendor_token` | A vendor access token with a clear prefix (in the default policy and in the flight recorder policy), alone or inside a sentence, with no label needed. Each form is one entry of `VENDOR_TOKEN_SHAPES` in `patterns.py`: GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and 20 or more letters or digits, and `github_pat_` + 22 letters or digits + `_` + 59 letters or digits), GitLab personal tokens (`glpat-` and 20 or more letters, digits, `_` or `-`), cloud access key ids (`AKIA` / `ASIA` and 16 capitals or digits), chat tokens (`xox` + one letter + `-`, a number, up to three more numbers and a last part of 20 or more letters or digits, also after `xoxe.`; the older bot form `xoxb-` + 8 to 14 digits + `-` + 18 to 26 letters or digits; the cookie `xoxd-` + 40 to 1000 letters, digits or `%` codes) and payment secret keys (`sk_live_`, `rk_live_`). A letter, a digit or `_` right before or after the token makes it part of a name, and it stays. Every repeat has an upper bound. A text with no clear prefix (a long hex text, plain base64, three random parts with two dots) is hidden only after a secret-like label or under a secret-named key: a long hex text is also a commit id or a checksum, and results show those whole. Runs after `api_key` in the default policy, so a `token=ghp_...` pair keeps the `api_key` label |
 | `pem_private_key` | A PEM private key block, from the `BEGIN ... PRIVATE KEY` line to the matching `END` line (or to the end of the text when the `END` line is missing). Public keys and certificates do not match. Runs before `api_key` in the default policy, so a `private_key=-----BEGIN ...` pair loses the whole block |
 | `kubeconfig` | YAML kubeconfig blobs (`apiVersion: v1` + `kind: Config`) |
 | `password_hash` | A crypt(3) password hash as in `/etc/shadow`: `$1$`, `$2a$`/`$2b$`/`$2x$`/`$2y$`, `$5$`, `$6$`, `$7$`, `$y$`, `$gy$`, `$sha1$`, `$argon2id$`/`$argon2i$`/`$argon2d$`. The match stops at `:`, so the other `/etc/shadow` columns stay readable |
@@ -212,13 +212,34 @@ captures" below).
 ## One list of secret shapes
 
 The named patterns above, in the order of the default policy, are MEHO's
-one list of secret shapes. Three places use it:
+one list of secret shapes. These places use it:
 
 * the stored result of a call and the parameters on an approval card, through
   the default policy;
 * the free-text check `contains_secret`, through `secret_shape` in
   `redaction/secret_shapes.py`. The settings file import, the settings file
-  export and the reason of a policy edit use it.
+  export and the reason of a policy edit use it;
+* the command preview of an approval card (`command_line.py`), the check of a
+  knowledge page from outside (`kb/secret_check.py`) and the check of an
+  uploaded session file (`session_store/secret_check.py`), through
+  `listed_patterns` in `secret_shapes.py`. A place that leaves a shape out
+  names it there, with the reason. The command preview leaves out the shapes
+  whose match holds a label (`api_key`, `Authorization:`, `Bearer`, `key =`),
+  the link rule (it has its own, which keeps the user), `kubeconfig` and
+  `bind_key_secret`. The knowledge page check leaves out `kubeconfig`;
+* the check of `meho sessions push` on the laptop, in Go
+  (`cli/internal/cmd/sessions/secretcheck.go`). Go cannot read the Python
+  list, so the Go file keeps a copy of `VENDOR_TOKEN_SHAPES`.
+  `tests/test_secret_shapes_go_list.py` fails when the two lists differ.
+  The Go check also keeps the two token patterns of the CLI of v0.48.0, with
+  their names, so an open session keeps its bytes after an upgrade.
+
+`tests/test_secret_shapes_sweep.py` (and `secretcheck_sweep_test.go` for the
+Go check) keeps the vendor token patterns of v0.48.0 as fixed text. It runs
+made-up values through each place and fails when a place does not hide a
+value that the old pattern of that place hid. Some forms that are not real
+token forms are left out for the command preview, on purpose; the test holds
+them.
 
 Each shape has two answers: is it hidden, and is it refused. The approval
 card and the stored result hide every shape of the list. The free-text check
@@ -236,11 +257,18 @@ Every other shape of the list is hidden only: it needs a label or a key
 name to be a secret, and normal text can look like it. `REFUSED_PATTERNS`
 in `secret_shapes.py` names the patterns of the list that are refused.
 
+These texts stay as they are, with the reason in `secret_shapes.py`: a key
+block with a lower-case label (key files use upper-case labels), base64 of a
+label and a value (a short base64 text is often a normal id), and base64
+right after `=` or `:` (the form of a checksum, `sha256:...`).
+
 A new shape is a named pattern here, a rule in `policies/default.yaml`, and
-one row of `tests/test_secret_shapes_table.py`. That test checks every shape
-in every place (hidden, and refused or not): alone, inside a sentence, and
-after a secret-like label. It also checks that every rule of the default
-policy has a row.
+one row of `tests/test_secret_shapes_table.py`. A new vendor token form is
+one entry of `VENDOR_TOKEN_SHAPES` and the same entry in the Go list. The
+table test checks every shape in every place (hidden, and refused or not,
+and for the command preview, the knowledge page check and the session upload
+check, caught or not): alone, inside a sentence, and after a secret-like
+label. It also checks that every rule of the default policy has a row.
 
 ## Errors, diagnostics and saved test captures (#5031)
 

@@ -34,6 +34,13 @@ With the switch on:
   through ``_never_covered`` of
   :mod:`~meho_backplane.operations.run_approval_gate`, which adds the root
   shell mark). ``fixed_rule_for`` alone has no root-shell rule.
+* A step that no standing grant and no run approval may clear by its
+  params (:func:`~meho_backplane.operations.grant_cover_check.grant_cover_refusal`,
+  for example a Keycloak write in MEHO's own login realm) keeps its own
+  approval, the same as a direct call. The one exception: the person who
+  approved the run is a platform admin
+  (:func:`~meho_backplane.operations.approved_run_rights.run_approver_is_platform_admin`).
+  Then the step goes ahead under the run's approval.
 * A step goes ahead under the run's approval only when the person who
   approved the run may approve the step's level
   (:func:`_level_past_the_approver`). This holds for every step's level:
@@ -64,7 +71,7 @@ two callers stay where they are; they hold with the switch in both states.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 from sqlalchemy import ColumnElement, or_, select
@@ -100,15 +107,49 @@ WAIT_REASON_PREFIX = (
 )
 
 
-async def step_keeps_own_approval(descriptor: EndpointDescriptor, caller: Operator) -> bool:
+async def step_keeps_own_approval(
+    descriptor: EndpointDescriptor,
+    caller: Operator,
+    *,
+    target: Any,
+    connector_id: str,
+    params: dict[str, Any] | None,
+) -> bool:
     """True when the approval of the run does not cover this step.
 
     *descriptor* is the step's row after its policy was applied, *caller*
-    the operator the step runs as. See the module text for the rules.
+    the operator the step runs as, *target*, *connector_id* and *params*
+    the step's call. See the module text for the rules.
     """
     if not custom_policy_on(get_settings()):
         return descriptor.requires_approval
-    return await _own_approval_reason(descriptor, caller) is not None
+    if await _own_approval_reason(descriptor, caller) is not None:
+        return True
+    return await _login_realm_waits(descriptor, caller, target, connector_id, params)
+
+
+async def _login_realm_waits(
+    descriptor: EndpointDescriptor,
+    caller: Operator,
+    target: Any,
+    connector_id: str,
+    params: dict[str, Any] | None,
+) -> bool:
+    """True when the step changes MEHO's own login realm and no platform admin approved the run.
+
+    The check is the one of a direct call
+    (:func:`~meho_backplane.operations.grant_cover_check.grant_cover_refusal`),
+    for example a Keycloak write in the login realm.
+    """
+    from meho_backplane.operations.approved_run_rights import run_approver_is_platform_admin
+    from meho_backplane.operations.grant_cover_check import grant_cover_refusal
+
+    if await grant_cover_refusal(caller, descriptor, target, connector_id, params) is None:
+        return False
+    if await run_approver_is_platform_admin():
+        return False
+    _log.info("run_step_waits_for_platform_admin", op_id=descriptor.op_id)
+    return True
 
 
 async def step_wait_reason_after_approval(

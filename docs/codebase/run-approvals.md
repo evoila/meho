@@ -176,6 +176,9 @@ these holds (`operations/run_step_rules.py`):
   its own approval whoever approved the run;
 - a rule that no run approval covers (`never_covered_reason`, plus the
   root shell mark above, the same check as `_never_covered` here).
+- the call changes MEHO's own login realm (`grant_cover_refusal`, the
+  same check a direct call gets), and the person who approved the run is
+  not a platform admin.
 
 `fixed_rule_for` alone is not enough: it has no root-shell rule. A step
 with only the plain "always ask" mark goes ahead under the run's approval.

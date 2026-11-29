@@ -980,6 +980,16 @@ With the switch on, a step keeps its own approval when one of these holds:
   off the decision of the run's approval). This holds for every step's
   level: the code's own level, or a level an override row or a
   classification entry set.
+- No standing grant and no run approval may clear the call by its params
+  (`grant_cover_check.grant_cover_refusal`, the same check a direct call
+  gets): for example a Keycloak write in MEHO's own login realm, in
+  `master`, in the target's admin realm, or in a realm MEHO cannot read.
+  The one exception: the person who approved the run is a platform admin
+  (`run_approver_is_platform_admin`, read off the key
+  `approver_platform_admin` of the decision audit row; a row without the
+  key counts as "not a platform admin"). Then the step goes ahead under
+  the run's approval. Otherwise the step's own card asks for a platform
+  admin, as for a direct call.
 
 The step gate asks these rules with the stored facts of the step's
 operation, when a row is stored (`step_rule_rows`): its parameter schema,

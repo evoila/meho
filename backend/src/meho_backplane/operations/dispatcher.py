@@ -4709,7 +4709,13 @@ async def _dispatch_now(
                     )
                 elif (
                     descriptor.safety_level != "destructive"
-                    and not await step_keeps_own_approval(descriptor, operator)
+                    and not await step_keeps_own_approval(
+                        descriptor,
+                        operator,
+                        target=target,
+                        connector_id=connector_id,
+                        params=params,
+                    )
                     and not descriptor_credential_waits(descriptor)
                 ):
                     _log.info("composite_child_covered_by_approved_run", op_id=op_id)

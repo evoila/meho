@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""A suggestion of the nine attributes of an imported operation.
+
+:func:`suggest_attributes` is pure. It reads the HTTP verb and the marks of
+the floors (the credential class and the caller-address mark, which come from
+the connector's code and its spec corrections). MEHO calls it only to show a
+suggestion to a person, and when a person confirms a group "as suggested".
+The suggestion is never stored on its own and never decides anything.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.operations.attribute_rules import Credential, OperationFacts, facts_of
+
+__all__ = ["FloorMarks", "floor_marks_of", "suggest_attributes"]
+
+_READ_VERBS = frozenset({"GET", "HEAD"})
+
+
+@dataclass(frozen=True)
+class FloorMarks:
+    """The two attributes the floors of an imported operation set."""
+
+    credential: Credential | None
+    caller_address: bool
+
+
+def floor_marks_of(descriptor: EndpointDescriptor) -> FloorMarks:
+    """Return the credential class and the caller-address mark stored on *descriptor*."""
+    facts = facts_of(descriptor)
+    return FloorMarks(credential=facts.credential, caller_address=facts.caller_address)
+
+
+def suggest_attributes(method: str, floors: FloorMarks) -> OperationFacts:
+    """Suggest the nine attributes of an operation from its HTTP *method* and *floors*.
+
+    ``GET`` and ``HEAD`` give ``read``. ``DELETE`` gives ``change`` that
+    deletes and cannot be undone. Every other verb gives ``change``. Every
+    other yes-or-no attribute is ``False``.
+    """
+    verb = method.upper()
+    is_delete = verb == "DELETE"
+    return OperationFacts(
+        effect="read" if verb in _READ_VERBS else "change",
+        credential=floors.credential,
+        changes_rights=False,
+        caller_address=floors.caller_address,
+        cannot_be_undone=is_delete,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+        deletes=is_delete,
+    )

@@ -313,7 +313,6 @@ async def test_review_without_prefer_is_409_naming_old_copy_not_ingest(
 _WRITE_CALLS: list[tuple[str, str, dict[str, Any] | None]] = [
     ("POST", f"/api/v1/connectors/{_CONNECTOR_ID}/enable", None),
     ("POST", f"/api/v1/connectors/{_CONNECTOR_ID}/disable", None),
-    ("POST", f"/api/v1/connectors/{_CONNECTOR_ID}/enable-reads", None),
     ("PATCH", f"/api/v1/connectors/{_CONNECTOR_ID}/groups/group-0", {"name": "Renamed"}),
     ("PATCH", f"/api/v1/connectors/{_CONNECTOR_ID}/operations/{_LEGACY_OP}", {"is_enabled": True}),
 ]
@@ -323,7 +322,7 @@ _WRITE_CALLS: list[tuple[str, str, dict[str, Any] | None]] = [
 @pytest.mark.parametrize(
     ("method", "path", "body"),
     _WRITE_CALLS,
-    ids=["enable", "disable", "enable-reads", "edit-group", "edit-op"],
+    ids=["enable", "disable", "edit-group", "edit-op"],
 )
 async def test_writes_are_409_and_change_neither_copy(
     client: TestClient,

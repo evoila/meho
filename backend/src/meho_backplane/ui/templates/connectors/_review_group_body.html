@@ -21,7 +21,39 @@
     * ``is_tenant_admin``-- bool: drives the edit-control soft-hide in
                             each row.
     * ``csrf_token``     -- str: minted token the per-row edit forms echo.
+    * ``attributes``     -- GroupAttributes: the group's "confirmed by, at"
+                            and the suggestion per imported operation.
 -#}
+{#- #7327: who confirmed the attributes of the group's imported operations. -#}
+{% if attributes.suggestions %}
+  <div class="text-xs mb-2" data-group-attributes="{{ group_key }}">
+    {% if attributes.confirmed_by %}
+      <p data-attributes-confirmed>
+        Attributes confirmed by <span class="font-mono">{{ attributes.confirmed_by }}</span>
+        at {{ attributes.confirmed_at.strftime("%Y-%m-%d %H:%M UTC") if attributes.confirmed_at else "" }}.
+      </p>
+    {% else %}
+      <p class="text-warning" data-attributes-not-confirmed>
+        Not confirmed. When the new risk rules are on, every call of these operations waits for an Admin.
+      </p>
+    {% endif %}
+    {% if is_tenant_admin %}
+      <button
+        type="button"
+        class="btn btn-xs btn-primary mt-1"
+        hx-post="/ui/connectors/registry/{{ connector_id }}/review/groups/{{ group_key }}/confirm-attributes"
+        hx-target="closest [data-group-body]"
+        hx-swap="innerHTML"
+        hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+        hx-confirm="Store the suggested attributes for every imported operation of this group?"
+        data-action="confirm-attributes"
+      >
+        Confirm as suggested
+      </button>
+      <div id="confirm-result-{{ group_key }}" data-confirm-result></div>
+    {% endif %}
+  </div>
+{% endif %}
 {#- #6038: a link to classify the whole group, while classification is on. -#}
 {% if is_tenant_admin and ops and ops[0].category is not none %}
   <p class="text-xs mb-1">

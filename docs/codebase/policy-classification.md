@@ -376,17 +376,19 @@ operation declares them yet.
   start stops.
 - The four are stored on the operation's row, in four nullable columns of
   `endpoint_descriptor` with the same names (migration `0194`). NULL means
-  "not declared". Each start writes them from the code again, and an
-  imported operation writes them as NULL, the same way as `effect` and
-  `deletes`.
+  "not declared". Each start writes them from the code again. An
+  imported operation starts with NULL, the same way as `effect` and
+  `deletes`, until a person confirms its group or a pack declares it
+  (`docs/codebase/spec-ingestion.md`, "Confirm the attributes of a group").
 
 - Registration refuses any `effect` word other than `read` and `change`.
   The error names the operation, and the start stops.
 - Both are stored on the operation's row: `endpoint_descriptor.effect` (a
   CHECK allows only the two words) and `endpoint_descriptor.deletes`
   (migration `0193`). NULL means "not declared". Each start writes the
-  values from the code again. Operations from an imported API spec write
-  both as NULL.
+  values from the code again. Operations from an imported API spec start
+  with both NULL, until a person confirms their group or a pack declares
+  them.
 - No rule of MEHO reads `effect`, `deletes` or the four yes/no facts. No
   call waits, runs or is refused because of them, and no risk level
   changes.
@@ -542,6 +544,9 @@ decision yet, so no answer and no risk level changes.
   by the op id (the op id lists and the `audit.` prefix), and an empty
   "changes rights" counts as no. It does not read `hard_to_undo`.
 - The approval table reads its attribute columns through `facts_of`.
+- `facts_of` reads an imported row like a typed row. An imported row
+  whose group nobody confirmed has empty attributes, so the table gives
+  `destructive` for it.
 
 | Rule | When it fits | Level |
 |---|---|---|

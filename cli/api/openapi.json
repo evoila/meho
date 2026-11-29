@@ -6033,7 +6033,7 @@
           "connectors"
         ],
         "summary": "Enable Reads Endpoint",
-        "description": "Bulk-enable every read-class (GET/HEAD) ingested op (G0.25-T7 #1749).\n\nFlips ``is_enabled=true`` on every ingested operation whose HTTP\nmethod is GET or HEAD in one pass, leaving every write-shaped verb\n(POST / PUT / PATCH / DELETE) and every typed / composite op\ndefault-deny \u2014 writes keep their per-op / composite curation by\ndesign. The point is broad governed *read* coverage on big\ningested surfaces without a per-op death-march; the governance\nboundary (writes route through a hand-authored composite or\ncommand-template) is untouched.\n\nReturns 200 with an :class:`EnableReadsResponse` carrying the\n``ops_enabled`` count (not the 204 the enable / disable\ntransitions return) so the operator and the generated Go client\nsee how many ops flipped. Idempotent: a re-call once the reads are\nenabled flips nothing, writes no audit row, and returns\n``ops_enabled=0``. Unlike ``enable``, this does not move any\ngroup's ``review_status`` \u2014 it is a per-op flip, so there is no\nstate-machine guard (no transition 409). Unknown / cross-tenant\nconnector \u2192 404 (the deliberate conflation). Resolution shares\n:meth:`ReviewService._resolve_existing_scope` with\n``GET /{id}/review``, so a built-in-only label enables its reads\n(the #1135 global fallback, not a 404) and a label that maps to\n**both** a tenant row and a built-in row \u2192 409\n``connector_scope_ambiguous`` with the candidate list instead of a\nsilent flip (G0.26-T1 #1801). One ``meho_connector_enable_reads``\naudit row is written when at least one op flips.\n\nTenant scoping (#1699 contract): no ``tenant_id`` parameter \u2014 the\nscope is always the calling operator's tenant from the JWT. The\nMCP sibling ``meho_connector_enable_reads`` accepts an optional\n``tenant_id`` for the built-in / global scope (platform_admin only).\n\nThe optional ``prefer=tenant|builtin`` query param (G0.26-T? #2029)\nresolves the ambiguous-scope 409 directly: ``prefer=tenant`` applies\nto the operator's tenant row, ``prefer=builtin`` to the built-in row\n(the built-in scope is re-checked against the ``tenant_admin`` gate\nin the service resolver). Omitted \u2192 the fail-loud default.",
+        "description": "Refuse \"switch on all reads by verb\" with ``410``.\n\nMEHO no longer decides by the HTTP verb. A person confirms the\nattributes of each group (``POST /{id}/groups/{group_key}/confirm-attributes``)\nand switches on a group or an operation by hand. The refusal writes one\n``meho_connector_enable_reads`` audit row with ``outcome: refused``;\nnothing is switched on.",
         "operationId": "enable_reads_endpoint_api_v1_connectors__connector_id__enable_reads_post",
         "parameters": [
           {
@@ -6044,23 +6044,6 @@
               "type": "string",
               "title": "Connector Id"
             }
-          },
-          {
-            "name": "prefer",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "enum": [
-                "tenant",
-                "builtin",
-                "legacy"
-              ],
-              "type": "string",
-              "nullable": true,
-              "description": "Disambiguate a connector_id that resolves to BOTH a tenant-curated row and a built-in (tenant_id IS NULL) row. 'tenant' targets the operator's tenant row; 'builtin' the built-in scope (tenant_admin only); 'legacy' the tenant's old copy stored under a former product name (the copy a delete removes first). Omit for the default fail-loud 409 connector_scope_ambiguous response.",
-              "title": "Prefer"
-            },
-            "description": "Disambiguate a connector_id that resolves to BOTH a tenant-curated row and a built-in (tenant_id IS NULL) row. 'tenant' targets the operator's tenant row; 'builtin' the built-in scope (tenant_admin only); 'legacy' the tenant's old copy stored under a former product name (the copy a delete removes first). Omit for the default fail-loud 409 connector_scope_ambiguous response."
           },
           {
             "name": "authorization",
@@ -6074,15 +6057,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/EnableReadsResponse"
-                }
-              }
-            }
+          "410": {
+            "description": "MEHO no longer decides by the HTTP verb. Confirm the attributes of the group first (`meho connector confirm-group`)."
           },
           "422": {
             "description": "Validation Error",
@@ -6175,6 +6151,78 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connectors/{connector_id}/groups/{group_key}/confirm-attributes": {
+      "post": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "Confirm Group Attributes Endpoint",
+        "description": "Confirm the nine attributes of every imported operation of one group.\n\n``400`` names the op id when an operation of the group has no answer, an\nanswer names an operation that is not in the group, or an answer's\ncredential class or caller-address mark differs from what the connector\nsets; nothing is written then. ``403`` for a machine login, and for a\ntenant admin without ``platform_admin`` on an install import. ``404`` for\nan unknown connector or group. ``409`` when the tenant holds the\nconnector only under a former product name.",
+        "operationId": "confirm_group_attributes_endpoint_api_v1_connectors__connector_id__groups__group_key__confirm_attributes_post",
+        "parameters": [
+          {
+            "name": "connector_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Connector Id"
+            }
+          },
+          {
+            "name": "group_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Group Key"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmGroupAttributesBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmGroupAttributesResponse"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -18693,112 +18741,6 @@
         }
       }
     },
-    "/ui/connectors/registry/{connector_id}/enable-reads": {
-      "get": {
-        "tags": [
-          "ui-connectors"
-        ],
-        "summary": "Ui Connectors Registry Enable Reads Modal",
-        "description": "``GET .../{connector_id}/enable-reads`` -- enable-reads confirm modal.",
-        "operationId": "ui_connectors_registry_enable_reads_modal_ui_connectors_registry__connector_id__enable_reads_get",
-        "parameters": [
-          {
-            "name": "connector_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Connector Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UISessionContext",
-                "nullable": true,
-                "title": "Session Ctx"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "text/html": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "ui-connectors"
-        ],
-        "summary": "Ui Connectors Registry Enable Reads",
-        "description": "``POST .../{connector_id}/enable-reads``.",
-        "operationId": "ui_connectors_registry_enable_reads_ui_connectors_registry__connector_id__enable_reads_post",
-        "parameters": [
-          {
-            "name": "connector_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Connector Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UISessionContext",
-                "nullable": true,
-                "title": "Session Ctx"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "text/html": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/ui/connectors/registry/{connector_id}/disable": {
       "get": {
         "tags": [
@@ -19075,6 +19017,69 @@
         "summary": "Ui Connectors Registry Review Group",
         "description": "``GET .../{connector_id}/review/groups/{group_key}`` -- one group's ops.",
         "operationId": "ui_connectors_registry_review_group_ui_connectors_registry__connector_id__review_groups__group_key__get",
+        "parameters": [
+          {
+            "name": "connector_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Connector Id"
+            }
+          },
+          {
+            "name": "group_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Group Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UISessionContext",
+                "nullable": true,
+                "title": "Session Ctx"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/connectors/registry/{connector_id}/review/groups/{group_key}/confirm-attributes": {
+      "post": {
+        "tags": [
+          "ui-connectors"
+        ],
+        "summary": "Ui Connectors Registry Review Group Confirm",
+        "description": "``POST .../{connector_id}/review/groups/{group_key}/confirm-attributes``.\n\n\"Confirm as suggested\": on success the group body renders again with\nthe new mark; otherwise a panel says why nothing was stored.",
+        "operationId": "ui_connectors_registry_review_group_confirm_ui_connectors_registry__connector_id__review_groups__group_key__confirm_attributes_post",
         "parameters": [
           {
             "name": "connector_id",
@@ -29532,6 +29537,86 @@
         "title": "AssignmentDocumentResponse",
         "description": "Echo returned by ``PUT``: the stored authored document + runner name."
       },
+      "AttributesOverlayEntry": {
+        "properties": {
+          "effect": {
+            "type": "string",
+            "enum": [
+              "read",
+              "change"
+            ],
+            "title": "Effect"
+          },
+          "credential": {
+            "type": "string",
+            "enum": [
+              "read",
+              "mint",
+              "write",
+              "use"
+            ],
+            "nullable": true,
+            "title": "Credential"
+          },
+          "changes_rights": {
+            "type": "boolean",
+            "title": "Changes Rights"
+          },
+          "caller_address": {
+            "type": "boolean",
+            "title": "Caller Address"
+          },
+          "cannot_be_undone": {
+            "type": "boolean",
+            "title": "Cannot Be Undone"
+          },
+          "runs_caller_code": {
+            "type": "boolean",
+            "title": "Runs Caller Code"
+          },
+          "turns_off_safeguard": {
+            "type": "boolean",
+            "title": "Turns Off Safeguard"
+          },
+          "interrupts_service": {
+            "type": "boolean",
+            "title": "Interrupts Service"
+          },
+          "deletes": {
+            "type": "boolean",
+            "title": "Deletes"
+          },
+          "method": {
+            "type": "string",
+            "maxLength": 16,
+            "minLength": 1,
+            "title": "Method"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Path"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "effect",
+          "credential",
+          "changes_rights",
+          "caller_address",
+          "cannot_be_undone",
+          "runs_caller_code",
+          "turns_off_safeguard",
+          "interrupts_service",
+          "deletes",
+          "method",
+          "path"
+        ],
+        "title": "AttributesOverlayEntry",
+        "description": "One entry of a catalog row's ``attributes_overlay``.\n\nIt names one imported operation by its exact ``method`` (upper-cased) and\nits spec path template, and declares its nine attributes."
+      },
       "AuditClassCounts": {
         "properties": {
           "counts": {
@@ -33921,6 +34006,62 @@
         "title": "ClassificationValues",
         "description": "The classified values of one operation, before the floors, and what is in force.\n\n``in_force`` is ``null`` when the operation's row is gone."
       },
+      "ConfirmGroupAttributesBody": {
+        "properties": {
+          "as_suggested": {
+            "type": "boolean",
+            "title": "As Suggested",
+            "default": false
+          },
+          "operations": {
+            "items": {
+              "$ref": "#/components/schemas/OperationAttributesAnswer"
+            },
+            "type": "array",
+            "nullable": true,
+            "title": "Operations"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ConfirmGroupAttributesBody",
+        "description": "Either ``as_suggested: true``, or one answer per imported operation of the group."
+      },
+      "ConfirmGroupAttributesResponse": {
+        "properties": {
+          "connector_id": {
+            "type": "string",
+            "title": "Connector Id"
+          },
+          "group_key": {
+            "type": "string",
+            "title": "Group Key"
+          },
+          "operations_confirmed": {
+            "type": "integer",
+            "title": "Operations Confirmed"
+          },
+          "attributes_confirmed_by": {
+            "type": "string",
+            "title": "Attributes Confirmed By"
+          },
+          "attributes_confirmed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Attributes Confirmed At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "connector_id",
+          "group_key",
+          "operations_confirmed",
+          "attributes_confirmed_by",
+          "attributes_confirmed_at"
+        ],
+        "title": "ConfirmGroupAttributesResponse",
+        "description": "What the confirmation stored."
+      },
       "ConfirmVerify": {
         "properties": {
           "type": {
@@ -34608,6 +34749,14 @@
             "type": "array",
             "nullable": true,
             "title": "Safety Overlay"
+          },
+          "attributes_overlay": {
+            "items": {
+              "$ref": "#/components/schemas/AttributesOverlayEntry"
+            },
+            "type": "array",
+            "nullable": true,
+            "title": "Attributes Overlay"
           }
         },
         "additionalProperties": false,
@@ -37065,25 +37214,6 @@
         ],
         "title": "EffectiveTenantFlightRecorderPolicy",
         "description": "Flight-recorder policy after global and tenant defaults are resolved."
-      },
-      "EnableReadsResponse": {
-        "properties": {
-          "connector_id": {
-            "type": "string",
-            "title": "Connector Id"
-          },
-          "ops_enabled": {
-            "type": "integer",
-            "title": "Ops Enabled"
-          }
-        },
-        "type": "object",
-        "required": [
-          "connector_id",
-          "ops_enabled"
-        ],
-        "title": "EnableReadsResponse",
-        "description": "Response body for ``POST /api/v1/connectors/{id}/enable-reads`` (G0.25-T7 #1749).\n\nThe bulk read-class enable path returns ``200`` with a count\nrather than ``204`` (the enable / disable transition shape) so the\noperator and the generated Go client see how many ops the action\nflipped \u2014 the AC requires the audit row carry a count, and echoing\nit on the wire lets the CLI render ``enabled N read operation(s)``\nwithout a follow-up review fetch.\n\n``connector_id`` echoes the targeted connector so a ``--json``\npipeline has a self-contained artifact. ``ops_enabled`` is the\nnumber of read-class ops that flipped from ``is_enabled=false`` to\n``true``; it is ``0`` on the idempotent re-run (every read already\nenabled), in which case no audit row was written. Both fields are\nrequired (no default) so the OpenAPI schema marks them\nalways-present and the Go client gets plain value types."
       },
       "EqualsCompare": {
         "properties": {
@@ -40259,6 +40389,77 @@
         ],
         "title": "OpAllowlistEntry",
         "description": "One ``(method, path)`` an ingested connector's op set is closed to.\n\nDeclarative half of the per-product ingest op allowlist (security\nreview T3-F01). A catalog row that declares\n:attr:`ConnectorSpecEntry.op_allowlist` names the *exact* operations\nthat may persist from an ingest of that product; every other parsed\noperation is dropped before persistence (see\n:mod:`meho_backplane.operations.ingest.op_allowlist`), so a connector\nwhose design invariant is \"closed to these N ops\" is enforced in code,\nnot by operator discipline. The pair is normalised the same way the\ningest filter keys a parsed operation: ``method`` upper-cased, ``path``\nthe verbatim spec path template (query string already stripped)."
+      },
+      "OperationAttributesAnswer": {
+        "properties": {
+          "effect": {
+            "type": "string",
+            "enum": [
+              "read",
+              "change"
+            ],
+            "title": "Effect"
+          },
+          "credential": {
+            "type": "string",
+            "enum": [
+              "read",
+              "mint",
+              "write",
+              "use"
+            ],
+            "nullable": true,
+            "title": "Credential"
+          },
+          "changes_rights": {
+            "type": "boolean",
+            "title": "Changes Rights"
+          },
+          "caller_address": {
+            "type": "boolean",
+            "title": "Caller Address"
+          },
+          "cannot_be_undone": {
+            "type": "boolean",
+            "title": "Cannot Be Undone"
+          },
+          "runs_caller_code": {
+            "type": "boolean",
+            "title": "Runs Caller Code"
+          },
+          "turns_off_safeguard": {
+            "type": "boolean",
+            "title": "Turns Off Safeguard"
+          },
+          "interrupts_service": {
+            "type": "boolean",
+            "title": "Interrupts Service"
+          },
+          "deletes": {
+            "type": "boolean",
+            "title": "Deletes"
+          },
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "effect",
+          "credential",
+          "changes_rights",
+          "caller_address",
+          "cannot_be_undone",
+          "runs_caller_code",
+          "turns_off_safeguard",
+          "interrupts_service",
+          "deletes",
+          "op_id"
+        ],
+        "title": "OperationAttributesAnswer",
+        "description": "A person's answer for one imported operation of the group: its op id and its attributes."
       },
       "OperationCallStep": {
         "properties": {

@@ -521,7 +521,9 @@ this stage it exposes:
   /{id}/disable` (state transitions, tenant_admin), plus
   `GET /ingest/jobs/{job_id}`, `GET /catalog`,
   `DELETE /{id}/operation-overrides/{op_id}`, `POST /{id}/enable-reads`
-  and `DELETE /{id}`. Tenant scoping
+  (always refused with `410`), `POST /{id}/groups/{key}/confirm-attributes`
+  (a person confirms the attributes of a group, own module
+  `api/v1/connectors_group_attributes.py`) and `DELETE /{id}`. Tenant scoping
   derives from the JWT — there is no body / query parameter that can
   override the operator's tenant; cross-tenant probes surface as 404.
   The same service layer (`IngestionPipelineService`,

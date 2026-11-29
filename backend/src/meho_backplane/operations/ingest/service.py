@@ -73,8 +73,10 @@ operator's-tenant rows when both exist.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Literal
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 from uuid import UUID
 
 import structlog
@@ -99,7 +101,6 @@ from meho_backplane.operations.ingest._internals import (
     _UnsetType,
     apply_op_overrides,
     audit_profile_stamp,
-    bulk_enable_read_ops,
     cascade_is_enabled,
     count_needs_reingest_in_scope,
     count_ops_in_scope,
@@ -125,6 +126,7 @@ from meho_backplane.operations.ingest.connector_registration import (
     resolve_authoring_kind,
     synthesise_profiled_class,
 )
+from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
 from meho_backplane.operations.ingest.delete_connector import (
     DeleteConnectorResult,
     deregister_staged_auto_shims,
@@ -132,12 +134,19 @@ from meho_backplane.operations.ingest.delete_connector import (
 )
 from meho_backplane.operations.ingest.delete_review import build_delete_review
 from meho_backplane.operations.ingest.exceptions import (
+    READS_BY_VERB_REFUSAL,
     AmbiguousConnectorScopeError,
     BuiltinConnectorWriteForbiddenError,
     ConnectorNotFoundError,
     ConnectorScopeCandidate,
     InvalidStateTransitionError,
     LegacyTenantConnectorCopyError,
+    ReadsByVerbRetiredError,
+)
+from meho_backplane.operations.ingest.group_attributes import (
+    OP_CONFIRM_GROUP_ATTRIBUTES,
+    GroupConfirmation,
+    confirm_group,
 )
 from meho_backplane.operations.ingest.group_truth import build_group_advisory
 from meho_backplane.operations.ingest.ingest_auth_store import save_ingest_auth_profile
@@ -1645,87 +1654,16 @@ class ReviewService:
             op_id=OP_ENABLE_CONNECTOR,
         )
 
-    async def enable_reads(
-        self,
-        connector_id: str,
-        *,
-        tenant_id: UUID | None,
-        prefer: Literal["tenant", "builtin", "legacy"] | None = None,
-    ) -> int:
-        """Enable every read-class (GET/HEAD) ingested op in one pass (G0.25-T7 #1749).
+    async def enable_reads(self, connector_id: str) -> NoReturn:
+        """Refuse "switch on all reads by verb", and write one refused audit row.
 
-        Flips ``is_enabled=True`` on every ingested operation whose
-        HTTP method is ``GET`` or ``HEAD`` (:data:`READ_HTTP_METHODS`),
-        leaving every write-shaped verb (POST / PUT / PATCH / DELETE)
-        and every typed / composite op **default-deny**. The point is
-        broad governed *read* coverage on big ingested surfaces
-        (a big ingested connector can carry thousands of ops, mostly staged GETs) without
-        a per-op death-march; writes keep their per-op / composite
-        curation by design — that's the governance boundary.
-
-        Returns the number of ops enabled. Unlike
-        :meth:`enable_connector`, this does **not** move any group's
-        ``review_status`` — it is purely a per-op ``is_enabled`` flip
-        (the dumb substrate the agent's ``search_operations`` /
-        dispatch path reads), so a connector can stay ``staged`` at the
-        group level while its reads are dispatchable, the same way
-        :meth:`edit_op` flips one op without a group transition.
-
-        Scope-aware and idempotent. Resolution runs through the shared
-        :meth:`_resolve_existing_scope`, so this write path resolves the
-        **same** row the :meth:`get_review_payload` read path does for a
-        given ``(connector_id, tenant_id)`` — including the G0.13-T5
-        #1135 global fallback (a label that exists only as a built-in
-        row enables its reads instead of 404'ing, closing the read/write
-        asymmetry #1801 was filed for). The connector must exist in the
-        resolved scope or :class:`ConnectorNotFoundError` is raised (the
-        same 404 conflation every other method uses); when a label maps
-        to **both** a tenant row and a built-in row,
-        :class:`AmbiguousConnectorScopeError` is raised rather than silently
-        flipping one. Exactly **one** ``meho_connector_enable_reads``
-        audit row is written, carrying ``ops_enabled_count``, and only
-        when at least one op actually flipped: a re-run once the reads
-        are enabled matches no rows, writes no audit row, and returns
-        ``0``.
-
-        *prefer* (G0.26-T? #2029) resolves the ambiguous-scope 409
-        directly: ``prefer="tenant"`` applies to the tenant row,
-        ``prefer="builtin"`` to the built-in row (still behind the
-        ``platform_admin`` gate this method applies after resolution),
-        and ``prefer=None`` (the default) keeps the fail-loud raise.
-
-        An old tenant copy under a former product name (#4889) is refused
-        with :class:`LegacyTenantConnectorCopyError` for ``prefer=None``,
-        ``prefer="tenant"`` and ``prefer="legacy"``: its reads can never
-        be dispatched, so flipping them on would only mislead. An explicit
-        ``prefer="builtin"`` still works (behind the ``platform_admin``
-        gate) because the built-in row is the one calls actually use.
+        MEHO no longer decides by the HTTP verb: a person confirms the
+        attributes of each group (:meth:`confirm_group_attributes`) and
+        switches on a group or an operation by hand. Always raises
+        :class:`ReadsByVerbRetiredError`; nothing is switched on.
         """
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
-            # Resolve the exact row-scope (else 404 / ambiguous) before
-            # the blind bulk UPDATE — the UPDATE's rowcount alone can't
-            # tell "no read ops to flip" from "no such connector", and
-            # resolving here is what keeps this write path's target row
-            # identical to the /review read path's.
-            scope = await self._resolve_existing_scope(
-                connector_id,
-                tenant_id,
-                session,
-                prefer=prefer,
-            )
-            # A built-in row is shared by every tenant, so bulk-enabling its
-            # reads is a platform action (#3616 parity): a tenant_admin
-            # without platform_admin is refused here (403 / -32602), the same
-            # gate the transition + edit paths apply via
-            # _resolve_writable_scope. Resolution (incl. the #1801 ambiguity
-            # 409 and the prefer selector) is untouched.
-            self._require_platform_admin_for_builtin(connector_id, scope)
-            ops_enabled = await bulk_enable_read_ops(session, scope)
-            if ops_enabled == 0:
-                # Idempotent no-op: nothing changed, so write no audit
-                # row (mirrors the enable/disable transition contract).
-                return 0
             await write_audit_row(
                 session,
                 operator_sub=self._operator.sub,
@@ -1733,11 +1671,57 @@ class ReviewService:
                 op_id=OP_ENABLE_READS,
                 payload={
                     "connector_id": connector_id,
-                    "ops_enabled_count": ops_enabled,
+                    "outcome": "refused",
+                    "reason": READS_BY_VERB_REFUSAL,
+                },
+                status_code=410,
+            )
+            await session.commit()
+        raise ReadsByVerbRetiredError
+
+    async def confirm_group_attributes(
+        self,
+        connector_id: str,
+        group_key: str,
+        *,
+        tenant_id: UUID | None,
+        answers: Mapping[str, DeclaredAttributes] | None,
+    ) -> GroupConfirmation:
+        """Store the nine attributes of every imported operation of one group.
+
+        *answers* ``None`` confirms the suggestion of each operation. The
+        scope rule is the one of :meth:`edit_group`: an Admin of the tenant
+        for a tenant import, a platform admin for an install import. The
+        attributes, the group's "confirmed by, at" and one audit row
+        commit together; a refusal
+        (:class:`~meho_backplane.operations.ingest.group_attributes.AttributesNotConfirmableError`)
+        writes nothing.
+        """
+        sessionmaker = self._sessionmaker()
+        async with sessionmaker() as session:
+            scope = await self._resolve_writable_scope(connector_id, tenant_id, session)
+            group = await load_group(session, scope, connector_id, group_key)
+            now = datetime.now(UTC)
+            count = await confirm_group(
+                session, group, confirmed_by=self._operator.sub, now=now, answers=answers
+            )
+            await write_audit_row(
+                session,
+                operator_sub=self._operator.sub,
+                operator_tenant_id=self._operator.tenant_id,
+                op_id=OP_CONFIRM_GROUP_ATTRIBUTES,
+                payload={
+                    "connector_id": connector_id,
+                    "group_key": group_key,
+                    "scope": _scope_name(scope.tenant_id),
+                    "operations_confirmed": count,
+                    "as_suggested": answers is None,
                 },
             )
             await session.commit()
-        return ops_enabled
+        return GroupConfirmation(
+            operations_confirmed=count, confirmed_by=self._operator.sub, confirmed_at=now
+        )
 
     async def disable_connector(
         self,

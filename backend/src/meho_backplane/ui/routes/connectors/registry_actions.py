@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Per-row registry actions: enable / disable / enable-reads / delete.
+"""Per-row registry actions: enable / disable / delete.
 
 Initiative #1839 (G10.13 Connector ingest & curation registry UI),
 Task #1885 (T1) work items #2-#4. The confirm-gated write surface the
@@ -16,8 +16,6 @@ Route inventory (all ``tenant_admin``-gated server-side via
 
 * ``GET  /ui/connectors/registry/{connector_id}/enable``        -- confirm modal.
 * ``POST /ui/connectors/registry/{connector_id}/enable``        -- enable submit.
-* ``GET  /ui/connectors/registry/{connector_id}/enable-reads``  -- confirm modal.
-* ``POST /ui/connectors/registry/{connector_id}/enable-reads``  -- enable-reads submit.
 * ``GET  /ui/connectors/registry/{connector_id}/disable``       -- confirm modal.
 * ``POST /ui/connectors/registry/{connector_id}/disable``       -- disable submit.
 * ``GET  /ui/connectors/registry/{connector_id}/delete``        -- type-to-confirm modal.
@@ -30,7 +28,7 @@ every route uses a **plain ``{connector_id}`` string path param** -- the
 Governance footguns
 -------------------
 
-``enable`` / ``enable-reads`` (and ``disable`` followed by a re-enable)
+``enable`` (and ``disable`` followed by a re-enable)
 **loosen** the safety boundary, so each confirm modal spells out the
 projected blast radius (the group / op counts from the row that would
 flip). ``delete`` is **type-to-confirm** (the operator retypes the
@@ -55,7 +53,7 @@ an actionable inline panel rather than letting a 5xx escape:
 
 (The ``503 LlmClientUnavailable`` panel the initiative calls for is
 raised only by the ingest *pipeline* -- the catalog/quadruple grouping
-call -- which lands in T2's ingest modal, not these four verbs. The
+call -- which lands in T2's ingest modal, not these three verbs. The
 panel renderer here is shape-generic so T2 reuses it.)
 
 CSRF
@@ -79,7 +77,6 @@ from meho_backplane.api.v1.connectors_ingest import (
     delete_endpoint,
     disable_endpoint,
     enable_endpoint,
-    enable_reads_endpoint,
 )
 from meho_backplane.auth.operator import Operator
 from meho_backplane.operations.ingest import (
@@ -418,38 +415,6 @@ async def _submit_disable(
     )
 
 
-async def _submit_enable_reads(
-    request: Request,
-    *,
-    connector_id: str,
-    session_ctx: UISessionContext,
-    operator: Operator,
-) -> HTMLResponse:
-    """``POST .../enable-reads`` -- bulk-enable read-class ops via the REST handler."""
-    _validate_connector_id(connector_id)
-    try:
-        # Direct in-process call (the forms_router pattern) bypasses
-        # FastAPI's Query resolution, so pass prefer=None explicitly
-        # rather than letting it default to the Query(...) sentinel
-        # object (#2029). The console has no scope-disambiguation UI —
-        # an ambiguous label surfaces the 409 panel for the operator.
-        await enable_reads_endpoint(connector_id=connector_id, operator=operator, prefer=None)
-    except HTTPException as exc:
-        return _panel_from_http_exception(request, exc, connector_id=connector_id)
-    _log.info(
-        "ui_connector_registry_enable_reads",
-        connector_id=connector_id,
-        tenant_id=str(operator.tenant_id),
-        operator_sub=operator.sub,
-    )
-    return await _render_row_swap(
-        request,
-        connector_id=connector_id,
-        session_ctx=session_ctx,
-        operator=operator,
-    )
-
-
 async def _submit_delete(
     request: Request,
     *,
@@ -482,6 +447,99 @@ async def _submit_delete(
     )
 
 
+async def _enable_modal_handler(
+    request: Request,
+    connector_id: str,
+    session_ctx: UISessionContext = _require_session_dep,
+    operator: Operator = _require_admin_dep,
+) -> HTMLResponse:
+    """``GET .../{connector_id}/enable`` -- enable confirm modal."""
+    return await _modal_for(
+        request,
+        template="connectors/_registry_enable_modal.html",
+        connector_id=connector_id,
+        session_ctx=session_ctx,
+        operator=operator,
+    )
+
+
+async def _disable_modal_handler(
+    request: Request,
+    connector_id: str,
+    session_ctx: UISessionContext = _require_session_dep,
+    operator: Operator = _require_admin_dep,
+) -> HTMLResponse:
+    """``GET .../{connector_id}/disable`` -- disable confirm modal."""
+    return await _modal_for(
+        request,
+        template="connectors/_registry_disable_modal.html",
+        connector_id=connector_id,
+        session_ctx=session_ctx,
+        operator=operator,
+    )
+
+
+async def _delete_modal_handler(
+    request: Request,
+    connector_id: str,
+    session_ctx: UISessionContext = _require_session_dep,
+    operator: Operator = _require_admin_dep,
+) -> HTMLResponse:
+    """``GET .../{connector_id}/delete`` -- type-to-confirm delete modal."""
+    return await _modal_for(
+        request,
+        template="connectors/_registry_delete_modal.html",
+        connector_id=connector_id,
+        session_ctx=session_ctx,
+        operator=operator,
+    )
+
+
+async def _enable_handler(
+    request: Request,
+    connector_id: str,
+    session_ctx: UISessionContext = _require_session_dep,
+    operator: Operator = _require_admin_dep,
+) -> HTMLResponse:
+    """``POST .../{connector_id}/enable``."""
+    return await _submit_enable(
+        request,
+        connector_id=connector_id,
+        session_ctx=session_ctx,
+        operator=operator,
+    )
+
+
+async def _disable_handler(
+    request: Request,
+    connector_id: str,
+    session_ctx: UISessionContext = _require_session_dep,
+    operator: Operator = _require_admin_dep,
+) -> HTMLResponse:
+    """``POST .../{connector_id}/disable``."""
+    return await _submit_disable(
+        request,
+        connector_id=connector_id,
+        session_ctx=session_ctx,
+        operator=operator,
+    )
+
+
+async def _delete_handler(
+    request: Request,
+    connector_id: str,
+    session_ctx: UISessionContext = _require_session_dep,
+    operator: Operator = _require_admin_dep,
+) -> HTMLResponse:
+    """``DELETE .../{connector_id}``."""
+    return await _submit_delete(
+        request,
+        connector_id=connector_id,
+        session_ctx=session_ctx,
+        operator=operator,
+    )
+
+
 def build_registry_actions_router() -> APIRouter:
     """Construct the registry per-row actions :class:`APIRouter`.
 
@@ -497,135 +555,12 @@ def build_registry_actions_router() -> APIRouter:
     """
     router = APIRouter(tags=["ui-connectors"])
 
-    async def _enable_modal_handler(
-        request: Request,
-        connector_id: str,
-        session_ctx: UISessionContext = _require_session_dep,
-        operator: Operator = _require_admin_dep,
-    ) -> HTMLResponse:
-        """``GET .../{connector_id}/enable`` -- enable confirm modal."""
-        return await _modal_for(
-            request,
-            template="connectors/_registry_enable_modal.html",
-            connector_id=connector_id,
-            session_ctx=session_ctx,
-            operator=operator,
-        )
-
-    async def _enable_reads_modal_handler(
-        request: Request,
-        connector_id: str,
-        session_ctx: UISessionContext = _require_session_dep,
-        operator: Operator = _require_admin_dep,
-    ) -> HTMLResponse:
-        """``GET .../{connector_id}/enable-reads`` -- enable-reads confirm modal."""
-        return await _modal_for(
-            request,
-            template="connectors/_registry_enable_reads_modal.html",
-            connector_id=connector_id,
-            session_ctx=session_ctx,
-            operator=operator,
-        )
-
-    async def _disable_modal_handler(
-        request: Request,
-        connector_id: str,
-        session_ctx: UISessionContext = _require_session_dep,
-        operator: Operator = _require_admin_dep,
-    ) -> HTMLResponse:
-        """``GET .../{connector_id}/disable`` -- disable confirm modal."""
-        return await _modal_for(
-            request,
-            template="connectors/_registry_disable_modal.html",
-            connector_id=connector_id,
-            session_ctx=session_ctx,
-            operator=operator,
-        )
-
-    async def _delete_modal_handler(
-        request: Request,
-        connector_id: str,
-        session_ctx: UISessionContext = _require_session_dep,
-        operator: Operator = _require_admin_dep,
-    ) -> HTMLResponse:
-        """``GET .../{connector_id}/delete`` -- type-to-confirm delete modal."""
-        return await _modal_for(
-            request,
-            template="connectors/_registry_delete_modal.html",
-            connector_id=connector_id,
-            session_ctx=session_ctx,
-            operator=operator,
-        )
-
-    async def _enable_handler(
-        request: Request,
-        connector_id: str,
-        session_ctx: UISessionContext = _require_session_dep,
-        operator: Operator = _require_admin_dep,
-    ) -> HTMLResponse:
-        """``POST .../{connector_id}/enable``."""
-        return await _submit_enable(
-            request,
-            connector_id=connector_id,
-            session_ctx=session_ctx,
-            operator=operator,
-        )
-
-    async def _enable_reads_handler(
-        request: Request,
-        connector_id: str,
-        session_ctx: UISessionContext = _require_session_dep,
-        operator: Operator = _require_admin_dep,
-    ) -> HTMLResponse:
-        """``POST .../{connector_id}/enable-reads``."""
-        return await _submit_enable_reads(
-            request,
-            connector_id=connector_id,
-            session_ctx=session_ctx,
-            operator=operator,
-        )
-
-    async def _disable_handler(
-        request: Request,
-        connector_id: str,
-        session_ctx: UISessionContext = _require_session_dep,
-        operator: Operator = _require_admin_dep,
-    ) -> HTMLResponse:
-        """``POST .../{connector_id}/disable``."""
-        return await _submit_disable(
-            request,
-            connector_id=connector_id,
-            session_ctx=session_ctx,
-            operator=operator,
-        )
-
-    async def _delete_handler(
-        request: Request,
-        connector_id: str,
-        session_ctx: UISessionContext = _require_session_dep,
-        operator: Operator = _require_admin_dep,
-    ) -> HTMLResponse:
-        """``DELETE .../{connector_id}``."""
-        return await _submit_delete(
-            request,
-            connector_id=connector_id,
-            session_ctx=session_ctx,
-            operator=operator,
-        )
-
     # GET confirm modals.
     router.add_api_route(
         "/ui/connectors/registry/{connector_id}/enable",
         _enable_modal_handler,
         methods=["GET"],
         name="ui_connectors_registry_enable_modal",
-        response_class=HTMLResponse,
-    )
-    router.add_api_route(
-        "/ui/connectors/registry/{connector_id}/enable-reads",
-        _enable_reads_modal_handler,
-        methods=["GET"],
-        name="ui_connectors_registry_enable_reads_modal",
         response_class=HTMLResponse,
     )
     router.add_api_route(
@@ -648,13 +583,6 @@ def build_registry_actions_router() -> APIRouter:
         _enable_handler,
         methods=["POST"],
         name="ui_connectors_registry_enable",
-        response_class=HTMLResponse,
-    )
-    router.add_api_route(
-        "/ui/connectors/registry/{connector_id}/enable-reads",
-        _enable_reads_handler,
-        methods=["POST"],
-        name="ui_connectors_registry_enable_reads",
         response_class=HTMLResponse,
     )
     router.add_api_route(

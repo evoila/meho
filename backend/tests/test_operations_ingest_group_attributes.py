@@ -1,0 +1,455 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""The attributes of imported operations: suggested, confirmed per group, declared by a pack.
+
+* :func:`suggest_attributes` reads only the HTTP verb and the marks of the
+  floors.
+* A whole import of a small API file leaves the attributes empty and the
+  group not confirmed; a person confirms the group as suggested, and the
+  rows then hold the nine attributes (the rule table reads them like those
+  of a typed row).
+* A catalog row's ``attributes_overlay`` declares the attributes at import;
+  a group whose imported operations are all named counts as confirmed by
+  the pack. A bad overlay entry refuses the catalog.
+* A new import keeps the attributes of an unchanged operation; a changed
+  operation gets empty attributes and its group loses the mark.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Iterator
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy import select
+
+from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.connectors.registry import clear_registry
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import EndpointDescriptor, OperationGroup
+from meho_backplane.operations.attribute_rules import OperationFacts, facts_of, lowest_level
+from meho_backplane.operations.ingest import catalog as catalog_module
+from meho_backplane.operations.ingest.api_schemas import SpecSource
+from meho_backplane.operations.ingest.attribute_suggestion import FloorMarks, suggest_attributes
+from meho_backplane.operations.ingest.catalog import CatalogError, parse_catalog
+from meho_backplane.operations.ingest.declared_attributes import AttributesOverlayEntry
+from meho_backplane.operations.ingest.group_attributes import (
+    AttributesNotConfirmableError,
+    apply_overlay,
+)
+from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
+from meho_backplane.operations.ingest.service import ReviewService
+from meho_backplane.settings import get_settings
+
+_PRODUCT = "itemfixture"
+_VERSION = "1.0"
+_IMPL_ID = "itemfixture-rest"
+_CONNECTOR_ID = f"{_IMPL_ID}-{_VERSION}"
+_TENANT = uuid.UUID("00000000-0000-0000-0000-000000007327")
+_LIST = "GET:/items"
+_ADD = "POST:/items"
+_DROP = "DELETE:/items/{id}"
+
+
+def _spec(drop_param: str = "id") -> str:
+    return f"""
+openapi: 3.0.3
+info: {{title: Items, version: "1.0"}}
+paths:
+  /items:
+    get:
+      operationId: listItems
+      summary: List items
+      responses: {{"200": {{description: The items.}}}}
+    post:
+      operationId: addItem
+      summary: Add an item
+      responses: {{"201": {{description: The new item.}}}}
+  /items/{{id}}:
+    delete:
+      operationId: dropItem
+      summary: Delete an item
+      parameters:
+        - {{name: {drop_param}, in: path, required: true, schema: {{type: string}}}}
+      responses: {{"204": {{description: Deleted.}}}}
+"""
+
+
+_PROPOSE = json.dumps(
+    [
+        {
+            "group_key": "items",
+            "name": "Items",
+            "when_to_use": (
+                "Use when the operator lists, adds or deletes items of the fixture "
+                "service. Covers every call on the item resource."
+            ),
+        }
+    ]
+)
+_ASSIGN = json.dumps({_LIST: "items", _ADD: "items", _DROP: "items"})
+
+_CATALOG_HEAD = f"""
+entries:
+  - product: {_PRODUCT}
+    version: "{_VERSION}"
+    impl_id: {_IMPL_ID}
+    requires_connector_class: ItemFixtureConnector
+"""
+
+
+def _overlay_entry(method: str, path: str, **values: Any) -> str:
+    facts = {
+        "effect": "change",
+        "credential": "null",
+        "changes_rights": "false",
+        "caller_address": "false",
+        "cannot_be_undone": "false",
+        "runs_caller_code": "false",
+        "turns_off_safeguard": "false",
+        "interrupts_service": "false",
+        "deletes": "false",
+    }
+    facts.update(values)
+    lines = [f"      - method: {method}", f"        path: {path}"]
+    lines += [f"        {name}: {value}" for name, value in facts.items()]
+    return "\n".join(lines) + "\n"
+
+
+_FULL_OVERLAY = (
+    "    attributes_overlay:\n"
+    + _overlay_entry("GET", "/items", effect="read")
+    + _overlay_entry("POST", "/items", runs_caller_code="true")
+    + _overlay_entry("DELETE", "/items/{id}", deletes="true", cannot_be_undone="false")
+)
+
+
+class _StubLlm:
+    """Return canned answers in order."""
+
+    def __init__(self, responses: list[str]) -> None:
+        self._responses = list(responses)
+
+    async def generate_json(
+        self, *, system_prompt: str, user_prompt: str, max_output_tokens: int
+    ) -> str:
+        return self._responses.pop(0)
+
+
+@pytest.fixture(autouse=True)
+def _settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
+    monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    get_settings.cache_clear()
+    clear_registry()
+    yield
+    clear_registry()
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def embedding() -> AsyncMock:
+    service = AsyncMock()
+    service.encode_one.return_value = [0.25] * 384
+    service.encode.return_value = [[0.25] * 384]
+    service.dimension = 384
+    return service
+
+
+def _serve_catalog(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    catalog = parse_catalog(text)
+    monkeypatch.setattr(catalog_module, "load_catalog", lambda: catalog)
+
+
+def _operator() -> Operator:
+    return Operator(
+        sub="person-7327",
+        name="Confirming Admin",
+        email=None,
+        raw_jwt="<test-raw-jwt>",
+        tenant_id=_TENANT,
+        tenant_role=TenantRole.TENANT_ADMIN,
+    )
+
+
+async def _import(embedding: AsyncMock, spec: str, llm: list[str] | None = None) -> None:
+    stub = _StubLlm(llm if llm is not None else [_PROPOSE, _ASSIGN])
+    service = IngestionPipelineService(
+        _operator(),
+        sessionmaker=get_sessionmaker(),
+        embedding_service=embedding,
+        llm_client_factory=lambda: stub,
+    )
+    await service.ingest(
+        product=_PRODUCT,
+        version=_VERSION,
+        impl_id=_IMPL_ID,
+        specs=[SpecSource(uri="items.yaml", content=spec)],
+        tenant_id=_TENANT,
+    )
+
+
+async def _rows() -> dict[str, EndpointDescriptor]:
+    async with get_sessionmaker()() as session:
+        result = await session.execute(
+            select(EndpointDescriptor).where(EndpointDescriptor.product == _PRODUCT)
+        )
+        return {row.op_id: row for row in result.scalars()}
+
+
+async def _group() -> OperationGroup:
+    async with get_sessionmaker()() as session:
+        result = await session.execute(
+            select(OperationGroup).where(OperationGroup.product == _PRODUCT)
+        )
+        return result.scalar_one()
+
+
+async def _confirm() -> None:
+    await ReviewService(_operator()).confirm_group_attributes(
+        _CONNECTOR_ID, "items", tenant_id=_TENANT, answers=None
+    )
+
+
+# ---------------------------------------------------------------------------
+# The suggestion
+# ---------------------------------------------------------------------------
+
+_NO_FLOORS = FloorMarks(credential=None, caller_address=False)
+
+
+@pytest.mark.parametrize("verb", ["GET", "get", "HEAD"])
+def test_suggestion_of_a_read_verb_is_read_with_every_flag_off(verb: str) -> None:
+    assert suggest_attributes(verb, _NO_FLOORS) == OperationFacts(
+        effect="read",
+        credential=None,
+        changes_rights=False,
+        caller_address=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+        deletes=False,
+    )
+
+
+@pytest.mark.parametrize("verb", ["POST", "PUT", "PATCH"])
+def test_suggestion_of_a_write_verb_is_change(verb: str) -> None:
+    facts = suggest_attributes(verb, _NO_FLOORS)
+    assert facts.effect == "change"
+    assert facts.deletes is False
+    assert facts.cannot_be_undone is False
+    assert lowest_level(facts).level == "caution"
+
+
+def test_suggestion_of_delete_deletes_and_cannot_be_undone() -> None:
+    facts = suggest_attributes("DELETE", _NO_FLOORS)
+    assert facts.effect == "change"
+    assert facts.deletes is True
+    assert facts.cannot_be_undone is True
+    assert lowest_level(facts).level == "destructive"
+
+
+def test_suggestion_takes_the_credential_class_and_address_mark_of_the_floors() -> None:
+    facts = suggest_attributes("GET", FloorMarks(credential="read", caller_address=True))
+    assert facts.effect == "read"
+    assert facts.credential == "read"
+    assert facts.caller_address is True
+    assert lowest_level(facts).level == "dangerous"
+
+
+# ---------------------------------------------------------------------------
+# Whole path: import, confirm as suggested, read the rows back
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_import_then_confirm_as_suggested_stores_the_attributes(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+
+    rows = await _rows()
+    assert set(rows) == {_LIST, _ADD, _DROP}
+    assert all(row.effect is None for row in rows.values())
+    assert all(lowest_level(facts_of(row)).level == "destructive" for row in rows.values())
+    assert (await _group()).attributes_confirmed_by is None
+
+    await _confirm()
+
+    rows = await _rows()
+    assert lowest_level(facts_of(rows[_LIST])).level == "safe"
+    assert lowest_level(facts_of(rows[_ADD])).level == "caution"
+    assert lowest_level(facts_of(rows[_DROP])).level == "destructive"
+    assert rows[_DROP].deletes is True
+    group = await _group()
+    assert group.attributes_confirmed_by == "person-7327"
+    assert group.attributes_confirmed_at is not None
+
+
+@pytest.mark.asyncio
+async def test_confirm_does_not_change_the_level_or_approval_in_force(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    before = {
+        op_id: (row.safety_level, row.requires_approval, row.is_enabled, row.op_class)
+        for op_id, row in (await _rows()).items()
+    }
+
+    await _confirm()
+
+    after = {
+        op_id: (row.safety_level, row.requires_approval, row.is_enabled, row.op_class)
+        for op_id, row in (await _rows()).items()
+    }
+    assert after == before
+
+
+# ---------------------------------------------------------------------------
+# A new import
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_new_import_of_the_same_file_keeps_attributes_and_mark(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+
+    await _import(embedding, _spec(), llm=[])
+
+    rows = await _rows()
+    assert rows[_LIST].effect == "read"
+    assert rows[_DROP].deletes is True
+    assert (await _group()).attributes_confirmed_by == "person-7327"
+
+
+@pytest.mark.asyncio
+async def test_new_import_with_a_changed_operation_clears_it_and_the_mark(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+
+    changed = "DELETE:/items/{itemId}"
+    await _import(
+        embedding,
+        _spec(drop_param="itemId").replace("{id}", "{itemId}"),
+        llm=[json.dumps({changed: "items"})],
+    )
+
+    rows = await _rows()
+    assert changed in rows
+    assert rows[changed].effect is None
+    assert rows[_LIST].effect == "read"
+    assert rows[_ADD].effect == "change"
+    group = await _group()
+    assert group.attributes_confirmed_by is None
+    assert group.attributes_confirmed_at is None
+
+
+@pytest.mark.asyncio
+async def test_new_import_with_a_changed_parameter_clears_that_row(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+    changed_spec = _spec().replace(
+        "      summary: Add an item\n",
+        "      summary: Add an item\n"
+        "      parameters:\n"
+        "        - {name: dryRun, in: query, required: false, schema: {type: boolean}}\n",
+    )
+
+    await _import(embedding, changed_spec, llm=[])
+
+    rows = await _rows()
+    assert rows[_ADD].effect is None
+    assert rows[_LIST].effect == "read"
+    assert rows[_DROP].deletes is True
+    assert (await _group()).attributes_confirmed_by is None
+
+
+# ---------------------------------------------------------------------------
+# The pack's overlay
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_overlay_naming_every_row_declares_them_and_confirms_the_group(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD + _FULL_OVERLAY)
+
+    await _import(embedding, _spec())
+
+    rows = await _rows()
+    assert rows[_LIST].effect == "read"
+    assert rows[_ADD].runs_caller_code is True
+    assert rows[_DROP].deletes is True
+    assert rows[_DROP].cannot_be_undone is False
+    assert lowest_level(facts_of(rows[_DROP])).level == "dangerous"
+    group = await _group()
+    assert group.attributes_confirmed_by == f"pack:{_PRODUCT}/{_VERSION}"
+    assert group.attributes_confirmed_at is not None
+
+
+@pytest.mark.asyncio
+async def test_overlay_naming_some_rows_leaves_the_group_not_confirmed(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    overlay = "    attributes_overlay:\n" + _overlay_entry("GET", "/items", effect="read")
+    _serve_catalog(monkeypatch, _CATALOG_HEAD + overlay)
+
+    await _import(embedding, _spec())
+
+    rows = await _rows()
+    assert rows[_LIST].effect == "read"
+    assert rows[_ADD].effect is None
+    assert (await _group()).attributes_confirmed_by is None
+
+
+def test_overlay_entry_with_a_missing_attribute_refuses_the_catalog() -> None:
+    entry = _overlay_entry("GET", "/items", effect="read").replace("        deletes: false\n", "")
+    with pytest.raises(CatalogError, match="deletes"):
+        parse_catalog(_CATALOG_HEAD + "    attributes_overlay:\n" + entry)
+
+
+def test_overlay_entries_must_be_unique() -> None:
+    entry = _overlay_entry("GET", "/items", effect="read")
+    with pytest.raises(CatalogError, match="attributes_overlay"):
+        parse_catalog(_CATALOG_HEAD + "    attributes_overlay:\n" + entry + entry)
+
+
+def test_overlay_with_another_credential_class_than_the_floors_is_refused() -> None:
+    entry = AttributesOverlayEntry(
+        method="GET",
+        path="/items",
+        effect="read",
+        credential="read",
+        changes_rights=False,
+        caller_address=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+        deletes=False,
+    )
+    row = EndpointDescriptor(
+        op_id=_LIST, method="GET", path="/items", parameter_schema={"type": "object"}
+    )
+    with pytest.raises(AttributesNotConfirmableError, match="credential"):
+        apply_overlay(row, {entry.key: entry})
+    assert row.effect is None

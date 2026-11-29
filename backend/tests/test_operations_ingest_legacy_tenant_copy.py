@@ -333,7 +333,7 @@ async def test_review_prefer_legacy_without_old_copy_is_not_found() -> None:
 
 
 # ---------------------------------------------------------------------------
-# enable / disable / enable-reads / edits
+# enable / disable / edits / confirm
 # ---------------------------------------------------------------------------
 
 
@@ -343,18 +343,6 @@ async def _enable(service: ReviewService, tenant_id: uuid.UUID) -> None:
 
 async def _disable(service: ReviewService, tenant_id: uuid.UUID) -> None:
     await service.disable_connector(_CONNECTOR_ID, tenant_id=tenant_id)
-
-
-async def _enable_reads(service: ReviewService, tenant_id: uuid.UUID) -> None:
-    await service.enable_reads(_CONNECTOR_ID, tenant_id=tenant_id)
-
-
-async def _enable_reads_prefer_tenant(service: ReviewService, tenant_id: uuid.UUID) -> None:
-    await service.enable_reads(_CONNECTOR_ID, tenant_id=tenant_id, prefer="tenant")
-
-
-async def _enable_reads_prefer_legacy(service: ReviewService, tenant_id: uuid.UUID) -> None:
-    await service.enable_reads(_CONNECTOR_ID, tenant_id=tenant_id, prefer="legacy")
 
 
 async def _edit_group(service: ReviewService, tenant_id: uuid.UUID) -> None:
@@ -371,15 +359,19 @@ async def _enable_group(service: ReviewService, tenant_id: uuid.UUID) -> None:
     await service.enable_group(_CONNECTOR_ID, "group-0", tenant_id=tenant_id)
 
 
+async def _confirm_group(service: ReviewService, tenant_id: uuid.UUID) -> None:
+    await service.confirm_group_attributes(
+        _CONNECTOR_ID, "group-0", tenant_id=tenant_id, answers=None
+    )
+
+
 _MUTATIONS = [
     _enable,
     _disable,
-    _enable_reads,
-    _enable_reads_prefer_tenant,
-    _enable_reads_prefer_legacy,
     _edit_group,
     _edit_op,
     _enable_group,
+    _confirm_group,
 ]
 
 
@@ -403,21 +395,6 @@ async def test_mutations_refuse_old_copy_and_leave_both_copies_unchanged(
     _assert_names_old_copy(caught.value, tenant_id)
     assert await _rows(None, _PRODUCT) == _BUILTIN_BEFORE
     assert await _rows(tenant_id, _LEGACY_PRODUCT) == legacy_before
-
-
-@pytest.mark.asyncio
-async def test_enable_reads_prefer_builtin_still_reaches_builtin_copy() -> None:
-    """An explicit ``prefer=builtin`` is a choice, not a fall-back, so it still works."""
-    tenant_id = uuid.uuid4()
-    await _seed_builtin_copy()
-    await _seed_tenant_copy(tenant_id)
-    service = ReviewService(_make_operator(tenant_id=tenant_id, platform_admin=True))
-
-    flipped = await service.enable_reads(_CONNECTOR_ID, tenant_id=tenant_id, prefer="builtin")
-
-    assert flipped == 1
-    _groups, ops = await _rows(None, _PRODUCT)
-    assert ops == {_BUILTIN_TYPED_OP: True, _BUILTIN_READ_OP: True}
 
 
 # ---------------------------------------------------------------------------

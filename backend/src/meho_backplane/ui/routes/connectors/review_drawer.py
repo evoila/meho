@@ -82,6 +82,7 @@ from meho_backplane.operations.ingest.payload import (
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.reason import clean_reason
+from meho_backplane.ui.routes.connectors.review_attributes import load_group_attributes
 from meho_backplane.ui.templating import get_templates
 
 __all__ = [
@@ -339,7 +340,9 @@ async def render_group_body(
     ``hx-get`` targets on ``<details>`` open. An unknown ``group_key``
     (not in the payload) renders an inline 404 panel. Each op row carries
     the inline edit controls (soft-hidden for non-admins via
-    ``is_tenant_admin``).
+    ``is_tenant_admin``). The body also shows who confirmed the attributes
+    of the group's imported operations, and MEHO's suggestion for each of
+    them (:mod:`~meho_backplane.ui.routes.connectors.review_attributes`).
     """
     _validate_connector_id(connector_id)
     _validate_group_key(group_key)
@@ -364,11 +367,16 @@ async def render_group_body(
             status_code=404,
         )
 
+    attributes = await load_group_attributes(payload, group_key)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, Any] = {
         "connector_id": payload.connector_id,
         "group_key": group.group_key,
-        "ops": [_op_context(op) for op in group.ops],
+        "ops": [
+            {**_op_context(op), "suggested": attributes.suggestions.get(op.op_id)}
+            for op in group.ops
+        ],
+        "attributes": attributes,
         "is_tenant_admin": is_tenant_admin,
         "csrf_token": csrf_token,
     }

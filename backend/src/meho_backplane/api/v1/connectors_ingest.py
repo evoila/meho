@@ -31,10 +31,9 @@ Route inventory
 * ``POST /api/v1/connectors/{connector_id}/enable`` — transition all
   groups to ``enabled``; cascade. Returns 204. Idempotent. Role:
   ``tenant_admin``.
-* ``POST /api/v1/connectors/{connector_id}/enable-reads`` — bulk-enable
-  every read-class (GET/HEAD) ingested op; writes stay default-deny.
-  Returns 200 with :class:`EnableReadsResponse` (``ops_enabled``
-  count). Idempotent (G0.25-T7 #1749). Role: ``tenant_admin``.
+* ``POST /api/v1/connectors/{connector_id}/enable-reads`` — refused with
+  ``410``: MEHO no longer switches on reads by the HTTP verb. Role:
+  ``tenant_admin``.
 * ``POST /api/v1/connectors/{connector_id}/disable`` — transition all
   groups to ``disabled``; cascade. Returns 204. Idempotent. Role:
   ``tenant_admin``.
@@ -246,7 +245,6 @@ from meho_backplane.operations.ingest import (
     EditGroupBody,
     EditOpBody,
     EditOpResponse,
-    EnableReadsResponse,
     ImplIdEndsInDigitsError,
     IngestionPipelineResult,
     IngestionPipelineService,
@@ -297,6 +295,10 @@ from meho_backplane.operations.ingest.api_schemas import (
     ConnectorStatusFilter,
     GroupingResultModel,
     IngestionResultModel,
+)
+from meho_backplane.operations.ingest.exceptions import (
+    READS_BY_VERB_REFUSAL,
+    ReadsByVerbRetiredError,
 )
 from meho_backplane.operations.ingest.list_connectors import (
     next_step_for_registered_connector,
@@ -1828,84 +1830,26 @@ async def enable_endpoint(
 
 @router.post(
     "/{connector_id}/enable-reads",
-    response_model=EnableReadsResponse,
+    status_code=http_status.HTTP_410_GONE,
+    response_class=Response,
+    responses={410: {"description": READS_BY_VERB_REFUSAL}},
 )
 async def enable_reads_endpoint(
     connector_id: str,
     operator: Operator = _require_admin,
-    prefer: ConnectorScopePreference | None = _PREFER_QUERY,
-) -> EnableReadsResponse:
-    """Bulk-enable every read-class (GET/HEAD) ingested op (G0.25-T7 #1749).
+) -> Response:
+    """Refuse "switch on all reads by verb" with ``410``.
 
-    Flips ``is_enabled=true`` on every ingested operation whose HTTP
-    method is GET or HEAD in one pass, leaving every write-shaped verb
-    (POST / PUT / PATCH / DELETE) and every typed / composite op
-    default-deny — writes keep their per-op / composite curation by
-    design. The point is broad governed *read* coverage on big
-    ingested surfaces without a per-op death-march; the governance
-    boundary (writes route through a hand-authored composite or
-    command-template) is untouched.
-
-    Returns 200 with an :class:`EnableReadsResponse` carrying the
-    ``ops_enabled`` count (not the 204 the enable / disable
-    transitions return) so the operator and the generated Go client
-    see how many ops flipped. Idempotent: a re-call once the reads are
-    enabled flips nothing, writes no audit row, and returns
-    ``ops_enabled=0``. Unlike ``enable``, this does not move any
-    group's ``review_status`` — it is a per-op flip, so there is no
-    state-machine guard (no transition 409). Unknown / cross-tenant
-    connector → 404 (the deliberate conflation). Resolution shares
-    :meth:`ReviewService._resolve_existing_scope` with
-    ``GET /{id}/review``, so a built-in-only label enables its reads
-    (the #1135 global fallback, not a 404) and a label that maps to
-    **both** a tenant row and a built-in row → 409
-    ``connector_scope_ambiguous`` with the candidate list instead of a
-    silent flip (G0.26-T1 #1801). One ``meho_connector_enable_reads``
-    audit row is written when at least one op flips.
-
-    Tenant scoping (#1699 contract): no ``tenant_id`` parameter — the
-    scope is always the calling operator's tenant from the JWT. The
-    MCP sibling ``meho_connector_enable_reads`` accepts an optional
-    ``tenant_id`` for the built-in / global scope (platform_admin only).
-
-    The optional ``prefer=tenant|builtin`` query param (G0.26-T? #2029)
-    resolves the ambiguous-scope 409 directly: ``prefer=tenant`` applies
-    to the operator's tenant row, ``prefer=builtin`` to the built-in row
-    (the built-in scope is re-checked against the ``tenant_admin`` gate
-    in the service resolver). Omitted → the fail-loud default.
+    MEHO no longer decides by the HTTP verb. A person confirms the
+    attributes of each group (``POST /{id}/groups/{group_key}/confirm-attributes``)
+    and switches on a group or an operation by hand. The refusal writes one
+    ``meho_connector_enable_reads`` audit row with ``outcome: refused``;
+    nothing is switched on.
     """
-    service = ReviewService(operator)
     try:
-        ops_enabled = await service.enable_reads(
-            connector_id,
-            tenant_id=operator.tenant_id,
-            prefer=prefer,
-        )
-    except BuiltinConnectorWriteForbiddenError as exc:
-        # A built-in (global) connector row is shared by every tenant, so
-        # mutating it requires platform_admin, not tenant_admin alone
-        # (#3616 parity). A plain tenant_admin hitting a built-in-only
-        # label gets a typed 403 rather than the historical 404 conflation.
-        raise HTTPException(
-            status_code=http_status.HTTP_403_FORBIDDEN,
-            detail=exc.detail,
-        ) from exc
-    except AmbiguousConnectorScopeError as exc:
-        # Same shared-resolver outcome as GET /{id}/review: a label that
-        # maps to both a tenant row and a built-in row is a 409 with the
-        # candidate list, never a silent flip of one of them (#1801).
-        raise HTTPException(
-            status_code=http_status.HTTP_409_CONFLICT,
-            detail=build_connector_scope_ambiguous_detail(exc),
-        ) from exc
-    except LegacyTenantConnectorCopyError as exc:
-        raise _legacy_tenant_copy_409(exc) from exc
-    except ConnectorNotFoundError as exc:
-        raise HTTPException(
-            status_code=http_status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    return EnableReadsResponse(connector_id=connector_id, ops_enabled=ops_enabled)
+        await ReviewService(operator).enable_reads(connector_id)
+    except ReadsByVerbRetiredError as exc:
+        raise HTTPException(status_code=http_status.HTTP_410_GONE, detail=str(exc)) from exc
 
 
 @router.post(

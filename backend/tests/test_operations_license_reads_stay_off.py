@@ -8,7 +8,6 @@ unmasked. The ingest gives such a read the ``safe`` level of its HTTP
 method. MEHO keeps it off instead (``operations/license_reads.py``):
 
 * the rule: an ingested op whose path names licences, any HTTP method;
-* ``enable-reads`` leaves such a row off and turns the other reads on;
 * a call and a preview of such a read answer ``license_read_off`` before
   any vendor call, when the row is off and when it was turned on by hand,
   so a made-up key the vendor would return reaches nothing: not the
@@ -43,7 +42,6 @@ from meho_backplane.db.models import AuditEventClass, AuditLog, EndpointDescript
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._errors import result_license_read_off
 from meho_backplane.operations._request_preview import preview_dispatch
-from meho_backplane.operations.ingest._internals import ConnectorScope, bulk_enable_read_ops
 from meho_backplane.operations.license_reads import is_license_read, is_license_read_op_id
 from meho_backplane.redaction.flight_recorder import classify_body_exclusion
 from meho_backplane.settings import get_settings
@@ -295,35 +293,6 @@ def test_result_license_read_off_shape() -> None:
 
 
 # ---------------------------------------------------------------------------
-# enable-reads leaves licence reads off
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_bulk_enable_reads_leaves_licence_reads_off(session: AsyncSession) -> None:
-    for op_id in (_KEY_LIST, _KEY_ONE, _HOSTS):
-        session.add(_descriptor(op_id=op_id, tenant_id=_TENANT, is_enabled=False))
-    await session.commit()
-
-    scope = ConnectorScope(product=_PRODUCT, version=_VERSION, impl_id=_IMPL_ID, tenant_id=_TENANT)
-    enabled = await bulk_enable_read_ops(session, scope)
-    await session.commit()
-    assert enabled == 1
-
-    rows = (
-        (
-            await session.execute(
-                select(EndpointDescriptor).where(EndpointDescriptor.product == _PRODUCT)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    state = {row.op_id: row.is_enabled for row in rows}
-    assert state == {_KEY_LIST: False, _KEY_ONE: False, _HOSTS: True}
-
-
-# ---------------------------------------------------------------------------
 # A call and a preview refuse the read before any vendor call
 # ---------------------------------------------------------------------------
 
@@ -357,14 +326,9 @@ async def _seed_enabled_licence_reads(session: AsyncSession, embedding: list[flo
     await _seed_licence_reads(session, embedding, is_enabled=True)
 
 
-async def _seed_ingested_licence_reads_after_enable_reads(
-    session: AsyncSession, embedding: list[float]
-) -> None:
-    """Seed the rows the way an ingest leaves them, then run ``enable-reads``."""
+async def _seed_ingested_licence_reads_off(session: AsyncSession, embedding: list[float]) -> None:
+    """Seed the rows the way an ingest leaves them: the licence reads are off."""
     await _seed_licence_reads(session, embedding, is_enabled=False, tenant_id=_TENANT)
-    scope = ConnectorScope(product=_PRODUCT, version=_VERSION, impl_id=_IMPL_ID, tenant_id=_TENANT)
-    await bulk_enable_read_ops(session, scope)
-    await session.commit()
 
 
 async def _audit_rows_for(op_id: str) -> list[AuditLog]:
@@ -441,7 +405,7 @@ async def test_call_is_still_refused_when_the_refusal_row_cannot_be_written(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A failed audit write never turns the refusal into a run; no row id is claimed."""
-    await _seed_ingested_licence_reads_after_enable_reads(
+    await _seed_ingested_licence_reads_off(
         session, stub_embedding_service.encode_one.return_value
     )
 
@@ -499,8 +463,8 @@ async def test_call_of_a_licence_read_that_is_off_answers_license_read_off(
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
 ) -> None:
-    """After the ingest and ``enable-reads`` the row is off; the answer names the masked read."""
-    await _seed_ingested_licence_reads_after_enable_reads(
+    """After the ingest the row is off; the answer names the masked read."""
+    await _seed_ingested_licence_reads_off(
         session, stub_embedding_service.encode_one.return_value
     )
 
@@ -526,7 +490,7 @@ async def test_preview_of_a_licence_read_that_is_off_answers_license_read_off(
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
 ) -> None:
-    await _seed_ingested_licence_reads_after_enable_reads(
+    await _seed_ingested_licence_reads_off(
         session, stub_embedding_service.encode_one.return_value
     )
 

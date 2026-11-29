@@ -59,7 +59,10 @@ from meho_backplane.ui.routes.connectors.operator import (
     resolve_operator_or_403,
     resolve_role_probe,
 )
+from meho_backplane.ui.routes.connectors.review_attributes import submit_confirm
 from meho_backplane.ui.routes.connectors.review_drawer import (
+    CONNECTOR_ID_MAX,
+    GROUP_KEY_MAX,
     render_group_body,
     render_review_drawer,
     submit_op_edit,
@@ -162,6 +165,35 @@ async def _edit_handler(
     )
 
 
+async def _confirm_handler(
+    request: Request,
+    connector_id: str,
+    group_key: str,
+    session_ctx: UISessionContext = _require_operator_dep,
+    operator: Operator = _require_admin_dep,
+) -> HTMLResponse:
+    """``POST .../{connector_id}/review/groups/{group_key}/confirm-attributes``.
+
+    "Confirm as suggested": on success the group body renders again with
+    the new mark; otherwise a panel says why nothing was stored.
+    """
+    if not 0 < len(connector_id) <= CONNECTOR_ID_MAX or not 0 < len(group_key) <= GROUP_KEY_MAX:
+        raise HTTPException(status_code=404, detail="group not found")
+    panel = await submit_confirm(
+        request, connector_id=connector_id, group_key=group_key, operator=operator
+    )
+    if panel is not None:
+        return panel
+    return await render_group_body(
+        request,
+        connector_id=connector_id,
+        group_key=group_key,
+        session_ctx=session_ctx,
+        operator=operator,
+        is_tenant_admin=True,
+    )
+
+
 def _parse_flag(value: str | None, *, submitted: bool, field: str) -> bool | None:
     """Turn a toggle's submitted text into a flag; an omitted field is ``None``.
 
@@ -211,6 +243,13 @@ def build_review_router() -> APIRouter:
         _group_body_handler,
         methods=["GET"],
         name="ui_connectors_registry_review_group",
+        response_class=HTMLResponse,
+    )
+    router.add_api_route(
+        "/ui/connectors/registry/{connector_id}/review/groups/{group_key}/confirm-attributes",
+        _confirm_handler,
+        methods=["POST"],
+        name="ui_connectors_registry_review_group_confirm",
         response_class=HTMLResponse,
     )
     router.add_api_route(

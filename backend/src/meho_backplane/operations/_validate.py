@@ -70,10 +70,7 @@ from meho_backplane.policy.stamp import forget_rule
 from meho_backplane.sandbox_mode import sandbox_mode_active
 from meho_backplane.settings import get_settings
 
-# Read-class HTTP verbs — the same set the ingest layer pins as
-# ``READ_HTTP_METHODS`` (``operations/ingest/_internals.py``). Duplicated as
-# a two-element literal here so the gate carries no import into the ingest
-# package (which would risk an import cycle on the hot dispatch path).
+# Read-class HTTP verbs.
 _READ_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD"})
 
 _log = structlog.get_logger(__name__)

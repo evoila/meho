@@ -1701,6 +1701,14 @@ class OperationGroup(Base):
         nullable=False,
         default="staged",
     )
+    # Who confirmed the nine attributes of every imported operation of the
+    # group (a person's ``sub``, or ``pack:<product>/<version>`` for a pack's
+    # catalog entry), and when. NULL in both: nobody confirmed the group. No
+    # decision reads them. See ``docs/codebase/spec-ingestion.md``.
+    attributes_confirmed_by: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    attributes_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

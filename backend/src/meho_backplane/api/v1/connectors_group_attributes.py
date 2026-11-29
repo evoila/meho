@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""``POST /api/v1/connectors/{connector_id}/groups/{group_key}/confirm-attributes``.
+
+A person confirms the nine attributes of every imported operation of one
+group: as MEHO suggests them (``{"as_suggested": true}``), or with their own
+answer per operation (``{"operations": [...]}``, all nine attributes each).
+MEHO stores the attributes on each row, and who confirmed the group and when
+on the group. One audit row names the group, the person and the count.
+
+Who may confirm: an Admin of the tenant for a tenant import, a platform admin
+for an install import, and only a person (a machine login is refused). See
+``docs/codebase/spec-ingestion.md``, "Confirm the attributes of a group".
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi import status as http_status
+from pydantic import BaseModel, ConfigDict, model_validator
+
+from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.rbac import ensure_human_principal, require_role
+from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
+from meho_backplane.operations.ingest.exceptions import (
+    BuiltinConnectorWriteForbiddenError,
+    ConnectorNotFoundError,
+    LegacyTenantConnectorCopyError,
+)
+from meho_backplane.operations.ingest.group_attributes import AttributesNotConfirmableError
+from meho_backplane.operations.ingest.service import ReviewService
+
+__all__ = [
+    "ConfirmGroupAttributesBody",
+    "ConfirmGroupAttributesResponse",
+    "OperationAttributesAnswer",
+    "confirm_group_attributes_endpoint",
+    "router",
+]
+
+router = APIRouter(prefix="/api/v1/connectors", tags=["connectors"])
+
+_require_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
+
+#: The text of a refused machine login.
+PERSON_ONLY_CONFIRM = (
+    "a person confirms the attributes of a group. Sign in as yourself and use "
+    "`meho connector confirm-group` or the console review drawer."
+)
+
+
+class OperationAttributesAnswer(DeclaredAttributes):
+    """A person's answer for one imported operation of the group: its op id and its attributes."""
+
+    op_id: str
+
+
+class ConfirmGroupAttributesBody(BaseModel):
+    """Either ``as_suggested: true``, or one answer per imported operation of the group."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    as_suggested: bool = False
+    operations: list[OperationAttributesAnswer] | None = None
+
+    @model_validator(mode="after")
+    def _one_way(self) -> ConfirmGroupAttributesBody:
+        if self.as_suggested == (self.operations is not None):
+            raise ValueError('send either "as_suggested": true or a list "operations", not both')
+        if self.operations is not None:
+            op_ids = [answer.op_id for answer in self.operations]
+            if len(set(op_ids)) != len(op_ids):
+                raise ValueError("each op_id may appear only once in operations")
+        return self
+
+
+class ConfirmGroupAttributesResponse(BaseModel):
+    """What the confirmation stored."""
+
+    model_config = ConfigDict(frozen=True)
+
+    connector_id: str
+    group_key: str
+    operations_confirmed: int
+    attributes_confirmed_by: str
+    attributes_confirmed_at: datetime
+
+
+@router.post(
+    "/{connector_id}/groups/{group_key}/confirm-attributes",
+    response_model=ConfirmGroupAttributesResponse,
+)
+async def confirm_group_attributes_endpoint(
+    connector_id: str,
+    group_key: str,
+    body: ConfirmGroupAttributesBody,
+    operator: Operator = _require_admin,
+) -> ConfirmGroupAttributesResponse:
+    """Confirm the nine attributes of every imported operation of one group.
+
+    ``400`` names the op id when an operation of the group has no answer, an
+    answer names an operation that is not in the group, or an answer's
+    credential class or caller-address mark differs from what the connector
+    sets; nothing is written then. ``403`` for a machine login, and for a
+    tenant admin without ``platform_admin`` on an install import. ``404`` for
+    an unknown connector or group. ``409`` when the tenant holds the
+    connector only under a former product name.
+    """
+    ensure_human_principal(operator, remediation=PERSON_ONLY_CONFIRM)
+    answers = None
+    if body.operations is not None:
+        answers = {
+            answer.op_id: DeclaredAttributes.model_validate(answer.model_dump(exclude={"op_id"}))
+            for answer in body.operations
+        }
+    try:
+        result = await ReviewService(operator).confirm_group_attributes(
+            connector_id, group_key, tenant_id=operator.tenant_id, answers=answers
+        )
+    except AttributesNotConfirmableError as exc:
+        raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except BuiltinConnectorWriteForbiddenError as exc:
+        raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=exc.detail) from exc
+    except LegacyTenantConnectorCopyError as exc:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ConnectorNotFoundError as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return ConfirmGroupAttributesResponse(
+        connector_id=connector_id,
+        group_key=group_key,
+        operations_confirmed=result.operations_confirmed,
+        attributes_confirmed_by=result.confirmed_by,
+        attributes_confirmed_at=result.confirmed_at,
+    )

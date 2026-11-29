@@ -434,13 +434,16 @@ async def _apply_attributes(
     A row the pack's ``attributes_overlay`` names gets the overlay's
     attributes. Otherwise a row whose method, path and parameter schema did
     not change keeps the attributes a person confirmed. Any other row gets
-    "not declared", and its group is no longer confirmed.
+    "not declared". When the method, path or parameter schema changed, the
+    group is no longer confirmed, also when the overlay names the row: the
+    group is confirmed again only when the overlay names every imported
+    operation of it (:func:`refresh_group_marks`).
     """
+    if not same_shape and row.group_id is not None:
+        await unconfirm_group(session, row.group_id)
     if apply_overlay(row, ctx.overlay) or same_shape:
         return
     clear_attributes(row)
-    if row.group_id is not None:
-        await unconfirm_group(session, row.group_id)
 
 
 async def upsert_one_operation(

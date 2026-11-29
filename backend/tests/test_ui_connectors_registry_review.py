@@ -417,7 +417,9 @@ def test_drawer_is_lazy() -> None:
     # Each group body carries an hx-get to its group-body route (lazy).
     assert f'hx-get="/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/resources"' in body
     assert f'hx-get="/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/clusters"' in body
-    assert 'hx-trigger="toggle once"' in body
+    # The native ``toggle`` event fires on <details> and does not bubble,
+    # so the group body listens on its <details>.
+    assert 'hx-trigger="toggle once from:closest details"' in body
     # The per-op rows are NOT in the initial paint (the big-payload guard):
     # neither the op_id markup nor the per-op row marker ships.
     assert _OP_ID not in body
@@ -1394,7 +1396,12 @@ def _read_attributes() -> tuple[str | None, str | None]:
     return asyncio.run(_do())
 
 
-def _confirm_click(monkeypatch: pytest.MonkeyPatch, *, fresh: bool) -> Any:
+def _confirm_click(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fresh: bool,
+    role: TenantRole = TenantRole.TENANT_ADMIN,
+) -> Any:
     import meho_backplane.ui.routes.connectors.review_attributes as attrs_mod
 
     async def _sign_in(_operator: Any) -> object | None:
@@ -1404,7 +1411,7 @@ def _confirm_click(monkeypatch: pytest.MonkeyPatch, *, fresh: bool) -> Any:
     client, mock, csrf = _client_with_role(
         tenant_id=_TENANT_A,
         operator_sub=_OP_ADMIN,
-        role=TenantRole.TENANT_ADMIN,
+        role=role,
     )
     try:
         return client.post(
@@ -1433,7 +1440,10 @@ def test_group_body_shows_not_confirmed_and_the_suggestion() -> None:
 
     assert response.status_code == 200, response.text
     assert "data-attributes-not-confirmed" in response.text
-    assert "every call of these operations waits for an Admin" in response.text
+    assert (
+        "Not confirmed. With the new risk rules, a call of these operations waits for an Admin."
+        in response.text
+    )
     assert "Suggested: read" in response.text
     assert 'data-action="confirm-attributes"' in response.text
 
@@ -1464,4 +1474,18 @@ def test_confirm_without_a_fresh_sign_in_asks_to_sign_in_and_stores_nothing(
     assert response.headers["HX-Retarget"] == "#confirm-result-resources"
     assert "Sign in again" in response.text
     assert 'data-action="sign-in-to-confirm"' in response.text
+    assert _read_attributes() == (None, None)
+
+
+def test_confirm_click_by_an_operator_on_a_tenant_import_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    response = _confirm_click(monkeypatch, fresh=True, role=TenantRole.OPERATOR)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["HX-Retarget"] == "#confirm-result-resources"
+    assert "Admin role" in response.text
     assert _read_attributes() == (None, None)

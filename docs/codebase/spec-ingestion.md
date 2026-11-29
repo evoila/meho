@@ -1458,19 +1458,26 @@ the operation.
   attributes (`effect`, `credential`, `changes_rights`, `caller_address`,
   `cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard`,
   `interrupts_service`, `deletes`). A missing operation, an unknown
-  operation or a missing attribute refuses the whole request (400 or 422,
-  with the op id); nothing is written.
-- **Who.** An Admin of the tenant for a tenant import, a platform admin
-  for an install import (the scope rule of `edit_group`), and only a
-  person: a machine login gets `403 human_principal_required`.
+  operation or a missing attribute refuses the whole request (400 with the
+  op id; for a missing attribute also its name, never a value the caller
+  sent); nothing is written.
+- **Who.** The role is checked against the group's scope after MEHO finds
+  the group: an Admin of the tenant for a tenant import, a platform admin
+  for an install import (with any role from Operator up in the current
+  tenant), and only a person: a machine login gets
+  `403 human_principal_required`. The console shows "Confirm as
+  suggested" to a tenant admin and a platform admin.
 - **What is stored.** `ReviewService.confirm_group_attributes` writes, in
   one transaction: the attributes on each imported row of the group
   (`effect`, `changes_rights`, `deletes`, `cannot_be_undone`,
   `runs_caller_code`, `turns_off_safeguard`, `interrupts_service`), the
   person's `sub` and the time in `operation_group.attributes_confirmed_by`
   and `attributes_confirmed_at`, and one
-  `meho_connector_confirm_group_attributes` audit row with the group, the
-  scope, the count and whether it was "as suggested". Typed rows of a
+  `meho_connector_confirm_group_attributes` audit row (event class
+  `config_change`) with the group, the scope, the count and whether it was
+  "as suggested". The group row is locked first, and each row gets all of
+  its attributes written, so two confirmations of one group never mix:
+  the group holds the answers of the last person. Typed rows of a
   mixed group are not touched: their code declares them.
 - **Credential class and caller address.** These two come from the
   connector's code and its spec corrections, stored in the op class and
@@ -1479,8 +1486,12 @@ the operation.
   another answer is refused with the op id.
 - **No decision reads the confirmation.** The risk level, the approval
   flag, `is_enabled` and the op class of a row stay as they are. The
-  rule table reads the stored attributes of an imported row like those of
-  a typed row (`facts_of`).
+  decisions that read `changes_rights` with `CUSTOM_POLICY` on (the fixed
+  rule, the effective approval, the agent rule plan, the step rule) read
+  it through `changes_rights_in_force` in `policy/fixed_rules.py`, which
+  counts an imported row as no change of rights. The rule table reads the
+  stored attributes of an imported row like those of a typed row
+  (`facts_of`); no decision reads the rule table yet.
 
 **A pack's declared attributes (`attributes_overlay`).** A catalog row can
 declare `attributes_overlay`: a list of entries, each with the exact
@@ -1497,10 +1508,12 @@ whose imported operations are all named counts as confirmed by
 
 **A new import.** A row whose method, path and parameter schema did not
 change keeps its stored attributes. Any other existing row gets empty
-attributes, and its group loses its "confirmed" mark at once. After the
-grouping step, a group that holds an imported operation with empty
-attributes is not confirmed (a new operation that joined the group). An
-overlay that names every imported row of the group confirms it again.
+attributes (or the overlay's, when the overlay names it), and its group
+loses its "confirmed" mark at once. After the grouping step, a group is
+not confirmed when it holds an imported operation with empty attributes,
+or an operation added after the group was confirmed (a new operation that
+joined the group, also one the overlay declares). An overlay that names
+every imported row of the group confirms it again.
 
 ### What survives a start for a typed operation (#5321)
 

@@ -170,13 +170,15 @@ async def _confirm_handler(
     connector_id: str,
     group_key: str,
     session_ctx: UISessionContext = _require_operator_dep,
-    operator: Operator = _require_admin_dep,
+    role_probe: OperatorRoleProbe = _role_probe_dep,
 ) -> HTMLResponse:
     """``POST .../{connector_id}/review/groups/{group_key}/confirm-attributes``.
 
     "Confirm as suggested": on success the group body renders again with
-    the new mark; otherwise a panel says why nothing was stored.
+    the new mark; otherwise a panel says why nothing was stored. The REST
+    handler checks the role against the group's scope.
     """
+    operator = await _resolve_operator(session_ctx)
     if not 0 < len(connector_id) <= CONNECTOR_ID_MAX or not 0 < len(group_key) <= GROUP_KEY_MAX:
         raise HTTPException(status_code=404, detail="group not found")
     panel = await submit_confirm(
@@ -190,7 +192,7 @@ async def _confirm_handler(
         group_key=group_key,
         session_ctx=session_ctx,
         operator=operator,
-        is_tenant_admin=True,
+        is_tenant_admin=role_probe.is_tenant_admin,
     )
 
 

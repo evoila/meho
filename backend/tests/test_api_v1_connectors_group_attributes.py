@@ -6,7 +6,9 @@
 * ``POST /api/v1/connectors/{id}/groups/{group_key}/confirm-attributes``
   stores the nine attributes on every imported operation of the group and
   "confirmed by, at" on the group, with one audit row. A request that leaves
-  out one operation, or a machine login, is refused and writes nothing.
+  out one operation or one attribute, or a machine login, is refused and
+  writes nothing (``400`` names the op id). Two confirmations of one group
+  never mix.
 * ``POST /api/v1/connectors/{id}/enable-reads`` answers ``410`` with the
   refusal text, writes one refused audit row and switches nothing on.
 
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -37,6 +40,8 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGroup
 from meho_backplane.middleware import RequestContextMiddleware
+from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
+from meho_backplane.operations.ingest.group_attributes import _imported_rows, confirm_group
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
@@ -248,6 +253,7 @@ async def test_confirm_as_suggested_stores_attributes_and_marks_the_group(
     assert audit.payload["group_key"] == _GROUP
     assert audit.payload["operations_confirmed"] == 3
     assert audit.operator_sub == "op-tenant_admin"
+    assert audit.event_class == "config_change"
 
 
 @pytest.mark.asyncio
@@ -298,8 +304,13 @@ async def test_confirm_with_a_missing_attribute_is_refused(client: TestClient) -
 
     response = _post(client, key, token, _CONFIRM, body)
 
-    assert response.status_code == 422
+    assert response.status_code == 400, response.text
+    detail = response.json()["detail"]
+    assert "DELETE:/items" in detail
+    assert "deletes" in detail
     assert all(row.effect is None for row in (await _rows()).values())
+    assert (await _group()).attributes_confirmed_by is None
+    assert await _audit_rows("meho_connector_confirm_group_attributes") == []
 
 
 @pytest.mark.asyncio
@@ -362,6 +373,103 @@ async def test_confirm_of_an_install_import_needs_a_platform_admin(client: TestC
     allowed = _post(client, key, token, _CONFIRM, {"as_suggested": True})
     assert allowed.status_code == 200, allowed.text
     assert (await _group()).attributes_confirmed_by == "op-tenant_admin"
+
+
+@pytest.mark.asyncio
+async def test_platform_admin_with_another_role_may_confirm_an_install_import(
+    client: TestClient,
+) -> None:
+    tenant = uuid.uuid4()
+    await _seed_rows(tenant_id=None)
+
+    key, token = _token(tenant_id=tenant, role="operator")
+    refused = _post(client, key, token, _CONFIRM, {"as_suggested": True})
+    assert refused.status_code == 403
+    assert all(row.effect is None for row in (await _rows()).values())
+
+    clear_jwks_cache()
+    key, token = _token(tenant_id=tenant, role="operator", platform_admin=True)
+    allowed = _post(client, key, token, _CONFIRM, {"as_suggested": True})
+    assert allowed.status_code == 200, allowed.text
+    assert (await _group()).attributes_confirmed_by == "op-operator"
+
+
+@pytest.mark.asyncio
+async def test_platform_admin_who_is_not_tenant_admin_may_not_confirm_a_tenant_import(
+    client: TestClient,
+) -> None:
+    tenant = uuid.uuid4()
+    await _seed_rows(tenant_id=tenant)
+    key, token = _token(tenant_id=tenant, role="operator", platform_admin=True)
+
+    response = _post(client, key, token, _CONFIRM, {"as_suggested": True})
+
+    assert response.status_code == 403
+    assert "Admin role" in response.json()["detail"]
+    assert all(row.effect is None for row in (await _rows()).values())
+    assert await _audit_rows("meho_connector_confirm_group_attributes") == []
+
+
+@pytest.mark.asyncio
+async def test_two_confirmations_of_one_group_never_mix() -> None:
+    tenant = uuid.uuid4()
+    await _seed_rows(tenant_id=tenant)
+    sessionmaker = get_sessionmaker()
+
+    def answers(**flags: bool) -> dict[str, DeclaredAttributes]:
+        return {
+            op_id: DeclaredAttributes.model_validate(
+                {key: value for key, value in _answer(op_id, **flags).items() if key != "op_id"}
+            )
+            for op_id in (f"{method}:/items" for method in _METHODS)
+        }
+
+    async with sessionmaker() as setup:
+        group = (
+            await setup.execute(select(OperationGroup).where(OperationGroup.product == _PRODUCT))
+        ).scalar_one()
+        await confirm_group(
+            setup, group, confirmed_by="setup", now=datetime.now(UTC), answers=answers()
+        )
+        await setup.commit()
+
+    # The second person reads the group and its rows first (all flags off).
+    async with sessionmaker() as second:
+        group_seen = (
+            await second.execute(select(OperationGroup).where(OperationGroup.product == _PRODUCT))
+        ).scalar_one()
+        rows_seen = await _imported_rows(second, group_seen)
+        assert not any(row.deletes for row in rows_seen)
+        await second.commit()
+
+        async with sessionmaker() as first:
+            first_group = (
+                await first.execute(
+                    select(OperationGroup).where(OperationGroup.product == _PRODUCT)
+                )
+            ).scalar_one()
+            await confirm_group(
+                first,
+                first_group,
+                confirmed_by="first",
+                now=datetime.now(UTC),
+                answers=answers(deletes=True),
+            )
+            await first.commit()
+
+        await confirm_group(
+            second,
+            group_seen,
+            confirmed_by="second",
+            now=datetime.now(UTC),
+            answers=answers(interrupts_service=True),
+        )
+        await second.commit()
+
+    for row in (await _rows()).values():
+        assert row.interrupts_service is True, row.op_id
+        assert row.deletes is False, row.op_id
+    assert (await _group()).attributes_confirmed_by == "second"
 
 
 @pytest.mark.asyncio

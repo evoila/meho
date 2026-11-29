@@ -6,7 +6,7 @@
   Task #1887 T3). Returned by
   ``GET /ui/connectors/registry/{connector_id}/review/groups/{group_key}``
   and swapped into the group's ``<details>`` body on first open (the
-  drawer shell's ``hx-trigger="toggle once"``). This is the lazy half of
+  drawer shell's ``hx-trigger="toggle once from:closest details"``). The lazy half of
   the big-payload guard: the per-op rows for a group materialise ONLY when
   the operator expands that group, never in the initial drawer paint.
 
@@ -23,6 +23,9 @@
     * ``csrf_token``     -- str: minted token the per-row edit forms echo.
     * ``attributes``     -- GroupAttributes: the group's "confirmed by, at"
                             and the suggestion per imported operation.
+    * ``can_confirm``    -- bool: shows "Confirm as suggested" to a tenant
+                            admin or a platform admin; the server checks
+                            the role against the group's scope.
 -#}
 {#- #7327: who confirmed the attributes of the group's imported operations. -#}
 {% if attributes.suggestions %}
@@ -34,10 +37,10 @@
       </p>
     {% else %}
       <p class="text-warning" data-attributes-not-confirmed>
-        Not confirmed. When the new risk rules are on, every call of these operations waits for an Admin.
+        Not confirmed. With the new risk rules, a call of these operations waits for an Admin.
       </p>
     {% endif %}
-    {% if is_tenant_admin %}
+    {% if can_confirm %}
       <button
         type="button"
         class="btn btn-xs btn-primary mt-1"

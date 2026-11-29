@@ -145,6 +145,7 @@ from meho_backplane.operations.ingest.exceptions import (
 )
 from meho_backplane.operations.ingest.group_attributes import (
     OP_CONFIRM_GROUP_ATTRIBUTES,
+    ConfirmNeedsTenantAdminError,
     GroupConfirmation,
     confirm_group,
 )
@@ -1690,8 +1691,9 @@ class ReviewService:
         """Store the nine attributes of every imported operation of one group.
 
         *answers* ``None`` confirms the suggestion of each operation. The
-        scope rule is the one of :meth:`edit_group`: an Admin of the tenant
-        for a tenant import, a platform admin for an install import. The
+        scope rule is checked on the resolved scope: an Admin of the tenant
+        for a tenant import, a platform admin for an install import (with
+        any role in the current tenant). The
         attributes, the group's "confirmed by, at" and one audit row
         commit together; a refusal
         (:class:`~meho_backplane.operations.ingest.group_attributes.AttributesNotConfirmableError`)
@@ -1700,6 +1702,10 @@ class ReviewService:
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
             scope = await self._resolve_writable_scope(connector_id, tenant_id, session)
+            if scope.tenant_id is not None and self._operator.tenant_role is not (
+                TenantRole.TENANT_ADMIN
+            ):
+                raise ConfirmNeedsTenantAdminError()
             group = await load_group(session, scope, connector_id, group_key)
             now = datetime.now(UTC)
             count = await confirm_group(
@@ -1710,6 +1716,7 @@ class ReviewService:
                 operator_sub=self._operator.sub,
                 operator_tenant_id=self._operator.tenant_id,
                 op_id=OP_CONFIRM_GROUP_ATTRIBUTES,
+                event_class=AuditEventClass.CONFIG_CHANGE,
                 payload={
                     "connector_id": connector_id,
                     "group_key": group_key,

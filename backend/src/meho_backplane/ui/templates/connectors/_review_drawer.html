@@ -118,10 +118,11 @@
         {% for group in groups %}
           {#- Each group is a COLLAPSED <details>. The per-op rows are NOT
               here -- the body lazy-loads on first open. The inner div
-              carries the hx-get + ``hx-trigger="toggle once"`` so the
-              fetch fires when the operator expands the accordion (the
-              native ``toggle`` event bubbles from <details> to this
-              child), exactly once. -#}
+              carries the hx-get + ``hx-trigger="toggle once from:closest
+              details"`` so the fetch fires when the operator expands the
+              accordion, exactly once. The native ``toggle`` event fires on
+              <details> and does not bubble, so the div listens on its
+              <details> and loads the answer into itself. -#}
           <details
             class="rounded-box border border-base-300 bg-base-50"
             data-group-key="{{ group.group_key }}"
@@ -143,7 +144,7 @@
             <div
               class="border-t border-base-300 px-3 py-2"
               hx-get="/ui/connectors/registry/{{ connector_id }}/review/groups/{{ group.group_key }}"
-              hx-trigger="toggle once"
+              hx-trigger="toggle once from:closest details"
               hx-swap="innerHTML"
               hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
               data-group-body

@@ -17,10 +17,11 @@ for an install import, and only a person (a machine login is refused). See
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi import status as http_status
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
@@ -30,7 +31,10 @@ from meho_backplane.operations.ingest.exceptions import (
     ConnectorNotFoundError,
     LegacyTenantConnectorCopyError,
 )
-from meho_backplane.operations.ingest.group_attributes import AttributesNotConfirmableError
+from meho_backplane.operations.ingest.group_attributes import (
+    AttributesNotConfirmableError,
+    ConfirmNeedsTenantAdminError,
+)
 from meho_backplane.operations.ingest.service import ReviewService
 
 __all__ = [
@@ -43,7 +47,7 @@ __all__ = [
 
 router = APIRouter(prefix="/api/v1/connectors", tags=["connectors"])
 
-_require_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
+_require_operator = Depends(require_role(TenantRole.OPERATOR))
 
 #: The text of a refused machine login.
 PERSON_ONLY_CONFIRM = (
@@ -52,10 +56,39 @@ PERSON_ONLY_CONFIRM = (
 )
 
 
-class OperationAttributesAnswer(DeclaredAttributes):
-    """A person's answer for one imported operation of the group: its op id and its attributes."""
+class OperationAttributesAnswer(BaseModel):
+    """A person's answer for one imported operation of the group: its op id and its attributes.
+
+    All nine attributes are needed. The route checks them
+    (:func:`_declared_answer`), so a missing one is refused with the op id.
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     op_id: str
+    effect: Literal["read", "change"] | None = None
+    credential: Literal["read", "mint", "write", "use"] | None = None
+    changes_rights: bool | None = None
+    caller_address: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
+    deletes: bool | None = None
+
+
+def _declared_answer(answer: OperationAttributesAnswer) -> DeclaredAttributes:
+    """The nine attributes of *answer*. A missing or empty one is refused with the op id."""
+    sent = answer.model_dump(exclude={"op_id"}, exclude_unset=True)
+    try:
+        return DeclaredAttributes.model_validate(sent)
+    except ValidationError as exc:
+        fields = sorted({str(error["loc"][0]) for error in exc.errors() if error["loc"]})
+        raise AttributesNotConfirmableError(
+            f"operation {answer.op_id!r}: the answer has no value for {', '.join(fields)}. "
+            "Send all nine attributes for every imported operation of the group.",
+            op_id=answer.op_id,
+        ) from None
 
 
 class ConfirmGroupAttributesBody(BaseModel):
@@ -97,31 +130,32 @@ async def confirm_group_attributes_endpoint(
     connector_id: str,
     group_key: str,
     body: ConfirmGroupAttributesBody,
-    operator: Operator = _require_admin,
+    operator: Operator = _require_operator,
 ) -> ConfirmGroupAttributesResponse:
     """Confirm the nine attributes of every imported operation of one group.
 
     ``400`` names the op id when an operation of the group has no answer, an
-    answer names an operation that is not in the group, or an answer's
-    credential class or caller-address mark differs from what the connector
-    sets; nothing is written then. ``403`` for a machine login, and for a
-    tenant admin without ``platform_admin`` on an install import. ``404`` for
+    answer lacks an attribute, an answer names an operation that is not in
+    the group, or an answer's credential class or caller-address mark
+    differs from what the connector sets; nothing is written then. ``403``
+    for a machine login, for a person without ``platform_admin`` on an
+    install import, and for a person who is not an Admin of the tenant on a
+    tenant import. ``404`` for
     an unknown connector or group. ``409`` when the tenant holds the
     connector only under a former product name.
     """
     ensure_human_principal(operator, remediation=PERSON_ONLY_CONFIRM)
-    answers = None
-    if body.operations is not None:
-        answers = {
-            answer.op_id: DeclaredAttributes.model_validate(answer.model_dump(exclude={"op_id"}))
-            for answer in body.operations
-        }
     try:
+        answers = None
+        if body.operations is not None:
+            answers = {answer.op_id: _declared_answer(answer) for answer in body.operations}
         result = await ReviewService(operator).confirm_group_attributes(
             connector_id, group_key, tenant_id=operator.tenant_id, answers=answers
         )
     except AttributesNotConfirmableError as exc:
         raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except ConfirmNeedsTenantAdminError as exc:
+        raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except BuiltinConnectorWriteForbiddenError as exc:
         raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=exc.detail) from exc
     except LegacyTenantConnectorCopyError as exc:

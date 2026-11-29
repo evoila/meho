@@ -378,6 +378,7 @@ async def render_group_body(
         ],
         "attributes": attributes,
         "is_tenant_admin": is_tenant_admin,
+        "can_confirm": is_tenant_admin or operator.platform_admin,
         "csrf_token": csrf_token,
     }
     response = get_templates().TemplateResponse(

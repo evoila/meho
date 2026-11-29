@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 __all__ = [
     "OP_CONFIRM_GROUP_ATTRIBUTES",
     "AttributesNotConfirmableError",
+    "ConfirmNeedsTenantAdminError",
     "GroupConfirmation",
     "apply_overlay",
     "clear_attributes",
@@ -76,6 +77,15 @@ class AttributesNotConfirmableError(ValueError):
     def __init__(self, message: str, *, op_id: str | None = None) -> None:
         super().__init__(message)
         self.op_id = op_id
+
+
+class ConfirmNeedsTenantAdminError(Exception):
+    """A person who is not an Admin of the tenant tried to confirm a group of a tenant import."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "confirming a group of a tenant import needs the Admin role in that tenant."
+        )
 
 
 def pack_confirmer(product: str, version: str) -> str:
@@ -113,14 +123,21 @@ def _check_floor_answer(row: EndpointDescriptor, facts: OperationFacts) -> None:
         )
 
 
+def _facts_values(facts: OperationFacts) -> dict[str, object]:
+    return {
+        "effect": facts.effect,
+        "changes_rights": facts.changes_rights,
+        "cannot_be_undone": facts.cannot_be_undone,
+        "runs_caller_code": facts.runs_caller_code,
+        "turns_off_safeguard": facts.turns_off_safeguard,
+        "interrupts_service": facts.interrupts_service,
+        "deletes": facts.deletes,
+    }
+
+
 def _write_facts(row: EndpointDescriptor, facts: OperationFacts) -> None:
-    row.effect = facts.effect
-    row.changes_rights = facts.changes_rights
-    row.cannot_be_undone = facts.cannot_be_undone
-    row.runs_caller_code = facts.runs_caller_code
-    row.turns_off_safeguard = facts.turns_off_safeguard
-    row.interrupts_service = facts.interrupts_service
-    row.deletes = facts.deletes
+    for name, value in _facts_values(facts).items():
+        setattr(row, name, value)
 
 
 def clear_attributes(row: EndpointDescriptor) -> None:
@@ -183,7 +200,10 @@ def _resolve_answers(
     return paired
 
 
-async def _imported_rows(session: AsyncSession, group: OperationGroup) -> list[EndpointDescriptor]:
+async def _imported_rows(
+    session: AsyncSession, group: OperationGroup, *, fresh: bool = False
+) -> list[EndpointDescriptor]:
+    """The imported rows of *group*. *fresh* reads their stored values again."""
     stmt = (
         select(EndpointDescriptor)
         .where(
@@ -196,6 +216,8 @@ async def _imported_rows(session: AsyncSession, group: OperationGroup) -> list[E
         stmt = stmt.where(EndpointDescriptor.tenant_id.is_(None))
     else:
         stmt = stmt.where(EndpointDescriptor.tenant_id == group.tenant_id)
+    if fresh:
+        stmt = stmt.execution_options(populate_existing=True)
     return list((await session.execute(stmt)).scalars())
 
 
@@ -213,12 +235,23 @@ async def confirm_group(
     must hold one answer per imported operation of the group, by op id. Every
     check runs before the first write, so a refusal writes nothing. Returns
     the number of operations confirmed. The caller commits.
+
+    Two confirmations of one group never mix: the group row is locked
+    first, and each row gets all of its attributes written, also the ones
+    that did not change. So the group holds one person's answers.
     """
-    rows = await _imported_rows(session, group)
+    await session.execute(
+        select(OperationGroup.id).where(OperationGroup.id == group.id).with_for_update()
+    )
+    rows = await _imported_rows(session, group, fresh=True)
     if not rows:
         raise AttributesNotConfirmableError("the group has no imported operation to confirm.")
     for row, facts in _resolve_answers(rows, answers):
-        _write_facts(row, facts)
+        await session.execute(
+            update(EndpointDescriptor)
+            .where(EndpointDescriptor.id == row.id)
+            .values(**_facts_values(facts))
+        )
     group.attributes_confirmed_by = confirmed_by
     group.attributes_confirmed_at = now
     await session.flush()
@@ -234,6 +267,17 @@ async def unconfirm_group(session: AsyncSession, group_id: UUID) -> None:
     )
 
 
+def _added_after(rows: Sequence[EndpointDescriptor], confirmed_at: datetime | None) -> bool:
+    """True when one of *rows* was added after *confirmed_at*."""
+    if confirmed_at is None:
+        return False
+    return any(_utc(row.created_at) > _utc(confirmed_at) for row in rows)
+
+
+def _utc(moment: datetime) -> datetime:
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
 async def refresh_group_marks(
     session: AsyncSession,
     *,
@@ -246,10 +290,11 @@ async def refresh_group_marks(
 ) -> None:
     """Set the confirmation of each group of the connector after an import.
 
-    A group with an imported operation that has no stored attributes is not
-    confirmed. A group whose imported operations the pack's overlay names,
-    every one of them, counts as confirmed by the pack. Every other group
-    keeps its mark. The caller commits.
+    A group whose imported operations the pack's overlay names, every one
+    of them, counts as confirmed by the pack. Otherwise a group is not
+    confirmed when one of its imported operations has no stored attributes,
+    or was added after the group was confirmed (nobody reviewed it). Every
+    other group keeps its mark. The caller commits.
     """
     named = set(overlay_keys)
     groups_stmt = select(OperationGroup).where(
@@ -266,12 +311,17 @@ async def refresh_group_marks(
         rows = await _imported_rows(session, group)
         if not rows:
             continue
-        if any(row.effect is None for row in rows):
-            group.attributes_confirmed_by = None
-            group.attributes_confirmed_at = None
-        elif named and all(((row.method or "").upper(), row.path or "") in named for row in rows):
+        declared = all(row.effect is not None for row in rows)
+        if (
+            declared
+            and named
+            and all(((row.method or "").upper(), row.path or "") in named for row in rows)
+        ):
             confirmer = pack_confirmer(product, version)
             if group.attributes_confirmed_by != confirmer:
                 group.attributes_confirmed_by = confirmer
                 group.attributes_confirmed_at = now
+        elif not declared or _added_after(rows, group.attributes_confirmed_at):
+            group.attributes_confirmed_by = None
+            group.attributes_confirmed_at = None
     await session.flush()

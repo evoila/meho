@@ -430,6 +430,62 @@ async def test_new_import_with_a_changed_parameter_clears_that_row(
     assert (await _group()).attributes_confirmed_by is None
 
 
+@pytest.mark.asyncio
+async def test_new_operation_the_pack_declares_clears_a_persons_mark(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+    assert (await _group()).attributes_confirmed_by == "person-7327"
+
+    added = "PUT:/items/{id}"
+    overlay = "    attributes_overlay:\n" + _overlay_entry("PUT", "/items/{id}")
+    _serve_catalog(monkeypatch, _CATALOG_HEAD + overlay)
+    spec_with_put = _spec().replace(
+        "  /items/{id}:\n",
+        "  /items/{id}:\n"
+        "    put:\n"
+        "      operationId: putItem\n"
+        "      summary: Replace an item\n"
+        "      parameters:\n"
+        "        - {name: id, in: path, required: true, schema: {type: string}}\n"
+        '      responses: {"200": {description: Replaced.}}\n',
+    )
+    await _import(embedding, spec_with_put, llm=[json.dumps({added: "items"})])
+
+    rows = await _rows()
+    assert rows[added].effect == "change"
+    assert rows[_LIST].effect == "read"
+    group = await _group()
+    assert group.attributes_confirmed_by is None
+    assert group.attributes_confirmed_at is None
+
+
+@pytest.mark.asyncio
+async def test_changed_operation_the_pack_declares_clears_a_persons_mark(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+
+    overlay = "    attributes_overlay:\n" + _overlay_entry("POST", "/items")
+    _serve_catalog(monkeypatch, _CATALOG_HEAD + overlay)
+    changed_spec = _spec().replace(
+        "      summary: Add an item\n",
+        "      summary: Add an item\n"
+        "      parameters:\n"
+        "        - {name: dryRun, in: query, required: false, schema: {type: boolean}}\n",
+    )
+    await _import(embedding, changed_spec, llm=[])
+
+    rows = await _rows()
+    assert rows[_ADD].effect == "change"
+    assert rows[_LIST].effect == "read"
+    assert (await _group()).attributes_confirmed_by is None
+
+
 # ---------------------------------------------------------------------------
 # The pack's overlay
 # ---------------------------------------------------------------------------

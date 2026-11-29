@@ -230,7 +230,7 @@ def hide_store_address(text: str) -> str:
     if addr.host:
         host = re.escape(addr.host)
         if addr.port:
-            patterns.append(rf"{host}:{addr.port}(?!\d)")
+            patterns.append(rf"(?<![\w-]){host}:{addr.port}(?!\d)")
         if "." in addr.host or ":" in addr.host:
             patterns.append(rf"(?<![\w-]){host}{_HOST_END}")
         else:

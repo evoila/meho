@@ -249,6 +249,26 @@ def test_a_longer_host_name_that_starts_with_the_store_host_stays(
 @pytest.mark.parametrize(
     ("store_addr", "text"),
     [
+        (_ADDR, f"GET https://other{_HOST}:8200/v1/x failed"),
+        (_ADDR, f"connect to my-{_HOST}:8200 failed"),
+        ("http://vault:8200", "GET https://openvault:8200/v1/x failed"),
+        ("http://vault:8200", "connect to my-vault:8200 failed"),
+        ("http://vault:8200", "connect to my_vault:8200 failed"),
+    ],
+)
+def test_a_longer_host_name_that_ends_with_the_store_host_stays(
+    monkeypatch: pytest.MonkeyPatch, store_addr: str, text: str
+) -> None:
+    monkeypatch.setenv("VAULT_ADDR", store_addr)
+    get_settings.cache_clear()
+    assert hide_store_address(text) == text
+    assert _sanitize_free_text(text) == text
+    assert store_text_for_log(hvac.exceptions.InvalidRequest(text)) == text
+
+
+@pytest.mark.parametrize(
+    ("store_addr", "text"),
+    [
         ("https://vault", "GET https://vault/v1/x failed"),
         ("https://vault", "GET https://vault:443/v1/x failed"),
         ("https://vault.example", "GET https://vault.example/v1/x failed"),

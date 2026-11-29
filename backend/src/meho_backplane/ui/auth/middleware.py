@@ -105,6 +105,7 @@ from sqlalchemy import select
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from meho_backplane.auth.client_identity import bind_request_client_block
+from meho_backplane.auth.current_tenant import bind_role_from_platform_admin
 from meho_backplane.auth.principal_block import (
     PRINCIPAL_BLOCKED_MESSAGE,
     PrincipalBlockUnavailableError,
@@ -118,7 +119,12 @@ from meho_backplane.sandbox_mode import (
     sandbox_mode_active,
 )
 from meho_backplane.ui.audit import bind_ui_view_audit
-from meho_backplane.ui.auth.revalidation import revalidate_read_session, session_client_block
+from meho_backplane.ui.auth.revalidation import (
+    StoredTokenTenantRemovedError,
+    revalidate_read_session,
+    session_client_block,
+    session_role_from_platform_admin,
+)
 from meho_backplane.ui.auth.routes import (
     login_location,
     page_from_htmx_current_url,
@@ -161,6 +167,9 @@ _READ_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD", "OPTIONS"})
 #: session check unless they match :data:`AUTH_PREFIX` or
 #: :data:`STATIC_PREFIX`.
 _UI_PREFIX: Final[str] = "/ui/"
+#: Key of the request state that holds the audit role note of the request,
+#: read by the session middleware right after its token check.
+_ROLE_NOTE_STATE_KEY: Final[str] = "ui_role_from_platform_admin"
 #: Prefix the BFF auth surfaces live under (login, callback, logout).
 #: The middleware MUST let unauthenticated requests reach these so
 #: the operator can complete the round-trip. Exact-match on ``/ui/auth``
@@ -409,10 +418,17 @@ async def _stash_ui_readiness(scope_state: dict[str, object], *, path: str) -> N
 _TENANT_CHOICE_PATHS: Final[frozenset[str]] = frozenset({TENANT_PICKER_PATH, TENANT_SWITCH_PATH})
 
 
-async def _send_redirect(send: Send, location: str, *, is_htmx: bool) -> None:
-    """Answer the request with a redirect to *location* (see :func:`_redirect_to`)."""
-    status_code, headers = _redirect_to(location, is_htmx=is_htmx)
-    await send({"type": "http.response.start", "status": status_code, "headers": headers})
+async def _send_redirect(
+    send: Send, location: str, *, is_htmx: bool, status_code: int = status.HTTP_302_FOUND
+) -> None:
+    """Answer the request with a redirect to *location* (see :func:`_redirect_to`).
+
+    *status_code* is the status of a page load; an htmx request gets ``204``.
+    """
+    sent_status, headers = _redirect_to(location, is_htmx=is_htmx)
+    if not is_htmx:
+        sent_status = status_code
+    await send({"type": "http.response.start", "status": sent_status, "headers": headers})
     await send({"type": "http.response.body", "body": b"", "more_body": False})
 
 
@@ -453,8 +469,16 @@ async def _refuse_blocked(decrypted: DecryptedSession, path: str) -> None:
         raise PrincipalBlockedError
 
 
-async def _load_session_context(cookie_value: str | None, *, path: str) -> UISessionContext | None:
+async def _load_session_context(
+    cookie_value: str | None, *, path: str
+) -> tuple[UISessionContext, bool] | None:
     """Load the session row named by the cookie, or ``None`` for "no session".
+
+    Returns the session context and the audit role note of this request:
+    ``True`` when the token check showed a platform admin who works in the
+    session's tenant without a role group there. The note is read right
+    after the token check, so another tab of the same session cannot
+    change it while this request runs.
 
     One transaction loads the session row AND the tenant row -- the
     tenant lookup is a PK probe on a tiny write-mostly table, so paying
@@ -486,6 +510,9 @@ async def _load_session_context(cookie_value: str | None, *, path: str) -> UISes
     revalidated = await revalidate_read_session(decrypted)
     if revalidated is None:
         return None
+    role_from_platform_admin = session_role_from_platform_admin(
+        revalidated.id, revalidated.tenant_id
+    )
     if (
         revalidated.tenant_id != decrypted.tenant_id
         or revalidated.tenant_chosen != decrypted.tenant_chosen
@@ -507,7 +534,7 @@ async def _load_session_context(cookie_value: str | None, *, path: str) -> UISes
             session_ref=session_ref(revalidated.id),
             tenant_id=str(revalidated.tenant_id),
         )
-    return UISessionContext(
+    context = UISessionContext(
         session_id=revalidated.id,
         operator_sub=revalidated.operator_sub,
         tenant_id=revalidated.tenant_id,
@@ -518,6 +545,7 @@ async def _load_session_context(cookie_value: str | None, *, path: str) -> UISes
         client=session_client_block(revalidated.id),
         display_name=revalidated.display_name,
     )
+    return context, role_from_platform_admin
 
 
 class UISessionMiddleware:
@@ -573,15 +601,22 @@ class UISessionMiddleware:
         log = structlog.get_logger(__name__)
         cookie_value = read_session_cookie(scope)
         try:
-            session_context = await _load_session_context(cookie_value, path=path)
-        except TenantRemovedError:
+            loaded = await _load_session_context(cookie_value, path=path)
+        except TenantRemovedError as exc:
             # #5240: the token no longer allows the session's tenant. The
             # row already moved (to the only tenant left, or back to "not
-            # chosen"); the picker says so in plain words.
+            # chosen"); the picker says so in plain words. A check that ran
+            # only for a token another route stored answers like the token
+            # check of a route (303).
             await _send_redirect(
                 send,
                 f"{TENANT_PICKER_PATH}?notice={TENANT_REMOVED_NOTICE}",
                 is_htmx=_request_is_htmx(scope),
+                status_code=(
+                    status.HTTP_303_SEE_OTHER
+                    if isinstance(exc, StoredTokenTenantRemovedError)
+                    else status.HTTP_302_FOUND
+                ),
             )
             return
         except PrincipalBlockedError:
@@ -593,7 +628,7 @@ class UISessionMiddleware:
             )
             return
 
-        if session_context is None:
+        if loaded is None:
             # Build the original-path-with-query for the post-login
             # round-trip. ``raw_path`` is bytes; ``query_string`` is
             # also bytes. Decode both as ASCII -- URLs are ASCII by
@@ -632,6 +667,7 @@ class UISessionMiddleware:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
             return
 
+        session_context, role_from_platform_admin = loaded
         if not session_context.tenant_chosen and path not in _TENANT_CHOICE_PATHS:
             # #5240: a person with several tenants picks one first.
             await _send_redirect(send, TENANT_PICKER_PATH, is_htmx=_request_is_htmx(scope))
@@ -645,6 +681,7 @@ class UISessionMiddleware:
         scope_state = scope.setdefault("state", {})
         if isinstance(scope_state, dict):
             scope_state["ui_session"] = session_context
+            scope_state[_ROLE_NOTE_STATE_KEY] = role_from_platform_admin
             await _stash_ui_readiness(scope_state, path=path)
             await _stash_sandbox_banner(scope_state, tenant_id=session_context.tenant_id)
 
@@ -753,6 +790,11 @@ async def require_ui_session(request: Request) -> UISessionContext:
     # The audit middleware reset the ``client`` block after the session
     # middleware's token check; bind it again (AUDIT_CLIENT_IDENTITY).
     bind_request_client_block(session_context.client)
+    # The role note for every console request, also for a route that checks
+    # no role. A route that checks the role checks the token again and binds
+    # the note from that check (``ui/auth/refresh.py``). The session
+    # middleware read the note of this request right after its token check.
+    bind_role_from_platform_admin(getattr(request.state, _ROLE_NOTE_STATE_KEY, False) is True)
     return session_context
 
 

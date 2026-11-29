@@ -38,7 +38,7 @@ from meho_backplane.connectors.gcloud import workload_identity as wif
 from meho_backplane.connectors.gcloud.session import gcp_impersonate_sa, gcp_project
 from meho_backplane.connectors.schemas import AuthModel
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, AuditLog
+from meho_backplane.db.models import ApprovalRequest, AuditLog, OperationPolicyOverride
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._handler_resolve import _CONNECTOR_INSTANCE_CACHE
@@ -301,6 +301,129 @@ async def test_binding_add_runs_through_call_operation_with_approval(
     assert body["policy"]["etag"] == "BwYread="
     assert body["policy"]["bindings"] == [{"role": _WIF_ROLE, "members": [_MEMBER]}]
     assert await _audit_subjects(_BINDING_ADD) == ["op-approver"]
+
+
+# ---------------------------------------------------------------------------
+# Zone, region and service account values that go into the Google path
+# ---------------------------------------------------------------------------
+
+_COMPUTE = f"https://compute.googleapis.com/compute/v1/projects/{_PROJECT}"
+_INSTANCES = "gcloud.compute.instances.list"
+_SUBNETS = "gcloud.compute.subnetworks.list"
+_SA_KEYS = "gcloud.iam.service_account_keys.list"
+
+
+@pytest.mark.parametrize(
+    ("op_id", "key", "value"),
+    [
+        (_INSTANCES, "zone", "a/b"),
+        (_INSTANCES, "zone", ".."),
+        (_SUBNETS, "region", "a/b"),
+        (_SUBNETS, "region", ".."),
+        (_SA_KEYS, "service_account_email", f"a/{_SA}"),
+        (_SA_KEYS, "service_account_email", f"{_SA}?x="),
+        (_INSTANCES, "zone", "europe-west3-a\n"),
+        (_SUBNETS, "region", "europe-west3\n"),
+        (_SA_KEYS, "service_account_email", f"{_SA}\n"),
+    ],
+)
+async def test_gcloud_read_refuses_a_value_that_is_not_a_plain_name(
+    connector: GcloudConnector, op_id: str, key: str, value: str
+) -> None:
+    """call_operation answers invalid_params and sends nothing to Google."""
+    await _bootstrap()
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.route().respond(200, json={})
+        result = await call_operation(_make_operator(sub="op-reader"), _args(op_id, {key: value}))
+    assert result["status"] == "error", result
+    assert result["extras"]["error_code"] == "invalid_params", result
+    assert route.call_count == 0
+    async with get_sessionmaker()() as s:
+        assert (await s.execute(select(ApprovalRequest))).scalars().all() == []
+
+
+async def _require_approval(op_id: str) -> None:
+    """Set a stricter risk level for *op_id* for the whole install."""
+    async with get_sessionmaker()() as s:
+        s.add(
+            OperationPolicyOverride(
+                tenant_id=None,
+                product="gcloud",
+                version="1.0",
+                impl_id="gcloud-rest",
+                op_id=op_id,
+                safety_level="dangerous",
+                requires_approval=True,
+                reason="test: the read waits for approval",
+                set_by_sub="test-admin",
+            )
+        )
+        await s.commit()
+
+
+@pytest.mark.parametrize(
+    ("op_id", "key", "bad", "good"),
+    [
+        (_INSTANCES, "zone", "europe-west3-a\n", "europe-west3-a"),
+        (_SUBNETS, "region", "europe-west3\n", "europe-west3"),
+        (_SA_KEYS, "service_account_email", f"{_SA}\n", _SA),
+    ],
+)
+async def test_gcloud_read_with_approval_refuses_a_value_the_handler_refuses(
+    connector: GcloudConnector, op_id: str, key: str, bad: str, good: str
+) -> None:
+    """With a stricter risk level, a refused value stores no approval; a plain name waits."""
+    await _bootstrap()
+    await _require_approval(op_id)
+    requester = _make_operator(sub="op-requester")
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.route().respond(200, json={})
+        refused = await call_operation(requester, _args(op_id, {key: bad}))
+        assert refused["status"] == "error", refused
+        assert refused["extras"]["error_code"] == "invalid_params", refused
+        async with get_sessionmaker()() as s:
+            assert (await s.execute(select(ApprovalRequest))).scalars().all() == []
+
+        args = _args(op_id, {key: good})
+        preview = await preview_operation(requester, args)
+        assert preview["status"] == "ok", preview
+        waits = await call_operation(requester, {**args, "preview_hash": preview["preview_hash"]})
+        assert waits["status"] == "awaiting_approval", waits
+    assert route.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ("op_id", "params", "url", "answer"),
+    [
+        (
+            _INSTANCES,
+            {"zone": "europe-west3-a"},
+            f"{_COMPUTE}/zones/europe-west3-a/instances",
+            {"items": []},
+        ),
+        (
+            _SUBNETS,
+            {"region": "europe-west3"},
+            f"{_COMPUTE}/regions/europe-west3/subnetworks",
+            {"items": []},
+        ),
+        (_SA_KEYS, {"service_account_email": _SA}, f"{_SA_URL}/keys", {"keys": []}),
+    ],
+)
+async def test_gcloud_read_with_a_plain_name_reaches_google(
+    connector: GcloudConnector,
+    op_id: str,
+    params: dict[str, Any],
+    url: str,
+    answer: dict[str, Any],
+) -> None:
+    """A normal zone, region or service account e-mail is sent in the expected path."""
+    await _bootstrap()
+    with respx.mock() as mock:
+        route = mock.get(url).respond(200, json=answer)
+        result = await call_operation(_make_operator(sub="op-reader"), _args(op_id, params))
+    assert result["status"] == "ok", result
+    assert route.call_count == 1
 
 
 # ---------------------------------------------------------------------------

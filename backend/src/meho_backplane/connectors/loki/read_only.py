@@ -103,7 +103,7 @@ def assert_loki_read_only(method: str, path: str) -> None:
                 f"(segment {segment!r}); "
                 f"the path must name a read endpoint under {LOKI_API_V1_PREFIX} directly"
             )
-        lowered = segment.lower()
+        lowered = decoded.lower()
         if lowered == "push" or lowered.startswith("delete"):
             raise LokiReadOnlyError(
                 f"path {path!r} targets the Loki write/delete surface "

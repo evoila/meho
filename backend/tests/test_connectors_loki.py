@@ -257,12 +257,16 @@ _DOT_SEGMENT_PATHS = [
     "/loki/api/v1/%2e%2e#frag",
     "/loki/api/v1/x%2f..%2fother",
     "/loki/api/v1/x%2F..%2Fother",
+    "/loki/api/v1/pus%68",
+    "/loki/api/v1/PUS%48",
+    "/loki/api/v1/de%6cete",
+    "/loki/api/v1/DE%4CETE",
 ]
 
 
 @pytest.mark.parametrize("path", _DOT_SEGMENT_PATHS)
 def test_read_only_gate_rejects_dot_segments(path: str) -> None:
-    """A '.' or '..' segment is refused, plain, encoded, or double-encoded."""
+    """A dot, slash or blocked-name segment is refused, also when encoded."""
     with pytest.raises(LokiReadOnlyError, match="segment"):
         assert_loki_read_only("GET", path)
 
@@ -405,7 +409,7 @@ async def test_get_passthrough_rejects_delete_without_upstream_call(
 async def test_get_passthrough_rejects_dot_segments_without_upstream_call(
     _stub_embedding: AsyncMock, session: AsyncSession, path: str
 ) -> None:
-    """loki.get refuses a '.' or '..' segment before any request is sent."""
+    """loki.get refuses a dot, slash or blocked-name segment before any request is sent."""
     await _register_ops(_stub_embedding)
 
     async with respx.mock(base_url=_LOKI_BASE_URL, assert_all_called=False) as mock:
@@ -423,7 +427,14 @@ async def test_get_passthrough_rejects_dot_segments_without_upstream_call(
     assert catch_all.call_count == 0
 
 
-@pytest.mark.parametrize("path", ["/loki/api/v1/index/stats", "/loki/api/v1/label/app.v1/values"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/loki/api/v1/index/stats",
+        "/loki/api/v1/label/app.v1/values",
+        "/loki/api/v1/label/pushgateway/values",
+    ],
+)
 @pytest.mark.asyncio
 async def test_get_passthrough_sends_plain_read_path_unchanged(
     _stub_embedding: AsyncMock, session: AsyncSession, path: str

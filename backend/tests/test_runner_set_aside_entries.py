@@ -99,6 +99,28 @@ async def test_a_notice_whose_status_is_text_is_skipped_and_the_valid_one_is_rec
     assert _skips(logs) == [(_RUNNER, 2)]
 
 
+async def test_a_notice_whose_time_is_not_a_date_time_text_is_skipped_and_the_valid_one_is_recorded(
+    client: TestClient,  # noqa: F811 (fixture)
+    switch_on: None,  # noqa: F811 (fixture)
+    sent: dict[str, list[Any]],  # noqa: F811 (fixture)
+) -> None:
+    await _seed_identities()
+    await _add_row()
+    valid_id = await _seed_sensor(name="valid")
+    other_id = await _seed_sensor(name="other")
+    with_number = {**_notice(other_id), "produced_at": 1_700_000_000}
+    with_text = {**_notice(other_id), "produced_at": "not a time"}
+    with_list = {**_notice(other_id), "produced_at": []}
+
+    with capture_logs() as logs:
+        resp = _post_batch(client, with_number, _notice(valid_id), with_text, with_list)
+
+    assert resp.status_code == 200, resp.text
+    assert (await _sensor(valid_id)).last_state == "unknown"
+    assert (await _sensor(other_id)).last_state == "ok"
+    assert _skips(logs) == [(_RUNNER, 3)]
+
+
 @pytest.mark.parametrize("entry", ["text", 7, None, [], {"check_ref": "x"}])
 async def test_an_entry_that_is_no_notice_is_skipped_among_valid_notices(
     client: TestClient,  # noqa: F811 (fixture)

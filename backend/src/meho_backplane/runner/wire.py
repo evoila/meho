@@ -378,6 +378,19 @@ def _time_or_none(value: object) -> datetime | None:
         return None
 
 
+def _date_time_text(value: object) -> object:
+    """*value* when it is left out, a ``datetime`` or a date-time text; else a ``ValueError``.
+
+    A number is no time, so a notice with one is not a valid notice.
+    """
+    if value is None or isinstance(value, datetime):
+        return value
+    if not isinstance(value, str):
+        raise ValueError("produced_at must be a date-time text")
+    datetime.fromisoformat(value)
+    return value
+
+
 class SetAsideNotice(BaseModel):
     """A result of a batch that MEHO refused every time, so the runner set it aside.
 
@@ -393,7 +406,7 @@ class SetAsideNotice(BaseModel):
     #: Only a JSON number: a text such as ``"400"`` makes the notice invalid.
     status: Annotated[int, Strict()]
     code: str | None = None
-    produced_at: datetime | None = None
+    produced_at: Annotated[datetime | None, BeforeValidator(_date_time_text)] = None
 
 
 def _valid_notices(entries: list[Any]) -> tuple[list[SetAsideNotice], int]:

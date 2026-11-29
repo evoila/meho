@@ -880,13 +880,14 @@ jobs:
       # shards 2-3 and the second site runs shards 4-6.
       fail-fast: false
       # The nightly run's limit on heavy runners (#7304). On a `schedule`
-      # run, each of the two heavy matrices (this one and python-coverage,
+      # run and on a run started by hand (`workflow_dispatch`), each of the
+      # two heavy matrices (this one and python-coverage,
       # which reuses this anchor) runs at most 3 legs at a time: 2 x 3 = 6
       # heavy runners for the whole nightly run. Change the 3 here only.
       # Every other event gets 256, the largest matrix GitHub allows, so
       # pull request and merge queue runs keep running all their legs at
       # once. tests/test_ci_nightly_heavy_cap.py checks this.
-      max-parallel: &nightly-heavy-max-parallel ${{ github.event_name == 'schedule' && 3 || 256 }}
+      max-parallel: &nightly-heavy-max-parallel ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 3 || 256 }}
       matrix:
         shard: ${{ fromJSON((needs.changes.outputs.single_connector != '' || needs.changes.outputs.test_map == 'true') && '[1]' || (needs.changes.outputs.second_site == 'on' && needs.changes.outputs.pr_hosted == 'on') && '[1]' || needs.changes.outputs.second_site == 'on' && '[1, 2, 3]' || needs.changes.outputs.pr_hosted == 'on' && '[4, 5, 6]' || '[1, 2, 3, 4, 5, 6]') }}
     # 35-min cap: hang backstop only. Expected job wall is ~17-21 min (setup

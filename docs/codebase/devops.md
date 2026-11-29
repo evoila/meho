@@ -2157,7 +2157,8 @@ legs and the 10 `python-coverage` shards. On 28 Nov 2026 it took every
 heavy runner, and between 02:00 and 04:00 UTC a pull request job waited a
 median of about 40 minutes for one. So:
 
-- On a `schedule` run, each of the two matrices runs at most 3 legs at a
+- On a `schedule` run and on a run started by hand (`workflow_dispatch`),
+  each of the two matrices runs at most 3 legs at a
   time (`strategy.max-parallel`), 6 heavy runners in total. The other
   legs wait for a free place in their own matrix. The run still runs
   every job; it takes longer.

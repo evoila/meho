@@ -364,9 +364,9 @@ PROXMOX_READ_OPS: tuple[ProxmoxOp, ...] = (
                 "returns {reachable, status_code}."
             ),
         },
-        effect="read",
-        deletes=False,
-        cannot_be_undone=False,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,

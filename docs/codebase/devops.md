@@ -4071,10 +4071,12 @@ and runs on PRs that change a migration or backend source via the
 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (relocated
 out of the every-PR unit lane by #2140; a broken chain still fails
 every PR via the unit lane's `alembic upgrade head` fixture, so only
-the deep per-migration assertions defer to migration PRs).
+the deep per-migration assertions wait for a PR that changes a
+migration or backend source; see
+[Migration test path rule](#migration-test-path-rule)).
 Together they assert "the N image runs cleanly against the N+1
-schema" at two layers: testcontainers in CI (fast, on migration-touching
-PRs) and real `helm rollback` against the lab (slow, Goal-closing milestone).
+schema" at two layers: testcontainers in CI (fast, on PRs that change
+a migration or backend source) and real `helm rollback` against the lab (slow, Goal-closing milestone).
 
 One more check in the same folder runs **before** an upgrade, not after
 it: [`scripts/acceptance/ssh-host-key-pins.sh`](../../scripts/acceptance/ssh-host-key-pins.sh).

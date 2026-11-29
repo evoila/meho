@@ -3456,7 +3456,7 @@ tests and its <code>pyproject.toml</code>.</p>
 <p>Your package imports MEHO only through one module:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">meho_connector_kit</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">kit</span>
 </code></pre></div>
-<p>The kit version this page describes: <strong>1.9</strong>.</p>
+<p>The kit version this page describes: <strong>1.10</strong>.</p>
 <p>The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
 part that starts with an underscore is private by its name too.</p>
@@ -3804,8 +3804,9 @@ and must not touch the database.</p>
     call can delete, stop or overwrite something, and no later call of
     your connector brings it back. Leave it out (<code>None</code>) otherwise. MEHO
     refuses any other word.
-    MEHO leaves an operation whose mark does not fit its risk level out at
-    registration, and the log line names it. Every other operation
+    MEHO leaves an operation out at registration when a mark in its code
+    is not allowed: a mark that does not fit its risk level, or a delete
+    with no <code>cannot_be_undone</code> answer. The log line names it. Every other operation
     registers, and the start goes on. For example, an operation with
     <code>hard_to_undo</code> on a <code>safe</code> level is left out: look for the log line
     <code>operation_left_out</code>. MEHO writes and deletes no row for it, and a
@@ -3831,6 +3832,24 @@ and must not touch the database.</p>
     when it does not.</p>
 <p>Both are optional: leave one out (<code>None</code>) and it is "not declared".
   MEHO stores both on the operation. No rule of MEHO reads them yet.
+- <strong>Four more yes/no facts</strong> (kit 1.10 or higher). Each is <code>True</code>,
+  <code>False</code>, or left out (<code>None</code>, "not declared"). MEHO refuses any other
+  value.
+  - <code>cannot_be_undone</code>: after the call, no later call of your connector
+    brings the old state back with nothing lost (an overwrite that keeps
+    no copy, a wipe, a delete that loses data).
+  - <code>runs_caller_code</code>: a parameter is code, a command or a query that
+    the target runs as given (a shell command, a script, SQL). A host or
+    web address is not code.
+  - <code>turns_off_safeguard</code>: the call can turn off a protection, such as
+    logging, audit, a backup, a lock or a password rule. Who may reach
+    what is not a safeguard here (that is <code>changes_rights</code>).
+  - <code>interrupts_service</code>: the call stops, restarts or moves running work,
+    and a later call of your connector brings it back.</p>
+<p>An operation with <code>deletes=True</code> must also set <code>cannot_be_undone</code> to
+  <code>True</code> or <code>False</code>. Without it, MEHO leaves the operation out at
+  registration, and the log line names it. MEHO stores all four on the
+  operation. No rule of MEHO reads them yet.
 - <strong>Texts for agents:</strong> <code>summary</code>, <code>description</code>, <code>group_key</code>,
   <code>when_to_use</code> and <code>llm_instructions</code>. An agent picks your operation
   from these texts, so write them with care.

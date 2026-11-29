@@ -337,7 +337,7 @@ def _assert_refused_as_left_out(result: Any, op_id: str = _WIPE) -> None:
     assert result.status == "error"
     assert result.extras["error_code"] == "operation_left_out"
     assert repr(op_id) in result.error
-    assert "left out at the start: its mark does not fit its risk level" in result.error
+    assert "left out at the start: a mark in its code is not allowed" in result.error
 
 
 def _left_out_lines(logs: list[dict[str, Any]]) -> list[dict[str, Any]]:

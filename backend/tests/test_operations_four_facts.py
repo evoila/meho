@@ -27,6 +27,7 @@ from structlog.testing import capture_logs
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations import _left_out
+from meho_backplane.operations._errors import result_operation_left_out
 from meho_backplane.operations.run_step_rules import _with_stored_facts
 from meho_backplane.operations.typed_register import (
     register_composite_operation,
@@ -217,6 +218,14 @@ async def test_a_delete_without_an_undo_answer_is_left_out(
     assert len(left_out) == 1, logs
     assert left_out[0]["op_id"] == op_id
     assert left_out[0]["reason"] == "a delete must answer cannot_be_undone with True or False"
+
+
+def test_the_left_out_error_names_no_risk_level_as_the_cause() -> None:
+    error = result_operation_left_out("facts-demo.widget.remove", "facts-demo-1.x", None, 1.0).error
+    assert error is not None
+    assert "left out at the start: a mark in its code is not allowed" in error
+    assert "The MEHO log line 'operation_left_out' names the reason." in error
+    assert "risk level" not in error
 
 
 @pytest.mark.asyncio

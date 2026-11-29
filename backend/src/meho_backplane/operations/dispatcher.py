@@ -214,7 +214,9 @@ Detail payloads land in ``extras``. Codes:
     that path (``refused_path``, never the Vault address) and says "read"
     or "write" by the request method hvac keeps on the error;
   * no target (a typed ``vault.*`` op denied by the Vault ACL itself): the
-    target-less generic shape, with the Vault text in ``exception_message``.
+    target-less generic shape. It names only the requested path. The Vault text
+    and address are in no field; the server log has the text, with the
+    address and secrets cut.
 
   The advice never says to widen the deploy-owned Vault policy.
   ``extras`` carries ``secret_ref`` / ``secret_ref_derived`` /
@@ -306,6 +308,7 @@ import hvac.exceptions
 import structlog
 from sqlalchemy.exc import SQLAlchemyError
 
+from meho_backplane.auth.caller_record import apply_caller_block, caller_columns
 from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.auth.permissions import agent_no_grant_log_scope
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError, raise_if_send_refused
@@ -3644,8 +3647,12 @@ async def _build_proposed_effect(
         base.update(approval_classification(descriptor))
         # #3980: a person's ``caution`` call that waits only because it came
         # with a token says so on the request. The same person may then
-        # approve it with a click in the web interface.
-        if waits_only_for_token_call(operator, descriptor):
+        # approve it with a click in the web interface. Not in the re-run of
+        # an approved call: *operator* then runs the re-run, and the request
+        # belongs to the caller who started the run.
+        from meho_backplane.operations.approval_queue import resume_requester_var
+
+        if resume_requester_var.get() is None and waits_only_for_token_call(operator, descriptor):
             base["waits_because"] = TOKEN_CALL_WAIT
         # The approval card says in one line why a credential call waits.
         if descriptor_credential_waits(descriptor):
@@ -3991,6 +3998,7 @@ async def _handle_needs_approval(
         IdempotencyKeyConflictError,
         create_pending_request,
         record_approval_step_event,
+        resume_requester_var,
         rights_change_note,
     )
 
@@ -4115,6 +4123,10 @@ async def _handle_needs_approval(
                 preview_hash=preview_hash,
                 idempotency_key=idempotency_key,
                 reveal_secret=reveal_secret,
+                # A child call that waits while an approved run goes on belongs
+                # to the caller who started the run, like a step of the step
+                # gate. ``None`` outside such a run.
+                requester=resume_requester_var.get(),
                 category=descriptor.policy_category,
                 wait_reason=wait_reason,
                 install_category=descriptor.policy_install_category,
@@ -4333,6 +4345,8 @@ async def dispatch(
             if is_draining() and not _approved:
                 _log.info("dispatch_refused_shutting_down", op_id=op_id, operator_sub=operator.sub)
                 return shutting_down_result(op_id)
+            caller_payload: dict[str, Any] = {}
+            apply_caller_block(caller_payload, operator)
             with agent_no_grant_log_scope(new=True):
                 async with track_operation(
                     op_id=op_id,
@@ -4340,6 +4354,8 @@ async def dispatch(
                     operator_sub=operator.sub,
                     tenant_id=operator.tenant_id,
                     approved_run=_approved,
+                    caller=caller_columns(operator),
+                    caller_payload=caller_payload,
                 ):
                     return await _dispatch_now(
                         operator=operator,
@@ -4516,6 +4532,24 @@ async def _dispatch_now(
         secret_read = secret_read or op_class == "credential_read"
         makes_new_secret = op_class == "credential_mint"
     params_error = _params_error(descriptor, op_id, params, started)
+    if params_error is not None and _approved:
+        # A run that a person approved has an audit row, also when its
+        # params are refused now. A new call is refused with no row and
+        # nothing stored. The row records the approval as its decision.
+        decision_token = policy_decision_var.set(PermissionVerdict.NEEDS_APPROVAL.value)
+        try:
+            return await _audit_error_and_return(
+                params_error,
+                audit_id=uuid.uuid4(),
+                operator=operator,
+                descriptor=descriptor,
+                target=target,
+                params=params,
+                params_hash=params_hash,
+                duration_ms=params_error.duration_ms,
+            )
+        finally:
+            policy_decision_var.reset(decision_token)
     if params_error is not None:
         return params_error
 
@@ -4695,7 +4729,13 @@ async def _dispatch_now(
                     )
                 elif (
                     descriptor.safety_level != "destructive"
-                    and not await step_keeps_own_approval(descriptor, operator)
+                    and not await step_keeps_own_approval(
+                        descriptor,
+                        operator,
+                        target=target,
+                        connector_id=connector_id,
+                        params=params,
+                    )
                     and not descriptor_credential_waits(descriptor)
                 ):
                     _log.info("composite_child_covered_by_approved_run", op_id=op_id)
@@ -4725,7 +4765,15 @@ async def _dispatch_now(
                 verdict is PermissionVerdict.AUTO_EXECUTE
                 and composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL
                 and not child_read_sent_again(op_id)
-                and (step_wait := await step_wait_reason_after_approval([descriptor], operator))
+                and (
+                    step_wait := await step_wait_reason_after_approval(
+                        [descriptor],
+                        operator,
+                        target=target,
+                        connector_id=connector_id,
+                        params=params,
+                    )
+                )
             ):
                 _log.info("composite_child_keeps_own_approval_after_approval", op_id=op_id)
                 verdict, gate_reason = PermissionVerdict.NEEDS_APPROVAL, step_wait
@@ -4743,7 +4791,12 @@ async def _dispatch_now(
                 )
                 if step_refusal is not None:
                     verdict, gate_reason = PermissionVerdict.DENY, step_refusal
-            policy_decision_var.set(verdict.value)
+            # The audit table takes only the three known verdicts. An unknown
+            # one is refused below, so its row says ``deny``.
+            known_verdict = isinstance(verdict, PermissionVerdict)
+            policy_decision_var.set(
+                verdict.value if known_verdict else PermissionVerdict.DENY.value
+            )
             # With CUSTOM_POLICY on, the rule that decided this verdict.
             policy_rule_var.set(row_rule(kept_rule, verdict))
             if verdict is PermissionVerdict.AUTO_EXECUTE and gate_reason == CONSOLE_RUN_REASON:

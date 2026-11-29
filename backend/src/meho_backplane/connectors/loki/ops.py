@@ -68,6 +68,12 @@ class LokiOp:
     safety_level: Literal["safe", "caution", "dangerous", "destructive"]
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 #: Curated ``when_to_use`` blurbs per group. ``register_typed_operation``
@@ -197,6 +203,12 @@ _QUERY = LokiOp(
     tags=("read-only", "loki", "logql", "logs"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call for an instant LogQL evaluation at one point in time — a "
@@ -267,6 +279,12 @@ _QUERY_RANGE = LokiOp(
     tags=("read-only", "loki", "logql", "logs"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "The default log-triage op: fetch logs or a metric series across a "
@@ -338,6 +356,12 @@ _LABELS = LokiOp(
     tags=("read-only", "loki", "labels"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call first when building a LogQL selector and you don't yet know "
@@ -398,6 +422,12 @@ _LABEL_VALUES = LokiOp(
     tags=("read-only", "loki", "labels"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call after loki.labels to list the concrete values of a label, so "
@@ -463,6 +493,12 @@ _SERIES = LokiOp(
     tags=("read-only", "loki", "series"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to resolve which concrete streams a selector matches — useful "
@@ -524,6 +560,12 @@ _GET = LokiOp(
     tags=("read-only", "loki", "passthrough"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Use only when a needed read endpoint has no curated op. Prefer the "

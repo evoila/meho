@@ -336,18 +336,64 @@ column. A row with the scope "whole install" holds for every tenant and
 shows the install's values; a tenant's own rules can make the operation
 stricter for that tenant. The page says so.
 
-## What a call does: `hard_to_undo` and `changes_rights`
+## What a call does: `hard_to_undo`, `changes_rights`, `effect`, `deletes` and four yes/no facts
 
-These two facts come from the operation's own definition in code, not from
+These facts come from the operation's own definition in code, not from
 a policy. A typed or multi-step operation sets them when it registers
 (`register_typed_operation` and `register_composite_operation` in
 `operations/typed_register.py`). A connector package sets them through the
-connector kit (kit 1.7 or higher).
+connector kit (`hard_to_undo` and `changes_rights` from kit 1.7, `effect`
+and `deletes` from kit 1.9, `cannot_be_undone`, `runs_caller_code`,
+`turns_off_safeguard` and `interrupts_service` from kit 1.10).
 
 | Field | Values | Means |
 |---|---|---|
 | `hard_to_undo` | `deletes`, `stops`, `overwrites`, or none (the default) | A call can delete, stop or overwrite something, and no later call of the same connector brings it back. |
 | `changes_rights` | yes or no (the default) | A call that changes who or what may reach or use something in the target system: a login, a group or role, an access list, a firewall rule. |
+| `effect` | `read`, `change`, or not declared (the default) | `read` means that with any parameters the call changes nothing in the target system and nothing in MEHO's stores. MEHO's own record of the call (audit row, stored result, cache) does not count. Anything else is `change`. |
+| `deletes` | yes, no, or not declared (the default) | The call removes an object, an entry or a membership, in the target system or in a MEHO store. |
+| `cannot_be_undone` | yes, no, or not declared (the default) | After the call, no later call of the same connector brings the old state back with nothing lost: an overwrite that keeps no copy, a wipe, a delete that loses data. A delete that takes the objects under it with it counts here when they cannot come back. |
+| `runs_caller_code` | yes, no, or not declared (the default) | A parameter is code, a command or a query that the target runs as given: a shell command, a script, SQL, a query language. A host or web address is not code (that is "address from the caller"). |
+| `turns_off_safeguard` | yes, no, or not declared (the default) | The call can turn off a protection: logging, audit, a backup, a lock, a password rule. Who may reach what is not a safeguard here (that is "changes rights"). |
+| `interrupts_service` | yes, no, or not declared (the default) | The call stops, restarts or moves running work, and a later call of the same connector brings it back. If nothing brings it back, it is "cannot be undone". |
+
+An attribute never depends on a parameter of a call. When any parameter
+value can cause it, the operation has it.
+
+A delete answers `cannot_be_undone` with yes or no. A delete without the
+answer is left out at registration.
+
+`hard_to_undo` gives a first answer only: `deletes` means `deletes=True`
+and `cannot_be_undone=True`; `overwrites` means `cannot_be_undone=True`;
+`stops` gives no first answer. The coder checks each.
+
+`effect`, `deletes` and the four yes/no facts are optional, and no
+operation declares them yet.
+
+- Registration refuses any `cannot_be_undone`, `runs_caller_code`,
+  `turns_off_safeguard` or `interrupts_service` value other than yes, no
+  or not declared. The error names the operation and the field, and the
+  start stops.
+- The four are stored on the operation's row, in four nullable columns of
+  `endpoint_descriptor` with the same names (migration `0194`). NULL means
+  "not declared". Each start writes them from the code again, and an
+  imported operation writes them as NULL, the same way as `effect` and
+  `deletes`.
+
+- Registration refuses any `effect` word other than `read` and `change`.
+  The error names the operation, and the start stops.
+- Both are stored on the operation's row: `endpoint_descriptor.effect` (a
+  CHECK allows only the two words) and `endpoint_descriptor.deletes`
+  (migration `0193`). NULL means "not declared". Each start writes the
+  values from the code again. Operations from an imported API spec write
+  both as NULL.
+- No rule of MEHO reads `effect`, `deletes` or the four yes/no facts. No
+  call waits, runs or is refused because of them, and no risk level
+  changes.
+- The approval table (`backend/tests/snapshots/approval_table.json`) shows
+  them on every row, next to `credential`, `changes_rights`,
+  `caller_address` and `hard_to_undo`, so a pull request diff shows each
+  change of a declared fact.
 
 The mark means the same thing in every built-in connector. Three rules say
 when a write gets `hard_to_undo: overwrites`:
@@ -380,14 +426,18 @@ rule. This holds at every risk level above `safe`, also `destructive`. A
 create of a group or role counts, also when the new group is still empty.
 A create, enable or disable of a login counts too.
 
-- MEHO leaves an operation whose mark does not fit its risk level out at
-  registration, and the log line names it. Every other operation
+- MEHO leaves an operation out at registration when a mark in its code is
+  not allowed: a mark that does not fit its risk level, or a delete with no
+  `cannot_be_undone` answer. The log line names it. Every other operation
   registers, and the start goes on. The first such mark is
   `hard_to_undo` on a `safe` operation.
 - MEHO leaves an operation that sets `changes_rights` at the risk level
   `safe` out at registration, and the log line names it. Every other
   operation registers. This holds for a typed and for a multi-step
   operation, with the switch `CUSTOM_POLICY` off and on.
+- MEHO leaves an operation with `deletes=True` and no `cannot_be_undone`
+  answer out at registration. The log line names the operation and says
+  "a delete must answer cannot_be_undone with True or False".
 - The checks are in `_MARK_FIT_CHECKS` in `operations/typed_register.py`;
   a new check is one more entry there.
 - For a left-out operation, no row is written or deleted. A row that an
@@ -469,6 +519,54 @@ A create, enable or disable of a login counts too.
     on or off.
   - `tests/test_delivery_call_delete_sign.py` sends each call through
     `call_operation` and `preview_operation`, with the switch on and off.
+
+## The rule table (decisions do not use it)
+
+`operations/attribute_rules.py` turns the nine attributes of an operation
+into the lowest risk level it may have. Nothing in MEHO calls it in a
+decision yet, so no answer and no risk level changes.
+
+- `lowest_level(facts)` is one pure function. It reads only the facts it
+  gets: no database, no setting, no switch, no op id, no name, no HTTP verb.
+  It returns the level and the name of the rule that decided.
+- Every rule that fits counts. The highest level wins. On a tie, the first
+  rule in table order names the result.
+- `facts_of(descriptor)` reads the nine attributes of a stored operation:
+  the columns, the address mark on the parameter schema, and the credential
+  class. An empty column of the six newer attributes (`effect`, `deletes`,
+  `cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard`,
+  `interrupts_service`) stays "not declared". For these six it never
+  guesses from a name, a pattern or a verb. The three older attributes (the
+  credential kind, "changes rights" and "address from the caller") keep the
+  sources they have on main until #7337: the credential kind can be decided
+  by the op id (the op id lists and the `audit.` prefix), and an empty
+  "changes rights" counts as no. It does not read `hard_to_undo`.
+- The approval table reads its attribute columns through `facts_of`.
+
+| Rule | When it fits | Level |
+|---|---|---|
+| `read` | `effect` is `read` | `safe` |
+| `change` | `effect` is `change` | `caution` |
+| `effect_not_declared` | `effect` is not declared (counts as a change) | `caution` |
+| `credential` | any credential: `read`, `mint`, `write`, `use` | `dangerous` |
+| `changes_rights` | changes rights | `dangerous` |
+| `caller_address` | address from the caller | `dangerous` |
+| `runs_caller_code` | runs code the caller gives | `dangerous` |
+| `turns_off_safeguard` | turns off a safeguard | `dangerous` |
+| `interrupts_service` | interrupts service | `dangerous` |
+| `deletes` | deletes | `dangerous` |
+| `cannot_be_undone` | cannot be undone | `destructive` |
+
+A yes-or-no attribute that is not declared (`deletes`, `cannot_be_undone`,
+`runs_caller_code`, `turns_off_safeguard`, `interrupts_service`) counts as
+yes. Its rule then has the name with `_not_declared` at the end (for
+example `deletes_not_declared`), at the same level. In table order it comes
+right after its own rule.
+
+`backend/tests/test_attribute_rules.py::test_print_the_review_list` prints
+the review list: the built-in operations whose level today is below or
+above the table, and a count per rule of those not declared yet. Run it
+with `pytest -s` to see the list.
 
 ## Known limits
 

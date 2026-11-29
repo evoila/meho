@@ -1,0 +1,331 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""The rule table turns the nine attributes into the lowest risk level.
+
+Also checks that ``facts_of`` reads each attribute from its declared source,
+and prints the review list: every built-in operation whose level today is
+not what the table gives. No decision of MEHO uses the table yet.
+
+Print the review list, from ``backend/``::
+
+    uv run pytest -s -o tmp_path_retention_policy=failed \\
+        tests/test_attribute_rules.py::test_print_the_review_list
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.operations.attribute_rules import (
+    LEVELS,
+    RULES,
+    Decision,
+    OperationFacts,
+    facts_of,
+    lowest_level,
+)
+from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
+from meho_backplane.operations.typed_register import clear_typed_op_snapshot
+from meho_backplane.policy.store import connector_id_of
+from meho_backplane.settings import get_settings
+from tests.approval_table import register_all_descriptors
+
+
+@pytest.fixture(autouse=True)
+def _built_in_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    from tests.test_approval_table_snapshot import _use_built_in_settings
+
+    _use_built_in_settings(monkeypatch)
+    clear_typed_op_snapshot()
+    yield
+    clear_typed_op_snapshot()
+    get_settings.cache_clear()
+
+
+#: Every attribute declared, and every yes-or-no attribute declared as no.
+_ALL_NO = OperationFacts(
+    effect="read",
+    credential=None,
+    changes_rights=False,
+    caller_address=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
+    deletes=False,
+)
+
+#: For each rule: the smallest facts that fit only that rule (and the effect
+#: rule that every operation has), with the level the rule gives.
+_ONE_RULE: list[tuple[str, dict[str, Any], str]] = [
+    ("read", {}, "safe"),
+    ("change", {"effect": "change"}, "caution"),
+    ("effect_not_declared", {"effect": None}, "caution"),
+    ("credential", {"credential": "mint"}, "dangerous"),
+    ("changes_rights", {"changes_rights": True}, "dangerous"),
+    ("caller_address", {"caller_address": True}, "dangerous"),
+    ("runs_caller_code", {"runs_caller_code": True}, "dangerous"),
+    ("runs_caller_code_not_declared", {"runs_caller_code": None}, "dangerous"),
+    ("turns_off_safeguard", {"turns_off_safeguard": True}, "dangerous"),
+    ("turns_off_safeguard_not_declared", {"turns_off_safeguard": None}, "dangerous"),
+    ("interrupts_service", {"interrupts_service": True}, "dangerous"),
+    ("interrupts_service_not_declared", {"interrupts_service": None}, "dangerous"),
+    ("deletes", {"deletes": True}, "dangerous"),
+    ("deletes_not_declared", {"deletes": None}, "dangerous"),
+    ("cannot_be_undone", {"cannot_be_undone": True}, "destructive"),
+    ("cannot_be_undone_not_declared", {"cannot_be_undone": None}, "destructive"),
+]
+
+
+def test_every_rule_of_the_table_has_a_test() -> None:
+    assert [name for name, _, _ in _ONE_RULE] == [rule.name for rule in RULES]
+
+
+@pytest.mark.parametrize(("rule", "changes", "level"), _ONE_RULE, ids=[r[0] for r in _ONE_RULE])
+def test_one_rule_gives_its_level(rule: str, changes: dict[str, Any], level: str) -> None:
+    assert lowest_level(replace(_ALL_NO, **changes)) == Decision(level, rule)
+
+
+@pytest.mark.parametrize("credential", ["read", "mint", "write", "use"])
+def test_each_credential_kind_is_dangerous(credential: str) -> None:
+    facts = replace(_ALL_NO, credential=credential)
+    assert lowest_level(facts) == Decision("dangerous", "credential")
+
+
+def test_the_highest_rule_wins_and_a_tie_names_the_first_rule() -> None:
+    read_secret_at_address = replace(_ALL_NO, credential="read", caller_address=True)
+    assert lowest_level(read_secret_at_address) == Decision("dangerous", "credential")
+
+    lost_rights = replace(
+        _ALL_NO, effect="change", changes_rights=True, deletes=True, cannot_be_undone=True
+    )
+    assert lowest_level(lost_rights) == Decision("destructive", "cannot_be_undone")
+
+    delete_that_can_be_undone = replace(_ALL_NO, effect="change", deletes=True)
+    assert lowest_level(delete_that_can_be_undone) == Decision("dangerous", "deletes")
+
+
+def test_a_fact_that_is_not_declared_counts_as_yes() -> None:
+    assert lowest_level(replace(_ALL_NO, effect=None)) == Decision("caution", "effect_not_declared")
+    assert lowest_level(replace(_ALL_NO, effect="change", deletes=None)) == Decision(
+        "dangerous", "deletes_not_declared"
+    )
+    nothing_declared = OperationFacts(
+        effect=None,
+        credential=None,
+        changes_rights=False,
+        caller_address=False,
+        cannot_be_undone=None,
+        runs_caller_code=None,
+        turns_off_safeguard=None,
+        interrupts_service=None,
+        deletes=None,
+    )
+    assert lowest_level(nothing_declared) == Decision(
+        "destructive", "cannot_be_undone_not_declared"
+    )
+
+
+# --- facts_of: each attribute comes from its declared source ---------------------
+
+
+def _row(op_id: str = "facts-demo.widget.get", **columns: Any) -> EndpointDescriptor:
+    values: dict[str, Any] = {
+        "product": "facts-demo",
+        "version": "1.x",
+        "impl_id": "facts-demo",
+        "op_id": op_id,
+        "source_kind": "typed",
+        "safety_level": "safe",
+        "requires_approval": False,
+        "parameter_schema": {"type": "object", "properties": {}},
+        "tags": [],
+    }
+    values.update(columns)
+    return EndpointDescriptor(**values)
+
+
+async def _stored(row: EndpointDescriptor) -> EndpointDescriptor:
+    """Write *row* to the test database and read it back."""
+    async with get_sessionmaker()() as session:
+        session.add(row)
+        await session.commit()
+        stored = (
+            await session.execute(select(EndpointDescriptor).where(EndpointDescriptor.id == row.id))
+        ).scalar_one()
+        session.expunge_all()
+    return stored
+
+
+_ADDRESS_SCHEMA = {
+    "type": "object",
+    "properties": {"url": {"type": "string", CALLER_ADDRESS_MARKER: True}},
+}
+
+_FROM_ONE_SOURCE: list[tuple[str, dict[str, Any], str, object]] = [
+    ("effect", {"effect": "change"}, "effect", "change"),
+    ("deletes", {"deletes": True}, "deletes", True),
+    ("changes_rights", {"changes_rights": True}, "changes_rights", True),
+    ("caller_address", {"parameter_schema": _ADDRESS_SCHEMA}, "caller_address", True),
+    ("cannot_be_undone", {"cannot_be_undone": False}, "cannot_be_undone", False),
+    ("runs_caller_code", {"runs_caller_code": True}, "runs_caller_code", True),
+    ("turns_off_safeguard", {"turns_off_safeguard": True}, "turns_off_safeguard", True),
+    ("interrupts_service", {"interrupts_service": False}, "interrupts_service", False),
+    ("credential", {"op_class": "credential_mint"}, "credential", "mint"),
+]
+
+
+def test_each_attribute_has_a_source_test() -> None:
+    assert {field for _, _, field, _ in _FROM_ONE_SOURCE} == set(OperationFacts.__annotations__)
+
+
+@pytest.mark.parametrize(
+    ("name", "columns", "field", "expected"),
+    _FROM_ONE_SOURCE,
+    ids=[r[0] for r in _FROM_ONE_SOURCE],
+)
+@pytest.mark.asyncio
+async def test_facts_of_reads_each_attribute_from_its_stored_source(
+    name: str, columns: dict[str, Any], field: str, expected: object
+) -> None:
+    empty = facts_of(await _stored(_row(f"facts-demo.widget.empty-{name}")))
+    facts = facts_of(await _stored(_row(f"facts-demo.widget.{name}", **columns)))
+    assert getattr(facts, field) == expected
+    assert getattr(empty, field) != expected
+
+
+@pytest.mark.asyncio
+async def test_an_empty_row_declares_nothing() -> None:
+    facts = facts_of(await _stored(_row(changes_rights=None)))
+    assert facts == OperationFacts(
+        effect=None,
+        credential=None,
+        changes_rights=False,
+        caller_address=False,
+        cannot_be_undone=None,
+        runs_caller_code=None,
+        turns_off_safeguard=None,
+        interrupts_service=None,
+        deletes=None,
+    )
+
+
+def test_a_vault_list_reads_no_credential_and_a_vault_read_does() -> None:
+    assert facts_of(_row("vault.kv.list")).credential is None
+    assert facts_of(_row("vault.kv.read")).credential == "read"
+
+
+@pytest.mark.asyncio
+async def test_hard_to_undo_is_not_read_as_cannot_be_undone() -> None:
+    facts = facts_of(await _stored(_row(hard_to_undo="overwrites", cannot_be_undone=None)))
+    assert facts.cannot_be_undone is None
+
+
+def test_an_unknown_effect_is_refused_not_guessed() -> None:
+    with pytest.raises(ValueError, match="unknown effect 'write'"):
+        facts_of(_row(effect="write"))
+
+
+# --- The review list -------------------------------------------------------------
+
+_HEADER = "op id | connector id | level today | level by the table | rule"
+
+
+def review_list(descriptors: list[EndpointDescriptor]) -> str:
+    """The three parts: would go up, would come down, not declared yet."""
+    up: list[tuple[str, str, str, str, str]] = []
+    down: list[tuple[str, str, str, str, str]] = []
+    not_declared: Counter[str] = Counter()
+    for descriptor in descriptors:
+        if descriptor.tenant_id is not None:
+            continue
+        decision = lowest_level(facts_of(descriptor))
+        if decision.rule.endswith("_not_declared"):
+            not_declared[decision.rule] += 1
+            continue
+        today = LEVELS.index(descriptor.safety_level)
+        table = LEVELS.index(decision.level)
+        line = (
+            decision.rule,
+            descriptor.op_id,
+            connector_id_of(descriptor),
+            descriptor.safety_level,
+            decision.level,
+        )
+        if today < table:
+            up.append(line)
+        elif today > table:
+            down.append(line)
+
+    def part(title: str, lines: list[tuple[str, str, str, str, str]]) -> list[str]:
+        rows = [
+            f"{op_id} | {connector} | {today} | {level} | {rule}"
+            for rule, op_id, connector, today, level in sorted(lines)
+        ]
+        return [f"## {title} ({len(rows)})", _HEADER, *rows, ""]
+
+    counted = [f"{rule}: {count}" for rule, count in sorted(not_declared.items())]
+    return "\n".join(
+        [
+            *part("Would go up", up),
+            *part("Would come down", down),
+            f"## Not declared yet ({sum(not_declared.values())})",
+            *counted,
+        ]
+    )
+
+
+def test_the_review_list_sorts_by_rule_then_op_id_and_counts_not_declared() -> None:
+    declared = {
+        "effect": "change",
+        "changes_rights": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
+        "deletes": False,
+    }
+    rows = [
+        _row("demo.b", safety_level="safe", **{**declared, "deletes": True}),
+        _row("demo.a", safety_level="safe", **{**declared, "deletes": True}),
+        _row("demo.c", safety_level="safe", **{**declared, "changes_rights": True}),
+        _row("demo.d", safety_level="destructive", **declared),
+        _row("demo.e", safety_level="caution", **declared),
+        _row("demo.f"),
+        _row("demo.g", **{**declared, "deletes": None}),
+        _row("demo.h", tenant_id=uuid.uuid4(), **{**declared, "deletes": True}),
+    ]
+    text = review_list(rows)
+    assert text.splitlines() == [
+        "## Would go up (3)",
+        _HEADER,
+        "demo.c | facts-demo-1.x | safe | dangerous | changes_rights",
+        "demo.a | facts-demo-1.x | safe | dangerous | deletes",
+        "demo.b | facts-demo-1.x | safe | dangerous | deletes",
+        "",
+        "## Would come down (1)",
+        _HEADER,
+        "demo.d | facts-demo-1.x | destructive | caution | change",
+        "",
+        "## Not declared yet (2)",
+        "cannot_be_undone_not_declared: 1",
+        "deletes_not_declared: 1",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_print_the_review_list() -> None:
+    """Every built-in operation goes through the table. Only an error fails the test."""
+    descriptors = await register_all_descriptors()
+    assert descriptors
+    print("\n" + review_list(descriptors))

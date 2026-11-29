@@ -41,6 +41,7 @@ Fingerprint reads ``server_version`` / ``pg_is_in_recovery()`` /
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -119,6 +120,12 @@ def _classify_fingerprint_error(exc: Exception) -> FingerprintFailureReason:
     if isinstance(exc, OSError):
         return "tcp_unreachable"
     return "connect_failed"
+
+
+def _check_statement_text(sql: str) -> None:
+    """Run the first-keyword gate, then the admin function deny list."""
+    assert_read_only_sql(sql)
+    assert_no_admin_functions(sql)
 
 
 class PostgresConnector(Connector):
@@ -237,10 +244,13 @@ class PostgresConnector(Connector):
         (:func:`assert_not_superuser`, unless the target allows it). Then the
         statement runs on the server-enforced read-only session with its
         statement timeout.
+
+        The two text checks run in a worker thread: for a text near the
+        schema's ``maxLength`` they take a noticeable fraction of a second,
+        and the event loop keeps serving other calls meanwhile.
         """
         sql = params["sql"]
-        assert_read_only_sql(sql)
-        assert_no_admin_functions(sql)
+        await asyncio.to_thread(_check_statement_text, sql)
         max_rows = int(params.get("max_rows") or _DEFAULT_MAX_ROWS)
         async with self._connection(target, operator, database=params.get("database")) as conn:
             await assert_not_superuser(conn, target)
@@ -402,6 +412,12 @@ class PostgresConnector(Connector):
                 tags=list(op.tags),
                 safety_level=op.safety_level,
                 requires_approval=op.requires_approval,
+                effect=op.effect,
+                deletes=op.deletes,
+                cannot_be_undone=op.cannot_be_undone,
+                runs_caller_code=op.runs_caller_code,
+                turns_off_safeguard=op.turns_off_safeguard,
+                interrupts_service=op.interrupts_service,
                 llm_instructions=op.llm_instructions,
             )
         _log().info(

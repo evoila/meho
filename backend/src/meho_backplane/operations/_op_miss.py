@@ -12,8 +12,9 @@
   ``list_operation_groups`` / ``search_operations`` meta-tools use. The
   error names up to 5 close ids (``extras.did_you_mean``, #4136).
 * ``operation_left_out`` -- registration left the op out at this start,
-  because its mark does not fit its risk level, and the caller can see no
-  row of other code under the same key
+  because a mark in its code is not allowed (a mark that does not fit its
+  risk level, or a delete with no ``cannot_be_undone`` answer), and the
+  caller can see no row of other code under the same key
   (:mod:`meho_backplane.operations._left_out`). Also when no row is stored.
 * ``connector_package_not_installed`` -- the enabled op exists, but the
   connector package that wrote it is not installed (#5037).

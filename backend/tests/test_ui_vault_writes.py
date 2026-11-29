@@ -1187,6 +1187,33 @@ def test_vault_put_blank_mount_outside_tenant_folder_is_refused_before_dispatch(
     assert received == []
 
 
+def test_vault_put_blank_mount_inside_tenant_folder_is_dispatched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A blank mount inside the tenant folder is sent, checked as the default mount.
+
+    The mount is spaces only: an empty field takes the form default, so only
+    spaces reach the page's own default-mount rule.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_vault_descriptor()
+    _register_vault(_make_stub())
+    received = _patch_call_operation(monkeypatch, _awaiting_envelope("vault.kv.put"))
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+    )
+    with mock:
+        response = client.post(
+            "/ui/vault/put",
+            headers=_csrf_headers(csrf),
+            data={"mount": "  ", "path": _tenant_path(_TENANT_A, "app"), "data": '{"k": "v"}'},
+        )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="tenant_scope"' not in response.text
+    assert len(received) == 1
+    assert "mount" not in received[0]["params"]
+
+
 @pytest.mark.parametrize(
     ("from_ref", "to_ref"),
     [(_OTHER_REF, _TO_REF), (_FROM_REF, _OTHER_REF)],

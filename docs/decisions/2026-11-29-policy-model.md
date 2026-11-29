@@ -131,7 +131,7 @@ Two things decide a call: the risk level of the operation and who calls. Every i
 | `dangerous` | set by the admin; default: waits for a person | set by the admin; default: waits for a person | set by the admin; default: waits for a person |
 | `destructive` | waits | waits (fixed rule) | waits (fixed rule) |
 
-- The knowledge-write rule of decision 10 comes before the grid. For every other call, the grid decides.
+- The knowledge-write rule of decision 10 comes before the grid. For every other call, the grid decides. A standing grant or a run approval can then cover a waiting call (decision 4).
 - What is `safe`, every caller may run. This includes agents.
 - Custom policy becomes the standard way of working. It ships with no switch.
 - Refusals come from the role, not from this grid. For example, a Reader may not run a change.
@@ -194,7 +194,7 @@ Role rules say who may decide: only an Admin for a change of rights inside MEHO,
 - The approval covers exactly the steps the person was shown. Nothing more.
 - Every way a call comes in goes through one decision and gets the same answer: a single call, a step of a multi-step run, a child call, a preview, and a run after approval.
 - The wait before a secret value is shown follows from the level alone.
-- As in release 0.49, MEHO checks the caller's rights again when the call resumes. An approval covers the call. It does not give back a right that the caller lost.
+- As in release 0.49, MEHO checks the rights again when the login that asked runs the call itself, and when an agent asked. An approval covers the call. In these two cases, it does not give back a right that the login lost.
 - Separate checks for a step and for a child call go away.
 
 ### 6. What an admin can change

@@ -6619,10 +6619,19 @@ repository, no operation made from an API file at run time.
   can cover it"; moves from `credential_read`, `credential_write`,
   `credential_mint` or `credential_use` to another class; or is removed. A new row passes, and
   so does a change to more approval or a higher level.
+- **A caller that runs more (`runs_more`).** A row may hold `answer`: each
+  caller column (`person`, `personal_agent`, `service_agent`) with `run`,
+  `wait` or `refuse`, and `rule`: each caller column with the id of the rule
+  that gave the answer. A caller column whose answer goes from `wait` or
+  `refuse` to `run` fails. A base row with no `answer` key does not count. The
+  snapshot has no `answer` key yet, so today nothing is found.
 - **List a wanted change.** Add one entry for each change, with a one-line
   reason, to `backend/tests/snapshots/approval_table_approved.yaml`:
   `op_id`, `connector_id`, `change` (`lowered_level`, `lost_approval`,
-  `lost_never`, `left_credential` or `removed`) and `reason`. Only entries
+  `lost_never`, `left_credential` or `removed`) and `reason`. A `runs_more`
+  entry has `change: runs_more`, `rule` (the rule id) and `reason`, and no
+  `op_id`: one entry approves every `runs_more` change whose head row names
+  that rule for that caller column. Only entries
   that the pull request adds count. An entry that matches no change is
   stale and fails the job. An entry already on the base branch approves
   nothing and never fails. Write each value on one line: plain text, or

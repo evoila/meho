@@ -206,12 +206,13 @@ def _op(
     safety_level: Literal["safe", "caution"] = "safe",
     *,
     effect: Literal["read", "change"],
+    deletes: bool,
+    cannot_be_undone: bool,
+    runs_caller_code: bool,
+    turns_off_safeguard: bool,
+    interrupts_service: bool,
 ) -> AzureTypedOp:
-    """One operation of this family, in group ``arc``. Only ``safe`` needs no approval.
-
-    No operation of this family deletes, overwrites, runs the caller's code, turns
-    off a safeguard or stops running work; only ``effect`` differs.
-    """
+    """One operation of this family, in group ``arc``. Only ``safe`` needs no approval."""
     return AzureTypedOp(
         op_id=op_id,
         handler_attr=op_id.removeprefix("azure.").replace(".", "_"),
@@ -224,11 +225,11 @@ def _op(
         safety_level=safety_level,
         requires_approval=safety_level != "safe",
         effect=effect,
-        deletes=False,
-        cannot_be_undone=False,
-        runs_caller_code=False,
-        turns_off_safeguard=False,
-        interrupts_service=False,
+        deletes=deletes,
+        cannot_be_undone=cannot_be_undone,
+        runs_caller_code=runs_caller_code,
+        turns_off_safeguard=turns_off_safeguard,
+        interrupts_service=interrupts_service,
         llm_instructions=guidance,
     )
 
@@ -246,6 +247,11 @@ OPS: tuple[AzureTypedOp, ...] = (
         (*_READ_TAGS, "arc", "hybrid", "machine"),
         _MACHINE_LIST,
         effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _op(
         "azure.arc.machine.show",
@@ -258,6 +264,11 @@ OPS: tuple[AzureTypedOp, ...] = (
         (*_READ_TAGS, "arc", "hybrid", "machine"),
         _MACHINE_SHOW,
         effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _op(
         "azure.patching.assessment.list",
@@ -270,6 +281,11 @@ OPS: tuple[AzureTypedOp, ...] = (
         (*_READ_TAGS, "patching", "update-manager", "resource-graph"),
         _ASSESSMENT_LIST,
         effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _op(
         "azure.patching.installation.list",
@@ -282,6 +298,11 @@ OPS: tuple[AzureTypedOp, ...] = (
         (*_READ_TAGS, "patching", "update-manager", "resource-graph"),
         _INSTALLATION_LIST,
         effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _op(
         "azure.patching.assessment.start",
@@ -295,6 +316,11 @@ OPS: tuple[AzureTypedOp, ...] = (
         _ASSESSMENT_START,
         safety_level="caution",
         effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )
 

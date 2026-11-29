@@ -267,6 +267,37 @@ async def test_a_known_tag_on_the_wrong_kind_of_value_names_the_tag(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("merges", "line"),
+    [
+        ("<<: {risk_levels: []}\n<<: {!!null risk_levels: []}", 2),
+        ("<<: {risk_levels: []}\n<<: {!!str risk_levels: []}", 3),
+        ("<<: {risk_levels: []}\n<<: {'risk_levels': []}", 3),
+    ],
+    ids=["null-key-on-line-3", "str-key-on-line-3", "quoted-key-on-line-3"],
+)
+async def test_only_a_text_key_brings_in_risk_levels_through_a_merge(
+    client: TestClient, embedding: AsyncMock, switch: str, merges: str, line: int
+) -> None:
+    await h.setup_ops(embedding)
+    content = f"policy: v1\n{merges}\n"
+    if switch == "on":
+        expected = (
+            f"Line {line}: `risk_levels` comes in through a merge key (`<<`). "
+            f"{RISK_LEVELS_NOT_IN_THIS_VERSION}"
+        )
+    else:
+        expected = not_read_mistake("risk_levels")
+    answers = _ask(client, content)
+    assert [a.status_code for a in answers] == [200, 200, 422], answers[-1].text
+    for answer in answers:
+        mistakes = answer.json()["mistakes"]
+        assert expected in mistakes, answer.text
+        assert [m for m in mistakes if "merge key" in m] == ([expected] if switch == "on" else [])
+    assert await _stored() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("value", "line"),
     [("!!map\n  <<: 5", 3), ("!!map\n  ? [a]\n  : b", 3)],
     ids=["bad-merge-inside", "list-key-inside"],

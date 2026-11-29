@@ -186,14 +186,15 @@ def _brings_in_part(node: yaml.Node) -> bool:
     """*node*, a merge value, holds ``risk_levels``: a mapping with the key, or a list with one.
 
     Read from the nodes only, so a tag on the mapping (``!!bool {...}``),
-    which PyYAML drops when it merges, never fails the check.
+    which PyYAML drops when it merges, never fails the check. Only a key
+    YAML reads as the text ``risk_levels`` counts; ``!!null risk_levels`` does not.
     """
     if isinstance(node, yaml.SequenceNode):
         return any(_brings_in_part(item) for item in node.value)
     if not isinstance(node, yaml.MappingNode):
         return False
     return any(
-        (isinstance(key_node, yaml.ScalarNode) and key_node.value == RISK_LEVELS_KEY)
+        (key_node.tag == _STR_TAG and key_node.value == RISK_LEVELS_KEY)
         or (key_node.tag == _MERGE_TAG and _brings_in_part(value_node))
         for key_node, value_node in node.value
     )

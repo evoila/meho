@@ -1394,6 +1394,12 @@ FILTER_RULE_OPS: tuple[PfSenseOp, ...] = (
         requires_approval=True,
         changes_rights=True,
         llm_instructions=_RULE_ADD_LLM_INSTRUCTIONS,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id=_DELETE_OP_ID,
@@ -1421,6 +1427,12 @@ FILTER_RULE_OPS: tuple[PfSenseOp, ...] = (
         hard_to_undo="deletes",
         changes_rights=True,
         llm_instructions=_RULE_DELETE_LLM_INSTRUCTIONS,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )
 

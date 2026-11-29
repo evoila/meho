@@ -1440,6 +1440,12 @@ _FILE_WRITE_OP = LinuxOp(
             "is true when validate failed and the original was restored."
         ),
     },
+    effect="change",
+    deletes=False,
+    cannot_be_undone=True,
+    runs_caller_code=True,
+    turns_off_safeguard=True,
+    interrupts_service=False,
 )
 
 
@@ -1507,6 +1513,12 @@ _SERVICE_CONTROL_OP = LinuxOp(
         },
         "output_shape": "{unit, action, daemon_reload, ok}; ok is the systemctl exit verdict.",
     },
+    effect="change",
+    deletes=False,
+    cannot_be_undone=True,
+    runs_caller_code=False,
+    turns_off_safeguard=True,
+    interrupts_service=True,
 )
 
 
@@ -1677,6 +1689,12 @@ _SCRIPT_RUN_OP = LinuxOp(
         # inline when stdout spills (#3549).
         "result_scalars": {"keys": ["exit_code", "stderr", "interpreter", "used_sudo"]},
     },
+    effect="change",
+    deletes=True,
+    cannot_be_undone=True,
+    runs_caller_code=True,
+    turns_off_safeguard=True,
+    interrupts_service=True,
 )
 
 
@@ -1742,6 +1760,12 @@ _SYSCTL_WRITE_OP = LinuxOp(
             "/etc/sysctl.d file written."
         ),
     },
+    effect="change",
+    deletes=False,
+    cannot_be_undone=True,
+    runs_caller_code=False,
+    turns_off_safeguard=True,
+    interrupts_service=True,
 )
 
 
@@ -1830,6 +1854,12 @@ _FIREWALL_LOAD_OP = LinuxOp(
             "With the timer also rollback_id and rollback_due_at (UTC)."
         ),
     },
+    effect="change",
+    deletes=False,
+    cannot_be_undone=True,
+    runs_caller_code=True,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 

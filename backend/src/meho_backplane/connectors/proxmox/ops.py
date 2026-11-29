@@ -200,6 +200,14 @@ class ProxmoxOp:
     #: stop or overwrite something, and whether it gives or takes rights.
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
     changes_rights: bool = False
+    #: What a call does (``register_typed_operation``). None means "not
+    #: declared"; every op of this package declares all six.
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -304,6 +312,12 @@ PROXMOX_READ_OPS: tuple[ProxmoxOp, ...] = (
                 "nodes: [{node, status}, ...]}."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     ProxmoxOp(
         op_id="proxmox.api.get",
@@ -350,6 +364,12 @@ PROXMOX_READ_OPS: tuple[ProxmoxOp, ...] = (
                 "returns {reachable, status_code}."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     ProxmoxOp(
         op_id="proxmox.task.status",
@@ -412,5 +432,11 @@ PROXMOX_READ_OPS: tuple[ProxmoxOp, ...] = (
                 "timed_out}. exitstatus=='OK' means success."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

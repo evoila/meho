@@ -504,6 +504,12 @@ USER_WRITE_OPS: tuple[PfSenseOp, ...] = (
         requires_approval=True,
         changes_rights=True,
         llm_instructions=_llm_instructions(True),
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id="pfsense.user.enable",
@@ -518,6 +524,12 @@ USER_WRITE_OPS: tuple[PfSenseOp, ...] = (
         requires_approval=True,
         changes_rights=True,
         llm_instructions=_llm_instructions(False),
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )
 

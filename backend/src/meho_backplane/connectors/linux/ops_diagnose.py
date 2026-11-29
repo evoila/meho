@@ -406,6 +406,12 @@ _TOOL_WHICH_OP = LinuxOp(
         ),
         "next_step": "For the login user and sudo, call linux.identity.show.",
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 _IDENTITY_SHOW_OP = LinuxOp(
@@ -470,6 +476,12 @@ _IDENTITY_SHOW_OP = LinuxOp(
             "password; this answer does not tell you whether it has one."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 _HTTP_HEAD_OP = LinuxOp(
@@ -539,6 +551,12 @@ _HTTP_HEAD_OP = LinuxOp(
             "name lookup is the cause."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 

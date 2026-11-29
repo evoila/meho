@@ -77,6 +77,13 @@ class Rke2Op:
     #: stop or overwrite something, and whether it gives or takes rights.
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
     changes_rights: bool = False
+    #: What a call does (``register_typed_operation``). None means "not declared".
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 #: The identity canary. ``rke2.about`` wraps :meth:`fingerprint`.
@@ -114,6 +121,12 @@ _RKE2_ABOUT_OP = Rke2Op(
     tags=("read-only", "identity", "rke2"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator wants to identify the RKE2 node "

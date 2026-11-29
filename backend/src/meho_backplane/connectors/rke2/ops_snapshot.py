@@ -534,6 +534,12 @@ _RKE2_ETCD_SNAPSHOT_SAVE_OP = Rke2Op(
     tags=("etcd", "snapshot", "maintenance", "rke2"),
     safety_level="caution",
     requires_approval=True,
+    effect="change",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to capture an on-demand managed-etcd snapshot on an RKE2 "
@@ -611,6 +617,12 @@ _RKE2_ETCD_SNAPSHOT_LIST_OP = Rke2Op(
     tags=("read-only", "etcd", "snapshot", "rke2"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to inventory the managed-etcd snapshots on an RKE2 server "

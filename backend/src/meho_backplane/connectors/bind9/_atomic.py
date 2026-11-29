@@ -471,16 +471,6 @@ PYEOF
             && [ "$BIND_ROOT" != "/" ]; then
             find "$BIND_ROOT" -type f -exec touch {{}} + > /dev/null 2>&1 || true
         fi
-        # A single-file write: put the file back from its own copy, so a
-        # zone file outside $BIND_ROOT is restored too. A file that did
-        # not exist before the write is removed.
-        if [ -n "${{FILE_COPY:-}}" ] && [ -f "$FILE_COPY" ]; then
-            cat -- "$FILE_COPY" > "$AUDIT_SLICE_PATH" 2>/dev/null || true
-            chown --reference="$FILE_COPY" -- "$AUDIT_SLICE_PATH" > /dev/null 2>&1 || true
-            chmod --reference="$FILE_COPY" -- "$AUDIT_SLICE_PATH" > /dev/null 2>&1 || true
-        elif [ -n "${{FILE_WAS_NEW:-}}" ]; then
-            rm -f -- "$AUDIT_SLICE_PATH" > /dev/null 2>&1 || true
-        fi
 
         # Force named to re-read the restored zonefile regardless
         # of its SOA serial. A plain ``rndc reload`` is a no-op
@@ -660,19 +650,6 @@ fi
 mkdir -p "$(dirname "$SNAPSHOT_PATH")"
 ROOT_NO_SLASH="${{BIND_ROOT#/}}"
 tar -czf "$SNAPSHOT_PATH" -C / "$ROOT_NO_SLASH" >/dev/null
-# A single-file write also keeps a copy of its file (mode, owner and
-# times too), because the file of a record write can be outside
-# $BIND_ROOT and so outside the snapshot.
-FILE_COPY=""
-FILE_WAS_NEW=""
-if [ -z "${{BIND9_STAGED_TAR_B64:-}}" ]; then
-    if [ -e "$AUDIT_SLICE_PATH" ]; then
-        FILE_COPY=$(mktemp "$SNAPSHOT_PATH.file.XXXXXX")
-        cp -p -- "$AUDIT_SLICE_PATH" "$FILE_COPY"
-    else
-        FILE_WAS_NEW=1
-    fi
-fi
 
 # Step 2: capture state_before. Emitted to stdout with a sentinel so
 # the Python side can split out the slice content from the rest of the
@@ -814,7 +791,6 @@ printf '\n'
 echo "===STATE_AFTER_END==="
 
 rm -f "$SNAPSHOT_PATH" || true
-[ -z "$FILE_COPY" ] || rm -f -- "$FILE_COPY" || true
 echo "===SUCCESS==="
 """
 

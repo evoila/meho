@@ -328,10 +328,7 @@ pipeline inside one `_remote_bash_with_sudo` invocation:
 1. **Snapshot.** `tar -czf` the bind config root to a per-call
    `/tmp/meho-bind9-snapshot-<token>.tar.gz`. Captures every file
    under the bind root, not just the affected zonefile -- callbacks
-   may transitively edit `named.conf.local` or fragment files. A
-   single-file write also keeps a copy of its file (`cp -p`), and the
-   rollback writes that copy back, so a zone file outside the bind
-   root is restored too. A file that did not exist is removed.
+   may transitively edit `named.conf.local` or fragment files.
 2. **Capture state_before.** `cat` the caller-supplied audit-slice
    path with sentinel framing so the Python side can split the
    slice content out of the script's progress output.
@@ -782,9 +779,8 @@ Tests: `tests/test_connectors_dns_topology.py`.
   `chown` rolling back, the real-path step of a config write (a file or
   its folder outside the bind root, or a folder at a file's place, is
   refused), the mode and owner set back on exactly the named file, new
-  folders with mode 750 and `root:bind`, a failed write through a
-  symlinked bind root restoring the old bytes, and a failed record write
-  restoring a zone file outside the bind root.
+  folders with mode 750 and `root:bind`, and a failed write through a
+  symlinked bind root restoring the old bytes.
 - `backend/tests/test_connectors_bind9_atomic.py` -- T3 unit suite.
   Covers (1) the longest-suffix `resolve_zone_for_fqdn` resolver
   including label-boundary, root-zone-excluded, ambiguous, and

@@ -22,8 +22,7 @@ They cover:
 * a bind root that is a symlink is saved and restored by a failed write;
 * the mode and owner go back on exactly the file whose name was read,
   also when the name ends in a space or a tab;
-* a new folder of an archive write gets mode 750 and ``root:bind``;
-* a failed record write puts back a zone file outside the bind root.
+* a new folder of an archive write gets mode 750 and ``root:bind``.
 """
 
 from __future__ import annotations
@@ -522,53 +521,3 @@ def test_new_folders_of_an_archive_write_let_the_bind_group_in(tmp_path: Path) -
     assert f"-- root:bind {views}" in lines
     assert f"-- root:bind {sub}" in lines
     assert f"-- root:bind {sub / 'a.conf'}" not in lines  # set on the staged copy
-
-
-# ---------------------------------------------------------------------------
-# A failed record write puts back a zone file outside the bind root
-# ---------------------------------------------------------------------------
-
-
-def test_failed_chown_restores_a_zone_file_outside_the_bind_root(tmp_path: Path) -> None:
-    bind_root, _log, env = _sandbox(tmp_path, chown_rc=1)
-    zones = tmp_path / "zones"
-    zones.mkdir()
-    zone = zones / "db.example.test"
-    original = b"$ORIGIN example.test.\n@ IN SOA ns. admin. 1 1 1 1 1\n"
-    zone.write_bytes(original)
-    zone.chmod(0o644)
-    out = _run(tmp_path, bind_root, env, audit_slice=zone, staged_bytes=b"new zone\n")
-    assert out.get("FAILED_STEP") == "stage", out
-    assert zone.read_bytes() == original
-    assert _mode(zone) == 0o644
-
-
-def test_failed_check_restores_a_zone_file_outside_the_bind_root(tmp_path: Path) -> None:
-    bind_root, _log, env = _sandbox(tmp_path)
-    zones = tmp_path / "zones"
-    zones.mkdir()
-    zone = zones / "db.example.test"
-    original = b"old zone\n"
-    zone.write_bytes(original)
-    out = _run(
-        tmp_path,
-        bind_root,
-        env,
-        audit_slice=zone,
-        staged_bytes=b"new zone\n",
-        validate_command="false",
-    )
-    assert out.get("FAILED_STEP") == "checkconf", out
-    assert zone.read_bytes() == original
-
-
-def test_failed_write_of_a_new_zone_file_outside_the_bind_root_removes_it(
-    tmp_path: Path,
-) -> None:
-    bind_root, _log, env = _sandbox(tmp_path, chown_rc=1)
-    zones = tmp_path / "zones"
-    zones.mkdir()
-    zone = zones / "db.new.test"
-    out = _run(tmp_path, bind_root, env, audit_slice=zone, staged_bytes=b"new zone\n")
-    assert out.get("FAILED_STEP") == "stage", out
-    assert not zone.exists()

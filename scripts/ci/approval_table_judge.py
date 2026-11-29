@@ -77,7 +77,7 @@ def answers(row: dict) -> dict:
     if not isinstance(answer, dict):
         sys.exit(f"answer is not a map for {row['op_id']} ({row['connector_id']}): {answer!r}")
     for caller, word in answer.items():
-        if word not in ANSWERS:
+        if not isinstance(word, str) or word not in ANSWERS:
             sys.exit(
                 f"unknown answer {word!r} for {caller} of {row['op_id']} ({row['connector_id']})"
             )

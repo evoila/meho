@@ -414,7 +414,7 @@ def test_a_lost_answer_passes_with_an_entry(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("side", ["base", "head"])
-@pytest.mark.parametrize("word", ["allow", "RUN", "", None, 1])
+@pytest.mark.parametrize("word", ["allow", "RUN", "", None, 1, ["run"], {"run": "run"}])
 def test_an_unknown_answer_word_is_refused(tmp_path: Path, side: str, word: Any) -> None:
     odd = _answers()
     odd["answer"]["personal_agent"] = word

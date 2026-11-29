@@ -28,7 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
+from meho_backplane.connectors._shared.vcf_auth import AUTH_REASON_MISSING_RIGHT, ConnectorAuthError
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor
@@ -154,6 +154,17 @@ class _HookLoginRefusedConnector(_HookConnector):
         status_code=401,
         cause="session_establish_401",
         target_name="lab-target",
+    )
+
+
+class _HookLoginMissingRightConnector(_HookConnector):
+    impl_id = "vcfops-rest-hook-missing-right"
+    login_error: ClassVar[ConnectorAuthError | None] = ConnectorAuthError(
+        "login took the credential, but the account lacks a right",
+        status_code=403,
+        cause="session_establish_403",
+        target_name="lab-target",
+        reason=AUTH_REASON_MISSING_RIGHT,
     )
 
 
@@ -384,6 +395,23 @@ async def test_hook_yes_and_refused_sign_in_makes_one_try_and_a_clear_error(
     assert rows[0].payload["session_resent"] is True
     assert rows[0].payload["result_unknown"] is False
     assert rows[0].payload["session_relogin_status"] == 403
+
+
+@pytest.mark.asyncio
+async def test_hook_yes_and_missing_right_sign_in_gets_the_missing_right_advice(
+    stub_embedding_service: AsyncMock, session: AsyncSession
+) -> None:
+    result, connector = await _run(_HookLoginMissingRightConnector, stub_embedding_service, session)
+
+    assert result.status == "error"
+    assert connector.calls == 2  # the second call is the failed sign-in
+    assert connector.invalidations == 1
+    assert result.extras["error_code"] == "connector_auth_failed"
+    assert result.error is not None
+    assert result.error.startswith("connector_auth_failed: the account lacks a right it needs")
+    assert "password is wrong" not in result.error
+    assert "password is wrong" not in result.extras["remediation"]
+    assert "give the account" in result.extras["remediation"]
 
 
 @pytest.mark.asyncio

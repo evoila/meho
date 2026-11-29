@@ -254,7 +254,11 @@ def session_ended_not_resent_error(
 
 
 def with_refused_signin_remediation(error: ConnectorAuthError) -> ConnectorAuthError:
-    """Give a refused fresh sign-in the clear text, unless the connector has its own."""
-    if not error.remediation:
+    """Give a refused fresh sign-in the clear text, unless the connector has its own.
+
+    A sign-in that failed for a missing right keeps its own advice: the
+    product took the credential, so "the password is wrong" would be false.
+    """
+    if not error.remediation and error.reason == "credential_refused":
         error.remediation = REFUSED_SIGNIN_REMEDIATION
     return error

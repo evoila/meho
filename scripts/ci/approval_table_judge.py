@@ -73,7 +73,7 @@ def load(path: Path) -> dict[tuple[str, str], dict]:
 
 def answers(row: dict) -> dict:
     """The ``answer`` map of a row (empty when it has none); stops on an unknown answer."""
-    answer = row.get("answer") or {}
+    answer = row.get("answer", {})
     if not isinstance(answer, dict):
         sys.exit(f"answer is not a map for {row['op_id']} ({row['connector_id']}): {answer!r}")
     for caller, word in answer.items():

@@ -389,10 +389,11 @@ def test_a_head_row_without_answers_where_the_base_has_them_fails(
     assert "3 change(s), 3 not approved" in out
 
 
-def test_a_head_row_with_a_null_answer_fails(tmp_path: Path) -> None:
+def test_a_head_row_with_a_null_answer_is_refused(tmp_path: Path) -> None:
     head = _answers()
     head["answer"] = None
-    assert _judge(tmp_path, [_answers()], [head]) == 1
+    with pytest.raises(SystemExit, match="answer is not a map for vault.kv.put"):
+        _judge(tmp_path, [_answers()], [head])
 
 
 def test_one_caller_column_dropped_in_the_head_fails(
@@ -429,8 +430,9 @@ def test_an_unknown_answer_word_in_a_new_row_is_refused(tmp_path: Path) -> None:
         _judge(tmp_path, [_row()], [_row(), new])
 
 
-def test_an_answer_that_is_not_a_map_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("answer", [["run"], [], "", 0, False])
+def test_an_answer_that_is_not_a_map_is_refused(tmp_path: Path, answer: Any) -> None:
     head = _answers()
-    head["answer"] = ["run"]
+    head["answer"] = answer
     with pytest.raises(SystemExit, match="answer is not a map"):
         _judge(tmp_path, [_answers()], [head])

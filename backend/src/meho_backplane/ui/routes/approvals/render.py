@@ -99,8 +99,8 @@ RESULT_STATE_PILL: Final[dict[str, tuple[str, str]]] = {
     "ended_no_result": ("no result: check it", "badge-warning"),
     # Another caller runs it, and it started too long ago with no result (#5110).
     "started_no_result": ("no result", "badge-warning"),
-    # A step of the run made a request of its own and waits for it.
-    "waits_for_step_approval": ("next step waits for approval", "badge-info"),
+    # A step of the run made a request of its own.
+    "waits_for_step_approval": ("a step asked for approval", "badge-info"),
 }
 
 #: The console's run state of an approved request whose run ended

@@ -553,9 +553,10 @@ async def _approve_step(
 
 
 def _waits_for_step_detail(extras: object) -> str:
-    """What a step says when its run waits for the approval of one of its own steps.
+    """What a step says when a step of its run asked for its own approval.
 
-    Nothing failed, so the sentence does not say so. *extras* is the
+    Nothing failed, so the sentence does not say so. It says what happened,
+    so it stays true after that request is decided. *extras* is the
     ``extras`` of the run's result; its ``approval_request_id`` names the
     new request, when MEHO knows it.
     """
@@ -563,12 +564,9 @@ def _waits_for_step_detail(extras: object) -> str:
     where = (
         f"Its request is {request_id}."
         if request_id
-        else "Find its request in the list of waiting requests."
+        else "Find that request in the list of all requests."
     )
-    return (
-        "Approved. The next step of this operation waits for its own approval. "
-        f"{where} The steps after it wait until then."
-    )
+    return f"Approved. A step of this operation asked for its own approval. {where}"
 
 
 def _stop_on_run_status(step: _Step, status: object, error: object, extras: object = None) -> None:

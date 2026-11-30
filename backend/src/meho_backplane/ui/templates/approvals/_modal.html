@@ -213,7 +213,7 @@
         {% set decision_alert = "alert-error" %}
         {% set decision_verb = "Approved" %}
       {% elif request.status == "approved" and request.result_state == "waits_for_step_approval" %}
-        {#- Approved; a step of the run waits for its own approval. -#}
+        {#- Approved; a step of the run asked for its own approval. -#}
         {% set decision_alert = "alert-info" %}
         {% set decision_verb = "Approved" %}
       {% elif request.status == "approved" and request.result_state == "uncertain" %}
@@ -280,11 +280,12 @@
             <p class="text-sm font-semibold">The approved operation ran, but it did not succeed. Open the audit row to see why.</p>
           {% elif request.result_state == "waits_for_step_approval" %}
             <p class="text-sm font-semibold" data-testid="approval-run-waits-for-step">
-              The next step of the run waits for its own approval.
+              A step of the run asked for its own approval.
               {% if request.outcome and request.outcome.waiting_request_href %}
+                Open that request to see where it is.
                 <a class="link" href="{{ request.outcome.waiting_request_href }}" data-testid="approval-run-next-request">Open the request of that step</a>.
               {% else %}
-                Find its request in the <a class="link" href="/ui/approvals?tab=pending" data-testid="approval-run-pending-list">list of waiting requests</a>.
+                Find that request in the <a class="link" href="/ui/approvals?tab=all" data-testid="approval-run-all-list">list of all requests</a>.
               {% endif %}
             </p>
           {% elif request.result_state == "uncertain" %}

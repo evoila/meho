@@ -266,7 +266,7 @@ func printRunOutcome(w io.Writer, d *api.ApprovalRequestView) {
 	}
 	waits := waitsForStepApproval(d)
 	if waits {
-		fmt.Fprintln(w, "Run:          waits for approval (the next step needs its own approval)")
+		fmt.Fprintln(w, "Run:          a step asked for its own approval")
 	} else {
 		fmt.Fprintf(w, "Run:          %s\n", output.SafeText(runStateLabel(d.ResultState)))
 	}
@@ -313,21 +313,21 @@ func printRunOutcome(w io.Writer, d *api.ApprovalRequestView) {
 // made an approval request of its own.
 const runAwaitingApproval = "awaiting_approval"
 
-// stepWaitsHint says where to find the request a waiting step made.
-const stepWaitsHint = "approve the request of that step. Find it with: meho approvals list"
+// stepWaitsHint says where to find the request a step of the run made.
+const stepWaitsHint = "open the request of that step to see where it is. Find it with: meho approvals list"
 
-// viewRunLabel is runStateLabel for a request, with "waits" for a run
-// whose next step waits for its own approval.
+// viewRunLabel is runStateLabel for a request, with "step asked" for a
+// run in which a step asked for its own approval.
 func viewRunLabel(d *api.ApprovalRequestView) string {
 	if waitsForStepApproval(d) {
-		return "waits"
+		return "step asked"
 	}
 	return runStateLabel(d.ResultState)
 }
 
-// waitsForStepApproval says whether the run of an approved request
-// waits for the approval of one of its own steps. The stored state is
-// "failed", but nothing failed.
+// waitsForStepApproval says whether, in the run of an approved request,
+// a step asked for its own approval. The stored state is "failed", but
+// nothing failed.
 func waitsForStepApproval(d *api.ApprovalRequestView) bool {
 	return d.ResultState != nil && *d.ResultState == api.ApprovalResultStateFailed &&
 		d.ResumeOutcome != nil && d.ResumeOutcome.ResultStatus != nil &&

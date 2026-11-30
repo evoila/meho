@@ -327,9 +327,12 @@ func TestInOrderStepWaitingForItsOwnApprovalIsNotAFailure(t *testing.T) {
 		t.Errorf("result: got %+v", res)
 	}
 	detail := res.Steps[0].Detail
-	if !strings.Contains(detail, "The next step of this operation waits for its own approval") ||
+	if !strings.Contains(detail, "A step of this operation asked for its own approval") ||
 		!strings.Contains(detail, "meho approvals list") {
-		t.Errorf("stopped step does not say what waits: %q", detail)
+		t.Errorf("stopped step does not say what happened: %q", detail)
+	}
+	if strings.Contains(detail, "waits for its own approval") || strings.Contains(detail, "wait until then") {
+		t.Errorf("stopped step goes untrue once the step's request is decided: %q", detail)
 	}
 	if strings.Contains(detail, "run ended with") || strings.Contains(detail, "send it again") {
 		t.Errorf("stopped step reads as a failure: %q", detail)
@@ -386,7 +389,8 @@ func TestInOrderRerunAtAStepWaitingForItsOwnApproval(t *testing.T) {
 	if len(rec.decided) != 0 {
 		t.Fatalf("decided: got %v want none", rec.decided)
 	}
-	if !strings.Contains(stdout, "approved earlier. The next step of this operation waits for its own approval") ||
+	if !strings.Contains(stdout, "approved earlier. A step of this operation asked for its own approval") ||
+		strings.Contains(stdout, "waits for its own approval") ||
 		strings.Contains(stdout, "did not end OK") || strings.Contains(stdout, "send it again") {
 		t.Errorf("stdout:\n%s", stdout)
 	}

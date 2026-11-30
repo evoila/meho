@@ -281,10 +281,10 @@ func (r *inOrderRunner) runStep(ctx context.Context, item *api.ApprovalRequestVi
 	return stop
 }
 
-// stepWaitsStop is the stop text of a step whose run waits for the
-// approval of one of its own steps. Nothing failed.
-const stepWaitsStop = "The next step of this operation waits for its own approval; " +
-	stepWaitsHint + ". The steps after it wait until then"
+// stepWaitsStop is the stop text of a step whose run had a step that
+// asked for its own approval. Nothing failed. It says what happened, so
+// it stays true after that request is decided.
+const stepWaitsStop = "A step of this operation asked for its own approval; " + stepWaitsHint
 
 // checkDispatch reads how the run of a just-approved step ended. Only
 // "ok" lets the run go on. "already_resumed" means the waiting

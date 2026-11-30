@@ -3626,18 +3626,21 @@ Where it shows:
   going" card that names the approvals history as the place where the
   result will show. The card never says the operation was re-dispatched
   when another caller may have refused it.
-- **A step waits for its own approval.** A run that ends
+- **A step asked for its own approval.** A run that ends
   `awaiting_approval` (a step of a multi-step operation made a request of
   its own) is stored as `failed`, but nothing failed. The summary keeps
   the id of the new request (`waiting_request_id`, read off
   `extras.approval_request_id`; console only, not on REST or MCP). The
   console shows the state `waits_for_step_approval`: the card and the
-  detail modal say "the next step waits for its own approval" and link
-  the new request, or point to the list of waiting requests when the id
-  is not known; the list badge says "next step waits for approval". The
-  CLI prints `Run: waits for approval` (the list's `RUN` column `waits`)
-  and names `meho approvals list`. The in-order approve, in the console
-  and the CLI, stops at such a step and says the same, not "send it again".
+  detail modal say "a step of the run asked for its own approval" and
+  link the new request, or point to the list of all requests when the id
+  is not known; the list badge says "a step asked for approval". The
+  words say what happened, not that the step waits, so they stay true
+  after the step's request is approved, refused, expires or is withdrawn.
+  The CLI prints `Run: a step asked for its own approval` (the list's
+  `RUN` column `step asked`) and names `meho approvals list`. The in-order
+  approve, in the console and the CLI, stops at such a step and says the
+  same, not "send it again".
 
 **Decision: reads of an approval request stay as they are here.** A client
 that polls `GET /api/v1/approvals/{id}` until the run ends makes one

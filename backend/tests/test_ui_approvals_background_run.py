@@ -283,33 +283,82 @@ def _run_to_end(envelope: dict[str, Any]) -> tuple[uuid.UUID, str, str, str]:
     return rid, card, row, dialog
 
 
+_STEP_ASKED = "A step of the run asked for its own approval."
+_UNTRUE_LATER = ("waits for its own approval", "needs its own approval")
+
+
 def test_a_run_whose_step_waits_for_approval_links_the_new_request() -> None:
-    """Nothing failed: the card says the next step waits, and links its request."""
+    """Nothing failed: the card says a step asked for approval, and links its request."""
     step_request = uuid.uuid4()
     _, card, row, dialog = _run_to_end(_awaiting_step(step_request))
 
     assert 'data-result-state="waits_for_step_approval"' in card
-    assert "Approved. The next step waits for its own approval." in card
+    assert "Approved. A step of the run asked for its own approval." in card
     assert f'href="/ui/approvals/{step_request}"' in card
     assert "Approved, but the run failed" not in card
     assert "did not succeed" not in card
     assert 'data-result-state="waits_for_step_approval"' in row
-    assert "next step waits for approval" in row
+    assert "a step asked for approval" in row
     assert "run failed" not in row
     assert 'data-testid="approval-run-waits-for-step"' in dialog
+    assert _STEP_ASKED in dialog
     assert f'href="/ui/approvals/{step_request}"' in dialog
     assert "did not succeed" not in dialog
+    for body in (card, row, dialog):
+        for words in _UNTRUE_LATER:
+            assert words not in body
 
 
 def test_a_run_whose_step_waits_for_an_unknown_request_points_to_the_list() -> None:
-    """Without the id of the new request, the card points to the waiting requests."""
+    """Without the id of the new request, the card points to the list of all requests."""
     _, card, _, dialog = _run_to_end(_awaiting_step(None))
 
-    assert "Approved. The next step waits for its own approval." in card
-    assert 'href="/ui/approvals?tab=pending"' in card
+    assert "Approved. A step of the run asked for its own approval." in card
+    assert "Find that request in the" in card
+    assert 'href="/ui/approvals?tab=all"' in card
     assert 'data-testid="approval-run-next-request"' not in card
     assert "Approved, but the run failed" not in card
-    assert 'href="/ui/approvals?tab=pending"' in dialog
+    assert 'href="/ui/approvals?tab=all"' in dialog
+    for body in (card, dialog):
+        assert "tab=pending" not in body
+        for words in _UNTRUE_LATER:
+            assert words not in body
+
+
+def test_the_words_stay_true_after_the_step_request_is_refused() -> None:
+    """The step's own request is refused later: the card and dialog still say what happened."""
+    client, csrf = _client()
+    rid = _seed_request(tenant_id=_TENANT_A, principal_sub=_REQUESTER_SUB)
+    step_request = _seed_request(tenant_id=_TENANT_A, principal_sub=_REQUESTER_SUB)
+    operation = _SlowOperation(rid, _awaiting_step(step_request))
+    operation.release.set()
+    operator = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB)
+
+    async def _refuse_step_request() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            row = await session.get(ApprovalRequest, step_request)
+            assert row is not None
+            row.status = ApprovalRequestStatus.REJECTED.value
+            row.decided_at = datetime.now(UTC)
+
+    with (
+        respx.mock(assert_all_called=False),
+        patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator),
+        patch(_RESUME_DISPATCH, operation),
+        client,
+    ):
+        _approve(client, csrf, rid)
+        _ask_until(client, f"/ui/approvals/{rid}/run", _has_ended)
+        _in_loop(client, _refuse_step_request)
+        card = client.get(f"/ui/approvals/{rid}/run").text
+        dialog = client.get(f"/ui/approvals/{rid}").text
+        refused = _stored(client, step_request).status
+
+    assert refused == ApprovalRequestStatus.REJECTED.value
+    for body in (card, dialog):
+        assert _STEP_ASKED in body
+        for words in _UNTRUE_LATER:
+            assert words not in body
 
 
 def test_closing_the_dialog_does_not_stop_the_run() -> None:

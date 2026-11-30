@@ -214,6 +214,8 @@ def _outputs(
         "needs.changes.outputs.pr_hosted": "",
         "needs.changes.outputs.second_site": second_site,
         "needs.changes.outputs.third_site": "",
+        "needs.changes.outputs.second_site_more": "",
+        "needs.changes.outputs.third_site_more": "",
         "needs.changes.outputs.single_connector": single_connector,
         "needs.changes.outputs.test_map": test_map,
     }
@@ -227,9 +229,22 @@ def _shard_matrix(**outputs: str) -> list[int]:
     return cast("list[int]", json.loads(value))
 
 
+def _site_matrix(job: str, more: str = "") -> list[int]:
+    """The shards of a site job, without or with (``more="on"``) its extra shard."""
+    text = str(_ci_jobs()[job]["strategy"]["matrix"]["shard"])
+    inner = re.fullmatch(r"\$\{\{ fromJSON\((?P<body>.*)\) \}\}", text)
+    assert inner is not None, text
+    context = {
+        "needs.changes.outputs.second_site_more": more,
+        "needs.changes.outputs.third_site_more": more,
+    }
+    return cast("list[int]", json.loads(_expression("${{ " + inner.group("body") + " }}", context)))
+
+
 def test_matrix_split_when_the_site_is_on() -> None:
     assert _shard_matrix(second_site="on") == [1, 2, 3, 4]
-    assert _ci_jobs()[_NEW_JOB]["strategy"]["matrix"]["shard"] == [5, 6]
+    assert _site_matrix(_NEW_JOB) == [5, 6]
+    assert _site_matrix(_NEW_JOB, more="on") == [3, 5, 6]
 
 
 def test_matrix_keeps_six_shards_when_the_site_is_off() -> None:
@@ -1018,10 +1033,14 @@ def _pick(
     result = _run(_PICK, tmp_path, {k: v for k, v in env.items() if v is not None})
     assert result.returncode == 0, result.stderr
     # One answer and one notice per site: the second site first, then the third.
+    # Each site's extra shard comes right after the answer of the site.
     lines = output.read_text().splitlines()
-    assert len(lines) == 2, lines
-    assert lines[0].startswith("second_site=")
-    assert lines[1].startswith("third_site=")
+    assert [line.split("=")[0] for line in lines] == [
+        "second_site",
+        "second_site_more",
+        "third_site",
+        "third_site_more",
+    ], lines
     notices = [line for line in result.stdout.splitlines() if line.startswith("::notice")]
     assert len(notices) == 2, result.stdout
     assert notices[0].startswith("::notice title=Unit shards 5-6::")
@@ -1728,6 +1747,7 @@ def _watch(
     latest_jobs: dict[int, str] | None = None,
     run_parts: dict[str, list[str]] | None = None,
     site: str | None = None,
+    more: str | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run the watchdog.
 
@@ -1737,7 +1757,8 @@ def _watch(
     ``latest_jobs`` answers instead, when given. ``run_parts`` answers the
     run list of a workflow file per ``created`` part, in the order they are
     read, before ``runs``. All default to an empty list. ``FAIL`` makes
-    ``gh`` fail. ``site`` is the value given to the script, if any.
+    ``gh`` fail. ``site`` is the value given to the script, if any, and
+    ``more`` the second value.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -1796,6 +1817,7 @@ cat "$file"
         tmp_path,
         {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1", "GH_TOKEN": "x"},
         *([site] if site is not None else []),
+        *([more] if more is not None else []),
     )
     return result, calls.read_text().splitlines()
 
@@ -1839,9 +1861,12 @@ def _assert_cancelled_undecided(result: subprocess.CompletedProcess[str], calls:
     assert "Cancel request accepted." in result.stdout
 
 
-def _watchdog_shard_names(site: str = "site2") -> str:
+def _watchdog_shard_names(site: str = "site2", more: str = "") -> str:
     """The name pattern the watchdog builds from its shard list, as bash builds it."""
     lines = [f"site_shards={_script_value(f'{site}_shards')}"]
+    if more == "on":
+        lines.append(f"site_more={_script_value(f'{site}_more')}")
+        lines.append('site_shards+=("${site_more[@]}")')
     lines.append(f"shard_names={_script_value('shard_names')}")
     result = subprocess.run(
         ["bash", "-c", "\n".join([*lines, 'printf %s "${shard_names}"'])],
@@ -1852,17 +1877,20 @@ def _watchdog_shard_names(site: str = "site2") -> str:
     return result.stdout
 
 
-def test_watchdog_reads_the_shard_names_of_the_new_job() -> None:
-    shards = _ci_jobs()[_NEW_JOB]["strategy"]["matrix"]["shard"]
-    pattern = _watchdog_shard_names()
+@pytest.mark.parametrize("more", ["", "on"], ids=["first-shards", "with-extra-shard"])
+def test_watchdog_reads_the_shard_names_of_the_new_job(more: str) -> None:
+    shards = _site_matrix(_NEW_JOB, more)
+    pattern = _watchdog_shard_names(more=more)
     for shard in range(1, 7):
         assert bool(re.search(pattern, f"Python unit shard {shard}/6")) == (shard in shards)
     assert "test($names)" in _WATCHDOG.read_text()
 
 
 def test_watchdog_watches_the_shards_of_the_new_job() -> None:
-    shards = _ci_jobs()[_NEW_JOB]["strategy"]["matrix"]["shard"]
+    shards = _site_matrix(_NEW_JOB)
     assert _script_value("site2_shards") == f"({' '.join(str(shard) for shard in shards)})"
+    extra = sorted(set(_site_matrix(_NEW_JOB, "on")) - set(shards))
+    assert _script_value("site2_more") == f"({' '.join(str(shard) for shard in extra)})"
     assert _script_value("expected") == "${#site_shards[@]}"
 
 
@@ -2340,8 +2368,21 @@ def test_watchdog_job_runs_only_when_the_site_was_picked() -> None:
     assert job["runs-on"] == "ubuntu-latest"
     assert job["permissions"] == {"contents": "read", "actions": "write"}
     step = job["steps"][-1]
-    assert step["run"] == 'bash scripts/ci/second_site_watchdog.sh "${SITE}"'
+    assert step["run"] == 'bash scripts/ci/second_site_watchdog.sh "${SITE}" "${MORE}"'
     assert step["env"]["SITE"] == "${{ matrix.site }}"
+    for site, second_more, third_more, expected in [
+        ("site2", "on", "", "on"),
+        ("site2", "", "on", ""),
+        ("site3", "", "on", "on"),
+        ("site3", "on", "", ""),
+        ("site2", "", "", ""),
+    ]:
+        context = {
+            "matrix.site": site,
+            "needs.changes.outputs.second_site_more": second_more,
+            "needs.changes.outputs.third_site_more": third_more,
+        }
+        assert _expression(step["env"]["MORE"], context) == expected
 
 
 # --- The smoke check: second_site_smoke.sh ---------------------------------------

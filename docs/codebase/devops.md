@@ -3192,6 +3192,36 @@ Shard 4 then runs where it ran before.
 **Tests.** `tests/test_ci_third_runner_site.py` and
 `tests/test_ci_runner_site_extra_shards.py`.
 
+### A runner site can be slower
+
+The second and the third runner site run the same unit shard slower than
+our own pool. Measured on 30 November 2026: the third site about 40%
+slower, the second site 22 to 30% slower. So a shard there can pass every
+test and still run longer than the numbers made for our own pool.
+
+Three numbers follow the speed of a site. Each site job
+(`python-unit-shard-second-site` and `python-unit-shard-third-site` in
+`ci.yml`) sets them in its own block:
+
+- `MEHO_CI_SITE_TIME_FACTOR` in the job's `env` (start: `1.5` for both
+  sites). This is the one place of the factor.
+- **The time limit of one test.** The pytest step runs with
+  `--timeout` of 180 s times the factor (270 s at 1.5).
+- **The shard budget** (1500 s of pytest time) stays the same, but on a
+  site it only warns: the step prints the measured time and a warning
+  line, and does not fail the job. The budget is an early warning for our
+  own pool.
+- **The cap of the whole job** (`timeout-minutes`) is the cap of
+  `python-unit-shard` (35 minutes) times the factor, rounded up (53
+  minutes). Change it together with the factor.
+
+Every other job has no factor: our own pool, the GitHub-hosted shards, the
+merge queue and the nightly run keep 180 s per test, fail on the budget,
+and keep 35 minutes. Tests that use `wallclock_limit` have their own factor
+(`MEHO_TIME_LIMIT_FACTOR`). The watchdog of the sites does not change.
+
+**Tests.** `tests/test_ci_runner_site_time_factor.py`.
+
 ### GitHub-hosted unit shards
 
 **What it does.** With the repository variable `MEHO_CI_PR_HOSTED` set to

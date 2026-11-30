@@ -266,16 +266,16 @@ def _parse_protected_ranges() -> _ProtectedRanges:
 
     :data:`_FIXED_PROTECTED_RANGES` plus every entry of
     :data:`TARGET_SSRF_PROTECTED_RANGES_ENV`: a CIDR range (``strict=False``
-    so ``10.42.0.5/16`` normalises) or a bare IP. Any other entry raises
-    :class:`ValueError` naming it, loud for the same reason a bad allowlist
-    entry is: a dropped entry would quietly open a range the deployment
-    closed.
+    so ``10.42.0.5/16`` normalises) or a bare IP. A configured entry is
+    labelled by its number in the setting (``entry 2 of ...``), so a
+    refusal can name a one-address entry without its address. Any other
+    entry raises :class:`ValueError` naming it, loud for the same reason a
+    bad allowlist entry is: a dropped entry would quietly open a range the
+    deployment closed.
     """
     configured: list[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, str]] = []
-    for token in os.environ.get(TARGET_SSRF_PROTECTED_RANGES_ENV, "").split(","):
-        entry = token.strip()
-        if not entry:
-            continue
+    entries = os.environ.get(TARGET_SSRF_PROTECTED_RANGES_ENV, "").split(",")
+    for entry in filter(None, (token.strip() for token in entries)):
         try:
             network = ipaddress.ip_network(entry, strict=False)
         except ValueError as exc:
@@ -283,7 +283,8 @@ def _parse_protected_ranges() -> _ProtectedRanges:
                 f"{TARGET_SSRF_PROTECTED_RANGES_ENV} entry {entry!r} is not an IP "
                 "range or address; fix the deployment configuration"
             ) from exc
-        configured.append((network, f"set in {TARGET_SSRF_PROTECTED_RANGES_ENV}"))
+        number = len(configured) + 1
+        configured.append((network, f"entry {number} of {TARGET_SSRF_PROTECTED_RANGES_ENV}"))
     return _FIXED_PROTECTED_RANGES + tuple(configured)
 
 
@@ -522,17 +523,24 @@ def _reject_protected(
     :func:`_parse_protected_ranges`). This check comes first and alone: a
     listed range that holds the address, or a public address, does not
     admit it through a listed name. Any protected answer refuses the whole
-    set, and the message names the range, never the address.
+    set. The message names the range, never the address: a range of one
+    address (``/32``, ``/128``) is named only by its label, because its
+    network would be the answer itself.
     """
     for addr in addrs:
         hit = _protected_range_of(addr, protected)
         if hit is not None:
             network, label = hit
+            target = (
+                f"a protected address ({label})"
+                if network.num_addresses == 1
+                else f"the protected range {network} ({label})"
+            )
             raise TargetDestinationBlockedError(
                 f"target host name is on {TARGET_SSRF_ALLOWLIST_ENV}, but it points "
-                f"into the protected range {network} ({label}); a listed name never "
-                "admits a protected range, so MEHO refuses it as a server-side "
-                "request forgery risk (check the name and its DNS record)"
+                f"to {target}; a listed name never admits a protected range, so "
+                "MEHO refuses it as a server-side request forgery risk (check the "
+                "name and its DNS record)"
             )
 
 

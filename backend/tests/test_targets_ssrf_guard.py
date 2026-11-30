@@ -390,7 +390,9 @@ def test_malformed_allowlist_cidr_fails_loud(_guard_live: pytest.MonkeyPatch) ->
 _LISTED_NAME = "vcenter.example.test"
 # The pod range and the service range of the cluster MEHO runs in.
 _CLUSTER_RANGES = "10.42.0.0/16,10.43.0.0/16"
-_SET_IN_ENV = f"set in {TARGET_SSRF_PROTECTED_RANGES_ENV}"
+# The label of the n-th entry of the setting in a refusal.
+_ENTRY_1 = f"entry 1 of {TARGET_SSRF_PROTECTED_RANGES_ENV}"
+_ENTRY_2 = f"entry 2 of {TARGET_SSRF_PROTECTED_RANGES_ENV}"
 
 
 @pytest.fixture
@@ -402,30 +404,30 @@ def _listed_name(_guard_live: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
 
 
 @pytest.mark.parametrize(
-    ("answer", "named_range"),
+    ("answer", "named"),
     [
-        ("127.0.0.1", "127.0.0.0/8 (loopback)"),
-        ("::1", "::1/128 (loopback)"),
-        ("0.0.0.0", "0.0.0.0/8 (this host)"),
-        ("::", "::/128 (this host)"),
-        ("169.254.169.254", "169.254.0.0/16 (link-local)"),
-        ("fe80::1", "fe80::/10 (link-local)"),
+        ("127.0.0.1", "the protected range 127.0.0.0/8 (loopback)"),
+        ("::1", "a protected address (loopback)"),
+        ("0.0.0.0", "the protected range 0.0.0.0/8 (this host)"),
+        ("::", "a protected address (this host)"),
+        ("169.254.169.254", "the protected range 169.254.0.0/16 (link-local)"),
+        ("fe80::1", "the protected range fe80::/10 (link-local)"),
         # An IPv4-mapped IPv6 answer reaches the IPv4 address it carries.
-        ("::ffff:127.0.0.1", "127.0.0.0/8 (loopback)"),
-        ("::ffff:10.43.0.10", f"10.43.0.0/16 ({_SET_IN_ENV})"),
-        ("10.42.7.9", f"10.42.0.0/16 ({_SET_IN_ENV})"),
-        ("10.43.0.10", f"10.43.0.0/16 ({_SET_IN_ENV})"),
+        ("::ffff:127.0.0.1", "the protected range 127.0.0.0/8 (loopback)"),
+        ("::ffff:10.43.0.10", f"the protected range 10.43.0.0/16 ({_ENTRY_2})"),
+        ("10.42.7.9", f"the protected range 10.42.0.0/16 ({_ENTRY_1})"),
+        ("10.43.0.10", f"the protected range 10.43.0.0/16 ({_ENTRY_2})"),
     ],
 )
 def test_listed_name_pointing_into_a_protected_range_is_refused_at_registration(
-    _listed_name: pytest.MonkeyPatch, answer: str, named_range: str
+    _listed_name: pytest.MonkeyPatch, answer: str, named: str
 ) -> None:
     _patch_resolver(_listed_name, answer)
 
     with pytest.raises(ValidationError) as excinfo:
         TargetCreate(**_create_kwargs(host=_LISTED_NAME))
 
-    assert f"points into the protected range {named_range};" in str(excinfo.value)
+    assert f"points to {named};" in str(excinfo.value)
 
 
 @pytest.mark.parametrize("host", [_LISTED_NAME, "VCenter.Example.Test.", f"{_LISTED_NAME}/sdk"])
@@ -503,8 +505,37 @@ def test_a_single_address_can_be_protected(_guard_live: pytest.MonkeyPatch) -> N
     assert screen_and_resolve(_LISTED_NAME) == ["10.42.0.6"]
 
     _patch_resolver(_guard_live, "10.42.0.5")
-    with pytest.raises(TargetDestinationBlockedError, match=r"protected range 10\.42\.0\.5/32"):
+    with pytest.raises(TargetDestinationBlockedError) as excinfo:
         screen_and_resolve(_LISTED_NAME)
+    assert f"points to a protected address ({_ENTRY_1});" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("protected", "answer", "label"),
+    [
+        ("10.44.0.5", "10.44.0.5", _ENTRY_1),
+        ("10.44.0.0/16,10.45.0.9/32", "10.45.0.9", _ENTRY_2),
+        ("fd00::5", "fd00::5", _ENTRY_1),
+        ("fd00::/64,fd01::9/128", "fd01::9", _ENTRY_2),
+        ("", "::1", "loopback"),
+        ("", "::", "this host"),
+    ],
+)
+def test_refusal_omits_the_address_of_a_one_address_range(
+    _guard_live: pytest.MonkeyPatch, protected: str, answer: str, label: str
+) -> None:
+    # The network of a one-address range is the DNS answer itself, so the
+    # refusal names it only by its label or its entry number.
+    _guard_live.setenv(TARGET_SSRF_ALLOWLIST_ENV, _LISTED_NAME)
+    _guard_live.setenv(TARGET_SSRF_PROTECTED_RANGES_ENV, protected)
+    _patch_resolver(_guard_live, answer)
+
+    with pytest.raises(ValidationError) as excinfo:
+        TargetCreate(**_create_kwargs(host=_LISTED_NAME))
+
+    message = str(excinfo.value)
+    assert f"points to a protected address ({label});" in message
+    assert answer not in message
 
 
 def test_a_name_that_is_not_listed_keeps_its_refusal(_listed_name: pytest.MonkeyPatch) -> None:

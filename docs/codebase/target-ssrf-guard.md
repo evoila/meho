@@ -48,7 +48,8 @@ off-switch.
     (`127.0.0.0/8`, `::1`), "this host" (`0.0.0.0/8`, `::`) and
     link-local (`169.254.0.0/16`, `fe80::/10`). Read per call by
     `_parse_protected_ranges`, on every screen, so a malformed entry
-    raises a loud `ValueError` at once, like a bad allowlist entry.
+    raises a loud `ValueError` at once, like a bad allowlist entry. Each
+    entry is labelled by its number (`entry 1 of ...`).
   - `_protected_range_of(addr, protected)` — the protected range an
     address is in, with its label. An IPv4-mapped IPv6 address
     (`::ffff:127.0.0.1`) is checked as the IPv4 address it carries too.
@@ -180,7 +181,11 @@ Design choices:
   address — only the env-var remediation. Callers cannot use the create
   API as an internal-DNS probe. The refusal of a listed name names the
   protected range (for example `169.254.0.0/16 (link-local)`), so the
-  admin sees why, but never the address.
+  admin sees why, but never the address. A range of one address (`/32`,
+  `/128`, such as `::1`) would be the answer itself, so it is named only
+  by its label: `a protected address (loopback)`, or `a protected
+  address (entry 2 of MEHO_TARGET_SSRF_PROTECTED_RANGES)` for an entry of
+  the setting.
 - **Listed host names** (#6869). Inside the `meho` pod a short name is
   looked up in the cluster's DNS first (the search list
   `meho.svc.cluster.local`, `svc.cluster.local`, `cluster.local`), so a
@@ -191,7 +196,7 @@ Design choices:
   answer of a listed name against the protected ranges first, and alone:
   a listed range that holds the address, or a public address, does not
   admit it. One protected answer refuses the whole answer with "target
-  host name is on MEHO_TARGET_SSRF_ALLOWLIST, but it points into the
+  host name is on MEHO_TARGET_SSRF_ALLOWLIST, but it points to the
   protected range <range> (<label>)". Every other answer is admitted,
   because the name is listed. An address entered directly and a name that
   is not listed still go through `_reject_blocked` with the old rules, so

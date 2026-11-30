@@ -166,7 +166,7 @@ _CLUSTER_RANGES = "10.42.0.0/16,10.43.0.0/16"
 _PROTECTED_NAMES = {
     "metadata.example.test": "169.254.0.0/16 (link-local)",
     "loopback.example.test": "127.0.0.0/8 (loopback)",
-    "service.example.test": f"10.43.0.0/16 (set in {TARGET_SSRF_PROTECTED_RANGES_ENV})",
+    "service.example.test": f"10.43.0.0/16 (entry 2 of {TARGET_SSRF_PROTECTED_RANGES_ENV})",
     "mapped.example.test": "127.0.0.0/8 (loopback)",
 }
 
@@ -185,7 +185,7 @@ def test_listed_name_pointing_into_a_protected_range_is_refused(
 ) -> None:
     with pytest.raises(TargetDestinationBlockedError) as excinfo:
         screen_dial_addresses(host)
-    assert f"points into the protected range {named_range};" in str(excinfo.value)
+    assert f"points to the protected range {named_range};" in str(excinfo.value)
     for answer in _DNS[host]:
         assert answer not in str(excinfo.value)
 

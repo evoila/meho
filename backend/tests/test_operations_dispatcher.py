@@ -4047,7 +4047,7 @@ async def test_park_keeps_the_catalog_risk_level_when_the_preview_build_fails(
             "op_id": "vault.kv.failing_preview_op",
             "connector_id": "vault-1.x",
             "target_id": str(target.id),
-            "op_class": "other",
+            "op_class": "write",
             "safety_level": "dangerous",
             "preview_populated": False,
             "preview_failed": True,

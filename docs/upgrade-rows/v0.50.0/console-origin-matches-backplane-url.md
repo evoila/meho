@@ -1,0 +1,5 @@
+## Note
+With `BACKPLANE_URL` set, a console write (POST, PUT, PATCH or DELETE under `/ui/`) from a browser that sends an `Origin` header and no `Sec-Fetch-Site` header counts as MEHO's own only when the scheme, host and port of the `Origin` equal those of `BACKPLANE_URL`; any other such write gets `403`. The log line `ui_csrf_rejected` of such a refusal names `BACKPLANE_URL`. The Helm chart sets `BACKPLANE_URL` from `config.backplaneUrl`, or else from `ingress.host` when the Ingress is on, with `https://` only when `ingress.tls.enabled` is true. MEHO has no setting for a second name of the console.
+
+## Action
+Open MEHO under the address in `BACKPLANE_URL`, with the same scheme, host and port. When people open MEHO with `https://` but the chart builds `BACKPLANE_URL` with `http://` (an Ingress without TLS behind a load balancer that ends TLS), set `config.backplaneUrl` to the `https://` address people open. When MEHO is reached under more than one name, people use the name in `BACKPLANE_URL` for the console.

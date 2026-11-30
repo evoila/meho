@@ -304,8 +304,10 @@ jobs:
     #                from this repository that runs all six shards, on the
     #                first attempt, when the site is switched on, its smoke
     #                check passed in the last 45 minutes, and at most 3 jobs
-    #                already wait for a runner there. Every doubt gives
-    #                empty (today's pool). The step `second-site` decides.
+    #                already wait for a runner there, in the job lists of the
+    #                8 newest open runs that can use the site (at most 13
+    #                API reads per pick). Every doubt gives empty (today's
+    #                pool). The step `second-site` decides.
     #
     #   pr_hosted — `on` when unit test shards 1-3 run on GitHub-hosted
     #                runners, else empty. Only on a pull request from this
@@ -1826,7 +1828,8 @@ jobs:
     # `changes` job says `second_site=on`: a person switched the site on
     # (repository variable MEHO_CI_SECOND_SITE), its smoke check
     # (second-site-smoke.yml) passed in the last 45 minutes, and at most 3
-    # jobs already waited for a runner there. Then python-unit-shard runs
+    # jobs already waited for a runner there (counted in the 8 newest open
+    # runs that can use the site). Then python-unit-shard runs
     # only shards 1-4. In every other case this job
     # is skipped and python-unit-shard runs all six shards, with its own
     # runner, secrets and steps.

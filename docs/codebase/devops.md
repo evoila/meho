@@ -2884,12 +2884,21 @@ shards 5-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
   the top of the script). A job counts when its labels hold the site label
   and its status is queued, waiting, requested or pending. The script reads
   the runs that are not completed of `ci.yml` and `second-site-smoke.yml`,
-  created in the last 3 hours, and their jobs: the same reads as the
-  watchdog. The job token cannot list the runners of the site (GitHub
-  answers 403), so the jobs are the only way to see the queue. Of `ci.yml`
-  it counts only the open pull request runs, and when more than 8 of them
-  are open (`max_open_runs`) it reads no job list and the run stays on
-  today's pool.
+  created in the last 3 hours, and their jobs. The job token cannot list
+  the runners of the site (GitHub answers 403), so the jobs are the only way
+  to see the queue. Of `ci.yml` it counts only the open pull request runs.
+  When more than 8 runs that can use the site are open (`max_open_runs`),
+  it reads the jobs of only the 8 newest (by `created_at`) and decides from
+  those. The notice says how many runs are open and how many were read.
+
+**How many reads one pick makes.** The job token may make 1,000 API reads
+per hour in this repository. So one pick has a fixed upper limit of 13
+reads: the list of smoke passes, the jobs of the newest pass, at most 2
+pages of 100 pull request runs of `ci.yml`, open and finished
+(`run_pages`), 1 page of smoke runs, and at most 8 job lists of 1 page each.
+A list that goes on after its last allowed page is a doubt. At 30 pull
+request runs per hour that is at most 390 reads per hour, under half of the
+limit.
 
 Every doubt (an API error, an odd answer, no smoke run, a queue that
 cannot be counted) gives empty, which

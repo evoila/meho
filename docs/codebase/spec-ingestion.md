@@ -1463,8 +1463,8 @@ the operation.
   sent); nothing is written.
 - **Who.** The role is checked against the group's scope after MEHO finds
   the group: an Admin of the tenant for a tenant import, a platform admin
-  for an install import (with any role from Operator up in the current
-  tenant), and only a person: a machine login gets
+  for an install import (whatever their role in the current tenant, also a
+  Reader), and only a person: a machine login gets
   `403 human_principal_required`. The console shows "Confirm as
   suggested" to a tenant admin and a platform admin.
 - **What is stored.** `ReviewService.confirm_group_attributes` writes, in

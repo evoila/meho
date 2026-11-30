@@ -72,9 +72,14 @@ const scriptStepHelp = "With one id, when the request runs a script, approve fir
 	"shows the script's size and SHA-256 and where to read the whole " +
 	"script (`meho approvals show <id>` and the approvals page of the " +
 	"console). Then it asks: Type yes, or the script's SHA-256, to " +
-	"approve. Anything else stops, and nothing is approved. With " +
-	"several ids and with --in-order, a request that runs a script gets " +
-	"the same rule: yes only from a terminal, or the matching SHA-256. From a " +
+	"approve. Anything else stops, and nothing is approved. On every " +
+	"approve path (one id, several ids and --in-order), a request runs " +
+	"a script when its operation is linux.script.run or its preview " +
+	"holds a script, and it gets the same rule: yes only from a " +
+	"terminal, or the matching SHA-256. With several ids and with " +
+	"--in-order, each script is shown and asked about on its own. A " +
+	"script request whose script MEHO did not send is not approved " +
+	"there: several ids skip it, and --in-order stops at it. From a " +
 	"terminal, yes approves. When input is not a terminal (a pipe), only " +
 	"the matching SHA-256 approves. When MEHO shows no SHA-256 (values " +
 	"that look like secrets were hidden, or MEHO could not check the " +

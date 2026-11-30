@@ -32,6 +32,13 @@ type manyRun struct {
 // counts as a terminal.
 func runMany(t *testing.T, views []api.ApprovalRequestView, ids []string, stdin string, terminal bool) manyRun {
 	t.Helper()
+	return runManyWithRoutes(t, views, nil, ids, stdin, terminal)
+}
+
+// runManyWithRoutes is runMany with routes that replace the mocked ones,
+// for example a detail read that fails.
+func runManyWithRoutes(t *testing.T, views []api.ApprovalRequestView, override map[string]mockHandler, ids []string, stdin string, terminal bool) manyRun {
+	t.Helper()
 	var run manyRun
 	old := inputIsTerminal
 	inputIsTerminal = func(io.Reader) bool { return terminal }
@@ -47,6 +54,9 @@ func runMany(t *testing.T, views []api.ApprovalRequestView, ids []string, stdin 
 			run.decided = append(run.decided, id)
 			writeJSON(t, w, http.StatusOK, api.DecideResponseBody{ApprovalRequestId: v.Id, Decision: "approved"})
 		}
+	}
+	for k, h := range override {
+		routes[k] = h
 	}
 	srv := mockBackplane(t, routes)
 	t.Cleanup(srv.Close)

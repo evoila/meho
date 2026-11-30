@@ -40,6 +40,13 @@ type groupRow struct {
 	reveal   bool   // the requester asked for the hidden values (reveal_secret)
 	change   bool   // the request changes something when it runs (reveal_changes_something)
 	script   bool   // the request runs a script whose SHA-256 is testScriptSHA
+	// scriptOp makes the operation linux.script.run; without script the
+	// request then has no preview.
+	scriptOp bool
+	// detailHT is the HTTP status the detail route answers (default 200);
+	// detailNoBody makes it answer 200 with no request in the body.
+	detailHT     int
+	detailNoBody bool
 	// results the detail route answers as result_state after the decide,
 	// one per read; the last one repeats. Plays the waiting requester
 	// whose run ends later (dispatch "already_resumed").
@@ -89,6 +96,9 @@ func groupViews(t *testing.T, rows []groupRow) []api.ApprovalRequestView {
 			change := true
 			v.RevealChangesSomething = &change
 		}
+		if r.scriptOp {
+			v.OpId = scriptOpID
+		}
 		if r.script {
 			v.ProposedEffect["preview"] = map[string]interface{}{
 				"script": "echo hi\n", "script_bytes": float64(8), "script_sha256": testScriptSHA,
@@ -125,6 +135,15 @@ func runInOrderWithMock(t *testing.T, rows []groupRow, stdin string, jsonOut boo
 		row := rows[i]
 		id := v.Id.String()
 		routes["GET /api/v1/approvals/"+id] = func(w http.ResponseWriter, _ *http.Request) {
+			if row.detailHT != 0 {
+				w.WriteHeader(row.detailHT)
+				return
+			}
+			if row.detailNoBody {
+				w.Header().Set("Content-Type", "text/plain")
+				_, _ = w.Write([]byte("ok"))
+				return
+			}
 			summary := "writes a file on the host"
 			detail := v
 			detail.ReviewerContext = &api.ReviewerContextView{Summary: &summary}

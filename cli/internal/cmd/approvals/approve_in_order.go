@@ -389,13 +389,18 @@ func (r *inOrderRunner) waitForStoredResult(ctx context.Context, id uuid.UUID, s
 // goes to stderr so --json output on stdout stays clean. It returns ""
 // when the person may approve, or why the run stops. A step that runs a
 // script gets the same check as a one-id approve: yes only from a
-// terminal, or the script's matching SHA-256.
+// terminal, or the script's matching SHA-256. A script step is never
+// approved from the list row alone: when the read of the step gives no
+// request, the run stops there.
 func (r *inOrderRunner) confirm(ctx context.Context, item *api.ApprovalRequestView, step *inOrderStep) (string, error) {
 	detail, err := fetchDetail(ctx, r.client, item.Id)
 	if err != nil {
 		return "", err
 	}
 	if detail == nil {
+		if _, isScript := scriptRequest(item); isScript {
+			return scriptNotShown, nil
+		}
 		detail = item
 	}
 	w := r.cmd.ErrOrStderr()
@@ -404,9 +409,9 @@ func (r *inOrderRunner) confirm(ctx context.Context, item *api.ApprovalRequestVi
 		level = "of unknown risk level"
 	}
 	showRequest(w, fmt.Sprintf("Step %d of %d is %s. Approving it runs it at once.", step.Step, r.total, output.SafeText(level)), detail)
-	if preview := scriptPreview(detail.ProposedEffect); preview != nil {
-		return askScript(r.in, r.terminal, w, preview, fmt.Sprintf(
-			"Type yes, or the script's SHA-256, to approve step %d and go on. Anything else stops here: ", step.Step)), nil
+	if why, isScript := askListedScript(r.in, r.terminal, w, detail, fmt.Sprintf(
+		"Type yes, or the script's SHA-256, to approve step %d and go on. Anything else stops here: ", step.Step)); isScript {
+		return why, nil
 	}
 	if !askYes(r.in, w, fmt.Sprintf("Type yes to approve step %d and go on. Anything else stops here: ", step.Step)) {
 		return "you did not type yes for this step", nil

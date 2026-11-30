@@ -24,6 +24,10 @@ const scriptQuestion = "Type yes, or the script's SHA-256, to approve. Anything 
 // about also when MEHO could not build its preview.
 const scriptOpID = "linux.script.run"
 
+// scriptNotShown is the reason why several ids and --in-order do not
+// approve a script request whose script MEHO did not send.
+const scriptNotShown = "Nothing was approved: MEHO did not send the script of this request, so it could not be shown."
+
 // noPreviewReason says why a script request without a preview shows no
 // SHA-256.
 const noPreviewReason = "MEHO could not build the preview of this script, so it shows no script and no SHA-256."
@@ -68,15 +72,40 @@ func printScriptBlock(w io.Writer, idArg string, preview map[string]interface{})
 	fmt.Fprintf(w, "  Read the whole script: `meho approvals show %s`, or the approvals page of the console.\n", idArg)
 }
 
+// scriptRequest returns the script preview of a request (nil when MEHO
+// sent none) and whether the request runs a script. A request runs a
+// script when its operation is linux.script.run or its preview carries a
+// script. Every approve path uses this one check.
+func scriptRequest(d *api.ApprovalRequestView) (map[string]interface{}, bool) {
+	preview := scriptPreview(d.ProposedEffect)
+	return preview, preview != nil || d.OpId == scriptOpID
+}
+
+// askListedScript asks about a script request on the several-ids and the
+// --in-order path, after showRequest printed the request and its script.
+// isScript is false for a request that does not run a script; the caller
+// then asks its own question. A script request whose script text MEHO did
+// not send is never approved here.
+func askListedScript(in *bufio.Reader, terminal bool, w io.Writer, d *api.ApprovalRequestView, question string) (why string, isScript bool) {
+	preview, isScript := scriptRequest(d)
+	if !isScript {
+		return "", false
+	}
+	if _, ok := preview["script"].(string); !ok {
+		return scriptNotShown, true
+	}
+	return askScript(in, terminal, w, preview, question), true
+}
+
 // confirmScript shows the script block of a one-id approve and asks. It
 // returns "" when the person may approve, or the plain reason why not.
 func confirmScript(cmd *cobra.Command, idArg string, detail *api.ApprovalRequestView) string {
-	preview := scriptPreview(detail.ProposedEffect)
-	if preview == nil && detail.OpId == scriptOpID {
-		preview = map[string]interface{}{"script_unavailable": noPreviewReason}
+	preview, isScript := scriptRequest(detail)
+	if !isScript {
+		return ""
 	}
 	if preview == nil {
-		return ""
+		preview = map[string]interface{}{"script_unavailable": noPreviewReason}
 	}
 	w := cmd.ErrOrStderr()
 	printScriptBlock(w, idArg, preview)

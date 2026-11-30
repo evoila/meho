@@ -5194,14 +5194,23 @@ an HTML page), the command stops with an error and sends no decision. The
 same holds when the answer does not carry the asked id or a known status
 (for example `{}`).
 
-The same rule holds on the two other approve paths (`askScript` in
-`approve_script_check.go`). With several ids, and at each step of
-`--in-order`, a request that runs a script is shown with its SHA-256 and
-the question "Type yes, or the script's SHA-256, to approve request N of
-M" (or "step N"). `yes` counts only from a terminal; the matching SHA-256
-counts from a terminal or a pipe. A refused answer skips that request
-(several ids) or stops the run (`--in-order`), with the reason. A request
-without a script still takes a plain `yes`, also from a pipe.
+**One rule on all approve paths.** One function, `scriptRequest` in
+`approve_script_check.go`, decides on every approve path (one id, several
+ids, `--in-order`) whether a request runs a script: its operation is
+`linux.script.run`, or its preview holds a script. With several ids, and
+at each step of `--in-order`, a script request is shown with its script
+text and SHA-256 and the question "Type yes, or the script's SHA-256, to
+approve request N of M" (or "step N"). `yes` counts only from a terminal;
+the matching SHA-256 counts from a terminal or a pipe; an empty answer
+approves nothing. On these two paths a script request whose script text
+MEHO did not send (no preview, a preview without the script, or a read of
+the step that gave no request) is never approved: the tool says "Nothing
+was approved: MEHO did not send the script of this request, so it could
+not be shown." and asks nothing (`askListedScript`). A refused or
+not-shown script skips that request (several ids) or stops the run
+(`--in-order`), with the reason. A failed read of a request stops the
+command on both paths, before anything is sent for it. A request without
+a script still takes a plain `yes`, also from a pipe.
 
 The Keycloak side — the public client `meho-cli-approve` with standard
 flow, PKCE and `http://127.0.0.1:*` only, no device flow, no

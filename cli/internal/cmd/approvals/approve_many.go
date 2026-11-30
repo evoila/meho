@@ -123,11 +123,12 @@ func runApproveMany(cmd *cobra.Command, idArgs []string, reason string, jsonOut 
 // askMany asks about request n of total. It returns "" when the person
 // may approve, or why the request is skipped. A request that runs a script
 // gets the same check as a one-id approve: yes only from a terminal, or
-// the script's matching SHA-256.
+// the script's matching SHA-256. When MEHO did not send its script, it is
+// skipped.
 func askMany(in *bufio.Reader, terminal bool, w io.Writer, detail *api.ApprovalRequestView, n, total int) string {
-	if preview := scriptPreview(detail.ProposedEffect); preview != nil {
-		return askScript(in, terminal, w, preview, fmt.Sprintf(
-			"Type yes, or the script's SHA-256, to approve request %d of %d. Anything else skips it: ", n, total))
+	if why, isScript := askListedScript(in, terminal, w, detail, fmt.Sprintf(
+		"Type yes, or the script's SHA-256, to approve request %d of %d. Anything else skips it: ", n, total)); isScript {
+		return why
 	}
 	if !askYes(in, w, fmt.Sprintf("Type yes to approve request %d of %d. Anything else skips it: ", n, total)) {
 		return "you did not type yes"

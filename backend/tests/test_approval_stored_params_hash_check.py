@@ -43,7 +43,7 @@ from meho_backplane.operations.approval_rerun import (
 )
 from meho_backplane.settings import get_settings
 
-_TENANT_ID = uuid.UUID("00000000-0000-0000-0000-000000002140")
+_TENANT_ID = uuid.UUID("f393984b-08c4-401e-adc1-aaf75bbdf70b")
 _REQUESTER_SUB = "agent:requester"
 _REVIEWER_SUB = "op:reviewer"
 _CONNECTOR_ID = "fortigate-rest-7.x"
@@ -120,7 +120,7 @@ def fake_dispatch(monkeypatch: pytest.MonkeyPatch) -> _FakeDispatch:
 
 
 async def _park_approved(params: dict[str, Any]) -> uuid.UUID:
-    """Store an approved request whose row holds *params*, as an older release stored them."""
+    """Store an approved request whose row holds *params* and their hash."""
     async with get_sessionmaker()() as s:
         request = await create_pending_request(
             s,

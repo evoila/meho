@@ -1,5 +1,16 @@
 {
-  "images_in_tests": [],
+  "images_in_tests": [
+    {
+      "file": "test_container_start.py",
+      "image": ".registry.example/library/mongo:7",
+      "reason": "a made-up name in a unit test that never pulls an image"
+    },
+    {
+      "file": "test_container_start.py",
+      "image": "_IMAGE",
+      "reason": "a made-up name in a unit test that never pulls an image"
+    }
+  ],
   "variables_not_set": [
     {
       "variable": "MEHO_TEST_POSTGRES_IMAGE",

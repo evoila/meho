@@ -69,7 +69,9 @@ from jinja2 import (
 from starlette.requests import Request
 
 from meho_backplane.connector_packages import installed_connector_packages
+from meho_backplane.policy.switches import custom_policy_on
 from meho_backplane.sandbox_mode import sandbox_mode_active
+from meho_backplane.settings import get_settings
 from meho_backplane.ui.maturity import surface_maturity
 from meho_backplane.ui.paths import templates_dir
 from meho_backplane.version import deployed_version_label
@@ -187,6 +189,18 @@ def visible_marks(text: str) -> str:
     return "".join(out)
 
 
+def _session_is_menu_admin(session_ctx: Any) -> bool:
+    """Whether the last token check showed a person with ``tenant_admin`` here.
+
+    The menu shows the admin-only entries from it. It is read from the
+    server-side map, never from the request. The pages keep their own 403.
+    """
+    # Imported here: the auth package imports this module.
+    from meho_backplane.ui.auth.revalidation import session_is_tenant_admin
+
+    return session_is_tenant_admin(session_ctx.session_id, session_ctx.tenant_id)
+
+
 def _ui_session_context_processor(request: Request) -> dict[str, Any]:
     """Surface the BFF session tenant + live readiness into every template.
 
@@ -199,7 +213,7 @@ def _ui_session_context_processor(request: Request) -> dict[str, Any]:
     auto-selected at session-create time, so by the time any UI route
     renders a page the tenant is already known.
 
-    The context processor exposes two variables to every Jinja render:
+    The context processor exposes these variables to every Jinja render:
 
     * ``session_tenant`` -- a ``dict`` carrying ``id`` / ``slug`` /
       ``name`` / ``can_switch``, or ``None`` when the request hit a surface where the
@@ -208,6 +222,11 @@ def _ui_session_context_processor(request: Request) -> dict[str, Any]:
       definition not signed in there). ``base.html``'s header chip
       conditionally renders the tenant name when this dict is present
       and falls back to a neutral "Sign in" link otherwise.
+    * ``session_display_name`` -- the signed-in person's name from the
+      login token, or ``None``. The shared top bar takes its avatar
+      initials from it. There is no ``sub`` variable: the pages
+      that name the signed-in person show a neutral label when the name
+      is missing, never the identifier.
     * ``ready`` -- the live backplane readiness verdict that colours
       ``base.html``'s sidebar-footer pill (green "ready" vs yellow
       "starting"). Every ``/ui/*`` surface used to hardcode
@@ -253,8 +272,10 @@ def _ui_session_context_processor(request: Request) -> dict[str, Any]:
     if session_ctx is None:
         return {
             "session_tenant": None,
-            "session_operator_sub": None,
+            "session_display_name": None,
+            "session_is_tenant_admin": False,
             "ready": ready,
+            "policy_menu": False,
             **sandbox,
         }
     return {
@@ -268,14 +289,19 @@ def _ui_session_context_processor(request: Request) -> dict[str, Any]:
             # admin.
             "can_switch": session_ctx.can_switch_tenant,
         },
-        # The Keycloak ``sub`` of the signed-in operator, surfaced into the
-        # sidebar account chip (G10.11-T1 #1892) to replace the hardcoded
-        # "OP / Operator" literal. Cheap (a frozen-field read off the
-        # already-bound session context). The chip links to ``/ui/account``,
-        # where the **live** role (a fresh JWT verify) is shown -- the chip
-        # itself does not pay a per-render token verify just to label a role.
-        "session_operator_sub": session_ctx.operator_sub,
+        # The signed-in person's name from the login token, for
+        # the user menu and the other places that name the signed-in
+        # person. ``None`` when the token had no name: the pages then
+        # show a neutral label. The Keycloak ``sub`` is deliberately not
+        # exposed here -- a page that names a person must not fall back
+        # to an identifier.
+        "session_display_name": session_ctx.display_name,
+        # Whether the menu shows the entries only a tenant admin can open.
+        "session_is_tenant_admin": _session_is_menu_admin(session_ctx),
         "ready": ready,
+        # The "Policy" menu entry: only with the switch CUSTOM_POLICY on.
+        # Read here, for a signed-in page, where the settings are loaded.
+        "policy_menu": custom_policy_on(get_settings()),
     }
 
 

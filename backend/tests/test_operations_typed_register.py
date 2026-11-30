@@ -57,6 +57,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
+from meho_backplane.operations.embed import build_embedding_text
 from meho_backplane.operations.typed_register import (
     HandlerRefError,
     derive_handler_ref,
@@ -434,6 +435,54 @@ async def test_register_changed_non_embedding_field_skips_reembed(
         )
         row = result.scalar_one()
     assert getattr(row, field) == new_value
+
+
+@pytest.mark.parametrize("trace_tag", ["no-trace-body", "No_Trace_Body"])
+def test_search_text_leaves_out_the_no_trace_body_tag(trace_tag: str) -> None:
+    """The tag that keeps bodies out of the trace does not change the search text."""
+    text_kwargs: dict[str, Any] = {
+        "summary": "Sync an application.",
+        "description": "Start a sync of an Argo CD application.",
+        "custom_description": None,
+    }
+    without = build_embedding_text(**text_kwargs, tags=["write", "sync"])
+    with_tag = build_embedding_text(**text_kwargs, tags=["write", trace_tag, "sync"])
+    assert with_tag == without
+
+
+@pytest.mark.asyncio
+async def test_adding_the_no_trace_body_tag_stores_it_without_a_new_vector(
+    stub_embedding_service: AsyncMock,
+) -> None:
+    """A start that adds ``no-trace-body`` stores the tag and keeps the vector."""
+    baseline: dict[str, Any] = {
+        "product": "argocd",
+        "version": "2.x",
+        "impl_id": "argocd",
+        "op_id": "argocd.app.sync",
+        "handler": sample_module_level_handler,
+        "summary": "Sync an application.",
+        "description": "Start a sync of an Argo CD application.",
+        "parameter_schema": {"type": "object"},
+        "when_to_use": None,
+        "tags": ["write", "sync"],
+        "embedding_service": stub_embedding_service,
+    }
+    await register_typed_operation(**baseline)
+    assert stub_embedding_service.encode_one.call_count == 1
+
+    await register_typed_operation(**{**baseline, "tags": ["write", "sync", "no-trace-body"]})
+    assert stub_embedding_service.encode_one.call_count == 1, (
+        "Adding the no-trace-body tag must not make the vector again"
+    )
+
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as fresh:
+        result = await fresh.execute(
+            select(EndpointDescriptor).where(EndpointDescriptor.op_id == "argocd.app.sync")
+        )
+        row = result.scalar_one()
+    assert row.tags == ["write", "sync", "no-trace-body"]
 
 
 # ---------------------------------------------------------------------------

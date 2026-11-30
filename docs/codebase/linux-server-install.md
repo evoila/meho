@@ -71,7 +71,7 @@ the line that names where to read the first-start list (see
 | File | What it holds |
 | --- | --- |
 | `install.sh` | Options, `--help`, the order of the steps, `--from-disk`, the error trap. |
-| `lib/common.sh` | Machine paths, the lists of download files, the Helm release name, `ok`, `warn`, `fail` and `usage_error`, and `take_host_lock`, the lock that `meho-host target-networks` shares (see [The target networks](#the-target-networks)). |
+| `lib/common.sh` | Machine paths, the lists of download files, the Helm release name, `ok`, `warn`, `fail` and `usage_error`, and `take_host_lock`, the lock that the `meho-host` commands that change the machine share (see [The target networks](#the-target-networks)). |
 | `lib/net.sh` | IPv4 helpers: the format of an address or a range, and whether two ranges overlap. |
 | `lib/checks.sh` | Step 1: one function per check. |
 | `lib/firewall.sh` | The host firewall: the checks of step 1 (`nft`, the admin network), the files and the start in step 2, `firewall_state` and `firewall_port_list`. |
@@ -688,25 +688,34 @@ list from `install.json`, so the patched value stays. Helm 3 compares the
 old manifest, the live object and the new manifest when it upgrades; the
 new manifest holds the list.
 
-`install.sh` and `meho-host target-networks` share one lock: the folder
-`/run/meho` itself, taken with `flock -n` (`take_host_lock` in
-`lib/common.sh`, and its copy in `meho-host`). `install.sh` takes it right
-after the root check, before it looks for the install or reads the
-record, for an install, an update and `--from-disk`, and holds it until
-it ends. Without it, an update that read the list and waits for the
-backup answer would write the old list back after `meho-host` changed
-it. A second run does not wait: it stops with a `[FAIL]` line before it
-reads or changes anything. `flock` holds the lock on the open folder, so
-it ends with the process, also after a crash.
+`install.sh` and every `meho-host` command that changes the machine
+share one lock: the folder `/run/meho` itself, taken with `flock -n`
+(`take_host_lock` in `lib/common.sh`, and its copy in `meho-host`).
+`install.sh` takes it right after the root check, before it looks for the
+install or reads the record, for an install, an update and `--from-disk`,
+and holds it until it ends. Without it, an update that read the list and
+waits for the backup answer would write the old list back after
+`meho-host` changed it. A second run does not wait: it stops with a
+`[FAIL]` line before it reads or changes anything. `flock` holds the lock
+on the open folder, so it ends with the process, also after a crash.
+`meho-host unseal` takes no lock, because a keyholder runs it while an
+update waits for the unseal, and `check` and `support-bundle` only read
+(#6870, [linux-server-meho-host.md](linux-server-meho-host.md#the-lock-of-installsh)).
 
 `flock` takes a lock on a folder that is open only for reading, so only
 root may open the folder: `mkdir -m 0700` makes a new one private at
-once, and a folder that is a link, is not root's, or has another mode
-than 0700 stops the run with a `[FAIL]` line that says to remove it. It
-is not repaired, because a repair could race with another run. The lock
-is the folder and not a file in it, so no link or second name of a file
-can reach it, and there is nothing to clean up. The other `meho-host`
-commands that change the machine do not take the lock yet (#6870).
+once. A link, something that is not a folder, a folder of another user or
+a folder with another mode than 0700 stops the run with a `[FAIL]` line
+that names the problem. It is not repaired, because a repair could race
+with another run. Nothing checks what is at that path, so the fix in the
+line deletes nothing that could hold data: the admin makes sure that no
+`install.sh` or `meho-host` command runs, looks with
+`sudo ls -la /run/meho`, and removes an empty folder with
+`sudo rmdir /run/meho`, which never deletes a file. A link or a file that
+no program needs is moved aside with `sudo mv -n /run/meho /run/meho.old`,
+which never replaces a file. A restart of the machine empties `/run` too.
+The lock is the folder and not a file in it, so no link or second name of
+a file can reach it, and there is nothing to clean up.
 
 ## The host firewall
 

@@ -82,6 +82,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
@@ -91,6 +92,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from meho_backplane.audit_cutover import note_preview
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors._shared.log_host import spec_source_for_log
 from meho_backplane.connectors.profile import AuthSchemeName, ExecutionProfile
 from meho_backplane.connectors.registry import product_impl_id_round_trips
 from meho_backplane.db.engine import get_sessionmaker
@@ -112,10 +114,12 @@ from meho_backplane.operations.ingest.api_schemas import (
     GroupingResultModel,
     GroupSummaryModel,
     IngestionResultModel,
+    RefusedOpModel,
     SafetyChangeModel,
     SpecSource,
 )
 from meho_backplane.operations.ingest.catalog import (
+    attributes_overlay_for,
     info_version_matches_compatibility,
 )
 from meho_backplane.operations.ingest.connector_registration import (
@@ -127,6 +131,7 @@ from meho_backplane.operations.ingest.exceptions import (
     ProductImplIdMismatch,
     VersionMismatchError,
 )
+from meho_backplane.operations.ingest.group_attributes import refresh_group_marks
 from meho_backplane.operations.ingest.ingest_profile import build_ingest_execution_profile
 from meho_backplane.operations.ingest.job_phase import report_ingest_phase
 from meho_backplane.operations.ingest.llm_groups import (
@@ -142,6 +147,7 @@ from meho_backplane.operations.ingest.openapi import (
 )
 from meho_backplane.operations.ingest.register_ingested import (
     IngestionResult,
+    RefusedOp,
     SafetyChange,
     register_ingested_operations,
 )
@@ -465,6 +471,10 @@ class IngestionPipelineResult:
                 for dropped in self.ingestion.dropped_ops
             ],
             login_setup=self.ingestion.login_setup,
+            refused_ops=[
+                RefusedOpModel(op_id=refused.op_id, reason=refused.reason)
+                for refused in self.ingestion.refused_ops
+            ],
         )
         grouping_model: GroupingResultModel | None = None
         if self.grouping is not None:
@@ -680,7 +690,7 @@ class IngestionPipelineService:
                 # shows we skipped a check rather than passed one.
                 log.info(
                     "connector_ingest_version_check_skipped",
-                    spec_uri=spec.uri,
+                    spec_source=spec_source_for_log(spec.uri),
                     reason="spec_info_version_missing",
                 )
                 continue
@@ -694,7 +704,7 @@ class IngestionPipelineService:
                 # bypass fired with which patterns and values.
                 log.info(
                     "connector_ingest_version_label_decoupled",
-                    spec_uri=spec.uri,
+                    spec_source=spec_source_for_log(spec.uri),
                     spec_info_version=info_version,
                     requested_version=requested_version,
                     compatibility_patterns=list(spec_info_versions_compatible),
@@ -710,7 +720,7 @@ class IngestionPipelineService:
                 # under the corrected label after the fact.
                 log.warning(
                     "connector_ingest_version_drift",
-                    spec_uri=spec.uri,
+                    spec_source=spec_source_for_log(spec.uri),
                     spec_info_version=info_version,
                     requested_version=requested_version,
                     match="compatible",
@@ -1170,6 +1180,7 @@ class IngestionPipelineService:
         aggregated_skipped = 0
         aggregated_safety_changes: list[SafetyChange] = []
         aggregated_dropped: list[DroppedOp] = []
+        aggregated_refused: list[RefusedOp] = []
         connector_registered = False
         login_setup: LoginSetupOutcome | None = None
 
@@ -1189,6 +1200,7 @@ class IngestionPipelineService:
             aggregated_skipped += partial.skipped_count
             aggregated_safety_changes.extend(partial.safety_changes)
             aggregated_dropped.extend(partial.dropped_ops)
+            aggregated_refused.extend(partial.refused_ops)
             connector_registered = connector_registered or partial.connector_registered
 
         if execution_profile is not None:
@@ -1213,6 +1225,7 @@ class IngestionPipelineService:
             dropped_count=len(aggregated_dropped),
             dropped_ops=tuple(aggregated_dropped),
             login_setup=login_setup,
+            refused_ops=tuple(aggregated_refused),
         )
 
     async def _register_one_spec(
@@ -1322,9 +1335,16 @@ class IngestionPipelineService:
         tenant_id: UUID | None,
         sessionmaker: async_sessionmaker[AsyncSession],
     ) -> GroupingResult:
-        """Resolve the LLM client and run :func:`run_llm_grouping`."""
+        """Resolve the LLM client, run :func:`run_llm_grouping`, then mark the groups.
+
+        After the grouping, each group's "attributes confirmed" mark is set
+        again (:func:`~meho_backplane.operations.ingest.group_attributes.refresh_group_marks`):
+        a group that got an operation with no stored attributes is not
+        confirmed any more, and a group the pack's overlay names in full is
+        confirmed by the pack.
+        """
         llm_client = self._llm_client_factory()
-        return await run_llm_grouping(
+        result = await run_llm_grouping(
             llm_client=llm_client,
             operator_sub=self._operator.sub,
             operator_tenant_id=self._operator.tenant_id,
@@ -1337,3 +1357,15 @@ class IngestionPipelineService:
             max_groups=DEFAULT_MAX_GROUPS,
             sessionmaker=sessionmaker,
         )
+        async with sessionmaker() as session:
+            await refresh_group_marks(
+                session,
+                product=product,
+                version=version,
+                impl_id=impl_id,
+                tenant_id=tenant_id,
+                overlay_keys=attributes_overlay_for(product, version),
+                now=datetime.now(UTC),
+            )
+            await session.commit()
+        return result

@@ -43,7 +43,6 @@ from meho_backplane.operations.ingest.connector_registration import (
     resolved_profiled_connector_class,
 )
 from meho_backplane.operations.ingest.exceptions import ConnectorNotFoundError
-from meho_backplane.operations.license_reads import LICENSE_PATH_MARK
 
 _log = structlog.get_logger(__name__)
 
@@ -59,13 +58,11 @@ __all__ = [
     "OP_ENABLE_READS",
     "OP_LLM_GROUPING",
     "OP_PROFILE_STAMP",
-    "READ_HTTP_METHODS",
     "VALID_SAFETY_LEVELS",
     "ConnectorScope",
     "LoginType",
     "apply_op_overrides",
     "audit_profile_stamp",
-    "bulk_enable_read_ops",
     "cascade_is_enabled",
     "enable_time_auto_shim_warnings",
     "legacy_tenant_products",
@@ -110,16 +107,6 @@ OP_PROFILE_STAMP: Final[str] = "meho_connector_profile_stamp"
 #: The row is attributed to the acting operator; the payload names the
 #: target tenant.
 OP_CROSS_TENANT_INGEST: Final[str] = "meho_connector_ingest_cross_tenant"
-
-#: HTTP methods that classify an ingested op as *read-class*. The
-#: bulk read-class enable path (G0.25-T7 #1749) flips ``is_enabled``
-#: only on ingested ops whose ``method`` is one of these; every
-#: write-shaped verb (POST / PUT / PATCH / DELETE) stays default-deny.
-#: HTTP method is the per-row read-class signal for ingested operations
-#: (typed / composite ops have ``method`` NULL and are never matched).
-#: Stored uppercase to compare against
-#: the verbatim spec verbs the ingest parser writes.
-READ_HTTP_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD"})
 
 #: Allowed values for :attr:`EndpointDescriptor.safety_level`. The
 #: same set is enforced by the DB CHECK constraint; the Python-side
@@ -546,6 +533,7 @@ async def write_audit_row(
     op_id: str,
     payload: dict[str, Any],
     event_class: AuditEventClass = AuditEventClass.OPERATION_EXECUTION,
+    status_code: int = 200,
 ) -> uuid.UUID:
     """Append one :class:`AuditLog` row for a service-level action.
 
@@ -561,7 +549,8 @@ async def write_audit_row(
     affected rows still carry ``tenant_id=NULL``).
 
     ``status_code`` is ``200`` on success. Failures raise before
-    the audit write and never produce a row. ``duration_ms`` is
+    the audit write and never produce a row, except a refusal that must
+    leave a trace: its caller passes the refusal's status code. ``duration_ms`` is
     set to ``Decimal("0")``: the outer HTTP / MCP request already
     times the parent invocation, and a service-level timer would
     be redundant. The ``Decimal(str(...))`` shape mirrors
@@ -601,7 +590,7 @@ async def write_audit_row(
         tenant_id=operator_tenant_id,
         method=AUDIT_METHOD,
         path=op_id,
-        status_code=200,
+        status_code=status_code,
         request_id=None,
         duration_ms=Decimal("0"),
         agent_session_id=resolve_audit_session_id(),
@@ -859,62 +848,6 @@ async def cascade_is_enabled(
     # The cast is to CursorResult because AsyncSession.execute is
     # typed to return the generic Result whose rowcount mypy can't
     # see; at runtime an UPDATE produces a CursorResult that does.
-    result: CursorResult[Any] = await session.execute(stmt)  # type: ignore[assignment]
-    rowcount = result.rowcount if result.rowcount is not None else 0
-    return max(rowcount, 0)
-
-
-async def bulk_enable_read_ops(
-    session: AsyncSession,
-    scope: ConnectorScope,
-) -> int:
-    """Flip ``is_enabled=True`` on every staged read-class ingested op in *scope*.
-
-    The bulk read-class enable path (G0.25-T7 #1749). Read-class is
-    HTTP method ∈ :data:`READ_HTTP_METHODS` (``GET`` / ``HEAD``) on an
-    ``source_kind='ingested'`` row; every write-shaped verb
-    (POST / PUT / PATCH / DELETE) and every typed / composite op
-    (``method`` NULL) is left untouched so writes stay default-deny. A
-    read whose path names licences stays off as well: its answer carries
-    licence keys (:mod:`meho_backplane.operations.license_reads`).
-
-    Returns the number of rows actually changed. The
-    ``is_enabled != True`` guard is what makes the action idempotent:
-    re-running once the reads are enabled matches no rows and returns
-    ``0``, so the caller writes no audit row. The whole-connector
-    filter (no ``group_id`` predicate) is deliberate — the path
-    enables reads across the connector regardless of which groups
-    are staged vs. enabled, because read-class coverage is the goal,
-    not a group-level review transition.
-
-    Scope is honoured the same way every sibling helper honours it:
-    the ``(product, version, impl_id)`` triple plus the
-    ``tenant_id IS NULL`` / ``tenant_id = :tid`` split, so an
-    operator-tenant call never touches built-in rows and vice versa.
-    The ``CursorResult`` cast mirrors :func:`cascade_is_enabled` —
-    mypy can't see ``rowcount`` on the generic ``Result`` the async
-    ``execute`` is typed to return, but an ``UPDATE`` produces a
-    ``CursorResult`` at runtime.
-    """
-    stmt = (
-        update(EndpointDescriptor)
-        .where(
-            EndpointDescriptor.product == scope.product,
-            EndpointDescriptor.version == scope.version,
-            EndpointDescriptor.impl_id == scope.impl_id,
-            EndpointDescriptor.source_kind == "ingested",
-            EndpointDescriptor.method.in_(sorted(READ_HTTP_METHODS)),
-            EndpointDescriptor.is_enabled.is_(False),
-            # A read of licence keys stays off; the dispatcher refuses it
-            # too (``operations.license_reads``).
-            ~func.lower(EndpointDescriptor.path).contains(LICENSE_PATH_MARK),
-        )
-        .values(is_enabled=True)
-    )
-    if scope.tenant_id is None:
-        stmt = stmt.where(EndpointDescriptor.tenant_id.is_(None))
-    else:
-        stmt = stmt.where(EndpointDescriptor.tenant_id == scope.tenant_id)
     result: CursorResult[Any] = await session.execute(stmt)  # type: ignore[assignment]
     rowcount = result.rowcount if result.rowcount is not None else 0
     return max(rowcount, 0)

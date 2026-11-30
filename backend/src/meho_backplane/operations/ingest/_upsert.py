@@ -23,7 +23,8 @@ are free to reshape the helpers.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import cast
 from uuid import UUID
@@ -37,7 +38,14 @@ from meho_backplane.operations.embed import (
     compute_embedding_text_hash,
     encode_endpoint_text,
 )
+from meho_backplane.operations.ingest.catalog import attributes_overlay_for
+from meho_backplane.operations.ingest.declared_attributes import AttributesOverlayEntry
 from meho_backplane.operations.ingest.exceptions import OpIdCollision
+from meho_backplane.operations.ingest.group_attributes import (
+    apply_overlay,
+    clear_attributes,
+    unconfirm_group,
+)
 from meho_backplane.operations.ingest.safety_floors import has_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto, SafetyLevel
 from meho_backplane.retrieval.embedding import EmbeddingService
@@ -92,6 +100,7 @@ class UpsertContext:
     incoming_text: str
     incoming_hash: str
     now: datetime
+    overlay: Mapping[tuple[str, str], AttributesOverlayEntry] = field(default_factory=dict)
 
 
 def build_upsert_context(
@@ -129,6 +138,7 @@ def build_upsert_context(
         incoming_text=incoming_text,
         incoming_hash=compute_embedding_text_hash(incoming_text),
         now=now,
+        overlay=attributes_overlay_for(product, version),
     )
 
 
@@ -213,7 +223,12 @@ async def _lookup_existing_descriptor(
     session: AsyncSession,
     ctx: UpsertContext,
 ) -> EndpointDescriptor | None:
-    """Find an existing row matching the natural key + tenant partial index."""
+    """Find an existing row matching the natural key + tenant partial index.
+
+    The natural key is unique across every ``source_kind``, so this returns
+    a typed or composite row too. :func:`upsert_one_operation` updates only
+    a row an import made and refuses the operation otherwise.
+    """
     stmt = select(EndpointDescriptor).where(
         EndpointDescriptor.product == ctx.product,
         EndpointDescriptor.version == ctx.version,
@@ -230,9 +245,9 @@ async def _lookup_existing_descriptor(
 def _apply_skip_reembed(existing: EndpointDescriptor, ctx: UpsertContext) -> None:
     """Update non-embedding fields on a body-hash-matched row.
 
-    Leave ``summary`` / ``description`` / ``tags`` alone (the hash
-    match proved they're equal) so the ORM identity map stays
-    consistent; only refresh the proto-derived non-embedding fields.
+    Keep the stored embedding, ``summary`` and ``description``. Write
+    the spec's ``tags``: the search text leaves out ``no-trace-body``,
+    so a hash match does not prove the stored tags are the spec's tags.
 
     ``needs_reingest`` is cleared on both existing-row branches (#3102):
     the freshly parsed ``parameter_schema`` just replaced the stored one
@@ -245,6 +260,7 @@ def _apply_skip_reembed(existing: EndpointDescriptor, ctx: UpsertContext) -> Non
     """
     existing.method = ctx.proto.method
     existing.path = ctx.proto.path
+    existing.tags = ctx.tags_with_marker
     existing.parameter_schema = ctx.proto.parameter_schema
     existing.response_schema = ctx.proto.response_schema
     _seed_llm_instructions(existing, ctx)
@@ -304,6 +320,14 @@ def _build_new_descriptor(
         safety_level=ctx.proto.safety_level,
         requires_approval=ctx.proto.requires_approval,
         op_class=ctx.proto.op_class,
+        hard_to_undo=None,
+        changes_rights=None,
+        effect=None,
+        deletes=None,
+        cannot_be_undone=None,
+        runs_caller_code=None,
+        turns_off_safeguard=None,
+        interrupts_service=None,
         is_enabled=False,
         needs_reingest=False,
         embedding=embedding,
@@ -347,7 +371,11 @@ def _apply_safety_metadata(existing: EndpointDescriptor, ctx: UpsertContext) -> 
     A class from the floor is stored. When the floor gives none, the stored
     class stays, like the stored risk level: a re-ingest never weakens a row.
     A stored ``credential_read`` is never replaced by another class.
+
+    An imported operation has no ``hard_to_undo``: each re-import clears it.
+    Its nine attributes are kept or cleared by :func:`_apply_attributes`.
     """
+    existing.hard_to_undo = None
     if ctx.proto.op_class is not None and existing.op_class != "credential_read":
         existing.op_class = ctx.proto.op_class
     if not _keeps_stored_policy(existing, ctx):
@@ -386,6 +414,39 @@ def _capture_safety_change(
     )
 
 
+def _same_shape(existing: EndpointDescriptor, ctx: UpsertContext) -> bool:
+    """True when the import brings the same method, path and parameter schema as stored."""
+    return (
+        existing.method == ctx.proto.method
+        and existing.path == ctx.proto.path
+        and existing.parameter_schema == ctx.proto.parameter_schema
+    )
+
+
+async def _apply_attributes(
+    session: AsyncSession,
+    row: EndpointDescriptor,
+    ctx: UpsertContext,
+    *,
+    same_shape: bool,
+) -> None:
+    """Keep, declare or clear the nine attributes of an imported row.
+
+    A row the pack's ``attributes_overlay`` names gets the overlay's
+    attributes. Otherwise a row whose method, path and parameter schema did
+    not change keeps the attributes a person confirmed. Any other row gets
+    "not declared". When the method, path or parameter schema changed, the
+    group is no longer confirmed, also when the overlay names the row: the
+    group is confirmed again only when the overlay names every imported
+    operation of it (:func:`refresh_group_marks`).
+    """
+    if not same_shape and row.group_id is not None:
+        await unconfirm_group(session, row.group_id)
+    if apply_overlay(row, ctx.overlay) or same_shape:
+        return
+    clear_attributes(row)
+
+
 async def upsert_one_operation(
     session: AsyncSession,
     ctx: UpsertContext,
@@ -395,7 +456,7 @@ async def upsert_one_operation(
     """Upsert one :class:`EndpointDescriptor` row from a parser proto.
 
     Returns ``(action, safety_change)``: *action* is one of
-    ``"inserted"`` / ``"updated"`` / ``"skipped"`` so the caller can
+    ``"inserted"`` / ``"updated"`` / ``"skipped"`` / ``"refused"`` so the caller can
     tally the counts for :class:`IngestionResult`; *safety_change* is a
     :class:`SafetyLevelChange` when an existing row's ``safety_level``
     was overwritten with a different value (#2702), ``None`` otherwise
@@ -403,8 +464,15 @@ async def upsert_one_operation(
     three branches (skip-re-embed / re-embed / first-register) live
     in dedicated helpers; this function is the orchestrator that
     chooses between them.
+
+    ``"refused"`` means a row that no import made (a typed or composite
+    operation) already has this natural key. Nothing is written for the
+    operation: an import never changes the row of a hand-written operation.
     """
     existing = await _lookup_existing_descriptor(session, ctx)
+
+    if existing is not None and existing.source_kind != "ingested":
+        return "refused", None
 
     if existing is not None:
         # Same-spec re-ingest falls through to the skip-re-embed /
@@ -413,6 +481,7 @@ async def upsert_one_operation(
         _check_cross_source_collision(existing, ctx)
 
         safety_change = _capture_safety_change(existing, ctx)
+        same_shape = _same_shape(existing, ctx)
 
         existing_text = build_embedding_text(
             summary=existing.summary or "",
@@ -420,18 +489,20 @@ async def upsert_one_operation(
             custom_description=existing.custom_description,
             tags=existing.tags,
         )
+        action = "skipped"
         if compute_embedding_text_hash(existing_text) == ctx.incoming_hash:
             _apply_skip_reembed(existing, ctx)
-            await session.flush()
-            return "skipped", safety_change
-
-        embedding = await encode_endpoint_text(ctx.incoming_text, service=embedding_service)
-        _apply_reembed_update(existing, ctx, embedding)
+        else:
+            embedding = await encode_endpoint_text(ctx.incoming_text, service=embedding_service)
+            _apply_reembed_update(existing, ctx, embedding)
+            action = "updated"
+        await _apply_attributes(session, existing, ctx, same_shape=same_shape)
         await session.flush()
-        return "updated", safety_change
+        return action, safety_change
 
     embedding = await encode_endpoint_text(ctx.incoming_text, service=embedding_service)
     descriptor = _build_new_descriptor(ctx, embedding)
+    apply_overlay(descriptor, ctx.overlay)
     session.add(descriptor)
     await session.flush()
     return "inserted", None

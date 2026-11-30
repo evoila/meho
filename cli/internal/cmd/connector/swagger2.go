@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -23,6 +22,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/evoila/meho/cli/internal/api"
+	"github.com/evoila/meho/cli/internal/privatefile"
 )
 
 // MEHO imports only OpenAPI 3. Some vendors still ship only Swagger 2.0,
@@ -73,7 +73,7 @@ func convertSwagger2Specs(specs []api.SpecSource, saveTo string) ([]swagger2Conv
 				"run one ingest per Swagger 2.0 file, or leave out --save-converted", len(convs))
 	}
 	if saveTo != "" {
-		if err := os.WriteFile(saveTo, saved, 0o600); err != nil {
+		if err := privatefile.Write(saveTo, saved); err != nil {
 			return nil, fmt.Errorf("--save-converted %q: %w", saveTo, err)
 		}
 	}

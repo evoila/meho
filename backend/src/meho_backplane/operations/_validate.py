@@ -54,16 +54,23 @@ from meho_backplane.operations.rights_change_console import (
     keep_console_run_sign_in,
     runs_at_once_in_console,
 )
-from meho_backplane.operations.role_floors import requester_check_denial, role_floor_denial
-from meho_backplane.policy.fixed_rules import fixed_rule_for
+from meho_backplane.operations.role_floors import (
+    reader_change_denial,
+    requester_change_denial,
+    requester_check_denial,
+    role_floor_denial,
+)
+from meho_backplane.policy.fixed_rules import (
+    POLICY_CHANGE_WAITS,
+    RIGHTS_CHANGE_WAITS,
+    TARGET_RIGHTS_WAITS,
+    fixed_rule_for,
+)
 from meho_backplane.policy.stamp import forget_rule
 from meho_backplane.sandbox_mode import sandbox_mode_active
 from meho_backplane.settings import get_settings
 
-# Read-class HTTP verbs — the same set the ingest layer pins as
-# ``READ_HTTP_METHODS`` (``operations/ingest/_internals.py``). Duplicated as
-# a two-element literal here so the gate carries no import into the ingest
-# package (which would risk an import cycle on the hot dispatch path).
+# Read-class HTTP verbs.
 _READ_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD"})
 
 _log = structlog.get_logger(__name__)
@@ -727,13 +734,13 @@ def _fixed_rule_blocks_grants(operator: Operator, descriptor: EndpointDescriptor
     """True when a fixed rule holds, so no standing grant and no run approval is looked up.
 
     The gate asks :func:`~meho_backplane.policy.fixed_rules.fixed_rule_for`
-    before it reads a grant. In sandbox mode the grant lookup decides, so
-    a delete grant may still cover a delete (``docs/decisions/sandbox-mode.md``).
+    before it reads a grant. In sandbox mode the grant lookup decides the
+    other rules, so a delete grant may still cover a delete
+    (``docs/decisions/sandbox-mode.md``); a change of rights or of the
+    policy is held here in sandbox mode too.
     """
-    if sandbox_mode_active():
-        return False
     rule = fixed_rule_for(descriptor, operator)
-    if rule is None:
+    if rule is None or (sandbox_mode_active() and rule not in _HELD_IN_SANDBOX):
         return False
     _log.info(
         "policy_gate_fixed_rule_no_grant",
@@ -743,6 +750,13 @@ def _fixed_rule_blocks_grants(operator: Operator, descriptor: EndpointDescriptor
         fixed_rule=rule,
     )
     return True
+
+
+#: The fixed rules that the gate holds also in sandbox mode: no standing
+#: grant and no run approval covers a change of rights or of the policy.
+_HELD_IN_SANDBOX: Final[frozenset[str]] = frozenset(
+    {RIGHTS_CHANGE_WAITS, POLICY_CHANGE_WAITS, TARGET_RIGHTS_WAITS}
+)
 
 
 async def _grant_or_run_approval(
@@ -866,7 +880,11 @@ def _non_agent_park_reason(
       grant can pre-clear it either: ``consult_and_record_grant`` refuses
       the destructive tier (decision ``governed-delete-operations.md``
       requirement 1).
-    * ``requires_approval`` (G11.7-T1): the approval queue.
+    * ``requires_approval`` (G11.7-T1): the approval queue. This is the
+      effective flag. With ``CUSTOM_POLICY`` on it no longer holds the
+      code's plain mark: such an operation is ``dangerous`` instead
+      (:func:`~meho_backplane.operations.op_policy.plain_mark_counts_as_level`),
+      and its level makes the call wait.
     * Service principals: :func:`_service_safety_gate_reason` (#3152). They
       keep their standing-grant rule and are not under the token rule.
     * Everyone else: :func:`_person_park_reason` (#3980).
@@ -1063,6 +1081,33 @@ async def _console_rights_verdict(
     return PermissionVerdict.AUTO_EXECUTE, CONSOLE_RUN_REASON
 
 
+def _reader_change_denial(
+    operator: Operator, descriptor: EndpointDescriptor, params: dict[str, Any] | None
+) -> str | None:
+    """Why a caller with the Reader role may not ask for this call, or ``None``.
+
+    See :func:`~meho_backplane.operations.role_floors.reader_change_denial`.
+    It holds for every kind of login, so the call is ``DENY`` before an
+    approval request or its preview is built. In a run after an approval,
+    a step that asks for a change is also refused when the Reader's agent
+    asked for the run
+    (:func:`~meho_backplane.operations.role_floors.requester_change_denial`).
+    """
+    denial = reader_change_denial(operator, descriptor, params) or requester_change_denial(
+        descriptor, params
+    )
+    if denial is not None:
+        _log.info(
+            "policy_gate_reader_change_denied",
+            operator_sub=operator.sub,
+            principal_kind=operator.principal_kind.value,
+            tenant_id=str(operator.tenant_id),
+            op_id=descriptor.op_id,
+            safety_level=descriptor.safety_level,
+        )
+    return denial
+
+
 def _requester_denial(
     operator: Operator, descriptor: EndpointDescriptor, params: dict[str, Any] | None
 ) -> str | None:
@@ -1083,6 +1128,20 @@ def _requester_denial(
             op_id=descriptor.op_id,
         )
     return denial
+
+
+def _asker_denial(
+    operator: Operator, descriptor: EndpointDescriptor, params: dict[str, Any] | None
+) -> str | None:
+    """Why *operator* may not ask for this call at all, or ``None``.
+
+    A Reader who asks for a change is denied first
+    (:func:`_reader_change_denial`), then the op's requester check runs
+    (:func:`_requester_denial`).
+    """
+    return _reader_change_denial(operator, descriptor, params) or _requester_denial(
+        operator, descriptor, params
+    )
 
 
 async def policy_gate(
@@ -1170,9 +1229,9 @@ async def policy_gate(
     revoked = await _revoked_agent_denial(operator)
     if revoked is not None:
         return PermissionVerdict.DENY, revoked
-    requester_denial = _requester_denial(operator, descriptor, params)
-    if requester_denial is not None:
-        return PermissionVerdict.DENY, requester_denial
+    asker_denial = _asker_denial(operator, descriptor, params)
+    if asker_denial is not None:
+        return PermissionVerdict.DENY, asker_denial
     profile_denial = await _profile_denial(operator, descriptor, connector_id, target)
     if profile_denial is not None:
         return PermissionVerdict.DENY, profile_denial
@@ -1411,6 +1470,11 @@ async def _agent_verdict(
     :func:`~meho_backplane.auth.permissions.resolve_verdict`, because only
     the row here carries the class a connector's floor stored on an
     ingested operation.
+
+    ``descriptor.requires_approval`` is the effective flag. With
+    ``CUSTOM_POLICY`` on it no longer holds the code's plain mark; the
+    level ``dangerous`` that replaces it waits through the risk-level
+    ceiling of :func:`~meho_backplane.auth.permissions.resolve_verdict`.
     """
     from meho_backplane.operations.service_grants import descriptor_credential_waits
 

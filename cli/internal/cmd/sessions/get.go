@@ -18,6 +18,7 @@ import (
 	"github.com/evoila/meho/cli/internal/api"
 	"github.com/evoila/meho/cli/internal/backplane"
 	"github.com/evoila/meho/cli/internal/output"
+	"github.com/evoila/meho/cli/internal/privatefile"
 )
 
 func newGetCmd() *cobra.Command {
@@ -183,7 +184,7 @@ func writeWholeFiles(dir string, whole map[string]*wholeFile) ([]writtenFile, er
 			if err := root.MkdirAll(filepath.Dir(name), 0o700); err != nil {
 				return nil, err
 			}
-			if err := root.WriteFile(name, file.Data, 0o600); err != nil {
+			if err := privatefile.WriteIn(root, name, file.Data); err != nil {
 				return nil, err
 			}
 			entry.Written = true

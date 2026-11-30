@@ -508,6 +508,7 @@ async def _resume_approved_or_already_resumed(
         get_request,
         persist_resume_result,
         refuse_resume_if_asker_blocked,
+        refuse_resume_if_parent_params_changed,
         refuse_resume_if_preview_changed,
         refuse_resume_if_release_changed,
         refuse_resume_if_target_changed,
@@ -610,6 +611,11 @@ async def _resume_approved_or_already_resumed(
         else:
             await discard_handoff(session, approval_request_id, operator.tenant_id)
         await session.commit()
+
+    # The parent's params of a step must be the ones stored with the request.
+    parent_refusal = await refuse_resume_if_parent_params_changed(operator, request, resume_parent)
+    if parent_refusal is not None:
+        return parent_refusal.model_dump(mode="json")
 
     preview_refusal = await refuse_resume_if_preview_changed(
         operator, request, resolved_target, call_arguments.get("params") or {}

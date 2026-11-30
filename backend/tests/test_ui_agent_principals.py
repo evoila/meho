@@ -347,6 +347,7 @@ def test_list_renders_rows_with_columns() -> None:
     body = response.text
     assert "deploy-bot" in body
     assert "agent:deploy-bot" in body
+    assert 'Login name <span class="font-normal text-muted">(a block takes it)</span>' in body
     # Revoked principals are excluded from the default (active) view.
     assert "old-bot" not in body
 

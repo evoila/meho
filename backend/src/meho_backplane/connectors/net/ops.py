@@ -692,6 +692,12 @@ async def register_net_typed_operations(
         requires_approval=False,
         llm_instructions=_NET_TCP_CHECK_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     )
     await register_typed_operation(
         product="net",
@@ -724,4 +730,10 @@ async def register_net_typed_operations(
         requires_approval=False,
         llm_instructions=_NET_DNS_LOOKUP_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     )

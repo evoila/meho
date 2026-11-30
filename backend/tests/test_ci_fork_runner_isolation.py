@@ -59,11 +59,23 @@ _ROUTE_COND = "head.repo.full_name != github.repository"
 _HOSTED_TARGET = "ubuntu-latest"
 # A job gated to push only is not reachable by a pull_request at all.
 _PUSH_ONLY = "github.event_name == 'push'"
+# A job whose `if:` is this, alone or followed by `&&` terms with no `||`,
+# never runs on a pull_request. On a pull_request_target the event
+# name differs, so this counts only in a workflow without that trigger.
+_NOT_PULL_REQUEST = re.compile(r"github\.event_name != 'pull_request'(?: &&[^|]*)?")
 # The merge-queue-only route (#6325): the job uses an internal pool only on
 # a merge_group event, and a GitHub-hosted runner on every other event.
 # Forks never start merge_group runs. Only this exact expression counts.
 _MERGE_QUEUE_ROUTE = re.compile(
     r"\$\{\{ github\.event_name == 'merge_group' && '(?P<pool>[^']+)' \|\| 'ubuntu-latest' \}\}"
+)
+# The same route with the switch for light jobs: the job uses the internal
+# pool only on a merge_group event and only while the repository variable is
+# not "on". Every other case gets a GitHub-hosted runner, so a fork pull
+# request still never reaches the pool.
+_SWITCHED_MERGE_QUEUE_ROUTE = re.compile(
+    r"\$\{\{ github\.event_name == 'merge_group' && "
+    r"vars\.MEHO_CI_QUEUE_LIGHT_HOSTED != 'on' && '(?P<pool>[^']+)' \|\| 'ubuntu-latest' \}\}"
 )
 # The internal pool labels the merge-queue route may name.
 _KNOWN_POOLS = frozenset(
@@ -120,10 +132,11 @@ def _job_is_safe(job: dict[str, Any], triggers: set[str]) -> bool:
     if _INTERNAL_POOL_MARKER not in runs_on:
         return True
 
-    # The merge-queue-only route (#6325). Safe only when the whole runs-on
-    # is the exact expression, it names a known pool, and the workflow has
-    # no pull_request_target trigger. No other rule can rescue such a job.
-    route = _MERGE_QUEUE_ROUTE.fullmatch(runs_on)
+    # The merge-queue-only route (#6325), plain or with the switch. Safe only
+    # when the whole runs-on is one of the two expressions, it names a known
+    # pool, and the workflow has no pull_request_target trigger. No other
+    # rule can rescue such a job.
+    route = _MERGE_QUEUE_ROUTE.fullmatch(runs_on) or _SWITCHED_MERGE_QUEUE_ROUTE.fullmatch(runs_on)
     if route is not None:
         return route.group("pool") in _KNOWN_POOLS and "pull_request_target" not in triggers
 
@@ -134,6 +147,8 @@ def _job_is_safe(job: dict[str, Any], triggers: set[str]) -> bool:
     if _ROUTE_COND in runs_on and _HOSTED_TARGET in runs_on:
         return True
     if _FORK_GUARD in job_if:
+        return True
+    if "pull_request_target" not in triggers and _NOT_PULL_REQUEST.fullmatch(job_if.strip()):
         return True
     return _PUSH_ONLY in job_if
 
@@ -195,11 +210,72 @@ def test_security_scan_skips_fork_prs() -> None:
 _MQ_ROUTE = "${{ github.event_name == 'merge_group' && 'meho-runners-ci' || 'ubuntu-latest' }}"
 
 
+@pytest.mark.parametrize(
+    ("job_if", "triggers", "safe"),
+    [
+        ("github.event_name != 'pull_request'", {"pull_request"}, True),
+        ("github.event_name != 'pull_request' && x != 'true'", {"pull_request"}, True),
+        # A `||` can let a pull request in again.
+        ("github.event_name != 'pull_request' && a || b", {"pull_request"}, False),
+        ("x != 'true' && github.event_name != 'pull_request'", {"pull_request"}, False),
+        # On pull_request_target the event name is not 'pull_request'.
+        (
+            "github.event_name != 'pull_request' && x != 'true'",
+            {"pull_request", "pull_request_target"},
+            False,
+        ),
+    ],
+)
+def test_job_that_skips_every_pull_request_is_safe(
+    job_if: str, triggers: set[str], safe: bool
+) -> None:
+    job = {"if": job_if, "runs-on": "meho-runners-ci"}
+    assert _job_is_safe(job, triggers) is safe
+
+
 def test_merge_queue_only_route_is_safe() -> None:
     # #6325: the own pool is used only on merge_group, which a fork cannot
     # start; every other event gets a GitHub-hosted runner. No fork guard.
     job = {"if": "github.event_name == 'merge_group'", "runs-on": _MQ_ROUTE}
     assert _job_is_safe(job, {"pull_request", "merge_group", "push"})
+
+
+_SWITCHED_MQ_ROUTE = (
+    "${{ github.event_name == 'merge_group' && vars.MEHO_CI_QUEUE_LIGHT_HOSTED != 'on'"
+    " && 'meho-runners-ci' || 'ubuntu-latest' }}"
+)
+
+
+def test_switched_merge_queue_route_is_safe() -> None:
+    # The switch only adds a condition before the own pool, so the pool is
+    # still used only on merge_group, which a fork cannot start.
+    job = {"runs-on": _SWITCHED_MQ_ROUTE}
+    assert _job_is_safe(job, {"pull_request", "merge_group", "push"})
+
+
+@pytest.mark.parametrize(
+    ("runs_on", "triggers"),
+    [
+        (
+            _SWITCHED_MQ_ROUTE.replace("'meho-runners-ci'", "'meho-runners-other'"),
+            {"pull_request", "merge_group"},
+        ),
+        (_SWITCHED_MQ_ROUTE, {"pull_request_target", "merge_group"}),
+        # The switch with an own pool as the fallback.
+        (
+            _SWITCHED_MQ_ROUTE.replace("'ubuntu-latest'", "'meho-runners-ci'"),
+            {"pull_request", "merge_group"},
+        ),
+        # The switch that sends a pull request to the own pool.
+        (
+            _SWITCHED_MQ_ROUTE.replace("'merge_group'", "'pull_request'"),
+            {"pull_request", "merge_group"},
+        ),
+    ],
+    ids=["unknown-pool", "pull-request-target", "own-pool-fallback", "pull-request-event"],
+)
+def test_switched_merge_queue_route_variants_fail(runs_on: str, triggers: set[str]) -> None:
+    assert not _job_is_safe({"runs-on": runs_on}, triggers)
 
 
 @pytest.mark.parametrize(
@@ -313,6 +389,19 @@ _HOSTED_ON_MERGE_GROUP_ALLOWED: dict[tuple[str, str], str] = {
     ),
 }
 
+# The light jobs whose runs-on has the switch: with the repository variable
+# MEHO_CI_QUEUE_LIGHT_HOSTED set to "on", a merge-queue run sends them to a
+# GitHub-hosted runner (see devops.md, "Light merge-queue jobs on
+# GitHub-hosted runners"). Only these jobs, and only with the switched route,
+# may do that. Each needs a reason.
+_SWITCHED_HOSTED_ON_MERGE_GROUP_ALLOWED: dict[tuple[str, str], str] = {
+    ("ci.yml", "python-lint"): "uv, ruff and mypy from public sources; no secret, no image",
+    ("ci.yml", "connector-package-template"): "public Python packages only; no secret, no image",
+    ("ci.yml", "go-lint-test"): "Go and golangci-lint from public sources; no secret",
+    ("ci.yml", "cli-api-snapshot-freshness"): "uv, Go and make from public sources; no secret",
+    ("chart.yml", "validate"): "helm and kubeconform from public sources; no cluster, no secret",
+}
+
 
 # The merge-queue route whose other side is an own pool too.
 _MERGE_QUEUE_OWN_ROUTE = re.compile(
@@ -344,7 +433,18 @@ def _merge_group_hosted_jobs(path: Path, wf: dict[Any, Any]) -> list[str]:
             continue
         if "uses" in job and "runs-on" not in job:
             continue
-        label = _merge_group_label(_runs_on_str(job))
+        runs_on = _runs_on_str(job)
+        switched = _SWITCHED_MERGE_QUEUE_ROUTE.fullmatch(runs_on)
+        if switched is not None:
+            # With the switch on, the job gets 'ubuntu-latest' on merge_group.
+            if (
+                switched.group("pool") in _KNOWN_POOLS
+                and (path.name, name) in _SWITCHED_HOSTED_ON_MERGE_GROUP_ALLOWED
+            ):
+                continue
+            found.append(f"{path.name}:{name} -> 'ubuntu-latest' (switch on)")
+            continue
+        label = _merge_group_label(runs_on)
         if label in _KNOWN_POOLS or (path.name, name) in _HOSTED_ON_MERGE_GROUP_ALLOWED:
             continue
         found.append(f"{path.name}:{name} -> {label!r}")
@@ -430,6 +530,38 @@ def test_merge_group_hosted_check_flags_a_hosted_job() -> None:
         },
     }
     assert _merge_group_hosted_jobs(Path("x.yml"), wf) == ["x.yml:hosted -> 'ubuntu-latest'"]
+
+
+def test_merge_group_hosted_check_allows_only_the_switched_light_jobs() -> None:
+    wf = {
+        "on": {"merge_group": {}, "pull_request": {}},
+        "jobs": {
+            # A listed job with the switched route passes.
+            "python-lint": {"runs-on": _SWITCHED_MQ_ROUTE},
+            # A listed job on a plain hosted label still fails.
+            "go-lint-test": {"runs-on": "ubuntu-latest"},
+            # A job that is not listed fails with the switched route.
+            "redaction-compare": {"runs-on": _SWITCHED_MQ_ROUTE},
+            # A listed job with the switched route and an unknown pool fails.
+            "cli-api-snapshot-freshness": {
+                "runs-on": _SWITCHED_MQ_ROUTE.replace("'meho-runners-ci'", "'meho-runners-x'")
+            },
+        },
+    }
+    assert _merge_group_hosted_jobs(Path("ci.yml"), wf) == [
+        "ci.yml:go-lint-test -> 'ubuntu-latest'",
+        "ci.yml:redaction-compare -> 'ubuntu-latest' (switch on)",
+        "ci.yml:cli-api-snapshot-freshness -> 'ubuntu-latest' (switch on)",
+    ]
+
+
+def test_switched_light_jobs_are_the_jobs_that_have_the_switch() -> None:
+    switched = set()
+    for path in _workflow_files():
+        for name, job in (_load_workflow(path).get("jobs") or {}).items():
+            if _SWITCHED_MERGE_QUEUE_ROUTE.fullmatch(_runs_on_str(job)):
+                switched.add((path.name, name))
+    assert switched == set(_SWITCHED_HOSTED_ON_MERGE_GROUP_ALLOWED)
 
 
 @pytest.mark.parametrize(
@@ -532,13 +664,21 @@ def test_hosted_ci_jobs_run_on_a_fork_pull_request(name: str) -> None:
 
 def test_ci_jobs_on_the_own_pool_skip_a_fork_pull_request() -> None:
     # Every other pull_request job that can use an own pool keeps the guard.
+    # A job that never runs on a pull request needs none.
     bad = []
     for name, job in _ci_jobs().items():
         if name in _FORK_OPEN_JOBS:
             continue
         runs_on = _runs_on_str(job)
-        on_own_pool = _INTERNAL_POOL_MARKER in runs_on and not _MERGE_QUEUE_ROUTE.fullmatch(runs_on)
-        if on_own_pool and _CI_FORK_GUARD not in str(job.get("if", "")):
+        on_own_pool = (
+            _INTERNAL_POOL_MARKER in runs_on
+            and not _MERGE_QUEUE_ROUTE.fullmatch(runs_on)
+            and not _SWITCHED_MERGE_QUEUE_ROUTE.fullmatch(runs_on)
+        )
+        job_if = " ".join(str(job.get("if", "")).split())
+        if _NOT_PULL_REQUEST.fullmatch(job_if):
+            continue
+        if on_own_pool and _CI_FORK_GUARD not in job_if:
             bad.append(name)
     assert not bad, bad
 
@@ -564,9 +704,9 @@ def test_contributing_fork_steps_start_a_ci_run() -> None:
     assert "git push origin <full-sha>:refs/heads/ci/pr-<number>" in section
     triggers = _triggers(_load_workflow(_WORKFLOWS_DIR / "ci.yml"))
     # A pushed ci/pr-<number> branch starts no run, because ci.yml has no
-    # push trigger; the draft pull request starts the run.
+    # push trigger; the draft pull request starts the run. ci.yml can be
+    # started by hand (#7236), but only a maintainer does that, never a push.
     assert "push" not in triggers
-    assert "workflow_dispatch" not in triggers
 
 
 # --- values from pull request code reach a script only through env: ----------

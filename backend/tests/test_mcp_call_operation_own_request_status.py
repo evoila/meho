@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterable, Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -942,7 +942,12 @@ async def test_a_waiting_change_of_rights_with_one_admin_has_the_note(
     )
 
     async def _only_one(
-        tenant_id: uuid.UUID, requester_sub: str, *, login_realm: bool
+        tenant_id: uuid.UUID,
+        requester_sub: str,
+        *,
+        login_realm: bool,
+        asker_never_approves: bool = False,
+        also_refused: Iterable[str] = (),
     ) -> str | None:
         return "You are the only admin." if login_realm else None
 

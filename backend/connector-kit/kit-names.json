@@ -1,6 +1,10 @@
 {
-  "kit_version": "1.6",
+  "kit_version": "1.13",
   "names": {
+    "AUTH_REASON_MISSING_RIGHT": {
+      "kind": "value",
+      "type": "str"
+    },
     "AuthModel": {
       "kind": "class"
     },
@@ -181,6 +185,9 @@
         }
       }
     },
+    "PrincipalBlockedStepError": {
+      "kind": "class"
+    },
     "ProbeResult": {
       "kind": "class"
     },
@@ -259,6 +266,24 @@
     "VaultCredentialsReadError": {
       "kind": "class"
     },
+    "build_http_client": {
+      "inputs": [
+        "*",
+        "event_hooks: Mapping[str, list[Any]] | None = None",
+        "transport: httpx.AsyncBaseTransport | None = None",
+        "mounts: Mapping[str, httpx.AsyncBaseTransport | None] | None = None",
+        "**options: Any"
+      ],
+      "kind": "function",
+      "returns": "httpx.AsyncClient"
+    },
+    "check_before_send": {
+      "inputs": [
+        "_request: object = None"
+      ],
+      "kind": "function",
+      "returns": "None"
+    },
     "compute_audit_digest_hash": {
       "inputs": [
         "value: str"
@@ -307,6 +332,11 @@
       ],
       "kind": "function",
       "returns": "dict[str, object]"
+    },
+    "login_request": {
+      "inputs": [],
+      "kind": "function",
+      "returns": "Iterator[None]"
     },
     "register_connector_catalog": {
       "inputs": [
@@ -375,6 +405,14 @@
         "tags: list[str] | None = None",
         "safety_level: Literal['safe', 'caution', 'dangerous', 'destructive'] = 'safe'",
         "requires_approval: bool = False",
+        "hard_to_undo: Literal['deletes', 'stops', 'overwrites'] | None = None",
+        "changes_rights: bool = False",
+        "effect: Literal['read', 'change'] | None = None",
+        "deletes: bool | None = None",
+        "cannot_be_undone: bool | None = None",
+        "runs_caller_code: bool | None = None",
+        "turns_off_safeguard: bool | None = None",
+        "interrupts_service: bool | None = None",
         "llm_instructions: dict[str, Any] | None = None",
         "custom_description: str | None = None",
         "session: AsyncSession | None = None",
@@ -382,6 +420,20 @@
       ],
       "kind": "function",
       "returns": "None"
+    },
+    "send_login_request": {
+      "inputs": [
+        "connector: HttpConnector",
+        "target: Target",
+        "method: str",
+        "url: str",
+        "*",
+        "json: object = None",
+        "data: Mapping[str, str] | None = None",
+        "headers: Mapping[str, str] | None = None"
+      ],
+      "kind": "function",
+      "returns": "httpx.Response"
     },
     "strip_credential_value": {
       "inputs": [

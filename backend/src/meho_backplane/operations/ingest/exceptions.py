@@ -146,6 +146,7 @@ __all__ = [
     "LlmOutputInvalid",
     "OpIdCollision",
     "ProductImplIdMismatch",
+    "ReadsByVerbRetiredError",
     "UncoveredVersionLabel",
     "UnsupportedSpecError",
     "VersionMismatchError",
@@ -1024,3 +1025,21 @@ class ProductImplIdMismatch(ValueError):  # noqa: N818 -- the mismatch *is* the 
             f"See docs/codebase/error-message-shape.md for the "
             f"convention."
         )
+
+
+#: The refusal of "switch on all reads by verb", on every path.
+READS_BY_VERB_REFUSAL = (
+    "MEHO no longer decides by the HTTP verb. Confirm the attributes of the group "
+    "first (`meho connector confirm-group`)."
+)
+
+
+class ReadsByVerbRetiredError(Exception):
+    """ "Switch on all reads by verb" is refused: a person confirms each group instead.
+
+    The REST route answers ``410``, the MCP tool and the CLI show the same
+    text (:data:`READS_BY_VERB_REFUSAL`).
+    """
+
+    def __init__(self) -> None:
+        super().__init__(READS_BY_VERB_REFUSAL)

@@ -130,7 +130,7 @@ human decision).
 | `mssql.ha.fci` | ha | safe | `sys.dm_os_cluster_nodes` + `SERVERPROPERTY('IsClustered')` |
 | `mssql.ha.sync-health` | ha | safe | `sys.dm_hadr_database_replica_states` |
 | `mssql.backup.history` | backup | safe | `msdb.dbo.backupset` |
-| `mssql.backup.database` | backup | **caution** | `BACKUP DATABASE ... TO DISK` |
+| `mssql.backup.database` | backup | **caution** | `BACKUP DATABASE ... TO DISK`. It overwrites an older backup at the same path: that older backup is gone. |
 | `mssql.backup.restore` | backup | **dangerous + approval** | `RESTORE DATABASE ... FROM DISK` (overwrites) |
 
 The `ha` group is the migration-validation surface: an operator confirms an
@@ -142,7 +142,8 @@ Note the two deliberate tier choices, per the issue text: **`create` is
 mutation on a governed instance that consumes resources and can collide with
 existing state, so policy treats it as dangerous alongside `drop`; **`restore`
 is `dangerous`+approval** because it overwrites the target database, while
-`backup` is only `caution` (it produces a file and is recoverable).
+`backup` is only `caution` (it produces a file and is recoverable). It
+overwrites an older backup at the same path: that older backup is gone.
 
 Every list op returns the `{rows, total}` envelope the JSONFlux reducer keys
 on (it detects the single `rows` collection and materialises it into a result
@@ -256,6 +257,17 @@ client); regenerate with `cd cli && make snapshot-openapi && make generate`.
   (`Start-DbaMigration`, login/agent-job copy) that are prohibitively complex
   over raw T-SQL are a possible second increment, not this connector.
 - **Cert-validated TLS is deferred** — see the encryption-posture section.
+
+## What a target needs
+
+`MssqlConnector` declares what a target of this product needs. The core only reads it; no login code changed.
+
+- Default port: 1433.
+- Extra settings: none. The code reads no key of the target's `extras`.
+- Login: One way, `password`: `sql_username` and `sql_password`. The names start with `sql_` on purpose, so one secret can also hold SSH fields.
+- Test read: `mssql.instance.version` (a `safe` read that needs no input).
+
+The declaration is on this class only. See [connector-target-form.md](connector-target-form.md).
 
 ## References
 

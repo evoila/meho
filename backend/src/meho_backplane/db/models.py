@@ -278,6 +278,7 @@ from sqlalchemy.types import TypeDecorator, TypeEngine
 # it in :mod:`tests.test_db_sensor`; ``db.models`` never re-declares the
 # enum. The import is safe against a cycle: the ``checks`` package is
 # dependency-pure (stdlib + pydantic + itself) and never imports ``db``.
+from meho_backplane.caller_kinds import CALLER_KINDS
 from meho_backplane.checks.assertions import CheckState
 from meho_backplane.sandbox_mode import sandbox_mode_active
 
@@ -702,18 +703,33 @@ class AuditLog(Base):
     # The policy rule that matched the call, and the version of the policy
     # file (#6044). The writers read both from
     # :data:`meho_backplane.operations._audit.policy_rule_var`, which the
-    # dispatcher binds next to ``policy_decision_var``. Today only the
-    # policy evaluator in shadow mode (``POLICY_ENGINE_SHADOW``) sets it,
-    # so the text ends with ``(shadow)``: the evaluator matched this rule,
-    # but today's checks decided. NULL with the switch off, on rows where no
-    # gate ran, and on every row from before migration ``0168``.
+    # dispatcher binds next to ``policy_decision_var``. With ``CUSTOM_POLICY``
+    # on it names the rule that decided (``gate:<verdict>`` when the policy
+    # evaluator gave another answer). With it off, only the evaluator in
+    # shadow mode (``POLICY_ENGINE_SHADOW``) sets it, and the text ends with
+    # ``(shadow)``: the evaluator matched this rule, but today's checks
+    # decided. NULL with both switches off, on rows where no gate ran, and on
+    # every row from before migration ``0168``.
     policy_rule: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     policy_version: Mapped[int | None] = mapped_column(sa.Integer(), nullable=True, default=None)
+    # The kind of caller of the row: one of
+    # :data:`meho_backplane.caller_kinds.CALLER_KINDS`, DB-enforced by the
+    # CHECK below. Nothing writes it yet, so every row is NULL, also every
+    # row from before migration ``0191``.
+    caller_kind: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
 
     __table_args__ = (
         sa.CheckConstraint(
             _ck_event_class_in(AUDIT_EVENT_CLASSES),
             name="ck_audit_log_event_class",
+        ),
+        # Built from :data:`meho_backplane.caller_kinds.CALLER_KINDS`, the one
+        # list of kinds. Migration ``0191`` writes the five kinds out, and
+        # ``tests/migrations/test_migration_0191_add_audit_log_caller_kind.py``
+        # fails when its text differs from this one.
+        sa.CheckConstraint(
+            f"caller_kind IN ({', '.join(f"'{v}'" for v in CALLER_KINDS)}) OR caller_kind IS NULL",
+            name="ck_audit_log_caller_kind",
         ),
         # Verdict vocabulary is the closed ``PermissionVerdict`` set. The
         # literal mirrors ``_PERMISSION_VERDICTS`` (defined later in this
@@ -1685,6 +1701,14 @@ class OperationGroup(Base):
         nullable=False,
         default="staged",
     )
+    # Who confirmed the nine attributes of every imported operation of the
+    # group (a person's ``sub``, or ``pack:<product>/<version>`` for a pack's
+    # catalog entry), and when. NULL in both: nobody confirmed the group. No
+    # decision reads them. See ``docs/codebase/spec-ingestion.md``.
+    attributes_confirmed_by: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    attributes_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -2085,6 +2109,12 @@ class EndpointDescriptor(Base):
     #: call waits for a person, and no standing grant, no agent grant and no
     #: run approval covers it.
     credential_call = False
+    #: Not a column. With the switch ``CUSTOM_POLICY`` on, the sentence of a
+    #: delete check (:func:`~meho_backplane.op_classes.declare_delete_check`)
+    #: on the row of one call whose params delete something. Then the call
+    #: has a delete sign: it waits for a person, and no standing grant and no
+    #: run approval covers it. ``None`` otherwise.
+    delete_call_reason = cast("str | None", None)
     #: Not columns. With the ``POLICY_CLASSIFICATION`` switch on, the
     #: category, the labels and the classification entry that set them
     #: (``rule_ref``) on a row that ``apply_effective_policy`` or
@@ -2103,6 +2133,16 @@ class EndpointDescriptor(Base):
     #: accepts no value there (``operations/switch_params.py``).
     #: ``parameter_schema`` is then the shown schema, without it.
     parameter_check_schema = cast("dict[str, object] | None", None)
+    #: Not columns. The code's own risk level and approval flag (from the
+    #: code or the import), kept by ``apply_effective_policy`` and
+    #: ``apply_step_policy`` before they set the effective values. ``None``
+    #: on a row they did not return: its own columns hold the code's values.
+    code_safety_level = cast("str | None", None)
+    code_requires_approval = cast("bool | None", None)
+    #: Not a column. The stored parameter schema, kept by the same two steps
+    #: before a switch hides a field from ``parameter_schema``. ``None`` on a
+    #: row they did not return: ``parameter_schema`` is then the stored one.
+    code_parameter_schema = cast("dict[str, object] | None", None)
     is_enabled: Mapped[bool] = mapped_column(
         sa.Boolean(),
         nullable=False,
@@ -2156,6 +2196,31 @@ class EndpointDescriptor(Base):
     # from the op id. Stored on the row so every process applies it, also
     # after a restart.
     op_class: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # #6959: two facts from the op's own definition in code
+    # (``register_typed_operation`` / ``register_composite_operation``).
+    # ``hard_to_undo`` is ``deletes``, ``stops`` or ``overwrites`` when a call
+    # can do that and no later call of the same connector undoes it; NULL
+    # means no. ``changes_rights`` is true when a call gives or takes rights,
+    # a login or an access policy in the target; NULL reads as no. Ingested
+    # ops leave both NULL. See ``docs/codebase/policy-classification.md``.
+    hard_to_undo: Mapped[str | None] = mapped_column(Text, nullable=True)
+    changes_rights: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    # Two more facts from the op's own definition in code. ``effect`` is
+    # ``read`` (a call changes nothing in the target and nothing in MEHO's
+    # stores) or ``change``. ``deletes`` is true when a call removes an
+    # object, an entry or a membership. NULL means "not declared". No rule
+    # reads them yet. Ingested ops leave both NULL.
+    effect: Mapped[str | None] = mapped_column(Text, nullable=True)
+    deletes: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    # Four more yes/no facts from the op's own definition in code: no later
+    # call brings the old state back, the target runs code the caller gives,
+    # a call can turn off a safeguard, a call stops or moves running work.
+    # NULL means "not declared". No rule reads them yet. Ingested ops leave
+    # all four NULL.
+    cannot_be_undone: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    runs_caller_code: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    turns_off_safeguard: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    interrupts_service: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -2206,6 +2271,14 @@ class EndpointDescriptor(Base):
         sa.CheckConstraint(
             "safety_level IN ('safe', 'caution', 'dangerous', 'destructive')",
             name="ck_endpoint_descriptor_safety_level",
+        ),
+        sa.CheckConstraint(
+            "hard_to_undo IN ('deletes', 'stops', 'overwrites')",
+            name="ck_endpoint_descriptor_hard_to_undo",
+        ),
+        sa.CheckConstraint(
+            "effect IN ('read', 'change')",
+            name="ck_endpoint_descriptor_effect",
         ),
     )
 
@@ -3839,6 +3912,14 @@ class WebSession(Base):
       ever surfacing what looks like an OAuth token in stable
       storage.
 
+    * ``display_name`` -- Fernet-encrypted bytes of the access token's
+      ``name`` claim at login (migration ``0192``), for the console's
+      user menu. Same key and envelope as the tokens: the name is
+      already inside ``access_token``, so the column shows nothing a
+      leaked row did not. ``NULL`` when the token had no name. A token
+      refresh keeps it; a renamed person sees the new name after the
+      next sign-in.
+
     * ``created_at`` / ``expires_at`` -- timestamptz. ``created_at``
       gets a PG ``now()`` server default + ORM
       ``datetime.now(UTC)`` for SQLite; ``expires_at`` is supplied
@@ -3917,6 +3998,10 @@ class WebSession(Base):
     # Fernet ciphertext of the console approval sign-in's access token
     # (#6282, migration 0176). NULL = no approval sign-in on this session.
     approval_token: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, default=None)
+    # Fernet ciphertext of the token's ``name`` claim at login
+    # (migration 0192). NULL = the token had no name; the console then
+    # shows a neutral label, never the ``sub``.
+    display_name: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, default=None)
 
     __table_args__ = (
         Index(
@@ -5311,6 +5396,29 @@ class RunnerPrincipal(Base):
     )
 
 
+class RunnerEnrollRefusal(Base):
+    """The refusal audit rows of one runner and reason (migration 0195).
+
+    The open enrollment route writes at most one refusal audit row per runner
+    and reason each minute. ``last_row_at`` is when the newest such row was
+    written. ``left_out`` counts the refusals since then that got no row of
+    their own; the next row records the count and sets it back to zero. The
+    count and the audit row change in one database transaction
+    (:mod:`~meho_backplane.auth.runner_enrollment_limits`).
+    """
+
+    __tablename__ = "runner_enroll_refusal"
+
+    runner_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(), ForeignKey("runner_principal.id", ondelete="CASCADE"), primary_key=True
+    )
+    reason: Mapped[str] = mapped_column(Text, primary_key=True)
+    last_row_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    left_out: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=sa.text("0")
+    )
+
+
 class MachineLogin(Base):
     """A login id that MEHO has seen as an agent, service or runner login.
 
@@ -6086,6 +6194,37 @@ class RunnerCheckResult(Base):
         sa.CheckConstraint(
             "status IN ('ok', 'refused', 'error')",
             name="ck_runner_check_results_status",
+        ),
+    )
+
+
+class RunnerRefusedResult(Base):
+    """A runner result that MEHO refused and counted once.
+
+    MEHO refuses a result whose runner time is too far ahead of its clock
+    and does not store it. This row says that the counter
+    ``runner_check_results_total{outcome="future_time"}`` already rose for
+    it, so every MEHO process on the database counts the result once,
+    however often its batch is sent. The clean-up job of the runner results
+    removes rows older than ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
+    """
+
+    __tablename__ = "runner_refused_results"
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid(), primary_key=True)
+    runner_name: Mapped[str] = mapped_column(Text, primary_key=True)
+    result_uid: Mapped[str] = mapped_column(Text, primary_key=True)
+    refused_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+
+    __table_args__ = (
+        Index(
+            "runner_refused_results_refused_at_idx",
+            "refused_at",
+            postgresql_using="btree",
         ),
     )
 
@@ -7416,6 +7555,16 @@ class ApprovalRequest(Base):
       Internal resume input only; like ``params`` it is never projected onto a
       read view or a broadcast frame. Added by migration ``0099``.
 
+    * ``resume_parent_params_hash`` -- Text nullable. The keyed hash
+      (:func:`~meho_backplane.operations._validate.compute_params_hash`) of
+      ``resume_parent["params"]``, made when the step's request is stored.
+      Also set when the parent's params are kept only in the encrypted
+      one-time store. Before the step runs after approval, MEHO checks the
+      parent's params it is about to run against it, on both resume paths
+      (:func:`~meho_backplane.operations.approval_queue.refuse_resume_if_parent_params_changed`).
+      A step request with no such hash never runs. NULL for a request that
+      is not a step. Added by migration ``0197``.
+
     * ``release_id`` -- Text nullable. The MEHO release the request was
       made under (#5030): the full ``GIT_SHA`` plus the ``CHART_VERSION``
       when set (:func:`~meho_backplane.version.running_release_id`). A
@@ -7711,6 +7860,9 @@ class ApprovalRequest(Base):
         nullable=True,
         default=None,
     )
+    # Keyed hash of ``resume_parent["params"]`` made at park time. See the
+    # class docstring. Added by migration ``0197``.
+    resume_parent_params_hash: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     # The MEHO release the request was made under (#5030). See the class
     # docstring. Added by migration ``0120``.
     release_id: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)

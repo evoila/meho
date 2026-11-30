@@ -9,7 +9,8 @@ it declares ``names_its_logins = True``:
 
 * the login follows a redirect on the same scheme, host and port, and no
   redirect to another host, scheme or port;
-* a change request of the package gets the change rule.
+* a change request of the package gets the change rule, also inside
+  ``kit.login_request()``.
 
 Names and addresses are made up; every answer comes from ``respx``.
 """
@@ -173,6 +174,20 @@ async def test_a_change_of_the_package_gets_the_change_rule(status: int) -> None
         mock.put("/items/7").respond(status, headers={"Location": "/jobs/42"})
         job = mock.route(path="/jobs/42").respond(200, json={"ok": True})
         with pytest.raises(httpx.HTTPStatusError) as ended:
+            await conn._post_json(_target(), "/items/7", operator=_operator(), verb="PUT")
+    await conn.aclose()
+    assert ended.value.response.status_code == status
+    assert job.call_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [301, 302, 303])
+async def test_an_operation_inside_the_login_block_gets_the_change_rule(status: int) -> None:
+    conn = _KitPackageConnector()
+    async with respx.mock(base_url=_BASE, assert_all_called=False) as mock:
+        mock.put("/items/7").respond(status, headers={"Location": "/jobs/42"})
+        job = mock.route(path="/jobs/42").respond(200, json={"ok": True})
+        with kit.login_request(), pytest.raises(httpx.HTTPStatusError) as ended:
             await conn._post_json(_target(), "/items/7", operator=_operator(), verb="PUT")
     await conn.aclose()
     assert ended.value.response.status_code == status

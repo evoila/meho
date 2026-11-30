@@ -69,11 +69,19 @@ targets:
 	}
 }
 
-func TestParseTargetsYAMLEmptyListFails(t *testing.T) {
+// An explicit empty list is the export of a tenant with no targets, so
+// it is a valid file with nothing to import. A file without the list is
+// still refused.
+func TestParseTargetsYAMLEmptyListIsValid(t *testing.T) {
 	t.Parallel()
-	_, err := parseTargetsYAML([]byte(`targets: []`))
-	if err == nil {
-		t.Fatal("parseTargetsYAML: want error on empty list")
+	entries, err := parseTargetsYAML([]byte(`targets: []`))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("entries %v, err %v", entries, err)
+	}
+	for _, in := range []string{"other: 1", "targets:", "targets: null"} {
+		if _, err := parseTargetsYAML([]byte(in)); err == nil {
+			t.Errorf("%q: want an error for a file without a targets list", in)
+		}
 	}
 }
 

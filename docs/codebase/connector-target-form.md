@@ -28,6 +28,8 @@ and password; both also take the known hosts text), Harbor (one way: user name a
 way: kubeconfig). Other SSH connectors declare nothing, and nothing is
 declared on the shared `SshConnector` class.
 
+The 14 API connector folders that `_FOLDERS` in `backend/tests/test_connector_declarations_api.py` lists declare the four attributes too.
+
 ## Key types
 
 All in `backend/src/meho_backplane/connectors/target_form.py`. They are
@@ -79,7 +81,8 @@ map.
    MEHO logs one warning line, `connector_test_operation_not_ready`, with the
    connector class, the op id and the stored value. Then it starts.
 6. When registration leaves the test read out in this start, because a mark
-   does not fit its risk level (`operation_left_out`, see
+   in its code is not allowed (a mark that does not fit its risk level, or a
+   delete with no `cannot_be_undone` answer; `operation_left_out`, see
    `policy-classification.md`), the start goes on. MEHO logs one more line,
    `connector_test_read_left_out`, with the connector class, its product,
    version, implementation, connector package (if any) and the op id. That
@@ -146,6 +149,24 @@ class MyConnector(Connector):
 
 Use field names that the connector really reads from its secret. Pick a test
 read that needs the login, so it proves the login works.
+
+## Profiled generic connectors
+
+A connector made from a profile (`ProfiledRestConnector`) has no class file. The
+class is made at start by `synthesise_profiled_class`, and it gets one way to log
+in from the profile: `credential_ways_from_auth` in `connectors/target_form.py`
+turns `auth.secret_fields` into the fields of that way, with the auth scheme as
+the way key. Two cases never stop the start:
+
+- A name listed twice in `auth.secret_fields` becomes one field (the first one).
+- A name that is blank or longer than 200 characters leaves the class "not
+  declared" (`credential_ways` is `None`), and the start logs one warning.
+
+The field of a `static_header` login is the token, so it is always hidden,
+whatever its name. For the other schemes, `username` and `client_id` are shown
+as plain text. It declares no test read: the start check accepts only a read that a
+registrar of the connector writes, and an imported API read is not one. A bare
+generic connector (`GenericRestConnector`) stays not declared.
 
 ## References
 

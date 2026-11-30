@@ -174,6 +174,7 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_connectors_vmware_rest_8_0_spec_reconcile.py": "the vmware_rest folder",
     "tests/test_kb_service.py": "a fake rglob in a knowledge folder",
     "tests/test_operations_connector_auth_failed.py": "the Go CLI source",
+    "tests/test_ci_test_image_build.py": "the test files",
     "tests/test_ci_test_images.py": "the test files",
     "tests/test_ci_pull_test_images.py": "the integration test files",
     "tests/test_integration_container_start_guard.py": "the integration test files",

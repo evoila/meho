@@ -159,5 +159,11 @@ CONFIG_HISTORY_OPS: tuple[PfSenseOp, ...] = (
                 "``result_query``."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

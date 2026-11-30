@@ -44,6 +44,7 @@ from meho_backplane.db.models import (
     OperationRunStatus,
     Tenant,
 )
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations import grant_approval, reset_dispatcher_caches
 from meho_backplane.operations.composite import (
     DispatchChild,
@@ -105,7 +106,17 @@ async def _first_step(operator: Operator, target: Any, composite_op_id: str) -> 
     """The first step waits for a person; it records itself in :data:`ran` when it runs."""
     if composite_resume_state(composite_op_id) is not None:
         return None
-    gated = await h.gate(operator, target, h.STEP_A)
+    # A service login waits for this step in both switch states, and an Operator may
+    # approve it. With the plain approval mark it would be dangerous.
+    gated = await enforce_subop_policy(
+        operator=operator,
+        connector_id=h.STEP_CONNECTOR_ID,
+        op_id=h.STEP_A,
+        safety_level="caution",
+        requires_approval=False,
+        target=target,
+        params={"name": "vm-1"},
+    )
     if gated is None:
         ran.append(h.STEP_A)
     return gated
@@ -378,6 +389,7 @@ def console_person(
 
 def _console_app() -> FastAPI:
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.include_router(build_ui_router())

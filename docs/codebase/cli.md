@@ -275,7 +275,7 @@ cli/
     │   │   ├── list.go           # `meho connector list` (GET  /api/v1/connectors). List endpoint returns dict[str, list[dict]] (no response_model on the backend; per-row UUID serialisation), so a package-private listEntry decode lives here.
     │   │   ├── review.go         # `meho connector review <id>` (GET  /api/v1/connectors/{id}/review). `--prefer tenant|builtin|legacy` (#3799, #4889) is sent as `?prefer=` to pick a row when the id matches both a built-in and a tenant connector (`legacy` picks the tenant's old copy under a former product name); omitted, the 409 stays the default.
     │   │   ├── edit_group.go     # `meho connector edit-group <id> <key>` (PATCH groups/{key}).
-    │   │   ├── edit_op.go        # `meho connector edit-op <id> <op>` (PATCH operations/{op}). `--safety` takes all four levels and can only raise the level; `--reason` goes to the audit row and is required to turn approval off (#4711). A `401` with `approval_off_needs_fresh_sign_in` prints the server's message and says to run `meho login` again.
+    │   │   ├── edit_op.go        # `meho connector edit-op <id> <op>` (PATCH operations/{op}). `--safety` takes all four levels and can only raise the level; `--reason` goes to the audit row and is required to turn approval off (#4711); a reason that looks like a secret is refused and nothing is written. A `401` with `approval_off_needs_fresh_sign_in` prints the server's message and says to run `meho login` again.
     │   │   ├── overrides.go      # `meho connector overrides [--reduced-approval]` (GET /api/v1/connectors/operation-overrides, #4711) — lists operator changes to risk levels and approval; `--reduced-approval` lists the operations running with approval turned off. The scope column shows the tenant id.
     │   │   ├── remove_override.go # `meho connector remove-override <id> <op> [--tenant <uuid>] [--reason <text>]` (DELETE /api/v1/connectors/{id}/operation-overrides/{op_id}, #4711) — removes one tenant's or the install-wide change; ending approval needs platform_admin, a reason and a fresh sign-in.
     │   │   ├── enable.go         # `meho connector enable <id>`  + shared transition factory + `disable` + `delete`.
@@ -1389,6 +1389,37 @@ is `docs-site/guides/several-tenants.md`. The CLI side:
   `meho status` in a tenant with the read_only role, a read_only person
   in one tenant, and the login that keeps the choice. The fake backplane
   refuses the deep check for the read_only role, as the real one does.
+
+## Settings file (`meho settings`, `meho targets export`, #4048)
+
+`internal/cmd/settings/` holds `export`, `import` and `history`. The shape of the
+file and the exit codes are in [`settings.md`](settings.md#command-line). Two
+things are specific to the CLI:
+
+- `import` decodes `POST /api/v1/settings/import` by hand: a refused apply sends
+  the preview's body on 422, where the generated type expects FastAPI's
+  validation error. `--json` prints the raw bytes. The values of the diff are
+  decoded with `json.Number`, so a large integer prints exactly. The rows are
+  the rows of the console page (`render.go`, tested against the same files in
+  `testdata/` as the backend's `diff_rows`).
+- `--out` of both exports goes through `settings.WriteOwnerOnly`: a new file
+  with mode 0600 in the same folder, renamed over the old one.
+- `targets export` imports this package and cuts `targets:` out of the settings
+  export on YAML nodes, so key order and the quoting of `version: "8.0"` survive.
+  An exported `version: null` and `extras: {}` read back through `targets import`.
+
+`meho login --ca-file <pem>` calls `auth.TrustCAFile`, which swaps
+`http.DefaultTransport` for a clone with the file added to the system roots.
+Every request goes through that transport, also the Keycloak calls. The absolute
+path is kept as `ca_file` in `config.json` next to the backplane it belongs to.
+The root `PersistentPreRunE` first applies the profile (`--profile`,
+`MEHO_PROFILE`), then trusts the CA again, only when the command works against
+that backplane: a `--backplane` flag or a `meho login` naming another one does
+not get the CA, because it could vouch for a server that then receives
+credentials. `admin keycloak bootstrap-clients` takes its own server address and
+never gets it; it has `--keycloak-ca-bundle`. The dynamic-command fetch runs before flags are parsed, so it gets
+the CA on its own client (`discoveryClient`). A file that is gone only warns; the
+request then fails on the certificate.
 
 ## Audit receipt on writes with no body (#4976)
 

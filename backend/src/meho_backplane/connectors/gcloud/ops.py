@@ -46,6 +46,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from meho_backplane.connectors.gcloud.workload_identity import (
+    LOCATION_PATTERN,
+    SERVICE_ACCOUNT_PATTERN,
+)
+
 __all__ = ["GCLOUD_OPS", "GcloudOp"]
 
 
@@ -362,10 +367,12 @@ _GCLOUD_COMPUTE_INSTANCES_LIST_OP = GcloudOp(
         "properties": {
             "zone": {
                 "type": "string",
+                "pattern": LOCATION_PATTERN,
                 "description": (
                     "Optional zone filter (e.g. 'europe-west3-a'). When set, only "
                     "instances in that zone are returned via the per-zone list API "
-                    "instead of aggregatedList. Omit to return all zones."
+                    "instead of aggregatedList. Omit to return all zones. Only "
+                    "lower-case letters, digits and '-', starting with a letter."
                 ),
             },
         },
@@ -509,10 +516,12 @@ _GCLOUD_COMPUTE_SUBNETWORKS_LIST_OP = GcloudOp(
         "properties": {
             "region": {
                 "type": "string",
+                "pattern": LOCATION_PATTERN,
                 "description": (
                     "Optional region filter (e.g. 'europe-west3'). When set, only "
                     "subnets in that region are returned via the per-region API "
-                    "instead of aggregatedList."
+                    "instead of aggregatedList. Only lower-case letters, digits and "
+                    "'-', starting with a letter."
                 ),
             },
         },
@@ -659,7 +668,7 @@ _GCLOUD_IAM_SERVICE_ACCOUNT_KEYS_LIST_OP = GcloudOp(
         "properties": {
             "service_account_email": {
                 "type": "string",
-                "minLength": 1,
+                "pattern": SERVICE_ACCOUNT_PATTERN,
                 "description": (
                     "Email (or unique numeric ID) of the service account whose "
                     "keys to list, e.g. 'svc@<project>.iam.gserviceaccount.com'. "

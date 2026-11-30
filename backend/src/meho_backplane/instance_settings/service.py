@@ -72,7 +72,9 @@ from meho_backplane.db.models import (
     TenantConvention,
 )
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.instance_settings.attempt_audit import attempt_values
 from meho_backplane.instance_settings.console_only import (
+    SETTINGS_PAGE,
     console_only_changes,
     console_only_warnings,
     loosening_refusal,
@@ -91,6 +93,7 @@ from meho_backplane.instance_settings.schema import (
     format_validation_errors,
     parse_settings_file,
 )
+from meho_backplane.operations.change_reason import reason_refusal
 from meho_backplane.targets.keycloak_realm_warnings import keycloak_realm_warnings
 from meho_backplane.targets.schemas import TargetCreate, TargetUpdate
 from meho_backplane.targets.secret_field_map import merge_secret_field_map
@@ -116,6 +119,7 @@ __all__ = [
     "build_plan",
     "dump_settings_yaml",
     "export_settings",
+    "is_first_run",
     "list_history",
     "stored_secret_mistakes",
 ]
@@ -150,8 +154,8 @@ _conventions = ConventionsService()
 #: changes targets. Only a person in the web console writes targets at once,
 #: the same rule as ``POST`` and ``PATCH /api/v1/targets``.
 TARGET_WRITES_NEED_CONSOLE: Final[str] = (
-    "A settings file that adds or changes targets is applied in the web console. "
-    "A call with a token cannot write targets at once."
+    "A settings file that adds or changes targets is applied on the settings file page "
+    f"of the web console ({SETTINGS_PAGE}). A call with a token cannot write targets at once."
 )
 
 
@@ -969,6 +973,13 @@ async def _apply_targets(
             failed.append(f"`{path}` ({name}) could not be written.")
 
 
+def _bind_plan_tenants(plan: ImportPlan) -> None:
+    """Bind the file hash and the tenants of *plan*, so the audit row names them."""
+    structlog.contextvars.bind_contextvars(
+        **attempt_values(plan.file_sha256, [str(tp.tenant_id) for tp in plan.tenants])
+    )
+
+
 async def apply_import(
     session: AsyncSession,
     operator: Operator,
@@ -987,24 +998,24 @@ async def apply_import(
     of the two policy changes without a *reason*. The caller's session
     dependency commits the one transaction after the route returns.
     """
+    if (secret_refusal := reason_refusal(reason)) is not None:
+        raise SettingsForbiddenError(secret_refusal)
     plan = await build_plan(session, operator, content, lock=True)
     refusal = None if plan.mistakes else loosening_refusal(operator, plan.console_only, reason)
     if refusal is not None:
+        _bind_plan_tenants(plan)
         raise SettingsForbiddenError(refusal)
     result = ImportResult(plan=plan)
     if plan.mistakes or plan.diff is None or is_empty(plan.diff):
         result.diff = plan.diff
         return result
     if not runs_at_once(operator) and any(tp.targets for tp in plan.tenants):
+        _bind_plan_tenants(plan)
         raise SettingsForbiddenError(TARGET_WRITES_NEED_CONSOLE)
 
     tenant_ids = [tp.tenant_id for tp in plan.tenants]
     # Bound before the first write, so the row of an apply that stops names it.
-    structlog.contextvars.bind_contextvars(
-        audit_settings_import=True,
-        audit_settings_file_sha256=plan.file_sha256,
-        audit_settings_tenant_ids=[str(t) for t in tenant_ids],
-    )
+    _bind_plan_tenants(plan)
     broken = await _apply_tenant_rows(session, plan, result.failed)
     live = [tp for tp in plan.tenants if tp.tenant_id not in broken]
     replanned = await _replan_new_tenants(session, plan, live)
@@ -1075,6 +1086,21 @@ async def apply_import(
 
 def _view(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {block["id"]: block for block in spec.get("tenants", [])}
+
+
+async def is_first_run(session: AsyncSession) -> bool:
+    """True on an install with no settings revision and no target yet.
+
+    Reads the whole install, not one tenant: the console's first login lands
+    on the settings page until the first system or the first import exists.
+    """
+    has_revision = await session.scalar(select(InstanceSettingsRevision.id).limit(1))
+    if has_revision is not None:
+        return False
+    has_target = await session.scalar(
+        select(TargetORM.id).where(TargetORM.deleted_at.is_(None)).limit(1)
+    )
+    return has_target is None
 
 
 async def list_history(

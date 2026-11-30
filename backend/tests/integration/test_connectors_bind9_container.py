@@ -40,7 +40,6 @@ from __future__ import annotations
 import asyncio
 import os
 import shlex
-import tempfile
 import textwrap
 import time
 from collections.abc import Iterator
@@ -233,63 +232,60 @@ def bind9_container_target() -> Iterator[_Bind9Target]:
     # sandbox.
     try:
         from testcontainers.core.container import DockerContainer
-        from testcontainers.core.image import DockerImage
 
         from tests._strategies import wait_for_log_message
+        from tests._test_image_build import build_test_image
     except ImportError as exc:  # pragma: no cover -- testcontainers ships these in 4.x
         pytest.skip(f"testcontainers missing module: {exc}")
 
-    with tempfile.TemporaryDirectory() as build_dir:
-        dockerfile = Path(build_dir) / "Dockerfile"
-        dockerfile.write_text(_DOCKERFILE)
+    # ``MEHO_TEST_BIND9_TAG`` lets CI mirror the locally-built tag
+    # to a registry / pin it across runs; default tag stays local-
+    # only so a missing override does not race to publish.
+    tag = os.environ.get("MEHO_TEST_BIND9_TAG", "meho-test-bind9:9.18-bookworm")
 
-        # ``MEHO_TEST_BIND9_TAG`` lets CI mirror the locally-built tag
-        # to a registry / pin it across runs; default tag stays local-
-        # only so a missing override does not race to publish.
-        tag = os.environ.get("MEHO_TEST_BIND9_TAG", "meho-test-bind9:9.18-bookworm")
+    # Build the image. ``DOCKER_AVAILABLE`` is already true here, so
+    # any build failure is a real Dockerfile / package / index-fetch
+    # regression: under CI it fails the test, with the image name and
+    # the kind of error only. The build takes the base image that CI
+    # pulled before pytest.
+    run_docker_step(
+        lambda: build_test_image(
+            _DOCKERFILE,
+            tag,
+            {
+                "DEBIAN_IMAGE": os.environ.get(
+                    "MEHO_TEST_DEBIAN_BOOKWORM_IMAGE", _DEFAULT_BOOKWORM_IMAGE
+                )
+            },
+        ),
+        what="bind9",
+        image=tag,
+        failed="image build failed",
+    )
 
-        # Build the image. ``DOCKER_AVAILABLE`` is already true here, so
-        # any build failure is a real Dockerfile / package / index-fetch
-        # regression: under CI it fails the test, with the image name and
-        # the kind of error only.
-        run_docker_step(
-            lambda: DockerImage(
-                path=build_dir,
-                tag=tag,
-                buildargs={
-                    "DEBIAN_IMAGE": os.environ.get(
-                        "MEHO_TEST_DEBIAN_BOOKWORM_IMAGE", _DEFAULT_BOOKWORM_IMAGE
-                    )
-                },
-            ).build(),
-            what="bind9",
-            image=tag,
-            failed="image build failed",
+    # The helper waits for sshd to log readiness before tests connect,
+    # and under CI a container that never gets there fails the test.
+    container = start_test_container(
+        lambda: DockerContainer(tag).with_exposed_ports(22),
+        image=tag,
+        what="bind9",
+        probe=lambda c: wait_for_log_message(c, "Server listening on", timeout=30.0),
+    )
+    try:
+        host = container.get_container_host_ip()
+        port = int(container.get_exposed_port(22))
+        # named starts in the background just before sshd; give
+        # it a moment for ``pgrep -x named`` to see the process.
+        time.sleep(2.0)
+        target = _Bind9Target(
+            name="bind9-test",
+            host=host,
+            port=port,
+            secret_ref=_CONTAINER_SECRET_PATH,
         )
-
-        # The helper waits for sshd to log readiness before tests connect,
-        # and under CI a container that never gets there fails the test.
-        container = start_test_container(
-            lambda: DockerContainer(tag).with_exposed_ports(22),
-            image=tag,
-            what="bind9",
-            probe=lambda c: wait_for_log_message(c, "Server listening on", timeout=30.0),
-        )
-        try:
-            host = container.get_container_host_ip()
-            port = int(container.get_exposed_port(22))
-            # named starts in the background just before sshd; give
-            # it a moment for ``pgrep -x named`` to see the process.
-            time.sleep(2.0)
-            target = _Bind9Target(
-                name="bind9-test",
-                host=host,
-                port=port,
-                secret_ref=_CONTAINER_SECRET_PATH,
-            )
-            yield target
-        finally:
-            container.stop()
+        yield target
+    finally:
+        container.stop()
 
 
 # ---------------------------------------------------------------------------

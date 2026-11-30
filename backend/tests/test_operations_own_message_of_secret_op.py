@@ -239,6 +239,8 @@ _MARKED_TYPES = {
     "SecretMergeRefusedError",
     "Rke2SnapshotNoSudoError",
     "Rke2WriteOwnMessageError",
+    # profiled login: a fixed sentence with the HTTP status only; no address.
+    "SessionLoginRedirectError",
     # Keycloak: a fixed sentence about a refused read of the managed realm (HTTP 403).
     "ManagedRealmReadRefusedError",
 }

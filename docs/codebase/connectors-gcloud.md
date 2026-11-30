@@ -46,6 +46,14 @@ the next two sections. They land in the
 | `gcloud.iam.policy.read` | CRM v1 `getIamPolicy` | POST | Returns `version`, `etag`, `bindings` |
 | `gcloud.iam.service_account_keys.list` | IAM v1 `serviceAccounts.keys.list` | GET | Per-SA key inventory; required `service_account_email`, optional `key_types` → `keyTypes[]` filter; row carries `key_type` (USER_MANAGED/SYSTEM_MANAGED) + `valid_before_time` expiry; never returns key material; single GET (no pagination) |
 
+MEHO puts `zone`, `region` and `service_account_email` into the Google
+address, so it accepts only a plain name there. A zone or region must match
+`LOCATION_PATTERN` (lower-case letters, digits and `-`, starting with a
+letter, at most 63 characters), and a service account must match
+`SERVICE_ACCOUNT_PATTERN`, both in `workload_identity.py`. The parameter
+schema refuses any other value with `invalid_params` before anything is sent
+to Google, and the handler checks it again with `_checked`.
+
 Groups and `when_to_use` blurbs are defined in `_WHEN_TO_USE_BY_GROUP`
 in `connector.py`: `identity`, `project`, `services`, `iam`, `compute`,
 `workload_identity`.
@@ -316,6 +324,11 @@ on a sandbox project follows in a separate Task.
   `fingerprint()`, `probe()`, and `auth_headers()` call (#985).
 - **`_contains_sa_key_fields(record)`** (`session.py`) — pure function
   returning `True` if `record` contains any SA key field names.
+
+## What a target needs
+
+Extra settings: `gcp_project` and `gcp_impersonate_sa`, both required. No secret is stored (`credential_ways` is empty): the login is the server's own Google identity plus the impersonated service account, and a secret with key file fields is refused. Test read: `gcloud.about`.
+See [connector-target-form.md](connector-target-form.md).
 
 ## Control flow
 

@@ -149,6 +149,7 @@ from meho_backplane.audit_cutover import (
     rest_request_is_routine,
     wrapper_row_class,
 )
+from meho_backplane.auth.caller_record import reset_request_caller
 from meho_backplane.auth.client_identity import (
     CLIENT_PAYLOAD_KEY,
     request_client_block,
@@ -171,7 +172,12 @@ from meho_backplane.operations._audit import (
 from meho_backplane.request_usage.collector import open_request_usage
 from meho_backplane.work_ref import WorkRefError
 
-__all__ = ["AuditMiddleware", "bind_preallocated_audit_id", "commit_with_request_audit_row"]
+__all__ = [
+    "AuditMiddleware",
+    "bind_preallocated_audit_id",
+    "commit_with_request_audit_row",
+    "unbind_preallocated_audit_id",
+]
 
 #: Body returned when the audit insert fails (fail-closed 500). Pinned
 #: as a module constant so the contract is greppable from tests.
@@ -365,6 +371,15 @@ def bind_preallocated_audit_id(audit_id: uuid.UUID) -> None:
     structlog.contextvars.bind_contextvars(
         **{_PREALLOCATED_AUDIT_ID_KEY: str(audit_id)},
     )
+
+
+def unbind_preallocated_audit_id() -> None:
+    """Drop the id bound by :func:`bind_preallocated_audit_id`.
+
+    The middleware then allocates its own id, so it writes no second row
+    with the id of a row that was already committed.
+    """
+    structlog.contextvars.unbind_contextvars(_PREALLOCATED_AUDIT_ID_KEY)
 
 
 def _resolve_preallocated_audit_id() -> uuid.UUID | None:
@@ -1004,6 +1019,8 @@ class AuditMiddleware:
         # The ``client`` block of an earlier request on this task must not
         # reach this request's row (AUDIT_CLIENT_IDENTITY).
         reset_request_client()
+        # Nor the login of an earlier request (the kind of caller, CUSTOM_POLICY).
+        reset_request_caller()
 
         # work_ref I1-T2 (#1657), widened by #3804: bind the inbound
         # ``Meho-Work-Ref`` header onto :data:`work_ref_var` for the WHOLE

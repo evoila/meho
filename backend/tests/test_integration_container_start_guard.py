@@ -41,6 +41,8 @@ _DOCKER_ERRORS = frozenset(
 # Calls that ask the Docker daemon for a container, an image or a network.
 _DOCKER_STEPS = frozenset({"start", "build", "create"})
 _HELPERS = frozenset({"start_test_container", "run_docker_step"})
+# Receivers whose ``start()`` runs a local process or thread, not a container.
+_NOT_CONTAINERS = frozenset({"process", "thread"})
 
 
 def direct_starts(source: str) -> list[int]:
@@ -60,6 +62,7 @@ def direct_starts(source: str) -> list[int]:
         and not node.args
         and not node.keywords
         and id(node) not in in_helper
+        and getattr(node.func.value, "id", None) not in _NOT_CONTAINERS
     ]
     # Entering ``with <...>Container(...)`` starts the container.
     blocks = [
@@ -219,7 +222,7 @@ def test_the_guard_finds_a_with_block_that_starts_a_container() -> None:
 
 def test_the_guard_lets_the_helpers_run_docker_steps() -> None:
     source = (
-        'run_docker_step(lambda: DockerImage(path=p).build(), what="x", failed="y")\n'
+        'run_docker_step(lambda: image.build(), what="x", failed="y")\n'
         'start_test_container(make=lambda: Network().create(), image="i", what="x")\n'
     )
     assert direct_starts(source) == []
@@ -236,3 +239,8 @@ def test_the_guard_lets_other_errors_and_calls_with_arguments_pass() -> None:
     )
     assert direct_starts(source) == []
     assert docker_errors_in_text(source) == []
+
+
+def test_the_guard_lets_a_local_process_start() -> None:
+    source = "for process in processes:\n    process.start()\nthread.start()\n"
+    assert direct_starts(source) == []

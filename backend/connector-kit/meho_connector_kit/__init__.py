@@ -24,6 +24,7 @@ from collections.abc import Mapping
 from typing import Any, Protocol
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.principal_block import PrincipalBlockedStepError, check_before_send
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.cache_key import TenantScopedTargetLike
 from meho_backplane.connectors._shared.cache_key import target_cache_key as _target_cache_key
@@ -39,6 +40,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     strip_credential_value,
 )
 from meho_backplane.connectors._shared.vcf_auth import (
+    AUTH_REASON_MISSING_RIGHT,
     ConnectorAuthError,
     is_acceptable_auth_model,
 )
@@ -136,6 +138,7 @@ def target_cache_key(target: Target) -> tuple[str, str]:
 
 
 __all__ = [
+    "AUTH_REASON_MISSING_RIGHT",
     "CALLER_ADDRESS_MARKER",
     "FILE_REF_PARAMS_SWITCH",
     "SWITCH_MARKER",
@@ -155,12 +158,14 @@ __all__ = [
     "PermissionPreflight",
     "PreviewBuilder",
     "PreviewContext",
+    "PrincipalBlockedStepError",
     "ProbeResult",
     "RetiredOp",
     "Target",
     "TargetField",
     "VaultClientError",
     "VaultCredentialsReadError",
+    "check_before_send",
     "compute_audit_digest_hash",
     "declare_root_shell",
     "is_acceptable_auth_model",

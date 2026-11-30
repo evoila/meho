@@ -408,11 +408,7 @@ jobs:
         shell: bash
         run: |
           if command -v envsubst >/dev/null 2>&1; then exit 0; fi
-          if command -v sudo >/dev/null 2>&1; then
-            sudo apt-get update -q && sudo apt-get install -y --no-install-recommends gettext-base
-          else
-            apt-get update -q && apt-get install -y --no-install-recommends gettext-base
-          fi
+          scripts/ci/apt_install.sh gettext-base
 
       - name: Install cosign
         # Pinned to cosign-installer v4.1.2 (ships cosign v3.0.6 by default;

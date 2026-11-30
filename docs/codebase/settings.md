@@ -10,10 +10,9 @@ what changed.
 The design is the internal note `core.md` §5. The code is in
 `backend/src/meho_backplane/instance_settings/` (`schema.py`, `diff.py`,
 `service.py`) and `backend/src/meho_backplane/api/v1/instance_settings.py`.
-MEHO 0.45.0 ships the REST endpoints below. The web console has the
-settings file page (`/ui/settings`, see
-[The settings file page of the web console](#the-settings-file-page-of-the-web-console)).
-The command line does not have the settings file yet.
+Operators use it through the [`meho settings` verbs](../../docs-site/reference/cli.md)
+and the settings file page of the web console (`/ui/settings`); see
+[Using the file](#using-the-file).
 
 The policy file (categories and classifications) is a separate file with
 its own import that waits for an admin's approval: see [policy.md](policy.md).
@@ -28,6 +27,73 @@ the environment variables, read once at start. They are never in the file.
 - A full restore also needs the OpenBao backup, the generated Kubernetes
   Secrets and the PostgreSQL dump. The file alone is not a backup.
 - The first day (#3972) reads the systems to add from it.
+
+## Using the file
+
+### Command line
+
+The full reference is [`meho settings`](../../docs-site/reference/cli.md); the
+code is `cli/internal/cmd/settings/`.
+
+```bash
+meho settings export --out meho-settings.yaml
+meho settings import meho-settings.yaml --preview
+meho settings import meho-settings.yaml
+meho settings history
+```
+
+- `import` always shows the preview first: the mistakes as sentences, then the
+  diff per section, with "not in file" as information only. It then asks for a
+  yes; `--yes` skips the question, and closed stdin counts as no.
+- `--preview --json` prints the answer of `POST /api/v1/settings/import` as it
+  is, so a test can check it. An apply with `--json` needs `--yes`.
+- Exit codes come from `cli/internal/output/format.go`: 2 for a dead login, 3 for
+  an unreachable MEHO, 4 for a file with mistakes or an item that could not be
+  written, 5 for a role that may not do this. Answering no exits 0.
+- The CLI calls with a token. So a file that adds or changes a target, turns
+  `run_approval_target_kinds` on or turns `announce_gate_enabled` off is refused
+  on apply (403, with the sentence of the server). Apply such a file on the
+  console page. The preview works for every file.
+- When the apply finds a mistake that the preview did not (the settings changed
+  in between), it prints the server's sentence for it and writes nothing.
+- The preview's rows are the rows of the console page: `diffRows` in
+  `cli/internal/cmd/settings/render.go` and `diff_rows` in
+  `ui/routes/settings.py` are tested against the same files in
+  `cli/internal/cmd/settings/testdata/`. The CLI reads the numbers of the
+  answer exactly, so a large integer prints as the server sent it.
+- `--out` writes a new file that only its owner may read, and renames it over
+  the old one. A file at that path that others could read is replaced.
+- `meho targets export` writes `targets: [...]` for one tenant. It cuts the list
+  out of this file's export, so its entries are `spec.tenants[].targets` by
+  construction, and `meho targets import` reads them back. A tenant with no
+  targets gives `targets: []`; importing that writes nothing. It needs the same
+  role as the export. A `platform_admin` with no tenant chosen passes `--tenant`;
+  the command sends that tenant in `tenant_id` and in the `Meho-Tenant` header.
+
+On a fresh install the certificate is still self-signed, so the first login
+names the CA: `meho login <url> --ca-file <ca.crt>`, with `ca.crt` of
+`<release>-core-tls` or the customer's CA. The CLI records the path in
+`config.json`, so later commands against this backplane trust it too; a command
+against another backplane does not. On Linux `SSL_CERT_FILE` works as
+well; on macOS and Windows use `--ca-file`.
+
+### Console
+
+`/ui/settings`, for a person with `tenant_admin` or `platform_admin`, has an
+export button, the upload with the preview and the apply, and the history (the
+newest 50 applied files). See
+[The settings file page of the web console](#the-settings-file-page-of-the-web-console).
+
+While the install has no settings revision and no target
+(`is_first_run` in `service.py`), `GET /ui/` sends such a person to this page
+(`lands_on_settings`). The page then offers two choices: fill in the target
+form, or import a settings file. "Fill in the form" shows only for a person
+with `tenant_admin` in the current tenant, because only they may use that form.
+Once a target or a revision exists, the dashboard is the landing page again.
+This holds in every install form. There is no page before login.
+
+The page is server-rendered in the existing page framework. It moves to the new
+web interface (#4037) after December.
 
 ## The file
 
@@ -107,8 +173,9 @@ spec:
   convention is new. `kind` cannot change on import, the same as on
   `PATCH /api/v1/conventions/{slug}`; delete the convention and import it
   again. The preamble budget check of the conventions routes applies.
-- `targets[]` — keyed by `name`; the keys of `TargetCreate`. `name`,
-  `product` and `host` are required. `extras` is a mapping with named keys. `secret_ref` is a path,
+- `targets[]` — keyed by `name`; the keys of `TargetCreate` (the same entry
+  shape as `meho targets export`). `name`, `product` and `host` are
+  required. `extras` is a mapping with named keys. `secret_ref` is a path,
   never a password: export leaves it out when MEHO can work it out from the
   name (`tenants/<tenant_id>/<name>`), and writes `secret_ref: null` for a
   target with no credential. An explicit `secret_ref` must sit under the
@@ -168,6 +235,12 @@ Tenant rows and conventions change no approval or gate.
   other parts of the file. The other direction needs no reason, and the page
   asks for no fresh sign-in. A tenant admin makes these changes in their own
   tenant, a platform admin in any tenant, both with a reason.
+- A reason never holds a secret. `apply_import` checks the reason first, with
+  the shared check `operations/change_reason.py` (`reason_refusal`, which
+  uses `contains_secret`), before it reads the file. A reason that looks like
+  a secret is refused with 403 and a plain sentence that never repeats it.
+  MEHO writes nothing: no change, no revision, and no reason in the audit
+  row. Every caller of `apply_import` gets this, not only the console page.
 
 - The apply locks the rows of the tenants in the file before it reads
   their policies, and holds the lock until its commit. A second import of
@@ -270,10 +343,14 @@ them at once.
   tenant, are mistakes.
 - `tenants[].id` must be a UUID. Booleans must be `true` / `false`, numbers
   must be whole numbers (no `"yes"`, no `"14"`).
-- Every string, and every key under `extras`, is checked for a full
-  `PRIVATE KEY` PEM block, a JWT, the same after one base64 decode, and
-  base64 that decodes to a raw or DER key. A `CERTIFICATE` block passes, so
-  `tls_ca_pin` works.
+- Every string, and every key under `extras`, is checked with the free-text
+  check of the one list of secret shapes (`redaction/secret_shapes.py`). It
+  refuses only a shape that is surely a secret: a vendor access token with a
+  clear prefix, a link that holds a password, a full `PRIVATE KEY` block
+  (begin and end line), a JWT whose first part decodes to JSON, the same
+  after one base64 decode, and base64 that decodes to a raw or DER key. Every
+  other shape of the list is hidden in results but not refused here. A
+  `CERTIFICATE` block passes, so `tls_ca_pin` works.
 - Under `extras`, a key named like a credential (`password`, `api_key`,
   `clientSecret`, `token`, ...) is refused whatever its value: an ordinary
   password has no shape to find. A key that only names something about a
@@ -306,6 +383,17 @@ them at once.
 - `!!binary`, `!!pairs`, `!!omap` and `!!set` values are refused and never
   built: each would hide its contents from the secret check and reach JSON
   as readable text. Nothing else is checked, as with a secret.
+- A tagged value YAML cannot build (`!!bool maybe`, `!!timestamp abc`,
+  `!!int abc`, or a known tag on the wrong kind of value such as
+  `!!bool [true]`) is a mistake with its line: "Line N: the value cannot be
+  read as `!!bool`; fix the value or drop the tag." A value with no tag that
+  YAML takes for a number and cannot build (`0b_`, a number with thousands
+  of digits) gets "Line N: the value cannot be read; fix the value or put it
+  in quotes." The loader (`_DuplicateKeyLoader.construct_object`) catches
+  these errors, builds nothing and never shows the value. A key that cannot
+  be built is only this mistake, never a repeated key. Nothing else is
+  checked, as with a refused type. The policy file uses the same loader and
+  the same sentences.
 - Stored data is checked too. When a tenant the file names already has a
   secret-shaped value stored (a target's `extras.password`, a JWT in
   `notes`, ...), the preview and the import stop with that path
@@ -319,11 +407,10 @@ them at once.
 ## Who may call
 
 All four endpoints need a login; without a token they answer 401. There is
-no page before login. The first admin signs in and calls the endpoints with
-their own token. The web console has the settings file page for the
-preview and the import (see
-[The settings file page of the web console](#the-settings-file-page-of-the-web-console)).
-The command line does not have the settings file yet.
+no page before login. The first admin signs in and uses the settings file
+page of the web console (see
+[The settings file page of the web console](#the-settings-file-page-of-the-web-console))
+or `meho settings import`.
 
 | Caller | Export | Preview / import | History |
 |---|---|---|---|
@@ -346,8 +433,8 @@ The command line does not have the settings file yet.
   rule as `POST` and `PATCH /api/v1/targets`. A call with a token (the CLI,
   a script, an AI tool with a person's login) that applies such a file gets
   403 with the reason "A settings file that adds or changes targets is
-  applied in the web console. A call with a token cannot write targets at
-  once." Nothing is written, and no approval request is made. A person
+  applied on the settings file page of the web console (/ui/settings). A
+  call with a token cannot write targets at once." Nothing is written, and no approval request is made. A person
   applies such a file on the settings file page of the web console
   (`/ui/settings`); with a token, add or change targets through the
   target routes (a call with a token waits for approval there), then
@@ -409,6 +496,8 @@ When there are no mistakes, `diff` holds one entry per section — `tenants`,
 - `not_in_file`: `{tenant, key}` — information only; nothing is deleted.
   `tenants.not_in_file` is filled only for a `platform_admin`.
 
+This is the answer `meho settings import --preview --json` prints.
+
 ### `POST /api/v1/settings/import`
 
 Runs the same checks. With any mistake it answers 422 with the preview's
@@ -425,9 +514,13 @@ nothing (see "Who may call"). Otherwise it adds or updates, never deletes:
   `tenancy/policies.py` for the tenant columns (`announce_gate_enabled` has
   no route of its own and is written there, audited), `ConventionsService`
   for conventions, and `create_target` / `update_target` for targets.
-- One `audit_log` row covers the whole import (`op_id=settings.import`). Its
-  `op_class` is `write` only when something is written; a refused or
-  unchanged file leaves a `read` row. The revision row keeps its id. Every
+- One `audit_log` row covers the whole import (`op_id=settings.import`).
+  `op_class` is `write` when the import starts to write; a refused or
+  unchanged file leaves a `read` row. A failed or cancelled apply keeps
+  `write`; its status says that nothing was saved. An import that stops
+  keeps only the attempt keys of `ATTEMPT_AUDIT_KEYS`
+  (`instance_settings/attempt_audit.py`), on the console and on REST. The
+  revision row keeps its id. Every
   `tenant_convention_history` row the import writes keeps the import's
   `request_id` (convention history no longer points at `audit_log`, #3747).
 - `diff` in the answer is what actually changed; `revision_id` is the new
@@ -438,7 +531,12 @@ nothing (see "Who may call"). Otherwise it adds or updates, never deletes:
 
 `ui/routes/settings.py`, templates in `ui/templates/settings/`:
 
-- `GET /ui/settings`: the page with the upload form.
+- `GET /ui/settings`: the page with the export button, the upload form and
+  the history (`list_history`, newest first, at most 50).
+- `GET /ui/settings/export`: calls the REST export route
+  (`GET /api/v1/settings/export`, no `tenant_id`), so the download is the file
+  of `meho settings export`. A refused export (409) shows the page again with
+  each reason.
 - `POST /ui/settings/preview`: runs `build_plan` and shows every mistake
   with its reason, the warnings (also next to the mistakes), a note for
   each change that only a person in the web console may make (the two
@@ -455,7 +553,11 @@ The console operator has `web_session` true, so targets,
 `run_approval_target_kinds` turned on and `announce_gate_enabled` turned
 off apply here, the two policy changes with a reason. The gate (`require_ui_settings_admin`) asks for a person
 first (403 `human_principal_required` for an agent, service or runner
-login), then `tenant_admin` or `platform_admin` (403 `insufficient_role`).
+login), then `tenant_admin` or `platform_admin` (403 `insufficient_role`
+as JSON on the preview and apply; the page `GET /ui/settings` answers a
+person without the role with a console error page, 403 HTML).
+An apply refused for a missing reason keeps the preview and its Apply form
+with the same file, and shows the refusal sentence above it.
 `build_plan` refuses a file that names another tenant for a
 `tenant_admin`. Such a refusal answers 403 with the reason as an HTML
 fragment, so the audit log keeps a refusal row for the preview and the
@@ -484,7 +586,8 @@ request in one row. That row names only the attempt: `op_id`,
 `settings_import`, `settings_file_sha256` and `settings_tenant_ids`, and no
 change of the file. A refusal, a file
 with mistakes and a file that changes nothing roll back. Tests: `tests/test_ui_settings_file.py`,
-`tests/test_ui_settings_file_js.py`.
+`tests/test_ui_settings_file_js.py`, and for the export, the history and the
+first login `tests/test_ui_settings_export_history.py`.
 
 ### `POST /api/v1/settings/conventions-drift`
 

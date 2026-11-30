@@ -146,6 +146,7 @@ __all__ = [
     "enforce_subop_policy",
     "get_dispatch_child",
     "run_governed_subop",
+    "runs_after_approval",
 ]
 
 
@@ -666,7 +667,14 @@ def _subop_resume_cleared(*, op_id: str, params: dict[str, Any]) -> bool:
     return False
 
 
-async def _covered_by_approved_run(rows: Sequence[EndpointDescriptor], caller: Operator) -> bool:
+async def _covered_by_approved_run(
+    rows: Sequence[EndpointDescriptor],
+    caller: Operator,
+    *,
+    target: Any,
+    connector_id: str,
+    params: dict[str, Any],
+) -> bool:
     """True when a person's approval of this run covers this waiting step (#3980).
 
     The run is approved when the dispatcher runs it with ``_approved=True``
@@ -682,7 +690,8 @@ async def _covered_by_approved_run(rows: Sequence[EndpointDescriptor], caller: O
 
     It takes the step's rows and the caller, not single values, because the
     fixed rules (:func:`~meho_backplane.policy.fixed_rules.fixed_rule_for`)
-    read the whole row and who calls. The step gate passes the rows of
+    read the whole row and who calls. The step's target, connector and params
+    decide whether it changes MEHO's own login realm. The step gate passes the rows of
     :func:`~meho_backplane.operations.run_step_rules.step_rule_rows`: one row
     with the switch off, and with it on one row for each stored row of the
     step's operation. The approval covers the step only when it covers each row.
@@ -695,12 +704,14 @@ async def _covered_by_approved_run(rows: Sequence[EndpointDescriptor], caller: O
             return False
         if credential_call_waits(row.op_id, row.op_class):
             return False
-        if await step_keeps_own_approval(row, caller):
+        if await step_keeps_own_approval(
+            row, caller, target=target, connector_id=connector_id, params=params
+        ):
             return False
-    return _runs_after_approval()
+    return runs_after_approval()
 
 
-def _runs_after_approval() -> bool:
+def runs_after_approval() -> bool:
     """True while a run goes on after a person's approval (:data:`approved_run_var`, a resume)."""
     return approved_run_var.get() or composite_resume_scope_var.get() is not None
 
@@ -717,7 +728,7 @@ def credential_step_waits_after_approval(op_id: str, stored_op_class: str | None
     """
     from meho_backplane.operations.service_grants import credential_call_waits
 
-    return _runs_after_approval() and credential_call_waits(op_id, stored_op_class)
+    return runs_after_approval() and credential_call_waits(op_id, stored_op_class)
 
 
 def _resume_parent_for_current_composite(
@@ -1205,6 +1216,7 @@ async def _gate_subop(
     from meho_backplane.agent.invoke import current_agent_run_id_var
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
+    from meho_backplane.op_classes import hidden_stored_param_refusal
     from meho_backplane.operations._audit import policy_decision_var, policy_rule_var
     from meho_backplane.operations._errors import (
         result_awaiting_approval,
@@ -1219,6 +1231,7 @@ async def _gate_subop(
         compute_params_hash,
         policy_gate,
     )
+    from meho_backplane.operations.approval_handoff import ApprovalHandoffKeyError
     from meho_backplane.operations.approval_queue import (
         create_pending_request,
         record_approval_step_event,
@@ -1227,6 +1240,7 @@ async def _gate_subop(
     )
     from meho_backplane.operations.approved_run_rights import approved_step_refusal_now
     from meho_backplane.operations.dispatcher import (
+        HANDOFF_KEY_MISSING_REASON,
         _audit_denied_and_return,
         _build_park_effect,
         _destructive_binding_refusal,
@@ -1367,7 +1381,9 @@ async def _gate_subop(
         ):
             _log.info("composite_credential_step_waits_after_approval", op_id=op_id)
             verdict = PermissionVerdict.NEEDS_APPROVAL
-        elif wait_reason := await step_wait_reason_after_approval(rule_rows, operator):
+        elif wait_reason := await step_wait_reason_after_approval(
+            rule_rows, operator, target=target, connector_id=connector_id, params=params
+        ):
             _log.info("composite_step_keeps_own_approval_after_approval", op_id=op_id)
             verdict = PermissionVerdict.NEEDS_APPROVAL
         else:
@@ -1375,7 +1391,7 @@ async def _gate_subop(
     # #3980: a person approved this run, so a step that would only wait goes
     # ahead. A ``deny`` stays a deny.
     if verdict is PermissionVerdict.NEEDS_APPROVAL and await _covered_by_approved_run(
-        rule_rows, operator
+        rule_rows, operator, target=target, connector_id=connector_id, params=params
     ):
         _log.info("composite_subop_covered_by_approved_run", op_id=op_id)
         return _GoAhead.PERSON
@@ -1500,38 +1516,45 @@ async def _gate_subop(
 
             run_id = current_agent_run_id_var.get()
             sessionmaker = get_sessionmaker()
-            async with sessionmaker() as session:
-                request = await create_pending_request(
-                    session,
-                    operator=operator,
-                    connector_id=connector_id,
-                    op_id=op_id,
-                    target=target,
-                    params=params,
-                    params_hash=compute_params_hash(params),
-                    run_id=run_id,
-                    # #294: stamp the resolved effect so the row carries its
-                    # severity + blast-radius/preview instead of the identifier-only
-                    # default the tier-keyed guards silently misread.
-                    proposed_effect=proposed_effect,
-                    # #3351: record the parent composite so the approval-resume
-                    # re-enters it (this sub-op's key + gate params are not a
-                    # dispatchable descriptor call), with the state its re-entry
-                    # continues from (#4217). ``None`` outside a composite.
-                    resume_parent=_resume_parent_for_current_composite(
-                        resume_state, after_main_effect=after_main_effect
-                    ),
-                    # #4217: a step that waits again while an approved request is
-                    # re-run belongs to the requester of that request, not to the
-                    # reviewer who runs the re-run. ``None`` outside a re-run.
-                    requester=resume_requester_var.get(),
-                    category=descriptor.policy_category,
-                    install_category=descriptor.policy_install_category,
-                    # A step always gets its own request.
-                    allow_same_call_reuse=False,
-                    wait_reason=wait_reason,
+            try:
+                async with sessionmaker() as session:
+                    request = await create_pending_request(
+                        session,
+                        operator=operator,
+                        connector_id=connector_id,
+                        op_id=op_id,
+                        target=target,
+                        params=params,
+                        params_hash=compute_params_hash(params),
+                        run_id=run_id,
+                        # #294: stamp the resolved effect so the row carries its
+                        # severity + blast-radius/preview instead of the identifier-only
+                        # default the tier-keyed guards silently misread.
+                        proposed_effect=proposed_effect,
+                        # #3351: record the parent composite so the approval-resume
+                        # re-enters it (this sub-op's key + gate params are not a
+                        # dispatchable descriptor call), with the state its re-entry
+                        # continues from (#4217). ``None`` outside a composite.
+                        resume_parent=_resume_parent_for_current_composite(
+                            resume_state, after_main_effect=after_main_effect
+                        ),
+                        # #4217: a step that waits again while an approved request is
+                        # re-run belongs to the requester of that request, not to the
+                        # reviewer who runs the re-run. ``None`` outside a re-run.
+                        requester=resume_requester_var.get(),
+                        category=descriptor.policy_category,
+                        install_category=descriptor.policy_install_category,
+                        # A step always gets its own request.
+                        allow_same_call_reuse=False,
+                        wait_reason=wait_reason,
+                    )
+                    await session.commit()
+            except ApprovalHandoffKeyError:
+                return result_denied(
+                    op_id,
+                    hidden_stored_param_refusal(op_id, params) or HANDOFF_KEY_MISSING_REASON,
+                    duration_ms,
                 )
-                await session.commit()
             # Record AFTER commit so a step event can never outlive a failed
             # transaction; the helper is fail-open. A request that was
             # reused (not made here) already had its step event.

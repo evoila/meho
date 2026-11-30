@@ -25,6 +25,7 @@ Drives the production ``meho_backplane.main:app`` so the real middleware chain
 from __future__ import annotations
 
 import base64
+import secrets
 import subprocess
 import uuid
 from collections.abc import Iterator
@@ -276,7 +277,7 @@ async def test_export_shape_and_no_secrets(client: TestClient) -> None:
     assert doc["apiVersion"] == "meho.evoila.com/v1"
     assert doc["kind"] == "Settings"
     assert set(doc["metadata"]) == {"exportedAt", "exportedFrom"}
-    assert doc["metadata"]["exportedFrom"]["migrationHead"] == "0192"
+    assert doc["metadata"]["exportedFrom"]["migrationHead"] == "0196"
     (tenant,) = doc["spec"]["tenants"]
     assert tenant["id"] == str(_TENANT)
     assert tenant["policies"] == {
@@ -686,17 +687,58 @@ def test_invalid_date_is_a_mistake_not_a_server_error(client: TestClient) -> Non
     assert applied.status_code == 422
 
 
+@pytest.mark.parametrize(
+    ("value", "yaml_type"),
+    [("!!bool maybe", "bool"), ("!!timestamp abc", "timestamp"), ("!!int abc", "int")],
+)
+def test_a_tagged_value_yaml_cannot_build_is_a_mistake_not_a_server_error(
+    client: TestClient, value: str, yaml_type: str
+) -> None:
+    content = (
+        "apiVersion: meho.evoila.com/v1\nkind: Settings\n"
+        f"metadata:\n  exportedAt: {value}\nspec:\n  tenants: []\n"
+    )
+    key = make_rsa_keypair("kid-bad-tag")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        preview = _import(client, _token(key), content, preview=True)
+        applied = _import(client, _token(key), content)
+    expected = [
+        f"Line 4: the value cannot be read as `!!{yaml_type}`; fix the value or drop the tag."
+    ]
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["mistakes"] == expected
+    assert applied.status_code == 422, applied.text
+    assert applied.json()["mistakes"] == expected
+    assert value.split()[-1] not in preview.text + applied.text
+
+
+# Made up at run time, and built from parts, so no line holds a whole token.
+_VENDOR_TOKEN = "gh" + "p_" + secrets.token_hex(18)
+_LINK_PASSWORD = secrets.token_hex(8)
+_LINK = "postgresql://app:" + _LINK_PASSWORD + "@db.example.invalid/app"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("field", "value", "path"),
     [
         ("notes", _JWT, "spec.tenants[0].targets[0].notes"),
         ("extras", {"api_key": "plain-text-key"}, "spec.tenants[0].targets[0].extras.api_key"),
+        pytest.param(
+            "notes", f"deploy key {_VENDOR_TOKEN}", "spec.tenants[0].targets[0].notes", id="token"
+        ),
+        pytest.param(
+            "notes", f"database at {_LINK}", "spec.tenants[0].targets[0].notes", id="link"
+        ),
     ],
 )
 async def test_export_refuses_stored_secrets(
     client: TestClient, field: str, value: Any, path: str
 ) -> None:
+    """A stored text with a secret stops the export (409), also one stored
+    before the check knew its shape. The answer tells the operator what to
+    do: move the value to OpenBao and refer to it with ``secret_ref``."""
     await _insert_target(tenant_id=_TENANT, name="leaky", product="ssh", **{field: value})
     key = make_rsa_keypair("kid-export-leak")
     with respx.mock as r:
@@ -707,8 +749,79 @@ async def test_export_refuses_stored_secrets(
     assert detail["kind"] == "settings_export_refused"
     assert len(detail["mistakes"]) == 1
     assert f"`{path}`" in detail["mistakes"][0]
+    assert "OpenBao" in detail["mistakes"][0]
+    assert "secret_ref" in detail["mistakes"][0]
     assert _JWT.split(".")[1] not in resp.text
     assert "plain-text-key" not in resp.text
+    assert _VENDOR_TOKEN not in resp.text
+    assert _LINK_PASSWORD not in resp.text
+
+
+#: Normal text that looks like a shape the redaction engine hides but the
+#: settings check does not refuse: a manifest that is not a kubeconfig, a
+#: link with a user and no password, and a placeholder after a label.
+_NOT_REFUSED = [
+    pytest.param(
+        "apiVersion: v1\nkind: Config" + "Map\nmetadata:\n  name: app\ndata:\n  color: blue\n",
+        id="configmap",
+    ),
+    pytest.param("https://" + "deploy@git.example.invalid/r.git", id="link-with-a-user"),
+    pytest.param("pass" + "word: <from-openbao>", id="placeholder-after-a-label"),
+]
+_PLACES = ["convention", "notes", "extras"]
+
+
+def _settings_with(place: str, text: str) -> dict[str, Any]:
+    tenant: dict[str, Any] = {"id": str(_TENANT)}
+    if place == "convention":
+        tenant["conventions"] = [
+            {"slug": "naming", "title": "Naming", "kind": "reference", "body": text}
+        ]
+    else:
+        field = {"notes": text} if place == "notes" else {"extras": {"hint": text}}
+        tenant["targets"] = [{"name": "x", "product": "ssh", "host": "10.0.0.5", **field}]
+    return {"apiVersion": "meho.evoila.com/v1", "kind": "Settings", "spec": {"tenants": [tenant]}}
+
+
+@pytest.mark.parametrize("place", _PLACES)
+@pytest.mark.parametrize("text", _NOT_REFUSED)
+def test_import_accepts_text_that_is_only_hidden(place: str, text: str) -> None:
+    from meho_backplane.instance_settings.schema import parse_settings_file
+
+    parsed = parse_settings_file(yaml.safe_dump(_settings_with(place, text)).encode())
+    assert parsed.mistakes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("place", _PLACES)
+@pytest.mark.parametrize("text", _NOT_REFUSED)
+async def test_export_works_for_stored_text_that_is_only_hidden(
+    client: TestClient, place: str, text: str
+) -> None:
+    await _seed()
+    if place == "convention":
+        async with get_sessionmaker()() as session:
+            session.add(
+                TenantConvention(
+                    id=uuid.uuid4(),
+                    tenant_id=_TENANT,
+                    slug="naming",
+                    title="Naming",
+                    body=text,
+                    kind=ConventionKind.REFERENCE.value,
+                    priority=5,
+                    created_by_sub="seed",
+                )
+            )
+            await session.commit()
+    else:
+        field = {"notes": text} if place == "notes" else {"extras": {"hint": text}}
+        await _insert_target(tenant_id=_TENANT, name="x", product="ssh", **field)
+    key = make_rsa_keypair("kid-export-hidden-only")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        resp = client.get("/api/v1/settings/export", headers=_auth(_token(key)))
+    assert resp.status_code == 200, resp.text
 
 
 @pytest.mark.asyncio
@@ -862,3 +975,99 @@ async def test_replacing_a_large_field_map_stays_within_the_limit(client: TestCl
     assert applied.json()["ok"] is True, applied.text
     (row,) = [t for t in await _rows(Target) if t.name == "mapped"]
     assert row.secret_field_map == wanted
+
+
+_SETTINGS_HEAD = "apiVersion: meho.evoila.com/v1\nkind: Settings\nmetadata:\n"
+_SETTINGS_TAIL = "spec:\n  tenants: []\n"
+
+
+def _tag_sentence(line: int, yaml_type: str) -> str:
+    return (
+        f"Line {line}: the value cannot be read as `!!{yaml_type}`; fix the value or drop the tag."
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("metadata", "expected", "hidden"),
+    [
+        (
+            "  exportedAt: 0b_\n",
+            ["Line 4: the value cannot be read; fix the value or put it in quotes."],
+            "0b_",
+        ),
+        (
+            "  exportedAt: 0x_\n",
+            ["Line 4: the value cannot be read; fix the value or put it in quotes."],
+            "0x_",
+        ),
+        (
+            "  exportedAt: -0b_\n",
+            ["Line 4: the value cannot be read; fix the value or put it in quotes."],
+            "0b_",
+        ),
+        (
+            f"  exportedAt: {'9' * 5000}\n",
+            ["Line 4: the value cannot be read; fix the value or put it in quotes."],
+            "9" * 20,
+        ),
+        (
+            "  ._: x\n  0b_: y\n",
+            ["Line 5: the value cannot be read; fix the value or put it in quotes."],
+            "0b_",
+        ),
+        (
+            "  !!bool maybe: x\n  !!bool nope: y\n",
+            [_tag_sentence(4, "bool"), _tag_sentence(5, "bool")],
+            None,
+        ),
+        ("  exportedAt: !!bool [true]\n", [_tag_sentence(4, "bool")], None),
+    ],
+    ids=[
+        "binary",
+        "hex",
+        "negative-binary",
+        "long-number",
+        "two-keys",
+        "two-bad-keys",
+        "bool-on-a-list",
+    ],
+)
+async def test_a_value_or_key_yaml_cannot_build_is_one_mistake_with_its_line(
+    client: TestClient, metadata: str, expected: list[str], hidden: str | None
+) -> None:
+    content = _SETTINGS_HEAD + metadata + _SETTINGS_TAIL
+    key = make_rsa_keypair("kid-unbuilt")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        preview = _import(client, _token(key), content, preview=True)
+        applied = _import(client, _token(key), content)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["mistakes"] == expected
+    assert applied.status_code == 422, applied.text
+    assert applied.json()["mistakes"] == expected
+    if hidden is not None:
+        assert hidden not in preview.text + applied.text
+    assert await _rows(InstanceSettingsRevision) == []
+    assert await _rows(Target) == []
+
+
+@pytest.mark.asyncio
+async def test_a_mistake_inside_a_tagged_value_names_its_own_line_not_the_tag(
+    client: TestClient,
+) -> None:
+    content = (
+        "apiVersion: meho.evoila.com/v1\nkind: Settings\nmetadata: !!map\n  <<: 5\n"
+        + _SETTINGS_TAIL
+    )
+    expected = ["The file is not valid YAML on line 4."]
+    key = make_rsa_keypair("kid-tagged-child")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        preview = _import(client, _token(key), content, preview=True)
+        applied = _import(client, _token(key), content)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["mistakes"] == expected
+    assert applied.status_code == 422, applied.text
+    assert applied.json()["mistakes"] == expected
+    assert await _rows(InstanceSettingsRevision) == []

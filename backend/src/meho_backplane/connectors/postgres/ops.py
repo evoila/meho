@@ -35,6 +35,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from meho_backplane.connectors.postgres.session import MAX_SQL_LENGTH
+
 __all__ = ["PG_OPS", "PG_WHEN_TO_USE_BY_GROUP", "PostgresOp"]
 
 
@@ -60,6 +62,12 @@ class PostgresOp:
     safety_level: Literal["safe", "caution", "dangerous", "destructive"]
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 #: Curated ``when_to_use`` blurbs per group. ``register_typed_operation``
@@ -151,6 +159,12 @@ _DATABASES = PostgresOp(
     tags=("read-only", "postgres", "inventory", "databases"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call first to see the databases on a Postgres instance and their "
@@ -185,6 +199,12 @@ _SCHEMAS = PostgresOp(
     tags=("read-only", "postgres", "inventory", "schemas"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": "Call to enumerate the schemas in a database before listing its tables.",
         "parameter_hints": {"database": "Database to inspect; omit for the default."},
@@ -216,6 +236,12 @@ _TABLES = PostgresOp(
     tags=("read-only", "postgres", "inventory", "tables", "vacuum"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to find bloated or un-vacuumed tables, or to see which tables "
@@ -257,6 +283,12 @@ _INDEXES = PostgresOp(
     tags=("read-only", "postgres", "inventory", "indexes"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": "Call to find unused indexes (idx_scan = 0) or the largest indexes.",
         "parameter_hints": {
@@ -294,6 +326,12 @@ _ACTIVITY = PostgresOp(
     tags=("read-only", "postgres", "runtime", "activity"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to triage live activity: long-running or idle-in-transaction "
@@ -342,6 +380,12 @@ _SETTINGS = PostgresOp(
     tags=("read-only", "postgres", "runtime", "settings"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to read effective configuration (memory, connections, "
@@ -384,6 +428,12 @@ _REPLICATION = PostgresOp(
     tags=("read-only", "postgres", "runtime", "replication"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to check streaming replication health and standby lag before "
@@ -423,7 +473,8 @@ _QUERY = PostgresOp(
         "server. The query runs only when the "
         "login role is not a superuser, unless the target sets "
         "extras.allow_superuser_query=true. Every statement has a 30 s server "
-        "timeout. Results are capped at 'max_rows' (default 1000) with a "
+        "timeout. The 'sql' text holds at most 1,048,576 characters. "
+        "Results are capped at 'max_rows' (default 1000) with a "
         "'truncated' flag. Pass 'database' to target a specific database. "
         "safety_level=safe, read-only."
     ),
@@ -433,10 +484,12 @@ _QUERY = PostgresOp(
             "sql": {
                 "type": "string",
                 "minLength": 1,
+                "maxLength": MAX_SQL_LENGTH,
                 "pattern": "\\S",
                 "description": (
                     "The read-only SQL statement (must begin with "
-                    "SELECT/SHOW/EXPLAIN/WITH/TABLE/VALUES)."
+                    "SELECT/SHOW/EXPLAIN/WITH/TABLE/VALUES), at most "
+                    "1,048,576 characters."
                 ),
             },
             "database": _DATABASE_PROPERTY,
@@ -463,6 +516,14 @@ _QUERY = PostgresOp(
     tags=("read-only", "postgres", "query", "sql"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    # A SQL read that the connector checks to be read-only (a read-only
+    # session plus the query guard) is not code the caller gives.
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call only when no curated op fits. The statement must be a "
@@ -474,7 +535,7 @@ _QUERY = PostgresOp(
             "postgres.activity / postgres.settings for those reads instead."
         ),
         "parameter_hints": {
-            "sql": "A read-only SQL statement.",
+            "sql": "A read-only SQL statement, at most 1,048,576 characters.",
             "database": "Database to run against; omit for the default.",
             "max_rows": "Row cap (default 1000, max 10000).",
         },

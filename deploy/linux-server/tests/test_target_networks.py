@@ -22,9 +22,11 @@ from harness import (
     HOST_LOCK,
     LINUX_SERVER,
     LOCK_HELD_LINE,
-    LOCK_UNSAFE_LINE,
+    LOCK_NOT_A_FOLDER_LINE,
+    LOCK_UNSAFE_FOLDER_LINE,
     InstallTestCase,
     held_lock,
+    stat_of_another_owner,
 )
 from test_core_install import CHART_DIR, INSTALL_RECORD, PLACE_VALUES, place_values
 from update_harness import INSTALLER, NEW_VERSION, run_update_lib
@@ -267,8 +269,30 @@ class HostLockTests(InstallTestCase):
 
         line = self.assert_fails_once(self.run_with_umask(0o022))
 
-        self.assertEqual(LOCK_UNSAFE_LINE.format(command="install.sh"), line)
+        self.assertEqual(
+            LOCK_UNSAFE_FOLDER_LINE.format(problem="has mode 755", command="install.sh"), line
+        )
+        self.assertNotIn("sudo rm ", line)
+        self.assertIn("'sudo rmdir /run/meho'", line)
         self.assertEqual(0o755, stat.S_IMODE(lock.stat().st_mode))
+        self.assertEqual([], self.written_files())
+
+    def test_a_lock_folder_of_another_user_stops_the_run(self) -> None:
+        lock = self.machine.host_path(HOST_LOCK)
+        lock.mkdir(parents=True, mode=0o700)
+        lock.chmod(0o700)
+        self.machine.add_stub("stat", stat_of_another_owner())
+
+        line = self.assert_fails_once(self.run_with_umask(0o022))
+
+        self.assertEqual(
+            LOCK_UNSAFE_FOLDER_LINE.format(
+                problem="belongs to the user nobody", command="install.sh"
+            ),
+            line,
+        )
+        self.assertNotIn("sudo rm ", line)
+        self.assertTrue(lock.is_dir())
         self.assertEqual([], self.written_files())
 
     def test_a_link_at_the_lock_folder_stops_the_run(self) -> None:
@@ -281,10 +305,30 @@ class HostLockTests(InstallTestCase):
 
         line = self.assert_fails_once(self.run_with_umask(0o022))
 
-        self.assertEqual(LOCK_UNSAFE_LINE.format(command="install.sh"), line)
+        self.assertEqual(
+            LOCK_NOT_A_FOLDER_LINE.format(problem="is a link", command="install.sh"), line
+        )
+        self.assertNotIn("sudo rm ", line)
+        self.assertIn("'sudo mv -n /run/meho /run/meho.old'", line)
         self.assertTrue(lock.is_symlink())
         self.assertEqual([], os.listdir(other))
         self.assertEqual([], self.written_files())
+
+    def test_a_file_at_the_lock_folder_stops_the_run(self) -> None:
+        lock = self.machine.host_path(HOST_LOCK)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("another program's file\n")
+
+        line = self.assert_fails_once(self.run_with_umask(0o022))
+
+        self.assertEqual(
+            LOCK_NOT_A_FOLDER_LINE.format(problem="is not a folder", command="install.sh"), line
+        )
+        self.assertNotIn("sudo rm ", line)
+        self.assertIn("'sudo mv -n /run/meho /run/meho.old'", line)
+        self.assertEqual("another program's file\n", lock.read_text())
+        # The file at /run/meho is the only one, and it was there before.
+        self.assertEqual(["run/meho"], self.written_files())
 
     def test_a_file_in_the_lock_folder_does_not_hold_the_lock(self) -> None:
         # An older run left a lock file, and another account keeps a second

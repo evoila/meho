@@ -832,6 +832,16 @@ that the library follows by itself: turn them off and check before each
 request, or use `httpx.AsyncClient` with the hook. A client from the core needs
 nothing. Clients that are not `httpx` need a test that runs them.
 
+The kit also has `login_request` (kit 1.11), from
+`connectors/_shared/login_mark.py`. A request that the code sends inside it,
+straight on the pooled client of `HttpConnector`, is a login: it follows a
+redirect on the same origin. A connector package gets the change rule for its
+other requests that are not reads only when its class declares
+`names_its_logins = True` (`HttpConnector.uses_change_rule`). It may declare it
+when every login is sent inside `auth_headers` or inside `login_request`. The
+docs page for package authors explains it ("Logins and redirects"), and
+`tests/test_connector_kit_login_request.py` checks it with a made-up package.
+
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,
 `trace_response_body`, `_get_json`, `_post_json`), `PreviewContext`

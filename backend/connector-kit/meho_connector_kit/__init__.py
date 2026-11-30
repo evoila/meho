@@ -29,6 +29,7 @@ from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.cache_key import TenantScopedTargetLike
 from meho_backplane.connectors._shared.cache_key import target_cache_key as _target_cache_key
 from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
+from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.system_operator import (
     is_system_operator,
     synthesise_system_operator,
@@ -170,6 +171,7 @@ __all__ = [
     "is_system_operator",
     "load_param_secret_data",
     "load_vault_secret_data",
+    "login_request",
     "register_connector_catalog",
     "register_connector_v2",
     "register_permission_preflight",

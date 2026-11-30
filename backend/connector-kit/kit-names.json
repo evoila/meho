@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.10",
+  "kit_version": "1.11",
   "names": {
     "AuthModel": {
       "kind": "class"
@@ -317,6 +317,11 @@
       ],
       "kind": "function",
       "returns": "dict[str, object]"
+    },
+    "login_request": {
+      "inputs": [],
+      "kind": "function",
+      "returns": "Iterator[None]"
     },
     "register_connector_catalog": {
       "inputs": [

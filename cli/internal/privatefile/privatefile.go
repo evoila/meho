@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 evoila Group
+
 // Package privatefile writes files that only the person who runs meho
 // may read or change. Every private file of the command line goes
 // through Write or WriteIn: the login token file, the config file and

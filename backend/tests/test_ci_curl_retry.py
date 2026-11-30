@@ -17,15 +17,23 @@ checks that an address answers, inside a loop that already tries again.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[2]
 _WORKFLOWS = _REPO / ".github" / "workflows"
 _FORM = "--retry 3 --retry-all-errors --max-time 120"
 
-# "curl" as a command: at the start of the line, or after "$(", "|", ";" or "&".
-# A "curl" inside a quoted text (for example in an echo) does not match.
-_CURL_CALL = re.compile(r"(?:^|[(|;&]\s*)curl\s")
+# "curl" as a command: at the start of the line, after "$(", "|", ";", "&" or "!",
+# after "run:" of a one-line step, or after "if", "then", "do", "else", "sudo"
+# or "timeout N". A "curl" inside a quoted text (for example in an echo) does
+# not match.
+_CURL_CALL = re.compile(
+    r"(?:^|[(|;&!]\s*|\brun:\s+|\b(?:if|then|do|else|sudo|timeout\s+\S+)\s+)curl\s"
+)
+# The -f option ("--fail", or "f" in a short group such as "-fsSL"). Without it,
+# curl takes an HTTP error answer as a normal answer and does not try again.
+_FAIL = re.compile(r"(?:^|\s)(?:-[a-zA-Z]*f[a-zA-Z]*|--fail(?:-with-body)?)(?=\s|$)")
 
 
 def _curl_calls(text: str) -> list[tuple[int, str]]:
@@ -48,23 +56,65 @@ def _curl_calls(text: str) -> list[tuple[int, str]]:
     return calls
 
 
-def _missing_retry(text: str) -> list[tuple[int, str]]:
+def _split_calls(command: str) -> list[str]:
+    """Split one joined line into its curl calls, so each call is checked on its own."""
+    # The pattern ends with "curl" and one space: each call starts at its "curl".
+    starts = [match.end() - len("curl ") for match in _CURL_CALL.finditer(command)]
+    return [command[a:b] for a, b in zip(starts, [*starts[1:], len(command)], strict=True)]
+
+
+def _calls_where(text: str, bad: Callable[[str], bool]) -> list[tuple[int, str]]:
     return [
-        (line, command)
+        (line, call)
         for line, command in _curl_calls(text)
-        if _FORM not in command and "-o /dev/null" not in command
+        for call in _split_calls(command)
+        if "-o /dev/null" not in call and bad(call)
     ]
+
+
+def _missing_retry(text: str) -> list[tuple[int, str]]:
+    return _calls_where(text, lambda call: _FORM not in call)
+
+
+def _missing_fail(text: str) -> list[tuple[int, str]]:
+    return _calls_where(text, lambda call: _FORM in call and not _FAIL.search(call))
+
+
+def _workflow_texts() -> list[tuple[Path, str]]:
+    files = sorted([*_WORKFLOWS.glob("*.yml"), *_WORKFLOWS.glob("*.yaml")])
+    assert files, f"no workflow files found in {_WORKFLOWS}"
+    return [(path, path.read_text(encoding="utf-8")) for path in files]
 
 
 def test_every_workflow_curl_download_retries() -> None:
-    files = sorted([*_WORKFLOWS.glob("*.yml"), *_WORKFLOWS.glob("*.yaml")])
-    assert files, f"no workflow files found in {_WORKFLOWS}"
     problems = [
-        f"{path.relative_to(_REPO)}:{line}: {command}"
-        for path in files
-        for line, command in _missing_retry(path.read_text(encoding="utf-8"))
+        f"{path.relative_to(_REPO)}:{line}: {call}"
+        for path, text in _workflow_texts()
+        for line, call in _missing_retry(text)
     ]
     assert not problems, f"These curl downloads must use '{_FORM}':\n" + "\n".join(problems)
+
+
+def test_every_retrying_download_fails_on_an_http_error() -> None:
+    problems = [
+        f"{path.relative_to(_REPO)}:{line}: {call}"
+        for path, text in _workflow_texts()
+        for line, call in _missing_fail(text)
+    ]
+    assert not problems, "These curl downloads must also use -f:\n" + "\n".join(problems)
+
+
+def test_the_guard_finds_a_retrying_download_without_fail() -> None:
+    text = "\n".join(
+        [
+            f"          CODE=$(curl -sSL {_FORM} -o out -w '%{{http_code}}' \"$URL\") || true",
+            f"          CODE=$(curl -fsSL {_FORM} -o out -w '%{{http_code}}' \"$URL\") || true",
+            f'          curl --fail -sSL {_FORM} -o out "$URL"',
+            f'          curl -sS {_FORM} -o /dev/null "$URL"',
+            f'          curl -sSL {_FORM} --form-string a=b -o out "$URL"',
+        ]
+    )
+    assert [line for line, _ in _missing_fail(text)] == [1, 5]
 
 
 def test_the_guard_finds_a_download_without_retry() -> None:
@@ -75,9 +125,16 @@ def test_the_guard_finds_a_download_without_retry() -> None:
             '            "https://example.invalid/tool.tar.gz"',
             "          COUNT=$(curl -fsS \"$URL\" | jq 'length')",
             "          ok=1 && curl -fsSL -o out.json https://example.invalid/a.json",
+            "      - run: curl -fsSL -o x https://example.invalid/x",
+            "          if curl -fsSL -o x https://example.invalid/x; then",
+            f'          curl -fsSL {_FORM} -o a "$A" && curl -fsSL -o b "$B"',
+            "          if ! timeout 30 curl -fsSL -o x https://example.invalid/x; then",
+            "          sudo curl -fsSL -o /usr/local/bin/x https://example.invalid/x",
         ]
     )
-    assert [line for line, _ in _missing_retry(text)] == [2, 4, 5]
+    found = _missing_retry(text)
+    assert [line for line, _ in found] == [2, 4, 5, 6, 7, 8, 9, 10]
+    assert found[5][1] == 'curl -fsSL -o b "$B"'
 
 
 def test_the_guard_accepts_the_form_and_skips_text_and_probes() -> None:

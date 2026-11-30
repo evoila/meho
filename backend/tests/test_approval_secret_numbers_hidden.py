@@ -44,7 +44,8 @@ def _shared_rule_names() -> list[str]:
         | events._SECRET_KEY_FINAL_TOKEN_PAIRS
     )
     names = sorted(words) + sorted(f"{first}_{second}" for first, second in pairs)
-    return [*names, "adminPassword", "password_confirm", "password_1", "passwordNew"]
+    copies = ["password_confirm", "password_1", "passwordNew", "secret_old", "token_1"]
+    return [*names, "adminPassword", *copies]
 
 
 _SECRET_NAMES = _shared_rule_names()
@@ -170,3 +171,20 @@ def test_the_card_and_the_stored_params_use_one_rule(name: str) -> None:
 def test_a_plain_setting_is_kept_by_both_rules() -> None:
     assert not holds_secret_named_value(_PLAIN_SETTINGS)
     assert _scrub_secret_param_keys(_PLAIN_SETTINGS) == _PLAIN_SETTINGS
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"secret_old": _NUMBER}, {"token_1": _NUMBER}, {"extras": {"client_secret_old": _NUMBER}}],
+    ids=["secret_old", "token_1", "nested_client_secret_old"],
+)
+def test_a_copy_of_a_secret_counts_as_a_secret_name(params: dict[str, Any]) -> None:
+    assert holds_secret_named_value(params)
+    assert str(_NUMBER) not in repr(_scrub_secret_param_keys(params))
+
+
+def test_a_text_under_a_copy_of_a_secret_is_hidden() -> None:
+    params = {"secret_old": "made-up-text"}
+
+    assert holds_secret_named_value(params)
+    assert _scrub_secret_param_keys(params) == {"secret_old": _CARD_MARKER}

@@ -1112,15 +1112,21 @@ def _is_secret_param_name(name: str) -> bool:
     Normalises camelCase and kebab-case to snake_case tokens, then
     checks single tokens and adjacent pairs. The name is also checked
     once without the camelCase split, so an odd-cased whole word still
-    matches as one token. Shared by the runtime scrub below and the
-    classifier-coverage test's parameter-schema sweep so both layers
-    agree on what "secret-bearing" means.
+    matches as one token. A name whose last word names the secret after
+    a copy word (``secret_old``, ``token_1``) counts too
+    (:func:`name_ends_in_secret_word`). Shared by the runtime scrub below
+    and the classifier-coverage test's parameter-schema sweep so both
+    layers agree on what "secret-bearing" means.
     """
     flat = name.replace("-", "_").replace(".", "_")
     split = _CAMEL_BOUNDARY.sub("_", flat).lower()
     if split in _PLAIN_KEY_NAMES:
         return False
-    return _tokens_are_secret(split) or _tokens_are_secret(flat.lower())
+    return (
+        _tokens_are_secret(split)
+        or _tokens_are_secret(flat.lower())
+        or name_ends_in_secret_word(name)
+    )
 
 
 def _tokens_are_secret(normalised: str) -> bool:

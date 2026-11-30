@@ -116,14 +116,15 @@ def check_target_login_mount(product: str | None, extras: Any) -> None:
 
     Runs when a target is created or updated, on the target as it will be
     stored. Only a vault-family target logs in with the value, so another
-    product passes. A missing, blank or non-string value names no mount
-    (:func:`resolve_vault_target_auth`), so it passes too. Raises
-    :class:`ValueError` with a text that names the key, never the value.
+    product passes. A missing, ``None`` or blank value names no mount
+    (:func:`resolve_vault_target_auth`), so it passes too. A value that is
+    given and is not a string is refused. Raises :class:`ValueError` with a
+    text that names the key, never the value.
     """
     if product not in _VAULT_PRODUCT_FAMILY or not isinstance(extras, Mapping):
         return
-    mount = _extras_string(extras, VAULT_MOUNT_EXTRAS_KEY)
-    if mount is None:
+    mount = extras.get(VAULT_MOUNT_EXTRAS_KEY)
+    if mount is None or (isinstance(mount, str) and not mount.strip()):
         return
     problem = path_part_problem(mount, MOUNT)
     if problem is not None:

@@ -99,11 +99,22 @@ def test_check_refuses_mount_that_is_not_plain(mount: str) -> None:
         ("vault", {"vault_mount": " jwt-meho "}),
         ("vault", {"vault_mount": ""}),
         ("vault", {"vault_mount": None}),
+        ("vault", {"vault_mount": "   "}),
         ("vault", {"vault_role": "r"}),
         ("vault", None),
         ("ssh", {"vault_mount": "../../sys"}),
     ],
-    ids=["plain", "nested", "spaces", "blank", "null", "no-mount", "no-extras", "not-vault"],
+    ids=[
+        "plain",
+        "nested",
+        "spaces",
+        "blank",
+        "null",
+        "whitespace",
+        "no-mount",
+        "no-extras",
+        "not-vault",
+    ],
 )
 def test_check_passes_plain_or_unused_mount(product: str, extras: Any) -> None:
     check_target_login_mount(product, extras)
@@ -133,6 +144,27 @@ def test_create_refuses_mount_that_is_not_plain(client: TestClient, mount: str) 
                 "product": "vault",
                 "host": "vault.example",
                 "extras": {"vault_role": "narrow-role", "vault_mount": mount},
+            },
+            headers=headers,
+        )
+        assert response.status_code == 422, response.text
+        assert "extras.vault_mount must be a plain" in response.json()["detail"]
+        listed = client.get("/api/v1/targets", headers=headers)
+    assert listed.json()["items"] == []
+
+
+def test_create_refuses_mount_that_is_not_text(client: TestClient) -> None:
+    key = make_rsa_keypair("kid-A")
+    headers = _platform_admin_headers(key)
+    with respx.mock as mock_router:
+        mock_discovery_and_jwks(mock_router, public_jwks(key))
+        response = client.post(
+            "/api/v1/targets",
+            json={
+                "name": "vault-a",
+                "product": "vault",
+                "host": "vault.example",
+                "extras": {"vault_role": "narrow-role", "vault_mount": ["jwt"]},
             },
             headers=headers,
         )
@@ -175,6 +207,24 @@ async def test_update_refuses_mount_that_is_not_plain(client: TestClient, mount:
         response = client.patch(
             "/api/v1/targets/vault-x",
             json={"extras": {**_STORED, "vault_mount": mount}},
+            headers=headers,
+        )
+        assert response.status_code == 422, response.text
+        assert "extras.vault_mount must be a plain" in response.json()["detail"]
+        after = client.get("/api/v1/targets/vault-x", headers=headers)
+    assert after.json()["extras"] == _STORED
+
+
+@pytest.mark.asyncio
+async def test_update_refuses_mount_that_is_not_text(client: TestClient) -> None:
+    await _insert_target(name="vault-x", product="vault", host="vault.example", extras=_STORED)
+    key = make_rsa_keypair("kid-A")
+    headers = _platform_admin_headers(key)
+    with respx.mock as mock_router:
+        mock_discovery_and_jwks(mock_router, public_jwks(key))
+        response = client.patch(
+            "/api/v1/targets/vault-x",
+            json={"extras": {**_STORED, "vault_mount": 7}},
             headers=headers,
         )
         assert response.status_code == 422, response.text

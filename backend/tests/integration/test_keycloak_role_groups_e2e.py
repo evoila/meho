@@ -279,6 +279,7 @@ def site() -> Iterator[_Site]:
         what="Keycloak",
         probe=lambda c: wait_for_log_message(c, "Listening on:", timeout=240),
         timeout=240,
+        second_timeout=240,
     )
     try:
         host = container.get_container_host_ip()

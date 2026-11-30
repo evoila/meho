@@ -211,6 +211,7 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
             what="Keycloak",
             probe=lambda c: wait_for_log_message(c, "Listening on:", timeout=240),
             timeout=240,
+            second_timeout=240,
         )
         started.append(keycloak)
         openbao = start_test_container(make_openbao, image=openbao_image, what="OpenBao")

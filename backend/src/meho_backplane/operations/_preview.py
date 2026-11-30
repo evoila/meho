@@ -106,6 +106,7 @@ if TYPE_CHECKING:
 __all__ = [
     "AGENT_REQUESTER_RECORD_KEY",
     "BLAST_RADIUS_KEY",
+    "HIDDEN_PARAMS_KEY",
     "INTERNAL_EFFECT_KEYS",
     "PERSON_ONLY_EFFECT_KEYS",
     "PREVIEW_FAILURE_ECHO_KEYS",
@@ -121,6 +122,7 @@ __all__ = [
     "build_card_warnings",
     "build_permission_preflight",
     "build_proposed_effect",
+    "card_with_params_echo_hidden",
     "describe_preview_provenance",
     "grant_preview",
     "grant_preview_var",
@@ -721,13 +723,19 @@ AGENT_REQUESTER_RECORD_KEY: Final[str] = "agent_requester_record"
 #: (:func:`~meho_backplane.operations.approval_queue.requester_of`).
 REQUESTER_RECORD_KEY: Final[str] = "requester_record"
 
+#: The key of the params of a waiting call with each secret value hidden,
+#: kept when the row keeps no params: its params are only in the one-time
+#: store. The caller's card builds its ``params_echo`` from them
+#: (:func:`proposed_effect_for_agent`). The run never reads them.
+HIDDEN_PARAMS_KEY: Final[str] = "hidden_params"
+
 #: Top-level keys of a stored ``proposed_effect`` that MEHO keeps for its own
 #: checks: where a change of rights was asked
 #: (:data:`~meho_backplane.operations.grant_approval.ASKED_IN_WEB_CONSOLE`),
-#: and the record of the caller that asked. The REST and MCP approval tools
-#: leave them out.
+#: the record of the caller that asked, and the hidden params. The REST and
+#: MCP approval tools leave them out.
 INTERNAL_EFFECT_KEYS: Final[frozenset[str]] = frozenset(
-    {"asked_in_web_console", AGENT_REQUESTER_RECORD_KEY, REQUESTER_RECORD_KEY}
+    {"asked_in_web_console", AGENT_REQUESTER_RECORD_KEY, REQUESTER_RECORD_KEY, HIDDEN_PARAMS_KEY}
 )
 
 
@@ -836,6 +844,7 @@ def proposed_effect_for_agent(
     """
     if not isinstance(effect, dict):
         return effect
+    params = _echo_params(effect, params)
     effect = without_person_only_effect_keys(effect)
     if effect.get("preview_unavailable") is True and not PREVIEW_FAILURE_ECHO_KEYS.isdisjoint(
         effect
@@ -870,6 +879,44 @@ def proposed_effect_for_agent(
     if preview_filter is not None:
         preview = preview_filter(preview)
     return {**effect, "preview": preview}
+
+
+def _echo_params(
+    effect: Mapping[str, Any], params: Mapping[str, Any] | None
+) -> Mapping[str, Any] | None:
+    """The params the caller's echo shows: the row's, else the card's hidden copy.
+
+    A row keeps no params when they are only in the one-time store; the card
+    then keeps them with each secret value hidden, under
+    :data:`HIDDEN_PARAMS_KEY`.
+    """
+    if params is not None:
+        return params
+    hidden = effect.get(HIDDEN_PARAMS_KEY)
+    return hidden if isinstance(hidden, dict) else None
+
+
+def card_with_params_echo_hidden(effect: Any) -> Any:
+    """A stored card *effect* with the secret rule run again over its params echo.
+
+    MEHO stores the card of a waiting call when the call waits. A card
+    stored under an older rule can hold a value that the rule of today
+    hides (a number under ``password``). So each reader gets the
+    ``params_echo`` of the card, and the one inside its ``preview``, after
+    :func:`_scrub_secret_param_keys`. The stored card is not changed; a
+    new dict is returned. *effect* itself when it has no echo.
+    """
+    if not isinstance(effect, dict):
+        return effect
+    shown = effect
+    echo = effect.get("params_echo")
+    if isinstance(echo, (Mapping, list)):
+        shown = {**shown, "params_echo": _scrub_secret_param_keys(echo)}
+    preview = effect.get("preview")
+    if isinstance(preview, dict) and isinstance(preview.get("params_echo"), (Mapping, list)):
+        inner = _scrub_secret_param_keys(preview["params_echo"])
+        shown = {**shown, "preview": {**preview, "params_echo": inner}}
+    return shown
 
 
 def _preview_builder(op_id: str, *, for_agent: bool) -> PreviewBuilder | None:

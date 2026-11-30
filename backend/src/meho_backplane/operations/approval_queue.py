@@ -2393,6 +2393,7 @@ async def create_pending_request(
     ):
         handoff_payload = {"params": params, "resume_parent": resume_parent}
         stored_params = None
+        proposed_effect = _with_hidden_params(proposed_effect, params, op_id=op_id)
         if resume_parent is not None:
             stored_resume_parent = {
                 key: resume_parent[key] for key in ("op_id", "request_sent") if key in resume_parent
@@ -3954,6 +3955,26 @@ def requester_of(request: ApprovalRequest) -> ResumeRequester:
         request.people_behind,
         kind if isinstance(kind, str) else None,
     )
+
+
+def _with_hidden_params(
+    proposed_effect: dict[str, Any], params: dict[str, Any] | None, *, op_id: str
+) -> dict[str, Any]:
+    """*proposed_effect* with the params of a call whose row keeps none, hidden.
+
+    The params are only in the one-time store, so the caller's card keeps
+    a copy with each secret value hidden
+    (:func:`params_with_secret_fields_hidden`) under
+    :data:`~meho_backplane.operations._preview.HIDDEN_PARAMS_KEY`. Its
+    ``params_echo`` then names what is asked. *proposed_effect* itself when
+    no secret-named value is found: MEHO keeps no copy it cannot hide.
+    """
+    from meho_backplane.operations._preview import HIDDEN_PARAMS_KEY
+
+    hidden = params_with_secret_fields_hidden(params, op_id=op_id)
+    if hidden is None:
+        return proposed_effect
+    return {**proposed_effect, HIDDEN_PARAMS_KEY: hidden}
 
 
 def _with_caller_kind(

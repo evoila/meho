@@ -138,6 +138,7 @@
   "tests/test_app_starts.py": 0.15,
   "tests/test_apply_with_secret_values_waits.py": 8.15,
   "tests/test_approval_audit_payload_names.py": 0.9,
+  "tests/test_approval_card_echo_hidden_on_read.py": 38.0,
   "tests/test_approval_chain_order.py": 0.48,
   "tests/test_approval_context.py": 1.03,
   "tests/test_approval_exit_code.py": 0.51,

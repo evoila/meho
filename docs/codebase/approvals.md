@@ -3887,6 +3887,27 @@ Three invariants make the hook safe to wire on the park path:
    preview run) catches secret *value* shapes (JWTs, bearer tokens,
    kubeconfig blobs, labelled `key=value` strings in a single leaf).
 
+   Each reader runs the key-name pass again when it reads a card. The
+   REST approvals routes, the MCP approval tools and the console pass a
+   stored card through `card_for_reader`
+   (`operations/platform_admin_card.py`). It runs
+   `card_with_params_echo_hidden` (`operations/_preview.py`) over the
+   card's `params_echo` and over the `params_echo` inside its `preview`.
+   So a card stored under an older rule (a number under `password`)
+   shows the value hidden. The stored row is not changed.
+
+   When a call's params go to the one-time store, the row keeps no
+   params. The park then keeps a copy of the params with each secret
+   value hidden (`params_with_secret_fields_hidden`) on the card, under
+   the internal key `hidden_params` (`HIDDEN_PARAMS_KEY`). The caller's
+   card (`proposed_effect_for_agent`) builds its `params_echo` from that
+   copy when the row has no params, so an op with its builder switch
+   off (`targets.register` with `PREVIEW_TYPED_WRITES` off) still shows
+   the target name and the product. No reader gets the `hidden_params`
+   key, and the run never reads it: the run reads the one-time store.
+   When the params hold no secret-named value (only a credential class
+   sent them to the store), MEHO keeps no copy.
+
 The only builder wired in #1437 is **`k8s.apply`**: it re-invokes the
 `k8s_apply` handler with `dry_run="server"` forced on (the API's
 `?dryRun=All`), so nothing persists and the per-document summary

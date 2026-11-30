@@ -36,6 +36,8 @@ denylist without re-deriving the test contract.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import re
 import sys
@@ -160,6 +162,44 @@ def _schema_template_db(tmp_path_factory: pytest.TempPathFactory) -> str:
     return str(template)
 
 
+# How long the teardown of :func:`_default_database_url` waits for the engines
+# of a test to close. Closing them normally takes a few milliseconds.
+ENGINE_CLOSE_LIMIT_S: Final = 10.0
+
+
+def _close_test_engines(engines: list[Any], *, limit_s: float = ENGINE_CLOSE_LIMIT_S) -> None:
+    """Close *engines* on a new event loop; warn when that fails or takes too long.
+
+    A connection whose aiosqlite worker thread has stopped never closes. The
+    close of aiosqlite also waits again in its own ``finally`` after a cancel,
+    so ``asyncio.wait_for`` cannot end it. So this waits at most *limit_s*
+    seconds and then leaves the close unfinished, with a warning that names it.
+    """
+
+    async def _close_all() -> None:
+        for engine in engines:
+            await engine.dispose()
+
+    try:
+        loop = asyncio.new_event_loop()
+        try:
+            closing = loop.create_task(_close_all())
+            loop.run_until_complete(asyncio.wait({closing}, timeout=limit_s))
+            if closing.done():
+                closing.result()
+            else:
+                warnings.warn(
+                    f"closing the test database engines did not finish in {limit_s:g} s: "
+                    "engine.dispose() waits for an aiosqlite worker thread that has "
+                    "stopped. The close is left unfinished.",
+                    stacklevel=1,
+                )
+        finally:
+            loop.close()
+    except Exception as exc:
+        warnings.warn(f"closing the test database engines failed: {exc!r}", stacklevel=1)
+
+
 @pytest.fixture(autouse=True)
 def _default_database_url(
     monkeypatch: pytest.MonkeyPatch,
@@ -204,7 +244,6 @@ def _default_database_url(
     # this conftest is loaded before any meho_backplane modules,
     # and importing the engine module here means it gets imported
     # once at fixture-resolution time per test.
-    import asyncio
     import shutil
 
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -244,6 +283,16 @@ def _default_database_url(
 
     monkeypatch.setattr(engine_module, "create_engine_for_url", _record_engine)
 
+    # aiosqlite logs each database call at DEBUG from its worker thread, after
+    # it has handed the answer to the event loop. A test that turns on DEBUG
+    # for all loggers (``caplog.set_level(logging.DEBUG)``) then has that
+    # thread write a log line while the test ends. When the write fails (pytest
+    # has just closed the stream of the test's output) and the test's loop is
+    # already closed, the worker thread stops, and closing its connection below
+    # waits forever. MEHO's own logs do not come from aiosqlite: it runs only
+    # in the tests, on SQLite.
+    logging.getLogger("aiosqlite").setLevel(logging.WARNING)
+
     get_settings.cache_clear()
     reset_engine_for_testing()
     yield
@@ -253,24 +302,13 @@ def _default_database_url(
     if cached is not None and cached not in to_close:
         to_close.append(cached)
 
-    async def _close_engines() -> None:
-        for made in to_close:
-            await made.dispose()
-
     # Make a loop only when there is an engine to close: some tests replace
     # ``socket.socket`` until their own teardown, and a new loop opens a
     # socket pair. The test's own event loop may already be closed here, so
     # the engines are closed on a new loop. aiosqlite closes a connection on
     # whatever loop is running, so this works for the pools of every test.
     if to_close:
-        try:
-            loop = asyncio.new_event_loop()
-            try:
-                loop.run_until_complete(_close_engines())
-            finally:
-                loop.close()
-        except Exception as exc:
-            warnings.warn(f"closing the test database engines failed: {exc!r}", stacklevel=1)
+        _close_test_engines(to_close)
     reset_engine_for_testing()
     get_settings.cache_clear()
     # Delete the copy now. The retention policy keeps tmp_path folders of

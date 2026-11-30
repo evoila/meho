@@ -86,12 +86,15 @@ LIGHT_TESTS: tuple[str, ...] = (
     "tests/test_ci_merge_queue_cleanup.py",
     "tests/test_ci_nightly_heavy_cap.py",
     "tests/test_ci_pr_hosted_unit_shards.py",
+    "tests/test_ci_queue_light_hosted.py",
     "tests/test_ci_redaction_compare_summary_only.py",
     "tests/test_ci_repo_secrets.py",
     "tests/test_ci_runner_allow_list.py",
+    "tests/test_ci_runner_site_extra_shards.py",
     "tests/test_ci_second_runner_site.py",
     "tests/test_ci_security_weekly_issue.py",
     "tests/test_ci_spec_shelf_lists.py",
+    "tests/test_ci_third_runner_site.py",
     "tests/test_ci_upgrade_release_lookup.py",
     "tests/test_consumer_doc_tool_names.py",
     "tests/test_consumer_routing_render.py",
@@ -103,14 +106,13 @@ LIGHT_TESTS: tuple[str, ...] = (
     "tests/test_skip_limit_check.py",
     "tests/test_soak_harness_driver.py",
     "tests/test_soak_harness_host_detach_from_vds.py",
+    "tests/test_unit_test_map.py",
     "tests/test_upgrade_rows.py",
     "tests/test_vcf_api_contract_manifest.py",
 )
 
 # Product code, or a library that starts test containers.
-_HEAVY_IMPORT = re.compile(
-    r"^\s*(?:from|import)\s+(?:meho_backplane|testcontainers|docker)\b", re.MULTILINE
-)
+_HEAVY_NAMES = frozenset({"meho_backplane", "testcontainers", "docker"})
 # One import statement: `from x import (...)` over several lines, or one line.
 _IMPORT = re.compile(
     r"^\s*(?:from\s+\S+\s+import\s+\([^)]*\)|(?:from|import)\s[^\n]*)", re.MULTILINE
@@ -135,7 +137,7 @@ def _heavy_modules(backend_dir: Path) -> set[Path]:
         for path in folder.rglob("*.py"):
             source = path.read_text(encoding="utf-8")
             words[path] = _imported_words(source)
-            if _HEAVY_IMPORT.search(source):
+            if words[path] & _HEAVY_NAMES:
                 found.add(path)
     grew = True
     while grew:

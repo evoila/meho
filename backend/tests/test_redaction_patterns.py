@@ -1297,7 +1297,10 @@ def test_default_policy_hides_the_body_of_a_third_key_mixed_into_two_keys() -> N
 
 
 def test_shadow_mode_reports_a_key_tail_when_another_key_starts_the_text() -> None:
-    """A tail inside an open block of another label is still reported as a tail."""
+    """A tail inside an open block of another label is still reported as a tail.
+
+    Report-only mode names the same rows as enforce mode.
+    """
     rules = tuple(rule for rule in get_default_policy().rules if rule.pattern.startswith("pem_"))
     policy = RedactionPolicy(id="shadow-keys", version=1, mode="shadow", rules=rules)
     rows = [
@@ -1312,8 +1315,9 @@ def test_shadow_mode_reports_a_key_tail_when_another_key_starts_the_text() -> No
     text = "\n".join(rows)
     result = redact(text, policy)
     assert result.redacted == text
-    reported = {entry.pattern for entry in result.manifest}
-    assert {"pem_private_key_tail", "pem_private_key"} <= reported
+    enforce = redact(text, policy.model_copy(update={"mode": "enforce"}))
+    assert result.manifest == enforce.manifest
+    assert "pem_private_key_tail" in {entry.pattern for entry in result.manifest}
 
 
 @pytest.mark.parametrize(

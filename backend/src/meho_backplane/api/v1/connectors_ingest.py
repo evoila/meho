@@ -31,10 +31,9 @@ Route inventory
 * ``POST /api/v1/connectors/{connector_id}/enable`` — transition all
   groups to ``enabled``; cascade. Returns 204. Idempotent. Role:
   ``tenant_admin``.
-* ``POST /api/v1/connectors/{connector_id}/enable-reads`` — bulk-enable
-  every read-class (GET/HEAD) ingested op; writes stay default-deny.
-  Returns 200 with :class:`EnableReadsResponse` (``ops_enabled``
-  count). Idempotent (G0.25-T7 #1749). Role: ``tenant_admin``.
+* ``POST /api/v1/connectors/{connector_id}/enable-reads`` — refused with
+  ``410``: MEHO no longer switches on reads by the HTTP verb. Role:
+  ``tenant_admin``.
 * ``POST /api/v1/connectors/{connector_id}/disable`` — transition all
   groups to ``disabled``; cascade. Returns 204. Idempotent. Role:
   ``tenant_admin``.
@@ -62,7 +61,7 @@ the body or query string — cross-tenant probes are impossible by
 construction. The one nuance: the ``operator`` role sees only their
 own tenant's connectors **and** built-ins (``tenant_id IS NULL``);
 writing the built-in scope — ingesting into it, or mutating an existing
-built-in row (enable / disable / enable-reads / edit-group / edit-op /
+built-in row (enable / disable / edit-group / edit-op /
 delete) — is a platform action gated on ``platform_admin`` because the
 rows are shared by every tenant (a tenant_admin without it gets a 403:
 ``builtin_connector_write_forbidden`` on the row routes, the plain
@@ -86,7 +85,7 @@ The service-layer exceptions map to HTTP status codes uniformly:
 
 * :class:`ConnectorNotFoundError` → 404.
 * :class:`BuiltinConnectorWriteForbiddenError` → 403 Forbidden. A
-  mutating route (``POST /{id}/enable``, ``/enable-reads``,
+  mutating route (``POST /{id}/enable``,
   ``/disable``; ``PATCH /{id}/groups/{key}``, ``/operations/{op_id}``)
   resolved to a built-in (``tenant_id IS NULL``) row but the caller is a
   ``tenant_admin`` without ``platform_admin``. The ``detail`` body is the
@@ -99,15 +98,13 @@ The service-layer exceptions map to HTTP status codes uniformly:
 * :class:`InvalidStateTransitionError` → 409 Conflict.
 * :class:`AmbiguousConnectorScopeError` → 409 Conflict (G0.26-T1
   #1801). A ``connector_id`` that resolves to **both** a tenant-curated
-  row and a built-in row on ``GET /{id}/review`` or ``POST
-  /{id}/enable-reads``. The ``detail`` body is the structured envelope
-  from :func:`build_connector_scope_ambiguous_detail` (a stable
+  row and a built-in row on ``GET /{id}/review``. The ``detail`` body
+  is the structured envelope from
+  :func:`build_connector_scope_ambiguous_detail` (a stable
   ``connector_scope_ambiguous`` classifier + ``connector_id`` +
   ``candidates[]`` of ``{product, version, impl_id, tenant_id}`` + the
-  rendered ``message``). Both the read and write routes share
-  :meth:`ReviewService._resolve_existing_scope`, so they raise this on
-  the same input and surface the identical 409 instead of one silently
-  picking a row and the other 404'ing.
+  rendered ``message``), raised by
+  :meth:`ReviewService._resolve_existing_scope`.
 * :class:`UncoveredVersionLabel` (G0.9-T9 #741 ingest pre-flight:
   the ``version`` label is outside every registered class's
   ``supported_version_range``) → 422 Unprocessable Entity. Caught
@@ -208,9 +205,23 @@ from meho_backplane.api.v1.policy_classification import (
     classification_patch,
     classification_request_response,
 )
+from meho_backplane.api.v1.policy_op_edit import (
+    OP_PATCH_RESPONSES,
+    POLICY_EDIT_RESPONSES,
+    edit_waits,
+    op_edit_params,
+    policy_edit_answer,
+    remove_override_params,
+)
 from meho_backplane.auth.fresh_sign_in import fresh_sign_in_challenge, has_fresh_sign_in
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import require_role
+from meho_backplane.connectors.policy.op_edit import (
+    POLICY_OP_EDIT_OP_ID,
+    POLICY_OP_REMOVE_OVERRIDE_OP_ID,
+    PolicyEditAskRefused,
+    request_policy_edit,
+)
 from meho_backplane.operations._ingested_owner import (
     IngestedOperationsNotAccepted,
     build_ingested_ops_not_accepted_detail,
@@ -232,7 +243,7 @@ from meho_backplane.operations.ingest import (
     EditGroupBody,
     EditOpBody,
     EditOpResponse,
-    EnableReadsResponse,
+    ImplIdEndsInDigitsError,
     IngestionPipelineResult,
     IngestionPipelineService,
     IngestJob,
@@ -261,12 +272,12 @@ from meho_backplane.operations.ingest import (
     build_catalog_entry_typed_connector_detail,
     build_catalog_entry_upstream_not_spec_detail,
     build_connector_legacy_tenant_copy_detail,
+    build_connector_name_detail,
     build_connector_scope_ambiguous_detail,
     build_invalid_schema_detail,
     build_invalid_spec_detail,
     build_llm_output_invalid_detail,
     build_op_id_collision_detail,
-    build_product_impl_id_mismatch_detail,
     build_uncovered_version_label_detail,
     build_unsupported_spec_detail,
     build_upstream_not_spec_detail,
@@ -283,11 +294,19 @@ from meho_backplane.operations.ingest.api_schemas import (
     GroupingResultModel,
     IngestionResultModel,
 )
+from meho_backplane.operations.ingest.error_envelopes import build_attributes_not_confirmable_detail
+from meho_backplane.operations.ingest.exceptions import (
+    READS_BY_VERB_REFUSAL,
+    ReadsByVerbRetiredError,
+)
+from meho_backplane.operations.ingest.group_attributes import AttributesNotConfirmableError
 from meho_backplane.operations.ingest.list_connectors import (
     next_step_for_registered_connector,
 )
 from meho_backplane.operations.meta_tools import ConnectorNotIngestedError
 from meho_backplane.operations.op_policy import OpPolicyEditError, OverrideNotFoundError
+from meho_backplane.policy.switches import custom_policy_on
+from meho_backplane.settings import get_settings
 
 __all__ = [
     "apply_op_edit",
@@ -310,8 +329,8 @@ _require_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
 #: Closed-set scope selector for the ambiguous tenant-vs-built-in case
 #: (G0.26-T? #2029). ``tenant`` resolves the operator's tenant-curated
 #: row; ``builtin`` the ``tenant_id IS NULL`` built-in row. Omitted →
-#: the #1801 fail-loud ambiguity 409. Shared by ``GET /{id}/review``
-#: and ``POST /{id}/enable-reads``; the resolver enforces the same
+#: the #1801 fail-loud ambiguity 409. Used by ``GET /{id}/review``;
+#: the resolver enforces the same
 #: ``tenant_admin`` gate on the built-in scope it always has.
 ConnectorScopePreference = Literal["tenant", "builtin", "legacy"]
 
@@ -1229,7 +1248,7 @@ def _raise_ingest_http_error(
             http_status.HTTP_422_UNPROCESSABLE_CONTENT,
             build_version_mismatch_detail(exc),
         ) from exc
-    if isinstance(exc, ProductImplIdMismatch):
+    if isinstance(exc, ProductImplIdMismatch | ImplIdEndsInDigitsError):
         # G0.27 / T3 (#1817). The round-trip guard moved from this route
         # into IngestionPipelineService.ingest so every entry point fails
         # closed; here we map the service exception onto the same 422
@@ -1237,7 +1256,7 @@ def _raise_ingest_http_error(
         # Shared builder with the MCP -32602 path so the two can't drift.
         raise HTTPException(
             http_status.HTTP_422_UNPROCESSABLE_CONTENT,
-            build_product_impl_id_mismatch_detail(exc),
+            build_connector_name_detail(exc),
         ) from exc
     if isinstance(exc, UncoveredVersionLabel):
         # G0.9-T9 (#741). Checked BEFORE the generic ValueError-family arm
@@ -1250,6 +1269,13 @@ def _raise_ingest_http_error(
         ) from exc
     if isinstance(exc, UpstreamNotSpecError):
         raise _upstream_not_spec_http_exception(exc, catalog_entry=catalog_entry) from exc
+    if isinstance(exc, AttributesNotConfirmableError):
+        # A pack's attributes overlay that differs from the floors. The
+        # import wrote nothing; the body names the op id.
+        raise HTTPException(
+            http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            build_attributes_not_confirmable_detail(exc),
+        ) from exc
     if isinstance(
         exc,
         (
@@ -1342,7 +1368,7 @@ async def catalog_endpoint(
 def _legacy_tenant_copy_409(exc: LegacyTenantConnectorCopyError) -> HTTPException:
     """``409 connector_legacy_tenant_copy`` for an old tenant copy (#4889).
 
-    Raised by the review / enable / enable-reads / disable / edit routes
+    Raised by the review / enable / disable / edit routes
     when the operator's tenant holds rows for the id only under a former
     product name. The copy can never be called, so the service refuses
     instead of falling back to the built-in row or answering the
@@ -1412,8 +1438,7 @@ async def get_review_endpoint(
     that resolves to a built-in-only row still returns 200 (the
     G0.13-T5 #1135 global fallback); a label that maps to **both** a
     tenant row and a built-in row → 409 ``connector_scope_ambiguous``
-    with the candidate list (G0.26-T1 #1801), identical to the write
-    sibling ``POST /{id}/enable-reads`` via the shared service resolver.
+    with the candidate list (G0.26-T1 #1801).
 
     The optional ``prefer=tenant|builtin`` query param (G0.26-T? #2029)
     makes that 409 actionable: it resolves directly to the named scope
@@ -1433,9 +1458,7 @@ async def get_review_endpoint(
     except AmbiguousConnectorScopeError as exc:
         # The label resolves to both a tenant row and a built-in row;
         # 409 (not 404) with a structured candidate list so the operator
-        # disambiguates rather than getting a silent global pick. The
-        # write sibling (/enable-reads) raises the same exception via the
-        # shared resolver, so read and write surface identically (#1801).
+        # disambiguates rather than getting a silent global pick (#1801).
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
             detail=build_connector_scope_ambiguous_detail(exc),
@@ -1475,7 +1498,7 @@ async def edit_group_endpoint(
 
     ``category`` / ``labels`` (#6038) are a change of rights: sent alone,
     they ask for the change and answer ``202`` with the approval request
-    id; another tenant admin must approve it. Sent with other fields: 400.
+    id; a tenant admin must approve it in the web console. Sent with other fields: 400.
     """
     classification = classification_patch(
         {"connector": connector_id, "group": group_key},
@@ -1520,7 +1543,7 @@ async def edit_group_endpoint(
 @router.patch(
     "/{connector_id}/operations/{op_id:path}",
     response_model=EditOpResponse,
-    responses=CLASSIFICATION_PATCH_RESPONSES,
+    responses=OP_PATCH_RESPONSES,
 )
 async def edit_op_endpoint(
     connector_id: str,
@@ -1561,7 +1584,13 @@ async def edit_op_endpoint(
 
     ``category`` / ``labels`` (#6038) are a change of rights: sent alone,
     they ask for the change and answer ``202`` with the approval request
-    id; another tenant admin must approve it. Sent with other fields: 400.
+    id; a tenant admin must approve it in the web console. Sent with other fields: 400.
+
+    With ``CUSTOM_POLICY`` on, a PATCH that sets ``safety_level`` or
+    ``requires_approval`` waits as a whole, also its ``custom_description``
+    and ``is_enabled``: ``202`` with the approval request id, after the same
+    checks as above (the fresh sign-in is the approve click). A caller who
+    is not a person gets ``403``.
     """
     classification = classification_patch(
         {"connector": connector_id, "op": op_id},
@@ -1576,6 +1605,9 @@ async def edit_op_endpoint(
     )
     if classification is not None:
         return await classification_request_response(operator, classification)
+    if edit_waits(body):
+        params = op_edit_params(connector_id, op_id, body, operator)
+        return await _ask_policy_edit(operator, POLICY_OP_EDIT_OP_ID, params)
     return await apply_op_edit(
         connector_id,
         op_id,
@@ -1583,6 +1615,29 @@ async def edit_op_endpoint(
         operator,
         person_present=has_fresh_sign_in(operator),
     )
+
+
+async def _ask_policy_edit(operator: Operator, op_id: str, params: dict[str, Any]) -> JSONResponse:
+    """Ask for a risk level / approval edit or removal that waits (``CUSTOM_POLICY``).
+
+    The checks of the edit run first and map to the same HTTP errors as
+    an edit that runs at once. A caller who is not a person gets ``403``.
+    """
+    try:
+        result, card = await request_policy_edit(operator, op_id, params)
+    except PolicyEditAskRefused as exc:
+        raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except BuiltinConnectorWriteForbiddenError as exc:
+        raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=exc.detail) from exc
+    except LegacyTenantConnectorCopyError as exc:
+        raise _legacy_tenant_copy_409(exc) from exc
+    except (ConnectorNotFoundError, OverrideNotFoundError) as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except OpPolicyEditError as exc:
+        raise _policy_edit_http_error(exc) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return policy_edit_answer(result, card)
 
 
 async def apply_op_edit(
@@ -1678,6 +1733,7 @@ _override_reason_query = Query(
     "/{connector_id}/operation-overrides/{op_id:path}",
     status_code=http_status.HTTP_204_NO_CONTENT,
     response_class=Response,
+    responses=POLICY_EDIT_RESPONSES,
 )
 async def remove_op_override_endpoint(
     connector_id: str,
@@ -1697,7 +1753,15 @@ async def remove_op_override_endpoint(
     (``400``) and a fresh sign-in (``401``), like turning approval off.
     ``404`` when there is no such override. Writes one
     ``meho_connector_edit_op`` audit row. Returns 204 on success.
+
+    With ``CUSTOM_POLICY`` on, the removal waits: ``202`` with the approval
+    request id, after the same checks. An admin approves it in the web
+    console; only a platform admin approves one that ends approval or
+    removes the install-wide override.
     """
+    if custom_policy_on(get_settings()):
+        params = remove_override_params(connector_id, op_id, tenant_id, reason)
+        return await _ask_policy_edit(operator, POLICY_OP_REMOVE_OVERRIDE_OP_ID, params)
     service = ReviewService(operator)
     try:
         await service.remove_op_override(
@@ -1770,84 +1834,26 @@ async def enable_endpoint(
 
 @router.post(
     "/{connector_id}/enable-reads",
-    response_model=EnableReadsResponse,
+    status_code=http_status.HTTP_410_GONE,
+    response_class=Response,
+    responses={410: {"description": READS_BY_VERB_REFUSAL}},
 )
 async def enable_reads_endpoint(
     connector_id: str,
     operator: Operator = _require_admin,
-    prefer: ConnectorScopePreference | None = _PREFER_QUERY,
-) -> EnableReadsResponse:
-    """Bulk-enable every read-class (GET/HEAD) ingested op (G0.25-T7 #1749).
+) -> Response:
+    """Refuse "switch on all reads by verb" with ``410``.
 
-    Flips ``is_enabled=true`` on every ingested operation whose HTTP
-    method is GET or HEAD in one pass, leaving every write-shaped verb
-    (POST / PUT / PATCH / DELETE) and every typed / composite op
-    default-deny — writes keep their per-op / composite curation by
-    design. The point is broad governed *read* coverage on big
-    ingested surfaces without a per-op death-march; the governance
-    boundary (writes route through a hand-authored composite or
-    command-template) is untouched.
-
-    Returns 200 with an :class:`EnableReadsResponse` carrying the
-    ``ops_enabled`` count (not the 204 the enable / disable
-    transitions return) so the operator and the generated Go client
-    see how many ops flipped. Idempotent: a re-call once the reads are
-    enabled flips nothing, writes no audit row, and returns
-    ``ops_enabled=0``. Unlike ``enable``, this does not move any
-    group's ``review_status`` — it is a per-op flip, so there is no
-    state-machine guard (no transition 409). Unknown / cross-tenant
-    connector → 404 (the deliberate conflation). Resolution shares
-    :meth:`ReviewService._resolve_existing_scope` with
-    ``GET /{id}/review``, so a built-in-only label enables its reads
-    (the #1135 global fallback, not a 404) and a label that maps to
-    **both** a tenant row and a built-in row → 409
-    ``connector_scope_ambiguous`` with the candidate list instead of a
-    silent flip (G0.26-T1 #1801). One ``meho_connector_enable_reads``
-    audit row is written when at least one op flips.
-
-    Tenant scoping (#1699 contract): no ``tenant_id`` parameter — the
-    scope is always the calling operator's tenant from the JWT. The
-    MCP sibling ``meho_connector_enable_reads`` accepts an optional
-    ``tenant_id`` for the built-in / global scope (platform_admin only).
-
-    The optional ``prefer=tenant|builtin`` query param (G0.26-T? #2029)
-    resolves the ambiguous-scope 409 directly: ``prefer=tenant`` applies
-    to the operator's tenant row, ``prefer=builtin`` to the built-in row
-    (the built-in scope is re-checked against the ``tenant_admin`` gate
-    in the service resolver). Omitted → the fail-loud default.
+    MEHO no longer decides by the HTTP verb. A person confirms the
+    attributes of each group (``POST /{id}/groups/{group_key}/confirm-attributes``)
+    and switches on a group or an operation by hand. The refusal writes one
+    ``meho_connector_enable_reads`` audit row with ``outcome: refused``;
+    nothing is switched on.
     """
-    service = ReviewService(operator)
     try:
-        ops_enabled = await service.enable_reads(
-            connector_id,
-            tenant_id=operator.tenant_id,
-            prefer=prefer,
-        )
-    except BuiltinConnectorWriteForbiddenError as exc:
-        # A built-in (global) connector row is shared by every tenant, so
-        # mutating it requires platform_admin, not tenant_admin alone
-        # (#3616 parity). A plain tenant_admin hitting a built-in-only
-        # label gets a typed 403 rather than the historical 404 conflation.
-        raise HTTPException(
-            status_code=http_status.HTTP_403_FORBIDDEN,
-            detail=exc.detail,
-        ) from exc
-    except AmbiguousConnectorScopeError as exc:
-        # Same shared-resolver outcome as GET /{id}/review: a label that
-        # maps to both a tenant row and a built-in row is a 409 with the
-        # candidate list, never a silent flip of one of them (#1801).
-        raise HTTPException(
-            status_code=http_status.HTTP_409_CONFLICT,
-            detail=build_connector_scope_ambiguous_detail(exc),
-        ) from exc
-    except LegacyTenantConnectorCopyError as exc:
-        raise _legacy_tenant_copy_409(exc) from exc
-    except ConnectorNotFoundError as exc:
-        raise HTTPException(
-            status_code=http_status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    return EnableReadsResponse(connector_id=connector_id, ops_enabled=ops_enabled)
+        await ReviewService(operator).enable_reads(connector_id)
+    except ReadsByVerbRetiredError as exc:
+        raise HTTPException(status_code=http_status.HTTP_410_GONE, detail=str(exc)) from exc
 
 
 @router.post(

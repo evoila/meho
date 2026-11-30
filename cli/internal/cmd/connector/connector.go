@@ -19,9 +19,10 @@
 //     description, safety level, requires_approval, is_enabled).
 //   - `meho connector enable`     — transition a staged connector to
 //     `review_status=enabled`; operations become dispatchable.
-//   - `meho connector enable-reads` — bulk-enable every read-class
-//     (GET/HEAD) ingested op in one pass; writes stay default-deny
-//     (G0.25-T7 #1749). Reports the count flipped; idempotent.
+//   - `meho connector confirm-group` — confirm the attributes of every
+//     imported operation of a group (as suggested, or from a file).
+//   - `meho connector enable-reads` — refused: MEHO no longer switches
+//     on reads by the HTTP verb.
 //   - `meho connector disable`    — flip back to disabled without
 //     deleting rows (per-op overrides preserved for rollback).
 //   - `meho connector delete`     — remove a connector's operations
@@ -89,7 +90,7 @@ import (
 func NewRootCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          "connector",
-		Short:        "Ingest vendor specs and review connectors (ingest / ingest-status / list / catalog / review / edit-group / edit-op / enable / enable-reads / disable / delete / overrides / remove-override / tenant-setting)",
+		Short:        "Ingest vendor specs and review connectors (ingest / ingest-status / list / catalog / review / edit-group / edit-op / confirm-group / enable / enable-reads / disable / delete / overrides / remove-override / tenant-setting)",
 		SilenceUsage: true,
 	}
 	cmd.AddCommand(newIngestCmd())
@@ -99,6 +100,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(newReviewCmd())
 	cmd.AddCommand(newEditGroupCmd())
 	cmd.AddCommand(newEditOpCmd())
+	cmd.AddCommand(newConfirmGroupCmd())
 	cmd.AddCommand(newClassifyCmd())
 	cmd.AddCommand(newOverridesCmd())
 	cmd.AddCommand(newRemoveOverrideCmd())
@@ -314,9 +316,30 @@ func renderRequestError(
 		)
 	}
 	return output.RenderError(cmd.ErrOrStderr(),
-		output.Unreachable(fmt.Sprintf("call %s: %v", backplaneURL, err)),
+		output.Unreachable(fmt.Sprintf("call %s: %v", backplaneURL, withoutURLQuery(err))),
 		jsonOut,
 	)
+}
+
+// withoutURLQuery returns err with the query string taken out of the
+// request URL it names. A command can send a free text (a --reason) in
+// the query, and the shown error names only the path.
+func withoutURLQuery(err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+	u, parseErr := url.Parse(urlErr.URL)
+	if parseErr != nil {
+		return &url.Error{Op: urlErr.Op, URL: "<request URL>", Err: urlErr.Err}
+	}
+	if u.RawQuery == "" && u.Fragment == "" {
+		return err
+	}
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	return &url.Error{Op: urlErr.Op, URL: u.String(), Err: urlErr.Err}
 }
 
 // renderHTTPStatus classifies a non-2xx response (or 401 after a
@@ -379,6 +402,18 @@ func renderHTTPStatus(
 					),
 					Exit: output.ExitUnexpected,
 				},
+				jsonOut,
+			)
+		}
+		return output.RenderError(cmd.ErrOrStderr(),
+			output.Unexpected(fmt.Sprintf("call %s: HTTP %d: %s",
+				backplaneURL, statusCode, bodyStr)),
+			jsonOut,
+		)
+	case http.StatusUnprocessableEntity:
+		if text, ok := unprocessableDetail(body); ok {
+			return output.RenderError(cmd.ErrOrStderr(),
+				output.Unexpected(fmt.Sprintf("call %s: HTTP 422: %s", backplaneURL, text)),
 				jsonOut,
 			)
 		}
@@ -470,8 +505,8 @@ func connectorInUseDetail(body []byte) (detail string, ok bool) {
 }
 
 // preferFlagUsage is the shared help text for the --prefer flag on
-// the verbs whose route can answer 409 connector_scope_ambiguous
-// (`review` and `enable-reads`).
+// the verb whose route can answer 409 connector_scope_ambiguous
+// (`review`).
 const preferFlagUsage = "which connector to use when the id matches both a built-in connector " +
 	"and one in your tenant: tenant, builtin, or legacy (your tenant's old copy stored under a " +
 	"former product name; the copy delete removes first) (default: stop with an error that asks " +
@@ -651,4 +686,36 @@ func confirm(cmd *cobra.Command, prompt string) bool {
 	}
 	answer = strings.ToLower(strings.TrimSpace(answer))
 	return answer == "y" || answer == "yes"
+}
+
+// unprocessableDetail reads a 422 body whose `detail` is a string, a list
+// or an object (for example the structured refusal of an ingest whose
+// version label no connector class covers, #4728). It returns the error
+// name and message, `<name>: <message>`, or just the message when the
+// answer has no name. ok=false means the body has no readable message and
+// the caller prints the raw body.
+func unprocessableDetail(body []byte) (text string, ok bool) {
+	var parsed api.HTTPValidationError
+	if err := json.Unmarshal(body, &parsed); err != nil || parsed.Detail == nil {
+		return "", false
+	}
+	var parts []string
+	for _, d := range *parsed.Detail {
+		if len(d.Loc) > 0 {
+			// A field-level list: the raw body shows the field names.
+			return "", false
+		}
+		if d.Msg == "" {
+			continue
+		}
+		if d.Type != "" {
+			parts = append(parts, d.Type+": "+d.Msg)
+			continue
+		}
+		parts = append(parts, d.Msg)
+	}
+	if len(parts) == 0 {
+		return "", false
+	}
+	return strings.Join(parts, "; "), true
 }

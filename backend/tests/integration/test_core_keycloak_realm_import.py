@@ -12,7 +12,9 @@ environment values the subchart's StatefulSet sets. Then:
    own JWT check accepts the token as a ``read_only`` operator of the first
    tenant, without the approver flag. The token also carries the MCP
    audience.
-2. A person in MEHO-Approvers gets ``read_only`` plus the approver flag.
+2. The realm has three role groups and no MEHO-SA-Operators or
+   MEHO-Approvers group. The ``approver`` mapper still reads the flag from a
+   group that an admin adds.
 3. The three confidential clients authenticate with the secrets from the
    environment, so Keycloak filled the placeholders. ``meho-admin`` can read
    the realm's clients; ``meho-check-runner`` tokens carry only their own
@@ -52,6 +54,7 @@ from meho_backplane.auth.jwt import clear_jwks_cache, verify_jwt_for_audience
 from meho_backplane.auth.keycloak_admin import KeycloakAdminClient
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.settings import get_settings
+from tests._container_ready import start_test_container
 from tests.integration.conftest import DOCKER_AVAILABLE, SKIP_REASON
 
 _SUBCHART = (
@@ -127,32 +130,41 @@ def _run_keycloak(**extra_env: str) -> Iterator[_Keycloak]:
             "meho-check-runner": secrets.token_hex(16),
         },
     )
+
     # Same values the StatefulSet sets, except the database (the built-in
     # dev store is enough here) and, unless *extra_env* sets them, the
     # fixed public hostname.
-    container = (
-        DockerContainer(image)
-        .with_command("start-dev --import-realm")
-        .with_env("KC_HTTP_RELATIVE_PATH", "/auth")
-        .with_env("KC_BOOTSTRAP_ADMIN_CLIENT_ID", kc.bootstrap_id)
-        .with_env("KC_BOOTSTRAP_ADMIN_CLIENT_SECRET", kc.bootstrap_secret)
-        .with_env("MEHO_REALM_PUBLIC_URL", _PUBLIC_URL)
-        .with_env("MEHO_REALM_TENANT_ID", _TENANT_ID)
-        .with_env("MEHO_REALM_TENANT_NAME", "main")
-        .with_env("MEHO_REALM_ADMIN_CLIENT_SECRET", kc.client_secrets["meho-admin"])
-        .with_env("MEHO_REALM_WEB_CLIENT_SECRET", kc.client_secrets["meho-web"])
-        .with_env("MEHO_REALM_CHECK_RUNNER_CLIENT_SECRET", kc.client_secrets["meho-check-runner"])
-        .with_volume_mapping(str(_SUBCHART / "files"), "/opt/keycloak/data/import", "ro")
-        .with_exposed_ports(8080)
+    def make() -> DockerContainer:
+        container = (
+            DockerContainer(image)
+            .with_command("start-dev --import-realm")
+            .with_env("KC_HTTP_RELATIVE_PATH", "/auth")
+            .with_env("KC_BOOTSTRAP_ADMIN_CLIENT_ID", kc.bootstrap_id)
+            .with_env("KC_BOOTSTRAP_ADMIN_CLIENT_SECRET", kc.bootstrap_secret)
+            .with_env("MEHO_REALM_PUBLIC_URL", _PUBLIC_URL)
+            .with_env("MEHO_REALM_TENANT_ID", _TENANT_ID)
+            .with_env("MEHO_REALM_TENANT_NAME", "main")
+            .with_env("MEHO_REALM_ADMIN_CLIENT_SECRET", kc.client_secrets["meho-admin"])
+            .with_env("MEHO_REALM_WEB_CLIENT_SECRET", kc.client_secrets["meho-web"])
+            .with_env(
+                "MEHO_REALM_CHECK_RUNNER_CLIENT_SECRET", kc.client_secrets["meho-check-runner"]
+            )
+            .with_volume_mapping(str(_SUBCHART / "files"), "/opt/keycloak/data/import", "ro")
+            .with_exposed_ports(8080)
+        )
+        for name, value in extra_env.items():
+            container = container.with_env(name, value)
+        return container
+
+    container = start_test_container(
+        make,
+        image=image,
+        what="Keycloak",
+        probe=lambda c: wait_for_log_message(c, "Listening on:", timeout=240),
+        timeout=240,
+        second_timeout=240,
     )
-    for name, value in extra_env.items():
-        container = container.with_env(name, value)
     try:
-        container.start()
-    except Exception as exc:
-        pytest.skip(f"Keycloak container failed to start ({type(exc).__name__}): {exc}")
-    try:
-        wait_for_log_message(container, "Listening on:", timeout=240)
         host = container.get_container_host_ip()
         base_url = f"http://{host}:{container.get_exposed_port(8080)}/auth"
         _wait_for_realm(base_url)
@@ -260,15 +272,37 @@ async def test_reader_gets_tenant_and_role_from_the_group(
     assert operator.approver is False
 
 
-async def test_approver_gets_the_approver_flag(
+def test_the_realm_has_three_role_groups_and_no_approver_group(keycloak: _Keycloak) -> None:
+    groups = httpx.get(
+        f"{keycloak.base_url}/admin/realms/meho/groups", headers=_bootstrap_headers(keycloak)
+    ).json()
+    names = {g["name"] for g in groups}
+    assert {"MEHO-Readers", "MEHO-Operators", "MEHO-Admins", "MEHO-Platform-Admins"} <= names
+    assert not names & {"MEHO-SA-Operators", "MEHO-Approvers"}
+
+
+async def test_approvers_group_is_read_as_readers(
     keycloak: _Keycloak, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    admin = f"{keycloak.base_url}/admin/realms/meho"
+    httpx.post(
+        f"{admin}/groups",
+        headers=_bootstrap_headers(keycloak),
+        json={
+            "name": "MEHO-Approvers",
+            "attributes": {
+                "tenant_id": [_TENANT_ID],
+                "tenant_role": ["read_only"],
+                "approver": ["true"],
+            },
+        },
+    ).raise_for_status()
     operator = await _login(
         keycloak, "approver", "MEHO-Approvers", monkeypatch, f"{_PUBLIC_URL}/mcp"
     )
     assert str(operator.tenant_id) == _TENANT_ID
     assert operator.tenant_role is TenantRole.READ_ONLY
-    assert operator.approver is True
+    assert operator.approver is False
 
 
 def _token_claims(access_token: str) -> dict[str, Any]:

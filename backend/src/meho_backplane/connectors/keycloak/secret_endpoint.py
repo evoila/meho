@@ -78,9 +78,14 @@ routed by :func:`build_keycloak_secret_endpoint`:
 * ``<target>`` — the MEHO target *name* (or alias) the Keycloak admin
   connection is configured under; resolved tenant-scoped via
   :func:`~meho_backplane.targets.resolver.resolve_target`.
-* ``<realm>`` — the Keycloak realm the user lives in. Taken from the ref
-  (the operator addresses it explicitly), not from the target's
-  ``extras["managed_realm"]`` default.
+* ``<realm>`` — the Keycloak realm the user lives in. It must be a plain
+  realm name
+  (:func:`~meho_backplane.targets.required_extras.realm_name_problem`)
+  and is not trimmed. A target works on one realm only, so it must also
+  be the target's managed realm (``extras["managed_realm"]``):
+  :func:`managed_realm_problem` refuses any other realm, before the move
+  waits for approval (the park check of ``secret.move``) and again when
+  the move runs.
 * ``<username>`` — the human username; resolved to the internal UUID via
   the Admin REST ``?username=&exact=true`` lookup.
 * ``#password`` (required) — the only writable field. Any other field is
@@ -99,6 +104,15 @@ routed by :func:`build_keycloak_secret_endpoint`:
 * ``#secret`` (required) — the only field a client-secret source reads.
   Any other field on a ``clients/`` ref is rejected with a value-free
   error.
+
+The user this target signs in with
+==================================
+
+The sink refuses the user its target signs in with (when the ref's realm is
+the realm the target signs in to), before approval
+(:meth:`KeycloakCredentialSecretEndpoint.refuse_before_approval`) and again
+before the write, as ``keycloak.user.reset_password`` does
+(:mod:`~meho_backplane.connectors.keycloak.ops_user_login_guard`).
 
 No secret in logs / response / audit
 ====================================
@@ -128,12 +142,35 @@ from meho_backplane.connectors.keycloak._paths import (
     fill_path,
 )
 from meho_backplane.connectors.keycloak.connector import KeycloakConnector
+from meho_backplane.connectors.keycloak.ops_meho_access_lock import (
+    meho_access_check_only,
+    meho_access_scope,
+)
+from meho_backplane.connectors.keycloak.ops_user_login_guard import (
+    SECRET_SINK_ACTION,
+    park_refusal_for_login_user,
+    refuse_login_user_in_realm,
+)
+from meho_backplane.connectors.keycloak.ops_user_meho_access_guard import (
+    MehoAccessRefusedError,
+    is_meho_login_realm,
+)
 from meho_backplane.connectors.keycloak.ops_write import KeycloakUserNotFoundError
-from meho_backplane.connectors.keycloak.session import KeycloakTargetLike, quote_segment
+from meho_backplane.connectors.keycloak.ops_write_delete_lookup import KeycloakDeleteRefusedError
+from meho_backplane.connectors.keycloak.secret_move_target import check_approved_keycloak_target
+from meho_backplane.connectors.keycloak.session import KeycloakTargetLike, resolve_realm_config
 from meho_backplane.connectors.secret.endpoints import SecretMaterial, register_secret_endpoint
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.operations._handler_resolve import get_or_create_connector_instance
-from meho_backplane.targets.resolver import resolve_target
+from meho_backplane.operations._handler_resolve import (
+    forget_target_if_changed,
+    get_or_create_connector_instance,
+)
+from meho_backplane.targets.required_extras import realm_name_problem
+from meho_backplane.targets.resolver import (
+    AmbiguousTargetError,
+    TargetNotFoundError,
+    resolve_target,
+)
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -145,6 +182,8 @@ __all__ = [
     "KeycloakCredentialSecretEndpoint",
     "KeycloakSecretRefError",
     "build_keycloak_secret_endpoint",
+    "keycloak_ref_realm_problem",
+    "managed_realm_problem",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -166,6 +205,7 @@ _SOURCE_FIELD = "secret"
 #: ref ``<target>/<realm>/<username>`` (three) — so a user literally named
 #: ``clients`` still routes to the sink (three segments).
 _CLIENTS_SEGMENT = "clients"
+_MOVE_OP_ID = "secret.move"
 
 
 class KeycloakSecretRefError(ValueError):
@@ -191,6 +231,35 @@ class KeycloakClientNotFoundError(Exception):
     ``exception_class="KeycloakClientNotFoundError"``. The message names
     the clientId / realm / target, never a secret value.
     """
+
+
+def _ref_realm(ref: str, raw: str) -> str:
+    """Return the ``<realm>`` segment of *ref* as it is; it must be a plain realm name.
+
+    The segment is not trimmed: a realm with spaces around it is refused.
+    """
+    problem = realm_name_problem(raw)
+    if problem is not None:
+        raise KeycloakSecretRefError(
+            f"keycloak secret ref {ref!r}: the realm {raw!r} is not a plain realm name: {problem}"
+        )
+    return raw
+
+
+def managed_realm_problem(target: KeycloakTargetLike, realm: str) -> str | None:
+    """The text that refuses a ref whose *realm* is not the target's managed realm, or ``None``.
+
+    A target with no usable managed realm raises
+    :class:`~meho_backplane.connectors.keycloak.session.KeycloakManagedRealmMissingError`.
+    The text names the managed realm, never the ref.
+    """
+    managed = resolve_realm_config(target).managed_realm
+    if realm == managed:
+        return None
+    return (
+        f"keycloak secret ref: this target works on the realm {managed!r} only, and the "
+        "ref names another realm. Use a target that names that realm as its managed realm."
+    )
 
 
 def _parse_keycloak_ref(ref: str) -> tuple[str, str, str]:
@@ -220,8 +289,8 @@ def _parse_keycloak_ref(ref: str) -> tuple[str, str, str]:
             f"malformed keycloak secret ref {ref!r}: expected a "
             "'<target>/<realm>/<username>' address before '#password'"
         )
-    target_name, realm, username = segments
-    return target_name, realm, username
+    target_name, _realm, username = segments
+    return target_name, _ref_realm(ref, address.split("/")[1]), username
 
 
 def _parse_keycloak_client_ref(ref: str) -> tuple[str, str, str]:
@@ -253,8 +322,8 @@ def _parse_keycloak_client_ref(ref: str) -> tuple[str, str, str]:
             f"malformed keycloak client-secret ref {ref!r}: expected a "
             "'<target>/<realm>/clients/<clientId>' address before '#secret'"
         )
-    target_name, realm, _clients_segment, client_id = segments
-    return target_name, realm, client_id
+    target_name, _realm, _clients_segment, client_id = segments
+    return target_name, _ref_realm(ref, address.split("/")[1]), client_id
 
 
 class KeycloakCredentialSecretEndpoint:
@@ -277,11 +346,87 @@ class KeycloakCredentialSecretEndpoint:
         confirm the structural match across the ORM's mutable column types
         (the ``AuthModel`` enum vs the Protocol's ``str | None``), so the
         narrow is made explicit at this single reuse site.
+
+        During the approved run of a ``secret.move``, the target, its host and
+        its secret reference must be the ones on the approval card
+        (:func:`~meho_backplane.connectors.keycloak.secret_move_target.check_approved_keycloak_target`),
+        before any Keycloak login.
         """
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
             row = await resolve_target(session, operator.tenant_id, self._target_name)
+        check_approved_keycloak_target("sink", self._target_name, row)
+        await forget_target_if_changed(row)
         return cast(KeycloakTargetLike, row)
+
+    async def realm_problem(self, operator: Operator) -> str | None:
+        """:func:`managed_realm_problem` for the ref's target and realm."""
+        return managed_realm_problem(await self._resolve_target(operator), self._realm)
+
+    async def check_target(self, operator: Operator) -> None:
+        """Find the named target and check it and the ref's realm. No Keycloak call.
+
+        The target must be the one on the approval card, and the ref's realm
+        must be its managed realm now (:func:`managed_realm_problem`).
+        ``secret.move`` calls this before it reads the source.
+        """
+        problem = await self.realm_problem(operator)
+        if problem is not None:
+            raise KeycloakSecretRefError(problem)
+
+    def _in_sign_in_realm(self, target: KeycloakTargetLike) -> bool:
+        return self._realm == resolve_realm_config(target).admin_realm
+
+    def _guarded(self, target: KeycloakTargetLike) -> bool:
+        """The realm the target signs in to, or a realm of MEHO's own login."""
+        return self._in_sign_in_realm(target) or is_meho_login_realm(self._realm)
+
+    async def _refuse_login_user(
+        self,
+        connector: KeycloakConnector,
+        operator: Operator,
+        target: KeycloakTargetLike,
+        uuid: str,
+    ) -> None:
+        if self._guarded(target):
+            await refuse_login_user_in_realm(
+                connector,
+                operator,
+                target,
+                realm=self._realm,
+                user_id=uuid,
+                op_id=_MOVE_OP_ID,
+                action=SECRET_SINK_ACTION,
+            )
+
+    async def refuse_before_approval(self, operator: Operator) -> str | None:
+        """The check before approval: the reason to refuse the sign-in user, or ``None``.
+
+        In MEHO's own login realm it also refuses a password that takes
+        MEHO's own access away. Calls Keycloak only in the realm the target
+        signs in to and in MEHO's login realm. A target or user that is not
+        found is left to the run. The reason names no user.
+        """
+        connector = get_or_create_connector_instance(KeycloakConnector)
+        if not isinstance(connector, KeycloakConnector):  # pragma: no cover -- registry invariant
+            return None
+        try:
+            target = await self._resolve_target(operator)
+            if not self._guarded(target):
+                return None
+            uuid = await connector._find_user_uuid(
+                target, self._realm, self._username, operator=operator
+            )
+            if uuid is not None:
+                async with meho_access_check_only():
+                    await self._refuse_login_user(connector, operator, target, uuid)
+        except (TargetNotFoundError, AmbiguousTargetError):
+            return None
+        except MehoAccessRefusedError as exc:
+            return exc.reason
+        except KeycloakDeleteRefusedError:
+            return park_refusal_for_login_user(_MOVE_OP_ID, SECRET_SINK_ACTION)
+        return None
 
     async def read_secret(self, operator: Operator) -> SecretMaterial:
         """Unsupported — keycloak credentials are write-only.
@@ -297,6 +442,11 @@ class KeycloakCredentialSecretEndpoint:
         )
 
     async def write_secret(self, operator: Operator, material: SecretMaterial) -> None:
+        """Set the addressed user's password; one such write at a time per login realm."""
+        async with meho_access_scope():
+            await self._write_password(operator, material)
+
+    async def _write_password(self, operator: Operator, material: SecretMaterial) -> None:
         """Set the addressed user's password from *material* server-side.
 
         Resolves the target (tenant-scoped, by name) and the user's UUID,
@@ -319,6 +469,9 @@ class KeycloakCredentialSecretEndpoint:
             )
 
         target = await self._resolve_target(operator)
+        problem = managed_realm_problem(target, self._realm)
+        if problem is not None:
+            raise KeycloakSecretRefError(problem)
         uuid = await connector._find_user_uuid(
             target, self._realm, self._username, operator=operator
         )
@@ -327,6 +480,7 @@ class KeycloakCredentialSecretEndpoint:
                 f"keycloak secret sink: no user with username={self._username!r} "
                 f"in realm {self._realm!r} on target {self._target_name!r}"
             )
+        await self._refuse_login_user(connector, operator, target, uuid)
 
         # Read the value exactly once, here, on the write path; strip the
         # trailing-newline artifact as the existing reset-password path does.
@@ -346,7 +500,7 @@ class KeycloakCredentialSecretEndpoint:
             "PUT",
             fill_path(
                 _USER_RESET_PASSWORD_PATH,
-                {"realm": quote_segment(self._realm), "user-id": quote_segment(uuid)},
+                {"realm": self._realm, "user-id": uuid},
             ),
             operator=operator,
             json=credential,
@@ -374,11 +528,21 @@ class KeycloakClientSecretSourceEndpoint:
         extras) — the same row the dispatcher hands the keycloak read ops
         at runtime — but mypy cannot confirm the structural match across
         the ORM's mutable column types, so the narrow is explicit here.
+
+        During the approved run of a ``secret.move``, the target, its host and
+        its secret reference must be the ones on the approval card, before
+        any Keycloak login (the same check as the sink's).
         """
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
             row = await resolve_target(session, operator.tenant_id, self._target_name)
+        check_approved_keycloak_target("source", self._target_name, row)
+        await forget_target_if_changed(row)
         return cast(KeycloakTargetLike, row)
+
+    async def realm_problem(self, operator: Operator) -> str | None:
+        """:func:`managed_realm_problem` for the ref's target and realm."""
+        return managed_realm_problem(await self._resolve_target(operator), self._realm)
 
     async def read_secret(self, operator: Operator) -> SecretMaterial:
         """Read the addressed client's secret and wrap it in a :class:`SecretMaterial`.
@@ -405,6 +569,9 @@ class KeycloakClientSecretSourceEndpoint:
             )
 
         target = await self._resolve_target(operator)
+        problem = managed_realm_problem(target, self._realm)
+        if problem is not None:
+            raise KeycloakSecretRefError(problem)
         uuid = await connector._find_client_uuid(
             target, self._realm, self._client_id, operator=operator
         )
@@ -424,7 +591,7 @@ class KeycloakClientSecretSourceEndpoint:
             target,
             fill_path(
                 _CLIENT_SECRET_PATH,
-                {"realm": quote_segment(self._realm), "client-uuid": quote_segment(uuid)},
+                {"realm": self._realm, "client-uuid": uuid},
             ),
             operator=operator,
         )
@@ -488,6 +655,19 @@ def build_keycloak_secret_endpoint(ref: str) -> SecretEndpoint:
     if _looks_like_client_secret_ref(ref):
         return KeycloakClientSecretSourceEndpoint(ref)
     return KeycloakCredentialSecretEndpoint(ref)
+
+
+async def keycloak_ref_realm_problem(operator: Operator, ref: str) -> str | None:
+    """:func:`managed_realm_problem` for a sink or source *ref*.
+
+    Raises :class:`KeycloakSecretRefError` for a malformed ref.
+    """
+    endpoint: KeycloakCredentialSecretEndpoint | KeycloakClientSecretSourceEndpoint
+    if _looks_like_client_secret_ref(ref):
+        endpoint = KeycloakClientSecretSourceEndpoint(ref)
+    else:
+        endpoint = KeycloakCredentialSecretEndpoint(ref)
+    return await endpoint.realm_problem(operator)
 
 
 # Register the keycloak secret adapters under kind ``"keycloak"`` at import

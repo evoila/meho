@@ -9,7 +9,16 @@
 
   Each control PATCHes
   ``/ui/connectors/registry/{connector_id}/operations/{op_id}`` and swaps
-  THIS row's outerHTML with the re-rendered row. The ``op_id`` is the
+  THIS row's outerHTML with the re-rendered row. The forms find their row
+  with ``hx-target="closest [data-review-op-row]"``, never with an id built
+  from the op id: an op id with dots (``vault.kv.read``) would read as CSS
+  classes in an ``#id`` selector, and no element would match.
+
+  A refused edit (400, or the 403 for a tenant admin turning approval off)
+  answers with the "Edit rejected" panel and the error status. Every edit
+  form carries ``data-review-op-edit``, so ``review-op-edit-refused.js``
+  puts that panel into the row's ``data-review-op-error`` slot. The row
+  stays as it was, because the edit did not land. The ``op_id`` is the
   natural key ``f"{method}:{path}"`` (e.g. ``GET:/repos/{owner}/{repo}/issues``)
   which CONTAINS slashes; it is emitted RAW into the ``hx-patch`` URL
   (Jinja HTML-escapes the attribute but does NOT URL-encode the path) so
@@ -53,7 +62,8 @@
                             custom_description, safety_level,
                             requires_approval, classified_safety_level,
                             is_enabled, tenant_enabled, tags, category,
-                            labels}.
+                            labels, suggested?}. ``suggested`` is MEHO's
+                            suggestion of the attributes of an imported op.
                             ``safety_level`` / ``requires_approval`` are
                             the effective values (operator overrides
                             applied, #4711).
@@ -63,6 +73,8 @@
                             EditOpResponse advisories (empty on read /
                             clean edit).
 -#}
+
+{% from "_components.html" import badge %}
 {%- set patch_url = "/ui/connectors/registry/" ~ connector_id ~ "/operations/" ~ op.op_id -%}
 {%- set row_id = "review-op-row-" ~ op.op_id -%}
 <li
@@ -74,7 +86,7 @@
   <div class="flex items-start gap-2">
     <span class="font-mono text-xs shrink-0">{{ op.op_id }}</span>
     {% if op.summary %}
-      <span class="text-xs opacity-70 truncate">{{ op.summary }}</span>
+      <span class="text-xs text-muted truncate">{{ op.summary }}</span>
     {% endif %}
     {#- #6038: the category that applies to the viewer's tenant; ``none``
         while the classification switch is off. A change waits for a second
@@ -104,16 +116,17 @@
       <form
         class="flex items-center gap-1"
         hx-patch="{{ patch_url }}"
-        hx-target="#{{ row_id }}"
+        hx-target="closest [data-review-op-row]"
+        data-review-op-edit
         hx-swap="outerHTML"
         hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
         hx-confirm="Change the safety level of {{ op.op_id }}? Relaxing it widens what agents may call without extra gating."
       >
-        <label class="opacity-60" for="safety-{{ row_id }}">safety</label>
+        <label class="text-subtle" for="safety-{{ row_id }}">safety</label>
         <select
           id="safety-{{ row_id }}"
           name="safety_level"
-          class="select select-bordered select-xs"
+          class="select select-xs"
           data-control="safety_level"
           onchange="this.form.requestSubmit()"
         >
@@ -134,7 +147,8 @@
       <form
         class="flex items-center gap-1"
         hx-patch="{{ patch_url }}"
-        hx-target="#{{ row_id }}"
+        hx-target="closest [data-review-op-row]"
+        data-review-op-edit
         hx-swap="outerHTML"
         hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
         {% if op.requires_approval %}
@@ -149,7 +163,7 @@
           <input
             type="text"
             name="reason"
-            class="input input-bordered input-xs"
+            class="input input-xs"
             maxlength="1024"
             required
             placeholder="reason to turn approval off"
@@ -173,7 +187,8 @@
       <form
         class="flex items-center gap-1"
         hx-patch="{{ patch_url }}"
-        hx-target="#{{ row_id }}"
+        hx-target="closest [data-review-op-row]"
+        data-review-op-edit
         hx-swap="outerHTML"
         hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
         {% if not op.is_enabled %}
@@ -197,7 +212,8 @@
       <form
         class="flex items-center gap-1 grow"
         hx-patch="{{ patch_url }}"
-        hx-target="#{{ row_id }}"
+        hx-target="closest [data-review-op-row]"
+        data-review-op-edit
         hx-swap="outerHTML"
         hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
         data-control-form="custom_description"
@@ -205,7 +221,7 @@
         <input
           type="text"
           name="custom_description"
-          class="input input-bordered input-xs grow"
+          class="input input-xs grow"
           maxlength="4096"
           placeholder="custom description (overrides the spec)"
           aria-label="Custom description for {{ op.op_id }}"
@@ -220,14 +236,14 @@
     <div class="flex flex-wrap items-center gap-2 text-xs" data-op-readonly>
       {%- set safety = op.safety_level -%}
       {% if safety == "dangerous" %}
-        <span class="badge badge-error badge-xs">{{ safety }}</span>
+        {{ badge(safety, variant="error", size="xs") }}
       {% elif safety == "caution" %}
-        <span class="badge badge-warning badge-xs">{{ safety }}</span>
+        {{ badge(safety, variant="warning", size="xs") }}
       {% else %}
-        <span class="badge badge-ghost badge-xs">{{ safety }}</span>
+        {{ badge(safety, variant="quiet", size="xs") }}
       {% endif %}
       {% if op.requires_approval %}
-        <span class="badge badge-outline badge-xs">approval</span>
+        {{ badge("approval", variant="outline", size="xs") }}
       {% endif %}
       <span class="badge badge-xs {{ 'badge-success' if op.is_enabled else 'badge-ghost' }}">
         {{ "enabled" if op.is_enabled else "disabled" }}
@@ -239,11 +255,17 @@
       Shown only when the tenant set one for this built-in op; without it
       the tenant uses the install default the controls above show. -#}
   {% if op.tenant_enabled is not none %}
-    <div class="text-xs opacity-80" data-op-tenant-setting="{{ 'on' if op.tenant_enabled else 'off' }}">
+    <div class="text-xs text-muted" data-op-tenant-setting="{{ 'on' if op.tenant_enabled else 'off' }}">
       Install default: {{ "on" if op.is_enabled else "off" }}.
       This tenant: {{ "on" if op.tenant_enabled else "off" }}.
     </div>
   {% endif %}
+
+  {#- ---- Refused edit ----
+      Empty until an edit is refused; ``review-op-edit-refused.js`` puts
+      the "Edit rejected" panel here. The next successful edit re-renders
+      the whole row, so the panel goes away. -#}
+  <div class="empty:hidden" data-review-op-error aria-live="polite"></div>
 
   {#- ---- Enable-time advisory (warnings never block) ----
       ``warnings`` is unset when the row is rendered as part of a group
@@ -256,9 +278,13 @@
         <span class="font-semibold">Heads up:</span>
         {{ warning.message }}
         {% if warning.connector_class %}
-          <span class="opacity-70">(connector: <code>{{ warning.connector_class }}</code>)</span>
+          <span class="text-muted">(connector: <code>{{ warning.connector_class }}</code>)</span>
         {% endif %}
       </span>
     </div>
   {% endfor %}
+  {#- #7327: MEHO's suggestion of the nine attributes; never stored on its own. -#}
+  {% if op.get("suggested") %}
+    <p class="text-xs text-subtle" data-op-suggested>Suggested: {{ op.suggested }}</p>
+  {% endif %}
 </li>

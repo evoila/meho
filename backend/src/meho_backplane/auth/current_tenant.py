@@ -33,7 +33,9 @@ several tenants     400           that tenant            403 tenant_not_member
 A platform admin (a person, never a machine) may also name any tenant that
 exists in the ``tenant`` table. There they act as ``tenant_admin``, never
 with ``approver`` or ``self_approver``, and :attr:`Operator.role_from_platform_admin` is set so
-the audit row can say so. A tenant that does not exist gives
+the audit row can say so. When the token has no tenant list, the token's own
+tenant and role stay in :attr:`Operator.token_tenant_id` and
+:attr:`Operator.token_tenant_role`. A tenant that does not exist gives
 ``403 tenant_not_found``; the lookup never creates a tenant row. The
 lookup never raises the role of a tenant the person is already in: when
 the header names one of their own tenants by a name the token does not
@@ -56,12 +58,14 @@ from meho_backplane.auth.operator import (
     TenantRole,
     group_grant,
     is_human_principal,
+    old_group_of,
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Tenant
 
 __all__ = [
     "TENANT_HEADER",
+    "bind_role_from_platform_admin",
     "bind_tenant_role_source",
     "reject_duplicate_tenants",
     "select_current_tenant",
@@ -82,7 +86,8 @@ _MAX_HEADER_LENGTH = 200
 def with_membership(operator: Operator, membership: TenantMembership) -> Operator:
     """Return *operator* working in the tenant of *membership*.
 
-    The role, the ``approver`` flag and the ``self_approver`` flag come
+    The role, the ``approver`` flag, the ``self_approver`` flag and the
+    old group (:attr:`~meho_backplane.auth.operator.Operator.old_group`) come
     from the login group of that entry
     (:func:`~meho_backplane.auth.operator.group_grant`), never from
     another tenant. ``self_approver`` stays off when the token's tenant
@@ -95,6 +100,7 @@ def with_membership(operator: Operator, membership: TenantMembership) -> Operato
             "tenant_role": grant.role,
             "approver": grant.approver,
             "self_approver": grant.self_approval and not operator.tenants_claim_malformed,
+            "old_group": old_group_of(membership.group) if is_human_principal(operator) else None,
             "tenant_chosen": True,
             "role_from_platform_admin": False,
         }
@@ -122,13 +128,27 @@ def bind_tenant_role_source(operator: Operator) -> None:
     contextvar. The audit cutover listener
     (:mod:`meho_backplane.audit_cutover`) copies the key onto every other
     row built while it is bound (:func:`tenant_role_source_from_context`),
-    so a writer that composes its own payload needs no change. Nothing is
-    bound otherwise. Called by the REST and MCP bind steps.
+    so a writer that composes its own payload needs no change. Otherwise
+    the key is cleared, so a tenant switch does not keep the note of the
+    tenant left. Called by the REST, MCP and console bind steps.
     """
-    if operator.role_from_platform_admin:
+    bind_role_from_platform_admin(operator.role_from_platform_admin)
+
+
+def bind_role_from_platform_admin(from_platform_admin: bool) -> None:
+    """Bind the role note when *from_platform_admin* is true, else clear it.
+
+    :func:`bind_tenant_role_source` with only the answer of a token check.
+    The console session dependency calls it with the answer it keeps for
+    the session, so a console route that checks no role carries the note
+    too, without a new token check.
+    """
+    if from_platform_admin:
         structlog.contextvars.bind_contextvars(
             **{_TENANT_ROLE_SOURCE_CONTEXTVAR: _PLATFORM_ADMIN_SOURCE}
         )
+    else:
+        structlog.contextvars.unbind_contextvars(_TENANT_ROLE_SOURCE_CONTEXTVAR)
 
 
 def tenant_role_source_payload(operator: Operator) -> dict[str, str]:
@@ -296,8 +316,11 @@ async def _as_platform_admin(operator: Operator, wanted: str) -> Operator:
             "tenant_role": TenantRole.TENANT_ADMIN,
             "approver": False,
             "self_approver": False,
+            "old_group": None,
             "tenant_chosen": True,
             "role_from_platform_admin": True,
+            "token_tenant_id": None if operator.tenants else operator.tenant_id,
+            "token_tenant_role": None if operator.tenants else operator.tenant_role,
         }
     )
 

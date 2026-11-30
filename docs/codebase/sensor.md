@@ -137,6 +137,13 @@ See `docs/codebase/audit_query.md` § *Loose rows: the standing check*.
    `ingest_safety_class_changed` warning per change, so the operator
    knows which sensors to re-audit (see
    `docs/codebase/spec-ingestion.md`, `IngestionResult`).
+   A `safe` read whose call waits for a person on every call
+   (`call_always_waits` in `meho_backplane.op_classes`, for example a
+   `proxmox.api.get` of a file inside a guest) is refused too: 422
+   `sensor_requires_safe_operation` at create and edit
+   (`SensorRequiresNoPersonError`) and `unknown`
+   (`reason: op_waits_for_person`) at dispatch, so a tick never adds an
+   approval request.
 5. **Connector fit check (#5858)**: when the body names a target, the
    service looks it up in the Sensor's tenant and checks the connector
    against the target's product and version (see **Connector fit** below).
@@ -168,10 +175,17 @@ accepted call, and commits `last_state`/`state_since` through the
   `ok` is confirmed too — deliberately unlike Nagios' immediate hard
   recovery, because the observed flap's second nuisance mail was a
   flapping all-clear); `unknown` participates like any state.
+- A new Sensor starts as `unknown` with no `state_since`. When its first
+  result is `unknown` too, the state does not change, but `state_since` is
+  set to the Sensor's `created_at`: the `unknown` has held since then. So
+  a Sensor that has a `state_since` always has a confirmed state. A
+  `for_seconds` hold also counts from `created_at`. Such a Sensor alerts
+  as `degraded` once `created_at` plus `for_seconds` has passed, so an
+  old Sensor alerts at once and is not held again after an upgrade.
 
-The gate lives in the repository function — not the runner task — so
-runner-local and satellite-gateway batch-posted results are confirmed
-identically. Returns `True` iff the *committed* state changed. A
+The gate lives in the repository function — not the runner task. Only
+the central check loop calls it today; results from a remote runner are
+stored apart and are not counted (not built yet). Returns `True` iff the *committed* state changed. A
 monotonicity guard ignores a result whose `evaluated_at` is not strictly
 newer than the row's last (a stale / reordered / duplicate persist),
 leaving the projection untouched. Downstream, `state_since` marks the
@@ -194,6 +208,28 @@ transaction** as the projection update, gated on retention being enabled —
 history and projection can never diverge. The row records the *observed*
 outcome of each evaluation (committed, soft/pending, or re-confirmed), so a
 flapping reading that never commits still lands in history.
+
+### A check that runs at a site (`runner_name`)
+
+`sensor.runner_name` (nullable) names a runner of the same tenant. A Sensor
+with a `runner_name` runs on that runner, never in the central check loop
+while `RUNNER_CHECKS_ENABLED` is on (`claim_due_sensors` then leaves it out;
+with the switch off the central loop runs it). Create accepts `runner_name` only when
+`RUNNER_CHECKS_ENABLED` is on and the runner exists, is not revoked and
+belongs to the tenant, and the op is one the runner can run unattended
+(`checks/runner_binding.py`, 422 `sensor_runner_checks_disabled`,
+`sensor_runner_unknown` or `sensor_runner_op_unsupported`). An edit, and a
+Dashboard file import, of a bound Sensor refuse such an op too. The REST
+body field is not nullable in the schema, so a typed client leaves it out
+when unset. `meho sensor create --runner` and the MCP tool (input shown only
+while the switch is on) set it. The runner's
+results set the state through `record_sensor_result`, the same write path as
+the central loop: see `docs/codebase/satellite-runner.md`, "Checks that run
+at a site". The dashboard member view carries `runner_name`, and the console
+row says "runs at: runner <name>". Every answer (REST, MCP, CLI JSON, the
+dashboard member view) leaves `runner_name` out unless it is set and the
+switch is on, so with the switch off the answers keep their old shape and
+the console names no runner.
 
 ### Connector fit (#5858)
 
@@ -388,6 +424,15 @@ not claimed by the runner, so it makes no call to its target. The row, its
   becomes `active` again. A Dashboard file import that changes the Sensor
   follows the same rule.
 
+**Run once now** (`POST /api/v1/sensors/{id}/run`, `meho sensor run <id>`,
+`tenant_admin`, op id `sensor.run`; code in `checks/sensor_run.py`). The
+route does not run the operation. It calls `accelerate_sensor_next_fire`
+with `not_later_than=now`, so the runner claims the Sensor at its next tick
+and runs it as on its schedule. It answers 202 with the Sensor id and its
+`next_fire_at`. A paused Sensor is 409 `sensor_paused`; an unknown id or
+the id of another tenant is 404. A Sensor that is already due keeps its due
+time, so the call is safe to send twice. There is no MCP tool for it.
+
 **Pause after refused logins** (`checks/auth_park.py`). When the credential
 of a target is no longer valid, every run starts a new login that fails.
 So the runner counts
@@ -443,7 +488,13 @@ Dashboard memberships stay:
    values.
 
 `identity_sub`, `target`, `for_seconds` and the retry knobs are not
-editable.
+editable. When an edit changes `connector_id`, `op_id`, `params` or
+`assertion`, and `identity_sub` is another person (not the editor, not
+`__sensor__`), MEHO sets `identity_sub` to `__sensor__` and adds the change
+to `before` / `after`. So a Sensor never runs as a person who did not choose
+its operation. The rule is one function,
+`checks/sensor_edit.identity_after_change`; the Dashboard file import uses it
+too (see "Export and import as a file").
 
 A Dashboard has the same edit (`PATCH /api/v1/checks/dashboards/{id}` →
 `checks/dashboard_edit.edit_dashboard`, `meho dashboard edit <id>`):
@@ -468,9 +519,9 @@ and who. Code: `checks/acknowledgement.py`, table
   `SensorAcknowledgementCreate`: `expires_at` (required, with a time
   zone), `reason` (`accepted_risk` / `fix_planned` / `false_alarm`),
   `note` (1..500 characters). Gate `require_approvals_access` (role
-  `operator` or higher, or the `approver` claim, so a `read_only`
-  approver can acknowledge) and `require_human_principal`: agent,
-  service and runner tokens get 403, also with the `approver` claim.
+  `operator` or higher, or the `approver` flag, which MEHO keeps in the
+  code and no role gives today) and `require_human_principal`: agent,
+  service and runner tokens get 403, also with the `approver` flag.
   No MCP tool. Refusals: no or naive `expires_at` (422 at the body), an
   end time in the past or more than 90 days away (422
   `sensor_ack_invalid_end_time`), a green or never-checked Sensor (422
@@ -535,7 +586,12 @@ A Dashboard and its Sensors can move to another site as one JSON file
   a different one is updated (like an edit: due at once, the soft-state
   window cleared; a Sensor paused by an operator or after refused logins
   stays paused, only one paused for a broken cadence becomes `active`), an
-  equal one is not written. The Dashboard's members
+  equal one is not written. An update that changes the Sensor's
+  `connector_id`, `op_id`, `target`, `params` or `assertion` follows the
+  identity rule of an edit: when the Sensor runs as another person (not the
+  importer, not `__sensor__`), its `identity_sub` becomes `__sensor__`. The
+  Sensor's entry in the result then has `identity_sub_before` and
+  `identity_sub_after`. The Dashboard's members
   become the Sensors of the file; a member that is not in the file leaves
   the Dashboard but is not deleted. The Dashboard's mail address stays. So
   the same file imported twice changes nothing the second time
@@ -545,7 +601,9 @@ A Dashboard and its Sensors can move to another site as one JSON file
   left) and writes nothing; the request counts as a preview for the audit.
 - The audit row (`op_id=dashboard.import`) carries the Dashboard name and
   id, `dry_run`, the `target_map` and what happened to each Sensor and to
-  the members. It carries no params.
+  the members, and under `identity_sub` the before and after value of each
+  Sensor whose identity the import set to `__sensor__`. It carries no
+  params.
 
 ## Dependencies
 
@@ -616,9 +674,12 @@ A Dashboard and its Sensors can move to another site as one JSON file
   sessions (a TOCTOU window); acceptable because the runner re-asserts the
   safe-tier floor at dispatch, so a race that lands a non-safe
   descriptor records `unknown` rather than executing.
-- **The `identity_sub` ownership guard (#2699) is create-time only.** The
-  edit route cannot change `identity_sub`, so it covers every new row, but
-  any `sensor` row
+- **The `identity_sub` ownership guard (#2699) is create-time only.** No
+  route sets `identity_sub` to a person: a create takes only `__sensor__`
+  or the creator, a Dashboard file import creates with `__sensor__`, and
+  an edit or an import that changes what a Sensor runs sets another
+  person's identity to `__sensor__` (`identity_after_change`). So it covers
+  every new row and every changed row, but any `sensor` row
   persisted *before* the guard landed with a spoofed `identity_sub` keeps
   dispatching (and audit-attributing) under it — no data migration
   normalises historical rows. Deployments that ran the pre-guard build

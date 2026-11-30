@@ -23,8 +23,51 @@ params schema is `TARGETS_REGISTER_PARAMETER_SCHEMA`
 (`connectors/targets/schemas.py`): required `name`, `product`, `host`;
 optional `aliases`, `version`, `port`, `fqdn`, `secret_ref`,
 `auth_model`, `verify_tls`, `tls_ca_pin`, `tls_server_name`,
-`vpn_required`, `extras`, `notes`, `preferred_impl_id`. Any other field
-is refused. `vpn_required` (boolean, default `false`) records that a
+`vpn_required`, `extras`, `notes`, `preferred_impl_id`,
+`secret_field_map`, `flight_recorder_capture`. Any other field
+is refused.
+
+**Making a target always waits for a person**, like changing one
+(`targets.update`). `targets.register` is `caution` with
+`requires_approval`, and its `host` and `fqdn` carry the address marker
+(`x-meho-caller-address: true`). So every call waits until a person with
+`tenant_admin` approves it: an agent's call (also with an agent grant), a
+service login's call (also with a standing grant, or in a run with a run
+approval), and a person's call made with a token. No standing grant, run
+approval or agent grant covers it. Only a person in the web console (the
+target form and the console target import) makes a target at once. The
+approval card (`build_targets_register_preview`) shows every sent field
+under `target`: name, product, host, `fqdn`, port, `secret_ref` and each
+`extras` key and value, with values under a secret-like name hidden. When
+the call leaves `secret_ref` out, the card shows the default path MEHO
+will store (`tenants/<tenant_id>/<name>`) and `secret_ref_derived` is
+true. `result_if_run`
+says `fails` when a live target of the tenant has the name already. The
+agent's own `preview_operation` gets this card only with
+`PREVIEW_TYPED_WRITES` on; off, its preview is `unavailable`, as for a
+typed write that needs no approval
+(`operations/preview_needs_switch.py`). A
+settings file that adds or changes a target is applied only in the web
+console ([settings.md](settings.md)). The guard
+`tests/test_targets_register_always_waits.py` fails when an operation of
+the target registry that makes or changes a target can be covered by a
+standing grant, a run approval or an agent grant.
+
+**A call the target model refuses is refused at once.** `targets.register`
+and `targets.update` each register a params check
+(`model_params_problem` in `connectors/targets/ops.py`). It runs
+`TargetCreate` or `TargetUpdate` on the params before the policy gate,
+so such a call gets `invalid_params` and no approval request is stored.
+The check skips only the destination check with the port, because that
+check can look up a name in DNS and a params check does no I/O
+(`NO_DESTINATION_SCREEN` in `targets/schemas.py`). The handler runs the
+model again with every check. Each refusal names the field, the message
+and the kind of error, never the sent input (`model_refusal`), because
+the text reaches the answer, the stored result and the audit row. The
+MCP tools add each `validation_errors` entry to the error message. Tests:
+`tests/test_targets_model_refusal_stores_no_value.py`.
+
+`vpn_required` (boolean, default `false`) records that a
 VPN must be up to reach the target. MEHO does not act on it; it is
 shown to the people and agents that read the target (#5075). Every
 `target` argument elsewhere resolves
@@ -39,21 +82,50 @@ checks the **per-op role floor** (`operations/role_floors.py`;
 `connectors/targets/ops.py` registers it at import): a person with a
 lower role gets `denied`, nothing is written, and the audit row says
 `denied`. `preview_operation` shows the same verdict. An agent's call
-still waits for approval; a service login's call still waits or runs
-under a grant. The approval queue checks the approver against the same
+and a service login's call wait for approval. The approval queue checks the approver against the same
 floor at the decision: a person below it cannot approve the request, so
 the approved call, run by the agent itself or by the person from an
 approvals surface, was approved by a `tenant_admin`. The dispatcher
-checks the person who runs it from an approvals surface once more. The
-requester's own run is not checked again: the agent's resume, and the
-re-run of a failed approved call by the requester, also a service login.
+checks the person who runs it from an approvals surface once more. A
+re-run of a failed approved call also checks the caller's role from the
+caller's token now (`operations/approved_run_rights.py`).
 
-**REST writes are for people.** `POST`, `PATCH` and `DELETE
-/api/v1/targets` use one gate, `_require_admin_person` in
-`api/v1/targets.py`. It checks the `tenant_admin` role first, then that
-the login is a person (`ensure_human_principal` in `auth/rbac.py`). So:
+**REST writes are for people, and a token call waits for approval.**
+`POST`, `PATCH` and `DELETE /api/v1/targets` use one gate,
+`_require_admin_person` in `api/v1/targets.py`. It checks the
+`tenant_admin` role first, then that the login is a person
+(`ensure_human_principal` in `auth/rbac.py`). So:
 
-- A person with `tenant_admin` writes at once (the CLI, scripts).
+- A person's call made with a token (the `meho` CLI, scripts, an AI tool
+  that uses a person's login) follows the same rule as `call_operation`
+  ([approvals.md](approvals.md)): it waits for approval. The route sends
+  it to the matching operation through the dispatcher
+  (`dispatch_rest_write` in `api/v1/_wait_for_approval.py`) and answers
+  202 with `{status: "awaiting_approval", op_id, approval_request_id,
+  message}`. `POST` becomes `targets.register`, `PATCH` becomes
+  `targets.update`, `DELETE` becomes `targets.remove`. `PATCH` and
+  `DELETE` look the target up first and send its id, so the approved
+  change goes to the target the approver saw. Checks that need no write
+  run first and answer at once: the create and update checks (product,
+  `preferred_impl_id`, `secret_ref` scope, Vault login keys), the TLS
+  check of `PATCH` on the stored row with the sent fields (a `tls_ca_pin`
+  with `verify_tls: false`), 409 for a `POST` whose name a live target of
+  the tenant already has, 404 for an unknown target, and 409
+  `target_has_references` for a delete without `force`. A `PATCH` with
+  no field answers 422 `no_fields`. Nothing is written until a person approves it. The CLI
+  prints the approval id and exits 0.
+- `meho targets import` sends one `POST` or `PATCH` per row, so each row
+  makes its own approval request: a file with 50 rows makes 50 requests.
+  For a large file, import it in the web console, where it is written at
+  once. Or give the import a change ticket
+  (`meho --work-ref gh:acme/ops#42 targets import <file>`): every
+  request then carries it. A person goes through all of them with one
+  command, `meho approvals approve --filter-work-ref gh:acme/ops#42 --in-order`.
+  It shows each row and asks for a yes. The command help says the same.
+- Only a person in the web interface (`Operator.web_session`) writes at
+  once. The console calls `create_target`, `update_target` and
+  `delete_target` as functions with its web session, not through the
+  routes.
 - A service login with `tenant_admin` gets 403 `human_principal_required`.
   The text names `targets.register`, `targets.update` and
   `targets.remove`, the operations a machine login uses. All three go
@@ -63,9 +135,8 @@ the login is a person (`ensure_human_principal` in `auth/rbac.py`). So:
 - Reads (`GET`, `probe`) keep the `operator` role and stay open to
   machine logins.
 
-The console and the operations call `create_target`, `update_target` and
-`soft_delete_target` as functions, not through the routes, so the gate
-does not apply to them. The console signs people in through the browser.
+The operations call the same functions in process, so the route check
+does not apply to them; the policy gate of the dispatcher does.
 
 This document covers the two **list** paths, how `list_targets`
 bounds its response (#3858), how the single-target REST routes find a
@@ -121,7 +192,8 @@ a name or an alias only. Tests: `tests/test_api_v1_targets_by_id.py`.
 ## Control flow — changing a target
 
 `PATCH /api/v1/targets/{name}` (`update_target`) changes only the sent
-fields. Connectors keep logins and credentials per target, keyed on
+fields. A call made with a token waits for approval as `targets.update`
+(see [Changing a target (`targets.update`)](#changing-a-target-targetsupdate)). Connectors keep logins and credentials per target, keyed on
 `(tenant_id, id)`, and a change does not alter that key. So when the
 PATCH sends a field that changes how MEHO reaches or logs in to the
 target (`_CONNECTION_FIELDS`: `product`, `version`, `preferred_impl_id`, `host`,
@@ -145,8 +217,13 @@ Limits:
 - The kept logins live in each backplane process. The drop above runs
   only in the process that served the PATCH. Every other process (a
   second backplane server, a satellite runner) notices the change on
-  its next call: the dispatcher and the runner executor call
-  `forget_target_if_changed` with the target they just read. It keeps,
+  its next call: every path that takes a cached connector for a stored
+  target calls `forget_target_if_changed` with the target it just read.
+  These are the dispatcher, the runner executor, the topology refresh,
+  scope repair, the dispatch preview of an ingested operation, the
+  Kubernetes token store of the Vault connector, the Keycloak and
+  Linux secret stores, and `meho targets discover` with a seed target
+  (`GET /api/v1/targets/discover`). It keeps,
   per process, a change version for each target: the time a person last
   changed it (`connection_changed_at`), the connector class that
   serves it now (the class itself, not its name), and the product the last
@@ -170,8 +247,10 @@ Limits:
   per target, and the new change version is recorded only when every hook
   is done. So a call that arrives while a hook still runs waits for the
   drop, instead of treating the version as handled and reusing the old
-  login. Paths that call a connector without the dispatcher (topology
-  refresh, scope repair) do not run this check.
+  login. The first time a process sees a target, it records the version
+  and drops the kept logins for that target too: a login kept before then
+  may use values the process cannot compare. On a target with nothing
+  kept, this drop does nothing.
 - The handler does not commit on its own: the request's session
   commits after the response is sent, and the UI import calls it for
   many targets in one transaction. So the drop runs twice: once in the
@@ -210,8 +289,9 @@ key with the value the request would store:
   its role.
 - A key is added, changed or removed, and the operator has no
   `platform_admin`: HTTP 403 `vault_login_role_requires_platform_admin`,
-  and the row is not changed. Values are compared as stored, so a blank
-  string is a change like any other.
+  and the row is not changed. Values are compared as stored, with their
+  JSON type, so a blank string is a change like any other, and so is a
+  change of only the type (`1` to `true` or `1.0`).
 
 `targets.register` calls `create_target`, so the same rule holds there:
 the operation answers with an invalid-parameters error that names the
@@ -326,9 +406,10 @@ from Vault there.
   a 422 alert. The `targets.probe` operation gives the same result as a
   call, with its `error_code`.
 - **A machine login gets only the own path, unless a person approves.**
-  A call of `targets.register` from an agent, a service login or a
-  runner can run with no person, under a standing grant or an approved
-  multi-step run. Such a call may store only the new target's own path
+  Every call of `targets.register` waits for a person, so a machine
+  login's call runs only after approval. The handler still checks a
+  machine login's call that runs with no person's approval: it may store
+  only the new target's own path
   `tenants/<tenant_id>/<name>`, or no path (`secret_ref: null`). MEHO
   also refuses the own path when another target of the tenant, live or
   removed, already stores it. MEHO compares the paths as it reads them:
@@ -497,7 +578,11 @@ both fields are present, `ssh_private_key` wins.
    with `detail.kind = "target_has_references"` and
    `detail.graph_node_refs`. The CLI prints the count and says to run
    again with `--force`.
-5. Otherwise it sets `deleted_at` (a soft delete) and answers 204. The
+5. Otherwise, for a call made with a token, it waits for approval as
+   `targets.remove` with the target's id and answers 202 with the
+   approval request id. The CLI prints it and exits 0. The steps below
+   run once a person approves it, or at once in the console.
+6. It sets `deleted_at` (a soft delete) and answers 204. The
    row stays, so audit rows still point at it; every read path filters
    it out. With `force`, the topology nodes stay and keep the deleted
    target's id in `target_id`. The FK's `ON DELETE SET NULL` only acts
@@ -578,7 +663,10 @@ and each register path says so and names the probe:
   not match there. The handler checks MEHO's policy for `targets.probe` on
   the found target (`secondary_target_refusal`) before the system is
   contacted. A deny grant for that target refuses the call, and nothing is
-  stored. Another target of the same agent is still probed.
+  stored. Another target of the same agent is still probed. The REST route
+  runs the same check (`probe_policy_refusal`) for an agent, service or
+  runner login and answers 403 `{"error": "denied", ...}` on a refusal. For
+  a person these rules are the role gate the route already has.
 - **A call that waits for approval.** An agent with a `needs-approval`
   grant parks the call; a reviewer runs the approved call as the reviewer.
   So the park records who asked and the requester's policy on the named
@@ -607,7 +695,8 @@ An agent or a person changes fields of one target with
 `call_operation(connector_id="targets-registry-1.x", op_id="targets.update",
 params={"target_id": "<target-uuid>", "secret_ref": "<vault-path>"})`, or
 with the operator-plane MCP tool `meho_targets_update`. People also have
-`meho targets update` on the CLI, which calls `PATCH`.
+`meho targets update` on the CLI, which calls `PATCH`. A `PATCH` made
+with a token becomes a call of this op.
 
 - **One code path.** The handler finds the target by id in the caller's
   tenant (`resolve_target_by_id` with `for_update=True`, which locks the
@@ -620,8 +709,50 @@ with the operator-plane MCP tool `meho_targets_update`. People also have
   `secret_field_map` merge, Vault login keys in `extras`), and the change
   drops kept logins like a `PATCH` does.
 - **By id, not by name.** An approved call changes the target the
-  approver saw. The preview names that target and the fields the call
-  sends.
+  approver saw. The preview names that target. Its `changes` map shows
+  each sent field with its stored value and its new value
+  (`{"host": {"from": "<stored>", "to": "<new>"}}`), so the approver sees
+  what the call changes. Secret-shaped values are hidden the same way as
+  in the generic parameter echo; `secret_ref` is a path and shows. The
+  approval request always holds `changes`. The agent's own
+  `preview_operation` holds it only with the `PREVIEW_TYPED_WRITES`
+  switch on (off by default).
+- **Change one extra.** `extras_changes` is the merge form of `extras`: a
+  map from a key to a value. A value sets or replaces that key and keeps
+  its JSON type (text, number, `true` or `false`, list, map). `null`
+  removes the key. A key that is not named keeps its value and its type.
+  `extras` replaces the whole map, and a body with both is refused
+  (`TargetUpdate`, and for `targets.update` a params check before the call
+  can wait for approval, so no approval request is stored). The merge (`targets/extras_changes.py`) runs when the
+  change runs, on the map stored then, so a key added while the call
+  waited stays. The merged map goes through the checks of a full `extras`:
+  the size limit, the platform-admin check of the Vault login keys and the
+  Keycloak realm check. The approval card shows, for each named key, its
+  stored and its new value. Values are hidden on the whole stored map and
+  the whole map after the change first, so the card hides what the card of
+  a full `extras` change hides. The audit row carries the key names that
+  were set and removed (`extras_keys_set`, `extras_keys_removed`), never
+  the values. The answer of the operation holds the same two lists, and no
+  value of `extras`, because it is also stored in the audit row and in the
+  approval request; read the target to see the values. A realm warning in
+  that answer names the key `managed_realm`, not the realm. When the
+  request runs, or ends without a run (rejected, withdrawn, expired),
+  MEHO replaces each value of `extras_changes` in the stored params with
+  the marker it uses for a secret value; the key names stay
+  (`declare_hidden_stored_map_values` in `op_classes.py`). A value can be
+  secret only next to a stored key, so every value goes. A run again
+  without params then needs the params. A change in the web
+  console runs at once and answers with the whole target. It locks the
+  target row (`SELECT ... FOR UPDATE`) and merges into the extras of that
+  locked read, so two changes of different keys at the same time both
+  stay. A change of only the JSON type of a value (`1` to `true`) is
+  stored. The Vault login keys (`vault_role`, `vault_mount`) are compared
+  with their JSON type too, so a change of only the type needs a platform
+  admin. CLI:
+  `meho targets update <target> --set-extra key=value` (text),
+  `--set-extra-json key=<json>` (typed) and `--unset-extra key`, each
+  repeatable. To correct the realm of a Keycloak target:
+  `meho targets update <target> --set-extra managed_realm=<realm>`.
 - **Fields.** Every field of `TargetUpdate` except `name`. Only the sent
   fields change; an explicit `null` clears a nullable field. A call with
   no field besides `target_id` is refused, and nothing changes.
@@ -631,8 +762,10 @@ with the operator-plane MCP tool `meho_targets_update`. People also have
 - **Risk level.** `caution` with `requires_approval`: every call waits
   until a person with `tenant_admin` approves it. `host` and `fqdn` are
   marked as addresses MEHO connects to (`x-meho-caller-address: true`), and
-  the call can change `secret_ref`. People who change a target at once use
-  `PATCH` (`meho targets update`, the web console).
+  the call can change `secret_ref` and `extras` (a connector can read rules
+  from `extras`). So a call that changes only `extras` waits too, also
+  under a standing grant, and its card shows the old and the new `extras`.
+  Only the web console changes a target at once.
 - **Result.** `{target_id, name, product, version, host, updated_fields}`.
 - **Errors.** An unknown id, a target of another tenant, or a failed check
   give an error that names the cause; nothing changes.

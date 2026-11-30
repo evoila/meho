@@ -207,7 +207,7 @@ netdiag:
   # `probeAllowlist` (`TENANT_PROBE_ALLOWLIST_ENV`). Format: semicolon-
   # separated `<tenant-uuid>=<comma-separated CIDRs/IPs/hostnames>`
   # entries (each value uses the same grammar as `probeAllowlist`), e.g.
-  # `11111111-1111-1111-1111-111111111111=10.3.0.0/20,10.3.5.5;22222222-2222-2222-2222-222222222222=`.
+  # `11111111-1111-1111-1111-111111111111=192.0.2.0/24,192.0.2.5;22222222-2222-2222-2222-222222222222=`.
   #   * a tenant ABSENT from the map inherits `probeAllowlist` (the
   #     default — existing deployments unchanged);
   #   * a tenant PRESENT with a populated scope is bounded to exactly that
@@ -421,10 +421,13 @@ ingress:
 # succeeds. First boot registers the full typed-op catalog and preloads the
 # fastembed embedding model before the app binds :8000, so the short-delay
 # liveness probe would otherwise CrashLoopBackOff a slow-but-healthy pod. On
-# an empty database every operation also gets its embedding: about 5 min
-# for the 1,302 operations of v0.43.0 at the 1-CPU limit (measured on
-# OpenShift, #4102). Since #5019 a stopped start keeps none of that work, so
-# the whole first boot must fit in one budget; later boots take about 20s.
+# an empty database every operation also gets its embedding, so the time
+# grows with the catalog. Measured at the 1-CPU limit on OpenShift (#4102):
+# about 1 min for the plain public image (measured on 2026-11-06), about 5 min
+# for 1,302 operations (v0.43.0, which still had the VMware connectors that
+# an overlay image with connector packages now adds back). Since #5019 a
+# stopped start keeps none of that work, so the whole first boot must fit
+# in one budget; later boots take about 20s.
 # The default budget is `failureThreshold` × `periodSeconds` = 90 × 10s =
 # 900s (15 min); once it passes the kubelet hands off to the liveness probe
 # for fast hang detection. Clear `probes.startup` to opt out on a fast
@@ -497,8 +500,7 @@ config:
   # with the device-grant flow enabled and an audience mapper that
   # injects `keycloakAudience` into the issued access token's `aud`
   # claim — see `deploy/values-examples/README.md` § meho-cli public
-  # client for the realm-side recipe. G0.9.1-T9 (RDC dogfood Signal
-  # #16, 2026-05-21).
+  # client for the realm-side recipe.
   keycloakCliClientId: ""
   # -- Public OAuth client_id of the fresh browser sign-in of `meho
   # approvals approve` (#5515). Rendered into `KEYCLOAK_CLI_APPROVE_CLIENT_ID`
@@ -579,8 +581,7 @@ config:
   # this value to wherever the content lives. A chassis-only deploy
   # that never ingests carries the default harmlessly.
   kbIngestRoot: "/opt/meho/kb-ingest"
-  # -- Reverse-proxy trust list (Issue #730 / Signal #3, RDC dogfood
-  # 2026-05-20). The backplane Dockerfile invokes uvicorn with
+  # -- Reverse-proxy trust list. The backplane Dockerfile invokes uvicorn with
   # `--proxy-headers`, which honours `X-Forwarded-Proto` /
   # `X-Forwarded-For` from upstream proxies so a TLS-terminating
   # Ingress' `https://` scheme survives FastAPI's trailing-slash 307
@@ -592,13 +593,11 @@ config:
   # (equivalent to the `--forwarded-allow-ips` CLI flag). uvicorn's
   # secure default is `127.0.0.1` only, which fails-closed in a
   # cluster: the Ingress controller's pod IP is never the loopback
-  # and the chain breaks shut. Operators MUST override with the
-  # Ingress controller's pod CIDR (preferred) — e.g. `10.42.0.0/16`
-  # for the RKE2 default pod CIDR, or the specific `nginx-ingress` /
-  # `traefik` namespace pod IPs once they're known. `*` disables the
-  # allow-list entirely and is acceptable only for ephemeral CI
-  # clusters where every connecting peer is the cluster's own proxy
-  # — never for production. See
+  # and the chain breaks shut. Operators MUST override it with the
+  # Ingress controller's own address (a `/32`, or the tightest slice
+  # you have subnetted the controller onto). Never use the whole pod
+  # network, and never `*`: any workload that can reach the backplane
+  # could then forge the client address. See
   # `docs/cross-repo/reverse-proxy-contract.md` for the operator-
   # side trust contract.
   forwardedAllowIps: "127.0.0.1"
@@ -656,9 +655,9 @@ config:
   # Set `"true"` ONLY for a genuine, audited emergency. It is **not** the
   # single-operator answer — enabling it posture-wide re-opens, for every
   # op, the single-account request+grant hole the guard closes. The
-  # endorsed single-operator posture is an **agent-requester** (park the
-  # write under a scheduled agent run whose distinct subject clears the
-  # gate with no flag). Even under break-glass the self-approval is
+  # endorsed single-operator posture is the **MEHO-Admins** group:
+  # its members approve their own changes on purpose, with a click in the
+  # web interface. Even under break-glass the self-approval is
   # forensically visible: it writes a decision audit row (requester ==
   # approver), emits a WARNING `approval_self_approval_break_glass` log,
   # and flips `GET /ready` → `features.approval_queue.effective_posture`
@@ -733,10 +732,40 @@ config:
   # a new knowledge entry is not written while similar entries exist; the
   # writer gets the list instead. See `docs/codebase/kb.md`.
   kbSimilarCheck: "false"
+  # -- `kbSearchWordHint` is rendered into `KB_SEARCH_WORD_HINT`. When
+  # `"true"`, `search_knowledge` tells the agent to search with a few key
+  # words, and its answer has `word_match` (`some` or `none`). Off until a
+  # measurement shows it helps. See `docs/codebase/kb.md`.
+  kbSearchWordHint: "false"
+  # -- `kbWikiFilteredSearch` is rendered into `KB_WIKI_FILTERED_SEARCH`.
+  # When `"true"`, a product or version filter on `search_knowledge` can
+  # still search the wiki. Off until a measurement shows it helps. See
+  # `docs/codebase/kb.md`.
+  kbWikiFilteredSearch: "false"
+  # -- `kbWikiInterleave` is rendered into `KB_WIKI_INTERLEAVE`. When
+  # `"true"`, `search_knowledge` mixes wiki hits into the knowledge hits
+  # in turns. Off until a measurement shows it helps. See
+  # `docs/codebase/kb.md`.
+  kbWikiInterleave: "false"
+  # -- `fileRefParams` is rendered into `FILE_REF_PARAMS`. When `"true"`,
+  # the operation parameters that wait behind this switch show to agents
+  # and people and are accepted. See `docs/codebase/mcp.md`.
+  fileRefParams: "false"
   # -- `mcpShortToolTexts` is rendered into `MCP_SHORT_TOOL_TEXTS`. When
   # `"true"`, the biggest tools on the default MCP tool list send a short
-  # text. The inputs they accept stay the same. See `docs/codebase/mcp.md`.
+  # text, and no tool sends an output schema. The inputs they accept stay
+  # the same. See `docs/codebase/mcp.md`.
   mcpShortToolTexts: "false"
+  # -- `mcpProfileConnectorLists` is rendered into
+  # `MCP_PROFILE_CONNECTOR_LISTS`. When `"true"`, the profiles of
+  # `mcpConnectorProfiles` count: a session at `/mcp?profile=<name>` may use
+  # only the connectors of that profile. See `docs/codebase/mcp.md`.
+  mcpProfileConnectorLists: "false"
+  # -- `mcpConnectorProfiles` is rendered into `MCP_CONNECTOR_PROFILES`: the
+  # extra MCP tool profiles as one JSON object, for example
+  # `{"k8s": {"tools": "investigate", "connectors": ["kubernetes"]}}`. Empty
+  # means none. A bad value stops the start. See `docs/codebase/mcp.md`.
+  mcpConnectorProfiles: ""
   # -- `mcpClientPerToolKind` is rendered into `MCP_CLIENT_PER_TOOL_KIND`.
   # When `"true"`, Claude Code and Claude Desktop sign in with their own
   # login client (`meho-mcp-code`, `meho-mcp-desktop`). MEHO lists a client
@@ -747,27 +776,36 @@ config:
   # `POLICY_CLASSIFICATION`. When `"true"`, each connector, operation
   # group and operation can carry a category, labels and an "always wait"
   # mark, and an operation takes the values of its group and connector.
-  # When `"false"` (the default), MEHO reads none of it and behaves as
-  # before. See `docs/codebase/policy-classification.md`.
+  # When `CUSTOM_POLICY` and `POLICY_CLASSIFICATION` are `"false"` (the
+  # default), MEHO reads none of it. See
+  # `docs/codebase/policy-classification.md`.
   # `policy.engineShadow` is rendered into `POLICY_ENGINE_SHADOW`. When
   # `"true"`, the policy evaluator works out its own answer next to
   # today's checks and logs every difference. It also writes the rule it
   # matched on audit rows and approval requests, and a preview shows the
-  # rule and who may approve. It decides nothing. When
-  # `"false"` (the default), it does not run. See
+  # rule and who may approve. It decides nothing. When `CUSTOM_POLICY`
+  # and `POLICY_ENGINE_SHADOW` are `"false"` (the default), it does not
+  # run. See
   # `docs/codebase/policy-evaluator.md`.
   # `policy.approverRouting` is rendered into `POLICY_APPROVER_ROUTING`.
   # When `"true"`, a waiting request stores the login group kinds that may
   # approve it, from the policy file's `routing` section, and MEHO checks
   # them at the click. The `bindings` of the tenant's policy file give login
   # groups, matched by full path or group attribute, a group kind and
-  # categories. When `"false"` (the default), MEHO reads no binding and
-  # today's rule decides who may approve. See `docs/codebase/approvals.md`
+  # categories. When `CUSTOM_POLICY` and `POLICY_APPROVER_ROUTING` are
+  # `"false"` (the default), MEHO reads no binding and today's rule
+  # decides who may approve. See `docs/codebase/approvals.md`
   # and `docs/codebase/policy-bindings.md`.
+  # `policy.customPolicy` is rendered into `CUSTOM_POLICY`, the one switch
+  # of the custom policy model. When `"true"`, the three switches above
+  # count as on; each of them still works alone. When `"false"` (the
+  # default), the three parts follow their own switches. See
+  # `docs/codebase/policy.md`.
   policy:
     classification: "false"
     engineShadow: "false"
     approverRouting: "false"
+    customPolicy: "false"
   # -- Tenants whose knowledge entries marked `shared` every tenant on
   # this instance can read. Comma-separated tenant ids. Rendered into
   # `KB_SHARED_TENANT_IDS`. Empty (the default): no tenant may share, and
@@ -1076,8 +1114,8 @@ gsm:
   # and the SA-direct Phase-1 path runs unchanged.
   #
   # A per-operator-WIF install must also decide how *background* dispatch
-  # (sensor evaluations, scheduled topology refreshes, runbook verify
-  # dispatch — no calling operator, so no JWT to federate) gets an
+  # (sensor evaluations, scheduled topology refreshes — no calling
+  # operator, so no JWT to federate) gets an
   # identity: either an ambient pod identity (GKE Workload Identity), or
   # the `checkRunner` service principal below. Neither ⇒ credentialed
   # Sensors cannot evaluate. Connector `probe()` / `fingerprint()` are not
@@ -1390,7 +1428,8 @@ uiConsole:
 # must wait for approval. While this block is off, the pod gets no
 # APPROVAL_HANDOFF_ENCRYPTION_KEY and MEHO denies every such operation
 # instead of letting it wait for approval. `GET /ready` shows the state under
-# `features.approval_custody`.
+# `features.approval_custody`. With `metricsAuth` on (the default), `/ready`
+# shows it only to a caller that sends the metrics token (see `metricsAuth`).
 #
 # With a built-in core part on, it is on by default (#4047): the install
 # makes the key in `<release>-core-approval-handoff`. Without one, create a
@@ -1580,13 +1619,12 @@ coreKeycloak:
   # -- The first tenant's id (a UUID). Pick one per install and keep it.
   firstTenantId: ""
   # -- The first tenant's short name (lowercase letters, digits, dashes).
-  # The five role groups carry it in the `meho_tenant` attribute.
+  # The role groups carry it in the `meho_tenant` attribute.
   tenantName: main
   # -- More tenants, as a list of `{name, id}` (`id` is a UUID you pick and
-  # keep). The bootstrap Job makes five groups for each one:
-  # `MEHO-<name>-Readers`, `-Operators`, `-SA-Operators`, `-Admins` and
-  # `-Approvers`. Empty by default: a site with one tenant needs nothing
-  # here. Putting people in these groups waits for a second person's
+  # keep). The bootstrap Job makes three groups for each one:
+  # `MEHO-<name>-Readers`, `-Operators` and `-Admins`. Empty by default: a
+  # site with one tenant needs nothing here. Putting people in these groups waits for a second person's
   # approval when done through MEHO.
   tenants: []
   ingress:
@@ -1599,15 +1637,17 @@ coreKeycloak:
     # `client_id` and `client_secret`). Empty = the install makes
     # `<release>-core-keycloak-bootstrap`.
     bootstrap: ""
-  # The two people the install makes at the first start (the realm stage of
-  # the bootstrap Job, docs/codebase/core-bootstrap.md). Their temporary
-  # passwords are in `<release>-core-first-login`; Keycloak asks for a new
+  # The one person the install makes at the first start (the realm stage of
+  # the bootstrap Job, docs/codebase/core-bootstrap.md). Its temporary
+  # password is in `<release>-core-first-login`; Keycloak asks for a new
   # password at the first login. A change here after the first install has
-  # no effect: the Secret and the users already exist.
+  # no effect: the Secret and the user already exist.
   firstLogin:
-    # -- User name of the first admin (in MEHO-Admins, with platform_admin).
+    # -- User name of the one Admin login (in MEHO-Admins and
+    # MEHO-Platform-Admins, with platform_admin).
     adminUsername: admin
-    # -- User name of the second person, who can approve (MEHO-SA-Operators).
+    # -- Not used. MEHO ignores this value: the install makes only one Admin
+    # login. The key stays so that an existing values file still works.
     approverUsername: approver
     # -- User name of the console admin: a user of realm `master` who
     # administers realm `meho` in the Keycloak admin console (every role of
@@ -2038,9 +2078,24 @@ networkPolicy:
   # etc.) — disabling without a replacement removes the chart's least-
   # privilege egress story.
   enabled: true
-  # -- Namespace label value selecting the ingress controller. RKE2 ships with
-  # `ingress-nginx`; override per-cluster.
+  # -- Namespace label value selecting the ingress controller. `ingress-nginx`
+  # is only an example. RKE2 and k3s run Traefik in `kube-system`; set the
+  # namespace of your own controller.
   ingressControllerNamespace: ingress-nginx
+  # -- Let the backplane reach its own console address (`ingress.host`).
+  # The first-start `certificate` check opens a TLS connection to it. A
+  # NetworkPolicy is checked after a host port or a Service sends the
+  # connection on to the ingress controller Pod, so the rule names those
+  # Pods (in `ingressControllerNamespace`) and their HTTPS port, not the
+  # address. Empty `podLabels` (the default): no rule. A separate key and
+  # not an `extraEgress` entry, because a later values file that sets
+  # `extraEgress` replaces the whole list. Install form 2 sets it for
+  # RKE2's Traefik in `values-single-node.yaml`.
+  ingressControllerEgress:
+    # -- Labels of the ingress controller Pods.
+    podLabels: {}
+    # -- The Pod port of the HTTPS entry point (Traefik: 8443).
+    port: 8443
   # -- PostgreSQL egress CIDR. Required and pattern-validated by the schema
   # only when `networkPolicy.enabled: true` (the default); when disabled the
   # template skips the NetworkPolicy resource and this field may be left blank.

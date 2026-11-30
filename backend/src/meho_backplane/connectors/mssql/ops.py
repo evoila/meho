@@ -131,6 +131,14 @@ class MssqlOp:
     safety_level: Literal["safe", "caution", "dangerous", "destructive"]
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
+    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
+    changes_rights: bool = False
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 # ---------------------------------------------------------------------------

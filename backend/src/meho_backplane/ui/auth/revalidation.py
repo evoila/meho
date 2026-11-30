@@ -78,6 +78,7 @@ References
 
 from __future__ import annotations
 
+import hashlib
 import heapq
 import time
 import uuid
@@ -87,6 +88,7 @@ import structlog
 from fastapi import HTTPException
 
 from meho_backplane.auth.client_identity import build_client_block
+from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.refresh import verify_access_token_with_refresh
 from meho_backplane.ui.auth.session_ref import session_ref
@@ -96,10 +98,14 @@ if TYPE_CHECKING:
     from meho_backplane.ui.auth.session_store import DecryptedSession
 
 __all__ = [
+    "StoredTokenTenantRemovedError",
+    "is_menu_admin",
     "mark_session_validated",
     "reset_read_revalidation_cache_for_testing",
     "revalidate_read_session",
     "session_client_block",
+    "session_is_tenant_admin",
+    "session_role_from_platform_admin",
 ]
 
 
@@ -123,11 +129,70 @@ _last_validated: dict[uuid.UUID, float] = {}
 #: its login client without a new token check.
 _client_blocks: dict[uuid.UUID, dict[str, Any]] = {}
 
+#: session id -> (tenant id, whether the last token check of the session
+#: in this process showed a person with the ``tenant_admin`` role in that
+#: tenant). The
+#: console menu reads it to show the entries that only an admin can open.
+#: The tenant id is part of the entry, so a switch to another tenant
+#: never shows the role of the old one. Kept and dropped together with
+#: the anchor.
+_tenant_admins: dict[uuid.UUID, tuple[uuid.UUID, bool]] = {}
+
+#: session id -> (tenant id, SHA-256 of the access token that was checked,
+#: whether the last token check of the session in this process showed a
+#: platform admin who works in that tenant without a role group there). The
+#: console session dependency binds the audit role note from it
+#: (:func:`session_role_from_platform_admin`). When the session's stored
+#: token or tenant is not the one of the entry (another route refreshed the
+#: token, or the person switched tenant), the next request checks the token
+#: again before the answer is used.
+_platform_admin_roles: dict[uuid.UUID, tuple[uuid.UUID, bytes, bool]] = {}
+
+
+class StoredTokenTenantRemovedError(TenantRemovedError):
+    """:class:`TenantRemovedError` of a check that ran only for a newly stored token.
+
+    Another route stored a new token, and the session middleware checked it
+    before the route's own token check could. The middleware answers with
+    the same ``303`` that the route's token check gives.
+    """
+
 
 def reset_read_revalidation_cache_for_testing() -> None:
     """Drop every revalidation anchor. Test-only."""
     _last_validated.clear()
     _client_blocks.clear()
+    _tenant_admins.clear()
+    _platform_admin_roles.clear()
+
+
+def session_is_tenant_admin(session_id: uuid.UUID, tenant_id: uuid.UUID) -> bool:
+    """Whether the last token check showed ``tenant_admin`` in *tenant_id*; ``False`` if unknown."""
+    known = _tenant_admins.get(session_id)
+    return known is not None and known[0] == tenant_id and known[1]
+
+
+def session_role_from_platform_admin(session_id: uuid.UUID, tenant_id: uuid.UUID) -> bool:
+    """Whether the last token check showed the role in *tenant_id* from the platform admin group.
+
+    ``False`` when unknown, or when the check ran in another tenant.
+    """
+    known = _platform_admin_roles.get(session_id)
+    return known is not None and known[0] == tenant_id and known[2]
+
+
+def _token_digest(access_token: str) -> bytes:
+    """Tell one stored access token from another, without keeping the token."""
+    return hashlib.sha256(access_token.encode()).digest()
+
+
+def is_menu_admin(operator: Operator) -> bool:
+    """Whether the menu shows the admin-only entries: a person with ``tenant_admin``.
+
+    The same check as the pages: a service, runner or agent login with
+    ``tenant_admin`` gets 403 there, so it does not see the entries.
+    """
+    return operator.tenant_role is TenantRole.TENANT_ADMIN and is_human_principal(operator)
 
 
 def session_client_block(session_id: uuid.UUID) -> dict[str, Any] | None:
@@ -135,15 +200,30 @@ def session_client_block(session_id: uuid.UUID) -> dict[str, Any] | None:
     return _client_blocks.get(session_id)
 
 
-def mark_session_validated(session_id: uuid.UUID) -> None:
+def mark_session_validated(
+    session_id: uuid.UUID,
+    *,
+    tenant_id: uuid.UUID | None = None,
+    tenant_admin: bool | None = None,
+    access_token: str | None = None,
+) -> None:
     """Record that this process just proved the session's token valid.
 
     The session store calls this when it creates a row: the login
     callback creates rows only from a token it verified through the
     JWT chain, so the first reads after login render without a second
     check. Read-path revalidation records its own successes itself.
+    *tenant_admin* is the role the login token showed in *tenant_id*. Without them the menu
+    hides the admin entries until the next token check.
+    A login never works in a tenant through the platform admin group (that
+    needs a tenant named in the request), so the role note of the login
+    token *access_token* starts off.
     """
     _mark_validated(session_id, time.monotonic())
+    if tenant_admin is not None and tenant_id is not None:
+        _tenant_admins[session_id] = (tenant_id, tenant_admin)
+    if access_token is not None and tenant_id is not None:
+        _platform_admin_roles[session_id] = (tenant_id, _token_digest(access_token), False)
 
 
 def _mark_validated(session_id: uuid.UUID, now_mono: float) -> None:
@@ -155,12 +235,16 @@ def _mark_validated(session_id: uuid.UUID, now_mono: float) -> None:
     for sid in heapq.nsmallest(excess, _last_validated, key=_last_validated.__getitem__):
         del _last_validated[sid]
         _client_blocks.pop(sid, None)
+        _tenant_admins.pop(sid, None)
+        _platform_admin_roles.pop(sid, None)
 
 
 def _forget(session_id: uuid.UUID) -> None:
     """Drop the anchor and the ``client`` block of a session."""
     _last_validated.pop(session_id, None)
     _client_blocks.pop(session_id, None)
+    _tenant_admins.pop(session_id, None)
+    _platform_admin_roles.pop(session_id, None)
 
 
 async def revalidate_read_session(
@@ -207,7 +291,18 @@ async def revalidate_read_session(
     # block (the first read after login) is checked once to build it.
     keep_client = settings.audit_client_identity
     has_block = decrypted.id in _client_blocks or not keep_client
-    if anchor is not None and now_mono - anchor < threshold and has_block:
+    # After a switch to another tenant the role of the old tenant is stale: check once.
+    role_known = _tenant_admins.get(decrypted.id)
+    has_role = role_known is None or role_known[0] == decrypted.tenant_id
+    # The role note belongs to one token: after another route refreshed the
+    # stored token, check the new one once.
+    note_known = _platform_admin_roles.get(decrypted.id)
+    has_note = note_known is None or (
+        note_known[0] == decrypted.tenant_id
+        and note_known[1] == _token_digest(decrypted.access_token)
+    )
+    fresh = anchor is not None and now_mono - anchor < threshold
+    if fresh and has_block and has_role and has_note:
         return decrypted
 
     log = structlog.get_logger(__name__)
@@ -216,8 +311,11 @@ async def revalidate_read_session(
             decrypted,
             expected_audience=settings.keycloak_audience,
         )
-    except TenantRemovedError:
+    except TenantRemovedError as exc:
         _forget(decrypted.id)
+        if fresh and has_block and has_role:
+            # The check ran only because another route stored a new token.
+            raise StoredTokenTenantRemovedError() from exc
         raise
     except HTTPException as exc:
         _forget(decrypted.id)
@@ -230,6 +328,14 @@ async def revalidate_read_session(
         )
         return None
     _mark_validated(decrypted.id, now_mono)
+    # The tenant the check ran in: a refresh reads the row again, and
+    # another tab may have switched its tenant in the meantime.
+    _tenant_admins[decrypted.id] = (refreshed.tenant_id, is_menu_admin(operator))
+    _platform_admin_roles[decrypted.id] = (
+        refreshed.tenant_id,
+        _token_digest(refreshed.access_token),
+        operator.role_from_platform_admin,
+    )
     if keep_client:
         _client_blocks[decrypted.id] = build_client_block(operator)
     return refreshed

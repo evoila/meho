@@ -6,7 +6,7 @@ directory. Passwords stay in the directory.
 
 **Before you start:**
 
-- The realm is set up and the five MEHO groups exist. See
+- The realm is set up and the MEHO role groups exist. See
   [Company login](index.md).
 - You can log in to the Keycloak admin console as the console admin
   (a user of realm `master`, default name `console-admin`; name and
@@ -40,8 +40,7 @@ directory. Passwords stay in the directory.
 You need one directory group per MEHO role. Pick one of two ways:
 
 - **A. Same names (simplest).** Make groups named exactly like the MEHO
-  groups: `MEHO-Readers`, `MEHO-Operators`, `MEHO-SA-Operators`,
-  `MEHO-Admins`, `MEHO-Approvers`. Keycloak links each one to the MEHO
+  groups: `MEHO-Readers`, `MEHO-Operators`, `MEHO-Admins`. Keycloak links each one to the MEHO
   group of the same name.
 - **B. Your own names.** Use groups you already have or name by your
   rules, for example `SG-MEHO-Ops`. Keycloak puts each one under its
@@ -126,7 +125,7 @@ Paste the filter as one line, exactly as it is here. No spaces and no
 line breaks.
 
 ```text
-(|(cn=MEHO-Readers)(cn=MEHO-Operators)(cn=MEHO-SA-Operators)(cn=MEHO-Admins)(cn=MEHO-Approvers))
+(|(cn=MEHO-Readers)(cn=MEHO-Operators)(cn=MEHO-Admins))
 ```
 
 **B. Your own names:** one mapper per MEHO group, each bringing in
@@ -136,16 +135,14 @@ exactly one directory group under its MEHO group.
 |---|---|---|
 | `meho-readers` | `(cn=SG-MEHO-Read)` | `/MEHO-Readers` |
 | `meho-operators` | `(cn=SG-MEHO-Ops)` | `/MEHO-Operators` |
-| `meho-sa-operators` | `(cn=SG-MEHO-SAOps)` | `/MEHO-SA-Operators` |
 | `meho-admins` | `(cn=SG-MEHO-Admin)` | `/MEHO-Admins` |
-| `meho-approvers` | `(cn=SG-MEHO-Approve)` | `/MEHO-Approvers` |
 
 Save, then click **Sync LDAP groups to Keycloak** on each mapper.
 
 What you see after the sync, in **Groups**:
 
 - **A:** each `MEHO-*` group once, at the top level, still with its
-  attributes. The sync reports the five as *updated*, not *imported*.
+  attributes. The sync reports the three as *updated*, not *imported*.
 - **B:** each directory group as the only child of its MEHO group, for
   example `MEHO-Operators` → `SG-MEHO-Ops`. Nothing new at the top level.
 
@@ -172,8 +169,8 @@ groups out of Keycloak.
     `SG-MEHO-Ops`), not the MEHO names. Set the backplane setting
     `JWT_ROLE_GROUPS` to the five MEHO names **and** your five names.
     Upper and lower case do not count. Also set
-    `JWT_SELF_APPROVER_GROUP` to your SA-Operators group, so its
-    members may approve their own changes.
+    `JWT_SELF_APPROVER_GROUP` to your SA-Operators group. MEHO reads
+    its members as Operators: they do not approve their own changes.
     Without it, a person in two of your groups gets one of the two
     roles, and you cannot tell which.
 
@@ -222,7 +219,18 @@ code with an authenticator app (for example Microsoft Authenticator or
 FreeOTP). After that, every login asks for the code.
 
 The same flow runs for `meho login`, the web UI and Claude (MCP): all
-three log in through the browser.
+three log in through a browser. For `meho login`:
+
+1. The CLI prints an address and a short code.
+2. Open the address on any device with a browser.
+3. Enter the short code from the CLI. This is not the authenticator
+   code.
+4. Log in with the directory account. Then enter the code from the
+   authenticator app.
+
+No browser opens on the machine where the CLI runs, and the browser
+does not send you back to the CLI. The CLI waits and sees the login by
+itself.
 
 ## Lab test
 

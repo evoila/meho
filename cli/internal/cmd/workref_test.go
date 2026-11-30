@@ -100,7 +100,6 @@ func TestWorkRefHeaderOnControlPlaneVerbs(t *testing.T) {
 		{"connector edit-op", []string{"connector", "edit-op", "vault-1.15", "GET:/v1/sys/health", "--safety", "caution"}, "PATCH /api/v1/connectors/vault-1.15/operations/GET:/v1/sys/health"},
 		{"connector enable", []string{"connector", "enable", "vault-1.15", "--confirm"}, "POST /api/v1/connectors/vault-1.15/enable"},
 		{"connector disable", []string{"connector", "disable", "vault-1.15", "--confirm"}, "POST /api/v1/connectors/vault-1.15/disable"},
-		{"connector enable-reads", []string{"connector", "enable-reads", "vault-1.15", "--confirm"}, "POST /api/v1/connectors/vault-1.15/enable-reads"},
 		{"event-source list", []string{"event-source", "list"}, "GET /api/v1/event-sources"},
 		{"status --watch", []string{"status", "--watch"}, "GET /api/v1/feed"},
 	}
@@ -199,8 +198,7 @@ func TestWorkRefMalformedRejectedBeforeAnyRequest(t *testing.T) {
 		{"blank flag", []string{"--work-ref", "   "}, "", flagErr},
 		{"flag with a line break", []string{"--work-ref", "OPS-123\nX-Other: 1"}, "", flagErr},
 		{"env with a line break", nil, "OPS-123\nX-Other: 1", envErr},
-		{"env with a trailing line break", nil, "OPS-123\n", envErr},
-		{"env with a trailing carriage return", nil, "OPS-123\r\n", envErr},
+		{"env with a carriage return inside", nil, "OPS-123\r\nX-Other: 1", envErr},
 		{"blank env", nil, "   ", envErr},
 	}
 	for _, tc := range cases {

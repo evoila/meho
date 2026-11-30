@@ -40,12 +40,14 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.broadcast.events import classify_op, redact_payload
 from meho_backplane.connectors.keycloak import KeycloakConnector
 from meho_backplane.connectors.keycloak.ops_write import WRITE_OPS
+from meho_backplane.connectors.keycloak.redaction import REDACTED, redact_trace_fields
 from meho_backplane.connectors.keycloak.session import (
     KeycloakAdminCredentials,
     KeycloakClientCredentials,
     KeycloakTargetLike,
 )
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations.dispatcher import set_default_reducer
@@ -343,6 +345,10 @@ async def test_protocol_mapper_create_resolves_clientid(
     with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
         _mount_token(mock)
         mock.get("/admin/realms/example/clients").respond(200, json=[_EXISTING_CLIENT])
+        mock.get(f"/admin/realms/example/clients/{_CLIENT_UUID}").respond(
+            200, json=_EXISTING_CLIENT
+        )
+        mock.get("/admin/realms/example").respond(200, json={"realm": "example"})
         post_route = mock.post(
             f"/admin/realms/example/clients/{_CLIENT_UUID}/protocol-mappers/models"
         ).respond(201, headers=_location(f"/admin/realms/example/clients/{_CLIENT_UUID}"))
@@ -372,6 +378,7 @@ async def test_role_mapping_assign_resolves_username_and_role(
     with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
         _mount_token(mock)
         mock.get("/admin/realms/example/users").respond(200, json=[_EXISTING_USER])
+        mock.get(f"/admin/realms/example/users/{_USER_UUID}").respond(200, json=_EXISTING_USER)
         mock.get("/admin/realms/example/roles/tenant_admin").respond(200, json=_REALM_ROLE)
         post_route = mock.post(
             f"/admin/realms/example/users/{_USER_UUID}/role-mappings/realm"
@@ -482,6 +489,7 @@ async def test_user_reset_password_resolves_username_and_no_leak(
     with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
         _mount_token(mock)
         mock.get("/admin/realms/example/users").respond(200, json=[_EXISTING_USER])
+        mock.get(f"/admin/realms/example/users/{_USER_UUID}").respond(200, json=_EXISTING_USER)
         put_route = mock.put(f"/admin/realms/example/users/{_USER_UUID}/reset-password").respond(
             204
         )
@@ -541,14 +549,154 @@ async def test_write_ops_visible_to_search_operations(
     keycloak_write_e2e: KeycloakConnector,
 ) -> None:
     """All nine write ops are discoverable via search_operations."""
-    result = await search_operations(
-        _OPERATOR,
-        {
-            "connector_id": _CONNECTOR_ID,
-            "query": "keycloak create update realm client user role group member attributes",
-            "limit": 50,
-        },
-    )
-    surfaced = {hit["op_id"] for hit in result["hits"]}
+    # search_operations caps a page at 50 hits and Keycloak has more ops than
+    # that, so one query cannot show them all. Search the whole connector, then
+    # search the account write group, which holds the ops the first page misses.
+    surfaced: set[str] = set()
+    for group in (None, "account_write"):
+        result = await search_operations(
+            _OPERATOR,
+            {
+                "connector_id": _CONNECTOR_ID,
+                "query": "keycloak create update realm client user role group member attributes",
+                "group": group,
+                "limit": 50,
+            },
+        )
+        surfaced |= {hit["op_id"] for hit in result["hits"]}
     missing = set(EXPECTED_WRITE_OP_IDS) - surfaced
     assert not missing, f"search_operations did not surface: {missing}"
+
+
+# ---------------------------------------------------------------------------
+# A number under a secret name on the realm card of a waiting call
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "representation",
+    [
+        {"realm": "example", "attributes": {"token_1": 4711}},
+        {"realm": "example", "password": 4711},
+    ],
+    ids=["attributes_token_1", "password"],
+)
+async def test_realm_create_card_hides_a_number_under_a_secret_name(
+    keycloak_write_e2e: KeycloakConnector, representation: dict[str, Any]
+) -> None:
+    """The realm card shows the mark, and 4711 is in no column of the row."""
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        resolved_target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        _mount_token(mock)
+        result = await dispatch(
+            operator=_OPERATOR,
+            connector_id=_CONNECTOR_ID,
+            op_id="keycloak.realm.create",
+            target=resolved_target,
+            params={"representation": representation},
+        )
+    assert result.status == "awaiting_approval", result.error
+    async with sessionmaker() as session:
+        row = await session.get(ApprovalRequest, uuid.UUID(result.extras["approval_request_id"]))
+    assert row is not None
+    assert row.params is None
+    assert isinstance(row.proposed_effect, dict)
+    assert REDACTED in repr(row.proposed_effect["preview"])
+    columns = ApprovalRequest.__table__.columns
+    assert "4711" not in "\n".join(f"{c.name}={getattr(row, c.name)!r}" for c in columns)
+
+
+# ---------------------------------------------------------------------------
+# An SNMP community and true/false on the realm card and in the trace
+# ---------------------------------------------------------------------------
+
+_COMMUNITY_TEXT = "sample-community-5c81e2"
+_COMMUNITY_NUMBER = 86753094711
+
+
+async def _park_realm_create(representation: dict[str, Any]) -> ApprovalRequest:
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        resolved_target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        _mount_token(mock)
+        result = await dispatch(
+            operator=_OPERATOR,
+            connector_id=_CONNECTOR_ID,
+            op_id="keycloak.realm.create",
+            target=resolved_target,
+            params={"representation": representation},
+        )
+    assert result.status == "awaiting_approval", result.error
+    async with sessionmaker() as session:
+        row = await session.get(ApprovalRequest, uuid.UUID(result.extras["approval_request_id"]))
+    assert row is not None
+    return row
+
+
+def _row_text(row: ApprovalRequest) -> str:
+    """Every column of the stored row, as one text."""
+    return "\n".join(
+        f"{c.name}={getattr(row, c.name)!r}" for c in ApprovalRequest.__table__.columns
+    )
+
+
+def _snmp_realm(community: Any) -> dict[str, Any]:
+    return {"realm": "example", "attributes": {"snmp_version": "v2c", "community": community}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("community", [_COMMUNITY_TEXT, _COMMUNITY_NUMBER], ids=["text", "number"])
+async def test_realm_create_card_hides_an_snmp_community(
+    keycloak_write_e2e: KeycloakConnector, community: Any
+) -> None:
+    """The card shows the mark, and the community is in no column of the row."""
+    row = await _park_realm_create(_snmp_realm(community))
+
+    assert row.params is None
+    assert isinstance(row.proposed_effect, dict)
+    assert REDACTED in repr(row.proposed_effect["preview"])
+    assert str(community) not in _row_text(row)
+
+
+@pytest.mark.parametrize("community", [_COMMUNITY_TEXT, _COMMUNITY_NUMBER], ids=["text", "number"])
+def test_trace_hides_an_snmp_community(community: Any) -> None:
+    traced = redact_trace_fields(_snmp_realm(community))
+
+    assert traced["attributes"] == {"snmp_version": "v2c", "community": REDACTED}
+
+
+@pytest.mark.asyncio
+async def test_a_community_outside_an_snmp_place_stays_readable(
+    keycloak_write_e2e: KeycloakConnector,
+) -> None:
+    representation = {"realm": "example", "attributes": {"community": "garden-club"}}
+
+    row = await _park_realm_create(representation)
+
+    assert isinstance(row.proposed_effect, dict)
+    assert "garden-club" in repr(row.proposed_effect["preview"])
+    assert redact_trace_fields(representation) == representation
+
+
+@pytest.mark.asyncio
+async def test_true_and_false_stay_on_the_realm_card_and_in_the_trace(
+    keycloak_write_e2e: KeycloakConnector,
+) -> None:
+    representation = {
+        "realm": "example",
+        "revokeRefreshToken": True,
+        "attributes": {"bind_secret_id": True},
+        "identityProviders": [{"alias": "idp", "storeToken": False}],
+    }
+
+    row = await _park_realm_create(representation)
+
+    assert row.params == {"representation": representation}
+    assert row.execution_handle is None
+    assert isinstance(row.proposed_effect, dict)
+    assert REDACTED not in repr(row.proposed_effect["preview"])
+    assert redact_trace_fields(representation) == representation

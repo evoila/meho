@@ -12,9 +12,8 @@ separate from the agent-surface meta-tools
 * ``meho_connector_edit_group`` — edit one group. **tenant_admin**.
 * ``meho_connector_edit_op`` — edit one op override. **tenant_admin**.
 * ``meho_connector_enable`` — flip the connector to enabled. **tenant_admin**.
-* ``meho_connector_enable_reads`` — bulk-enable every read-class
-  (GET/HEAD) ingested op; writes stay default-deny (G0.25-T7 #1749).
-  **tenant_admin**.
+* ``meho_connector_enable_reads`` — refused on every call: it switches
+  nothing on and writes one refused audit row. **tenant_admin**.
 * ``meho_connector_disable`` — flip the connector to disabled. **tenant_admin**.
 * ``meho_connector_delete`` — delete the connector's rows + auto-shim
   registration (G0.25-T2 #1700). **tenant_admin**.
@@ -110,6 +109,7 @@ from meho_backplane.connectors.resolver import (
     resolve_connector,
 )
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.mcp.profiles import profile_admits_connector, profile_connectors
 from meho_backplane.mcp.registry import (
     READ_ONLY,
     ToolDefinition,
@@ -117,12 +117,23 @@ from meho_backplane.mcp.registry import (
     register_mcp_tool,
 )
 from meho_backplane.mcp.server import McpInvalidParamsError
+from meho_backplane.mcp.short_texts import with_short_text
 from meho_backplane.mcp.tools._connector_classification import (
     CLASSIFICATION_PROPERTIES,
     CLASSIFICATION_TEXT,
     classification_for_settings,
     drop_classification_fields,
     request_from_tool,
+)
+from meho_backplane.mcp.tools._connector_policy_edit import request_policy_edit_from_tool
+from meho_backplane.mcp.tools._connector_product_filter import (
+    LISTED_PRODUCTS_KEY,
+    PRODUCT_FILTER_KEY,
+    connector_list_product_aliases,
+    filter_by_product,
+    keep_allowed_product_filter,
+    listed_products,
+    reduce_product_filter,
 )
 from meho_backplane.mcp.tools._connector_shared import (
     _CONNECTOR_ID_DESCRIPTION,
@@ -140,6 +151,7 @@ from meho_backplane.mcp.tools._connector_shared import (
     raise_invalid_params_for_edit_value_error,
     raise_invalid_params_for_legacy_tenant_copy,
 )
+from meho_backplane.mcp.tools._short_tool_texts import CONNECTOR_LIST_SHORT
 from meho_backplane.operations._catalog_guard import catalog_refuses_target
 from meho_backplane.operations.ingest import (
     AmbiguousConnectorScopeError,
@@ -152,6 +164,7 @@ from meho_backplane.operations.ingest import (
     ReviewService,
     list_ingested_connectors,
 )
+from meho_backplane.operations.ingest.exceptions import ReadsByVerbRetiredError
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.targets.resolver import (
     AmbiguousTargetError,
@@ -161,6 +174,7 @@ from meho_backplane.targets.resolver import (
 
 __all__ = [
     "CONNECTOR_LIST_NAME",
+    "keep_connector_rows",
     "list_connector_rows",
     "reduce_connector_list",
 ]
@@ -246,7 +260,11 @@ async def list_connector_rows(
     helper the REST route at ``GET /api/v1/connectors`` uses. ``status``
     has already been checked against the tool's JSON Schema. ``product``
     keeps only rows with exactly that product; empty text means no
-    filter. ``detail`` picks short rows (the default) or full rows.
+    filter. With the switch ``CONNECTOR_LIST_PRODUCT_ALIASES`` on, the
+    filter also matches other product names and adds a ``product_filter``
+    block (:func:`filter_by_product`) and the products of all listed rows
+    (``LISTED_PRODUCTS_KEY``, dropped by :func:`reduce_connector_list`).
+    ``detail`` picks short rows (the default) or full rows.
     ``target`` (a target name or alias) keeps only the rows that fit that
     target and adds a ``target_fit`` summary
     (:func:`connectors_for_target`); it never chooses a connector.
@@ -259,17 +277,22 @@ async def list_connector_rows(
     product = (arguments.get("product") or "").strip()
     detail = arguments.get("detail", "short")
     target_name = (arguments.get("target") or "").strip()
-    connectors = [
-        item
-        for item in await list_ingested_connectors(operator=operator, status=status)
-        if not product or item.product == product
-    ]
+    listed = await list_ingested_connectors(operator=operator, status=status)
+    extra: dict[str, Any] = {}
+    if product and connector_list_product_aliases():
+        connectors, extra[PRODUCT_FILTER_KEY] = filter_by_product(
+            listed, product, operator.tenant_id
+        )
+        extra[LISTED_PRODUCTS_KEY] = listed_products(listed)
+    else:
+        connectors = [item for item in listed if not product or item.product == product]
     if not target_name:
-        return {"connectors": [_connector_row(item, detail) for item in connectors]}
+        return {"connectors": [_connector_row(item, detail) for item in connectors], **extra}
     target = await _load_target(operator, target_name)
     target_fit, fitting = connectors_for_target(target, connectors)
     return {
         "connectors": [_connector_row(item, detail) for item in fitting],
+        **extra,
         "target_fit": target_fit,
     }
 
@@ -444,28 +467,94 @@ async def _load_target(operator: Operator, name: str) -> Any:
                 ) from exc
 
 
+def keep_connector_rows(
+    result: dict[str, Any],
+    allowed_connectors: frozenset[str],
+    *,
+    no_connector_hint: str,
+) -> dict[str, Any]:
+    """Return a :func:`list_connector_rows` *result* with only the allowed rows.
+
+    Shared by the hosted agents' connector allow-list (#4233) and the MCP
+    tool profiles with a connector list (#6099). A ``product_filter`` block
+    keeps only the products of the allowed rows
+    (:func:`keep_allowed_product_filter`). When a ``target_fit`` summary had
+    rows and none of them is allowed, the summary says ``no_connector`` with
+    *no_connector_hint*.
+    """
+    rows = result.get("connectors", [])
+    kept = [row for row in rows if row.get("connector_id") in allowed_connectors]
+    narrowed = {**result, "connectors": kept}
+    product_filter = result.get(PRODUCT_FILTER_KEY)
+    if product_filter is not None:
+        narrowed[PRODUCT_FILTER_KEY] = keep_allowed_product_filter(
+            product_filter, kept, result.get(LISTED_PRODUCTS_KEY, {}), allowed_connectors
+        )
+    target_fit = result.get("target_fit")
+    if target_fit is not None and rows and not kept:
+        narrowed["target_fit"] = {
+            **target_fit,
+            "result": "no_connector",
+            "hint": no_connector_hint,
+        }
+    return narrowed
+
+
+#: The ``target_fit`` hint when connectors fit the target but the session's
+#: profile allows none of them (#6099).
+_NO_PROFILE_CONNECTOR_HINT: Final[str] = (
+    "Connectors in MEHO fit the target, but your tool profile allows none of them. "
+    "Connect with a profile that has one of them."
+)
+
+
+def _keep_profile_connectors(operator: Operator, result: dict[str, Any]) -> dict[str, Any]:
+    """Keep only the rows of the session's profile; no profile keeps all (#6099)."""
+    profile = operator.mcp_tool_profile
+    if profile_connectors(profile) is None:
+        return result
+    listed = {row.get("connector_id") for row in result.get("connectors", [])}
+    listed |= set(result.get(LISTED_PRODUCTS_KEY, {}))
+    allowed = frozenset(
+        connector_id
+        for connector_id in listed
+        if isinstance(connector_id, str) and profile_admits_connector(profile, connector_id)
+    )
+    return keep_connector_rows(result, allowed, no_connector_hint=_NO_PROFILE_CONNECTOR_HINT)
+
+
+#: Blocks of the answer that are not rows: they stay next to a handle.
+_SUMMARY_KEYS: Final[tuple[str, ...]] = (PRODUCT_FILTER_KEY, "target_fit")
+
+
 async def reduce_connector_list(operator: Operator, result: dict[str, Any]) -> dict[str, Any]:
     """Return *result* unchanged, or a JSONFlux summary + ``handle`` above the threshold.
 
     Same pattern as ``list_targets``: the spill is keyed to the caller's
     tenant and subject, which is the key ``result_query`` reads back with.
-    A ``target_fit`` summary is not part of the rows: it stays next to the
-    handle.
+    A ``target_fit`` or ``product_filter`` summary is not part of the rows:
+    it stays next to the handle. A long list in ``product_filter`` gets its
+    own handle (:func:`reduce_product_filter`).
     """
-    rows = {key: value for key, value in result.items() if key != "target_fit"}
+    result = {key: value for key, value in result.items() if key != LISTED_PRODUCTS_KEY}
+    context: dict[str, Any] = {
+        "op_id": CONNECTOR_LIST_NAME,
+        "tenant_id": str(operator.tenant_id),
+        "operator_sub": operator.sub,
+    }
+    if PRODUCT_FILTER_KEY in result:
+        result[PRODUCT_FILTER_KEY] = await reduce_product_filter(
+            _CONNECTOR_LIST_REDUCER, result[PRODUCT_FILTER_KEY], context
+        )
+    rows = {key: value for key, value in result.items() if key not in _SUMMARY_KEYS}
     summary, handle = await _CONNECTOR_LIST_REDUCER.reduce(
         rows,
         None,
-        {
-            "op_id": CONNECTOR_LIST_NAME,
-            "tenant_id": str(operator.tenant_id),
-            "operator_sub": operator.sub,
-            "pagination_hint": _CONNECTOR_LIST_PAGINATION_HINT,
-        },
+        {**context, "pagination_hint": _CONNECTOR_LIST_PAGINATION_HINT},
     )
     if handle is None:
         return result
-    kept = {"target_fit": result["target_fit"]} if "target_fit" in result else {}
+    kept = {key: result[key] for key in _SUMMARY_KEYS if key in result}
     return {**summary, **kept, "handle": handle.model_dump(mode="json")}
 
 
@@ -473,8 +562,13 @@ async def _list_handler(
     operator: Operator,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
-    """List the connectors; a long list comes back as a handle (#4121)."""
-    return await reduce_connector_list(operator, await list_connector_rows(operator, arguments))
+    """List the connectors; a long list comes back as a handle (#4121).
+
+    A session whose tool profile has a connector list sees only those
+    connectors (#6099). The filter runs first, so a handle holds only them.
+    """
+    rows = _keep_profile_connectors(operator, await list_connector_rows(operator, arguments))
+    return await reduce_connector_list(operator, rows)
 
 
 async def _review_handler(
@@ -603,6 +697,11 @@ async def _edit_op_handler(
     on the clean path; never blocks the write (``ok`` stays
     ``True``). Surfacing it here keeps MCP↔REST parity, the same
     discipline the ingest error envelopes follow (#1534 / #1610).
+
+    With ``CUSTOM_POLICY`` on, a call that sets ``safety_level`` or
+    ``requires_approval`` waits for an admin's click in the web console
+    (:func:`~meho_backplane.mcp.tools._connector_policy_edit.request_policy_edit_from_tool`);
+    it still refuses a looser edit before anything waits.
     """
     connector_id: str = arguments["connector_id"]
     op_id: str = arguments["op_id"]
@@ -615,6 +714,9 @@ async def _edit_op_handler(
     )
     if requested is not None:
         return requested
+    waiting = await request_policy_edit_from_tool(operator, arguments, _EDIT_OP_FIELDS)
+    if waiting is not None:
+        return waiting
     tenant_id = _coerce_tenant_id(arguments.get("tenant_id"))
     patch: dict[str, Any] = {key: arguments[key] for key in _EDIT_OP_FIELDS if key in arguments}
     service = ReviewService(operator)
@@ -684,53 +786,21 @@ async def _enable_reads_handler(
     operator: Operator,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
-    """Bulk-enable every read-class (GET/HEAD) ingested op (G0.25-T7 #1749).
+    """Refuse "switch on all reads by verb" (-32602 ``reads_by_verb_retired``).
 
-    Delegates to :meth:`ReviewService.enable_reads` — the same service
-    path ``POST /api/v1/connectors/{connector_id}/enable-reads`` drives.
-    ``ops_enabled`` echoes the count of ops flipped (``0`` on the
-    idempotent re-run). The ``tenant_id`` argument follows the #1699
-    contract this module's mutators share: omitted / null → the
-    built-in / global scope; an explicit UUID → that tenant's curated
-    rows. Mutating a built-in row (whether addressed by null or reached
-    via the tenant-preferring fall-back) additionally requires
-    platform_admin — a tenant_admin without it is refused with a
-    structured -32602 builtin_connector_write_forbidden (#3616 parity).
+    Delegates to :meth:`ReviewService.enable_reads`, the same refusal
+    ``POST /api/v1/connectors/{connector_id}/enable-reads`` gives. It writes
+    one refused audit row and switches nothing on. ``tenant_id`` and
+    ``prefer`` are accepted and not used.
     """
     connector_id: str = arguments["connector_id"]
-    tenant_id = _coerce_tenant_id(arguments.get("tenant_id"))
-    prefer = _coerce_prefer(arguments.get("prefer"))
-    service = ReviewService(operator)
     try:
-        ops_enabled = await service.enable_reads(
-            connector_id,
-            tenant_id=tenant_id,
-            prefer=prefer,
-        )
-    except BuiltinConnectorWriteForbiddenError as exc:
-        # Built-in row + tenant_admin without platform_admin → -32602
-        # builtin_connector_write_forbidden (#3616 parity), not the
-        # dispatcher's bare -32603 class-name leak.
-        raise_invalid_params_for_builtin_write_forbidden(exc)
-    except AmbiguousConnectorScopeError as exc:
-        # Same ambiguous-scope mapping as _review_handler: structured
-        # -32602 with the candidate scopes instead of a bare -32603
-        # (#1801 / this is #1910). enable_reads shares the resolver with
-        # the review read path, so it can raise the same error.
-        raise_invalid_params_for_ambiguous_scope(exc)
-    except LegacyTenantConnectorCopyError as exc:
-        # #4889: an old tenant copy under a former product name maps to a
-        # structured -32602 (REST: 409) that names the copy and the way out.
-        raise_invalid_params_for_legacy_tenant_copy(exc)
-    except ConnectorNotFoundError as exc:
-        # Unknown / cross-tenant label → -32602 connector_not_found
-        # (#2481), not the dispatcher's bare -32603 class-name leak.
-        raise_invalid_params_for_connector_not_found(exc)
-    return {
-        "connector_id": connector_id,
-        "ops_enabled": ops_enabled,
-        "ok": True,
-    }
+        await ReviewService(operator).enable_reads(connector_id)
+    except ReadsByVerbRetiredError as exc:
+        raise McpInvalidParamsError(
+            f"meho_connector_enable_reads: reads_by_verb_retired: {exc}",
+            data={"error_code": "reads_by_verb_retired", "connector_id": connector_id},
+        ) from exc
 
 
 async def _disable_handler(
@@ -889,6 +959,7 @@ register_mcp_tool(
         },
         required_role=TenantRole.OPERATOR,
         op_class=_OP_CLASS_READ,
+        for_settings=with_short_text(CONNECTOR_LIST_SHORT),
     ),
     handler=_list_handler,
 )
@@ -1092,32 +1163,9 @@ register_mcp_tool(
         surface=ToolSurface.OPERATOR,
         feature="typed_connector_reads",
         description=(
-            "Bulk-enable every read-class operation of a connector in "
-            "one pass (tenant_admin only). Flips is_enabled=true on "
-            "every ingested op whose HTTP method is GET or HEAD, "
-            "leaving every write-shaped verb (POST / PUT / PATCH / "
-            "DELETE) and every typed/composite op default-deny. Use to "
-            "stand up broad governed READ coverage on a large ingested "
-            "surface (e.g. a 3000-endpoint vCenter spec) without "
-            "editing each op individually — writes stay behind per-op "
-            "review / composite curation by design (the governance "
-            "boundary). Returns ops_enabled, the count flipped. "
-            "Idempotent: re-running once the reads are enabled flips "
-            "nothing and writes no audit row (ops_enabled=0). Pair with "
-            "meho_connector_review to inspect the surface first. Reach "
-            "for meho_connector_enable instead when you want the full "
-            "per-group state transition — this verb does NOT move any "
-            "group's review_status, so a connector can stay staged at "
-            "the group level while its reads become dispatchable. "
-            "Writes one meho_connector_enable_reads audit row when at "
-            "least one op flips. Omit tenant_id (or pass null) for "
-            "built-in / global connectors; pass the operator's own "
-            "tenant UUID for tenant-curated rows. When a connector_id "
-            "maps to BOTH a tenant-curated row and a built-in row the "
-            "call fails with a structured ambiguous-scope error listing "
-            "the candidates; pass prefer='tenant' or prefer='builtin' to "
-            "apply to one directly (the built-in scope stays "
-            "tenant_admin-gated)."
+            "Refused on every call: MEHO no longer switches on reads by the "
+            "HTTP verb. Do not use this tool to switch on operations: each "
+            "call only writes one refused audit row and switches nothing on."
         ),
         inputSchema={
             "type": "object",

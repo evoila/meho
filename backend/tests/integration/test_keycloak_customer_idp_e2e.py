@@ -54,6 +54,7 @@ from meho_backplane.core.keycloak import (
     HttpAdmin,
     finish_realm,
 )
+from tests._container_ready import run_docker_step, start_test_container
 from tests.integration.conftest import DOCKER_AVAILABLE, SKIP_REASON
 from tests.integration.test_core_bootstrap_keycloak import _FakeStore, _plan
 from tests.integration.test_core_keycloak_realm_import import _subchart_image, _wait_for_realm
@@ -83,9 +84,7 @@ _CUSTOMER_HOST = "customer-idp"
 _GROUP_MAP = {
     "meho-readers": "MEHO-Readers",
     "meho-operators": "MEHO-Operators",
-    "meho-sa-operators": "MEHO-SA-Operators",
     "meho-admins": "MEHO-Admins",
-    "meho-approvers": "MEHO-Approvers",
 }
 _CUSTOMER_GROUP = {meho: customer for customer, meho in _GROUP_MAP.items()}
 
@@ -440,8 +439,13 @@ def network() -> Iterator[Network]:
         pytest.skip(SKIP_REASON)
     from testcontainers.core.network import Network
 
-    with Network() as net:
+    net = run_docker_step(
+        lambda: Network().create(), what="test network", failed="network create failed"
+    )
+    try:
         yield net
+    finally:
+        net.remove()
 
 
 @pytest.fixture(scope="module")
@@ -470,32 +474,39 @@ def site(network: Network) -> Iterator[_OurSite]:
         "MEHO_REALM_CHECK_RUNNER_CLIENT_SECRET": secrets.token_hex(16),
     }
     image = os.environ.get("MEHO_TEST_CORE_KEYCLOAK_IMAGE") or _subchart_image()
-    container = (
-        DockerContainer(image)
-        .with_command("start-dev --import-realm")
-        .with_network(network)
-        .with_env("KC_HTTP_RELATIVE_PATH", "/auth")
-        .with_env("KC_BOOTSTRAP_ADMIN_CLIENT_ID", env[BOOTSTRAP_ID_ENV])
-        .with_env("KC_BOOTSTRAP_ADMIN_CLIENT_SECRET", env[BOOTSTRAP_SECRET_ENV])
-        .with_env("KC_BOOTSTRAP_ADMIN_USERNAME", "kcadmin")
-        .with_env("KC_BOOTSTRAP_ADMIN_PASSWORD", master_admin_password)
-        .with_env("MEHO_REALM_PUBLIC_URL", _PUBLIC_URL)
-        .with_env("MEHO_REALM_TENANT_ID", _TENANT_ID)
-        .with_env("MEHO_REALM_TENANT_NAME", "main")
-        .with_env("MEHO_REALM_ADMIN_CLIENT_SECRET", env[ADMIN_SECRET_ENV])
-        .with_env("MEHO_REALM_WEB_CLIENT_SECRET", env["MEHO_REALM_WEB_CLIENT_SECRET"])
-        .with_env(
-            "MEHO_REALM_CHECK_RUNNER_CLIENT_SECRET", env["MEHO_REALM_CHECK_RUNNER_CLIENT_SECRET"]
+
+    def make() -> DockerContainer:
+        return (
+            DockerContainer(image)
+            .with_command("start-dev --import-realm")
+            .with_network(network)
+            .with_env("KC_HTTP_RELATIVE_PATH", "/auth")
+            .with_env("KC_BOOTSTRAP_ADMIN_CLIENT_ID", env[BOOTSTRAP_ID_ENV])
+            .with_env("KC_BOOTSTRAP_ADMIN_CLIENT_SECRET", env[BOOTSTRAP_SECRET_ENV])
+            .with_env("KC_BOOTSTRAP_ADMIN_USERNAME", "kcadmin")
+            .with_env("KC_BOOTSTRAP_ADMIN_PASSWORD", master_admin_password)
+            .with_env("MEHO_REALM_PUBLIC_URL", _PUBLIC_URL)
+            .with_env("MEHO_REALM_TENANT_ID", _TENANT_ID)
+            .with_env("MEHO_REALM_TENANT_NAME", "main")
+            .with_env("MEHO_REALM_ADMIN_CLIENT_SECRET", env[ADMIN_SECRET_ENV])
+            .with_env("MEHO_REALM_WEB_CLIENT_SECRET", env["MEHO_REALM_WEB_CLIENT_SECRET"])
+            .with_env(
+                "MEHO_REALM_CHECK_RUNNER_CLIENT_SECRET",
+                env["MEHO_REALM_CHECK_RUNNER_CLIENT_SECRET"],
+            )
+            .with_volume_mapping(str(Path(_REALM_FILE).parent), "/opt/keycloak/data/import", "ro")
+            .with_exposed_ports(8080)
         )
-        .with_volume_mapping(str(Path(_REALM_FILE).parent), "/opt/keycloak/data/import", "ro")
-        .with_exposed_ports(8080)
+
+    container = start_test_container(
+        make,
+        image=image,
+        what="Keycloak",
+        probe=lambda c: wait_for_log_message(c, "Listening on:", timeout=240),
+        timeout=240,
+        second_timeout=240,
     )
     try:
-        container.start()
-    except Exception as exc:
-        pytest.skip(f"Keycloak container failed to start ({type(exc).__name__}): {exc}")
-    try:
-        wait_for_log_message(container, "Listening on:", timeout=240)
         host = container.get_container_host_ip()
         base_url = f"http://{host}:{container.get_exposed_port(8080)}/auth"
         _wait_for_realm(base_url)
@@ -527,8 +538,6 @@ def site(network: Network) -> Iterator[_OurSite]:
             headers=headers,
             admin_username=first_login["admin_username"],
             admin_password=first_login["admin_password"],
-            approver_username=first_login["approver_username"],
-            approver_password=first_login["approver_password"],
             master_admin_password=master_admin_password,
         )
     finally:
@@ -543,21 +552,27 @@ def customer(site: _OurSite, network: Network) -> Iterator[_Customer]:
 
     admin_password = secrets.token_urlsafe(18)
     image = os.environ.get("MEHO_TEST_CORE_KEYCLOAK_IMAGE") or _subchart_image()
-    container = (
-        DockerContainer(image)
-        .with_command("start-dev")
-        .with_network(network)
-        .with_network_aliases(_CUSTOMER_HOST)
-        .with_env("KC_BOOTSTRAP_ADMIN_USERNAME", "admin")
-        .with_env("KC_BOOTSTRAP_ADMIN_PASSWORD", admin_password)
-        .with_exposed_ports(8080)
+
+    def make() -> DockerContainer:
+        return (
+            DockerContainer(image)
+            .with_command("start-dev")
+            .with_network(network)
+            .with_network_aliases(_CUSTOMER_HOST)
+            .with_env("KC_BOOTSTRAP_ADMIN_USERNAME", "admin")
+            .with_env("KC_BOOTSTRAP_ADMIN_PASSWORD", admin_password)
+            .with_exposed_ports(8080)
+        )
+
+    container = start_test_container(
+        make,
+        image=image,
+        what="customer Keycloak",
+        probe=lambda c: wait_for_log_message(c, "Listening on:", timeout=240),
+        timeout=240,
+        second_timeout=240,
     )
     try:
-        container.start()
-    except Exception as exc:
-        pytest.skip(f"customer Keycloak container failed to start ({type(exc).__name__}): {exc}")
-    try:
-        wait_for_log_message(container, "Listening on:", timeout=240)
         base_url = f"http://{container.get_container_host_ip()}:{container.get_exposed_port(8080)}"
         customer = _Customer(
             base_url=base_url,
@@ -630,7 +645,8 @@ async def test_customer_group_member_gets_the_meho_role_through_the_broker(
     operator = await _verify(site, access_token, monkeypatch)
     assert str(operator.tenant_id) == _TENANT_ID
     assert operator.tenant_role is want_role
-    assert operator.approver is want_approver
+    # MEHO reads MEHO-Approvers as Readers: the claim does not set the flag.
+    assert operator.approver is False
     assert operator.platform_admin is False
 
 

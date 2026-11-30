@@ -41,6 +41,7 @@ Fingerprint reads ``server_version`` / ``pg_is_in_recovery()`` /
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -60,10 +61,12 @@ from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.postgres import queries
 from meho_backplane.connectors.postgres.ops import PG_OPS, PG_WHEN_TO_USE_BY_GROUP
 from meho_backplane.connectors.postgres.query_guard import (
+    ALLOW_SUPERUSER_QUERY_EXTRA,
     assert_no_admin_functions,
     assert_not_superuser,
 )
 from meho_backplane.connectors.postgres.session import (
+    DEFAULT_PORT,
     assert_read_only_sql,
     connect_read_only,
 )
@@ -72,6 +75,7 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
 
 __all__ = ["PostgresConnector"]
 
@@ -121,6 +125,12 @@ def _classify_fingerprint_error(exc: Exception) -> FingerprintFailureReason:
     return "connect_failed"
 
 
+def _check_statement_text(sql: str) -> None:
+    """Run the first-keyword gate, then the admin function deny list."""
+    assert_read_only_sql(sql)
+    assert_no_admin_functions(sql)
+
+
 class PostgresConnector(Connector):
     """Read-only PostgreSQL connector over the wire protocol via ``asyncpg``.
 
@@ -137,6 +147,41 @@ class PostgresConnector(Connector):
     version = "16"
     impl_id = "postgres-wire"
     supported_version_range = ">=15,<19"
+    default_port = DEFAULT_PORT
+    target_fields = (
+        TargetField(
+            key=ALLOW_SUPERUSER_QUERY_EXTRA,
+            label="Allow queries as a superuser login",
+            help=(
+                "MEHO refuses postgres.query when the login is a superuser. "
+                "Turn this on only if you want to allow it."
+            ),
+            required=False,
+            kind="boolean",
+            default=False,
+        ),
+    )
+    credential_ways = (
+        CredentialWay(
+            key="password",
+            label="User name and password",
+            fields=(
+                CredentialField(
+                    name="username",
+                    label="User name",
+                    help=(
+                        "A PostgreSQL role. Leave the target without a secret for a "
+                        "server with trust login."
+                    ),
+                    hidden=False,
+                ),
+                CredentialField(
+                    name="password", label="Password", help="The password of the role."
+                ),
+            ),
+        ),
+    )
+    test_operation = "postgres.databases"
     strict_version_range = True
     priority = 1
 
@@ -237,10 +282,13 @@ class PostgresConnector(Connector):
         (:func:`assert_not_superuser`, unless the target allows it). Then the
         statement runs on the server-enforced read-only session with its
         statement timeout.
+
+        The two text checks run in a worker thread: for a text near the
+        schema's ``maxLength`` they take a noticeable fraction of a second,
+        and the event loop keeps serving other calls meanwhile.
         """
         sql = params["sql"]
-        assert_read_only_sql(sql)
-        assert_no_admin_functions(sql)
+        await asyncio.to_thread(_check_statement_text, sql)
         max_rows = int(params.get("max_rows") or _DEFAULT_MAX_ROWS)
         async with self._connection(target, operator, database=params.get("database")) as conn:
             await assert_not_superuser(conn, target)
@@ -402,6 +450,12 @@ class PostgresConnector(Connector):
                 tags=list(op.tags),
                 safety_level=op.safety_level,
                 requires_approval=op.requires_approval,
+                effect=op.effect,
+                deletes=op.deletes,
+                cannot_be_undone=op.cannot_be_undone,
+                runs_caller_code=op.runs_caller_code,
+                turns_off_safeguard=op.turns_off_safeguard,
+                interrupts_service=op.interrupts_service,
                 llm_instructions=op.llm_instructions,
             )
         _log().info(
@@ -436,6 +490,7 @@ class PostgresConnector(Connector):
             raw_jwt="",
             tenant_id=UUID(int=0),
             tenant_role=TenantRole.OPERATOR,
+            in_code_kind="system",
         )
         connector_id = f"{self.impl_id}-{self.version}"
         return await dispatch(

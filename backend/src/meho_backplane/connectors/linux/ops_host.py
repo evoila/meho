@@ -132,9 +132,15 @@ def validate_unit_name(unit: Any) -> str:
 
 
 def validate_sysctl_key(key: Any) -> str:
-    """Return *key* if it matches the sysctl-key charset, else raise."""
+    """Return *key* if it matches the sysctl-key charset, else raise.
+
+    A key that starts with ``-`` is refused too: ``sysctl`` reads it as an
+    option, not as a parameter name.
+    """
     if not isinstance(key, str) or not _SYSCTL_KEY_RE.fullmatch(key):
         raise ValueError(f"key {key!r} is not a valid sysctl key")
+    if key.startswith("-"):
+        raise ValueError(f"key {key!r} starts with '-', so it is not a sysctl parameter name")
     return key
 
 
@@ -372,6 +378,12 @@ _SERVICE_STATUS_OP = LinuxOp(
             "systemd's ``active`` / ``inactive`` / ``failed`` verdict."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 
@@ -421,6 +433,12 @@ _SYSCTL_READ_OP = LinuxOp(
         "parameter_hints": {"key": "A single sysctl key, dotted or slashed."},
         "output_shape": "``{key, value}``; ``value`` is ``null`` for an unknown key.",
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 
@@ -499,6 +517,12 @@ _DNS_LOOKUP_OP = LinuxOp(
             "servers the host uses. If found is true, the host's DNS works."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 

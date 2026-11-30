@@ -36,8 +36,9 @@ for the credentials also in a remembered browser.
 
 Inside the window one sign-in may approve several requests. A request
 whose operation is ``destructive`` is stricter: its sign-in must not have
-approved anything else. The age check and that rule need the request (its
-risk level) and the audit log, so they live in
+approved anything else, and must not have removed the person's own block.
+The age check and that rule need the request (its risk level) and the
+audit log, so they live in
 :func:`~meho_backplane.operations.approval_queue.approve_request`.
 :func:`check_fresh_approval_sign_in` and
 :func:`check_fresh_web_approval_sign_in` run before the request is read;
@@ -59,8 +60,20 @@ refuses it with the same ``401`` and one more sentence that names
 that the realm does not give the level, else ``required`` (also when the
 check failed); the routes resolve it with
 :func:`~meho_backplane.auth.approval_sign_in_flow.sign_in_level_in_force`.
-The web interface does not use the approval client, so the level is not
-checked there.
+
+The console's approval sign-in (#6282). The console has its own approval
+client
+(:attr:`~meho_backplane.settings.Settings.ui_keycloak_approve_client_id`,
+default ``meho-web-approve``), bound to the same approval sign-in flow.
+The console's normal login does not use it. When the level is required,
+the console sends the person to a sign-in with this client and keeps the
+token of that sign-in on the session row. An approve then needs that
+token
+(:func:`~meho_backplane.auth.web_approval_sign_in.check_web_approval_sign_in`):
+the same person as the session, the console's approval client, credentials asked, recent, and
+the approval level. A normal console session, also a fresh one, never
+carries the level. With ``observe`` or ``off`` the console approves as
+before on the session's own sign-in; ``observe`` records the level it saw.
 
 A refreshed token keeps the time of the first sign-in (RFC 9470 §6.1), so
 renewing a token never makes the window longer. The refusal is ``401``
@@ -90,6 +103,7 @@ __all__ = [
     "LEVEL_MISSING_REMEDIATION",
     "LEVEL_UNCHECKED_REMEDIATION",
     "WEB_FRESH_SIGN_IN_REMEDIATION",
+    "WEB_LEVEL_MISSING_REMEDIATION",
     "ApprovalAuth",
     "TouchBinding",
     "TouchPresence",
@@ -128,6 +142,12 @@ FRESH_SIGN_IN_REMEDIATION: Final[str] = (
 LEVEL_MISSING_REMEDIATION: Final[str] = (
     "Your sign-in did not reach the approval level. "
     "An admin must check approvals.sign_in in /api/v1/health."
+)
+
+#: The same sentence for a console approve: it names the console's approval client (#6282).
+WEB_LEVEL_MISSING_REMEDIATION: Final[str] = (
+    "Your sign-in did not reach the approval level. "
+    "An admin must check approvals.web_sign_in in /api/v1/health."
 )
 
 #: The sentence instead, when the level is required because MEHO's check of the realm failed.
@@ -255,7 +275,11 @@ class ApprovalAuth:
 
 
 def fresh_sign_in_required(
-    *, reason: str, max_age_seconds: int | None = None, extra: str | None = None
+    *,
+    reason: str,
+    max_age_seconds: int | None = None,
+    extra: str | None = None,
+    remediation: str = FRESH_SIGN_IN_REMEDIATION,
 ) -> HTTPException:
     """Build the ``401`` that asks for a fresh sign-in (RFC 9470 §3).
 
@@ -263,11 +287,12 @@ def fresh_sign_in_required(
     builds it. *reason* is the machine-readable prefix of ``detail``.
     *max_age_seconds* is the ``max_age`` of the challenge; it defaults to
     the approval window (``FRESH_SIGN_IN_MAX_AGE_SECONDS``). *extra* is
-    one more sentence at the end of ``detail``.
+    one more sentence at the end of ``detail``. *remediation* is the text
+    after the prefix; it names the command that opens the sign-in.
     """
     if max_age_seconds is None:
         max_age_seconds = get_settings().fresh_sign_in_max_age_seconds
-    detail = f"{reason}: {FRESH_SIGN_IN_REMEDIATION}"
+    detail = f"{reason}: {remediation}"
     if extra:
         detail = f"{detail} {extra}"
     return fresh_sign_in_challenge(detail, max_age_seconds=max_age_seconds)
@@ -347,6 +372,7 @@ def check_fresh_approval_sign_in(
     now: float | None = None,
     level_in_force: str | None = None,
     level_check_failed: bool = False,
+    remediation: str = FRESH_SIGN_IN_REMEDIATION,
 ) -> ApprovalAuth:
     """Return the proof for a token approve, or raise the ``401`` challenge.
 
@@ -370,6 +396,8 @@ def check_fresh_approval_sign_in(
     one missing part, the detail adds :data:`LEVEL_MISSING_REMEDIATION`,
     or :data:`LEVEL_UNCHECKED_REMEDIATION` when *level_check_failed* says
     the level is required only because MEHO's check of the realm failed.
+    *remediation* is the text of the ``401`` after its prefix; the unblock
+    of a person's own login names its own command there.
     """
     mode = level_in_force or settings.approval_sign_in_level
     if mode not in ("off", "observe"):
@@ -398,6 +426,7 @@ def check_fresh_approval_sign_in(
             reason="fresh_sign_in_required",
             max_age_seconds=settings.fresh_sign_in_max_age_seconds,
             extra=_level_remedy(level_check_failed) if other_checks_pass else None,
+            remediation=remediation,
         )
     level_missing = mode == "observe" and not level
     if level_missing:

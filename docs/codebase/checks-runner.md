@@ -20,6 +20,12 @@ evaluation plane:
 Both start and stop together behind `SENSOR_RUNNER_ENABLED`. The
 watchdog deliberately has no enable flag of its own.
 
+The loop runs only Sensors without a `runner_name`. A Sensor with a
+runner name runs at its site: `claim_due_sensors` skips it, and its results
+reach `record_sensor_result` through `POST /api/v1/checks/results`
+(`gateway/runner_checks.py`, switch `RUNNER_CHECKS_ENABLED`). See
+`docs/codebase/satellite-runner.md`.
+
 ## Key types
 
 - `run_one_sensor_tick()` (`checks/runner.py`) — one deterministic tick;
@@ -129,12 +135,11 @@ tick interval)` — each confirming re-check waits its backoff plus up to
 one tick of grid quantization (the same fire-time contract shape #2245
 states for the scheduler's 30 s grid).
 
-**Satellite asymmetry:** the commit gate lives in
-`record_sensor_result`, so satellite-gateway batch-posted results are
-confirmation-counted identically — but the accelerated re-fire is
-runner-local (`next_fire_at` is the central runner's clock; a satellite
-re-checks at its own posting cadence, so remote confirmation is paced
-by that cadence instead of `retry_backoff_seconds`).
+**Remote runners:** results from a remote (satellite) runner do not go
+through `record_sensor_result`. They are stored in `runner_check_results`
+and nothing reads them yet: they do not change a check's state, do not
+count toward confirmation, and do not reach dashboards, mails or the
+investigator. This is not built yet.
 
 ### Safe reads only
 
@@ -171,6 +176,15 @@ non-`safe` operation for approval. See `sensor.md`, step 4 of
   returns; the watchdog then reports the runner as stalled. Each Vault
   read the runner makes also passes the tenant path check for the
   sensor's tenant (`docs/codebase/connectors-vault-tenant-scope.md`).
+
+- `RUNNER_CHECKS_ENABLED` (default `false`) — results of a runner count
+  as check results (`docs/codebase/satellite-runner.md`).
+- `RUNNER_CHECK_RESULTS_RETENTION_DAYS` (default 7, `0` keeps) — while
+  `RUNNER_CHECKS_ENABLED` is on, the evidence prune tick
+  (`checks/evidence_retention.py`) also deletes raw `runner_check_results`
+  rows older than this. It runs while `CHECKS_EVIDENCE_PRUNE_ENABLED` is on,
+  also when `CHECKS_EVIDENCE_RETENTION_DAYS` is `0`. With
+  `RUNNER_CHECKS_ENABLED` off it deletes none.
 
 ## Log lines
 

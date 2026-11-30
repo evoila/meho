@@ -167,8 +167,9 @@ from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.advisory import advisory_lock
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Sensor, SensorStatus
+from meho_backplane.input_refusal import error_text
 from meho_backplane.metrics import note_loop_tick
-from meho_backplane.op_classes import is_safe_write
+from meho_backplane.op_classes import call_always_waits, is_safe_write
 from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 from meho_backplane.operations._secret_values import split_reveal_secret
 from meho_backplane.operations.dispatcher import dispatch
@@ -347,6 +348,7 @@ async def _sensor_operator(snap: _SensorSnapshot) -> Operator:
         # is configured, so a bounded role can scope background dispatch.
         # principal_kind stays USER (see above) so the policy gate is unchanged.
         check_runner_dispatch=True,
+        in_code_kind="system",
     )
 
 
@@ -421,7 +423,9 @@ async def _safe_tier_floor(snap: _SensorSnapshot) -> AssertionOutcome | None:
     closed to ``unknown`` when it is missing or no longer ``safe``. A ``safe`` op
     that its connector marks as a safe write
     (:func:`~meho_backplane.op_classes.is_safe_write`) is also ``unknown``:
-    it needs no approval, but it is a write. A still-safe read returns ``None``
+    it needs no approval, but it is a write. A call that waits for a person
+    on every call (:func:`~meho_backplane.op_classes.call_always_waits`) is
+    ``unknown`` too. A still-safe read returns ``None``
     and dispatches unchanged. ``parse_connector_id`` is
     forgiving (never raises); a descriptor read that errors rides
     :func:`_run_evaluation`'s never-raises contract to ``unknown`` as well.
@@ -445,6 +449,11 @@ async def _safe_tier_floor(snap: _SensorSnapshot) -> AssertionOutcome | None:
         # A ``safe`` write (for example a GitHub ticket write) needs no
         # approval, but it is not a read: never run it on a tick.
         return _unknown_outcome("op_is_write_at_dispatch", safety_level=descriptor.safety_level)
+    if call_always_waits(snap.op_id, snap.params):
+        # A call that waits for a person on every call (a read inside a
+        # guest, for example) never runs on a tick, and never fills the
+        # approval queue with a request per tick.
+        return _unknown_outcome("op_waits_for_person", safety_level=descriptor.safety_level)
     return None
 
 
@@ -538,7 +547,7 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
     except Exception as exc:
         # Never-raises contract: a corrupt persisted spec or an unexpected
         # evaluator failure is an ``unknown`` outcome, not a crashed task.
-        return _unknown_outcome("assertion_evaluation_error", error=str(exc))
+        return _unknown_outcome("assertion_evaluation_error", error=error_text(exc))
 
 
 def _evaluate_result(

@@ -339,6 +339,41 @@ targets:
 # ---------------------------------------------------------------------------
 
 
+def test_build_plan_keeps_the_keys_of_an_exported_entry_as_columns() -> None:
+    """`meho targets export` entries reach the columns, not ``extras`` (#3649)."""
+    entry = {
+        "name": "alpha",
+        "product": _PRODUCT,
+        "host": "a.test",
+        "version": "8.0",
+        "verify_tls": False,
+        "tls_server_name": "a.internal",
+        "secret_field_map": {"username": "user"},
+        "flight_recorder_capture": True,
+        "extras": {},
+    }
+    body = build_plan([entry], set())[0].body
+    assert body.version == "8.0"
+    assert body.verify_tls is False
+    assert body.tls_server_name == "a.internal"
+    assert body.secret_field_map == {"username": "user"}
+    assert body.flight_recorder_capture is True
+    assert body.extras == {}
+
+
+def test_build_plan_update_keeps_an_explicit_empty_extras() -> None:
+    """An update with ``extras: {}`` sends it, so the stored map is cleared.
+
+    The CLI import does the same. Without the key the update leaves extras alone.
+    """
+    with_key = {"name": "alpha", "product": _PRODUCT, "host": "a.test", "extras": {}}
+    without_key = {"name": "alpha", "product": _PRODUCT, "host": "a.test"}
+    plan = build_plan([with_key, without_key], existing={"alpha"})
+    assert [p.action for p in plan] == ["UPDATE", "UPDATE"]
+    assert plan[0].body.model_dump(exclude_unset=True)["extras"] == {}
+    assert "extras" not in plan[1].body.model_dump(exclude_unset=True)
+
+
 def test_build_plan_classifies_create_and_update() -> None:
     """Existing names plan UPDATE; new names plan CREATE; order preserved."""
     entries = [
@@ -441,6 +476,9 @@ def test_import_page_renders_for_tenant_admin() -> None:
     assert 'name="pasted"' in body
     assert 'name="upload"' in body
     assert 'type="file"' in body
+    assert "<title>Bulk import &middot; Targets &middot; MEHO Operator Console</title>" in body
+    assert 'aria-label="Back to targets list"' in body
+    assert "connectors list" not in body
 
 
 def test_import_page_rejects_operator_role_with_403() -> None:
@@ -738,6 +776,35 @@ def test_confirm_schema_invalid_entry_422_writes_nothing() -> None:
     # No partial import: neither the valid first row nor the bad second row landed.
     assert _count_targets(_TENANT_A) == 0
     assert _load_target(_TENANT_A, "valid-first") is None
+
+
+def test_confirm_keycloak_entry_with_a_realm_that_is_not_plain_writes_nothing() -> None:
+    """The console import uses the same realm name check; Keycloak sees no call."""
+    register_connector_v2(product="keycloak", version="1.0", impl_id="keycloak", cls=_FakeConnector)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    yaml_text = (
+        "targets:\n"
+        "  - name: kc-import\n"
+        "    product: keycloak\n"
+        "    host: kc.example.test\n"
+        "    managed_realm: ../master\n"
+    )
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    keycloak = mock.route(host="kc.example.test").respond(200)
+    try:
+        response = client.post(
+            "/ui/connectors/import/confirm",
+            headers=_form_headers(csrf),
+            data={"pasted": yaml_text},
+        )
+    finally:
+        mock.stop()
+    assert response.status_code == 422, response.text
+    assert "managed_realm" in response.text
+    assert _count_targets(_TENANT_A) == 0
+    assert not keycloak.called
 
 
 # ---------------------------------------------------------------------------

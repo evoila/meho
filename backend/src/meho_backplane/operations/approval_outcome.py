@@ -19,6 +19,10 @@ the approved change actually landed:
 * ``exit_code`` -- the exit code of a finished command or script, when the
   result body has one (``linux.script.run``). A run can end ``ok`` (MEHO ran
   it) while the script itself failed, so a non-zero code must be easy to see.
+* ``waiting_request_id`` -- for a run that ended ``awaiting_approval``
+  (a step of a multi-step operation made a request of its own), the id of
+  that new request, when the result names it. Nothing failed: the run waits
+  for one more approval. ``None`` for any other result.
 * ``guidance`` -- the next step a failed multi-step operation names (#5377),
   for example "The VM waits on question _vmx1: ...". For an ``uncertain``
   run it is MEHO's fixed advice (:data:`UNCERTAIN_ADVICE`): do not run it
@@ -66,6 +70,7 @@ from meho_backplane.operations.uncertain_outcome import (
 from meho_backplane.redaction.flight_recorder.families import SECRET_OP_CLASSES
 
 __all__ = [
+    "AWAITING_APPROVAL",
     "ResumeOutcome",
     "resume_outcome",
     "resume_outcome_from_envelope",
@@ -84,6 +89,11 @@ class ResumeOutcome:
     guidance: str | None = None
     execution_outcome: str | None = None
     exit_code: int | None = None
+    waiting_request_id: uuid.UUID | None = None
+
+
+#: The result ``status`` of a run that waits for another approval.
+AWAITING_APPROVAL = "awaiting_approval"
 
 
 #: Longest ``guidance`` kept in the summary, so a list view stays small.
@@ -212,6 +222,11 @@ def resume_outcome_from_envelope(
         guidance=guidance,
         execution_outcome=UNCERTAIN_OUTCOME if uncertain else None,
         exit_code=_exit_code_or_none(data),
+        waiting_request_id=(
+            _uuid_or_none(extras.get("approval_request_id"))
+            if data.get("status") == AWAITING_APPROVAL
+            else None
+        ),
     )
 
 

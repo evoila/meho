@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+"""Judge the approval table of a pull request against the base branch (docs/codebase/approvals.md).
+
+  --judge BASE HEAD --approved FILE [--base-approved FILE]
+      BASE and HEAD are two copies of backend/tests/snapshots/approval_table.json.
+      Exit 1 on a change that the approved file does not list. Only the
+      entries that are not in the base's approved file count.
+
+The judge uses only the standard library. The CI job reads this script from
+the base branch, so a pull request cannot weaken the rule that judges it.
+
+A row is one operation of one connector. A change is one of:
+  lowered_level  the risk level is lower (destructive > dangerous > caution > safe)
+  lost_approval  "needs approval" went from true to false
+  lost_never     no grant could cover the call before, and one can now
+  left_credential  the class was credential_read, credential_write,
+                 credential_mint or credential_use, and is now another class
+  removed        the base has the row, the head does not
+  runs_more      a caller column of ``answer`` went from "wait" or "refuse"
+                 to "run", or is new in the head with "run" (a base row with
+                 no ``answer`` key does not count; a new column with "wait"
+                 or "refuse" passes, like a new row)
+  lost_answer    a caller column of the base ``answer`` has no answer in the
+                 head (the head row has no ``answer``, or not that column)
+A new row passes, and so does a change toward more approval or a higher level.
+
+``answer`` maps each caller column (``person``, ``personal_agent``,
+``service_agent``) to "run", "wait" or "refuse". Any other answer stops the
+judge, in every row of both tables. ``rule`` maps each caller column to the
+id of the rule that gave the answer.
+
+An approved entry names one change (the shape of the file's header):
+
+  - op_id: vault.kv.put
+    connector_id: vault-1.x
+    change: lowered_level
+    reason: one line that says why the change is wanted
+
+A runs_more entry names a rule id instead of an operation. It approves every
+runs_more change whose head row names that rule for that caller column:
+
+  - change: runs_more
+    rule: model:safe_runs
+    reason: one line that says why the change is wanted
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import NamedTuple
+
+LEVELS = {"safe": 0, "caution": 1, "dangerous": 2, "destructive": 3}
+CREDENTIAL_CLASSES = {"credential_read", "credential_write", "credential_mint", "credential_use"}
+# The first character of a YAML value that the judge does not read.
+_UNSUPPORTED_START = set("|>&*!%@`[]{},?")
+# The answers of a caller column that stop short of running the call.
+NOT_RUN = {"wait", "refuse"}
+ANSWERS = NOT_RUN | {"run"}
+# The plain values that YAML reads as null.
+_NULLS = {"~", "null", "Null", "NULL"}
+
+
+def load(path: Path) -> dict[tuple[str, str], dict]:
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    for row in rows:
+        answers(row)
+    return {(row["connector_id"], row["op_id"]): row for row in rows}
+
+
+def answers(row: dict) -> dict:
+    """The ``answer`` map of a row (empty when it has none); stops on an unknown answer."""
+    answer = row.get("answer", {})
+    if not isinstance(answer, dict):
+        sys.exit(f"answer is not a map for {row['op_id']} ({row['connector_id']}): {answer!r}")
+    for caller, word in answer.items():
+        if not isinstance(word, str) or word not in ANSWERS:
+            sys.exit(
+                f"unknown answer {word!r} for {caller} of {row['op_id']} ({row['connector_id']})"
+            )
+    return answer
+
+
+def level(row: dict) -> int:
+    name = row["risk_level"]
+    if name not in LEVELS:
+        sys.exit(f"unknown risk level {name!r} for {row['op_id']} ({row['connector_id']})")
+    return LEVELS[name]
+
+
+class Change(NamedTuple):
+    op_id: str
+    connector_id: str
+    kind: str
+    caller: str | None = None
+    rule: str | None = None
+
+    def __str__(self) -> str:
+        text = f"{self.op_id} ({self.connector_id}): {self.kind}"
+        if self.kind == "runs_more":
+            text += f" for {self.caller} by rule {self.rule}"
+        elif self.kind == "lost_answer":
+            text += f" for {self.caller}"
+        return text
+
+
+def runs_more(old: dict, new: dict) -> list[tuple[str, str | None]]:
+    """The caller columns that run now and did not before, with the rule of each.
+
+    A caller column that the base ``answer`` does not have did not run before.
+    """
+    if "answer" not in old:
+        return []
+    old_answer, new_answer = answers(old), answers(new)
+    rules = new.get("rule") or {}
+    return [
+        (caller, rules.get(caller))
+        for caller in sorted(new_answer)
+        if new_answer[caller] == "run" and old_answer.get(caller) != "run"
+    ]
+
+
+def lost_answers(old: dict, new: dict) -> list[str]:
+    """The caller columns that have an answer in the base row and none in the head row."""
+    new_answer = answers(new)
+    return [caller for caller in sorted(answers(old)) if caller not in new_answer]
+
+
+def differences(base: dict, head: dict) -> list[Change]:
+    """The changes, sorted by row. New rows are not compared."""
+    found = [Change(key[1], key[0], "removed") for key in sorted(base.keys() - head.keys())]
+    for key in sorted(base.keys() & head.keys()):
+        old, new = base[key], head[key]
+        kinds = []
+        if level(new) < level(old):
+            kinds.append("lowered_level")
+        if old["needs_approval"] and not new["needs_approval"]:
+            kinds.append("lost_approval")
+        if old["never_covered"] is not None and new["never_covered"] is None:
+            kinds.append("lost_never")
+        if old["class"] in CREDENTIAL_CLASSES and new["class"] not in CREDENTIAL_CLASSES:
+            kinds.append("left_credential")
+        found += [Change(key[1], key[0], kind) for kind in kinds]
+        found += [
+            Change(key[1], key[0], "runs_more", caller, rule)
+            for caller, rule in runs_more(old, new)
+        ]
+        found += [
+            Change(key[1], key[0], "lost_answer", caller) for caller in lost_answers(old, new)
+        ]
+    return found
+
+
+def approves(entry: dict, change: Change) -> bool:
+    if entry.get("change") != change.kind:
+        return False
+    if change.kind == "runs_more":
+        return change.rule is not None and entry.get("rule") == change.rule
+    return entry.get("op_id") == change.op_id and entry.get("connector_id") == change.connector_id
+
+
+def _names(entry: dict) -> tuple:
+    """The change an entry names, with its reason; other fields do not count."""
+    if entry.get("change") == "runs_more":
+        return ("runs_more", entry.get("rule"), entry.get("reason"))
+    return (entry.get("change"), entry.get("op_id"), entry.get("connector_id"), entry.get("reason"))
+
+
+def _value(text: str) -> str | None:
+    """A YAML scalar: quoted text, or plain text without a ``#`` comment.
+
+    A comment starts at a ``#`` after a space or a tab. A plain ``~``,
+    ``null``, ``Null`` or ``NULL`` is null (``None``); in quotes it is text.
+    Any other YAML form
+    (a block such as ``|`` or ``>``, an anchor, a tag, a list or a map) stops
+    the judge, so the value it reads is always the value YAML reads.
+    """
+    text = text.strip(" \t")
+    if text[:1] == "'":
+        value, rest = _single_quoted(text)
+    elif text[:1] == '"':
+        value, rest = _double_quoted(text)
+    else:
+        plain = re.split(r"[ \t]#|^#", text, maxsplit=1)[0].rstrip(" \t")
+        if plain[:1] and plain[0] in _UNSUPPORTED_START:
+            sys.exit(f"approved file: unsupported YAML value {text!r}")
+        return None if plain in _NULLS else plain
+    rest = rest.lstrip(" \t")
+    if rest and not rest.startswith("#"):
+        sys.exit(f"approved file: unsupported YAML value {text!r}")
+    return value
+
+
+def _single_quoted(text: str) -> tuple[str, str]:
+    """``'It''s here.'`` is ``It's here.``: two apostrophes stand for one."""
+    index = 1
+    while True:
+        end = text.find("'", index)
+        if end < 0:
+            sys.exit(f"approved file: no closing quote in {text!r}")
+        if text[end + 1 : end + 2] != "'":
+            return text[1:end].replace("''", "'"), text[end + 1 :]
+        index = end + 2
+
+
+def _double_quoted(text: str) -> tuple[str, str]:
+    """The text up to the closing quote that no backslash escapes."""
+    index = 1
+    while index < len(text):
+        if text[index] == "\\":
+            index += 2
+            continue
+        if text[index] == '"':
+            try:
+                value = json.loads(text[: index + 1])
+            except json.JSONDecodeError:
+                sys.exit(f"approved file: unsupported escape in {text!r}")
+            return str(value), text[index + 1 :]
+        index += 1
+    raise SystemExit(f"approved file: no closing quote in {text!r}")
+
+
+def read_approved(path: Path) -> list[dict]:
+    """The approved file: ``approved:`` then a list of entries, in the simple form of the header."""
+    entries: list[dict] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line in ("approved:", "approved: []"):
+            continue
+        if line.startswith("- "):
+            entries.append({})
+            line = line[2:]
+        key, colon, value = line.partition(":")
+        if not entries or not colon:
+            sys.exit(f"approved file: cannot read the line {raw!r}")
+        entries[-1][key.strip()] = _value(value)
+    return entries
+
+
+def judge(
+    base_path: Path,
+    head_path: Path,
+    approved_path: Path,
+    base_approved_path: Path | None = None,
+) -> int:
+    """Only the entries that the pull request adds can approve a change or be stale."""
+    old = []
+    if base_approved_path is not None and base_approved_path.is_file():
+        old = read_approved(base_approved_path)
+    old_names = {_names(e) for e in old}
+    approved = [e for e in read_approved(approved_path) if _names(e) not in old_names]
+    for entry in approved:
+        if not (entry.get("reason") or "").strip():
+            sys.exit(f"approved entry {entry} has no reason")
+        if entry.get("change") == "runs_more" and not (entry.get("rule") or "").strip():
+            sys.exit(f"approved entry {entry} has no rule")
+    found = differences(load(base_path), load(head_path))
+    used = set()
+    not_approved = 0
+    for change in found:
+        match = next((i for i, e in enumerate(approved) if approves(e, change)), None)
+        if match is None:
+            print(change)
+            if any(approves(e, change) for e in old):
+                print(
+                    "  an entry on the base branch names this change; it approves"
+                    " nothing here, so add an entry with a reason that no base entry has"
+                )
+            not_approved += 1
+        else:
+            used.add(match)
+    stale = [entry for index, entry in enumerate(approved) if index not in used]
+    for entry in stale:
+        print(f"approved entry matches no change (stale): {entry}")
+    print(f"{len(found)} change(s), {not_approved + len(stale)} not approved")
+    return 1 if not_approved or stale else 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--judge", nargs=2, metavar=("BASE", "HEAD"), required=True)
+    parser.add_argument("--approved", required=True)
+    parser.add_argument("--base-approved")
+    args = parser.parse_args()
+    base_approved = Path(args.base_approved) if args.base_approved else None
+    return judge(Path(args.judge[0]), Path(args.judge[1]), Path(args.approved), base_approved)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

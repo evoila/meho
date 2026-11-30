@@ -37,6 +37,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from meho_backplane.redaction.flight_recorder.families import has_no_trace_body_tag
 from meho_backplane.retrieval.embedding import (
     EMBEDDING_DIMENSION,
     EmbeddingService,
@@ -79,8 +80,11 @@ def build_embedding_text(
     ``"\\n"`` separator stays in either case so the composed shape is
     stable across "no tags" and "empty tag list" inputs (both produce
     a trailing ``"\\n"`` followed by an empty join).
+
+    The tag ``no-trace-body`` is left out: it only keeps bodies out of the
+    trace, so it must not change how search ranks the operation.
     """
-    tag_list = list(tags) if tags is not None else []
+    tag_list = [tag for tag in tags or [] if not has_no_trace_body_tag([tag])]
     return (
         summary
         + "\n\n"

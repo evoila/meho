@@ -46,7 +46,8 @@ CONNECTOR_ID = "vault-1.x"
 # composite: the approval request stores this connector id, and the resume
 # re-dispatches the parent composite under it.
 STEP_CONNECTOR_ID = CONNECTOR_ID
-CHILD_OP_ID = "vault.kv.list"
+# A plain read: MEHO stores its result, so a resume does not send it again.
+CHILD_OP_ID = "vault.things.list"
 WAIT_OP_ID = "vault.composite.step_waits"
 DENY_OP_ID = "vault.composite.step_denied"
 PREFLIGHT_OP_ID = "vault.composite.step_refused_before_wait"
@@ -280,9 +281,14 @@ async def register_child(embedding: Any) -> None:
 
 
 async def register_composite(
-    session: AsyncSession, op_id: str, handler_name: str, *, safety_level: str = "safe"
+    session: AsyncSession,
+    op_id: str,
+    handler_name: str,
+    *,
+    safety_level: str = "safe",
+    module: str = "tests._composite_wait_audit_helpers",
 ) -> None:
-    """Insert one ``source_kind='composite'`` descriptor pointing at a handler here."""
+    """Insert one ``source_kind='composite'`` descriptor pointing at a handler in *module*."""
     session.add(
         EndpointDescriptor(
             id=uuid.uuid4(),
@@ -294,7 +300,7 @@ async def register_composite(
             source_kind="composite",
             method=None,
             path=None,
-            handler_ref=f"tests._composite_wait_audit_helpers.{handler_name}",
+            handler_ref=f"{module}.{handler_name}",
             summary=f"Composite {op_id}.",
             description=f"Composite {op_id}.",
             tags=[],
@@ -366,11 +372,14 @@ async def request(request_id: UUID) -> ApprovalRequest:
         return found
 
 
-async def approve(request_id: UUID, *, sub: str = "op-approver") -> ApprovalRequest:
+async def approve(
+    request_id: UUID, *, sub: str = "op-approver", role: TenantRole = TenantRole.OPERATOR
+) -> ApprovalRequest:
     """A second person approves; returns the approved row."""
+    approver = operator(sub=sub).model_copy(update={"tenant_role": role})
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as s:
-        await approve_request(s, request_id, operator=operator(sub=sub), params=None)
+        await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()
     return await request(request_id)
 

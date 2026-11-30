@@ -95,12 +95,14 @@ from meho_backplane.agent.meta_tool import MetaToolSpec, _MetaToolHandler
 from meho_backplane.auth.corpus import CorpusUnavailable
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.docs_search import CollectionNotReadyError
+from meho_backplane.input_refusal import refusal_text
 from meho_backplane.mcp.registry import (
     ToolDefinition,
     ToolSurface,
     capability_satisfied,
     get_tool,
     role_at_least,
+    tool_role_refusal,
 )
 from meho_backplane.mcp.server import McpInvalidParamsError, McpRateLimitedError
 
@@ -115,7 +117,7 @@ from meho_backplane.mcp.tools import memory as _memory_tools  # noqa: F401
 from meho_backplane.mcp.tools import operations as _operations_tools  # noqa: F401
 from meho_backplane.mcp.tools import result_query as _result_query_tools  # noqa: F401
 from meho_backplane.mcp.tools import topology as _topology_tools  # noqa: F401
-from meho_backplane.mcp.tools.connector_admin import list_connector_rows
+from meho_backplane.mcp.tools.connector_admin import keep_connector_rows, list_connector_rows
 
 __all__ = [
     "CONNECTOR_LIST",
@@ -259,7 +261,9 @@ def _governed_handler(definition: ToolDefinition, handler: _MetaToolHandler) -> 
 
     async def _wrapped(operator: Operator, arguments: dict[str, Any]) -> dict[str, Any]:
         if not role_at_least(operator.tenant_role, definition.required_role):
-            raise ModelRetry(f"forbidden: {name!r} requires a higher role. Do not retry it.")
+            # A Reader at a write tool gets the code and the Reader sentence.
+            refusal = tool_role_refusal(name, definition, operator).removesuffix(".")
+            raise ModelRetry(f"{refusal}. Do not retry it.")
         if not capability_satisfied(operator, definition.required_capability):
             raise ModelRetry(
                 f"forbidden: {name!r} requires a capability this tenant does not have. "
@@ -273,7 +277,7 @@ def _governed_handler(definition: ToolDefinition, handler: _MetaToolHandler) -> 
                 format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER,
             )
         except jsonschema.ValidationError as exc:
-            raise ModelRetry(f"{name}: invalid arguments: {exc.message}") from exc
+            raise ModelRetry(f"{name}: invalid arguments: {refusal_text(exc)}") from exc
         try:
             return await handler(operator, arguments)
         except (McpInvalidParamsError, McpRateLimitedError) as exc:
@@ -300,18 +304,14 @@ def keep_allowed_connectors(
     the agent is shown only the connectors it may call (#4233). When a
     ``target_fit`` summary had rows and none of them is allowed, the summary
     says ``no_connector``: no connector this agent may use fits the target.
+    A ``product_filter`` block keeps only the products of the allowed rows
+    (:func:`~meho_backplane.mcp.tools._connector_product_filter.keep_allowed_product_filter`).
+    The filter itself is shared with the MCP tool profiles
+    (:func:`~meho_backplane.mcp.tools.connector_admin.keep_connector_rows`).
     """
-    rows = result.get("connectors", [])
-    kept = [r for r in rows if r.get("connector_id") in allowed_connectors]
-    narrowed = {**result, "connectors": kept}
-    target_fit = result.get("target_fit")
-    if target_fit is not None and rows and not kept:
-        narrowed["target_fit"] = {
-            **target_fit,
-            "result": "no_connector",
-            "hint": _NO_ALLOWED_CONNECTOR_HINT,
-        }
-    return narrowed
+    return keep_connector_rows(
+        result, allowed_connectors, no_connector_hint=_NO_ALLOWED_CONNECTOR_HINT
+    )
 
 
 async def _hosted_status(operator: Operator, arguments: dict[str, Any]) -> dict[str, Any]:

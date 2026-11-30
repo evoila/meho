@@ -75,9 +75,12 @@ References
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING, Any, Final
 
 import structlog
@@ -85,10 +88,13 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ValidationError
 
+from meho_backplane.auth.caller_record import caller_record_on
 from meho_backplane.auth.current_tenant import tenant_not_chosen_detail
 from meho_backplane.auth.operator import Operator
 from meho_backplane.mcp.audit import write_mcp_session_open_row
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
+from meho_backplane.mcp.call_flow_guide import call_flow_guide
+from meho_backplane.mcp.caller_tool import bind_tool_name
 from meho_backplane.mcp.maturity import FEATURE_MATURITY_BAND
 from meho_backplane.mcp.profiles import (
     UnknownToolProfileError,
@@ -121,9 +127,17 @@ from meho_backplane.mcp.short_texts import (
     UnknownToolTextsError,
     parse_tool_texts,
 )
+from meho_backplane.mcp.structured_results import (
+    UnknownToolResultsError,
+    parse_tool_results,
+)
 from meho_backplane.mcp.tenant_gate import allowed_without_tenant
 from meho_backplane.no_store import answer_scope, set_no_store
-from meho_backplane.operations.caller_gone import watch_caller
+from meho_backplane.operations.caller_gone import (
+    caller_gone_at,
+    let_watcher_see_disconnect,
+    watch_caller,
+)
 from meho_backplane.request_usage.collector import (
     note_request_fallback_status,
     note_request_route,
@@ -193,6 +207,9 @@ RUNBOOK_NEXT_TOOL: Final[str] = "meho_runbook_next"
 #: :func:`_initialize` references it for the over-budget warning the
 #: preamble assembler emits on dropped slugs.
 _log = structlog.get_logger()
+
+#: The form of an MCP protocol version (a date). Any other header value is not logged.
+_PROTOCOL_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 # A handler receives the validated :class:`Operator` (so it can apply
@@ -450,6 +467,24 @@ async def _session_preamble(operator: Operator) -> PreambleAssembly:
     )
 
 
+def _session_call_flow_guide(operator: Operator) -> str:
+    """Return the call flow guide for *operator*, or ``""`` (#4715).
+
+    Only with the ``MCP_CALL_FLOW_GUIDE`` switch on. The guide names only
+    tools on the session's tool list, read with the same filter as
+    :func:`_session_can_announce`. The guide names no add-on tools, so no
+    add-on families are passed. The ``MCP_REVEAL_FETCH`` switch picks how
+    the guide says to get the value of an approved ``reveal_secret`` call.
+    """
+    settings = get_settings()
+    if not settings.mcp_call_flow_guide:
+        return ""
+    return call_flow_guide(
+        {defn.name for defn in all_tools_for(operator)},
+        reveal_fetch=settings.mcp_reveal_fetch,
+    )
+
+
 async def _session_instructions(operator: Operator) -> str | None:
     """Assemble the ``initialize.instructions`` payload for *operator*.
 
@@ -498,6 +533,8 @@ async def _session_instructions(operator: Operator) -> str | None:
 
     #4172: the bands follow the session's tool profile; see
     :func:`_session_preamble`.
+
+    #4715: the call flow guide comes first; see :func:`_session_call_flow_guide`.
     """
     # Imported inside the function to break the import cycle (mcp.server
     # → conventions.preamble → db → ... → mcp.server). The cost of one
@@ -523,9 +560,9 @@ async def _session_instructions(operator: Operator) -> str | None:
             dropped_slugs=preamble.dropped_slugs,
         )
     memory = await memory_band(operator)
-    joined = "\n\n".join(
-        band for band in (preamble.text, memory, VENDOR_TEXT_BAND, FEATURE_MATURITY_BAND) if band
-    )
+    guide = _session_call_flow_guide(operator)
+    bands = (guide, preamble.text, memory, VENDOR_TEXT_BAND, FEATURE_MATURITY_BAND)
+    joined = "\n\n".join(band for band in bands if band)
     _log.info(
         "mcp_preamble_receipt",
         tenant_id=str(operator.tenant_id),
@@ -880,6 +917,11 @@ def _parse_request_body(raw_body: bytes) -> dict[str, Any] | JSONResponse:
     return payload
 
 
+def _protocol_header_for_log(value: str) -> str:
+    """Return ``value`` when it has the date form of a protocol version, else ``"malformed"``."""
+    return value if _PROTOCOL_DATE.fullmatch(value) else "malformed"
+
+
 def _validate_protocol_version_header(
     request: Request,
     method: str,
@@ -909,7 +951,7 @@ def _validate_protocol_version_header(
     _log.warning(
         "mcp_unsupported_protocol_version",
         method=method,
-        header=protocol_header,
+        header=_protocol_header_for_log(protocol_header),
         supported=PROTOCOL_VERSION,
     )
     return _error_response(
@@ -1151,7 +1193,7 @@ def _bind_mcp_session_id(
     try:
         session_id = uuid.UUID(session_header)
     except ValueError:
-        _log.warning("mcp_malformed_session_id", header=session_header)
+        _log.warning("mcp_malformed_session_id", header="malformed")
         return None
 
     structlog.contextvars.bind_contextvars(mcp_session_id=str(session_id))
@@ -1335,10 +1377,20 @@ def _note_request_usage_outcome(response: Response) -> None:
     note_request_fallback_status(_JSONRPC_ERROR_STATUS.get(code, 500))
 
 
+async def _until_answer_sent() -> AsyncIterator[AsyncExitStack[bool | None]]:
+    """Give the route a stack of blocks that stay open until the answer is sent.
+
+    FastAPI ends a ``scope="request"`` dependency after it sent the response.
+    """
+    async with AsyncExitStack() as stack:
+        yield stack
+
+
 @router.post("")
 async def mcp_dispatch(
     request: Request,
     operator: Operator = Depends(verify_mcp_jwt_and_bind),
+    until_sent: AsyncExitStack[bool | None] = Depends(_until_answer_sent, scope="request"),
 ) -> Response:
     """Dispatch a single JSON-RPC 2.0 request or notification.
 
@@ -1384,7 +1436,7 @@ async def mcp_dispatch(
     fallback when the server does not implement the GET-opens-SSE
     branch of the Streamable HTTP transport.
     """
-    response = await _dispatch_mcp_request(request, operator)
+    response = await _dispatch_mcp_request(request, operator, until_sent)
     _note_request_usage_outcome(response)
     return response
 
@@ -1393,26 +1445,50 @@ def _apply_url_options(request: Request, operator: Operator) -> Operator | JSONR
     """Return *operator* with the session's choices from the MCP URL, or a 400 error.
 
     Tool profile (#4172): ``?profile=<name>``. Short tool texts for this
-    session only (#6293): ``?texts=short``. An unknown value is a bad URL,
+    session only (#6293): ``?texts=short``. Each result once, in
+    ``structuredContent`` (#4716): ``?results=structured``. An unknown value is a bad URL,
     refused before the body is read, so a typo is never quietly ignored.
     The usage event of the request names the short texts choice, so it is
     on record also when no audit row is written.
+
+    Profile token (#6099): a token with the ``mcp_profile`` claim works only
+    when ``?profile=`` names the same profile. Any other URL gets 403, not
+    401, so the client does not start a new login for it.
     """
     try:
         profile = parse_tool_profile(request.query_params.getlist("profile"))
         short_texts = parse_tool_texts(request.query_params.getlist("texts"))
-    except (UnknownToolProfileError, UnknownToolTextsError) as exc:
+        structured_results = parse_tool_results(request.query_params.getlist("results"))
+    except (UnknownToolProfileError, UnknownToolTextsError, UnknownToolResultsError) as exc:
         return _error_response(None, INVALID_REQUEST, str(exc), status_code=400)
+    if operator.mcp_profile_claim is not None and profile != operator.mcp_profile_claim:
+        _log.warning(
+            "mcp_profile_token_url_mismatch",
+            operator_sub=operator.sub,
+            token_profile=operator.mcp_profile_claim,
+            url_profile=profile,
+        )
+        return _error_response(
+            None,
+            INVALID_REQUEST,
+            f"forbidden: this login is only for the {operator.mcp_profile_claim!r} "
+            f"tool profile. Connect to /mcp?profile={operator.mcp_profile_claim}.",
+            status_code=403,
+        )
     update: dict[str, Any] = {}
     if profile is not None:
         update["mcp_tool_profile"] = profile
     if short_texts:
         update["mcp_short_tool_texts"] = True
         note_request_tool_texts(SHORT_TEXTS_VALUE)
+    if structured_results:
+        update["mcp_structured_results"] = True
     return operator.model_copy(update=update) if update else operator
 
 
-async def _dispatch_mcp_request(request: Request, operator: Operator) -> Response:
+async def _dispatch_mcp_request(
+    request: Request, operator: Operator, until_sent: AsyncExitStack[bool | None]
+) -> Response:
     """Run the dispatch pipeline described on :func:`mcp_dispatch`."""
     # ``operator`` flows through to handlers — T3 registry handlers
     # use it for RBAC filtering on tools/list / resources/templates/list
@@ -1441,19 +1517,34 @@ async def _dispatch_mcp_request(request: Request, operator: Operator) -> Respons
         )
 
     protocol_error = _validate_protocol_version_header(request, jrpc.method, payload)
-    if protocol_error is not None:
-        return protocol_error
-
     # Capture the Mcp-Session-Id header (G8.2-T2 #1010 + G0.14-T6 #1147
     # decouple) so the audit writer can correlate every row of this
     # call to one agent session. Capture-if-present is unconditional;
     # MCP_REQUIRE_SESSION_ID only gates the missing-header reject
     # (-32600 before any dispatch). Bound for both requests and
     # notifications — notifications still write audit rows downstream.
-    session_error = _bind_mcp_session_id(request, payload)
-    if session_error is not None:
-        return session_error
+    # Bound before the watcher starts: its task copies the log context
+    # then, so its log line carries the session id.
+    session_error = _bind_mcp_session_id(request, payload) if protocol_error is None else None
 
+    # #3696: the body is fully read here, so the watcher can notice a
+    # caller that disconnects. It watches until the answer is sent, also
+    # when the answer is one of the refusals.
+    await until_sent.enter_async_context(_watch_call(request, jrpc))
+    refusal = protocol_error or session_error
+    response: Response = (
+        refusal if refusal is not None else await _dispatch_parsed(request, jrpc, payload, operator)
+    )
+    # After the send the server reports a disconnect for every answer, so
+    # the watcher must see a disconnect from before the send now.
+    await let_watcher_see_disconnect(request)
+    return response
+
+
+async def _dispatch_parsed(
+    request: Request, jrpc: JsonRpcRequest, payload: dict[str, Any], operator: Operator
+) -> Response:
+    """Run the handler of a checked request and return the answer."""
     # Notification detection: JSON-RPC §4.1.2 says a notification is a
     # request without an ``id`` member. Pydantic-side, ``jrpc.id``
     # collapses absent and explicit-null to ``None`` (spec discourages
@@ -1469,17 +1560,62 @@ async def _dispatch_mcp_request(request: Request, operator: Operator) -> Respons
         if is_notification:
             return Response(status_code=202)
         return _error_response(jrpc.id, INVALID_REQUEST, tenant_not_chosen_detail(operator))
+    # The MCP client name for the rows of a personal agent (CUSTOM_POLICY).
+    await bind_tool_name(jrpc.method, jrpc.params, operator)
     # Request usage (#3734): label this request with its JSON-RPC method.
     # ``tools/call`` / ``resources/read`` narrow it to the tool or the
     # resource template once the handler has matched one. An unregistered
     # method is not in the route catalog, so it is stored as unmatched.
     note_request_route(f"method:{jrpc.method}")
-    # #3696: the body is fully read here, so the watcher can notice a
-    # caller that disconnects while a long tool call runs.
-    async with watch_caller(request.receive):
-        response = await _dispatch_no_store(jrpc, is_notification, operator)
+    response = await _dispatch_no_store(jrpc, is_notification, operator)
     issued = _maybe_issue_initialize_session_id(request, jrpc.method, is_notification, response)
     return await _audit_session_open(request, jrpc, operator, response, issued=issued)
+
+
+@asynccontextmanager
+async def _watch_call(request: Request, jrpc: JsonRpcRequest) -> AsyncIterator[None]:
+    """Watch the caller while the block runs; log a call that gets no answer.
+
+    The block covers the handler, the steps after it and the sending of the
+    answer. The log line ``mcp_call_ended_without_answer`` is written once
+    when the call is cancelled, or when it ends after the caller has already
+    gone. A cancel is raised again after the log line.
+    """
+    async with watch_caller(request.receive):
+        cancelled = False
+        try:
+            yield
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        finally:
+            # No await between the end of the send and this check: the
+            # server also reports a disconnect once the answer is complete.
+            if caller_gone_at() is not None:
+                _log_call_without_answer(request, jrpc, "caller_gone")
+            elif cancelled:
+                _log_call_without_answer(request, jrpc, "cancelled")
+
+
+def _log_call_without_answer(request: Request, jrpc: JsonRpcRequest, reason: str) -> None:
+    """Write the one log line for an MCP call that ended with no answer sent."""
+    params = jrpc.params or {}
+    tool = params.get("name") if jrpc.method == "tools/call" else None
+    # ``initialize`` carries no id yet; the id it was given is in the log context.
+    session_id = request.headers.get(
+        _MCP_SESSION_HEADER
+    ) or structlog.contextvars.get_contextvars().get("mcp_session_id")
+    short_id = session_id[:8] if session_id else None
+    # The logger is resolved per call, so a test can capture the line.
+    structlog.get_logger().warning(
+        "mcp_call_ended_without_answer",
+        session=short_id,
+        # Wins over the full id that the log context would add to this line.
+        mcp_session_id=short_id,
+        method=jrpc.method,
+        tool=tool if isinstance(tool, str) else None,
+        reason=reason,
+    )
 
 
 async def _audit_session_open(
@@ -1492,8 +1628,10 @@ async def _audit_session_open(
 ) -> Response:
     """Write the ``mcp.session_open`` row of a new session, or fail the ``initialize``.
 
-    Runs only with ``AUDIT_CLIENT_IDENTITY`` on and only when this
-    ``initialize`` got a new session id (*issued*, #6209); otherwise
+    Runs only with ``AUDIT_CLIENT_IDENTITY`` or ``CUSTOM_POLICY`` on (the
+    row keeps the MCP client name, :mod:`~meho_backplane.mcp.caller_tool`),
+    and only when this ``initialize`` got a new session id (*issued*,
+    #6209); otherwise
     *response* is returned as it is. The row commits before the response
     returns. If the write fails, the client gets a JSON-RPC internal error
     with no session id, as for every other MCP audit write.
@@ -1501,7 +1639,9 @@ async def _audit_session_open(
     A session with no current tenant (#5239) writes no row: its tenant
     fields hold only a placeholder, and no audit row may name it.
     """
-    if issued is None or not operator.tenant_chosen or not get_settings().audit_client_identity:
+    if issued is None or not operator.tenant_chosen:
+        return response
+    if not (get_settings().audit_client_identity or caller_record_on()):
         return response
     client_info = (jrpc.params or {}).get("clientInfo")
     try:

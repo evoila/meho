@@ -70,6 +70,7 @@ from meho_backplane.operations.ingest import (
     register_ingested_operations,
     run_llm_grouping,
 )
+from meho_backplane.operations.ingest.exceptions import ReadsByVerbRetiredError
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import get_settings
 
@@ -2095,7 +2096,7 @@ async def test_audit_rows_carry_service_method_marker() -> None:
 
 
 # ---------------------------------------------------------------------------
-# enable_reads — bulk read-class enable path (G0.25-T7 #1749)
+# enable_reads — refused: MEHO no longer switches on reads by the HTTP verb
 # ---------------------------------------------------------------------------
 
 
@@ -2176,109 +2177,34 @@ async def _seed_mixed_methods(
 
 
 @pytest.mark.asyncio
-async def test_enable_reads_flips_reads_leaves_writes_default_deny() -> None:
-    """AC: GET/HEAD ingested ops flip to enabled; every write-class op stays false."""
-    tenant_id = uuid.uuid4()
-    op_methods = await _seed_mixed_methods(tenant_id=tenant_id, op_is_enabled=False)
-    service = ReviewService(_make_operator(tenant_id=tenant_id))
-
-    ops_enabled = await service.enable_reads("vmware-rest-9.0", tenant_id=tenant_id)
-
-    # Two read-class ingested ops flipped (GET + HEAD); the typed
-    # method=NULL op is not counted.
-    assert ops_enabled == 2
-    state = await _ops_enabled_state(tenant_id=tenant_id)
-    for op_id, method in op_methods.items():
-        if method in ("GET", "HEAD"):
-            assert state[op_id] is True, f"read-class {op_id} should be enabled"
-        else:
-            assert state[op_id] is False, f"write-class {op_id} must stay default-deny"
-    # The typed (method NULL) op is never touched.
-    assert state["vmware.vm.list"] is False
-
-
-@pytest.mark.asyncio
-async def test_enable_reads_writes_one_audit_row_with_count() -> None:
-    """AC: exactly one ``meho_connector_enable_reads`` audit row carrying the count."""
+async def test_enable_reads_is_refused_and_switches_nothing_on() -> None:
+    """ "Switch on all reads by verb" is refused, writes one refused audit row, flips nothing."""
     tenant_id = uuid.uuid4()
     await _seed_mixed_methods(tenant_id=tenant_id, op_is_enabled=False)
     service = ReviewService(_make_operator(tenant_id=tenant_id))
 
-    await service.enable_reads("vmware-rest-9.0", tenant_id=tenant_id)
+    with pytest.raises(ReadsByVerbRetiredError) as raised:
+        await service.enable_reads("vmware-rest-9.0")
 
+    assert str(raised.value) == (
+        "MEHO no longer decides by the HTTP verb. Confirm the attributes of the group "
+        "first (`meho connector confirm-group`)."
+    )
+    state = await _ops_enabled_state(tenant_id=tenant_id)
+    assert not any(state.values())
     assert await _count_audit_rows(op_id="meho_connector_enable_reads") == 1
     row = await _latest_audit_row(op_id="meho_connector_enable_reads")
-    payload: Any = row.payload
-    assert payload["connector_id"] == "vmware-rest-9.0"
-    assert payload["ops_enabled_count"] == 2
-    assert row.method == "SERVICE"
-
-
-@pytest.mark.asyncio
-async def test_enable_reads_is_idempotent_no_second_audit_row() -> None:
-    """AC: a re-run enables nothing new, returns 0, and writes no second audit row."""
-    tenant_id = uuid.uuid4()
-    await _seed_mixed_methods(tenant_id=tenant_id, op_is_enabled=False)
-    service = ReviewService(_make_operator(tenant_id=tenant_id))
-
-    first = await service.enable_reads("vmware-rest-9.0", tenant_id=tenant_id)
-    assert first == 2
-    assert await _count_audit_rows(op_id="meho_connector_enable_reads") == 1
-
-    second = await service.enable_reads("vmware-rest-9.0", tenant_id=tenant_id)
-    assert second == 0
-    assert await _count_audit_rows(op_id="meho_connector_enable_reads") == 1
-
-
-@pytest.mark.asyncio
-async def test_enable_reads_does_not_move_group_review_status() -> None:
-    """``enable_reads`` flips per-op flags only — group review_status is untouched."""
-    tenant_id = uuid.uuid4()
-    await _seed_mixed_methods(
-        tenant_id=tenant_id,
-        review_status="staged",
-        op_is_enabled=False,
-    )
-    service = ReviewService(_make_operator(tenant_id=tenant_id))
-
-    await service.enable_reads("vmware-rest-9.0", tenant_id=tenant_id)
-
-    statuses = await _group_statuses(tenant_id=tenant_id)
-    assert set(statuses.values()) == {"staged"}, "group must stay staged"
-
-
-@pytest.mark.asyncio
-async def test_enable_reads_on_connector_without_groups_flips_read_ops() -> None:
-    """#3870: enable-reads shares the review resolver, so it finds a group-less connector too."""
-    tenant_id = uuid.uuid4()
-    await _add_ungrouped_op(
-        tenant_id=tenant_id,
-        op_id="GET:/api/v1/ungrouped/list",
-        method="GET",
-        is_enabled=False,
-    )
-    await _add_ungrouped_op(
-        tenant_id=tenant_id,
-        op_id="POST:/api/v1/ungrouped/create",
-        method="POST",
-        is_enabled=False,
-    )
-    service = ReviewService(_make_operator(tenant_id=tenant_id))
-
-    enabled = await service.enable_reads("vmware-rest-9.0", tenant_id=tenant_id)
-
-    assert enabled == 1
-    state = await _ops_enabled_state(tenant_id=tenant_id)
-    assert state["GET:/api/v1/ungrouped/list"] is True
-    assert state["POST:/api/v1/ungrouped/create"] is False
+    assert row.status_code == 410
+    assert row.payload["outcome"] == "refused"
+    assert row.payload["connector_id"] == "vmware-rest-9.0"
 
 
 @pytest.mark.asyncio
 async def test_edit_op_disables_read_on_connector_without_groups() -> None:
-    """#3870: an op enabled by enable-reads on a group-less connector can be disabled again.
+    """#3870: an enabled op on a group-less connector can be disabled again.
 
     ``edit_op`` must find the tenant's op rows without any group row,
-    the same way ``enable_reads`` does. Before the fix the per-op edit
+    the same way the review does. Before the fix the per-op edit
     probed group rows only and raised ``ConnectorNotFoundError``, so the
     op stayed enabled.
     """
@@ -2287,10 +2213,9 @@ async def test_edit_op_disables_read_on_connector_without_groups() -> None:
         tenant_id=tenant_id,
         op_id="GET:/api/v1/ungrouped/list",
         method="GET",
-        is_enabled=False,
+        is_enabled=True,
     )
     service = ReviewService(_make_operator(tenant_id=tenant_id))
-    assert await service.enable_reads("vmware-rest-9.0", tenant_id=tenant_id) == 1
 
     await service.edit_op(
         "vmware-rest-9.0",
@@ -2318,11 +2243,9 @@ async def test_edit_op_disables_tenant_read_when_only_builtin_has_groups() -> No
         tenant_id=tenant_id,
         op_id="GET:/api/v1/tenant-only",
         method="GET",
-        is_enabled=False,
+        is_enabled=True,
     )
     service = ReviewService(_make_operator(tenant_id=tenant_id))
-    enabled = await service.enable_reads("vmware-rest-9.0", tenant_id=tenant_id, prefer="tenant")
-    assert enabled == 1
 
     await service.edit_op(
         "vmware-rest-9.0",
@@ -2335,290 +2258,6 @@ async def test_edit_op_disables_tenant_read_when_only_builtin_has_groups() -> No
     assert tenant_state == {"GET:/api/v1/tenant-only": False}
     builtin_state = await _ops_enabled_state(tenant_id=None)
     assert builtin_state == {"GET:/api/v1/group-0/0": False}
-
-
-@pytest.mark.asyncio
-async def test_enable_reads_unknown_connector_raises_not_found() -> None:
-    """A connector triple with no rows yields :class:`ConnectorNotFoundError`."""
-    tenant_id = uuid.uuid4()
-    service = ReviewService(_make_operator(tenant_id=tenant_id))
-    with pytest.raises(ConnectorNotFoundError):
-        await service.enable_reads("vmware-rest-9.0", tenant_id=tenant_id)
-
-
-@pytest.mark.asyncio
-async def test_enable_reads_cross_tenant_yields_not_found() -> None:
-    """Tenant A's operator cannot enable-reads tenant B's connector; B untouched."""
-    tenant_a = uuid.uuid4()
-    tenant_b = uuid.uuid4()
-    await _seed_mixed_methods(tenant_id=tenant_b, op_is_enabled=False)
-    service = ReviewService(_make_operator(tenant_id=tenant_a))
-
-    with pytest.raises(ConnectorNotFoundError):
-        await service.enable_reads("vmware-rest-9.0", tenant_id=tenant_b)
-
-    # Tenant B's read ops remain default-deny.
-    state = await _ops_enabled_state(tenant_id=tenant_b)
-    assert not any(state.values())
-
-
-@pytest.mark.asyncio
-async def test_enable_reads_builtin_requires_tenant_admin() -> None:
-    """Non-admin operators get :class:`ConnectorNotFoundError` on built-in scope."""
-    tenant_id = uuid.uuid4()
-    await _seed_mixed_methods(tenant_id=None, op_is_enabled=False)
-    operator_role = _make_operator(tenant_id=tenant_id, role=TenantRole.OPERATOR)
-    service = ReviewService(operator_role)
-    with pytest.raises(ConnectorNotFoundError):
-        await service.enable_reads("vmware-rest-9.0", tenant_id=None)
-    # Nothing flipped under the built-in scope.
-    state = await _ops_enabled_state(tenant_id=None)
-    assert not any(state.values())
-
-
-@pytest.mark.asyncio
-async def test_enable_reads_builtin_accessible_to_platform_admin() -> None:
-    """``platform_admin`` bulk-enables built-in reads; audit echoes operator's tenant."""
-    operator_tenant = uuid.uuid4()
-    await _seed_mixed_methods(tenant_id=None, op_is_enabled=False)
-    admin = _make_operator(
-        tenant_id=operator_tenant,
-        role=TenantRole.TENANT_ADMIN,
-        platform_admin=True,
-    )
-    service = ReviewService(admin)
-
-    ops_enabled = await service.enable_reads("vmware-rest-9.0", tenant_id=None)
-    assert ops_enabled == 2
-
-    row = await _latest_audit_row(op_id="meho_connector_enable_reads")
-    # Audit row carries the operator's tenant, not the affected rows'
-    # (NULL) scope.
-    assert row.tenant_id == operator_tenant
-
-
-@pytest.mark.asyncio
-async def test_enable_reads_only_flips_disabled_reads() -> None:
-    """An already-enabled read is left alone; the count reflects only true flips."""
-    tenant_id = uuid.uuid4()
-    op_methods = await _seed_mixed_methods(tenant_id=tenant_id, op_is_enabled=False)
-    # Pre-enable the GET op via the per-op edit path so only HEAD is
-    # left to flip.
-    get_op_id = next(op for op, m in op_methods.items() if m == "GET")
-    service = ReviewService(_make_operator(tenant_id=tenant_id))
-    await service.edit_op(
-        "vmware-rest-9.0",
-        get_op_id,
-        tenant_id=tenant_id,
-        is_enabled=True,
-    )
-
-    ops_enabled = await service.enable_reads("vmware-rest-9.0", tenant_id=tenant_id)
-    assert ops_enabled == 1  # only HEAD flipped; GET was already enabled
-
-    state = await _ops_enabled_state(tenant_id=tenant_id)
-    assert state[get_op_id] is True
-    head_op_id = next(op for op, m in op_methods.items() if m == "HEAD")
-    assert state[head_op_id] is True
-
-
-# ---------------------------------------------------------------------------
-# Shared scope resolution — /review and /enable-reads resolve the SAME row
-# (G0.26-T1 #1801)
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_enable_reads_falls_back_to_builtin_for_operator_tenant() -> None:
-    """G0.26-T1 (#1801): enable_reads honours the #1135 global fallback.
-
-    The exact dogfood footgun: a connector that exists only as a
-    built-in (``tenant_id IS NULL``) row used to 404 on
-    ``/enable-reads`` while ``/review`` returned 200 (the read/write
-    asymmetry). Now both share the resolver, so a ``tenant_admin``
-    enabling reads on a global-only label flips the **built-in** read
-    ops instead of 404'ing.
-    """
-    operator_tenant = uuid.uuid4()
-    await _seed_mixed_methods(tenant_id=None, op_is_enabled=False)
-    # platform_admin is required to WRITE the built-in scope; the
-    # fallback resolves to tenant_id=None.
-    admin = _make_operator(
-        tenant_id=operator_tenant,
-        role=TenantRole.TENANT_ADMIN,
-        platform_admin=True,
-    )
-    service = ReviewService(admin)
-
-    ops_enabled = await service.enable_reads("vmware-rest-9.0", tenant_id=operator_tenant)
-
-    # GET + HEAD on the built-in rows flipped — proving the resolver
-    # fell back to the global scope rather than raising not-found.
-    assert ops_enabled == 2
-    builtin_state = await _ops_enabled_state(tenant_id=None)
-    assert builtin_state["GET:/api/v1/resource"] is True
-    assert builtin_state["HEAD:/api/v1/resource"] is True
-    assert builtin_state["POST:/api/v1/resource"] is False
-
-
-@pytest.mark.asyncio
-async def test_enable_reads_builtin_fallback_forbidden_without_platform_admin() -> None:
-    """A plain ``tenant_admin`` hitting the built-in read fall-back is refused (403).
-
-    Same shape as the transition gate: the #1135 fall-back still resolves
-    the built-in row for a tenant-addressed label, but flipping its reads
-    is a platform write, so a ``tenant_admin`` without ``platform_admin``
-    gets :class:`BuiltinConnectorWriteForbiddenError` and nothing flips.
-    """
-    operator_tenant = uuid.uuid4()
-    await _seed_mixed_methods(tenant_id=None, op_is_enabled=False)
-    admin = _make_operator(tenant_id=operator_tenant, role=TenantRole.TENANT_ADMIN)
-    service = ReviewService(admin)
-
-    with pytest.raises(BuiltinConnectorWriteForbiddenError):
-        await service.enable_reads("vmware-rest-9.0", tenant_id=operator_tenant)
-
-    builtin_state = await _ops_enabled_state(tenant_id=None)
-    assert not any(builtin_state.values())
-
-
-@pytest.mark.asyncio
-async def test_enable_reads_ambiguous_tenant_and_builtin_raises() -> None:
-    """G0.26-T1 (#1801): enable_reads raises on a tenant+built-in ambiguous label.
-
-    Symmetric with the read path: when both a tenant row and a
-    built-in row exist for the label, enable_reads raises
-    :class:`AmbiguousConnectorScopeError` rather than silently flipping
-    one scope's reads. Nothing flips on either scope.
-    """
-    operator_tenant = uuid.uuid4()
-    await _seed_mixed_methods(tenant_id=operator_tenant, op_is_enabled=False)
-    await _seed_mixed_methods(tenant_id=None, op_is_enabled=False)
-    admin = _make_operator(tenant_id=operator_tenant, role=TenantRole.TENANT_ADMIN)
-    service = ReviewService(admin)
-
-    with pytest.raises(AmbiguousConnectorScopeError) as excinfo:
-        await service.enable_reads("vmware-rest-9.0", tenant_id=operator_tenant)
-
-    assert [c.tenant_id for c in excinfo.value.candidates] == [None, operator_tenant]
-    # The raise happens before any UPDATE — both scopes untouched.
-    tenant_state = await _ops_enabled_state(tenant_id=operator_tenant)
-    builtin_state = await _ops_enabled_state(tenant_id=None)
-    assert not any(tenant_state.values())
-    assert not any(builtin_state.values())
-
-
-@pytest.mark.asyncio
-async def test_enable_reads_prefer_tenant_applies_to_tenant_row() -> None:
-    """#2029: ``prefer='tenant'`` flips the tenant row's reads, not the built-in.
-
-    Both scopes hold an identical mixed-verb surface; ``prefer='tenant'``
-    must flip GET+HEAD on the operator's tenant row and leave the
-    built-in scope wholly untouched (no silent cross-scope flip).
-    """
-    operator_tenant = uuid.uuid4()
-    await _seed_mixed_methods(tenant_id=operator_tenant, op_is_enabled=False)
-    await _seed_mixed_methods(tenant_id=None, op_is_enabled=False)
-    admin = _make_operator(tenant_id=operator_tenant, role=TenantRole.TENANT_ADMIN)
-    service = ReviewService(admin)
-
-    ops_enabled = await service.enable_reads(
-        "vmware-rest-9.0",
-        tenant_id=operator_tenant,
-        prefer="tenant",
-    )
-
-    assert ops_enabled == 2
-    tenant_state = await _ops_enabled_state(tenant_id=operator_tenant)
-    assert tenant_state["GET:/api/v1/resource"] is True
-    assert tenant_state["HEAD:/api/v1/resource"] is True
-    assert tenant_state["POST:/api/v1/resource"] is False
-    # The built-in scope was never touched.
-    builtin_state = await _ops_enabled_state(tenant_id=None)
-    assert not any(builtin_state.values())
-
-
-@pytest.mark.asyncio
-async def test_enable_reads_prefer_builtin_applies_to_builtin_row() -> None:
-    """#2029: ``prefer='builtin'`` flips the built-in row's reads (platform_admin)."""
-    operator_tenant = uuid.uuid4()
-    await _seed_mixed_methods(tenant_id=operator_tenant, op_is_enabled=False)
-    await _seed_mixed_methods(tenant_id=None, op_is_enabled=False)
-    admin = _make_operator(
-        tenant_id=operator_tenant,
-        role=TenantRole.TENANT_ADMIN,
-        platform_admin=True,
-    )
-    service = ReviewService(admin)
-
-    ops_enabled = await service.enable_reads(
-        "vmware-rest-9.0",
-        tenant_id=operator_tenant,
-        prefer="builtin",
-    )
-
-    assert ops_enabled == 2
-    builtin_state = await _ops_enabled_state(tenant_id=None)
-    assert builtin_state["GET:/api/v1/resource"] is True
-    assert builtin_state["HEAD:/api/v1/resource"] is True
-    assert builtin_state["POST:/api/v1/resource"] is False
-    # The tenant scope was never touched.
-    tenant_state = await _ops_enabled_state(tenant_id=operator_tenant)
-    assert not any(tenant_state.values())
-
-
-@pytest.mark.asyncio
-async def test_review_and_enable_reads_resolve_same_row_global_only() -> None:
-    """AC1 (#1801): read + write resolve the identical row for a global-only label.
-
-    Seeds a built-in-only connector, then proves ``get_review_payload``
-    renders the built-in scope (``tenant_id is None``) *and*
-    ``enable_reads`` flips that same built-in scope's read ops — one
-    shared resolution path, one row, for both the read and the write.
-    """
-    operator_tenant = uuid.uuid4()
-    await _seed_mixed_methods(tenant_id=None, op_is_enabled=False)
-    # platform_admin so the WRITE half is permitted on the built-in row;
-    # the parity property under test (read + write resolve the SAME row)
-    # is unaffected by the orthogonal platform gate.
-    admin = _make_operator(
-        tenant_id=operator_tenant,
-        role=TenantRole.TENANT_ADMIN,
-        platform_admin=True,
-    )
-    service = ReviewService(admin)
-
-    # Read path resolves to the built-in scope.
-    payload = await service.get_review_payload("vmware-rest-9.0", operator_tenant)
-    assert payload.tenant_id is None
-
-    # Write path resolves to the same built-in scope (flips its reads).
-    ops_enabled = await service.enable_reads("vmware-rest-9.0", tenant_id=operator_tenant)
-    assert ops_enabled == 2
-    assert (await _ops_enabled_state(tenant_id=None))["GET:/api/v1/resource"] is True
-
-
-@pytest.mark.asyncio
-async def test_review_and_enable_reads_resolve_same_row_tenant_only() -> None:
-    """AC1 (#1801): read + write resolve the identical row for a tenant-only label.
-
-    The tenant-curated-only case: ``get_review_payload`` renders the
-    tenant scope and ``enable_reads`` flips that same tenant scope's
-    reads, with no built-in row in play.
-    """
-    operator_tenant = uuid.uuid4()
-    await _seed_mixed_methods(tenant_id=operator_tenant, op_is_enabled=False)
-    operator = _make_operator(tenant_id=operator_tenant, role=TenantRole.TENANT_ADMIN)
-    service = ReviewService(operator)
-
-    payload = await service.get_review_payload("vmware-rest-9.0", operator_tenant)
-    assert payload.tenant_id == operator_tenant
-
-    ops_enabled = await service.enable_reads("vmware-rest-9.0", tenant_id=operator_tenant)
-    assert ops_enabled == 2
-    tenant_state = await _ops_enabled_state(tenant_id=operator_tenant)
-    assert tenant_state["GET:/api/v1/resource"] is True
-    assert tenant_state["HEAD:/api/v1/resource"] is True
 
 
 # ---------------------------------------------------------------------------

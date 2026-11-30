@@ -65,6 +65,7 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.composite import _subop_resume_cleared, composite_resume_var
 from meho_backplane.settings import get_settings
+from tests._people_behind_helpers import give_known_person
 
 _TENANT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a7")
 _PARAMS: dict[str, Any] = {
@@ -89,6 +90,12 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+async def _known_person_behind(_required_settings_env: None) -> None:
+    """The agent login has a known person behind it, who approves nothing here."""
+    await give_known_person(_operator())
 
 
 @pytest.fixture(autouse=True)
@@ -342,12 +349,15 @@ async def test_password_operation_audit_hash_does_not_depend_on_the_password(
     await _register(op_id, schema, stub_embedding_service)
 
     for password in ("first-test-value", "second-test-value"):
+        # A credential write always waits for a person: this is the run
+        # after the approval (the approval-queue resume sets ``_approved``).
         result = await dispatch(
-            operator=_operator(),
+            operator=_operator("person-hashcheck", PrincipalKind.USER),
             connector_id="hashcheck-1.x",
             op_id=op_id,
             target=_Target(),
             params={**other_params, "password": password},
+            _approved=True,
         )
         assert result.status == "ok", result.error
 
@@ -421,6 +431,7 @@ async def _park(params_hash: str, *, idempotency_key: str | None = None) -> Appr
             params=dict(_PARAMS),
             params_hash=params_hash,
             idempotency_key=idempotency_key,
+            proposed_effect={"safety_level": "caution"},
         )
         await session.commit()
     return request

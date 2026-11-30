@@ -142,6 +142,20 @@ def _runs_of(client: TestClient, request_id: uuid.UUID) -> list[OperationRun]:
     return _in_loop(client, _read)
 
 
+def _runs_until_ended(client: TestClient, request_id: uuid.UUID) -> list[OperationRun]:
+    """Read the runs of *request_id* until one exists and none is still going (10 seconds)."""
+    deadline = time.monotonic() + 10
+    while True:
+        runs = _runs_of(client, request_id)
+        ended = bool(runs) and all(
+            run.status not in (OperationRunStatus.PENDING.value, OperationRunStatus.RUNNING.value)
+            for run in runs
+        )
+        if ended or time.monotonic() > deadline:
+            return runs
+        time.sleep(0.05)
+
+
 def _approve(client: TestClient, csrf: str, request_id: uuid.UUID) -> tuple[str, float]:
     started = time.monotonic()
     response = client.post(
@@ -241,6 +255,116 @@ def test_failing_operation_shows_run_failed_with_the_audit_link() -> None:
     assert "run failed" in row
 
 
+def _awaiting_step(step_request_id: uuid.UUID | None) -> dict[str, Any]:
+    """The result of a run in which a step made an approval request of its own."""
+    extras: dict[str, Any] = {"error_code": "awaiting_approval"}
+    if step_request_id is not None:
+        extras["approval_request_id"] = str(step_request_id)
+    return {"status": "awaiting_approval", "op_id": _OP_ID, "extras": extras}
+
+
+def _run_to_end(envelope: dict[str, Any]) -> tuple[uuid.UUID, str, str, str]:
+    """Approve a request whose run ends with *envelope*; the card, list row and dialog."""
+    client, csrf = _client()
+    rid = _seed_request(tenant_id=_TENANT_A, principal_sub=_REQUESTER_SUB)
+    operation = _SlowOperation(rid, envelope)
+    operation.release.set()
+    operator = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB)
+    with (
+        respx.mock(assert_all_called=False),
+        patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator),
+        patch(_RESUME_DISPATCH, operation),
+        client,
+    ):
+        _approve(client, csrf, rid)
+        card = _ask_until(client, f"/ui/approvals/{rid}/run", _has_ended)
+        row = _ask_until(client, f"/ui/approvals/{rid}/row", _has_ended)
+        dialog = client.get(f"/ui/approvals/{rid}").text
+    return rid, card, row, dialog
+
+
+_STEP_ASKED = "A step of the run asked for its own approval."
+_UNTRUE_LATER = ("waits for its own approval", "needs its own approval")
+
+
+def test_a_run_whose_step_waits_for_approval_links_the_new_request() -> None:
+    """Nothing failed: the card says a step asked for approval, and links its request."""
+    step_request = uuid.uuid4()
+    _, card, row, dialog = _run_to_end(_awaiting_step(step_request))
+
+    assert 'data-result-state="waits_for_step_approval"' in card
+    assert "Approved. A step of the run asked for its own approval." in card
+    assert f'href="/ui/approvals/{step_request}"' in card
+    assert "Approved, but the run failed" not in card
+    assert "did not succeed" not in card
+    assert 'data-result-state="waits_for_step_approval"' in row
+    assert "a step asked for approval" in row
+    assert "run failed" not in row
+    assert 'data-testid="approval-run-waits-for-step"' in dialog
+    assert _STEP_ASKED in dialog
+    assert f'href="/ui/approvals/{step_request}"' in dialog
+    assert "did not succeed" not in dialog
+    for body in (card, dialog):
+        assert f'hx-get="/ui/approvals/{step_request}"' in body
+        assert 'hx-target="#meho-approvals-modal-container"' in body
+        assert 'hx-swap="innerHTML"' in body
+    for body in (card, row, dialog):
+        for words in _UNTRUE_LATER:
+            assert words not in body
+
+
+def test_a_run_whose_step_waits_for_an_unknown_request_points_to_the_list() -> None:
+    """Without the id of the new request, the card points to the list of all requests."""
+    _, card, _, dialog = _run_to_end(_awaiting_step(None))
+
+    assert "Approved. A step of the run asked for its own approval." in card
+    assert "Find that request in the" in card
+    assert 'href="/ui/approvals?tab=all"' in card
+    assert 'data-testid="approval-run-next-request"' not in card
+    assert "Approved, but the run failed" not in card
+    assert 'href="/ui/approvals?tab=all"' in dialog
+    for body in (card, dialog):
+        assert "tab=pending" not in body
+        for words in _UNTRUE_LATER:
+            assert words not in body
+
+
+def test_the_words_stay_true_after_the_step_request_is_refused() -> None:
+    """The step's own request is refused later: the card and dialog still say what happened."""
+    client, csrf = _client()
+    rid = _seed_request(tenant_id=_TENANT_A, principal_sub=_REQUESTER_SUB)
+    step_request = _seed_request(tenant_id=_TENANT_A, principal_sub=_REQUESTER_SUB)
+    operation = _SlowOperation(rid, _awaiting_step(step_request))
+    operation.release.set()
+    operator = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB)
+
+    async def _refuse_step_request() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            row = await session.get(ApprovalRequest, step_request)
+            assert row is not None
+            row.status = ApprovalRequestStatus.REJECTED.value
+            row.decided_at = datetime.now(UTC)
+
+    with (
+        respx.mock(assert_all_called=False),
+        patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator),
+        patch(_RESUME_DISPATCH, operation),
+        client,
+    ):
+        _approve(client, csrf, rid)
+        _ask_until(client, f"/ui/approvals/{rid}/run", _has_ended)
+        _in_loop(client, _refuse_step_request)
+        card = client.get(f"/ui/approvals/{rid}/run").text
+        dialog = client.get(f"/ui/approvals/{rid}").text
+        refused = _stored(client, step_request).status
+
+    assert refused == ApprovalRequestStatus.REJECTED.value
+    for body in (card, dialog):
+        assert _STEP_ASKED in body
+        for words in _UNTRUE_LATER:
+            assert words not in body
+
+
 def test_closing_the_dialog_does_not_stop_the_run() -> None:
     """Nobody asks again after the approve: the run still ends and stores its result."""
     client, csrf = _client()
@@ -256,11 +380,10 @@ def test_closing_the_dialog_does_not_stop_the_run() -> None:
     ):
         _approve(client, csrf, rid)
         operation.release.set()
-        deadline = time.monotonic() + 10
-        while _stored(client, rid).resume_result is None and time.monotonic() < deadline:
-            time.sleep(0.05)
+        # The result is stored by the operation itself, a moment before the
+        # run row is marked as ended. Wait for the row that the test reads.
+        runs = _runs_until_ended(client, rid)
         stored = _stored(client, rid)
-        runs = _runs_of(client, rid)
 
     assert stored.resume_result is not None
     assert stored.resume_result["status"] == "ok"
@@ -500,7 +623,9 @@ def test_notice_shows_when_the_run_has_ended() -> None:
         run_id = _runs_of(client, rid)[0].id
         while_running = _notices(client, run_id)
         operation.release.set()
-        _ask_until(client, f"/ui/approvals/{rid}/run", _has_ended)
+        # The notice shows only once the run row is marked as ended, a moment
+        # after the card already shows the stored result.
+        _runs_until_ended(client, rid)
         ended = _notices(client, run_id)
 
     assert "data-run-ended" not in while_running
@@ -533,6 +658,7 @@ def test_notice_when_another_caller_runs_the_operation() -> None:
         # The person moved to another page: only the notice route is asked.
         while_running = _notices(client, run_id)
         _in_loop(client, lambda: persist_resume_result(rid, _OK, parked_op_id=_OP_ID))
+        _runs_until_ended(client, rid)
         ended = _notices(client, run_id)
 
     assert 'data-result-state="started"' in card

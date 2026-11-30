@@ -29,8 +29,8 @@ live sessions) live in :mod:`~meho_backplane.connectors.keycloak.ops_user_state`
 
 All ops dispatch via the **admin-auth** path the T1 substrate built
 (``auth_headers`` → admin token Bearer), never the operator-OIDC path.
-The realm is resolved from the target's ``managed_realm`` (``extras``
-override, default :data:`DEFAULT_MANAGED_REALM`) so an op never has to be told which realm to
+The realm is resolved from the target's ``managed_realm`` (named in the
+target's ``extras``) so an op never has to be told which realm to
 operate on — it operates on the realm the connector manages.
 
 Secret redaction
@@ -95,8 +95,9 @@ from meho_backplane.connectors.keycloak._paths import (
     _USERS_PATH,
     fill_path,
 )
+from meho_backplane.connectors.keycloak.realm_params import check_answered_realm
 from meho_backplane.connectors.keycloak.redaction import redact_secret_fields
-from meho_backplane.connectors.keycloak.session import quote_segment, resolve_realm_config
+from meho_backplane.connectors.keycloak.session import resolve_realm_config
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -148,6 +149,8 @@ class KeycloakOp:
     safety_level: Literal["safe", "caution", "dangerous", "destructive"]
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
+    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
+    changes_rights: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -166,13 +169,15 @@ async def keycloak_realm_get(
     Op-id: ``keycloak.realm.get``. The realm is the target's
     ``managed_realm``; no params. The :class:`RealmRepresentation` carries
     realm-wide policy (login settings, token lifespans, SMTP, themes). Any
-    nested secret is scrubbed before return.
+    nested secret is scrubbed before return. An answer that names another
+    realm than the managed realm is refused (:func:`.check_answered_realm`).
     """
     del params  # declared empty; intentionally ignored
     realms = resolve_realm_config(target)
     realm = await self._get_admin_json(
         target, fill_path(_ADMIN_REALM_PATH, {"realm": realms.managed_realm}), operator=operator
     )
+    check_answered_realm("keycloak.realm.get", realm, target)
     return {"realm": redact_secret_fields(realm)}
 
 
@@ -224,7 +229,7 @@ async def keycloak_client_get(
     scrubbed.
     """
     realms = resolve_realm_config(target)
-    client_uuid = quote_segment(params["id"])
+    client_uuid = str(params["id"])
     client = await self._get_admin_json(
         target,
         fill_path(_CLIENT_PATH, {"realm": realms.managed_realm, "client-uuid": client_uuid}),
@@ -303,7 +308,7 @@ async def keycloak_role_mapping_get(
     scrubber for defence-in-depth consistency with the sibling ops.
     """
     realms = resolve_realm_config(target)
-    user_uuid = quote_segment(params["id"])
+    user_uuid = str(params["id"])
     mappings = await self._get_admin_json(
         target,
         fill_path(
@@ -363,7 +368,7 @@ async def keycloak_role_users(
     role is capped at that page.
     """
     realms = resolve_realm_config(target)
-    role_name = quote_segment(params["name"])
+    role_name = str(params["name"])
     rows = await self._get_admin_list(
         target,
         fill_path(_ROLE_USERS_PATH, {"realm": realms.managed_realm, "role-name": role_name}),
@@ -409,7 +414,7 @@ async def keycloak_group_list(
     if isinstance(parent_id, str) and parent_id:
         path = fill_path(
             _GROUP_CHILDREN_PATH,
-            {"realm": realms.managed_realm, "group-id": quote_segment(parent_id)},
+            {"realm": realms.managed_realm, "group-id": parent_id},
         )
     else:
         path = fill_path(_GROUPS_PATH, {"realm": realms.managed_realm})
@@ -435,7 +440,7 @@ async def keycloak_group_member_list(
     very large group is capped at that page.
     """
     realms = resolve_realm_config(target)
-    group_uuid = quote_segment(params["id"])
+    group_uuid = str(params["id"])
     query: dict[str, Any] = {}
     max_results = params.get("max")
     if isinstance(max_results, int):

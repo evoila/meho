@@ -30,30 +30,75 @@ Not sure this is your form? See
 | Memory | 16 GB | 8 GB |
 | Disk | 120 GB, on SSD | 80 GB free under `/var/lib` |
 
-The install refuses a machine below the minimum.
+The install refuses a machine below the minimum. Processors means the
+logical processors that Linux sees, for example the vCPUs of a virtual
+machine. The install counts them with `getconf _NPROCESSORS_ONLN`.
 
 The machine also needs:
 
 - **Root access.** You run the install with `sudo`, over SSH or on the
   console of the machine.
+- **A fixed IPv4 address.** The built-in Kubernetes and the DNS record
+  use the address of the machine, so it must not change later, for example
+  by DHCP.
 - **A DNS name.** A full DNS name for the machine, for example
   `meho.example.com`. Your DNS server must have an A record for it that
   points to an address of the machine. An entry in `/etc/hosts` does not
-  count. The install does not create the record.
-- **A time server.** The clock of the machine must be synchronised, for
-  example with `systemd-timesyncd` or `chrony`. `timedatectl` must show
-  `System clock synchronized: yes`.
-- **The address range of your admin network.** After the install, only
+  count. The install does not create the record. The server needs no
+  internet, but it needs a DNS server in your network that it can reach.
+  When a load balancer or other address translation inside your network is
+  in front of the machine, the A record points to that address instead.
+  Then give that address to the install with `--public-address` (see
+  [The options](#the-options)).
+- **A time server.** The clock of the machine must be synchronised with a
+  time server in your network, for example with `systemd-timesyncd` or
+  `chrony`. `timedatectl` must show `System clock synchronized: yes`.
+- **The address range of your admin network.** The admin network is the
+  network from which your administrators use SSH. After the install, only
   this range may use SSH. See [The admin network](#the-admin-network).
+- **The networks of the systems that MEHO manages**, for example of your
+  vCenter and your switches. MEHO accepts a system on a private address
+  only inside these networks. See [The target networks](#the-target-networks).
+- **Two address ranges for the built-in Kubernetes.** Its pods and
+  services use `10.42.0.0/16` and `10.43.0.0/16` by default. When a system
+  that MEHO will manage has an address in one of them, choose two other
+  ranges. The ranges cannot change after the install. See
+  [The pod and service ranges](#the-pod-and-service-ranges).
 - **Nothing else that runs containers.** No Docker, containerd, k3s,
   RKE2 or other Kubernetes may be on the machine. The ports of the
-  built-in Kubernetes must be free. The install checks both.
+  built-in Kubernetes must be free: TCP 80, 443, 2379 to 2382, 6443, 8081,
+  9091, 9099, 9345, 10010, 10248 to 10250 and 10256 to 10259, and UDP
+  8472. The install checks both.
 
 You also need a computer on the management network with a browser:
-Chrome 111, Safari 16.4 or Firefox 128, or newer.
+Chrome 111, Safari 16.4 or Firefox 128, or newer. The management network
+is the network from which your users open the console.
+
+Have these ready too:
+
+- for the download, a second machine with internet, with
+  [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
+  version 3 or newer, a checksum tool and a way to copy files to the
+  server, for example `scp` ([Step 2](#step-2-download-and-check));
+- about 4 GB of disk space on the server for the download and its
+  unpacked folder ([Step 2](#step-2-download-and-check));
+- a phone with an authenticator app, and a password store for the
+  recovery codes and the unseal key ([Step 4](#step-4-first-login));
+- for production, a certificate for the DNS name from your own
+  certificate authority (CA)
+  ([Use a certificate from your own CA](#use-a-certificate-from-your-own-ca));
+- a way to take a VM snapshot or a backup of the machine before each
+  [update](#update);
+- for each system that MEHO will manage, its address and a login for
+  MEHO. You add them after the install, with your first tenant (see
+  [the setup page](setup-page.md)).
+
+**Plan for a second platform admin.** An admin makes most changes of rights alone in the web console. A few changes in MEHO's own login realm need a platform admin other than you, and MEHO refuses some changes there completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin).
 
 MEHO runs on your management network only, never on the internet. Users
-reach it on ports 80 and 443 from the management network. MEHO holds the
+reach it on ports 80 and 443 from the management network. The MEHO
+firewall leaves these two ports open to every address, so only the place
+of the machine in your network keeps MEHO off the internet. MEHO holds the
 logins for your systems, so an address on the internet is a risk you do
 not need. See
 [MEHO stays on the management network](first-start-checks.md#meho-stays-on-the-management-network).
@@ -70,10 +115,15 @@ files for the Linux server:
 The server needs no internet, so download the three files on another
 machine. Check the signature of the checksum file there first, then the
 download. You need
-[cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
+version 3 or newer. Version 2 cannot read the signature file of the
+release: it stops with `bundle does not contain cert for verification`.
+
+The tag of a release has a `v`, and the file names have none. For
+example, release `v0.48.0` has the download `meho-linux-0.48.0-amd64.tar`:
 
 ```bash
-TAG=v<version>
+TAG=v0.48.0
 cosign verify-blob \
   --certificate-identity "https://github.com/evoila/meho/.github/workflows/linux-download.yml@refs/tags/$TAG" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
@@ -85,9 +135,33 @@ Both commands must succeed. cosign checks that the release workflow of
 evoila/meho signed the checksum file for this tag. `sha256sum` prints
 `OK` for the download.
 
+On Windows, use PowerShell. The signature check is the same command with
+PowerShell syntax. Go on only when it succeeds:
+
+```powershell
+$Tag = "v0.48.0"
+cosign verify-blob `
+  --certificate-identity "https://github.com/evoila/meho/.github/workflows/linux-download.yml@refs/tags/$Tag" `
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com `
+  --bundle SHA256SUMS-linux.cosign.bundle SHA256SUMS-linux
+```
+
+Windows has no `sha256sum`. These two lines must show the same value:
+
+```powershell
+(Get-FileHash -Algorithm SHA256 meho-linux-0.48.0-amd64.tar).Hash.ToLower()
+(Select-String -Path SHA256SUMS-linux -Pattern 'meho-linux-0.48.0-amd64.tar').Line.Split(' ')[0]
+```
+
 Copy the download and `SHA256SUMS-linux` to the server, for example with
-`scp`. Then run `sha256sum -c SHA256SUMS-linux` on the server too. So you
-know that the copy is complete.
+`scp` to your home folder. Then run `sha256sum -c SHA256SUMS-linux` on the
+server too. So you know that the copy is complete.
+
+The download is about 2 GB, and its unpacked folder takes about as much
+again. When the folder you copy it to is on the same file system as
+`/var/lib`, this space counts against the 80 GB that the install needs
+free there. After the install, MEHO does not use the download or the
+unpacked folder, so you can delete both.
 
 ## Step 3: Install
 
@@ -108,17 +182,17 @@ Use your own DNS name and your own admin range.
 |---|---|---|
 | `--hostname <fqdn>` | The full DNS name of the machine. Users open the console at this name. | The full name of the machine (`hostname -f`). |
 | `--admin-network <range>` | The IPv4 addresses that may use SSH: a range such as `192.0.2.0/24`, one address, or `none`. | Only the address of your SSH session. |
+| `--target-networks <list>` | The networks of the systems that MEHO manages: IPv4 ranges and addresses, with commas between them. See [The target networks](#the-target-networks). | None: MEHO accepts no system on a private address. |
 | `--public-address <ipv4>` | Only when address translation inside your network is in front of the machine, for example a load balancer: the address that the DNS name points to. Never an address on the internet. | None. |
-| `--first-tenant-id <uuid>` | The id of the first tenant. Give the old id when you move MEHO to another machine. | A new random id. |
-| `--admin-user <name>` | The user name of the first admin. | `admin` |
-| `--approver-user <name>` | The user name of the second person, who approves the admin's changes. | `approver` |
+| `--first-tenant-id <uuid>` | The id of the first tenant. A tenant is one customer or team space in MEHO. Give the old id when you move MEHO to another machine. | A new random id. |
+| `--admin-user <name>` | The user name of the one Admin login. | `admin` |
 | `--cluster-cidr <cidr>` | The address range of the pods. | `10.42.0.0/16` |
 | `--service-cidr <cidr>` | The address range of the services. | `10.43.0.0/16` |
 
 An update keeps these answers and refuses these options. Only the SSH
-range can change after the install, with `meho-host admin-network` (see
-[Daily work](#daily-work)). The options to join a second server are not
-tested yet.
+range and the target networks can change after the install, with
+`meho-host admin-network` and `meho-host target-networks` (see
+[Daily work](#daily-work)).
 
 ### The admin network
 
@@ -134,6 +208,52 @@ refused.
 
 The SSH session that runs the install stays open in every case.
 
+### The target networks
+
+MEHO checks the address of each system that you add as a target. It
+accepts a system on a public address. It accepts a system on a private
+address, for example a vCenter on `10.20.0.5`, only inside the target
+networks. So MEHO cannot be used to reach the other systems of your
+network. Give the target networks with `--target-networks`, or later
+with `sudo meho-host target-networks` (see
+[Change the target networks](#change-the-target-networks)).
+
+The list has entries with commas and no spaces between them:
+
+| Entry | Example | MEHO accepts |
+|---|---|---|
+| An IPv4 range | `10.20.0.0/16` | A system with an address in the range, on every port. |
+| One IPv4 address | `10.30.0.5` | A system with this address, on every port. |
+| One IPv4 address with a port | `10.30.0.5:443` | The system with this address, on this port only. |
+
+For example:
+
+```bash
+sudo ./install.sh --hostname meho.example.com --admin-network 192.0.2.0/24 \
+    --target-networks 10.20.0.0/16,10.30.0.5:443
+```
+
+Name narrow ranges: the networks where your managed systems are, not
+all of `10.0.0.0/8`.
+
+The list takes no host names. You can still add a system by its name,
+for example `vcenter.example.com`. MEHO looks up the name each time it
+connects. It accepts the system when every private address of the name is
+inside the list, and it connects only to an address that it checked.
+
+The install refuses a list with a wrong entry, before it changes
+anything. A range must start at its first address, as for the admin
+network. MEHO on this form reaches systems only over IPv4, so an IPv6
+entry is refused. No entry may hold an address of MEHO itself:
+
+- the pod range and the service range of the built-in Kubernetes (see
+  the next section). So with the default ranges, `10.0.0.0/8` is
+  refused;
+- `127.0.0.0/8`, `0.0.0.0/8` and the link-local range `169.254.0.0/16`.
+
+Without the option, the list is empty, and MEHO accepts no system on a
+private address. The result of the install then says so.
+
 ### The pod and service ranges
 
 The built-in Kubernetes gives its pods and services addresses from two
@@ -145,7 +265,8 @@ manage. When one of them, for example a vCenter, has an address in one
 of these ranges, MEHO cannot reach it. The machine sends that traffic to
 its own pods or services. Then choose two other ranges that no system of
 your site uses, and give them with `--cluster-cidr` and
-`--service-cidr`. Decide this before the install.
+`--service-cidr`. Decide this before the install: the ranges cannot
+change after it.
 
 ### What the script does
 
@@ -164,27 +285,49 @@ your site uses, and give them with `--cluster-cidr` and
 5. **It writes the first-login passwords and the unseal key** to two
    files that only root can read. Nothing secret shows on the screen.
 6. **It installs the `meho` command** and writes the install record
-   `/etc/meho/install.json`. The record holds no secret.
+   `/etc/meho/install.json`. The record holds no secret. From v0.47.0, it
+   also writes the CA of the console certificate to
+   `/var/lib/meho/console-ca.crt` (see
+   [The console certificate](#the-console-certificate)). From v0.49.0,
+   the last line of the result names where to read the
+   [first-start list](first-start-checks.md) after the first login. MEHO
+   shows the list only to a signed-in person.
 
 When a later step fails, its `[FAIL]` line says what to do. After RKE2
 has started, a second run finds a machine that is only partly installed,
 and it stops. Then run `sudo meho-host support-bundle` and send the file
 to evoila support (see [Get help from support](#get-help-from-support)).
 
-At the end, the script prints the result:
+At the end, the script prints the result. From v0.49.0 it looks like
+this:
 
 ```text
 install.sh: MEHO <version> is installed on meho.example.com.
   Console:               https://meho.example.com/ui/
+  Console CA:            /var/lib/meho/console-ca.crt (not secret; give it to the browsers and laptops that use MEHO)
   First-login passwords: /var/lib/meho/first-login-passwords (root only; delete it after the first login)
   Unseal key:            /var/lib/meho/unseal-key (root only; copy it to your key store, then delete it)
-  First-start list:      not in this version yet. Open the console address to check that MEHO answers.
+  Target networks:       10.20.0.0/16,10.30.0.5:443
+  First-start list:      after the first login, open https://meho.example.com/ui/first-start, or run "meho login https://meho.example.com" and then "meho status --first-start"
 ```
+
+Read the list after the first login ([Step 4](#step-4-first-login)).
+You can run `meho login` on the server or on a laptop with the `meho`
+command (see [Tools for your laptop](laptop-tools.md)). In both cases the
+computer must trust the console CA first (see
+[The console certificate](#the-console-certificate)).
+
+Before v0.49.0, the result has no `Target networks` line. In v0.47.0
+and v0.48.0, the script reads the list itself and shows its lines under
+the last line. Before v0.47.0, the result has no `Console CA`
+line, and the last line says `First-start list: not in this version yet`.
 
 ## Step 4: First login
 
-The install made two users with temporary passwords: the first admin,
-and a second person who approves the admin's changes.
+The install made one Admin login with a temporary password. It is in
+the group `MEHO-Admins`, the admins of the first tenant, and in the group
+`MEHO-Platform-Admins`, which gives rights across all tenants (see
+[The platform admin role](../guides/several-tenants.md#the-platform-admin-role)).
 
 1. On the server, read the file with the passwords:
 
@@ -192,8 +335,8 @@ and a second person who approves the admin's changes.
     sudo cat /var/lib/meho/first-login-passwords
     ```
 
-    It has four lines, each as `name=value`: `admin_username`,
-    `admin_password`, `approver_username` and `approver_password`.
+    It has two lines, each as `name=value`: `admin_username` and
+    `admin_password`.
 
 2. From a computer on the management network, open the console address,
    for example `https://meho.example.com/ui/`. Port 80 sends you on to
@@ -206,9 +349,7 @@ and a second person who approves the admin's changes.
    asks you to set a new password and to set up an authenticator app for
    one-time codes. Then it shows recovery codes. Keep them in your key
    store.
-5. Give the approver's user name and temporary password to the second
-   person in a safe way. That person logs in the same way.
-6. Copy the unseal key to your key store, for example your password
+5. Copy the unseal key to your key store, for example your password
    manager or a safe:
 
     ```bash
@@ -220,19 +361,19 @@ and a second person who approves the admin's changes.
     backup and in an emergency. See
     [OpenBao unseal key](openbao-unseal-key.md).
 
-7. Delete both files. MEHO does not need them, and an update does not
+6. Delete both files. MEHO does not need them, and an update does not
    write them again:
 
     ```bash
     sudo rm /var/lib/meho/first-login-passwords /var/lib/meho/unseal-key
     ```
 
-8. In the console, open the first-start checks:
+7. In the console, open the first-start checks:
    `https://meho.example.com/ui/first-start`. The page is described in
    [The first-start checks](first-start-checks.md). With the install's
    own certificate, the `certificate` line is red. That is expected (see
-   the next step).
-9. On the server, check the built-in Kubernetes and the hardening:
+   [The console certificate](#the-console-certificate)).
+8. On the server, check the built-in Kubernetes and the hardening:
 
     ```bash
     sudo meho-host check
@@ -245,15 +386,71 @@ and a second person who approves the admin's changes.
 ### The console certificate
 
 The install made a certificate for the DNS name. It is signed by the
-install's own certificate authority (CA), "MEHO install CA". Your
-browsers and laptops do not know this CA. So:
+install's own certificate authority (CA), "MEHO install CA". It is valid
+for 825 days, and nothing renews it. From 30 days before the end, the
+`console-certificate` line of `meho-host check` is a `[WARN]`. Put a
+certificate from your own CA in place before then (see
+[Use a certificate from your own CA](#use-a-certificate-from-your-own-ca)).
+Your browsers and laptops do not know this CA. So:
 
 - browsers warn at the first visit;
 - the `certificate` line of the first-start list is red;
 - the `meho` command and the Claude tools on your laptops refuse the
   certificate (see [Tools for your laptop](laptop-tools.md)).
 
+From v0.47.0, the install writes this CA to
+`/var/lib/meho/console-ca.crt`. The CA is not secret. Only root can open
+the folder, so read the file with `sudo`:
+
+```bash
+sudo cat /var/lib/meho/console-ca.crt
+```
+
+Give the file to the computers that use MEHO. [Tools for your
+laptop](laptop-tools.md#step-1-trust-the-sites-own-certificate-authority)
+says how a computer trusts it. MEHO itself does not trust this CA, so the
+`certificate` line of the first-start list stays red.
+
 For production, use a certificate from your own CA.
+
+### Use a certificate from your own CA
+
+From v0.47.0, `meho-host certificate` puts a certificate from your own CA
+in place.
+
+1. Get a certificate for the DNS name of the install from your CA. It
+   must be made for a TLS server: ask your CA team for the extended key
+   usage "TLS Web Server Authentication". You need two files:
+    - `chain.pem`: the server certificate first, then every intermediate
+      CA certificate, and your CA certificate last;
+    - `key.pem`: the private key of the server certificate, without a pass
+      phrase.
+2. Copy both files to the server, and run:
+
+    ```bash
+    sudo meho-host certificate --cert chain.pem --key key.pem
+    ```
+
+    The command checks that the key belongs to the certificate, that the
+    certificate names the DNS name of the install and is valid now, and
+    that the chain ends at your CA. When a check fails, one `[FAIL]` line
+    says what is wrong, and nothing changes.
+
+3. When every check passes, the console, the API and the login show the
+   new certificate within a minute. The command writes your CA to
+   `/var/lib/meho/console-ca.crt`. Its last line is the `console-certificate`
+   line of `meho-host check`. With 30 days or less left, the line is a
+   `[WARN]`.
+4. From v0.49.0, the command also gives your CA to MEHO, and MEHO
+   restarts. The console is away for about a minute. After that, the
+   `certificate` line of the first-start list is green.
+5. MEHO keeps the key. Delete your copy of `key.pem` from the server.
+
+An update keeps your certificate, and MEHO keeps trusting your CA. To
+replace the certificate, for example before it expires, run the command
+again with the new files. If you installed your certificate with an
+older version, run the command again after the update to v0.49.0, so the
+`certificate` line turns green.
 
 ### The unseal key
 
@@ -265,14 +462,45 @@ machine needs no person. The page
 says what this protects and what it does not.
 
 In keyholder mode, OpenBao stays sealed after a restart until a person
-unseals it with the key.
+unseals it with the key. From v0.47.0, `meho-host` switches the mode.
 
-!!! note "Not in this version yet"
+To switch to keyholder mode:
 
-    Two tasks need a command on the server that this version does not
-    have yet: putting a certificate from your own CA in place, and
-    switching OpenBao to keyholder mode. Ask evoila if you need either
-    of them now.
+```bash
+sudo meho-host keyholder on
+```
+
+The command asks for the unseal key from your key store. What you type
+or paste is not shown. It checks that the key is the right one, deletes
+the copy of the key that MEHO keeps on the machine, and restarts OpenBao.
+OpenBao is then sealed, and MEHO waits. So you see at once that the
+keyholder step works. Unseal OpenBao:
+
+```bash
+sudo meho-host unseal
+```
+
+From now on, after every restart of the machine, a keyholder runs
+`sudo meho-host unseal`. Until then, MEHO waits. When an update restarts
+OpenBao, it waits up to 10 minutes for a keyholder (see [Update](#update)).
+
+To go back, so that OpenBao unseals itself again:
+
+```bash
+sudo meho-host keyholder off
+```
+
+It asks for the key, keeps a copy of it on the machine, and restarts
+OpenBao.
+
+Never give the key on the command line, because it would stay in the
+shell history. A script gives the key on standard input instead.
+
+!!! note "Before v0.47.0"
+
+    `meho-host certificate`, `meho-host keyholder` and `meho-host unseal`
+    come with v0.47.0. Ask evoila if you need your own certificate or
+    keyholder mode on an older version.
 
 **You now have a running MEHO and a logged-in admin.** Go on with
 [the setup page and the settings file](setup-page.md). The rest of this
@@ -288,7 +516,9 @@ the same machine. There is no other update command.
    fails, you go back to it. There is no other way back.
 2. Download and check the new download as in
    [Step 2](#step-2-download-and-check). Copy it to the server and
-   unpack it.
+   unpack it. The update checks the free space as the install does: 80 GB
+   free under `/var/lib`. So delete the old download and its folder
+   first.
 3. Run its install script, without the options of a first install:
 
     ```bash
@@ -302,11 +532,18 @@ the same machine. There is no other update command.
     Only `yes` goes on. For a run with no person at the terminal, add
     `--confirm-backup`.
 
+    In keyholder mode, when the update restarts OpenBao, it waits up to
+    10 minutes for the unseal. A keyholder then runs
+    `sudo meho-host unseal` in a second SSH session.
+
 4. When the script is done, run `sudo meho-host check`.
 
-The update keeps the answers of the install, the firewall with your SSH
-range, the data, the passwords and the keys. It does not write the two
-first-login files again.
+The update keeps the answers of the install with the target networks,
+the firewall with your SSH range, your certificate, the data, the
+passwords and the keys. It does not
+write the two first-login files again. From v0.47.0, it writes the CA file
+again and, as the install does, names where to read the first-start list
+at the end.
 
 **One minor version at a time.** RKE2 moves only one minor version at a
 time, for example from v1.37 to v1.38, but not from v1.37 to v1.39. When
@@ -326,6 +563,12 @@ the update again, or go back to the snapshot.
 ## Daily work
 
 All commands run as root on the server.
+
+While `install.sh` runs, for example during an update, a `meho-host`
+command that changes the machine stops with a `[FAIL]` line and changes
+nothing. Run it again when `install.sh` is done. `unseal` is the
+exception: in keyholder mode, a keyholder runs it during an update.
+`check` and `support-bundle` only read, so they always run.
 
 ### Check the server
 
@@ -365,6 +608,64 @@ IPv4 range or one address. `none` closes SSH from every address, so only
 the console of the machine works. Over SSH, the command asks first when
 the new range does not hold your own address.
 
+### Change the target networks
+
+```bash
+sudo meho-host target-networks 10.20.0.0/16,10.30.0.5:443
+```
+
+The command sets the networks of the systems that MEHO manages, with the
+rule of [The target networks](#the-target-networks). It replaces the
+whole list, so give every network again. `none` empties the list: MEHO
+then accepts no system on a private address. When an entry is wrong,
+nothing changes.
+
+MEHO restarts for this: the console is away for about a minute. A target
+that MEHO refused before can be added after the restart. An update keeps
+the list. `sudo cat /etc/meho/install.json` shows it (`target_networks`).
+
+The command does not run while `install.sh` runs, for example during an
+update. It then stops with a `[FAIL]` line and changes nothing. Run it
+again when the update is done.
+
+### A person lost the one-time code app
+
+Use this only in an emergency: when a person of a local account (the
+first admin) lost the phone with the one-time code
+app and also the recovery codes, so they cannot log in any more.
+
+```bash
+sudo meho-host reset-second-factor <user>
+```
+
+`<user>` is the person's user name in MEHO's login server, Keycloak (its
+realm `meho` holds the local users of MEHO). The command runs on the
+server, so it also helps when the person is the only admin. The command:
+
+- removes the person's one-time code and recovery codes;
+- makes the next login of the person ask for a new password and a new
+  one-time code app, and then show twelve new recovery codes;
+- writes one row into the MEHO audit for each tenant of the person. It
+  names your Linux user (the one behind `sudo`), this server, the person's
+  user name and the time. An admin of each of these tenants finds it with
+  `meho audit query --op-id meho-host.reset-second-factor`, on a computer
+  with the `meho` command, after `meho login`.
+
+It prints what it removed. An unknown user name changes nothing, and the
+command ends with exit code 1. Run as another user than root, it changes
+nothing and ends with exit code 2. When the command cannot write the
+audit row, it does not report success. When Keycloak does not answer a
+change in time, the change may still have happened: the command says so,
+writes the audit row with it, and ends with exit code 1. Run it again; a
+second run is safe.
+
+The person then logs in with their password and sets a new one. Only
+when the person also forgot the password, give them a new temporary
+password in a safe way, for example in the Keycloak admin console (see
+[Local users](login/local-users.md)). The command does not apply to people
+who log in through your company login: their second factor belongs to the
+company login.
+
 ### Get help from support
 
 ```bash
@@ -372,7 +673,15 @@ sudo meho-host support-bundle
 ```
 
 The command writes one file to `/var/lib/meho/support/` and prints its
-path. Only root can read the file. It holds:
+path, for example:
+
+```text
+/var/lib/meho/support/meho-support-meho.example.com-20261127T002212Z.tar.gz
+Send it to evoila support, then delete it: it holds the logs and the state of this machine.
+```
+
+The name holds the host name of the machine and the time in UTC. Only
+root can read the file. It holds:
 
 - the check list;
 - the logs of MEHO and of its web entry point (Traefik);
@@ -387,17 +696,19 @@ every secret in the logs. For example, it keeps a login token after
 `Authorization: Bearer`, and a password inside an address such as
 `https://<user>:<password>@<host>`.
 
-So unpack the file and search it. Use the path that the command
-printed:
+So unpack the file and search it. Put the path that the command printed
+into `bundle`, in the same shell session as the commands after it:
 
 ```bash
+bundle=/var/lib/meho/support/meho-support-meho.example.com-20261127T002212Z.tar.gz
 sudo install -d -m 0700 /root/support-check
-sudo tar -xzf /var/lib/meho/support/<file>.tar.gz -C /root/support-check
+sudo tar -xzf "$bundle" -C /root/support-check
 sudo grep -r -n -i -E 'authorization:|bearer |://[^/@ ]+:[^/@ ]+@|--password' /root/support-check
 ```
 
 The search shows the usual places where a secret can stay. It does not
-find every secret. Read each line it shows. When a line holds a secret,
+find every secret. When it finds nothing, it prints nothing and ends with
+exit code 1. Read each line it shows. When a line holds a secret,
 replace the secret in that file, for example with `[removed]`. Then
 pack the folder again and send the new file to evoila support:
 
@@ -409,7 +720,7 @@ When support has the file, delete the bundle, the folder and the new
 file:
 
 ```bash
-sudo rm -r /var/lib/meho/support/<file>.tar.gz /root/support-check /root/meho-support-checked.tar.gz
+sudo rm -r "$bundle" /root/support-check /root/meho-support-checked.tar.gz
 ```
 
 ## Who keeps the operating system up to date
@@ -423,7 +734,9 @@ package mirror.
 While MEHO is on the machine:
 
 - Install operating system updates as usual. A restart is fine: RKE2
-  and MEHO start again by themselves, and OpenBao unseals itself.
+  and MEHO start again by themselves, and OpenBao unseals itself. In
+  keyholder mode, a keyholder runs `sudo meho-host unseal` after each
+  restart (see [The unseal key](#the-unseal-key)).
 - Do not change or delete `/var/lib/rancher`, `/etc/rancher`,
   `/var/lib/meho` or `/etc/meho`. They hold the built-in Kubernetes, the
   data of MEHO, its settings and the firewall file. There are three
@@ -450,15 +763,47 @@ From another machine, only these ports answer:
 | Everything else | Nothing. The MEHO firewall drops it. |
 
 The ports of the built-in Kubernetes are closed from outside too. A port
-scan from another machine shows only the ports above. The traffic that
+scan from another machine shows only the ports above. Ports 80 and 443
+answer every address, so the firewall does not keep MEHO off the
+internet: the place of the machine in your network does (see
+[Step 1](#step-1-check-what-the-machine-needs)). The traffic that
 leaves the machine is not filtered, because the operating system and its
 other software are yours.
+
+### What MEHO connects to
+
+MEHO connects to the systems it manages, and to the services that you
+set up for it yourself, for example an AI service (see
+[What leaves your network](../deployment-shapes.md#what-leaves-your-network)).
+From v0.47.0, the network rule of MEHO lets it connect to every address
+outside the built-in Kubernetes, on every port.
+
+MEHO also checks each system before it connects to it. It accepts a
+system on a private address only inside the target networks (see
+[The target networks](#the-target-networks)). Most systems of a data
+center have private addresses, so name their networks at the install or
+with `sudo meho-host target-networks`. Before v0.49.0, the target
+networks cannot be set on this form, so MEHO refuses every system on a
+private address.
+
+Two things stay closed to MEHO:
+
+- the other parts of the built-in Kubernetes. There MEHO reaches only its
+  own parts, such as its database and its password safe, and DNS;
+- the ports of this machine itself, except the console on port 443.
+
+To limit where MEHO may connect, name narrow target networks, and use a
+firewall in your network.
+
+Before v0.47.0, MEHO on this form can connect only to its own parts, so
+it cannot reach the systems it manages. Update to v0.47.0 or later.
 
 ### The firewall file
 
 The rules are in one file, `/etc/meho/firewall.nft`, with comments for
 your security team. The file is for nftables, the firewall of the Linux
-kernel. It holds only its own table, `inet meho`, and leaves the rules
+kernel. The install needs the package nftables (the command `nft`), and
+it stops when the command is missing. It holds only its own table, `inet meho`, and leaves the rules
 of other tables in place.
 
 The service `meho-firewall.service` loads the file at every start of the
@@ -466,8 +811,15 @@ machine, before the network and before RKE2. RKE2 does not start while
 the rules are missing.
 
 To let more traffic in, add your own accept rules to the chain
-`prerouting`, before its last rule (`counter`). Then check the file and
-load it again:
+`prerouting`, before its last rule (`counter`). For example, this rule
+lets a monitoring server on `192.0.2.10` reach port 9100 of the machine:
+
+```text
+fib daddr type local ip saddr 192.0.2.10 tcp dport 9100 accept
+```
+
+An update and `meho-host admin-network` keep your own rules. Check the
+file and load it again:
 
 ```bash
 sudo nft -c -f /etc/meho/firewall.nft
@@ -506,6 +858,8 @@ The profile hardens the built-in Kubernetes, not the operating system.
   `/var/lib/meho/unseal-key`. Delete both after the first login
   ([Step 4](#step-4-first-login)).
 - Only root can open the folders `/etc/meho` and `/var/lib/meho`.
+- `/var/lib/meho/console-ca.crt` holds only the CA certificate of the
+  console. It is not secret.
 - The support bundle can still hold secrets from the logs. Check it
   before you send it (see [Get help from support](#get-help-from-support)).
 
@@ -522,6 +876,9 @@ backup first if you need the data.
 It also removes the kernel settings file of RKE2, and the `etcd` user and
 group when the install created them. A restart of the machine brings
 back the kernel values of the operating system.
+
+It also removes the route that the pod network of RKE2 leaves on the
+machine. So you can run `install.sh` again right away, without a restart.
 
 The MEHO firewall stays on, so the machine is never without a firewall.
 The last lines of the command name the command that removes it. Turn on

@@ -123,6 +123,8 @@ import structlog
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.auth.machine_logins import is_machine_login
+from meho_backplane.auth.operator import PrincipalKind
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     AuditEventClass,
@@ -133,7 +135,7 @@ from meho_backplane.db.models import (
     RunbookTemplate,
 )
 from meho_backplane.operations._audit import (
-    resolve_agent_session_id,
+    resolve_audit_session_id,
     run_id_var,
     step_id_var,
     work_ref_var,
@@ -195,6 +197,7 @@ __all__ = [
     "RunNotFoundError",
     "RunbookRunService",
     "StepCallerRequiredError",
+    "check_step_caller",
 ]
 
 
@@ -856,6 +859,9 @@ class RunbookRunService:
             self._refuse_if_terminal(run)
             now = datetime.now(UTC)
             run.assigned_to = request.new_assignee
+            if not await is_machine_login(session, tenant_id, operator_sub):
+                # A machine handover keeps the person who last handed the run over.
+                run.reassigned_by = operator_sub
             await session.commit()
 
         structlog.get_logger().info(
@@ -1351,7 +1357,11 @@ class RunbookRunService:
         }
 
         call_result = await self._linked_call_result(
-            caller, approval_request_id, call_arguments=call_arguments
+            caller,
+            approval_request_id,
+            call_arguments=call_arguments,
+            run_id=run.run_id,
+            step_id=current_step.id,
         )
         if call_result is None:
             call_result = await self._dispatch_check_call(
@@ -1379,8 +1389,14 @@ class RunbookRunService:
         approval_request_id: uuid.UUID | None,
         *,
         call_arguments: dict[str, Any],
+        run_id: uuid.UUID,
+        step_id: str,
     ) -> dict[str, Any] | None:
         """Return the result of the approved call the check waited for.
+
+        The read writes an ``approval.result`` audit row. *run_id* and
+        *step_id* are bound while it is read, so the row names the run and
+        the step.
 
         Returns ``None`` when the check must run its call (no linked
         request, or :func:`read_linked_approval` says so). Raises
@@ -1390,12 +1406,18 @@ class RunbookRunService:
         """
         if approval_request_id is None:
             return None
-        linked = await read_linked_approval(
-            caller,
-            approval_request_id,
-            op_id=call_arguments["op_id"],
-            connector_id=call_arguments["connector_id"],
-        )
+        run_token = run_id_var.set(run_id)
+        step_token = step_id_var.set(step_id)
+        try:
+            linked = await read_linked_approval(
+                caller,
+                approval_request_id,
+                op_id=call_arguments["op_id"],
+                connector_id=call_arguments["connector_id"],
+            )
+        finally:
+            step_id_var.reset(step_token)
+            run_id_var.reset(run_token)
         if linked is None:
             return None
         if linked.result is None:
@@ -1440,7 +1462,7 @@ class RunbookRunService:
         # A check step follows the token rule on every path: also when the
         # run is advanced from the web console, only a ``safe`` check runs
         # at once for a person; a ``caution`` or higher check waits.
-        token_caller = caller.model_copy(update={"web_session": False})
+        token_caller = check_step_caller(caller)
         try:
             return await call_operation(token_caller, call_arguments)
         finally:
@@ -1554,7 +1576,7 @@ class RunbookRunService:
             "path": _CONFIRM_AUDIT_PATH,
             "status_code": _ABORT_AUDIT_STATUS_CODE,
             "duration_ms": Decimal("0"),
-            "agent_session_id": resolve_agent_session_id(),
+            "agent_session_id": resolve_audit_session_id(),
             "payload": {
                 "op_id": _CONFIRM_AUDIT_PATH,
                 "result_status": "ok" if passed else "failed",
@@ -1712,6 +1734,20 @@ async def _load_pinned_template_or_none(
     if row is None:
         return None
     return _template_body_from_row(row)
+
+
+def check_step_caller(caller: Operator) -> Operator:
+    """The copy of *caller* that a runbook check step runs as.
+
+    The step follows the token rule, also for a person in the web console,
+    so the copy has no web console session. MEHO runs the step for the
+    person, so a person's login is a ``personal_agent``. Every other login
+    keeps its own kind.
+    """
+    update: dict[str, Any] = {"web_session": False}
+    if caller.principal_kind is PrincipalKind.USER and caller.in_code_kind is None:
+        update["in_code_kind"] = "personal_agent"
+    return caller.model_copy(update=update)
 
 
 def _template_body_from_row(row: RunbookTemplate) -> RunbookTemplateBody:

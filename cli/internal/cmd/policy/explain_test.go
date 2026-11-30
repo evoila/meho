@@ -13,7 +13,8 @@ import (
 const explainWait = `{
   "status": "ok", "engine": "shadow", "connector_id": "<connector-id>", "op_id": "<op-id>",
   "answer": "wait", "decided_by": "today",
-  "approvers": {"groups": ["MEHO-SA-Operators", "MEHO-Admins"], "rule": "tenant:routing[0]"},
+  "approvers": {"groups": ["MEHO-SA-Operators", "MEHO-Admins"], "rule": "install:routing[0], tenant:routing[0]",
+    "floor": "install:routing[0]"},
   "today": {"verdict": "wait", "policy_verdict": "needs-approval", "reason": "a token call runs only safe operations"},
   "evaluator": {
     "verdict": "wait",
@@ -63,7 +64,8 @@ func TestExplainSendsTheQuestionAndPrintsTheRules(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Answer: wait",
-		"Who may approve: MEHO-SA-Operators, MEHO-Admins (rule: tenant:routing[0])",
+		"Who may approve: MEHO-SA-Operators, MEHO-Admins (rule: install:routing[0], tenant:routing[0])",
+		"Install's floor: install:routing[0] (a tenant's routing can only narrow it)",
 		"Today: needs-approval: a token call runs only safe operations",
 		"Floor: floor token_runs_only_safe: wait",
 		"  2. default always_wait: wait (the operation always waits) at file:classifications[1]",
@@ -102,7 +104,63 @@ func TestExplainWithoutTheApproverRulePrintsOnlyTheGroups(t *testing.T) {
 	if err != nil {
 		t.Fatalf("explain: %v; stderr=%s", err, stderr)
 	}
-	if !strings.Contains(stdout, "Who may approve: MEHO-Admins\n") || strings.Contains(stdout, "rule:") {
+	if !strings.Contains(stdout, "Who may approve: MEHO-Admins\n") || strings.Contains(stdout, "rule:") ||
+		strings.Contains(stdout, "floor") {
+		t.Errorf("stdout: %s", stdout)
+	}
+}
+
+func TestExplainPrintsWhetherYouMayApproveYourOwnRequest(t *testing.T) {
+	var got seen
+	srv := server(t, 200, `{"status":"ok","engine":"shadow","answer":"wait","decided_by":"today",
+		"approvers":{"groups":["MEHO-Operators","MEHO-Admins"],"rule":null},
+		"own_approval":{"web":true,"web_reason":"You may approve it here.",
+			"token":false,"token_reason":"You cannot approve your own change."},
+		"today":{"verdict":"wait","policy_verdict":"needs-approval","reason":null},"evaluator":null}`, &got)
+	stdout, stderr, err := run(t, "explain", "<connector-id>", "<op-id>", "--me", "--backplane", srv.URL)
+	if err != nil {
+		t.Fatalf("explain: %v; stderr=%s", err, stderr)
+	}
+	for _, want := range []string{
+		"May you approve your own request:\n",
+		"  in the web console: yes (You may approve it here.)\n",
+		"  with a token: no (You cannot approve your own change.)\n",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+	}
+}
+
+func TestExplainSaysWhenYourOwnApprovalDependsOnTheValues(t *testing.T) {
+	var got seen
+	srv := server(t, 200, `{"status":"ok","engine":"shadow","answer":"wait","decided_by":"today",
+		"approvers":{"groups":["MEHO-Admins"],"rule":null},
+		"own_approval":{"web":null,"web_reason":"This depends on the values of the call. Explain asks without them.",
+			"token":null,"token_reason":"This depends on the values of the call. Explain asks without them."},
+		"today":{"verdict":"wait","policy_verdict":"needs-approval","reason":null},"evaluator":null}`, &got)
+	stdout, stderr, err := run(t, "explain", "<connector-id>", "<op-id>", "--me", "--backplane", srv.URL)
+	if err != nil {
+		t.Fatalf("explain: %v; stderr=%s", err, stderr)
+	}
+	for _, want := range []string{
+		"  in the web console: depends on the values of the call (This depends on the values of the call. Explain asks without them.)\n",
+		"  with a token: depends on the values of the call (This depends on the values of the call. Explain asks without them.)\n",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+	}
+}
+
+func TestExplainWithoutOwnApprovalPrintsNoLine(t *testing.T) {
+	var got seen
+	srv := server(t, 200, explainWait, &got)
+	stdout, stderr, err := run(t, "explain", "<connector-id>", "<op-id>", "--me", "--backplane", srv.URL)
+	if err != nil {
+		t.Fatalf("explain: %v; stderr=%s", err, stderr)
+	}
+	if strings.Contains(stdout, "approve your own request") {
 		t.Errorf("stdout: %s", stdout)
 	}
 }

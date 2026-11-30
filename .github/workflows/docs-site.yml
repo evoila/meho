@@ -68,6 +68,8 @@ on:
       - 'docs/upgrade-rows/**'
       - 'docs/deploying.md'
       - 'scripts/ci/upgrade_rows.py'
+      - 'scripts/ci/check_install_secrets.py'
+      - 'deploy/charts/meho/templates/NOTES.txt'
       - 'backend/pyproject.toml'
       - 'backend/uv.lock'
       - 'docs/compatibility/**'
@@ -118,6 +120,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The new-row check below needs the base branch and its history.
+          fetch-depth: 0
 
       - name: Install uv
         # Pinned uv, the same version as ci.yml (its python-lint job says
@@ -130,6 +135,21 @@ jobs:
       - name: Install docs toolchain (locked)
         run: uv sync --locked --only-group docs
         working-directory: backend
+
+      - name: Check new upgrade rows
+        # A new row file must go into the folder of the next release, not
+        # into a folder of a version that is already released.
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: origin/${{ github.base_ref }}
+        run: python3 scripts/ci/upgrade_rows.py --check-new-rows "$BASE_REF"
+
+      - name: Check install commands for secrets
+        # No command of the install guide or the install notes may hold a
+        # secret as an argument. Needs only Python. The Python unit tests
+        # are skipped for a docs-only change, so this step is the check
+        # that runs on such a pull request.
+        run: python3 scripts/ci/check_install_secrets.py
 
       - name: Check "tested live" claims
         # A page or the release notes may say a version was tested live

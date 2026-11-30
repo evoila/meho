@@ -28,13 +28,15 @@ a tenant-rights change, like ``keycloak.group.member.add`` and
   ``tenant_id`` / ``tenant_role``.
 * ``keycloak.client_scope.protocol_mapper.update`` -- the same, for a
   mapper on a client scope. It is also registered as a change of rights:
-  the requester never approves it and the approver is another admin.
-* ``keycloak.user.reset_password`` -- sets the password of any user of the
-  realm, so it lets someone sign in as that user.
+  only an admin approves it, in the web console.
+* ``keycloak.user.reset_password`` -- sets a new password for a user of
+  the realm.
 
-At ``dangerous``, only a MEHO-SA-Operator or a tenant admin may approve
-another person's request, and the single-operator self-approval switch
-(``APPROVAL_ALLOW_SELF_APPROVAL``) does not cover them
+All of them are also changes of rights (:mod:`.rights_changes`): an admin
+approves them in the web console (a tenant admin, or a platform admin for
+the platform admin group), and may be the admin who asked. No standing
+grant or run approval covers a call. The single-operator self-approval
+switch (``APPROVAL_ALLOW_SELF_APPROVAL``) does not cover them
 (``operations/approval_queue.py``).
 """
 
@@ -66,7 +68,8 @@ __all__ = ["WHEN_TO_USE_WRITE_BY_GROUP", "WRITE_OPS"]
 _WHEN_TO_USE_REALM_WRITE = (
     "Use to create a new Keycloak realm (``keycloak.realm.create``) or "
     "update the managed realm's top-level config "
-    "(``keycloak.realm.update``). Both require human approval. Pass the "
+    "(``keycloak.realm.update``). A target works on its managed realm only. "
+    "Both require human approval. Pass the "
     "RealmRepresentation under ``representation``. Re-running a create is "
     "idempotent (a 409 already-exists is treated as success). "
     "``keycloak.realm.delete`` removes a whole realm for good (destructive: a "
@@ -74,15 +77,17 @@ _WHEN_TO_USE_REALM_WRITE = (
     "``keycloak.realm.update`` and ``enabled: false`` is the reversible choice. "
     "To set the realm's mail server, send ``smtpServer`` (host, port, from, "
     "user, ...) in ``representation`` and give the SMTP password as "
-    "``smtp_password_secret_ref``; a password inside ``smtpServer`` is refused."
+    "``smtp_password_secret_ref``; a password inside ``smtpServer`` is refused. "
+    "Realm create and update are changes of rights: a call with a token waits "
+    "until an admin approves it in the web console."
 )
 
 _WHEN_TO_USE_CLIENT_WRITE = (
     "Use to create a Keycloak client (``keycloak.client.create``) or "
     "update one (``keycloak.client.update``) — flows, redirect URIs, web "
-    "origins, mappers. Both are dangerous: a MEHO-SA-Operator or a tenant "
-    "admin must approve, because a client decides what goes into the login "
-    "token. Pass the "
+    "origins, mappers. Both are changes of rights, because a client decides "
+    "what goes into the login token: a call with a token waits until an admin "
+    "approves it in the web console. Pass the "
     "ClientRepresentation under ``representation``. Updates key on the "
     "internal UUID — pass ``id`` directly, or pass ``client_id`` (the "
     "human clientId) for name→UUID resolution. Create is idempotent on a "
@@ -94,15 +99,17 @@ _WHEN_TO_USE_CLIENT_SCOPE_WRITE = (
     "Use to create a reusable client scope "
     "(``keycloak.client_scope.create``) — the bundle of protocol mappers "
     "and role scope-mappings clients attach as default/optional scopes. "
-    "Requires approval. Pass the ClientScopeRepresentation under "
+    "A change of rights: a call with a token waits until an admin approves it "
+    "in the web console. Pass the ClientScopeRepresentation under "
     "``representation``. Idempotent on a 409 already-exists."
 )
 
 _WHEN_TO_USE_PROTOCOL_MAPPER_WRITE = (
     "Use to add a protocol mapper to a client "
     "(``keycloak.protocol_mapper.create``) — e.g. the ``tenant_id`` / "
-    "``tenant_role`` claim mappers the backplane row-scopes on. Dangerous: "
-    "a MEHO-SA-Operator or a tenant admin must approve. Key on the client "
+    "``tenant_role`` claim mappers the backplane row-scopes on. A change of "
+    "rights: a call with a token waits until an admin approves it in the web "
+    "console. Key on the client "
     "UUID (``id``) or pass ``client_id`` for "
     "resolution; pass the ProtocolMapperRepresentation under "
     "``representation``. Idempotent on a 409 already-exists."
@@ -110,8 +117,9 @@ _WHEN_TO_USE_PROTOCOL_MAPPER_WRITE = (
 
 _WHEN_TO_USE_USER_WRITE = (
     "Use to create a user (``keycloak.user.create``) or reset a user's "
-    "password (``keycloak.user.reset_password``). Both are dangerous: a "
-    "MEHO-SA-Operator or a tenant admin must approve. "
+    "password (``keycloak.user.reset_password``). Both are dangerous and "
+    "both are changes of rights: a call with a token waits until an admin "
+    "approves it in the web console. "
     "The password is NEVER passed inline — supply ``password_secret_ref`` "
     "(a Vault KV-v2 path; optional ``password_secret_mount`` / "
     "``password_secret_key``) and the connector reads it from Vault under "
@@ -234,9 +242,9 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         description=(
             "POSTs ``/admin/realms`` with the RealmRepresentation under "
             "``representation``. The realm name is ``representation.realm`` "
-            "(or the ``realm`` param). A 409 already-exists is treated as an "
-            "idempotent success. requires_approval=True; dispatches via the "
-            "admin-auth path."
+            "(or the ``realm`` param) and must be the managed realm. "
+            "A 409 already-exists is treated as an idempotent success. "
+            "requires_approval=True; dispatches via the admin-auth path."
         ),
         parameter_schema={
             "type": "object",
@@ -244,7 +252,10 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
                 "representation": _REPRESENTATION_PROP,
                 "realm": {
                     "type": "string",
-                    "description": "Realm name (if not in representation).",
+                    "description": (
+                        "Realm name (if not in representation). Another realm "
+                        "than the target's managed realm is refused."
+                    ),
                 },
             },
             "required": ["representation"],
@@ -255,6 +266,7 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "realm", "keycloak"),
         safety_level="dangerous",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_REALM_WRITE,
             "parameter_hints": {
@@ -268,8 +280,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         handler_attr="realm_update",
         summary="Update a Keycloak realm's top-level config (approval-gated).",
         description=(
-            "Updates ``/admin/realms/{realm}`` (default the target's managed "
-            "realm; ``realm`` overrides) with the partial "
+            "Updates ``/admin/realms/{realm}`` (the target's managed realm; "
+            "a ``realm`` that names another realm is refused) with the partial "
             "RealmRepresentation under ``representation``. Reads the realm, "
             "puts the given fields on top and PUTs the full realm back, so "
             "fields you do not send stay as they are; then reads it again "
@@ -286,7 +298,9 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
                 "representation": _REPRESENTATION_PROP,
                 "realm": {
                     "type": "string",
-                    "description": "Realm to update (default managed_realm).",
+                    "description": (
+                        "Realm to update (default managed_realm). Another realm is refused."
+                    ),
                 },
                 **SMTP_PASSWORD_SECRET_PROPS,
             },
@@ -298,6 +312,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "realm", "keycloak"),
         safety_level="caution",
         requires_approval=True,
+        hard_to_undo="overwrites",
+        changes_rights=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_REALM_WRITE,
             "parameter_hints": {
@@ -348,6 +364,7 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "client", "keycloak"),
         safety_level="dangerous",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_CLIENT_WRITE,
             "parameter_hints": {
@@ -393,6 +410,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "client", "keycloak"),
         safety_level="dangerous",
         requires_approval=True,
+        hard_to_undo="overwrites",
+        changes_rights=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_CLIENT_WRITE,
             "parameter_hints": {
@@ -435,6 +454,7 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "client-scope", "keycloak"),
         safety_level="caution",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_CLIENT_SCOPE_WRITE,
             "parameter_hints": {
@@ -476,6 +496,7 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "protocol-mapper", "keycloak"),
         safety_level="dangerous",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_PROTOCOL_MAPPER_WRITE,
             "parameter_hints": {
@@ -516,6 +537,7 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "user", "keycloak"),
         safety_level="dangerous",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_USER_WRITE,
             "parameter_hints": {
@@ -558,6 +580,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "user", "keycloak"),
         safety_level="dangerous",
         requires_approval=True,
+        hard_to_undo="overwrites",
+        changes_rights=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_USER_WRITE,
             "parameter_hints": {
@@ -605,6 +629,7 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "role-mapping", "keycloak"),
         safety_level="dangerous",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_ROLE_MAPPING_WRITE,
             "parameter_hints": {
@@ -663,6 +688,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "user", "session", "keycloak"),
         safety_level="caution",
         requires_approval=True,
+        hard_to_undo="stops",
+        changes_rights=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_USER_LOGOUT,
             "parameter_hints": {

@@ -2,7 +2,7 @@
   SPDX-License-Identifier: Apache-2.0
   Copyright (c) 2026 evoila Group
 
-  Full-page render of the Connector Registry list (Initiative #1839
+  Full-page render of the connector registry list (Initiative #1839
   Task #1885 T1). Extends ``base.html`` so the chrome matches the rest
   of the console. Distinct from ``list.html`` (the ``/ui/connectors``
   TARGETS list): this surface lists the connector REGISTRY -- the
@@ -14,7 +14,7 @@
       all) and a product ``<select>``, both HTMX-bound to
       ``/ui/connectors/registry`` swapping ``#registry-table-body``.
     * Table body (``_registry_table.html`` partial) -- one row per
-      connector with the per-row enable / enable-reads / disable / delete
+      connector with the per-row enable / disable / delete
       actions (tenant_admin only).
 
   Filter footgun: the status ``<select>`` submits the real ``all``
@@ -24,7 +24,7 @@
 -#}
 {% extends "base.html" %}
 
-{% block page_title %}Connector Registry &middot; MEHO Operator Console{% endblock %}
+{% block page_title %}Connectors &middot; MEHO Operator Console{% endblock %}
 
 {% block content %}
 <section
@@ -33,8 +33,8 @@
 >
   <header class="flex flex-wrap items-center justify-between gap-4">
     <div>
-      <h1 class="flex items-center gap-2 text-2xl font-semibold">Connector Registry{% include "_maturity_badge.html" %}</h1>
-      <p class="text-sm opacity-70">
+      <h1 class="flex items-center gap-2 text-2xl font-semibold">Connectors{% include "_maturity_badge.html" %}</h1>
+      <p class="text-sm text-muted">
         Ingested and registered connectors. Review the grouped operations,
         govern per-op safety, and enable a connector for dispatch. Distinct
         from <a href="/ui/connectors" class="link link-hover">Targets</a>
@@ -177,4 +177,9 @@
     </table>
   </div>
 </section>
+{% endblock %}
+
+{% block scripts %}
+  {#- Shows the "Edit rejected" panel of a refused edit in the review drawer row. -#}
+  <script src="/ui/static/src/app/review-op-edit-refused.js" defer></script>
 {% endblock %}

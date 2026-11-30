@@ -80,6 +80,7 @@ from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.redaction import redact
 from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.settings import get_settings
+from tests._people_behind_helpers import give_known_person
 from tests._result_store_helpers import MemoryResultStore
 
 _HIDDEN = SECRET_VALUE_PLACEHOLDER
@@ -216,7 +217,9 @@ async def _register(
     )
 
 
-async def _read(operator: Operator, *, reveal: bool, op_id: str = "vault.kv.read") -> Any:
+async def _read(
+    operator: Operator, *, reveal: bool, op_id: str = "vault.kv.read", approved: bool = False
+) -> Any:
     params: dict[str, Any] = {"path": "app/db"}
     if reveal:
         params["reveal_secret"] = True
@@ -226,6 +229,7 @@ async def _read(operator: Operator, *, reveal: bool, op_id: str = "vault.kv.read
         op_id=op_id,
         target=None,
         params=params,
+        _approved=approved,
     )
 
 
@@ -732,7 +736,8 @@ async def test_an_operation_that_makes_a_credential_still_returns_it(
     op_id = "vault.auth.approle.generate_secret_id"
     await _register(op_id, _mint_handler, stub_embedding_service)
 
-    result = await _read(_operator(PrincipalKind.USER), reveal=False, op_id=op_id)
+    # It waits for a person: this is the run after the approval.
+    result = await _read(_operator(PrincipalKind.USER), reveal=False, op_id=op_id, approved=True)
 
     assert result.status == "ok", result.error
     assert result.result["secret_id"] == _TOKEN
@@ -923,6 +928,7 @@ async def test_reveal_by_a_service_principal_waits_for_approval_on_a_read(
     """
     await _register("vault.kv.read", _planted_secret_handler, stub_embedding_service)
     service = _operator(PrincipalKind.SERVICE, sub="svc-reader")
+    await give_known_person(service)
 
     parked = await _read(service, reveal=True)
 

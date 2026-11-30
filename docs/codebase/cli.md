@@ -39,8 +39,9 @@ names.
   (`groups`, `search`, `call`, `preview`, `result-query`, `subops`).
 - `meho connector ...` — spec-ingestion + review
   workflow (`ingest`, `ingest-status`, `list`, `catalog`, `review`,
-  `edit-group`, `edit-op`, `overrides`, `remove-override`, `enable`,
-  `enable-reads`, `disable`, `delete`, `tenant-setting`).
+  `edit-group`, `edit-op`, `confirm-group`, `overrides`, `remove-override`,
+  `enable`, `enable-reads` (always refused), `disable`, `delete`,
+  `tenant-setting`).
 - `meho audit ...` (G8.1-T3 #467) — audit-log query surface
   (`query`, `recent`, `show`, `who-touched`, `my-recent`) wrapping
   the four `/api/v1/audit/*` routes shipped by G8.1-T2 (#466). G8.2-T5
@@ -197,6 +198,10 @@ cli/
     │   ├── store_test.go      # file-fallback round-trip + 0600-mode test.
     │   ├── config.go          # config file ($XDG/meho/config.json): backplane URL + the tenant from `meho tenants use` (#5241).
     │   └── config_test.go     # roundtrip + 0600/0700 mode test.
+    ├── privatefile/
+    │   ├── privatefile.go     # Write / WriteIn: the one way the CLI writes a private file (new file, then rename).
+    │   ├── create_other.go    # Linux and macOS: the file is made with mode 0600.
+    │   └── create_windows.go  # Windows: the file is made with one access entry, full rights for the current user, and no entries from its folder.
     ├── cmd/
     │   ├── root.go            # cobra root + dynamic-discovery hook + global --work-ref pre-run (#3804).
     │   ├── tenant_header.go   # root pre-run that picks the tenant (MEHO_TENANT, else the stored choice) for the Meho-Tenant header (#5241).
@@ -210,6 +215,7 @@ cli/
     │   ├── doctor.go          # `meho doctor` (#3666) — command, report model, redaction, exit codes.
     │   ├── doctor_offline.go  # offline layer: binary, config, credential store, plugin shim/lock/cache, plugin settings, CA bundle.
     │   ├── doctor_online.go   # authenticated layer: DNS, token + refresh, MCP handshake, working-surface compare.
+    │   ├── doctor_keycloak_realm.go # authenticated layer: warns about Keycloak targets MEHO refuses (GET /api/v1/targets/checks/keycloak-realm; all tenants for a platform admin).
     │   ├── doctor_server.go   # server layer (#4740): runs `meho-host check --json` as root on a form-2 server.
     │   ├── doctor_test.go     # offline, credential-store, redaction, and httptest MCP-stub tests.
     │   ├── doctor_server_test.go # server layer with a fake meho-host: root, not root, laptop, bad answers, time limit.
@@ -274,18 +280,19 @@ cli/
     │   │   ├── list.go           # `meho connector list` (GET  /api/v1/connectors). List endpoint returns dict[str, list[dict]] (no response_model on the backend; per-row UUID serialisation), so a package-private listEntry decode lives here.
     │   │   ├── review.go         # `meho connector review <id>` (GET  /api/v1/connectors/{id}/review). `--prefer tenant|builtin|legacy` (#3799, #4889) is sent as `?prefer=` to pick a row when the id matches both a built-in and a tenant connector (`legacy` picks the tenant's old copy under a former product name); omitted, the 409 stays the default.
     │   │   ├── edit_group.go     # `meho connector edit-group <id> <key>` (PATCH groups/{key}).
-    │   │   ├── edit_op.go        # `meho connector edit-op <id> <op>` (PATCH operations/{op}). `--safety` takes all four levels and can only raise the level; `--reason` goes to the audit row and is required to turn approval off (#4711). A `401` with `approval_off_needs_fresh_sign_in` prints the server's message and says to run `meho login` again.
+    │   │   ├── edit_op.go        # `meho connector edit-op <id> <op>` (PATCH operations/{op}). `--safety` takes all four levels and can only raise the level; `--reason` goes to the audit row and is required to turn approval off (#4711); a reason that looks like a secret is refused and nothing is written. A `401` with `approval_off_needs_fresh_sign_in` prints the server's message and says to run `meho login` again.
     │   │   ├── overrides.go      # `meho connector overrides [--reduced-approval]` (GET /api/v1/connectors/operation-overrides, #4711) — lists operator changes to risk levels and approval; `--reduced-approval` lists the operations running with approval turned off. The scope column shows the tenant id.
     │   │   ├── remove_override.go # `meho connector remove-override <id> <op> [--tenant <uuid>] [--reason <text>]` (DELETE /api/v1/connectors/{id}/operation-overrides/{op_id}, #4711) — removes one tenant's or the install-wide change; ending approval needs platform_admin, a reason and a fresh sign-in.
     │   │   ├── enable.go         # `meho connector enable <id>`  + shared transition factory + `disable` + `delete`.
-    │   │   ├── enable_reads.go   # `meho connector enable-reads <id>` (POST /enable-reads, G0.25-T7 #1749) — bulk-enable GET/HEAD ingested ops; writes stay default-deny. Renders the ops_enabled count; idempotent. Takes the same `--prefer tenant|builtin|legacy` flag as `review` (#3799, #4889).
+    │   │   ├── confirm_group.go  # `meho connector confirm-group <id> <group> (--as-suggested | --file <answers.json>)` (POST /{id}/groups/{group}/confirm-attributes, #7327) — a person confirms the nine attributes of every imported operation of the group; a file's answers go out as they are, so the backplane refuses a missing one.
+    │   │   ├── enable_reads.go   # `meho connector enable-reads <id>` — refused by the CLI itself; it sends no request (an older backplane would still switch on the reads), shows the refusal text and exits non-zero.
     │   │   ├── disable.go        # `meho connector disable <id>` (constructor only; logic in enable.go).
     │   │   ├── delete.go         # `meho connector delete <id>` (DELETE /api/v1/connectors/{id}, #4889) — removes the connector's operations and groups from the operator's own tenant; the built-in copy stays. Constructor only; logic in enable.go. The verb the list `next_step` and the `connector_legacy_tenant_copy` message name.
     │   │   ├── delete_test.go    # `delete` wiring, 204 --json envelope, 404 render.
     │   │   ├── tenant_setting.go # `meho connector tenant-setting show|set|set-group` (#5029) — GET /{id}/tenant-settings, PUT /{id}/tenant-settings/operations/{op} and /groups/{key} with `--on|--off|--default`; turns built-in ops on or off for one tenant only. `--tenant-id` acts on another tenant (platform_admin). `review` prints the tenant setting in its `ten` column.
     │   │   ├── tenant_setting_test.go # wire body (`enabled` true/false/null), `?tenant_id`, both values in the render.
     │   │   ├── connector_test.go # pure-function + typed-client mocked HTTP contract tests.
-    │   │   └── prefer_test.go    # `--prefer` on review / enable-reads + the 409 connector_scope_ambiguous CLI error (#3799).
+    │   │   └── prefer_test.go    # `--prefer` on review + the 409 connector_scope_ambiguous CLI error (#3799).
     │   ├── operation/         # G0.6-T13 #481 — `meho operation …` meta-tool surface.
     │   │   ├── operation.go      # NewRootCmd + operationsAPI seam + apiResponseError sentinel + loadParamsFlag (G0.12-T2 #1260).
     │   │   ├── groups.go         # `meho operation groups` (GET /api/v1/operations/groups) — typed via api.GetGroupsApiV1OperationsGroupsGetParams.
@@ -579,9 +586,11 @@ Authorization Grant (RFC 8628). End-to-end shape:
    the person named in `--scope` is never dropped. `--offline=false`
    asks for the short login.
 4. **Prompt.** The CLI prints the verification URL and `user_code` to
-   stdout. The operator opens the URL on any device with a browser,
-   signs in, and approves the request. (Browser auto-launch is
-   deferred to a future Task per the v0.1 scope.) Under `--print-token`
+   stdout (`stdoutPrompter`). The operator opens the URL on any device
+   with a browser, enters the `user_code`, signs in, and approves the
+   request. The CLI opens no browser, and the browser sends nothing back
+   to the CLI: the CLI learns of the login only by polling (step 5).
+   Under `--print-token`
    this prompt is written to stderr instead, so stdout stays reserved
    for the token — see step 7.
 5. **Polling.** `auth.pollDeviceToken` (our own loop, not the oauth2
@@ -709,10 +718,43 @@ implementations. `NewTokenStore` picks the backend at runtime:
   runners, sshed hosts without a D-Bus session, operators who set
   the `MEHO_KEYRING_DISABLE` escape hatch), the CLI writes to
   `$XDG_CONFIG_HOME/meho/credentials.json` (default:
-  `~/.config/meho/credentials.json`). The file is created mode
-  `0600` and its parent directory mode `0700` via an atomic
-  tmpfile-then-rename so a partial flush can never truncate
+  `~/.config/meho/credentials.json`). The file is written by
+  `privatefile.Write` (see "Private files" below), and its parent
+  directory has mode `0700`. The write goes to a new file first and
+  then replaces the old one, so a partial flush can never truncate
   existing credentials.
+
+### Private files
+
+Every file the CLI writes for one person only goes through
+`internal/privatefile`: the token file, the config file, the
+migration marker, `settings export --out`, `targets export --out`,
+`dashboard export`, `policy export`, `sessions get`, the receipt of
+`sessions push` (`meho-receipt.json`) and
+`connector ingest --save-converted`.
+
+- `privatefile.Write(path, data)` makes a new file with a random name
+  next to `path`, writes and syncs the data, and renames the file over
+  `path`. `privatefile.WriteIn(root, name, data)` does the same inside
+  an `os.Root`, so every step stays inside that folder.
+- The new file is owner-only from the moment it exists, before any
+  data is in it. On Linux and macOS it has mode `0600` (set exactly,
+  whatever the umask is). On Windows the CLI gives `NtCreateFile` a
+  security descriptor: the current user is the owner, the access list
+  has one entry with full rights for that user, and it is protected,
+  so the file takes no entries from its folder.
+- If the rights cannot be set, the write fails with an error and no
+  new file is left behind. An existing file at `path` stays as it was.
+- `path` must be a regular file, a link, or a missing name. An empty
+  path, a path that ends with a separator, or a path that is another
+  kind of file (a named pipe, or a device such as `/dev/stdout`) gives
+  an error and nothing is changed. The export commands then say that
+  leaving out `--out` (or `--output`) prints the file to standard output.
+- Files that are meant to be shared (for example `kb export`, mode
+  `0644`) do not use it.
+- The tests in `privatefile_windows_test.go` build only for Windows:
+  they give a folder read rights for everyone and check that a written
+  file names only the current user.
 * **Profiles.** The global `--profile` flag (or `MEHO_PROFILE`; flag
   wins) picks a named login. `applyProfile` (`internal/cmd/profile.go`)
   puts the name on the command context; `auth.KeyForContext` turns it
@@ -900,7 +942,7 @@ field, so a response from an older backplane prints as it always did.
 | `DB: …` | `db` | `DB: migrated, revision 0115` |
 | `Server time: …` | `server_time` | `Server time: 2026-10-31T14:34:28Z` — the server's time in UTC (#5504); also printed for a login that chose no tenant |
 | `Readiness: …` | `readiness` | `Readiness: ready (keycloak, vault, db, broadcast, docs_backends ok)` |
-| `Approvals: …` | `approvals` | `Approvals: a second person must approve; decisions on someone else's instruction are refused; approval key configured` |
+| `Approvals: …` | `approvals` | `Approvals: you may approve your own changes (a change of rights only with a click in the web console; in MEHO's own login realm a change of rights needs a platform admin, one you sent with a token needs a second person who is a platform admin, and so does one that can change the approval sign-in, which never runs alone, also not for a platform admin); MEHO refuses a change that resets or sets the password of your own login; decisions on someone else's instruction are refused; approval key configured` (the first part follows your role in the current tenant; with no tenant or an unknown role it is neutral, and a login with several tenants that chose none gets the neutral line too; a Reader, who gets the liveness answer, sees `Approvals: you cannot run changes`; for an Operator, the text "a few operations, for example registering a target, need the Admin role: you cannot run them or approve them" is added only with the switch `MEHO_STATUS_ROLE_FLOOR_EXAMPLE=1`, which is off by default until it is measured in #7007) |
 | `Features: …` | `features` | `Features: all configured` or `Features: not configured: agent_runtime (needs KEYCLOAK_ADMIN_CLIENT_ID)` |
 | `Sandbox mode: on …` | `sandbox_mode` | printed only when the mode is on (#4622) |
 | `Operation settings: written by release …` | `operation_catalog` | printed only when another release wrote the shared operation rows (#5019) |
@@ -1042,15 +1084,52 @@ lines (indented JSON, an error message) and keeps the line breaks.
   server string through them. So the request the approver reads right
   before "Type yes" is the request the server holds: a subject or
   summary cannot overwrite the risk level line.
+- `meho approvals approve <id>` with one id, for a request that runs a
+  script, reads the request first and shows a short block on stderr (size,
+  SHA-256, reviewed copy, check, where to read the script). It asks "Type
+  yes, or the script's SHA-256, to approve." From a terminal `yes`
+  approves; on a pipe only the matching SHA-256 approves. A wrapper script
+  can run `printf '%s\n' "$REVIEWED_SHA256" | meho approvals approve <id>`.
+  There is no `--yes` flag. With several ids and with `--in-order`, a
+  request that runs a script gets the same rule; there a refused answer
+  skips the request or stops the run. An id given twice is refused. A
+  request without a script and `reject` are unchanged (#6630).
 - The audit commands (`meho audit show`, `query`, `recent`, `my-recent`,
   `who-touched`, `replay`, `trace show`) pass every server string of the
   human output through `SafeText`. A stored request path with control
   codes shows as visible escapes, so each field stays on its own line
   and reads as the server holds it.
+- The commands that print text an agent or another member of the tenant
+  wrote use them too: `meho status --watch` (every text field of a feed
+  line, and the "unparseable event" line), `meho broadcast watch` (each
+  line without `--json`), `meho kb show`, `kb list`, the hit table of
+  `kb search` (its wiki hits print as they are), `meho conventions show`,
+  `list`, `history`, `meho list`, `meho recall`
+  (the body of one entry and the hit table), `meho runbook
+  show-template`, and `meho runbook start` and `next` (the template
+  slug, the step id, title and body, the op_id, the verify prompt and
+  the "Run complete" lines). A body goes through `SafeLines`, so its
+  line breaks stay; a tab in a body shows as `\x09`.
+- `meho docs ask` uses its own helpers (`sanitizeText`, `sanitizeBlock`
+  in `cmd/docs/ask.go`) for the answer and the sources.
 - `output.RenderError` passes the human error line through `SafeLines`,
   so a server body in an error message is shown the same way. The
   `--json` paths are unchanged: JSON encoding already escapes control
   characters.
+- The commands that print text from an API description, a target system
+  or an uploaded session pass every server string through them too:
+  `meho operation search` (the hit table and the `--op-id` contract),
+  `meho operation groups`, `meho operation preview`, the failure text of
+  `meho operation call` and of every vendor verb (`dispatch.WriteErrorTrailer`,
+  `dispatch.RenderPreviewFailure`, the approval note and id of
+  `WriteParkedHint`, the preview step of `meho keycloak ... delete` and
+  the keycloak fallback result), the `meho audit trace` list, `meho targets describe`, and
+  `meho sessions show` and `list`. The escape runs before a column is cut
+  to its width. The `server_text_escape_test.go` file of each package
+  lists these renderers and checks that ESC and BEL show as `\x1b` and
+  `\x07`.
+- Commands not named here may print text from a server, a target or an
+  API description as it is.
 
 ### Sensitive-data discipline
 
@@ -1138,19 +1217,31 @@ that header from one place, so every verb gets it without its own flag.
   separator. Text that is not valid UTF-8 is refused too. Like the
   backplane, the CLI counts the length after it strips white space and
   makes the text NFC, so 130 decomposed letters (260 characters as typed)
-  pass. One difference, on purpose: the CLI looks for refused characters
-  before it strips white space. So it refuses a control character or a
-  line or paragraph separator also at the start or the end of the id: a
-  tab, a line feed, a vertical tab, a form feed, a carriage return (so
-  also CR LF), U+001C to U+001F, U+0085, U+2028 and U+2029.
-  The backplane strips these at the ends and takes the value. So the CLI
-  is stricter than the backplane, never looser. Such a character in a
-  flag or variable value is most likely a mistake. A given
+  pass. The CLI also strips first and checks after, so a control
+  character or a line or paragraph separator at the start or the end of
+  the id (a tab, a line feed, U+001C to U+001F, U+0085, U+2028, U+2029) is
+  stripped and accepted, as on the backplane. A given
   flag is always checked, so `--work-ref ""` is refused. An empty
   `MEHO_WORK_REF` means "not set". A bad value stops the command before
   any request leaves the CLI. A good value is cleaned with
   `api.CleanWorkRef` (it strips like Python's `str.strip` and makes the
   text NFC) and goes on the command context (`api.WithWorkRef`).
+- One Unicode difference is left. The backplane uses Unicode 16.0. The
+  CLI uses the Unicode 15.0 tables of the Go toolchain and of
+  `golang.org/x/text` (Go 1.26 has no newer tables). Both refuse the same
+  characters. But the NFC step joins 20 letter pairs of Unicode 16.0 only
+  on the backplane. They are in the blocks Todhri (U+105D2, U+105DA),
+  Tulu-Tigalari (U+11382, U+11384, U+1138B, U+11390, U+113C2), Gurung
+  Khema (U+1611E to U+16129) and Kirat Rai (U+16D63, U+16D67, U+16D69).
+  The CLI sends such an id in the form it was typed, and the backplane
+  makes it NFC when it arrives. So the stored value is the same. The
+  value that the CLI cleans before the send differs. Accept and refuse
+  differ in one case only: near the 256-character limit. The CLI counts
+  each of these pairs as two characters, and the backplane as one. So
+  the CLI can refuse an id made of many such pairs that the backplane
+  accepts (for example 130 pairs: 260 characters for the CLI, 130 for
+  the backplane). Move the CLI to Unicode 16.0 tables when the Go
+  toolchain has them.
 - One case list, `testdata/work_ref_cases.json`, is read by the Go test
   (`TestValidWorkRef_SharedCases`) and by the Python test
   (`backend/tests/test_work_ref_rule.py`), so the two rules cannot drift.
@@ -1240,6 +1331,46 @@ that header from one place, so every verb gets it without its own flag.
   must call `applyRequestContext` too (cobra runs only the nearest hook).
   That root hook runs `applyWorkRef` and then `applyTenant`.
 
+## Login session id (`Meho-Session-Id`)
+
+`meho login` makes a random id for the login session
+(`auth.NewSessionID`, a version-4 UUID) and stores it with the token
+(`StoredToken.SessionID`). The CLI sends it in the `Meho-Session-Id`
+header, next to `Meho-Work-Ref`, on every backplane request.
+
+- The `AuthedClient` request editor calls `api.SetSessionIDHeader`. The
+  hand-rolled backplane requests (`targets import`, `event-source`, the
+  broadcast feed, the `status --watch` feed) call it next to their
+  `Authorization` header, with `AuthedClient.SessionID`.
+- A token refresh keeps the id. The next `meho login` makes a new one. A
+  token stored by an older `meho` has no id, so the CLI sends no header
+  until the next login.
+- The backplane reads the header in the audit middleware
+  (`audit.py`) and binds it for the whole request. It stores the id as
+  `audit_log.agent_session_id` on the rows of the request, but only when
+  no agent run or MCP session is bound. Such a row also gets
+  `payload.session_from_client = true`. That key tells a CLI login
+  session apart from an agent session. The reflex report, the learning
+  numbers and the console's service badge and replay link use it, so
+  they do not count a CLI call as an agent session. A header that is not
+  a UUID is ignored.
+
+## Command path (`Meho-Command`)
+
+The root `PersistentPreRunE` (`applyCommand` in `tenant_header.go`) puts
+the path of the running command, without the program name, into the
+command context (`api.WithCommand`), for example `vmware vm list`. Only
+command names go into it, never an argument or a flag. The request
+editor and the hand-rolled requests send it in the `Meho-Command` header
+(`api.SetCommandHeader`, next to `api.SetWorkRefHeader`).
+
+The backplane reads it in the audit middleware. With the switch
+`AUDIT_SESSION_LINKS` on, a row of a CLI login session stores it as
+`payload.cli_command`. A command such as `meho vmware vm list` picks its
+operation itself (`GET:/vcenter/vm`), so the command path is how an
+uploaded agent session finds the audit rows of the commands it ran (see
+`session-store.md`). A value that is not a command path is ignored.
+
 ## Current tenant (`meho tenants use`, `MEHO_TENANT`, #5241)
 
 One login can list several tenants. The backplane works in one current
@@ -1307,6 +1438,37 @@ is `docs-site/guides/several-tenants.md`. The CLI side:
   `meho status` in a tenant with the read_only role, a read_only person
   in one tenant, and the login that keeps the choice. The fake backplane
   refuses the deep check for the read_only role, as the real one does.
+
+## Settings file (`meho settings`, `meho targets export`, #4048)
+
+`internal/cmd/settings/` holds `export`, `import` and `history`. The shape of the
+file and the exit codes are in [`settings.md`](settings.md#command-line). Two
+things are specific to the CLI:
+
+- `import` decodes `POST /api/v1/settings/import` by hand: a refused apply sends
+  the preview's body on 422, where the generated type expects FastAPI's
+  validation error. `--json` prints the raw bytes. The values of the diff are
+  decoded with `json.Number`, so a large integer prints exactly. The rows are
+  the rows of the console page (`render.go`, tested against the same files in
+  `testdata/` as the backend's `diff_rows`).
+- `--out` of both exports goes through `privatefile.Write` (see "Private
+  files"): a new owner-only file in the same folder, renamed over the old one.
+- `targets export` imports this package and cuts `targets:` out of the settings
+  export on YAML nodes, so key order and the quoting of `version: "8.0"` survive.
+  An exported `version: null` and `extras: {}` read back through `targets import`.
+
+`meho login --ca-file <pem>` calls `auth.TrustCAFile`, which swaps
+`http.DefaultTransport` for a clone with the file added to the system roots.
+Every request goes through that transport, also the Keycloak calls. The absolute
+path is kept as `ca_file` in `config.json` next to the backplane it belongs to.
+The root `PersistentPreRunE` first applies the profile (`--profile`,
+`MEHO_PROFILE`), then trusts the CA again, only when the command works against
+that backplane: a `--backplane` flag or a `meho login` naming another one does
+not get the CA, because it could vouch for a server that then receives
+credentials. `admin keycloak bootstrap-clients` takes its own server address and
+never gets it; it has `--keycloak-ca-bundle`. The dynamic-command fetch runs before flags are parsed, so it gets
+the CA on its own client (`discoveryClient`). A file that is gone only warns; the
+request then fails on the certificate.
 
 ## Audit receipt on writes with no body (#4976)
 
@@ -2022,6 +2184,10 @@ removes one through `DELETE /api/v1/targets/{name}`.
   are sent only when set, so every other column keeps its value.
   For example, `--vpn-required=false` clears the VPN flag, and an
   update without `--vpn-required` leaves it as it is (#5075).
+  `--set-extra key=value`, `--set-extra-json key=<json>` and
+  `--unset-extra key` (repeatable) change single keys of `extras` and
+  keep the others: the CLI sends `extras_changes`, which the backplane
+  merges when the change runs. They cannot be mixed with `--extra`.
   `--alias` replaces the whole alias list and `--extra key=value`
   replaces the whole `extras` map, matching the server's PATCH
   semantics. `--secret-field <connector_field>=<source_field>` adds or
@@ -2082,6 +2248,11 @@ removes one through `DELETE /api/v1/targets/{name}`.
   cached fingerprint survives. A connector that raises propagates as
   a 500; per the #477 accepted trade-off the CLI surfaces the
   underlying detail rather than masking it as a graceful failure.
+- `meho targets outside-folder [--tenant <id>]` — calls
+  `GET /api/v1/targets/checks/outside-tenant-folder` and lists the targets whose
+  secret path is outside the tenant's folder (tenant admin; a platform admin
+  sees every tenant). For one member tenant: `meho tenants use <name>`, then
+  `--tenant <its id>`. See `connectors-vault-tenant-scope.md`.
 - `meho targets discover <product> [--seed-target <name>]` — calls
   `GET /api/v1/targets/discover` (G9.1-T6 #454, the verb #256
   explicitly deferred here). Iterates every connector registered for
@@ -2915,7 +3086,7 @@ have to trust to run `meho login` against their secrets.
 realm-provisioning verb that closes the v0.3.1 dogfood's deepest
 deployer friction: a working `meho-cli` device-code client + the
 public MCP browser-flow client + the **8 protocol mappers + 4 default
-client scopes + five MEHO role groups + `MEHO-Platform-Admins` + admin
+client scopes + three MEHO role groups + `MEHO-Platform-Admins` + admin
 user** that together let
 `meho login` and the MCP onramp authenticate without 4 sequential
 walls of opaque `invalid_token` / `unauthorized_client` errors. The
@@ -2991,14 +3162,13 @@ agent-facing operation, and is **not** mirrored on the MCP surface.
      **not** auto-inherit the realm's default-default scopes, so an
      explicit assignment is the only way to guarantee `sub` lands in
      the access token (RFC 9068 §2.2.1 requires it).
-  5. The five MEHO role groups (`roleGroups` in `bootstrap.go`):
-     `MEHO-Readers` (`read_only`), `MEHO-Operators` (`operator`),
-     `MEHO-SA-Operators` (`operator`), `MEHO-Admins` (`tenant_admin`),
-     `MEHO-Approvers` (`read_only` + `approver=true`). Each carries
+  5. The three MEHO role groups (`roleGroups` in `bootstrap.go`):
+     `MEHO-Readers` (`read_only`), `MEHO-Operators` (`operator`) and
+     `MEHO-Admins` (`tenant_admin`). Each carries
      `tenant_id` from `--tenant-id` (default the all-zero UUID) and
      `meho_tenant` = `<tenant-id>:<tenant-name>:<Role>` (`--tenant-name`,
      default `main`). Also `MEHO-Platform-Admins` (`platform_admin=true`)
-     and, with `--add-tenant <name>`, the five groups
+     and, with `--add-tenant <name>`, the three groups
      `MEHO-<name>-<Role>` of one more tenant, which carry only
      `meho_tenant` (`extraTenantGroups` in `tenants.go`). The tenant's
      UUID comes from `--add-tenant-id`, else from the `meho_tenant` value
@@ -3080,7 +3250,7 @@ Every step does a "does this exist?" check before mutating:
   Different → `PUT /groups/{id}` with the full attribute map (Keycloak
   replaces the whole map, so other attributes are carried over, and so
   is the group description); equal → skip. `approver` is removed from
-  every group except `MEHO-Approvers`. Old groups such as
+  each of these groups that has it. Old groups such as
   `meho-admins` are never touched.
 - User: `GET /users?exact=true&username=<name>`; missing → POST then
   `PUT /users/{id}/reset-password`; existing → skip the password
@@ -3180,10 +3350,10 @@ the CA cert is available.
 in-memory state maps) through these scenarios, among others:
 
 - Fresh realm: every resource created, mapper + scope counts match
-  the recipe (8 mappers, 4 default scopes, 2 clients, 5 groups with
+  the recipe (8 mappers, 4 default scopes, 2 clients, 3 groups with
   their attributes plus `MEHO-Platform-Admins`, 1 user in `MEHO-Admins`
   and `MEHO-Platform-Admins`).
-- `tenants_test.go`: `--add-tenant` makes five groups with only
+- `tenants_test.go`: `--add-tenant` makes three groups with only
   `meho_tenant`, a second run changes nothing, a missing id is made once
   and read back, a one-tenant realm gains `meho_tenant`, and bad tenant
   flags stop before any Keycloak call.
@@ -3192,7 +3362,7 @@ in-memory state maps) through these scenarios, among others:
   exactly once across two runs.
 - Upgrade: a realm with the older fixed-value `tenant-id` /
   `tenant-role` mappers and a `meho-admins` group ends with only User
-  Attribute mappers, the five groups, the admin user also in
+  Attribute mappers, the three groups, the admin user also in
   `MEHO-Admins`, the old group left in place; a second run changes
   nothing.
 - Changed group attributes are set back; other attributes stay;
@@ -3221,9 +3391,8 @@ in-memory state maps) through these scenarios, among others:
 The unit suite proves the orchestrator's interaction shape.
 `backend/tests/integration/test_keycloak_bootstrap_mcp_login.py`
 proves the realm semantics against a real Keycloak 26.0 in CI: a
-person in each of the five groups gets the right `tenant_id` /
-`tenant_role` (and only the `MEHO-Approvers` person gets `approver`),
-both in the token Keycloak builds for `meho-cli` and through a real
+person in each of the three groups gets the right `tenant_id` /
+`tenant_role` and no `approver`, both in the token Keycloak builds for `meho-cli` and through a real
 `meho-mcp` login checked by the backplane's JWT code; a person in no
 group gets `401 missing_tenant_claim`; and an older realm with
 fixed-value mappers is upgraded, with a second run changing nothing.
@@ -3287,6 +3456,16 @@ so it is read-only rather than offline), `--json` (structured plan
 output), `--backplane` (override the configured backplane URL),
 `--secret-field connector_field=source_field` (repeatable; adds the
 pair to every target's secret field map).
+
+**Each row waits for approval.** The import sends one `POST` or `PATCH`
+per row with the person's token, so each row makes its own approval
+request and the summary counts it as "waiting for approval" (see
+[targets.md](targets.md)). The help text (`importManyRowsNote`) says
+what to do with a large file: import it in the web console, where it is
+written at once, or run it with `--work-ref`. Then a person goes
+through all its rows with
+`meho approvals approve --filter-work-ref <ref> --in-order`, which asks
+for a yes at each row.
 
 **Mapping rules.** The CLI parses the YAML as a generic
 `map[string]any` per entry and partitions every key:

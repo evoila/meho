@@ -45,10 +45,13 @@ executable only through the Stage-3 composed write gate, #2901); destructive =
 `dangerous` + `requires_approval` (satellite-EXCLUDED by the tier ladder,
 central-dial / on-site only).
 
-A call made with a token (MCP, the command line, REST) runs only `safe` ops at
-once. A `caution` op without its own approval flag then waits for an approval
-click; in the web interface it runs at once (`_person_park_reason` in
-`operations/_validate.py`). An agent's call of any op that is not `safe` waits
+With the default settings, a call to a `caution` op without its own approval
+flag runs at once only when a person with the Operator role or higher sends it
+in the web console, or when a service login sends it and a standing grant or a
+run approval covers it (`_person_park_reason` in `operations/_validate.py`).
+Every other call that policy allows waits for approval. The paragraph "When
+`wsfc.groups.move` waits for approval" below gives the rule for the move. An
+agent's call of any op that is not `safe` waits
 for a person (`auth/permissions.py`). An op with a caller-address field
 (`wsfc.witness.set`) waits for a person on every call, and no standing grant
 covers it (`operations/caller_address.py`).
@@ -101,6 +104,20 @@ the alternative — trusting a caller-supplied "is this production?" hint — wo
 be a trivially-bypassable flag, not a safety boundary. An operator who wants a
 non-parked offline/online on a throwaway role uses the same approval path
 (a human still decides).
+
+**When `wsfc.groups.move` waits for approval.** The op is `caution` and has no
+approval flag of its own. With the default settings, a call runs at once in two
+cases only: a person with the Operator role or higher sends it in the web
+console, or a service login sends it and a standing grant or a run approval
+covers the call. Every other call that policy allows waits for approval.
+Examples: a call with a person's token from the CLI, MCP or REST, and an agent
+call. When the matching agent grant says `deny`, MEHO refuses the agent call and
+asks no person to approve it. So an agent grant can deny the move, but it cannot
+make the move run at once. When `AGENT_GRANT_REQUIRED` is `on`, an agent with no
+matching grant is refused. A person with the Admin role can make the op
+stricter: raise its risk level or require approval. Then the web console call
+waits too. No setting lowers the risk level. So no setting lets a person's token
+call or an agent call run at once.
 
 ## Key types
 
@@ -446,6 +463,17 @@ the generated `cli/internal/api/client.gen.go`) carries the `wsfc` token.
   turn the check off for that one target. A secret with neither stops the
   connection before any credential is sent (`SshHostKeyUnpinnedError` in
   `connectors/adapters/ssh.py`).
+
+## What a target needs
+
+`WsfcConnector` declares what a target of this product needs. The core only reads it; no login code changed.
+
+- Default port: 22.
+- Extra settings: none. The code reads no key of the target's `extras`.
+- Login: Two ways. `key`: `username` (optional), `ssh_private_key` (several lines), `known_hosts` (several lines). `password`: `username` (optional), `password`, `known_hosts` (several lines). `SshConnector._auth_config` also accepts `private_key` in place of `ssh_private_key`; the form shows the main name. `known_hosts` is required because the adapter refuses a host whose key it cannot check. On a Windows host set `username`: without it the adapter logs in as `root`.
+- Test read: `wsfc.cluster.get` (a `safe` read that needs no input).
+
+The declaration is on this class only. See [connector-target-form.md](connector-target-form.md).
 
 ## References
 

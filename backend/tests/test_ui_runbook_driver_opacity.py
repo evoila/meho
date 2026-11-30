@@ -64,6 +64,7 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import AuditLog, RunbookRun, Tenant
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.runbooks.run_service import RunbookRunService
 from meho_backplane.runbooks.runs_schemas import (
     CurrentStepResponse,
@@ -73,6 +74,7 @@ from meho_backplane.runbooks.schemas import (
     ConfirmVerify,
     DraftTemplateRequest,
     ManualStep,
+    OperationCallVerify,
     PublishTemplateRequest,
     RunbookTemplateBody,
 )
@@ -178,6 +180,7 @@ def _bff_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def _build_app() -> FastAPI:
     """Minimal FastAPI app wired for runbook-driver UI tests."""
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(
@@ -519,6 +522,46 @@ def test_driver_page_renders_only_current_step() -> None:
     assert "verify-quorum" not in body  # step 2's id
 
 
+def test_driver_page_shows_check_params_and_escapes_html() -> None:
+    """The page shows the params of an ``operation_call`` check, with HTML escaped."""
+    body = RunbookTemplateBody(
+        title="Check procedure",
+        description="One step with an operation check.",
+        target_kind="k8s-node",
+        steps=[
+            ManualStep(
+                id="check-step",
+                title="Check the node",
+                body="Look at the node.",
+                type="manual",
+                verify=OperationCallVerify(
+                    type="operation_call",
+                    op_id="stub.node.status",
+                    params={"node_name": "<img src=x onerror=alert(1)>", "depth": 2},
+                    expect={"ready": True},
+                ),
+            ),
+        ],
+    )
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_template(tenant_id=_TENANT_A, slug="check", body=body)
+    run_id = _start_run(tenant_id=_TENANT_A, slug="check")
+
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        response = client.get(f"/ui/runbooks/runs/{run_id}")
+
+    assert response.status_code == 200, response.text
+    page = response.text
+    assert "stub.node.status" in page
+    assert "Params:" in page
+    assert "&#34;depth&#34;: 2" in page or '"depth": 2' in page
+    assert "<img src=x" not in page
+    assert "onerror" in page  # the text is there, escaped
+    assert "Expect:" in page
+
+
 def test_driver_page_unknown_run_returns_404() -> None:
     """A run id that does not resolve renders the 404 page (no leak)."""
     _seed_tenant(_TENANT_A, "tenant-a")
@@ -858,7 +901,8 @@ def test_next_and_abort_read_only_forbidden_403_run_unchanged(
         )
 
     assert response.status_code == 403, response.text
-    assert response.json() == {"detail": "operator_required"}
+    # A Reader who asks for a change gets the Reader code.
+    assert response.json()["detail"] == "insufficient_role"
     assert "x-csrf-rejection-reason" not in response.headers
     assert _run_row(run_id).state == "in_progress"
     assert _abort_audit_rows(_TENANT_A) == []

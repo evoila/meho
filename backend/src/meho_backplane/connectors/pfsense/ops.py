@@ -54,6 +54,16 @@ class PfSenseOp:
     safety_level: Literal["safe", "caution", "dangerous", "destructive"]
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
+    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
+    changes_rights: bool = False
+    #: What a call does (``register_typed_operation``). None means "not
+    #: declared"; every op of this package declares all six.
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 #: The single T1 canary op. ``pfsense.about`` is the operator-facing
@@ -111,6 +121,12 @@ _PFSENSE_ABOUT_OP = PfSenseOp(
             "carries the FreeBSD kernel identifier."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 
@@ -139,8 +155,9 @@ def _pfsense_ops() -> tuple[PfSenseOp, ...]:
     ``OPENVPN_CSC_OPS`` (``pfsense.openvpn.address.next_free`` and
     ``pfsense.openvpn.csc.sync``) + ``OPENVPN_USER_OPS``
     (``pfsense.openvpn.user.create`` / ``pfsense.openvpn.user.delete``, #3993) +
-    ``OPENVPN_RULE_OPS`` (``pfsense.openvpn.rule.sync``, #3993).
-    Thirty-one ops total.
+    ``OPENVPN_RULE_OPS`` (``pfsense.openvpn.rule.sync``, #3993) +
+    ``CONFIG_HISTORY_OPS`` (``pfsense.config.history``, #4989).
+    Thirty-two ops total.
 
     Implemented as a function call rather than a literal-and-splat at
     module level so the import order stays linear: ``ops.py`` defines
@@ -154,6 +171,7 @@ def _pfsense_ops() -> tuple[PfSenseOp, ...]:
     their parsers. Mirrors
     :func:`meho_backplane.connectors.bind9.ops._bind9_ops`.
     """
+    from meho_backplane.connectors.pfsense.ops_config_history_meta import CONFIG_HISTORY_OPS
     from meho_backplane.connectors.pfsense.ops_config_reads import CONFIG_READ_OPS
     from meho_backplane.connectors.pfsense.ops_delete import DELETE_OPS
     from meho_backplane.connectors.pfsense.ops_diag import DIAG_OPS
@@ -171,6 +189,7 @@ def _pfsense_ops() -> tuple[PfSenseOp, ...]:
         _PFSENSE_ABOUT_OP,
         *READ_OPS,
         *CONFIG_READ_OPS,
+        *CONFIG_HISTORY_OPS,
         *WRITE_OPS,
         *DELETE_OPS,
         *FILTER_RULE_OPS,

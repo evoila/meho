@@ -40,6 +40,7 @@ from typing import Any
 
 from meho_backplane.operations.ingest.exceptions import (
     AmbiguousConnectorScopeError,
+    ImplIdEndsInDigitsError,
     InvalidSchemaError,
     InvalidSpecError,
     LegacyTenantConnectorCopyError,
@@ -50,14 +51,18 @@ from meho_backplane.operations.ingest.exceptions import (
     UnsupportedSpecError,
     VersionMismatchError,
 )
+from meho_backplane.operations.ingest.group_attributes import AttributesNotConfirmableError
 
 __all__ = [
+    "build_attributes_not_confirmable_detail",
     "build_catalog_entry_malformed_detail",
     "build_catalog_entry_not_found_detail",
     "build_catalog_entry_typed_connector_detail",
     "build_catalog_entry_upstream_not_spec_detail",
     "build_connector_legacy_tenant_copy_detail",
+    "build_connector_name_detail",
     "build_connector_scope_ambiguous_detail",
+    "build_impl_id_ends_in_digits_detail",
     "build_invalid_schema_detail",
     "build_invalid_spec_detail",
     "build_llm_output_invalid_detail",
@@ -107,11 +112,10 @@ def build_connector_scope_ambiguous_detail(
 ) -> dict[str, Any]:
     """Structured detail for :class:`AmbiguousConnectorScopeError` (G0.26-T1 #1801).
 
-    Emitted by the ``GET /api/v1/connectors/{id}/review`` and
-    ``POST /api/v1/connectors/{id}/enable-reads`` routes (and their MCP
-    siblings, via the shared service resolver) when a ``connector_id``
-    maps to **both** a tenant-curated row and a built-in row, so neither
-    the read nor the write path can pick one without guessing. Carried
+    Emitted by the ``GET /api/v1/connectors/{id}/review`` route (and the
+    MCP tool ``meho_connector_review``, via the shared service resolver)
+    when a ``connector_id`` maps to **both** a tenant-curated row and a
+    built-in row, so the review cannot pick one without guessing. Carried
     as a ``409 Conflict`` rather than a ``404`` (the label resolves —
     just to more than one row) or a silent pick.
 
@@ -366,6 +370,7 @@ def build_uncovered_version_label_detail(
 
     Body shape:
 
+    * ``kind`` — the stable ``"uncovered_version_label"`` classifier.
     * ``product`` / ``version`` / ``impl_id`` — the connector triple
       the operator submitted, surfaced so the agent doesn't need to
       re-thread them from its own prompt.
@@ -378,6 +383,7 @@ def build_uncovered_version_label_detail(
       ignore the structured fields.
     """
     return {
+        "kind": "uncovered_version_label",
         "product": exc.product,
         "version": exc.version,
         "impl_id": exc.impl_id,
@@ -392,6 +398,30 @@ def build_uncovered_version_label_detail(
         ],
         "message": str(exc),
     }
+
+
+def build_impl_id_ends_in_digits_detail(exc: ImplIdEndsInDigitsError) -> dict[str, Any]:
+    """Structured detail for :class:`ImplIdEndsInDigitsError`.
+
+    Fields: ``kind`` (``"impl_id_ends_in_digits"``), the submitted
+    ``product`` / ``version`` / ``impl_id``, and the rendered ``message``.
+    """
+    return {
+        "kind": "impl_id_ends_in_digits",
+        "product": exc.product,
+        "version": exc.version,
+        "impl_id": exc.impl_id,
+        "message": str(exc),
+    }
+
+
+def build_connector_name_detail(
+    exc: ProductImplIdMismatch | ImplIdEndsInDigitsError,
+) -> dict[str, Any]:
+    """Structured detail for a refused connector name (both name guards)."""
+    if isinstance(exc, ImplIdEndsInDigitsError):
+        return build_impl_id_ends_in_digits_detail(exc)
+    return build_product_impl_id_mismatch_detail(exc)
 
 
 def build_product_impl_id_mismatch_detail(
@@ -442,6 +472,23 @@ def build_unsupported_spec_detail(exc: UnsupportedSpecError) -> dict[str, Any]:
     """
     return {
         "detail": "unsupported_spec",
+        "message": str(exc),
+    }
+
+
+def build_attributes_not_confirmable_detail(
+    exc: AttributesNotConfirmableError,
+) -> dict[str, Any]:
+    """Structured detail for :class:`AttributesNotConfirmableError` on import.
+
+    A pack's ``attributes_overlay`` declares a credential class or a
+    caller-address mark for an operation that is not what the connector's
+    code and its spec corrections set. The import stops and writes nothing.
+    ``op_id`` names the operation.
+    """
+    return {
+        "detail": "attributes_not_confirmable",
+        "op_id": exc.op_id,
         "message": str(exc),
     }
 

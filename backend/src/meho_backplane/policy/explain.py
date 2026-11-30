@@ -16,6 +16,8 @@ the call uses:
 * **The classification**: every classification entry that matches the
   operation, with its place in the policy (``tenant:classifications[2]``).
 * **Who may approve**: :mod:`meho_backplane.policy.who_approves`.
+* **May the person who asked approve their own request** (only with
+  ``CUSTOM_POLICY`` on): :mod:`meho_backplane.policy.explain_own_approval`.
 
 Who asks:
 
@@ -81,8 +83,17 @@ from meho_backplane.policy.explain_models import (
     ExplainToday,
     PolicyExplainResponse,
 )
-from meho_backplane.policy.routing import RouteEntry, _routes, routing_enabled, stored_kinds
+from meho_backplane.policy.explain_own_approval import own_approval_view
+from meho_backplane.policy.routing import (
+    DEFAULT_RULE,
+    RouteEntry,
+    _routes,
+    narrow,
+    routing_enabled,
+    stored_kinds,
+)
 from meho_backplane.policy.routing import today_kinds as _today_kinds
+from meho_backplane.policy.routing_floor import CATEGORY_NOT_STORED, install_floor
 from meho_backplane.policy.shadow import evaluate_call, shadow_enabled
 from meho_backplane.policy.stamp import forget_rule
 from meho_backplane.policy.store import (
@@ -109,10 +120,14 @@ __all__ = [
     "without_policy",
 ]
 
-#: The answer to ``file`` while the ``POLICY_CLASSIFICATION`` switch is off.
+#: The answer to ``file`` while classification is off: both
+#: ``POLICY_CLASSIFICATION`` and ``CUSTOM_POLICY`` are off.
 FILE_NEEDS_CLASSIFICATION: Final[str] = (
-    "A policy file counts only while the POLICY_CLASSIFICATION switch is on. "
-    "It is off, so the file would change no answer."
+    "A policy file counts only while classification is on. Classification is off, so "
+    "the file would change no answer. An admin can turn it on in one of two ways. The "
+    "POLICY_CLASSIFICATION setting turns on classification only. The CUSTOM_POLICY "
+    "setting turns on all three policy parts: classification, the policy evaluator and "
+    "approver routing."
 )
 
 #: The label of the entries of a file that is not imported.
@@ -202,8 +217,8 @@ async def _policy_view(
     if routing_enabled():
         try:
             routes = [
-                *_routes(tenant_doc, labels["tenant"]),
-                *_routes(install_doc, labels["install"]),
+                *_routes(tenant_doc, labels["tenant"], install=False),
+                *_routes(install_doc, labels["install"], install=True),
             ]
         except ValueError as exc:
             raise invalid_routing(exc) from exc
@@ -422,6 +437,7 @@ async def _today_and_evaluator(
                     target=target,
                     connector_id=connector_id,
                     decide_only=True,
+                    params={},
                 )
     finally:
         forget_rule()  # the gate's shadow kept a rule; explain writes no row
@@ -444,6 +460,7 @@ async def _approvers(
         op_id=descriptor.op_id,
         level=descriptor.safety_level,
         category=descriptor.policy_category,
+        install_category=descriptor.policy_install_category,
     )
 
 
@@ -473,9 +490,18 @@ async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
     if refusal is not None:
         today_verdict, reason = PermissionVerdict.DENY, refusal
     answer = _FROM_TODAY[today_verdict]
-    approvers = None
+    approvers = own_approval = None
     if answer == "wait":
-        approvers = _approvers_view(await _approvers(question, descriptor, connector_id, routes))
+        found = await _approvers(question, descriptor, connector_id, routes)
+        approvers = _approvers_view(found)
+        own_approval = own_approval_view(
+            asker=question.asker,
+            me=question.me,
+            descriptor=descriptor,
+            connector_id=connector_id,
+            approvers=found,
+            routes=routes,
+        )
     wait_path = _wait_path(matched)
     return PolicyExplainResponse(
         status="ok",
@@ -488,6 +514,7 @@ async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
         answer=answer,
         decided_by="today",
         approvers=approvers,
+        own_approval=own_approval,
         today=ExplainToday(
             verdict=answer,
             policy_verdict=today_verdict.value,
@@ -500,7 +527,7 @@ async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
 
 
 def _approvers_view(found: Approvers) -> ExplainApprovers:
-    return ExplainApprovers(groups=list(found.groups), rule=found.rule)
+    return ExplainApprovers(groups=list(found.groups), rule=found.rule, floor=found.floor)
 
 
 def _without_place(rule: ExplainRule | None) -> ExplainRule | None:
@@ -508,7 +535,9 @@ def _without_place(rule: ExplainRule | None) -> ExplainRule | None:
 
 
 def _without_rule(approvers: ExplainApprovers | None) -> ExplainApprovers | None:
-    return approvers.model_copy(update={"rule": None}) if approvers is not None else None
+    if approvers is None:
+        return None
+    return approvers.model_copy(update={"rule": None, "floor": None})
 
 
 def without_policy(response: PolicyExplainResponse) -> PolicyExplainResponse:
@@ -517,8 +546,10 @@ def without_policy(response: PolicyExplainResponse) -> PolicyExplainResponse:
     It keeps the answer, the reason, the risk level and who may approve.
     The entries of the policy and their places in it are left out: the
     matching classification entries with their category and labels, the
-    place of each evaluator rule, and the routing entry that names the
-    approvers.
+    place of each evaluator rule, and the routing entries (also the
+    install's floor) that name the approvers. The reasons of
+    ``own_approval`` keep their sentence and the groups that may approve,
+    without the places of routing entries.
     """
     update: dict[str, Any] = {"approvers": _without_rule(response.approvers)}
     if response.classification is not None:
@@ -539,6 +570,8 @@ def without_policy(response: PolicyExplainResponse) -> PolicyExplainResponse:
         update["request"] = response.request.model_copy(
             update={"approvers": _without_rule(response.request.approvers)}
         )
+    if response.own_approval is not None:
+        update["own_approval"] = response.own_approval.without_place()
     return response.model_copy(update=update)
 
 
@@ -547,24 +580,37 @@ def without_policy(response: PolicyExplainResponse) -> PolicyExplainResponse:
 # ---------------------------------------------------------------------------
 
 
-def _request_approvers(request: ApprovalRequest, level: str | None) -> Approvers:
+async def _request_approvers(
+    session: AsyncSession, request: ApprovalRequest, level: str | None
+) -> Approvers:
     """The groups that may approve *request*: the ones the approve check uses.
 
     The groups stored on the request count only while the
     ``POLICY_APPROVER_ROUTING`` switch is on, as in
     :func:`~meho_backplane.policy.routing.routing_refusal`. With the switch
-    off, or with no stored groups, today's rule.
+    off, or with no stored groups, today's rule. With the switch on, the
+    install's routing as it is now narrows them, as at the approve click
+    (:func:`~meho_backplane.policy.routing_floor.install_floor`); ``floor``
+    is its entry that fits.
     """
     from meho_backplane.operations.grant_approval import is_rights_change
 
     if is_rights_change(request):
         return Approvers(("MEHO-Admins",), RIGHTS_CHANGE_RULE)
     kinds = stored_kinds(request.approver_roles) if routing_enabled() else None
-    if kinds is not None:
-        return Approvers(tuple(f"MEHO-{kind}" for kind in kinds), request.approver_rule or "")
-    return Approvers(
-        tuple(f"MEHO-{kind}" for kind in _today_kinds(level, request.op_id)), "default"
-    )
+    rule = (request.approver_rule or "") if kinds is not None else DEFAULT_RULE
+    if kinds is None:
+        kinds = _today_kinds(level, request.op_id)
+    try:
+        floor = await install_floor(session, request)
+    except ValueError as exc:
+        raise invalid_routing(exc) from exc
+    if floor is None or floor.rule == DEFAULT_RULE:
+        return Approvers(tuple(f"MEHO-{kind}" for kind in kinds), rule)
+    if floor.rule == CATEGORY_NOT_STORED:
+        return Approvers((), CATEGORY_NOT_STORED)
+    narrowed = tuple(f"MEHO-{kind}" for kind in narrow(kinds, floor.kinds))
+    return Approvers(narrowed, rule, floor.rule)
 
 
 async def explain_request(*, tenant_id: UUID, request_id: UUID) -> PolicyExplainResponse:
@@ -588,7 +634,7 @@ async def explain_request(*, tenant_id: UUID, request_id: UUID) -> PolicyExplain
             risk_level=level,
             policy_rule=dict(request.policy_rule) if request.policy_rule else None,
             policy_version=request.policy_version,
-            approvers=_approvers_view(_request_approvers(request, level)),
+            approvers=_approvers_view(await _request_approvers(session, request, level)),
         )
     return PolicyExplainResponse(
         status="ok",

@@ -66,8 +66,8 @@ from meho_backplane.connectors.entra._errors import EntraApiError, EntraUrlRefus
 from meho_backplane.connectors.entra._http import NoRedirectClient, send
 from meho_backplane.connectors.entra._paths import ORGANIZATION_PATH, ORGANIZATION_PERMISSION
 from meho_backplane.connectors.entra.session import (
-    EntraCredentials,
     EntraCredentialsLoader,
+    EntraLogin,
     EntraTargetConfig,
     EntraTargetConfigError,
     EntraTargetLike,
@@ -81,6 +81,7 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
 
 __all__ = ["EntraConnector"]
 
@@ -114,7 +115,7 @@ _BODY_WITHHELD: Final[str] = "<response body left out: MEHO could not filter it>
 _monotonic = time.monotonic
 
 _CredentialKey = tuple[str, str, str]
-_TokenKey = tuple[str, str, str, str, str]
+_TokenKey = tuple[str, str, str, str, str, str]
 
 
 @dataclass(frozen=True)
@@ -152,6 +153,83 @@ class EntraConnector(HttpConnector):
         "Entra ID has no product version. The connector calls Microsoft Graph v1.0."
     )
     priority = 1
+    default_port = 443
+    target_fields = (
+        TargetField(
+            key="tenant_id",
+            label="Tenant ID",
+            help="The tenant (directory) ID, a GUID. When set, it must match the secret.",
+        ),
+        TargetField(
+            key="cloud",
+            label="Cloud",
+            help="The cloud of the tenant. Only AzureCloud is planned for the first live proof.",
+            kind="choice",
+            choices=(
+                "AzureCloud",
+                "AzureUSGovernment",
+                "AzureChinaCloud",
+            ),
+            default="AzureCloud",
+        ),
+    )
+    credential_ways = (
+        CredentialWay(
+            key="client_secret",
+            label="App registration with a client secret",
+            fields=(
+                CredentialField(
+                    name="tenant_id",
+                    label="Tenant ID",
+                    help="The tenant (directory) ID, a GUID.",
+                    hidden=False,
+                ),
+                CredentialField(
+                    name="client_id",
+                    label="Client ID",
+                    help="The application (client) ID of the app registration, a GUID.",
+                    hidden=False,
+                ),
+                CredentialField(
+                    name="client_secret",
+                    label="Client secret",
+                    help="A client secret of the app registration.",
+                ),
+            ),
+        ),
+        CredentialWay(
+            key="certificate",
+            label="App registration with a certificate",
+            fields=(
+                CredentialField(
+                    name="tenant_id",
+                    label="Tenant ID",
+                    help="The tenant (directory) ID, a GUID.",
+                    hidden=False,
+                ),
+                CredentialField(
+                    name="client_id",
+                    label="Client ID",
+                    help="The application (client) ID of the app registration, a GUID.",
+                    hidden=False,
+                ),
+                CredentialField(
+                    name="private_key",
+                    label="Private key",
+                    help="The private key, as PEM text.",
+                    multiline=True,
+                ),
+                CredentialField(
+                    name="certificate",
+                    label="Certificate",
+                    help="The public certificate that is uploaded to the app, as PEM text.",
+                    hidden=False,
+                    multiline=True,
+                ),
+            ),
+        ),
+    )
+    test_operation = "entra.about"
     #: No redirect is followed: every tenant shares one Graph host.
     _client_class = NoRedirectClient
 
@@ -160,7 +238,7 @@ class EntraConnector(HttpConnector):
         self._credentials_loader: EntraCredentialsLoader = (
             credentials_loader if credentials_loader is not None else load_credentials_from_vault
         )
-        self._credentials: dict[_CredentialKey, EntraCredentials] = {}
+        self._credentials: dict[_CredentialKey, EntraLogin] = {}
         self._tokens: dict[_TokenKey, _CachedToken] = {}
         # The callers whose own Vault read of a target's secret passed.
         self._readers = SecretReaders()
@@ -198,19 +276,34 @@ class EntraConnector(HttpConnector):
         credentials = await self._credentials_for(target, operator)
         check_tenant_match(target, config, credentials)
         scope = config.cloud.graph_scope
+        # With the secret reference: a token is used only by a caller who read the
+        # secret it was made from.
         key: _TokenKey = (
             *target_cache_key(target),
+            str(target.secret_ref or ""),
             credentials.tenant_id,
             credentials.client_id,
             scope,
         )
-        use_cache = _may_use_cache(operator) and self._readers.has_read(target, operator)
+        # ``has_read`` is asked last, only when a fresh token is there: a yes notes
+        # the caller's kept login for the audit row.
+        use_cache = _may_use_cache(operator)
         cached = self._tokens.get(key)
-        if use_cache and cached is not None and _monotonic() < cached.renew_at:
+        if (
+            use_cache
+            and cached is not None
+            and _monotonic() < cached.renew_at
+            and self._readers.has_read(target, operator)
+        ):
             return cached.token
         async with self._token_locks.setdefault(key, asyncio.Lock()):
             cached = self._tokens.get(key)
-            if use_cache and cached is not None and _monotonic() < cached.renew_at:
+            if (
+                use_cache
+                and cached is not None
+                and _monotonic() < cached.renew_at
+                and self._readers.has_read(target, operator)
+            ):
                 return cached.token
             token = await fetch_client_credentials_token(
                 credentials,
@@ -231,20 +324,19 @@ class EntraConnector(HttpConnector):
             )
             return token
 
-    async def _credentials_for(
-        self, target: EntraTargetLike, operator: Operator
-    ) -> EntraCredentials:
+    async def _credentials_for(self, target: EntraTargetLike, operator: Operator) -> EntraLogin:
         """Return the target's login, from the cache or from its secret."""
         key: _CredentialKey = (*target_cache_key(target), str(target.secret_ref or ""))
         checked = _may_use_cache(operator)
-        # A cached secret is used by a caller only after their own Vault read passed once.
-        use_cache = checked and self._readers.has_read(target, operator)
+        # A cached secret is used by a caller only after their own Vault read passed
+        # once. ``has_read`` is asked only when a cached secret is there, because a
+        # yes notes the caller's kept login.
         cached = self._credentials.get(key)
-        if use_cache and cached is not None:
+        if checked and cached is not None and self._readers.has_read(target, operator):
             return cached
         async with self._credential_locks.setdefault(key, asyncio.Lock()):
             cached = self._credentials.get(key)
-            if use_cache and cached is not None:
+            if checked and cached is not None and self._readers.has_read(target, operator):
                 return cached
             credentials = await self._credentials_loader(target, operator)
             self._credentials[key] = credentials
@@ -426,6 +518,7 @@ class EntraConnector(HttpConnector):
             raw_jwt="",
             tenant_id=UUID(int=0),
             tenant_role=TenantRole.OPERATOR,
+            in_code_kind="system",
         )
         return await dispatch(
             operator=operator,

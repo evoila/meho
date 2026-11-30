@@ -17,6 +17,19 @@ import (
 // reads to stamp audit_log.work_ref on the row for that request.
 const WorkRefHeader = "Meho-Work-Ref"
 
+// SessionIDHeader is the request header that carries the id of the
+// login session. The backplane stores it as the session of the audit
+// rows of the request.
+const SessionIDHeader = "Meho-Session-Id"
+
+// CommandHeader is the request header that carries the command path of
+// the running CLI command without the program name, for example
+// "vmware vm list". Only the command names are sent, never an argument
+// or a flag. With AUDIT_SESSION_LINKS on, the backplane stores it on the
+// audit rows of the request, so an uploaded agent session that ran the
+// command can find its rows.
+const CommandHeader = "Meho-Command"
+
 // WorkRefEnv is the environment variable the root --work-ref flag
 // falls back to when the flag is not set.
 const WorkRefEnv = "MEHO_WORK_REF"
@@ -47,26 +60,31 @@ func CleanWorkRef(ref string) string {
 // direction marks) or a line or paragraph separator. Text that is not
 // valid UTF-8 is refused too, because the header carries UTF-8.
 //
-// The length is counted after cleaning, so a decomposed id that is longer
-// than 256 characters only before the NFC step passes, as on the
-// backplane. One thing differs from the backplane, on purpose. The CLI
-// looks for refused characters before it removes white space. So it
-// refuses a control character or a line or paragraph separator also at the
-// start or the end of the id: a tab, a line feed, a vertical tab, a form
-// feed, a carriage return (so also CR LF), U+001C to U+001F, U+0085,
-// U+2028 and U+2029. The backplane strips these at the ends and
-// takes the value. So the CLI is stricter than the backplane, never
-// looser. Such a character in a flag or variable value is most likely a
-// mistake.
-// The shared case list
-// testdata/work_ref_cases.json is read by this package's test and by the
-// backend test, so the two rules cannot drift.
+// The length and the refused characters are checked after cleaning, as on
+// the backplane. So a decomposed id that is longer than 256 characters only
+// before the NFC step passes, and a control character or a line or
+// paragraph separator at the start or the end is stripped and accepted.
+//
+// One thing differs from the backplane. The backplane checks with Unicode
+// 16.0 and the CLI with the Unicode 15.0 tables of the Go toolchain. Both
+// refuse the same characters. But the NFC step joins 20 letter pairs
+// (Todhri, Tulu-Tigalari, Gurung Khema and Kirat Rai) only on the
+// backplane, so the CLI cleans those ids to another text than the
+// backplane does. The backplane joins them again when the id arrives. The
+// CLI counts each such pair as two characters, so near the 256-character
+// limit it can refuse an id made of these pairs that the backplane
+// accepts. See docs/codebase/cli.md. The shared case list testdata/work_ref_cases.json
+// is read by this package's test and by the backend test, so the two rules
+// cannot drift.
 func ValidWorkRef(ref string) bool {
-	if !utf8.ValidString(ref) || strings.ContainsFunc(ref, isRefusedWorkRefRune) {
+	if !utf8.ValidString(ref) {
 		return false
 	}
 	cleaned := CleanWorkRef(ref)
-	return cleaned != "" && utf8.RuneCountInString(cleaned) <= WorkRefMaxChars
+	if cleaned == "" || utf8.RuneCountInString(cleaned) > WorkRefMaxChars {
+		return false
+	}
+	return !strings.ContainsFunc(cleaned, isRefusedWorkRefRune)
 }
 
 func isRefusedWorkRefRune(r rune) bool {
@@ -74,6 +92,27 @@ func isRefusedWorkRefRune(r rune) bool {
 }
 
 type workRefKey struct{}
+
+type commandKey struct{}
+
+// WithCommand returns a copy of ctx that carries the command path
+// (see CommandHeader). An empty path returns ctx unchanged.
+func WithCommand(ctx context.Context, path string) context.Context {
+	if path == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, commandKey{}, path)
+}
+
+// SetCommandHeader sets the Meho-Command header on req when the
+// request's context carries a command path. The AuthedClient request
+// editor calls it for every generated-client call; hand-rolled backplane
+// requests call it next to SetWorkRefHeader.
+func SetCommandHeader(req *http.Request) {
+	if path, _ := req.Context().Value(commandKey{}).(string); path != "" {
+		req.Header.Set(CommandHeader, path)
+	}
+}
 
 // WithWorkRef returns a copy of ctx that carries ref. Requests built
 // with that context get the Meho-Work-Ref header (see SetWorkRefHeader).
@@ -98,5 +137,15 @@ func WorkRefFrom(ctx context.Context) string {
 func SetWorkRefHeader(req *http.Request) {
 	if ref := WorkRefFrom(req.Context()); ref != "" {
 		req.Header.Set(WorkRefHeader, ref)
+	}
+}
+
+// SetSessionIDHeader sets the Meho-Session-Id header on req when
+// sessionID is not empty. The AuthedClient request editor calls it for
+// every generated-client call; hand-rolled backplane requests call it
+// next to their Authorization header, with AuthedClient.SessionID.
+func SetSessionIDHeader(req *http.Request, sessionID string) {
+	if sessionID != "" {
+		req.Header.Set(SessionIDHeader, sessionID)
 	}
 }

@@ -47,9 +47,11 @@ import httpx
 import pytest
 import respx
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from meho_backplane.api.request_validation import request_validation_exception_handler
 from meho_backplane.api.v1.connectors_ingest import (
     router as connectors_ingest_router,
 )
@@ -2442,6 +2444,80 @@ paths:
     assert "LLM client" in response.json()["detail"]
 
 
+def test_ingest_refuses_an_overlay_that_differs_from_the_floors(
+    client: TestClient,
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pack overlay with another credential class than the floors is a 422 with the op id."""
+    from meho_backplane.operations.ingest import catalog as catalog_module
+
+    catalog = catalog_module.parse_catalog(
+        """
+entries:
+  - product: overlaytest
+    version: "1.0"
+    impl_id: overlaytest-impl
+    requires_connector_class: OverlayTestConnector
+    attributes_overlay:
+      - method: GET
+        path: /items
+        effect: read
+        credential: read
+        changes_rights: false
+        caller_address: false
+        cannot_be_undone: false
+        runs_caller_code: false
+        turns_off_safeguard: false
+        interrupts_service: false
+        deletes: false
+"""
+    )
+    monkeypatch.setattr(catalog_module, "load_catalog", lambda: catalog)
+    spec_path = tmp_path / "spec.yaml"
+    spec_path.write_text(
+        """openapi: 3.0.3
+info:
+  title: t
+  version: '1'
+paths:
+  /items:
+    get:
+      summary: list items
+      responses:
+        '200':
+          description: ok
+""",
+    )
+    key, token = _admin_token()
+    with (
+        respx.mock as mock_router,
+        patch(
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
+            AsyncMock(return_value=[0.25] * 384),
+        ),
+    ):
+        _mock_discovery_and_jwks(mock_router, _public_jwks(key))
+        spec_url = _register_spec_at_https(mock_router, spec_path, path="spec-overlay.yaml")
+        response = client.post(
+            "/api/v1/connectors/ingest",
+            json={
+                "product": "overlaytest",
+                "version": "1.0",
+                "impl_id": "overlaytest-impl",
+                "specs": [{"uri": spec_url}],
+                "async": False,
+            },
+            headers=_authed(token),
+        )
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail["detail"] == "attributes_not_confirmable"
+    assert detail["op_id"] == "GET:/items"
+    assert "GET:/items" in detail["message"]
+
+
 def test_ingest_dry_run_returns_parse_counts_without_writes(
     client: TestClient, tmp_path: Any
 ) -> None:
@@ -3999,6 +4075,77 @@ paths:
     assert "version='7.0'" in detail["message"]
 
 
+def test_ingest_second_version_under_same_name_passes_pre_flight(
+    client: TestClient,
+    tmp_path: Any,
+) -> None:
+    """A dry run of a second label is accepted when only a stand-in class exists (#4728)."""
+    from meho_backplane.connectors import registry as _registry_mod
+    from meho_backplane.operations.ingest.connector_registration import (
+        ensure_connector_class_registered,
+    )
+
+    ensure_connector_class_registered(
+        product="t4728nw", version="19.14", impl_id="t4728nw-rest", base_url=None
+    )
+    spec_path = tmp_path / "nw.yaml"
+    spec_path.write_text(
+        """openapi: 3.0.3
+info:
+  title: nw
+  version: '19.12'
+paths:
+  /nw/clients:
+    get:
+      summary: list clients
+      responses:
+        '200':
+          description: ok
+""",
+    )
+    key, token = _admin_token()
+    try:
+        with respx.mock as mock_router:
+            _mock_discovery_and_jwks(mock_router, _public_jwks(key))
+            spec_url = _register_spec_at_https(mock_router, spec_path, path="nw-1912.yaml")
+            response = client.post(
+                "/api/v1/connectors/ingest",
+                json={
+                    "product": "t4728nw",
+                    "version": "19.12",
+                    "impl_id": "t4728nw-rest",
+                    "specs": [{"uri": spec_url}],
+                    "dry_run": True,
+                },
+                headers=_authed(token),
+            )
+    finally:
+        _registry_mod._REGISTRY_V2.pop(("t4728nw", "19.14", "t4728nw-rest"), None)
+    assert response.status_code == 200, response.text
+
+
+def test_ingest_impl_id_with_dash_then_digit_returns_422(client: TestClient) -> None:
+    """An impl_id such as ``t4728nw-rest-1912`` is refused with a clear 422 (#4728)."""
+    key, token = _admin_token()
+    with respx.mock as mock_router:
+        _mock_discovery_and_jwks(mock_router, _public_jwks(key))
+        response = client.post(
+            "/api/v1/connectors/ingest",
+            json={
+                "product": "t4728nw",
+                "version": "19.12",
+                "impl_id": "t4728nw-rest-1912",
+                "specs": [{"uri": "https://example.test/nw.yaml"}],
+                "dry_run": True,
+            },
+            headers=_authed(token),
+        )
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail["kind"] == "impl_id_ends_in_digits"
+    assert "t4728nw-rest-1912" in detail["message"]
+
+
 # ---------------------------------------------------------------------------
 # #2977 — reject epoch-versioned (non-idempotent probe) registrations
 # ---------------------------------------------------------------------------
@@ -4566,6 +4713,83 @@ def test_ingest_empty_body_returns_422_underspecified(
     detail = response.json()["detail"]
     messages = [e["msg"] for e in detail]
     assert any("ingest_request_underspecified" in m for m in messages), messages
+
+
+_INGEST_QUADRUPLE: dict[str, Any] = {
+    "product": "vmware",
+    "version": "9.0",
+    "impl_id": "vmware-rest",
+    "specs": [{"uri": "/abs/spec.yaml"}],
+}
+
+
+@pytest.mark.parametrize(
+    ("body", "error_name"),
+    [
+        ({"catalog_entry": "vmware/9.0", **_INGEST_QUADRUPLE}, "catalog_entry_conflict"),
+        (
+            {"catalog_entry": "vmware/9.0", "spec_info_versions_compatible": [">=9.0"]},
+            "catalog_entry_conflict",
+        ),
+        ({"catalog_entry": "vmware/9.0", "auth_scheme": "basic"}, "catalog_entry_conflict"),
+        ({}, "ingest_request_underspecified"),
+        (
+            {**_INGEST_QUADRUPLE, "auth_secret_fields": ["password"]},
+            "ingest_request_underspecified",
+        ),
+        ({"product": "vmware", "version": "9.0"}, "ingest_request_underspecified"),
+    ],
+)
+def test_ingest_request_check_keeps_its_error_name_in_the_422(
+    body: dict[str, Any],
+    error_name: str,
+) -> None:
+    """Each check of the request shape keeps its documented error name in ``detail[].msg``."""
+    app = _build_app()
+    app.add_exception_handler(RequestValidationError, request_validation_exception_handler)
+    key, token = _admin_token()
+    with respx.mock as mock_router:
+        _mock_discovery_and_jwks(mock_router, _public_jwks(key))
+        response = TestClient(app).post(
+            "/api/v1/connectors/ingest", json=body, headers=_authed(token)
+        )
+    assert response.status_code == 422, response.text
+    messages = [error["msg"] for error in response.json()["detail"]]
+    assert any(error_name in message for message in messages), messages
+
+
+@pytest.mark.parametrize(
+    ("field", "sent", "error_name"),
+    [
+        ("version", "1699999999", "connector_version_epoch_rejected"),
+        ("impl_id", "fleet-rest-probe-1784123249", "connector_impl_id_probe_epoch_rejected"),
+    ],
+)
+def test_ingest_field_check_keeps_its_error_name_in_the_422(
+    field: str,
+    sent: str,
+    error_name: str,
+) -> None:
+    """The version and impl_id checks keep their error name in the 422, without the sent value."""
+    body: dict[str, Any] = {
+        "product": "fleet",
+        "version": "9.0",
+        "impl_id": "fleet-rest",
+        "specs": [{"uri": "https://specs.test/never-fetched.yaml"}],
+        field: sent,
+    }
+    app = _build_app()
+    app.add_exception_handler(RequestValidationError, request_validation_exception_handler)
+    key, token = _admin_token()
+    with respx.mock as mock_router:
+        _mock_discovery_and_jwks(mock_router, _public_jwks(key))
+        response = TestClient(app).post(
+            "/api/v1/connectors/ingest", json=body, headers=_authed(token)
+        )
+    assert response.status_code == 422, response.text
+    messages = [error["msg"] for error in response.json()["detail"]]
+    assert any(error_name in message for message in messages), messages
+    assert not any(sent in message for message in messages), messages
 
 
 def test_ingest_catalog_entry_malformed_ref_returns_422(

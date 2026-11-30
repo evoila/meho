@@ -76,8 +76,11 @@ correct, secure response.
 **Fix.** Give the client a pre-registered `client_id`. [Claude Code](claude-code.md)
 takes it in `.mcp.json` (`oauth.clientId`); the
 [Claude Desktop shim](claude-desktop.md) takes it via
-`--static-oauth-client-info`. For a client that exposes neither, carry a
-token through the [static-token shim](mcp-remote-shim.md). Do **not**
+`--static-oauth-client-info`. For a client that exposes neither, run the
+[`mcp-remote` shim in login mode](mcp-remote-shim.md#connect-with-a-login-that-renews-itself).
+Only if that is not possible, carry a token through the
+[static-token shim](mcp-remote-shim.md#the-static-token-last-resort); its
+token ends after 5 minutes. Do **not**
 open DCR on a production realm to work around a per-client config gap.
 
 ## Login start fails with `unauthorized_client` (W1)
@@ -128,14 +131,17 @@ To see what it would change, run it with `--dry-run`. See
 [Keycloak realm setup](../install/keycloak-realm.md#the-mcp-client-meho-mcp).
 `meho-cli` does not get these scopes by default.
 
-## The MEHO login ends after about 30 minutes with no use
+## The MEHO login ends after a short time with no use
 
-**Symptom.** MEHO tools work, but after about half an hour without a MEHO
+**Symptom.** MEHO tools work, but after 30 to 60 minutes without a MEHO
 call, the next call opens a new browser login or does not answer.
 
 **Wall.** The client did not ask for `offline_access`. Then Keycloak
-issues a normal refresh token, and it ends at the realm's SSO idle limit
-(30 minutes by default). Older versions of the MEHO plugin and the Claude
+issues a normal refresh token, and it ends at the realm's SSO idle limit:
+1 hour on a realm the MEHO chart created new.
+A realm made by hand starts with Keycloak's default of 30 minutes.
+An older realm keeps the limit it already has.
+Older versions of the MEHO plugin and the Claude
 Desktop bundle did not ask for it.
 
 **Fix.** Update the MEHO plugin (`claude plugin update meho@meho`, then
@@ -251,8 +257,8 @@ first, then match the row:
 |---|---|---|
 | `invalid_audience` | The token's `aud` does not include the MCP resource URI (`MCP_RESOURCE_URI`, i.e. `https://<host>/mcp`). | Confirm the `meho-mcp-audience` mapper is on the client that issues the operator's token (**W2**). A reverse proxy that rewrites the request path can also leave the audience pointing at the wrong URI — capture the issued token via the realm's introspection endpoint and read `aud`. |
 | `missing_sub` | The token has no `sub` claim. Keycloak 25+ moved `sub` into a mapper inside the `basic` client scope, and clients created via the admin REST API do not auto-inherit realm default scopes. RFC 9068 makes `sub` required, so rejection is correct — the opacity is the problem. | Assign `basic` (and `roles`, `web-origins`, `acr`) as **default** client scopes, then log out and back in (**W3** — the deepest wall). |
-| `missing_tenant_claim` / `missing_tenant_role_claim` | The person is in none of the five MEHO groups, or the `tenant-id` / `tenant-role` mapper is absent, so the backplane cannot place the caller in a tenant. | Put the person in one group ([Keycloak realm setup § groups](../install/keycloak-realm.md#step-5-create-the-five-groups), or [Add a tenant](../guides/tenant-bootstrap.md) for a new tenant), or add the tenant mappers (**W2**, [§ mappers](../install/keycloak-realm.md#step-3-add-the-protocol-mappers)). |
-| `multiple_role_groups: …` | The person is in two or more of the five MEHO groups. Keycloak then copies the role from whichever group it finds first, so the role would be unpredictable. The message names the groups it found. | Keep the person in exactly one group ([Keycloak realm setup § groups](../install/keycloak-realm.md#step-5-create-the-five-groups)), then log out and back in. A site that renamed the groups sets `JWT_ROLE_GROUPS` on the backplane to the new names (comma-separated). Upper and lower case do not count. |
+| `missing_tenant_claim` / `missing_tenant_role_claim` | The person is in none of the MEHO role groups, or the `tenant-id` / `tenant-role` mapper is absent, so the backplane cannot place the caller in a tenant. | Put the person in one group ([Keycloak realm setup § groups](../install/keycloak-realm.md#step-5-create-the-three-groups), or [Add a tenant](../guides/tenant-bootstrap.md) for a new tenant), or add the tenant mappers (**W2**, [§ mappers](../install/keycloak-realm.md#step-3-add-the-protocol-mappers)). |
+| `multiple_role_groups: …` | The person is in two or more of the MEHO role groups. Keycloak then copies the role from whichever group it finds first, so the role would be unpredictable. The message names the groups it found. | Keep the person in exactly one group ([Keycloak realm setup § groups](../install/keycloak-realm.md#step-5-create-the-three-groups)), then log out and back in. A site that renamed the groups sets `JWT_ROLE_GROUPS` on the backplane to the new names (comma-separated). Upper and lower case do not count. |
 | `multiple_role_groups: … of the same tenant …` | The login lists tenants, and the person is in two role groups of one tenant. The role in that tenant would not be clear. Groups of two different tenants are fine. | Keep the person in one role group of that tenant, then log out and back in. |
 | `invalid_issuer` | The token's `iss` does not match the configured realm. | Point the client at the same realm `KEYCLOAK_ISSUER_URL` names; a stale OAuth state from a previous realm can survive across config changes. |
 | `token_expired` / `token_not_yet_valid` | `exp` is in the past, or `nbf` in the future beyond leeway (clock skew). | Refresh the token; for `nbf`, sync the clock on the issuing or calling host. |
@@ -304,7 +310,7 @@ appear.
 requires (`read_only < operator < tenant_admin`), or the claim is
 missing entirely.
 
-**Fix.** Confirm the person is in one of the five MEHO groups and the
+**Fix.** Confirm the person is in one of the MEHO role groups and the
 `tenant-role` mapper is on the client; walk back through the realm
 setup ([Keycloak realm setup](../install/keycloak-realm.md)).
 
@@ -322,6 +328,25 @@ older dotted names (`meho.status`) failed.
 **Fix.** Pin backplane **v0.27.0 or later**, where the tools were renamed
 to underscores (`meho_status`, `list_targets`, …). See
 [Claude Desktop § pinning a build](claude-desktop.md#pin-a-build-with-underscore-tool-names-and-structured-results).
+
+## A model gateway refuses MEHO's tool list
+
+**Symptom.** A strict model gateway (one that checks tool schemas the
+way the OpenAI API does in strict mode) refuses the tool list, and the
+agent gets no MEHO tools. The error says a schema holds `null` inside an
+`enum`. Some clients check the schemas themselves. For example, LangChain's
+Gemini client (`langchain-google-genai` 4.5.2) stops with
+`Input should be a valid string [... input_value=None ...]` for an `enum`.
+
+**Wall.** On MEHO 0.48.0 and older, the sent input and output schemas of
+some tools list `null` inside an `enum`. A strict gateway refuses such a schema, and
+then refuses the whole list.
+
+**Fix.** Update MEHO to a version newer than 0.48.0. MEHO then sends the
+tool input and output schemas without `null` inside an `enum`. A call that
+sends `null` still works, because the server checks every call against the
+full schema. An answer with `null` in such a field still passes the sent
+output schema.
 
 ## A tool call fails with "Tool execution failed" but the server logged 200
 

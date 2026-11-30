@@ -64,7 +64,6 @@ _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 
 #: Operations with a flagged field that send no secret. One line each.
 _EXEMPT: dict[str, str] = {
-    "argocd.app.set": "An Argo CD app spec names a Git source and a cluster; no login in it.",
     "k8s.cronjob.list": "continue_token is the paging cursor of the list, not a secret.",
     "k8s.deployment.list": "continue_token is the paging cursor of the list, not a secret.",
     "k8s.job.list": "continue_token is the paging cursor of the list, not a secret.",
@@ -249,11 +248,23 @@ def test_the_guard_reports_an_unmarked_operation() -> None:
         },
         ("write",),
     )
-    ops = [password_field, spec_field, example_key]
+    ref_fields = _Op(
+        "acme.host.join",
+        {
+            "type": "object",
+            "properties": {
+                "password_secret_ref": {"type": "string"},
+                "private_key_ref": {"type": "string"},
+            },
+        },
+        ("write",),
+    )
+    ops = [password_field, spec_field, example_key, ref_fields]
 
     assert _unmarked(ops) == {
         "acme.user.create": ["password"],
         "acme.cluster.deploy": ["clusterSpec"],
         "acme.depot.set": ["password"],
+        "acme.host.join": ["password_secret_ref", "private_key_ref"],
     }
     assert _unmarked([op._replace(tags=(*op.tags, "credential")) for op in ops]) == {}

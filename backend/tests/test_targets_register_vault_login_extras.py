@@ -25,6 +25,7 @@ from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.db.models import Tenant
 from meho_backplane.mcp.schemas import INVALID_PARAMS
 from meho_backplane.targets.vault_login_extras import VAULT_LOGIN_ROLE_REQUIRES_PLATFORM_ADMIN
+from tests._register_runs_as_approved import person_register_runs_as_approved  # noqa: F401
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
@@ -33,7 +34,9 @@ from tests.mcp_test_fixtures import (
 )
 
 # MCP calls come with a token; these tests check executed writes (#3980).
-pytestmark = pytest.mark.usefixtures("person_token_writes_run_at_once")
+pytestmark = pytest.mark.usefixtures(
+    "person_token_writes_run_at_once", "person_register_runs_as_approved"
+)
 
 _ROLE_EXTRAS = {"vault_role": "narrow-role", "vault_mount": "jwt-other"}
 
@@ -124,3 +127,26 @@ async def test_register_with_vault_login_keys_as_platform_admin(
     ).json()["result"]
     assert created["isError"] is False
     assert await _stored_extras("vault-c") == [_ROLE_EXTRAS]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_with_operator", [(TenantRole.TENANT_ADMIN, True)], indirect=True)
+@pytest.mark.parametrize("mount", ["../../sys/policy", "jwt?x=1"], ids=["dot-dot", "query"])
+async def test_register_refuses_login_mount_that_is_not_plain(
+    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+    _seeded_tenant: None,
+    mount: str,
+) -> None:
+    client, _op = client_with_operator
+    body = _register_call(
+        client,
+        {
+            "name": "vault-d",
+            "product": "vault",
+            "host": "vault.example",
+            "extras": {"vault_role": "narrow-role", "vault_mount": mount},
+        },
+    ).json()
+    assert body["error"]["code"] == INVALID_PARAMS
+    assert "extras.vault_mount must be a plain" in body["error"]["message"]
+    assert await _stored_extras("vault-d") == []

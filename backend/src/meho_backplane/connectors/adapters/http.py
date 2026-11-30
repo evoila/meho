@@ -81,24 +81,41 @@ unpinned target's key is unchanged in its pin slot from the #1781 shape.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
+import functools
 import hashlib
 import os
 import ssl
-from collections.abc import AsyncIterator
-from typing import Any
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from typing import Any, ClassVar, cast
 
+import anyio
 import httpx
 import structlog
 from httpx._decoders import SUPPORTED_DECODERS
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.principal_block import check_before_send
+from meho_backplane.connector_packages import connector_package_of
 from meho_backplane.connectors._shared.cache_key import (
     DEFAULT_PORTS,
     effective_scheme,
     target_cache_key,
 )
 from meho_backplane.connectors._shared.dial_guard import screen_dial_addresses
+from meho_backplane.connectors._shared.log_host import (
+    UNPARSEABLE_ADDRESS,
+    UNREADABLE_LOCATION_ERRORS,
+    host_for_log,
+    unreadable_location_error,
+)
+from meho_backplane.connectors._shared.login_mark import (
+    in_login_request,
+    login_request,
+    mark_as_login,
+)
 from meho_backplane.connectors._shared.pinned_transport import build_port_pinned_async_transport
 from meho_backplane.connectors.base import Connector
 from meho_backplane.flight_recorder import capture as flight_recorder_capture
@@ -465,7 +482,134 @@ class _WireCappedStream(httpx.AsyncByteStream):
         await self._inner.aclose()
 
 
-async def _read_capped_json_response(
+#: Upper time limit, in seconds, that a stop waits for the close of an answer.
+_STOP_CLOSE_LIMIT_S = 5.0
+
+#: Strong references to read tasks that outlive a stop, so the event loop
+#: cannot collect one before its close ends.
+_stopped_reads: set[asyncio.Future[Any]] = set()
+
+
+def _stopped_read_done(task: asyncio.Future[Any]) -> None:
+    _stopped_reads.discard(task)
+    if not task.cancelled():
+        # The caller already got the stop; an error of the read has no reader.
+        task.exception()
+
+
+#: True inside a read that :func:`_run_stop_safe` already protects, so a
+#: nested call (the stream read calls the client's ``send``) adds no task.
+_inside_stop_safe: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_inside_stop_safe", default=False
+)
+
+
+#: Marks a read whose scope was stopped before the work returned.
+_NO_ANSWER: Any = object()
+
+
+async def _close_when_done(
+    task: asyncio.Future[Any], discard: Callable[[Any], Awaitable[None]]
+) -> None:
+    """Wait for a read whose caller has stopped waiting, then close its answer."""
+    await asyncio.wait({task})
+    if task.cancelled() or task.exception() is not None:
+        return
+    result = task.result()
+    if result is not _NO_ANSWER:
+        await discard(result)
+
+
+def _keep_until_done(task: asyncio.Future[Any]) -> None:
+    _stopped_reads.add(task)
+    task.add_done_callback(_stopped_read_done)
+
+
+async def _run_stop_safe[T](
+    work: Callable[[], Awaitable[T]],
+    *,
+    discard: Callable[[T], Awaitable[None]] | None = None,
+) -> T:
+    """Run *work* so that a stop cannot cut the close of an answer.
+
+    httpcore closes an answer or a connection inside ``AsyncShieldCancellation``.
+    That shield holds against anyio cancel scopes, but not against a plain
+    ``task.cancel()``. So *work* runs in its own task, inside an anyio cancel
+    scope. A stop on the caller cancels that scope, which respects httpcore's
+    shield, and the close runs to its end. Then the caller gets the stop
+    (``CancelledError``).
+
+    The work can also end with an answer just before the stop reaches the
+    caller. The caller then never gets that answer, so *discard* (when given)
+    closes it in its own task.
+    """
+    if _inside_stop_safe.get():
+        return await work()
+    scope = anyio.CancelScope()
+
+    async def _inside_scope() -> Any:
+        # The task runs in a copy of the caller's context, so this stays inside it.
+        _inside_stop_safe.set(True)
+        result: Any = _NO_ANSWER
+        with scope:
+            result = await work()
+        return result
+
+    task: asyncio.Future[Any] = asyncio.ensure_future(_inside_scope())
+    _keep_until_done(task)
+    try:
+        # Not asyncio.shield: it logs an error when the read fails after a stop.
+        await asyncio.wait({task})
+    except asyncio.CancelledError:
+        scope.cancel()
+        waited = task
+        if discard is not None:
+            # Started before any await, so a second stop cannot skip it.
+            waited = asyncio.ensure_future(_close_when_done(task, discard))
+            _keep_until_done(waited)
+        await asyncio.wait({waited}, timeout=_STOP_CLOSE_LIMIT_S)
+        raise
+    result = task.result()
+    if result is _NO_ANSWER:
+        raise RuntimeError("the read ended without an answer")
+    return cast("T", result)
+
+
+async def _next_chunk(chunks: AsyncIterator[bytes]) -> bytes | None:
+    """Return the next part of a body, or ``None`` at its end."""
+    try:
+        return await anext(chunks)
+    except StopAsyncIteration:
+        return None
+
+
+class _StopSafeCloseStream(httpx.AsyncByteStream):
+    """Read and close a streamed answer through :func:`_run_stop_safe`.
+
+    The caller of ``client.stream(...)`` reads and closes the answer in its
+    own task, after ``send`` returned. When a body read fails (for example
+    after a time limit), httpcore closes the connection inside that read. A
+    stop during either close would leave the connection open, so each read
+    and the close run in a protected task too.
+    """
+
+    def __init__(self, inner: httpx.AsyncByteStream) -> None:
+        self._inner = inner
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        chunks = aiter(self._inner)
+        while (chunk := await _run_stop_safe(lambda: _next_chunk(chunks))) is not None:
+            yield chunk
+
+    async def aclose(self) -> None:
+        await _run_stop_safe(self._inner.aclose)
+
+
+async def _close_answer(response: httpx.Response) -> None:
+    await response.aclose()
+
+
+async def _stream_capped_json_response(
     client: httpx.AsyncClient,
     method: str,
     path: str,
@@ -522,6 +666,9 @@ async def _read_capped_json_response(
     ``raise_for_status``, and ``json_payload_or_empty`` — sees a response
     byte-identical to the non-streamed path.
     """
+    # The check right before the request goes out, also for a client that has
+    # no request hook (a connector that builds its own client).
+    await check_before_send()
     async with client.stream(
         method,
         path,
@@ -549,13 +696,52 @@ async def _read_capped_json_response(
             if total > _MAX_RESPONSE_BYTES:
                 raise _body_over_cap_error("decoded bytes")
             chunks.append(chunk)
-        return httpx.Response(
+        rebuilt = httpx.Response(
             status_code=resp.status_code,
             headers=_rebuilt_headers(resp, codings, total),
             content=b"".join(chunks),
             request=resp.request,
             extensions=resp.extensions,
         )
+        rebuilt.history = resp.history
+        return rebuilt
+
+
+async def _read_capped_json_response(
+    client: httpx.AsyncClient,
+    method: str,
+    path: str,
+    *,
+    params: dict[str, Any] | None = None,
+    json: dict[str, Any] | None = None,
+    data: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    extensions: dict[str, Any] | None = None,
+    timeout: Any = httpx.USE_CLIENT_DEFAULT,
+    content: bytes | None = None,
+) -> httpx.Response:
+    """Issue the request with a streamed, byte-capped read (see the worker).
+
+    The worker runs through :func:`_run_stop_safe`, so a stop that comes while
+    an answer closes leaves no connection open and no pool slot taken. The
+    client's ``send`` has the same protection, but the stream is read and
+    closed after ``send`` returns, so this read needs its own. The caller
+    still gets the stop.
+    """
+    return await _run_stop_safe(
+        lambda: _stream_capped_json_response(
+            client,
+            method,
+            path,
+            params=params,
+            json=json,
+            data=data,
+            headers=headers,
+            extensions=extensions,
+            timeout=timeout,
+            content=content,
+        )
+    )
 
 
 # Hard cap on the same-origin redirect chain followed by
@@ -603,32 +789,158 @@ def _same_origin(a: httpx.URL, b: httpx.URL) -> bool:
     )
 
 
-def _origin_and_path(url: httpx.URL) -> str:
-    """Return ``scheme://host[:port]/path`` -- query, fragment, and userinfo dropped.
-
-    A guest-transfer / session URL carries a one-time ticket in its query string
-    (and could carry credentials in its userinfo). This scrubs both so the ticket
-    never reaches a log line, while still naming the origin + path that was
-    refused for diagnosis.
-    """
-    return str(url.copy_with(query=None, fragment=None, username=None, password=None))
-
-
-def _scrub_location_header(location: str | None) -> str | None:
-    """Scrub a raw ``Location`` header the same way :func:`_origin_and_path` does.
-
-    The refused cross-origin redirect destination is attacker-chosen and may
-    itself carry a secret in its own query string (or userinfo), so the header
-    is reduced to ``scheme://host[:port]/path`` before it reaches a log line.
-    A relative or absolute ``Location`` both parse; a value ``httpx`` cannot
-    parse is logged as a placeholder rather than verbatim.
-    """
+def _refusal_reason(source: httpx.URL, location: httpx.URL | None) -> str:
+    """Return one fixed word for why MEHO does not follow a redirect from *source* to *location*."""
     if location is None:
-        return None
+        return "unreadable address"
+    if source.host != location.host:
+        return "other host"
+    if source.scheme != location.scheme:
+        return "other scheme"
+    return "other port"
+
+
+def _log_redirect_not_followed(
+    request: httpx.Request, location: str | None, *, reason: str
+) -> None:
+    """Warn that MEHO does not follow a redirect; *location* is a host name or a fixed mark."""
+    logger.warning(
+        "connector_redirect_not_followed_cross_origin",
+        method=request.method,
+        # Vendor-supplied addresses are logged as host name only.
+        from_url=host_for_log(request.url),
+        location=location,
+        reason=reason,
+    )
+
+
+# A change (any method that is not a read) follows at most one redirect, and
+# only a 307 / 308 to the same path (see :func:`_change_may_be_sent_again`).
+_MAX_CHANGE_REDIRECTS = 1
+
+#: The HTTP codes of a redirect.
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+#: Set while :meth:`HttpConnector._request_json`,
+#: :meth:`HttpConnector._post_json` or :meth:`HttpConnector._send_traced`
+#: sends the operation's own request. Only then does the client put each
+#: followed redirect into the trace, so login traffic stays out of it. The
+#: operation's own request is never a login, also when it is sent inside a
+#: :func:`login_request` block.
+_operation_request: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "meho_operation_request", default=False
+)
+
+
+#: Set on the first request when a followed request fails: the method of
+#: the request that failed (a GET after an OPTIONS that got a 303).
+_FAILED_METHOD_EXTENSION = "meho_failed_method"
+
+
+def _failed_method(exc: httpx.TransportError, sent_method: str) -> str:
+    """The method of the request that failed: after a redirect it can differ from the sent one."""
     try:
-        return _origin_and_path(httpx.URL(location))
-    except httpx.InvalidURL:
-        return "<unparseable-location>"
+        request = exc.request
+    except RuntimeError:
+        return sent_method
+    failed = request.extensions.get(_FAILED_METHOD_EXTENSION)
+    return failed if isinstance(failed, str) else request.method
+
+
+def _encoded_path(url: httpx.URL) -> str:
+    """The path of *url* as it is sent: still percent-encoded, without the query.
+
+    :attr:`httpx.URL.path` decodes ``%2F``, so ``/a%2Fb`` and ``/a/b`` would
+    look equal although they name different resources.
+    """
+    return url.raw_path.split(b"?", 1)[0].decode("ascii")
+
+
+def _folded_path(url: httpx.URL) -> str:
+    """The encoded path of *url* without one trailing slash, in lower case."""
+    return _encoded_path(url).removesuffix("/").lower()
+
+
+#: Set while MEHO sends an operation again after "the login ended": the
+#: change was already sent once, so it follows no redirect
+#: (:func:`change_sent_once_before`).
+_change_sent_before: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "meho_change_sent_before", default=False
+)
+
+
+@contextlib.contextmanager
+def change_sent_once_before() -> Iterator[None]:
+    """Mark the calls inside as a repeat of a change that was already sent once.
+
+    A change is sent at most twice. The dispatcher sends an operation again
+    after "the login ended" only when its first send was one request. Inside
+    this block the operation's own change request follows no redirect, so
+    the repeat is the second and last send. The fresh login inside the block
+    and every read follow a redirect on the same origin.
+    """
+    token = _change_sent_before.set(True)
+    try:
+        yield
+    finally:
+        _change_sent_before.reset(token)
+
+
+@contextlib.contextmanager
+def last_send_of_a_change() -> Iterator[None]:
+    """Mark the change request sent inside as the second and last send.
+
+    For a typed connector that sends a change once more itself, for example
+    after a token refresh on a 401. The request inside follows no redirect,
+    so the change reaches the target at most twice. Renew the token before
+    this block, so a login follows a redirect on the same origin.
+    """
+    repeat = _change_sent_before.set(True)
+    own = _operation_request.set(True)
+    try:
+        yield
+    finally:
+        _operation_request.reset(own)
+        _change_sent_before.reset(repeat)
+
+
+def _sent_address(url: httpx.URL) -> tuple[str, str, int | None, str, str]:
+    """The address a request goes to: scheme, host, port, encoded path and query.
+
+    The fragment and the login part (user name and password) are left out:
+    HTTP sends neither as part of the address, so two URLs that differ only
+    there reach the same resource.
+    """
+    return (
+        url.scheme,
+        url.host,
+        _effective_port(url),
+        _encoded_path(url),
+        url.query.decode("ascii"),
+    )
+
+
+def _change_may_be_sent_again(
+    status_code: int,
+    sent: httpx.URL,
+    location: httpx.URL,
+    already_sent: set[tuple[str, str, int | None, str, str]],
+) -> bool:
+    """Whether a change may be sent once more to *location* after a redirect.
+
+    Only a 307 or 308 (the target says: send the same request there), only to
+    the path that was sent (apart from one trailing slash or letter case) with
+    the same query, and never to an address that was already sent to. The
+    compare uses the sent, still encoded URL, never a path template: a
+    template would match a redirect to another object's id.
+    """
+    return (
+        status_code in (307, 308)
+        and _folded_path(sent) == _folded_path(location)
+        and sent.query == location.query
+        and _sent_address(location) not in already_sent
+    )
 
 
 class _SameOriginRedirectClient(httpx.AsyncClient):
@@ -649,11 +961,24 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
     a *bounded, same-origin-only* redirect loop in :meth:`send`. A legitimate
     same-origin canonicalisation (the vendor trailing-slash ``301`` that
     vcsim's ``/rest`` mount and some appliances emit) is still followed, so
-    no vendor flow regresses. Any cross-origin ``Location`` terminates the
-    loop and the ``3xx`` response is returned to the caller unfollowed — the
-    request is **never** replayed off-origin, so no header or body crosses
-    the origin boundary.
+    no vendor flow regresses.
+
+    The redirect rule depends on the kind of request. A read (GET, HEAD,
+    OPTIONS) and a named login (:func:`login_request`, or a request sent
+    inside a connector's ``auth_headers``) follow redirects on the same
+    origin up to the hop budget. When :attr:`change_rule` is on, every other
+    request gets the change rule: at most two sends, and a second send only
+    after a 307 or 308 to the same path with the same query. When it is off,
+    every request follows redirects on the same origin. Any cross-origin
+    ``Location`` terminates the loop and the ``3xx`` response is returned to
+    the caller unfollowed — the request is **never** replayed off-origin, so
+    no header or body crosses the origin boundary.
     """
+
+    #: Whether a request that is neither a read nor a named login gets the
+    #: change rule. :meth:`HttpConnector._build_http_client` sets it from
+    #: :meth:`HttpConnector.uses_change_rule`.
+    change_rule: bool = False
 
     async def send(
         self,
@@ -663,12 +988,96 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
         auth: Any = httpx.USE_CLIENT_DEFAULT,
         follow_redirects: Any = httpx.USE_CLIENT_DEFAULT,
     ) -> httpx.Response:
+        # Every request of the pooled client passes here, also a direct
+        # ``client.request(...)``: a stop cannot cut the close of an answer
+        # (after a time limit, or of a 3xx before the next hop).
+        # A streamed answer is closed later by the caller; that close is
+        # protected too.
+        response = await _run_stop_safe(
+            lambda: self._send_same_origin(request, stream, auth), discard=_close_answer
+        )
+        if self._is_unfollowed_login_redirect(response):
+            await response.aclose()
+            # Imported here: the error module imports the login helpers.
+            from meho_backplane.connectors._shared.login_redirect import (
+                SessionLoginRedirectError,
+            )
+
+            raise SessionLoginRedirectError(response.status_code)
+        if stream and isinstance(response.stream, httpx.AsyncByteStream):
+            response.stream = _StopSafeCloseStream(response.stream)
+        return response
+
+    def _is_unfollowed_login_redirect(self, response: httpx.Response) -> bool:
+        """Whether a named login ends on a redirect that MEHO did not follow.
+
+        Only with the switch ``redirect_on_change_result`` on, and only for a
+        client with the change rule. Then the login ends with
+        :class:`SessionLoginRedirectError` before the login code reads the
+        answer. With the switch off the login code reads the answer itself.
+        """
+        if not (
+            self.change_rule
+            and response.status_code in _REDIRECT_STATUSES
+            and in_login_request()
+            and not _operation_request.get()
+        ):
+            return False
+        from meho_backplane.settings import get_settings
+
+        return get_settings().redirect_on_change_result
+
+    def _build_redirect_request(
+        self, request: httpx.Request, response: httpx.Response
+    ) -> httpx.Request:
+        # httpx builds the next request inside ``send`` and raises (closing the
+        # answer) when it cannot read the Location address. Log the fixed mark
+        # for that address, then raise an error of the same class with one
+        # fixed text. The raise sits outside the ``except``, so the error
+        # MEHO raises carries no other error as its context.
+        try:
+            return super()._build_redirect_request(request, response)
+        except UNREADABLE_LOCATION_ERRORS as exc:
+            _log_redirect_not_followed(request, UNPARSEABLE_ADDRESS, reason="unreadable address")
+            error = unreadable_location_error(exc, request)
+        raise error
+
+    @staticmethod
+    def _hop_span_start() -> flight_recorder_capture.SpanStart | None:
+        """A trace start for a redirect hop, only inside a traced helper."""
+        return flight_recorder_capture.span_start() if _operation_request.get() else None
+
+    async def _send_same_origin(
+        self, request: httpx.Request, stream: bool, auth: Any
+    ) -> httpx.Response:
         # Always issue the underlying request without httpx's own redirect
         # following; this class owns the redirect decision so the
         # same-origin invariant cannot be undone by a per-call
         # ``follow_redirects=True`` slipping through a convenience method.
+        first_request = request
+        # A read and a named login follow a redirect on the same origin. Every
+        # other request is a change, when this client has the change rule.
+        is_login = in_login_request() and not _operation_request.get()
+        is_change = (
+            self.change_rule and request.method.upper() not in _IDEMPOTENT_METHODS and not is_login
+        )
+        if is_login:
+            # The error handling reads the kind of the request from the request.
+            mark_as_login(request)
+        if is_change:
+            # The repeated operation request follows no redirect.
+            max_hops = 0 if _change_sent_before.get() else _MAX_CHANGE_REDIRECTS
+        else:
+            max_hops = _MAX_SAME_ORIGIN_REDIRECTS
+        sent_urls = {_sent_address(request.url)}
+        # Each answer that MEHO followed. The last answer carries them in
+        # ``history`` (as httpx does), so a caller can tell that the request
+        # it sees was not the first one sent.
+        history: list[httpx.Response] = []
+        hop_start = self._hop_span_start()
         response = await super().send(request, stream=stream, auth=auth, follow_redirects=False)
-        for _ in range(_MAX_SAME_ORIGIN_REDIRECTS):
+        while True:
+            response.history = list(history)
             if not response.has_redirect_location:
                 return response
             # ``next_request`` is httpx's own correctly-built follow-up
@@ -680,31 +1089,104 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
                 # follow. Returning the 3xx unfollowed means no header or
                 # body — and so no ``X-XSRF-TOKEN`` / credential — is ever
                 # replayed to the off-origin ``Location``.
-                logger.warning(
-                    "connector_redirect_not_followed_cross_origin",
-                    method=request.method,
-                    # Scheme+host+path only: a guest-transfer / session URL
-                    # carries a one-time ticket in its query string, so the
-                    # full URL must never land in a log line. The refused
-                    # (attacker-chosen) Location destination is scrubbed the
-                    # same way -- its own query could carry a secret too.
-                    from_url=_origin_and_path(request.url),
-                    location=_scrub_location_header(response.headers.get("Location")),
+                location_header = response.headers.get("Location")
+                _log_redirect_not_followed(
+                    request,
+                    host_for_log(location_header) if location_header is not None else None,
+                    reason=_refusal_reason(
+                        request.url, next_request.url if next_request is not None else None
+                    ),
                 )
                 return response
+            if is_change and (
+                len(history) >= max_hops
+                or not _change_may_be_sent_again(
+                    response.status_code, request.url, next_request.url, sent_urls
+                )
+            ):
+                # A change is sent at most twice, and only to the same path.
+                # Any other redirect ends here; the dispatcher words the
+                # result by what the status code means.
+                logger.warning(
+                    "connector_redirect_not_followed_on_change",
+                    method=request.method,
+                    status_code=response.status_code,
+                    # Host names only, as for a redirect to another origin.
+                    from_url=host_for_log(request.url),
+                    location=host_for_log(next_request.url),
+                )
+                return response
+            if len(history) >= max_hops:
+                # Exhausted the same-origin hop budget — surface httpx's own
+                # error so the caller sees a redirect loop rather than a
+                # silent 3xx. Close the final 3xx first so its connection is
+                # released back to the pool rather than held checked-out
+                # until GC (a looping target would otherwise slowly starve
+                # the pooled client).
+                await response.aclose()
+                raise httpx.TooManyRedirects(
+                    f"exceeded the same-origin redirect budget ({_MAX_SAME_ORIGIN_REDIRECTS})",
+                    request=first_request,
+                )
+            # One trace entry per request that was really sent, with its own
+            # method: the helper that sent the request records the last one.
+            # The body of a followed redirect is not recorded: it skips the
+            # connector's own masking (``trace_response_body``), so it could
+            # hold a secret in a field the shared redaction does not know.
+            flight_recorder_capture.record_vendor_call(
+                hop_start,
+                method=request.method,
+                request_headers=request.headers,
+                response=response,
+                response_body=b"",
+            )
             await response.aclose()
+            history.append(response)
+            # The send below runs the client's request hook (``check_before_send``),
+            # so a followed redirect passes the same block check as the first send.
             request = next_request
+            if is_login:
+                mark_as_login(request)
+            sent_urls.add(_sent_address(request.url))
+            hop_start = self._hop_span_start()
+            response = await self._send_followed_hop(first_request, request, stream, auth)
+
+    async def _send_followed_hop(
+        self, first_request: httpx.Request, request: httpx.Request, stream: bool, auth: Any
+    ) -> httpx.Response:
+        """Send one followed same-origin hop; name *first_request* for the trace and errors.
+
+        The address of a followed hop is the vendor's choice. So an error of
+        the hop carries the request MEHO sent, and the answer carries its
+        address for the trace. The hop request carries that address too, so
+        the trace names it also when a later read of a streamed body fails.
+        """
+        request.extensions[flight_recorder_capture.FIRST_REQUEST_URL_EXTENSION] = first_request.url
+        try:
             response = await super().send(request, stream=stream, auth=auth, follow_redirects=False)
-        # Exhausted the same-origin hop budget — surface httpx's own error
-        # so the caller sees a redirect loop rather than a silent 3xx. Close
-        # the final 3xx first so its connection is released back to the pool
-        # rather than held checked-out until GC (a looping target would
-        # otherwise slowly starve the pooled client).
-        await response.aclose()
-        raise httpx.TooManyRedirects(
-            f"exceeded the same-origin redirect budget ({_MAX_SAME_ORIGIN_REDIRECTS})",
-            request=request,
-        )
+        except httpx.TransportError as exc:
+            first_request.extensions[_FAILED_METHOD_EXTENSION] = request.method
+            exc.request = first_request
+            raise
+        response.extensions[flight_recorder_capture.FIRST_REQUEST_URL_EXTENSION] = first_request.url
+        return response
+
+
+#: The client class that knows the change rule, under a name that a test
+#: which patches ``_SameOriginRedirectClient`` does not replace.
+_ChangeRuleClient = _SameOriginRedirectClient
+
+
+def _as_login(method: Callable[..., Awaitable[dict[str, str]]]) -> Any:
+    """Wrap a connector's ``auth_headers`` so each request it sends is a login."""
+
+    @functools.wraps(method)
+    async def auth_headers(self: Any, *args: Any, **kwargs: Any) -> dict[str, str]:
+        with login_request():
+            return await method(self, *args, **kwargs)
+
+    auth_headers._names_login = True  # type: ignore[attr-defined]
+    return auth_headers
 
 
 class HttpConnector(Connector):
@@ -720,6 +1202,30 @@ class HttpConnector(Connector):
     #: never redirects (Azure) sets a class that follows none, so a redirect
     #: on the same host can never carry a token to another path.
     _client_class: type[httpx.AsyncClient] | None = None
+
+    #: A connector package sets this to ``True`` to say that it names each of
+    #: its logins: it sends them inside :meth:`auth_headers` or inside
+    #: :func:`login_request`. Then every other request of the package that is
+    #: not a read gets the change rule (see :meth:`uses_change_rule`). A
+    #: connector that comes with MEHO itself gets the change rule always.
+    names_its_logins: ClassVar[bool] = False
+
+    @classmethod
+    def uses_change_rule(cls) -> bool:
+        """Whether a request of this connector that is not a read or a login gets the change rule.
+
+        Yes for a connector that comes with MEHO itself, and for a connector
+        package that declares :attr:`names_its_logins`. A package that does
+        not declare it keeps the rule of a read for every request: a login it
+        sends outside ``auth_headers`` would otherwise end on a redirect.
+        """
+        return cls.names_its_logins or connector_package_of(cls.__module__) is None
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        own = cls.__dict__.get("auth_headers")
+        if own is not None and not getattr(own, "_names_login", False):
+            cls.auth_headers = _as_login(own)  # type: ignore[method-assign]
 
     def __init__(self) -> None:
         # Keyed on the tenant-unique ``(tenant_id, id)`` tuple
@@ -844,6 +1350,11 @@ class HttpConnector(Connector):
         -- e.g. a login as a different principal than the pooled session --
         builds it identically via :meth:`_ephemeral_http_client`. Callers own
         the SSRF pre-check.
+
+        The client follows a redirect only on the same origin. Its
+        ``change_rule`` comes from :meth:`uses_change_rule`: when it is on, a
+        request that is neither a read nor a named login follows only a 307
+        or 308 to the same path (see :class:`_SameOriginRedirectClient`).
         """
         verify_tls = bool(getattr(target, "verify_tls", True))
         ca_pin = getattr(target, "tls_ca_pin", None)
@@ -901,7 +1412,7 @@ class HttpConnector(Connector):
         # The screen gets the port the socket dials.
         transport = build_port_pinned_async_transport(_pin_target_addresses, verify=verify_arg)
         client_class = self._client_class or _SameOriginRedirectClient
-        return client_class(
+        client = client_class(
             base_url=self._base_url(target),
             timeout=httpx.Timeout(connect=5.0, read=30.0, write=30.0, pool=5.0),
             # Same-origin-only redirect following (see
@@ -917,7 +1428,13 @@ class HttpConnector(Connector):
             # login body to an attacker-controlled ``Location``
             # (open-redirect SSRF).
             transport=transport,
+            # A refusal by the block list after this request says that a
+            # part of the operation may have run.
+            event_hooks={"request": [check_before_send]},
         )
+        if isinstance(client, _ChangeRuleClient):
+            client.change_rule = self.uses_change_rule()
+        return client
 
     async def _ephemeral_http_client(self, target: Target) -> httpx.AsyncClient:
         """A new, un-pooled client for *target* -- same SSRF + TLS posture, own cookie jar.
@@ -1089,29 +1606,37 @@ class HttpConnector(Connector):
         # captured too. A transport fault (timeout, refused connection) has no
         # response, so it records an error span and re-raises (#3408). Each
         # retry attempt is its own vendor call and gets its own span.
-        _fr_start = flight_recorder_capture.span_start()
-        try:
-            resp = await _read_capped_json_response(
-                client,
-                method,
-                path,
-                params=params,
-                json=json,
-                headers=headers,
-                extensions=self._request_extensions(target),
+        with flight_recorder_capture.request_body_values(json, path):
+            _fr_start = flight_recorder_capture.span_start()
+            trace_hops = _operation_request.set(True)
+            try:
+                resp = await _read_capped_json_response(
+                    client,
+                    method,
+                    path,
+                    params=params,
+                    json=json,
+                    headers=headers,
+                    extensions=self._request_extensions(target),
+                )
+            except httpx.TransportError as exc:
+                flight_recorder_capture.record_vendor_call_error(
+                    _fr_start, method=_failed_method(exc, method), exc=exc
+                )
+                raise
+            finally:
+                _operation_request.reset(trace_hops)
+            # After a followed redirect the last request can have another method
+            # (an OPTIONS answered with a 303 is followed by a GET).
+            flight_recorder_capture.record_vendor_call(
+                _fr_start,
+                method=resp.request.method,
+                request_headers=headers,
+                response=resp,
+                request_body=json if resp.request.method == method else None,
+                request_content_type="application/json" if json is not None else None,
+                response_body=self._trace_response_body(_fr_start, resp),
             )
-        except httpx.TransportError as exc:
-            flight_recorder_capture.record_vendor_call_error(_fr_start, method=method, exc=exc)
-            raise
-        flight_recorder_capture.record_vendor_call(
-            _fr_start,
-            method=method,
-            request_headers=headers,
-            response=resp,
-            request_body=json,
-            request_content_type="application/json" if json is not None else None,
-            response_body=self._trace_response_body(_fr_start, resp),
-        )
         resp.raise_for_status()
         return json_payload_or_empty(resp)
 
@@ -1202,33 +1727,92 @@ class HttpConnector(Connector):
         # The request body is whichever of ``json`` / ``data`` was sent, with
         # its matching content-type; a hard-excluded (login / token / DELETE)
         # op has its body dropped by the redaction engine's family rules.
-        _fr_start = flight_recorder_capture.span_start()
-        try:
-            resp = await _read_capped_json_response(
-                client,
-                verb,
-                path,
-                params=params,
-                json=json,
-                data=data,
-                headers=headers,
-                extensions=self._request_extensions(target),
-                timeout=timeout,
+        with flight_recorder_capture.request_body_values(json if json is not None else data, path):
+            _fr_start = flight_recorder_capture.span_start()
+            trace_hops = _operation_request.set(True)
+            try:
+                resp = await _read_capped_json_response(
+                    client,
+                    verb,
+                    path,
+                    params=params,
+                    json=json,
+                    data=data,
+                    headers=headers,
+                    extensions=self._request_extensions(target),
+                    timeout=timeout,
+                )
+            except httpx.TransportError as exc:
+                flight_recorder_capture.record_vendor_call_error(
+                    _fr_start, method=_failed_method(exc, verb), exc=exc
+                )
+                raise
+            finally:
+                _operation_request.reset(trace_hops)
+            flight_recorder_capture.record_vendor_call(
+                _fr_start,
+                method=resp.request.method,
+                request_headers=headers,
+                response=resp,
+                request_body=json if json is not None else data,
+                request_content_type=_post_body_content_type(json, data),
+                response_body=self._trace_response_body(_fr_start, resp),
             )
-        except httpx.TransportError as exc:
-            flight_recorder_capture.record_vendor_call_error(_fr_start, method=verb, exc=exc)
-            raise
-        flight_recorder_capture.record_vendor_call(
-            _fr_start,
-            method=verb,
-            request_headers=headers,
-            response=resp,
-            request_body=json if json is not None else data,
-            request_content_type=_post_body_content_type(json, data),
-            response_body=self._trace_response_body(_fr_start, resp),
-        )
         resp.raise_for_status()
         return json_payload_or_empty(resp)
+
+    async def _send_traced(
+        self,
+        client: httpx.AsyncClient,
+        method: str,
+        path: str,
+        *,
+        headers: dict[str, str],
+        json: dict[str, Any] | None = None,
+        data: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        extensions: dict[str, Any] | None = None,
+    ) -> httpx.Response:
+        """Send one operation request through *client* and put it into the trace.
+
+        For a typed connector that sends its own request instead of using
+        :meth:`_post_json`. The trace gets one entry for each request that
+        was sent, with its own method: each followed redirect and the last
+        answer. Call it only for the operation's own request, never for a
+        login, so login traffic stays out of the trace. The answer is
+        returned as it is; the caller checks its status.
+        """
+        body = json if json is not None else data
+        with flight_recorder_capture.request_body_values(body, path):
+            _fr_start = flight_recorder_capture.span_start()
+            trace_hops = _operation_request.set(True)
+            try:
+                resp = await client.request(
+                    method,
+                    path,
+                    json=json,
+                    data=data,
+                    params=params,
+                    headers=headers,
+                    extensions=extensions,
+                )
+            except httpx.TransportError as exc:
+                flight_recorder_capture.record_vendor_call_error(
+                    _fr_start, method=_failed_method(exc, method), exc=exc
+                )
+                raise
+            finally:
+                _operation_request.reset(trace_hops)
+            flight_recorder_capture.record_vendor_call(
+                _fr_start,
+                method=resp.request.method,
+                request_headers=headers,
+                response=resp,
+                request_body=body if resp.request.method == method else None,
+                request_content_type=_post_body_content_type(json, data),
+                response_body=self._trace_response_body(_fr_start, resp),
+            )
+        return resp
 
     async def aclose(self) -> None:
         """Close all pooled clients. Called by lifespan or per-target cleanup."""

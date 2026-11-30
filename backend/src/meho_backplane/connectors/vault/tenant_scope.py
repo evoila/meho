@@ -36,11 +36,15 @@ The canonical KV layout is now per-tenant
   match the ``secret/tenants/<id>/...`` candidate, denying every legitimate
   per-tenant call.
 * **empty** (``VAULT_KV_TENANT_SCOPE_PREFIX=""``) → the tenant prefix check
-  is off and any plain path passes, as before the guard. A path with a ``.`` /
-  ``..`` segment, a ``%`` or a backslash is still refused
+  is off for a tenant without an entry in ``VAULT_OIDC_ROLE_BY_TENANT``, and
+  any plain path passes for it. A tenant with an entry (its own Vault login
+  role) always gets the check, with the folder ``secret/tenants/{tenant_id}/``
+  (:func:`effective_tenant_scope_template`). A path with a ``.`` / ``..``
+  segment, a ``%`` or a backslash is refused for every tenant
   (:func:`is_plain_kv_path`): that rule does not depend on a prefix. A
   deploy still mid-migration (secrets under the retired per-``sub`` layout)
-  opts out this way until its secrets are relocated.
+  opts out this way, for its tenants without a role entry, until its
+  secrets are relocated.
 
 The system/shim operator (Nil-UUID tenant, empty ``raw_jwt``) is exempt:
 its only callers exercise the unauthenticated ``vault.sys.health`` op and
@@ -67,6 +71,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.vault import _resolve_role_for_tenant
 from meho_backplane.settings import get_settings
 
 __all__ = [
@@ -74,9 +79,14 @@ __all__ = [
     "REASON_OUTSIDE_TENANT",
     "REASON_PATH_COULD_MOVE",
     "VaultTenantScopeError",
+    "count_tenants_with_own_vault_role",
+    "effective_tenant_scope_template",
+    "effective_tenant_scope_template_for_tenant",
     "enforce_tenant_scope",
     "is_plain_kv_path",
+    "outside_tenant_folder_reason",
     "rendered_tenant_prefix",
+    "tenant_has_own_vault_role",
 ]
 
 #: The Nil UUID the vault-connector shim synthesises as the system
@@ -148,6 +158,59 @@ class VaultTenantScopeError(Exception):
         self.reason = reason
 
 
+#: The folder template a tenant with its own Vault login role gets when the
+#: install-wide ``VAULT_KV_TENANT_SCOPE_PREFIX`` is empty.
+DEFAULT_TENANT_SCOPE_TEMPLATE = "secret/tenants/{tenant_id}/"
+
+
+def tenant_has_own_vault_role(operator: Operator) -> bool:
+    """Whether *operator*'s tenant has an entry in ``VAULT_OIDC_ROLE_BY_TENANT``."""
+    return _tenant_id_has_own_vault_role(operator.tenant_id)
+
+
+def _tenant_id_has_own_vault_role(tenant_id: UUID) -> bool:
+    return _resolve_role_for_tenant(get_settings().vault_oidc_role_by_tenant, tenant_id) is not None
+
+
+def count_tenants_with_own_vault_role(overrides_csv: str) -> int:
+    """Count the tenants in *overrides_csv* (the ``VAULT_OIDC_ROLE_BY_TENANT`` value).
+
+    A tenant listed twice counts once. An entry the role lookup skips (no
+    ``=``, no role, no UUID) does not count.
+    """
+    tenants: set[UUID] = set()
+    for entry in overrides_csv.split(","):
+        key, sep, role = entry.partition("=")
+        if not sep or not role.strip():
+            continue
+        try:
+            tenants.add(UUID(key.strip()))
+        except ValueError:
+            continue
+    return len(tenants)
+
+
+def effective_tenant_scope_template(operator: Operator) -> str:
+    """Return the folder template that applies to *operator*; ``""`` means no folder check.
+
+    * ``VAULT_KV_TENANT_SCOPE_PREFIX`` when it is not empty;
+    * else ``secret/tenants/{tenant_id}/`` when the operator's tenant has its
+      own Vault login role;
+    * else empty.
+    """
+    return effective_tenant_scope_template_for_tenant(operator.tenant_id)
+
+
+def effective_tenant_scope_template_for_tenant(tenant_id: UUID) -> str:
+    """Return the folder template for the tenant *tenant_id*; ``""`` means no folder check."""
+    template = get_settings().vault_kv_tenant_scope_prefix.strip()
+    if template:
+        return template
+    if _tenant_id_has_own_vault_role(tenant_id):
+        return DEFAULT_TENANT_SCOPE_TEMPLATE
+    return ""
+
+
 def rendered_tenant_prefix(operator: Operator, *, template: str) -> str:
     """Render the per-tenant logical-path prefix for *operator*.
 
@@ -188,6 +251,35 @@ def is_plain_kv_path(candidate: str) -> bool:
     return not any(segment in _REFUSED_SEGMENTS for segment in candidate.split("/"))
 
 
+def outside_tenant_folder_reason(
+    tenant_id: UUID, *, mount: str, path: str, read_only: bool = True
+) -> str | None:
+    """Say why a store path is outside the tenant's folder, or ``None`` when it is not.
+
+    Never raises. It uses the same rules as :func:`enforce_tenant_scope`: the
+    same path joining, the same segment border and, for reads, the same
+    :data:`PLATFORM_EXEMPT_PATHS`. When the folder check is off for the
+    tenant (:func:`effective_tenant_scope_template_for_tenant` is empty) or
+    the tenant is the system shim, the answer is ``None``: nothing is
+    outside a folder that is not checked.
+
+    The answer is :data:`REASON_PATH_COULD_MOVE` or
+    :data:`REASON_OUTSIDE_TENANT`.
+    """
+    template = effective_tenant_scope_template_for_tenant(tenant_id)
+    if not template or tenant_id == _SYSTEM_TENANT_ID:
+        return None
+    candidate = _normalised_logical_path(mount, path)
+    if not is_plain_kv_path(candidate):
+        return REASON_PATH_COULD_MOVE
+    if read_only and candidate in PLATFORM_EXEMPT_PATHS:
+        return None
+    normalised_prefix = template.format(tenant_id=tenant_id).strip().strip("/")
+    if candidate == normalised_prefix or candidate.startswith(normalised_prefix + "/"):
+        return None
+    return REASON_OUTSIDE_TENANT
+
+
 def enforce_tenant_scope(operator: Operator, *, mount: str, path: str, read_only: bool) -> None:
     """Deny a ``vault.kv.*`` call whose path escapes the operator's tenant namespace.
 
@@ -201,7 +293,9 @@ def enforce_tenant_scope(operator: Operator, *, mount: str, path: str, read_only
        Enforced by default
        (``vault_kv_tenant_scope_prefix="secret/tenants/{tenant_id}/"``).
        Skipped only when the prefix is explicitly emptied
-       (``VAULT_KV_TENANT_SCOPE_PREFIX=""``), when *operator* is the
+       (``VAULT_KV_TENANT_SCOPE_PREFIX=""``) and the operator's tenant has
+       no entry in ``VAULT_OIDC_ROLE_BY_TENANT`` (a tenant with its own
+       Vault login role gets ``secret/tenants/{tenant_id}/``), when *operator* is the
        Nil-tenant system shim, or — for **read-only** ops only — when the
        path is one of the fixed :data:`PLATFORM_EXEMPT_PATHS` (shared
        non-tenant platform secrets, e.g. the federation-proof health read).
@@ -246,9 +340,9 @@ def enforce_tenant_scope(operator: Operator, *, mount: str, path: str, read_only
             reason=REASON_PATH_COULD_MOVE,
         )
 
-    template = get_settings().vault_kv_tenant_scope_prefix.strip()
+    template = effective_tenant_scope_template(operator)
     if not template:
-        # Tenant prefix check off — any plain path passes, as before the guard.
+        # No folder check for this caller; only the plain-path rule above applies.
         return
     if operator.tenant_id == _SYSTEM_TENANT_ID:
         # System/shim operator: no real tenant to bind against; its only

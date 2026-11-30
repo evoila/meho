@@ -33,6 +33,7 @@ Coverage matrix (per #321 acceptance criteria):
 from __future__ import annotations
 
 import asyncio
+import ssl
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -45,7 +46,7 @@ import pytest
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors import Connector
 from meho_backplane.connectors._shared import credential_backend as cb
-from meho_backplane.connectors._shared.cache_key import target_cache_key
+from meho_backplane.connectors._shared.cache_key import target_secret_cache_key
 from meho_backplane.connectors._shared.system_operator import (
     SYSTEM_OPERATOR_SUB,
     synthesise_system_operator,
@@ -472,7 +473,7 @@ async def test_fingerprint_builds_canonical_shape() -> None:
 
     with (
         patch(
-            "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+            "kubernetes_asyncio.config.new_client_from_config_dict",
             new_callable=AsyncMock,
             return_value=MagicMock(close=AsyncMock()),
         ),
@@ -527,6 +528,7 @@ class _FakeAsyncClient:
         self._status_by_url = status_by_url or {}
         self._exc = exc
         self.calls: list[str] = []
+        self.extensions: list[dict[str, Any] | None] = []
 
     async def __aenter__(self) -> _FakeAsyncClient:
         return self
@@ -534,8 +536,9 @@ class _FakeAsyncClient:
     async def __aexit__(self, *_: object) -> None:
         return None
 
-    async def get(self, url: str) -> Any:
+    async def get(self, url: str, extensions: dict[str, Any] | None = None) -> Any:
         self.calls.append(url)
+        self.extensions.append(extensions)
         if self._exc is not None:
             raise self._exc
         resp = MagicMock()
@@ -571,9 +574,9 @@ async def test_probe_uses_default_port_when_target_port_is_none() -> None:
     captured: dict[str, str] = {}
 
     class _Capturing(_FakeAsyncClient):
-        async def get(self, url: str) -> Any:
+        async def get(self, url: str, extensions: dict[str, Any] | None = None) -> Any:
             captured["url"] = url
-            return await super().get(url)
+            return await super().get(url, extensions)
 
     with patch(
         "meho_backplane.connectors.kubernetes.connector.httpx.AsyncClient",
@@ -638,6 +641,92 @@ async def test_probe_reports_healthz_in_reason_when_both_endpoints_fail() -> Non
     assert "/healthz" in result.reason
 
 
+@dataclass
+class _TlsStubTarget(_StubTarget):
+    """A stub target with the TLS fields of the concrete ``Target`` model."""
+
+    verify_tls: bool = True
+    tls_ca_pin: str | None = None
+    tls_server_name: str | None = None
+
+
+async def _probe_transport_verify(target: Any) -> tuple[Any, _FakeAsyncClient]:
+    """Run ``probe(target)``; return the ``verify`` given to the transport and the client."""
+    captured: dict[str, Any] = {}
+
+    def _transport(resolver: Any, *, verify: Any) -> MagicMock:
+        captured["verify"] = verify
+        return MagicMock()
+
+    stub = _FakeAsyncClient(status_code=200)
+    with (
+        patch(
+            "meho_backplane.connectors.kubernetes.connector.build_pinned_async_transport",
+            side_effect=_transport,
+        ),
+        patch(
+            "meho_backplane.connectors.kubernetes.connector.httpx.AsyncClient",
+            return_value=stub,
+        ),
+    ):
+        result = await _make_connector_with_stub_kubeconfig().probe(target)
+    assert result.ok is True
+    return captured["verify"], stub
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "server_name", "expected_sni"),
+    [
+        ("pinned.test.invalid", None, "pinned.test.invalid"),
+        ("pinned.test.invalid", "cert-san.test.invalid", "cert-san.test.invalid"),
+        ("[2001:db8::1]", None, "2001:db8::1"),
+    ],
+    ids=["dial-host", "tls-server-name", "ipv6-host"],
+)
+async def test_probe_checks_the_certificate_against_a_pinned_ca(
+    host: str, server_name: str | None, expected_sni: str
+) -> None:
+    """A target with a pinned CA: the probe checks the certificate against it."""
+    from tests.test_targets_schemas import _make_ca_pem
+
+    target = _TlsStubTarget(
+        name="pinned",
+        host=host,
+        port=6443,
+        secret_ref="k8s/pinned",
+        tls_ca_pin=_make_ca_pem(),
+        tls_server_name=server_name,
+    )
+    verify, stub = await _probe_transport_verify(target)
+
+    assert isinstance(verify, ssl.SSLContext)
+    assert verify.verify_mode is ssl.CERT_REQUIRED
+    assert verify.check_hostname is True
+    assert verify.cert_store_stats()["x509_ca"] == 1
+    assert stub.extensions == [{"sni_hostname": expected_sni}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "target",
+    [
+        _TARGET_A,
+        _TlsStubTarget(name="plain", host="plain.test.invalid", port=6443, secret_ref="k8s/p"),
+        _TlsStubTarget(
+            name="off", host="off.test.invalid", port=6443, secret_ref="k8s/o", verify_tls=False
+        ),
+    ],
+    ids=["no-tls-fields", "no-pinned-ca", "verify-tls-off"],
+)
+async def test_probe_without_a_pinned_ca_keeps_the_unchecked_probe(target: Any) -> None:
+    """A target without a pinned CA: the probe uses ``verify=False`` and no SNI name."""
+    verify, stub = await _probe_transport_verify(target)
+
+    assert verify is False
+    assert stub.extensions == [{}]
+
+
 # ---------------------------------------------------------------------------
 # execute — skeleton dispatcher
 # ---------------------------------------------------------------------------
@@ -687,7 +776,7 @@ async def test_api_client_reused_for_same_target() -> None:
     connector = KubernetesConnector(kubeconfig_loader=_loader)
     op = _make_operator()
     with patch(
-        "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+        "kubernetes_asyncio.config.new_client_from_config_dict",
         new_callable=AsyncMock,
         return_value=MagicMock(close=AsyncMock()),
     ) as factory:
@@ -709,7 +798,7 @@ async def test_api_clients_per_target_are_distinct() -> None:
     op = _make_operator()
 
     with patch(
-        "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+        "kubernetes_asyncio.config.new_client_from_config_dict",
         new_callable=AsyncMock,
         side_effect=lambda _d: MagicMock(close=AsyncMock()),
     ):
@@ -754,7 +843,7 @@ async def test_api_client_same_secret_ref_different_tenants_get_distinct_clients
     connector = KubernetesConnector(kubeconfig_loader=_loader)
     op = _make_operator()
     with patch(
-        "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+        "kubernetes_asyncio.config.new_client_from_config_dict",
         new_callable=AsyncMock,
         side_effect=lambda _d: MagicMock(close=AsyncMock()),
     ) as factory:
@@ -765,19 +854,20 @@ async def test_api_client_same_secret_ref_different_tenants_get_distinct_clients
     assert c_a is not c_b
     assert factory.call_count == 2
     assert set(connector._api_clients.keys()) == {
-        target_cache_key(tenant_a),
-        target_cache_key(tenant_b),
+        target_secret_cache_key(tenant_a),
+        target_secret_cache_key(tenant_b),
     }
 
 
 def _ws_build_patches(built: list[MagicMock]) -> tuple[Any, Any]:
     """Patch the WsApiClient build path so ``_get_ws_api_client`` needs no real config.
 
-    Mirrors :mod:`tests.test_connectors_k8s_exec`: the connector does a
-    local ``from kubernetes_asyncio.config import load_kube_config_from_dict``
-    inside :meth:`_get_ws_api_client`, so patching the module attribute is
-    picked up on each call. ``WsApiClient`` is patched on the connector
-    module (where it was imported) and records each built client.
+    Mirrors :mod:`tests.test_connectors_k8s_exec`: the connector loads the
+    kubeconfig through ``load_passive_kubeconfig``, which calls
+    ``kubernetes_asyncio.config.load_kube_config_from_dict`` through the
+    module, so patching the module attribute is picked up on each call.
+    ``WsApiClient`` is patched on the connector module (where it was
+    imported) and records each built client.
     """
 
     def _make(**_kwargs: Any) -> MagicMock:
@@ -830,8 +920,8 @@ async def test_ws_client_same_secret_ref_different_tenants_get_distinct_clients(
     assert c_a is not c_b
     assert len(built) == 2
     assert set(connector._ws_api_clients.keys()) == {
-        target_cache_key(tenant_a),
-        target_cache_key(tenant_b),
+        target_secret_cache_key(tenant_a),
+        target_secret_cache_key(tenant_b),
     }
 
 
@@ -853,7 +943,7 @@ async def test_rest_warm_cache_not_served_to_system_operator() -> None:
 
     connector = KubernetesConnector(kubeconfig_loader=_loader)
     with patch(
-        "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+        "kubernetes_asyncio.config.new_client_from_config_dict",
         new_callable=AsyncMock,
         side_effect=lambda _d: MagicMock(close=AsyncMock()),
     ):
@@ -903,7 +993,7 @@ async def test_rest_system_operator_fails_closed_against_warm_cache() -> None:
 
     connector = KubernetesConnector(kubeconfig_loader=_loader)
     with patch(
-        "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+        "kubernetes_asyncio.config.new_client_from_config_dict",
         new_callable=AsyncMock,
         side_effect=lambda _d: MagicMock(close=AsyncMock()),
     ):
@@ -936,7 +1026,7 @@ async def test_real_operator_reuse_unchanged_after_system_operator_call() -> Non
 
     connector = KubernetesConnector(kubeconfig_loader=_loader)
     with patch(
-        "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+        "kubernetes_asyncio.config.new_client_from_config_dict",
         new_callable=AsyncMock,
         side_effect=lambda _d: MagicMock(close=AsyncMock()),
     ):
@@ -966,7 +1056,7 @@ async def test_invalidate_credentials_drops_and_closes_both_caches() -> None:
     load_patch, ws_patch = _ws_build_patches(built_ws)
     with (
         patch(
-            "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+            "kubernetes_asyncio.config.new_client_from_config_dict",
             new_callable=AsyncMock,
             return_value=rest_client,
         ),
@@ -1008,7 +1098,7 @@ async def test_loader_receives_operator_and_target() -> None:
     connector = KubernetesConnector(kubeconfig_loader=_loader)
     op = _make_operator()
     with patch(
-        "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+        "kubernetes_asyncio.config.new_client_from_config_dict",
         new_callable=AsyncMock,
         return_value=MagicMock(close=AsyncMock()),
     ):
@@ -1029,7 +1119,7 @@ async def test_aclose_closes_every_cached_client_and_clears_cache() -> None:
     op = _make_operator()
 
     with patch(
-        "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+        "kubernetes_asyncio.config.new_client_from_config_dict",
         new_callable=AsyncMock,
         side_effect=[client_a, client_b],
     ):
@@ -1155,7 +1245,7 @@ def test_fingerprint_with_route_operator_forwards_to_kubeconfig_loader() -> None
     async def _run() -> None:
         with (
             patch(
-                "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+                "kubernetes_asyncio.config.new_client_from_config_dict",
                 new=AsyncMock(return_value=MagicMock()),
             ),
             patch(
@@ -1232,7 +1322,7 @@ def test_fingerprint_without_operator_still_synthesises_system_operator() -> Non
     async def _run() -> None:
         with (
             patch(
-                "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+                "kubernetes_asyncio.config.new_client_from_config_dict",
                 new=AsyncMock(return_value=MagicMock()),
             ),
             patch(

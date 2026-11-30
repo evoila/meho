@@ -51,6 +51,7 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE
 from meho_backplane.settings import get_settings
+from tests._people_behind_helpers import give_service_a_known_person
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import ISSUER as _ISSUER
@@ -166,6 +167,25 @@ def test_outcome_reads_status_error_code_and_audit_id() -> None:
         error_code="connector_error",
         audit_id=_AUDIT_ID,
     )
+
+
+def test_outcome_names_the_request_a_waiting_step_made() -> None:
+    """A run that ended ``awaiting_approval`` names the new request; others do not."""
+    step_request = uuid.uuid4()
+    waiting = {
+        "status": "awaiting_approval",
+        "extras": {"error_code": "awaiting_approval", "approval_request_id": str(step_request)},
+    }
+    assert resume_outcome_from_envelope(waiting).waiting_request_id == step_request
+    no_id = {"status": "awaiting_approval", "extras": {"error_code": "awaiting_approval"}}
+    assert resume_outcome_from_envelope(no_id).waiting_request_id is None
+    bad_id = {
+        "status": "awaiting_approval",
+        "extras": {"error_code": "awaiting_approval", "approval_request_id": "not-a-uuid"},
+    }
+    assert resume_outcome_from_envelope(bad_id).waiting_request_id is None
+    other = {"status": "error", "extras": {"approval_request_id": str(step_request)}}
+    assert resume_outcome_from_envelope(other).waiting_request_id is None
 
 
 @pytest.mark.parametrize(
@@ -289,6 +309,7 @@ async def test_uncertain_resume_shows_uncertain_on_rest_list_and_mcp(
 
 
 async def _park_pending() -> uuid.UUID:
+    await give_service_a_known_person(_TENANT_ID, _OWNER_SUB)
     params = {"path": "ssh/known_hosts", "value": "<pin>"}
     async with get_sessionmaker()() as s:
         request = await create_pending_request(
@@ -299,6 +320,7 @@ async def _park_pending() -> uuid.UUID:
             target=None,
             params=params,
             params_hash=compute_params_hash(params),
+            proposed_effect={"safety_level": "caution"},
         )
         await s.commit()
         return request.id

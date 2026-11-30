@@ -12,7 +12,7 @@ the same values in more detail.
 
 **Before you start:**
 
-- The realm is set up and the five MEHO groups exist. See
+- The realm is set up and the MEHO role groups exist. See
   [Company login](index.md).
 - You can create an app registration in Entra.
 - You know the address of your MEHO, for example
@@ -61,10 +61,16 @@ Put the Entra client secret into a Kubernetes Secret in MEHO's
 namespace. The chart reads it by name and never prints it.
 
 ```bash
-read -rs CLIENT_SECRET     # paste the Entra client secret; it is not shown
-kubectl create secret generic meho-company-login -n meho \
-  --from-literal=client_secret="$CLIENT_SECRET"
-unset CLIENT_SECRET
+{
+  printf 'Paste the Entra client secret (not shown): '; IFS= read -rs CLIENT_SECRET; echo
+  if [ -n "$CLIENT_SECRET" ]; then
+    printf '%s' "$CLIENT_SECRET" \
+      | kubectl create secret generic meho-company-login -n meho --from-file=client_secret=/dev/stdin
+  else
+    echo 'No secret was typed. Nothing was made.'
+  fi
+  unset CLIENT_SECRET
+}
 ```
 
 ## 4. Add the Helm values
@@ -88,9 +94,7 @@ coreKeycloak:
     groupMap:                         # Entra group Object ID -> MEHO group
       "<object-id-of-readers>": MEHO-Readers
       "<object-id-of-operators>": MEHO-Operators
-      "<object-id-of-sa-operators>": MEHO-SA-Operators
       "<object-id-of-admins>": MEHO-Admins
-      "<object-id-of-approvers>": MEHO-Approvers
     autoRedirect: false               # true later: go straight to Entra
 ```
 

@@ -279,13 +279,14 @@ async def pfsense_user_list(
     """Return the local users of a pfSense firewall, allow-listed fields only.
 
     Op-id: ``pfsense.user.list``. Reads ``/cf/conf/config.xml`` over SSH
-    and returns ``{rows, total}`` built by :func:`list_local_users`. A
-    failed read raises ``RuntimeError``; a file that cannot be parsed
+    and returns ``{rows, total}`` built by :func:`list_local_users`. This
+    is the connection test of pfSense, so any non-zero exit of the read
+    raises ``RuntimeError``, whatever it printed; a file that cannot be parsed
     raises :class:`PfSenseConfigParseError`. Neither error holds file
     content.
     """
     del params  # declared empty; intentionally ignored
-    content = await _read_config_xml(self, target, operator)
+    content = await _read_config_xml(self, target, operator, strict=True)
     rows = list_local_users(content)
     return {"rows": rows, "total": len(rows)}
 
@@ -450,6 +451,12 @@ CONFIG_READ_OPS: tuple[PfSenseOp, ...] = (
                 "back as a JSONFlux handle; read more rows with ``result_query``."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id="pfsense.route.static.list",
@@ -493,5 +500,11 @@ CONFIG_READ_OPS: tuple[PfSenseOp, ...] = (
                 "handle; read more rows with ``result_query``."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

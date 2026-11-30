@@ -36,6 +36,8 @@ Two people take part. They can be the same person.
 | **The cluster admin** | Admin of the whole OpenShift cluster | [Step 1](#step-1-what-the-cluster-admin-does-first) and part of [Step 2](#step-2-with-no-internet-your-own-registry) |
 | **You, the installer** | Admin of one project only | Steps 2 to 8 |
 
+**Plan for a second platform admin.** An admin makes most changes of rights alone in the web console. A few changes in MEHO's own login realm need a platform admin other than you, and MEHO refuses some changes there completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin).
+
 **Tools on your laptop:**
 
 - `oc`, the OpenShift command line, to log in. The web console has it
@@ -153,17 +155,32 @@ Back to the admin login later with `kubectl config use-context $ADMIN_CONTEXT`.
 kubectl -n $NS create serviceaccount $NS-installer
 kubectl -n $NS create rolebinding $NS-installer-admin \
   --clusterrole=admin --serviceaccount=$NS:$NS-installer
-umask 077
-TOKEN=$(kubectl -n $NS create token $NS-installer --duration=8h)
-KC=$W/installer.kubeconfig
-kubectl config --kubeconfig=$KC set-cluster ocp --server="$API"
-kubectl config view --minify --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > $W/cluster-ca.crt
-[ -s $W/cluster-ca.crt ] && kubectl config --kubeconfig=$KC set-cluster ocp --certificate-authority=$W/cluster-ca.crt --embed-certs=true
-kubectl config --kubeconfig=$KC set-credentials installer --token="$TOKEN"
-kubectl config --kubeconfig=$KC set-context installer --cluster=ocp --user=installer --namespace=$NS
-kubectl config --kubeconfig=$KC use-context installer
-unset TOKEN; rm -f $W/cluster-ca.crt
-export KUBECONFIG=$KC
+```
+
+Then make the login file. The step writes the token only into a new file
+that only you can read (mode 600). If it cannot remove an old file of that
+name or make the new file, it writes nothing and says so:
+
+```bash
+{
+  umask 077
+  KC=$W/installer.kubeconfig
+  TOKEN=$(kubectl -n $NS create token $NS-installer --duration=8h)
+  if [ -z "$TOKEN" ]; then
+    echo 'No token came back. No login file was made.'
+  elif rm -f $KC && (set -C; printf 'apiVersion: v1\nkind: Config\nusers:\n- name: installer\n  user:\n    token: %s\n' "$TOKEN" > $KC); then
+    kubectl config --kubeconfig=$KC set-cluster ocp --server="$API"
+    kubectl config view --minify --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > $W/cluster-ca.crt
+    [ -s $W/cluster-ca.crt ] && kubectl config --kubeconfig=$KC set-cluster ocp --certificate-authority=$W/cluster-ca.crt --embed-certs=true
+    kubectl config --kubeconfig=$KC set-context installer --cluster=ocp --user=installer --namespace=$NS
+    kubectl config --kubeconfig=$KC use-context installer
+    rm -f $W/cluster-ca.crt
+    export KUBECONFIG=$KC
+  else
+    echo 'The login file could not be made new. Nothing was written.'
+  fi
+  unset TOKEN
+}
 ```
 
 The token ends after 8 hours. If your admin login has no certificate
@@ -318,13 +335,13 @@ name. With a port, the port comes after two dots instead of a colon,
 for example `harbor.example.com..5000`: the first line makes that key.
 
 ```bash
-REG_KEY=${REG_HOST/:/..}; echo "key: $REG_KEY"
-kubectl -n openshift-config create configmap registry-ca --from-file=$REG_KEY=registry-ca.crt
+REG_CM_ENTRY=${REG_HOST/:/..}; echo "key: $REG_CM_ENTRY"
+kubectl -n openshift-config create configmap registry-ca --from-file=$REG_CM_ENTRY=registry-ca.crt
 kubectl patch image.config.openshift.io/cluster --type=merge \
   -p '{"spec":{"additionalTrustedCA":{"name":"registry-ca"}}}'
 ```
 
-**If it prints a name**, add your key (`$REG_KEY`, with the two dots) to
+**If it prints a name**, add your key (`$REG_CM_ENTRY`, with the two dots) to
 that ConfigMap instead:
 `kubectl -n openshift-config edit configmap <that name>`.
 
@@ -337,11 +354,19 @@ only pull. `read` keeps the password out of the screen and out of your
 shell history.
 
 ```bash
-read -r 'PULL_USER?Pull user: ' 2>/dev/null || read -rp 'Pull user: ' PULL_USER
-read -rs 'PULL_PASSWORD?Pull password: ' 2>/dev/null || read -rsp 'Pull password: ' PULL_PASSWORD; echo
-kubectl -n $NS create secret docker-registry registry-pull \
-  --docker-server=$REG_HOST --docker-username="$PULL_USER" --docker-password="$PULL_PASSWORD"
-unset PULL_USER PULL_PASSWORD
+{
+  printf 'Pull user: '; IFS= read -r PULL_USER
+  printf 'Pull password: '; IFS= read -rs PULL_PASSWORD; echo
+  if [ -n "$PULL_USER" ] && [ -n "$PULL_PASSWORD" ]; then
+    printf '{"auths":{"%s":{"auth":"%s"}}}' "$REG_HOST" \
+      "$(printf '%s:%s' "$PULL_USER" "$PULL_PASSWORD" | base64 | tr -d '\n')" \
+      | kubectl -n $NS create secret generic registry-pull \
+          --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/dev/stdin
+  else
+    echo 'No user or no password was typed. Nothing was made.'
+  fi
+  unset PULL_USER PULL_PASSWORD
+}
 ```
 
 The two `read` lines work in zsh and in bash. You should see
@@ -447,6 +472,18 @@ coreVault:
 EOF
 ```
 
+**Targets on private addresses.** MEHO refuses a target on a private
+address (for example `192.168.x.x` or `10.x.x.x`) by default, also
+though the network rules are off here. List only the networks of the
+systems MEHO manages, separated by commas. Never `0.0.0.0/0`:
+
+```bash
+cat > values-targets.yaml <<EOF
+config:
+  targetSsrfAllowlist: "192.0.2.0/24"
+EOF
+```
+
 **A test install** with the check of [Step 5.5](#55-the-install-check-with-a-login):
 this makes a service login for the checks. Do not use it on a real
 install.
@@ -494,7 +531,7 @@ This collects the files of Step 3.2 and 3.3 that you made, in the list
 
 ```bash
 EXTRA=()
-for f in values-tls.yaml values-registry.yaml values-storage.yaml values-ci.yaml values-openbao-ubi.yaml; do
+for f in values-tls.yaml values-registry.yaml values-storage.yaml values-targets.yaml values-ci.yaml values-openbao-ubi.yaml; do
   [ -f "$f" ] && EXTRA+=(-f "$f")
 done
 echo "extra files: ${EXTRA[*]}"
@@ -535,7 +572,7 @@ What happens, in order:
    activity) and MEHO start. A second Job sets up OpenBao.
 3. MEHO's database migrations end, and MEHO starts.
 4. Keycloak loads the realm `meho` and gets ready.
-5. A third Job makes the first two users in Keycloak.
+5. A third Job makes the first user in Keycloak.
 
 When Helm ends, you should see `STATUS: deployed` and `REVISION: 1`,
 then the install notes. The first start of MEHO can take up to 15
@@ -687,11 +724,11 @@ The `echo` prints a number well over 500. If it prints `4`, the token is
 `null`. Then you should see `7 passed, 0 failed`, with the line
 `GET /api/v1/health (authenticated) returns 200`.
 
-## Step 6: The first two users, `meho login`, `meho status`
+## Step 6: The first user, `meho login`, `meho status`
 
-The install made two users with temporary passwords: the first admin
-(`admin`) and a second person who can approve the admin's changes
-(`approver`). Write them into a file that only you can read:
+The install made one Admin login with a temporary password (`admin`, in
+`MEHO-Admins` and `MEHO-Platform-Admins`).
+Write the login into a file that only you can read:
 
 ```bash
 umask 077
@@ -700,22 +737,9 @@ kubectl -n $NS get secret $REL-core-first-login \
 cat $W/first-login.txt
 ```
 
-You should see four lines: `admin_password`, `admin_username`,
-`approver_password` and `approver_username`.
+You should see two lines: `admin_password` and `admin_username`.
 
-You log in **twice**, once as each user, in **two separate browser
-windows**. Both logins go to the same Keycloak, which remembers who is
-logged in, so a normal window and a private (incognito) window keep them
-apart:
-
-| Who | Where | Browser window |
-|---|---|---|
-| `admin` | the `meho` command line (6.1) | your normal window |
-| `approver` | the web console (6.2) | a **private** window |
-
-The first login of each user asks for a new password, a name and an
-email. Remember both new passwords: the admin's changes wait for the
-approver's yes.
+The first login asks for a new password, a name and an email.
 
 ### 6.1 Log in as `admin` on the command line
 
@@ -727,9 +751,11 @@ export XDG_CONFIG_HOME=$W/cli MEHO_KEYRING_DISABLE=1
 meho login https://$HOST
 ```
 
-The command prints an address and a code. Open the address in your
-**normal** browser window, enter the code and sign in as `admin` with
-its temporary password. Then you should see
+The command prints an address and a short code. Open the address in a
+**normal** browser window on any device, enter the code and sign in as
+`admin` with its temporary password. No browser opens on the machine
+where the CLI runs, and nothing comes back to it from the browser: the
+CLI sees the login by itself. Then you should see
 `Logged in to https://meho.apps...`.
 
 Keep the two `export` settings in this terminal for every later `meho`
@@ -751,20 +777,15 @@ Logged in as <your email> (sub: ...)
 a secret. A warning that the command line is newer or older than the
 install is harmless, but keep both at the same version when you can.
 
-### 6.2 Log in as `approver` in the web console
+### 6.2 Log in as `admin` in the web console
 
-Open a **private** browser window, so the `admin` login from 6.1 does
-not carry over, and go to:
+Go to this address and sign in as `admin` with the password you set in 6.1:
 
 ```bash
 echo https://$HOST/ui/
 ```
 
-Sign in as `approver` with its temporary password and set the new
-password. If the console shows you as `admin`, the window is not
-private: close it and open a new private one.
-
-The install notes also name a third login, the **console admin**: a
+The install notes also name a second login, the **console admin**: a
 user of Keycloak's own realm `master`, for Keycloak's admin page (for
 example to connect a company directory). MEHO itself refuses this
 login. Its user name and temporary password are in the Secret
@@ -772,7 +793,7 @@ login. Its user name and temporary password are in the Secret
 
 ### 6.3 Delete the login file
 
-Keep both new passwords in your key store, then delete the file:
+Keep the new password in your key store, then delete the file:
 
 ```bash
 rm -P $W/first-login.txt 2>/dev/null || shred -u $W/first-login.txt

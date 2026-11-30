@@ -23,11 +23,16 @@ and raises the kit version. See ``docs/codebase/connector-packages.md``,
 from collections.abc import Mapping
 from typing import Any, Protocol
 
+import httpx
+
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.principal_block import PrincipalBlockedStepError, check_before_send
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.cache_key import TenantScopedTargetLike
 from meho_backplane.connectors._shared.cache_key import target_cache_key as _target_cache_key
 from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
+from meho_backplane.connectors._shared.http_client import build_http_client
+from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.system_operator import (
     is_system_operator,
     synthesise_system_operator,
@@ -39,6 +44,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     strip_credential_value,
 )
 from meho_backplane.connectors._shared.vcf_auth import (
+    AUTH_REASON_MISSING_RIGHT,
     ConnectorAuthError,
     is_acceptable_auth_model,
 )
@@ -51,6 +57,7 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
 from meho_backplane.op_classes import declare_root_shell
 from meho_backplane.operations._preview import (
     PermissionPreflight,
@@ -63,6 +70,7 @@ from meho_backplane.operations._validate import compute_audit_digest_hash
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.operations.dead_handler_sweep import RetiredOp, register_retired_operations
 from meho_backplane.operations.ingest.catalog import register_connector_catalog
+from meho_backplane.operations.switch_params import FILE_REF_PARAMS_SWITCH, SWITCH_MARKER
 from meho_backplane.operations.typed_register import (
     register_typed_op_registrar,
     register_typed_operation,
@@ -133,13 +141,47 @@ def target_cache_key(target: Target) -> tuple[str, str]:
     return _target_cache_key(target)
 
 
+async def send_login_request(
+    connector: HttpConnector,
+    target: Target,
+    method: str,
+    url: str,
+    *,
+    json: object = None,
+    data: Mapping[str, str] | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> httpx.Response:
+    """Send one login request for *target* through the client of *connector*.
+
+    The request goes out on the pooled client of :class:`HttpConnector`,
+    inside :func:`login_request`. So MEHO treats it as a login: it follows a
+    redirect only on the same scheme, host and port. *url* is a path on the
+    target or a full address. A path, or a full address on the target's
+    host, uses the target's TLS server name. Check the answer before you
+    read it, for example with ``response.raise_for_status()``.
+    """
+    client = await connector._http_client(target)
+    sent_to = httpx.URL(url)
+    on_target_host = not sent_to.is_absolute_url or sent_to.host == client.base_url.host
+    extensions = connector._request_extensions(target) if on_target_host else {}
+    with login_request():
+        return await client.request(
+            method, url, json=json, data=data, headers=headers, extensions=extensions
+        )
+
+
 __all__ = [
+    "AUTH_REASON_MISSING_RIGHT",
     "CALLER_ADDRESS_MARKER",
+    "FILE_REF_PARAMS_SWITCH",
+    "SWITCH_MARKER",
     "AuthModel",
     "Connector",
     "ConnectorAuthError",
     "ConnectorOwnMessage",
     "ConnectorUpstreamError",
+    "CredentialField",
+    "CredentialWay",
     "CredentialsReadError",
     "EmbeddingService",
     "FingerprintResult",
@@ -149,17 +191,22 @@ __all__ = [
     "PermissionPreflight",
     "PreviewBuilder",
     "PreviewContext",
+    "PrincipalBlockedStepError",
     "ProbeResult",
     "RetiredOp",
     "Target",
+    "TargetField",
     "VaultClientError",
     "VaultCredentialsReadError",
+    "build_http_client",
+    "check_before_send",
     "compute_audit_digest_hash",
     "declare_root_shell",
     "is_acceptable_auth_model",
     "is_system_operator",
     "load_param_secret_data",
     "load_vault_secret_data",
+    "login_request",
     "register_connector_catalog",
     "register_connector_v2",
     "register_permission_preflight",
@@ -167,6 +214,7 @@ __all__ = [
     "register_retired_operations",
     "register_typed_op_registrar",
     "register_typed_operation",
+    "send_login_request",
     "strip_credential_value",
     "synthesise_system_operator",
     "target_cache_key",
@@ -183,8 +231,11 @@ _PROMISED_PARTS: dict[str, tuple[str, ...]] = {
         "_get_json",
         "_post_json",
     ),
+    "CredentialField": ("name", "label", "help", "required", "hidden", "multiline"),
+    "CredentialWay": ("key", "label", "fields"),
     "PreviewContext": ("target", "operator", "params", "connector_instance", "connector_id"),
     "Target": ("name", "host", "extras", "auth_model", "verify_tls", "secret_ref"),
+    "TargetField": ("key", "label", "help", "required", "kind", "choices", "default"),
 }
 
 #: Old kit names: name -> what to use instead. An old name stays for one kit

@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/zalando/go-keyring"
+
+	"github.com/evoila/meho/cli/internal/privatefile"
 )
 
 // StoredToken is the persisted shape of a successful login. The CLI
@@ -75,6 +77,11 @@ type StoredToken struct {
 	// the zero value, which sorts as "oldest" — so a freshly-written,
 	// timestamped entry always wins over a legacy un-timestamped one.
 	SavedAt time.Time `json:"saved_at,omitempty"`
+	// SessionID is a random id made at `meho login`. The CLI sends it in
+	// the Meho-Session-Id header on every request, so the backplane can
+	// record it as the session of each audit row. A token refresh keeps
+	// it; the next login makes a new one.
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // TokenStore is the storage backend for credentials persisted across
@@ -291,8 +298,9 @@ func (s *fileStore) read() (fileBlob, error) {
 	return blob, nil
 }
 
-// write serialises the blob with 0600 file permissions and 0700 dir
-// permissions. Uses an atomic write (tmpfile + rename) so a partial
+// write serialises the blob to an owner-only file (privatefile: mode
+// 0600, and on Windows an access list for the current user only) in a
+// 0700 dir. Uses an atomic write (tmpfile + rename) so a partial
 // flush can't truncate the existing file — token storage that
 // silently empties on a bad flush is the worst-of-both outcome.
 func (s *fileStore) write(blob fileBlob) error {
@@ -303,33 +311,8 @@ func (s *fileStore) write(blob fileBlob) error {
 	if err != nil {
 		return fmt.Errorf("meho: marshal credentials: %w", err)
 	}
-	tmp := s.path + ".tmp"
-	// O_EXCL prevents clobbering a tmpfile left over from a crashed
-	// previous run — that file might belong to a different process
-	// still mid-write. The cost is one stale-file cleanup on the
-	// operator's side when it happens; the benefit is no silent
-	// data race.
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		// If a stale tmpfile blocks us, surface a specific message so
-		// the operator knows what to do (manually rm it).
-		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("meho: stale credentials tmpfile at %s — remove and retry", tmp)
-		}
-		return fmt.Errorf("meho: open credentials tmpfile: %w", err)
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
+	if err := privatefile.Write(s.path, data); err != nil {
 		return fmt.Errorf("meho: write credentials: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("meho: close credentials: %w", err)
-	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("meho: install credentials: %w", err)
 	}
 	return nil
 }

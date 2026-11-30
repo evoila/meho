@@ -99,11 +99,28 @@ are per-database); tables/indexes accept an optional `schema` filter.
    `{SELECT, SHOW, EXPLAIN, WITH, TABLE, VALUES}` **before a connection is
    opened**. `WITH`/`EXPLAIN` are admitted at the keyword level; a
    data-modifying CTE or `EXPLAIN ANALYZE <write>` that slips past is still
-   caught by the server-side backstop.
+   caught by the server-side backstop. Leading comments are skipped the way
+   PostgreSQL reads them: block comments nest, so a `/*` inside a block
+   comment opens one more level and the comment ends only when every level is
+   closed. A block comment that never closes leaves no first word, and the
+   statement is refused.
 
 The two defences are independent: the allowlist is a fast, transport-free
 filter; the session flag is the authoritative backstop for the whole session
 (not just the free-form op).
+
+### Length of the `sql` text
+
+The `sql` parameter of `postgres.query` holds at most `MAX_SQL_LENGTH`
+characters (1,048,576, in `session.py`). The parameter schema carries it as
+`maxLength`, so the dispatcher answers `invalid_params` for a longer text
+before the policy check: no connection is opened and no approval request is
+stored. A real read query is a few kilobytes, so the limit only stops texts
+no query needs.
+
+`run_query` runs the first-keyword gate and the admin function deny list in
+a worker thread (`asyncio.to_thread`). So the event loop keeps serving other
+calls while the two checks read the text.
 
 ### Statement timeout
 
@@ -229,6 +246,17 @@ operator-less probe path resolves here), `tcp_unreachable` (`OSError`), and
   contain literal credential values); state/wait/timing columns are returned.
 - Catalog stats are per-database — pass `database` to inspect a database other
   than the default `postgres`.
+
+## What a target needs
+
+`PostgresConnector` declares what a target of this product needs. The core only reads it; no login code changed.
+
+- Default port: 5432.
+- Extra settings: `allow_superuser_query`, an optional yes/no setting (default no). `postgres.query` refuses a superuser login unless it is on.
+- Login: One way, `password`: `username` and `password`. A target with no secret connects as the trust-login role with no password.
+- Test read: `postgres.databases` (a `safe` read that needs no input).
+
+The declaration is on this class only. See [connector-target-form.md](connector-target-form.md).
 
 ## References
 

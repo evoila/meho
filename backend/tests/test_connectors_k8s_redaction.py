@@ -344,7 +344,7 @@ async def test_cr_info_of_secret_returns_no_bytes_but_keeps_keys() -> None:
     connector = _make_connector()
     api_client = MagicMock(close=AsyncMock(), call_api=AsyncMock(return_value=_make_secret()))
     with patch(
-        "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+        "kubernetes_asyncio.config.new_client_from_config_dict",
         new_callable=AsyncMock,
         return_value=api_client,
     ):
@@ -381,7 +381,7 @@ async def test_cr_list_of_secrets_returns_no_bytes_in_envelope() -> None:
     list_resp = {"apiVersion": "v1", "kind": "SecretList", "items": items}
     api_client = MagicMock(close=AsyncMock(), call_api=AsyncMock(return_value=list_resp))
     with patch(
-        "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+        "kubernetes_asyncio.config.new_client_from_config_dict",
         new_callable=AsyncMock,
         return_value=api_client,
     ):
@@ -551,7 +551,11 @@ def test_custom_resource_row_helm_chart_without_kind_is_not_masked_by_name() -> 
     """Only the ``kind`` decides; a list item gets it from the envelope first."""
     row = custom_resource_row(_chart_with_saved_manifest(with_kind=False))
     assert row["kind"] is None
-    assert _CHART_VALUES_TEXT in row["spec_excerpt"]
+    spec = json.loads(row["spec_excerpt"])
+    # No chart placeholder; the secret-named field in the text is still hidden.
+    assert not spec["valuesContent"].startswith(REDACTED_PREFIX)
+    assert spec["valuesContent"] == 'adminPassword: "[REDACTED:param_name]"'
+    assert spec["set"]["image.tag"] == "1.4.0"
 
 
 @pytest.mark.asyncio
@@ -560,7 +564,7 @@ async def test_cr_info_of_helm_chart_returns_no_values_text() -> None:
     api_client = MagicMock(close=AsyncMock())
     with (
         patch(
-            "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+            "kubernetes_asyncio.config.new_client_from_config_dict",
             new_callable=AsyncMock,
             return_value=api_client,
         ),
@@ -595,7 +599,7 @@ async def test_cr_list_of_helm_charts_returns_no_values_text_in_envelope() -> No
     api_client = MagicMock(close=AsyncMock())
     with (
         patch(
-            "meho_backplane.connectors.kubernetes.connector.config.new_client_from_config_dict",
+            "kubernetes_asyncio.config.new_client_from_config_dict",
             new_callable=AsyncMock,
             return_value=api_client,
         ),

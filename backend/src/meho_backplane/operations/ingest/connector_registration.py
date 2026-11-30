@@ -60,6 +60,7 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors._shared.log_host import origin_for_log
 from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.base import Connector, ShimKind, shim_kind
 from meho_backplane.connectors.registry import register_connector_v2
@@ -68,6 +69,7 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.connectors.target_form import credential_ways_from_auth
 from meho_backplane.operations.ingest.exceptions import UncoveredVersionLabel
 
 if TYPE_CHECKING:
@@ -124,6 +126,9 @@ class GenericRestConnector(HttpConnector):
 
     # The shim exists only to carry the operations of an ingested catalog.
     accepts_ingested_operations: bool = True
+
+    # Target form declarations stay "not declared": a bare shim has no profile, so it
+    # knows no login fields and cannot sign in. Only a profiled class declares them.
 
     #: Default base URL the auto-shim uses when the target carries
     #: no explicit base URL of its own. Set by the class factory
@@ -394,6 +399,7 @@ def synthesise_profiled_class(
             "supported_version_range": supported_range,
             "priority": 0,
             "profile": profile,
+            "credential_ways": credential_ways_from_auth(profile.auth),
             "__module__": __name__,
             "__doc__": (
                 f"Synthesised :class:`ProfiledRestConnector` for "
@@ -564,7 +570,7 @@ def ensure_connector_class_registered(
         impl_id=impl_id,
         cls=cls.__name__,
         supported_version_range=cls.supported_version_range,
-        base_url=base_url,
+        base_url=origin_for_log(base_url) if base_url is not None else None,
     )
     return True
 
@@ -634,6 +640,16 @@ def sibling_handrolled_impl_id(
     return None
 
 
+def _is_ingest_stand_in(cls: type[Connector]) -> bool:
+    """True when *cls* was made by an ingest, not written by hand.
+
+    :func:`_synthesise_shim_class` and :func:`synthesise_profiled_class` both
+    set ``__module__`` to this module. A hand-coded class lives in its own
+    connector module.
+    """
+    return cls.__module__ == __name__
+
+
 def _find_class_covering_version(
     *,
     product: str,
@@ -643,7 +659,8 @@ def _find_class_covering_version(
     """Scan the v2 registry for classes on ``(product, impl_id)`` covering *version*.
 
     Returns ``(candidates, accepted_by)``: every registered class for
-    the ``(product, impl_id)`` pair as a
+    the ``(product, impl_id)`` pair (stand-in classes from earlier
+    ingests are left out, #4728) as a
     ``(version, impl_id, class_name, range)`` tuple, plus the first one
     whose ``supported_version_range`` accepts *parsed_version* (``None``
     when none does). An empty / ``None`` range counts as "accepts any
@@ -659,6 +676,11 @@ def _find_class_covering_version(
     accepted_by: tuple[str, str, str, str] | None = None
     for (entry_product, entry_version, entry_impl_id), cls in all_connectors_v2().items():
         if entry_product != product or entry_impl_id != impl_id:
+            continue
+        if _is_ingest_stand_in(cls):
+            # A stand-in class from an earlier ingest covers only the label
+            # it was made for. It is not a reason to refuse another label
+            # under the same name (#4728).
             continue
         spec_str = cls.supported_version_range
         candidate = (entry_version, entry_impl_id, cls.__name__, spec_str or "")
@@ -755,6 +777,11 @@ def check_version_covered_by_registered_class(
     ``(product, impl_id)`` — a class at ``(harbor, "2.x", harbor-rest)``
     advertising ``">=2.0,<3.0"`` covers an ingest at
     ``(harbor, "2.11", harbor-rest)``.
+
+    Only hand-coded classes count. A stand-in class made by an earlier ingest
+    (a bare auto-shim, or the profiled class made when ``auth_scheme`` is set)
+    covers just its own label, so a second version under the
+    same name (``networker-rest`` 19.14, then 19.12) is not refused (#4728).
 
     Three outcomes by registry state (full prose:
     ``docs/codebase/spec-ingestion.md`` §``check_version_covered_by_registered_class``):

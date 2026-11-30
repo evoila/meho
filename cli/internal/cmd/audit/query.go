@@ -36,7 +36,7 @@ import (
 //	  [--audit-id ID]              # exact-id lookup
 //	  [--parent-audit-id ID]       # rows whose parent is this audit-id
 //	  [--session-id ID]            # narrow to one agent session (UUID)
-//	  [--filter-work-ref REF]      # exact change-ticket ref: gh:evoila/meho#1
+//	  [--filter-work-ref REF]      # ticket id, whole id: gh:evoila/meho#1
 //	  [--full-row-lost]            # only short rows: the full row was refused
 //	  [--text-changed]             # only rows where text was replaced to be stored
 //	  [--json]                     # raw AuditQueryResult JSON
@@ -116,7 +116,8 @@ func newQueryCmd() *cobra.Command {
 	cmd.Flags().StringVar(&resultStatus, "result-status", "",
 		"narrow to one result-status (ok|error|denied|pending|withdrawn); pending is history: "+
 			"the run stopped to wait for approval and the row stays pending after the "+
-			"decision; use 'meho approvals list' to see what waits now")
+			"decision; use 'meho approvals list' to see what waits now; a retry row "+
+			"(approval.reuse) reads by the state of the request it found, so a failed run reads error")
 	cmd.Flags().StringVar(&since, "since", "",
 		"earliest occurred_at; accepts 24h / 7d / 30m / 2w shorthand or ISO-8601")
 	cmd.Flags().StringVar(&until, "until", "",
@@ -133,8 +134,8 @@ func newQueryCmd() *cobra.Command {
 	cmd.Flags().StringVar(&sessionID, "session-id", "",
 		"narrow to one agent session (UUID); the flat companion to `meho audit replay`")
 	cmd.Flags().StringVar(&workRef, workref.FilterFlag, "",
-		"narrow to one external change-ticket reference (exact match; "+
-			"e.g. gh:evoila/meho#1) — \"show every write authorised by ticket X\"")
+		"filter by ticket id (whole id; white space at the ends is ignored) — "+
+			"\"show every write authorised by ticket X\"")
 	cmd.Flags().BoolVar(&fullRowLost, "full-row-lost", false,
 		"only the short rows: the database refused the full row, so MEHO stored "+
 			"the row without the target's answer and the error text")

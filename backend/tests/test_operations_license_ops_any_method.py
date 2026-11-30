@@ -10,8 +10,6 @@ MEHO treats them like the ``GET`` licence reads
 
 * the rule matches every HTTP method of an ingested op whose path names
   licences, and never a hand-written op;
-* a fresh load leaves a ``POST`` licence row off, and ``enable-reads``
-  does not turn it on;
 * a call and a preview answer ``license_read_off`` before any vendor
   call, when the row is off and when it was turned on by hand.
 
@@ -49,7 +47,6 @@ from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations._secret_values import hide_secret_values
 from meho_backplane.operations.approval_queue import params_with_secret_fields_hidden
-from meho_backplane.operations.ingest._internals import ConnectorScope, bulk_enable_read_ops
 from meho_backplane.operations.license_reads import is_license_read, is_license_read_op_id
 from meho_backplane.redaction.secret_fields import scrub_secret_fields_in_text
 from meho_backplane.settings import get_settings
@@ -273,32 +270,6 @@ def test_rule_never_matches_a_row_without_a_method() -> None:
 
 
 # ---------------------------------------------------------------------------
-# A fresh load leaves the POST licence rows off
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_enable_reads_leaves_post_licence_rows_off(
-    session: AsyncSession, embedding: list[float]
-) -> None:
-    for op_id in (_QUERY_ASSIGNED, _QUERY_USAGE, _HOSTS):
-        session.add(_descriptor(op_id=op_id, is_enabled=False, embedding=embedding))
-    await session.commit()
-
-    scope = ConnectorScope(product=_PRODUCT, version=_VERSION, impl_id=_IMPL_ID, tenant_id=_TENANT)
-    assert await bulk_enable_read_ops(session, scope) == 1
-    await session.commit()
-
-    query = select(EndpointDescriptor).where(EndpointDescriptor.product == _PRODUCT)
-    rows = (await session.execute(query)).scalars().all()
-    assert {row.op_id: row.is_enabled for row in rows} == {
-        _QUERY_ASSIGNED: False,
-        _QUERY_USAGE: False,
-        _HOSTS: True,
-    }
-
-
-# ---------------------------------------------------------------------------
 # A call and a preview refuse it before any vendor call
 # ---------------------------------------------------------------------------
 
@@ -427,7 +398,9 @@ def test_broadcast_params_hide_licence_key_lists() -> None:
 
 
 def test_approval_params_hide_licence_key_lists() -> None:
-    hidden = params_with_secret_fields_hidden({"spec": {"licenceKeys": [_FAKE_KEY]}, "n": 1})
+    hidden = params_with_secret_fields_hidden(
+        {"spec": {"licenceKeys": [_FAKE_KEY]}, "n": 1}, op_id="fixture.license.assign"
+    )
 
     assert hidden is not None
     assert _FAKE_KEY not in json.dumps(hidden)

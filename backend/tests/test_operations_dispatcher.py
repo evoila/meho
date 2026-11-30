@@ -42,7 +42,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from uuid import UUID
 
 import pytest
@@ -69,6 +69,7 @@ from meho_backplane.operations import (
     reset_dispatcher_caches,
     set_default_reducer,
 )
+from meho_backplane.operations._preview import without_internal_effect_keys
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations._validate import validate_params
 from meho_backplane.operations.dispatcher import _handler_requires_target
@@ -1223,6 +1224,69 @@ async def test_no_connector_error_names_target_product_not_connector_id(
     assert result.extras["error_code"] == "no_connector"
     assert result.extras["product"] == "kubernetes"
     assert result.extras["version"] is None
+
+
+async def test_no_connector_error_names_the_probe_again_fix_for_old_openbao_target(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+) -> None:
+    """An OpenBao target probed before 0.47 is stored as ``vault`` 2.x.
+
+    No connector serves it, and the error names the fix. The resolver test
+    in ``test_connectors_vault_version_ranges.py`` covers the target after a
+    probe that finds ``openbao``.
+    """
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from meho_backplane.db.models import EndpointDescriptor
+
+    descriptor = EndpointDescriptor(
+        id=uuid.uuid4(),
+        tenant_id=None,
+        product="vault",
+        version="1.x",
+        impl_id="vault",
+        op_id="GET:/v1/openbao-hint",
+        source_kind="ingested",
+        method="GET",
+        path="/v1/openbao-hint",
+        handler_ref=None,
+        summary="vault op",
+        description="Ingested op under product vault.",
+        tags=[],
+        parameter_schema={},
+        response_schema=None,
+        llm_instructions=None,
+        safety_level="safe",
+        requires_approval=False,
+        is_enabled=True,
+        embedding=stub_embedding_service.encode_one.return_value,
+        custom_description=None,
+        custom_notes=None,
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    session.add(descriptor)
+    await session.commit()
+
+    target = _FakeTarget(product="vault", version="2.7.1", name="bao-one")
+    target.fingerprint = SimpleNamespace(version="2.7.1", product="vault")
+
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id="vault-1.x",
+        op_id="GET:/v1/openbao-hint",
+        target=target,
+        params={},
+    )
+
+    assert result.status == "error"
+    assert result.error is not None
+    assert result.error.startswith("no_connector:")
+    assert "meho targets probe -- bao-one" in result.error
+    assert result.extras["error_code"] == "no_connector"
+    assert "meho targets probe -- bao-one" in result.extras["hint"]
 
 
 # ---------------------------------------------------------------------------
@@ -3174,12 +3238,15 @@ async def test_dispatch_kv_write_forbidden_uses_write_identity_error(
     target = _FakeTarget(product="vault", name="vault-main")
     target.extras = {"vault_role": "meho-writer"}  # type: ignore[attr-defined]
 
+    # A credential write always waits for a person, so the run is the one
+    # after the approval (the approval-queue resume sets ``_approved``).
     result = await dispatch(
         operator=operator,
         connector_id="vault-1.x",
         op_id="vault.kv.put",
         target=target,
         params={"path": "meho/test/x", "data": {"k": "v"}},
+        _approved=True,
     )
     assert result.status == "error"
     assert result.error is not None
@@ -3921,7 +3988,8 @@ async def test_park_without_builder_uses_identifier_default(
         # preview_populated=False + a "connector_did_not_populate" reason so a
         # caller can refuse to auto-approve the blind, op-identity-only
         # request, and the uniform op_class metadata field (#2681).
-        assert row.proposed_effect == {
+        # The agent's record stays under an internal key no caller reads.
+        assert without_internal_effect_keys(row.proposed_effect) == {
             "op_id": "vault.kv.no_preview_op",
             "connector_id": "vault-1.x",
             "target_id": str(target.id),
@@ -3931,6 +3999,59 @@ async def test_park_without_builder_uses_identifier_default(
             "preview_reason": "connector_did_not_populate",
         }
         assert "preview" not in row.proposed_effect
+
+
+@pytest.mark.asyncio
+async def test_park_keeps_the_catalog_risk_level_when_the_preview_build_fails(
+    stub_embedding_service: AsyncMock,
+) -> None:
+    """A preview build that raises still stores the op's risk level and class."""
+    from meho_backplane.db.models import ApprovalRequest
+
+    register_connector_v2(product="vault", version="", impl_id="", cls=_NoOpVaultConnector)
+    target = _FakeTarget(product="vault")
+    await register_typed_operation(
+        product="vault",
+        version="1.x",
+        impl_id="vault",
+        op_id="vault.kv.failing_preview_op",
+        handler=_module_handler_returning_dict,
+        summary="Op whose preview build fails.",
+        description="Parks for approval; the preview build raises.",
+        parameter_schema={"type": "object"},
+        safety_level="dangerous",
+        requires_approval=True,
+        when_to_use=None,
+        embedding_service=stub_embedding_service,
+    )
+
+    with patch(
+        "meho_backplane.operations.dispatcher.build_proposed_effect",
+        new_callable=AsyncMock,
+        side_effect=RecursionError("too deep"),
+    ):
+        result = await dispatch(
+            operator=_make_operator(principal_kind=PrincipalKind.AGENT),
+            connector_id="vault-1.x",
+            op_id="vault.kv.failing_preview_op",
+            target=target,
+            params={"note": "x"},
+        )
+    assert result.status == "awaiting_approval"
+    approval_request_id = UUID(result.extras["approval_request_id"])
+    async with get_sessionmaker()() as fresh:
+        row = await fresh.get(ApprovalRequest, approval_request_id)
+        assert row is not None
+        # The agent's record stays under an internal key no caller reads.
+        assert without_internal_effect_keys(row.proposed_effect) == {
+            "op_id": "vault.kv.failing_preview_op",
+            "connector_id": "vault-1.x",
+            "target_id": str(target.id),
+            "op_class": "other",
+            "safety_level": "dangerous",
+            "preview_populated": False,
+            "preview_failed": True,
+        }
 
 
 @pytest.mark.asyncio
@@ -4365,17 +4486,28 @@ async def test_composite_parent_row_keeps_its_own_verdict_after_step_gate(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("switch", "parent_rule"),
+    [
+        ("POLICY_ENGINE_SHADOW", "default:person.safe (shadow)"),
+        ("CUSTOM_POLICY", "default:person.safe"),
+    ],
+)
 async def test_composite_step_row_names_the_step_rule_and_the_parent_keeps_its_own(
-    stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    stub_embedding_service: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    switch: str,
+    parent_rule: str,
 ) -> None:
     """#6044: the step gate binds the step's rule only for its own rows.
 
-    With POLICY_ENGINE_SHADOW on, the step's ``denied`` row names the rule
-    the evaluator matched for the step; the parent's row names the parent's.
+    The step's ``denied`` row names the rule the evaluator matched for the
+    step; the parent's row names the parent's. With CUSTOM_POLICY on, the
+    parent's rule decided; the step's rule is still marked ``(shadow)``.
     """
     from meho_backplane.operations._preview import _PERMISSION_PREFLIGHTS
 
-    monkeypatch.setenv("POLICY_ENGINE_SHADOW", "true")
+    monkeypatch.setenv(switch, "true")
     get_settings.cache_clear()
     register_connector_v2(product="vault", version="", impl_id="", cls=_NoOpVaultConnector)
     await _seed_gated_composite(
@@ -4402,7 +4534,7 @@ async def test_composite_step_row_names_the_step_rule_and_the_parent_keeps_its_o
     assert len(parent_rows) == 1
     assert step_rows[0].policy_rule is not None
     assert step_rows[0].policy_rule.endswith(" (shadow)")
-    assert parent_rows[0].policy_rule == "default:person.safe (shadow)"
+    assert parent_rows[0].policy_rule == parent_rule
     assert step_rows[0].policy_rule != parent_rows[0].policy_rule
 
 

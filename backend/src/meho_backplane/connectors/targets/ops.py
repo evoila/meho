@@ -29,28 +29,29 @@ and fell back to a raw ``POST`` with a hand-minted JWT. Routing the MCP
 write front (``meho_targets_register``) through
 :func:`~meho_backplane.operations.dispatcher.dispatch` puts it behind
 :func:`~meho_backplane.operations._validate.policy_gate` — the single
-seam where an AGENT principal's ``caution``-level write parks as a
-durable :class:`~meho_backplane.db.models.ApprovalRequest`
-(propose-then-approve) while a human ``tenant_admin`` keeps the
-default-allow immediate path. REST and UI are human-only surfaces and
-keep calling the service primitive directly.
+seam where a ``caution``-level write waits for approval as a durable
+:class:`~meho_backplane.db.models.ApprovalRequest`. Every call of this op
+waits for a person. REST ``POST /api/v1/targets`` with a token becomes a
+call of this op. The web console calls the service function directly, so
+a person in the browser makes a target at once.
 
-Approval posture — the load-bearing dial (mirrors ``topology.*`` #2537):
+Approval posture (the same as ``targets.update``):
 
-* ``safety_level="caution"`` + ``requires_approval=False`` parks **agent
-  principals only** (the AGENT ``caution`` verdict floor →
-  ``needs-approval`` in :mod:`meho_backplane.auth.permissions`), while a
-  human ``tenant_admin`` rides the default-allow branch and executes
-  immediately.
+* ``safety_level="caution"`` + ``requires_approval=True``: every call
+  waits until a person with ``tenant_admin`` approves it. ``host`` and
+  ``fqdn`` are addresses MEHO connects to (``x-meho-caller-address``), and
+  a connector can read rules from ``extras``. So no standing grant, no
+  run approval and no agent grant covers a call: a person sees the new
+  target's values on the approval card
+  (:func:`build_targets_register_preview`) before MEHO stores it.
 * The role floor is ``tenant_admin``, the same as REST ``POST
   /api/v1/targets`` and the MCP tool. It is registered below with
   :func:`~meho_backplane.operations.role_floors.register_role_floor`, so
   the policy gate refuses a person with a lower role on every path
   (``call_operation``, the REST dispatch route, the CLI), and the
   approval queue refuses an approver with a lower role.
-* NOT ``requires_approval=True`` — that would park humans too.
 * NOT ``safety_level="dangerous"`` — that would DENY agents by default
-  rather than park them. Target registration is reversible
+  rather than let them ask. Target registration is reversible
   (``DELETE /api/v1/targets`` + the soft-delete tombstone), so caution
   fits; dangerous does not.
 
@@ -85,7 +86,8 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
+from sqlalchemy import select
 
 from meho_backplane.api.v1.targets import (
     count_graph_node_refs,
@@ -100,14 +102,20 @@ from meho_backplane.connectors.targets.schemas import (
     TARGETS_REMOVE_PARAMETER_SCHEMA,
     TARGETS_REMOVE_RESPONSE_SCHEMA,
 )
+from meho_backplane.connectors.vault.tenant_paths import tenant_secret_ref
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import PermissionVerdict
+from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.input_refusal import refusal_entries, refusal_path, refusal_text
 from meho_backplane.operations._audit import policy_decision_var
+from meho_backplane.operations._preview import _redact_echoed_params
+from meho_backplane.operations._validate import params_problem, register_params_check
 from meho_backplane.operations.role_floors import register_role_floor
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.sandbox_mode import sandbox_mode_active
+from meho_backplane.targets.keycloak_realm_warnings import keycloak_realm_warnings
 from meho_backplane.targets.resolver import resolve_target_by_id
-from meho_backplane.targets.schemas import TargetCreate
+from meho_backplane.targets.schemas import NO_DESTINATION_SCREEN, TargetCreate
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -118,9 +126,11 @@ __all__ = [
     "TARGETS_REGISTER_OP_ID",
     "TARGETS_REGISTRY_CONNECTOR_ID",
     "TARGETS_REMOVE_OP_ID",
+    "build_targets_register_preview",
     "build_targets_remove_preview",
     "register_targets_registry_operations",
     "targets_register",
+    "targets_register_card_warnings",
     "targets_remove",
 ]
 
@@ -144,8 +154,8 @@ _GROUP_WHEN_TO_USE = (
     "a target's fields, or remove a target whose system is gone. Use "
     "when onboarding a system the agent must later drive — an rke2 "
     "cluster, a vCenter, a DNS server — or when cleaning up after it. "
-    "A registration from an agent principal, and every change, waits for a "
-    "person to approve it; a removal always waits for a second person. "
+    "Every registration and every change waits for a person to approve "
+    "it; a removal always waits for a second person. "
     "Target reads live on list_targets / query_topology, not here."
 )
 
@@ -157,8 +167,8 @@ _DESCRIPTION = (
     "Tenant-scoped automatically — no `tenant_id` argument (cross-tenant "
     "registration is structurally impossible). `fingerprint` is "
     "server-managed and rejected. Needs the `tenant_admin` role, like the "
-    "REST route. Agent-principal calls park as approval "
-    "requests; human tenant_admin calls execute immediately."
+    "REST route. Every call waits for a person's approval; the approval "
+    "card shows the new target's values."
 )
 
 _LLM_INSTRUCTIONS: dict[str, Any] = {
@@ -170,7 +180,7 @@ _LLM_INSTRUCTIONS: dict[str, Any] = {
     ),
     "preconditions": (
         "A person needs the `tenant_admin` role; any lower role is refused. "
-        "An agent's call waits until a person with that role approves it."
+        "Each call waits until a person with that role approves it."
     ),
     "parameter_hints": {
         "name": "Required. Unique within the tenant; the dispatch handle.",
@@ -184,11 +194,48 @@ _LLM_INSTRUCTIONS: dict[str, Any] = {
     },
     "output_shape": "{'target_id', 'name', 'product', 'host', 'tenant_id', 'next_step'}",
     "next_step": (
+        "The call waits for approval and then runs with the same params. "
         "The new target is not probed yet. Call targets.probe with its name, "
         "so MEHO detects the product and version and picks the right "
         "connector implementation."
     ),
 }
+
+
+def model_refusal(exc: ValidationError) -> str:
+    """The text of a refused model check: each field, message and kind, never the input.
+
+    The text reaches the answer, the stored result and the audit row, and
+    the input can hold a value of ``extras``.
+    """
+    return f"invalid target parameters: {refusal_text(exc)}"
+
+
+def model_params_problem(model: type[BaseModel], fields: dict[str, Any]) -> dict[str, Any] | None:
+    """Check *fields* with *model* before a call can wait for approval.
+
+    Returns the :func:`params_problem` entry of the first error, without
+    the input, or ``None``. The destination screen with the port is skipped
+    (:data:`~meho_backplane.targets.schemas.NO_DESTINATION_SCREEN`), because
+    it can do a DNS lookup; the handler runs it.
+    """
+    try:
+        model.model_validate(fields, context={NO_DESTINATION_SCREEN: True})
+    except ValidationError as exc:
+        first = refusal_entries(exc.errors(include_input=False, include_url=False))[0]
+        return params_problem(
+            refusal_path(first["loc"]),
+            f"{first['msg']} ({first['type']})",
+            "Fix this field and send the call again. Nothing was stored.",
+        )
+    return None
+
+
+def _register_model_check(params: dict[str, Any]) -> dict[str, Any] | None:
+    return model_params_problem(TargetCreate, params)
+
+
+register_params_check(TARGETS_REGISTER_OP_ID, _register_model_check)
 
 
 async def targets_register(
@@ -218,7 +265,7 @@ async def targets_register(
     try:
         body = TargetCreate(**params)
     except ValidationError as exc:
-        raise ValueError(f"invalid target parameters: {exc}") from exc
+        raise ValueError(model_refusal(exc)) from None
 
     sessionmaker = get_sessionmaker()
     try:
@@ -239,7 +286,55 @@ async def targets_register(
         "secret_ref": created.secret_ref,
         "secret_ref_derived": created.secret_ref_derived,
         "next_step": _probe_next_step(created.name),
+        **({"warnings": list(created.warnings)} if created.warnings else {}),
     }
+
+
+async def build_targets_register_preview(ctx: PreviewContext) -> dict[str, Any]:
+    """Show the new target ``targets.register`` would store, without storing it.
+
+    ``target`` holds every sent field: the name, product, host, ``fqdn``,
+    port, ``extras`` (each key and value) and the rest. Values under a
+    secret-like name are hidden the same way the generic parameter echo
+    hides them; ``secret_ref`` is a Vault path, not a secret, so it shows.
+    When the call leaves ``secret_ref`` out, the card shows the default path
+    MEHO stores for the name (``secret_ref_derived`` is true). When a live
+    target of the caller's tenant has the name already, the preview says the
+    call would fail. Reads only.
+    """
+    shown = _redact_echoed_params(
+        dict(ctx.params),
+        connector_id=ctx.connector_id,
+        tenant=str(ctx.operator.tenant_id),
+        op_id=TARGETS_REGISTER_OP_ID,
+    )
+    name = ctx.params.get("name")
+    derived = "secret_ref" not in ctx.params and isinstance(name, str)
+    if derived:
+        shown["secret_ref"] = tenant_secret_ref(ctx.operator.tenant_id, str(name))
+    preview: dict[str, Any] = {
+        "action": TARGETS_REGISTER_OP_ID,
+        "target": shown,
+        "fields": sorted(ctx.params),
+        "result_if_run": "created",
+        "secret_ref_derived": derived,
+    }
+    if isinstance(name, str) and await _name_taken(ctx.operator.tenant_id, name):
+        preview["result_if_run"] = "fails"
+        preview["note"] = "a live target with this name exists in your tenant"
+    return preview
+
+
+async def _name_taken(tenant_id: uuid.UUID, name: str) -> bool:
+    async with get_sessionmaker()() as session:
+        found = await session.scalar(
+            select(TargetORM.id).where(
+                TargetORM.tenant_id == tenant_id,
+                TargetORM.name == name,
+                TargetORM.deleted_at.is_(None),
+            )
+        )
+    return found is not None
 
 
 def _probe_next_step(name: str) -> str:
@@ -260,19 +355,47 @@ def _probe_next_step(name: str) -> str:
     )
 
 
+#: Kinds of a structured service ``detail`` whose other keys quote a sent value.
+_KINDS_THAT_QUOTE_INPUT: frozenset[str] = frozenset(
+    {
+        "unknown_product",
+        "unknown_preferred_impl_id",
+        "secret_ref_outside_tenant_scope",
+        "secret_ref_project_not_allowed",
+    }
+)
+
+#: Keys of a structured service ``detail`` that hold no sent value. Any other
+#: key (``product``, ``secret_ref``, ``message``, ...) can quote the input.
+_DETAIL_KEYS_WITHOUT_INPUT: tuple[str, ...] = (
+    "kind",
+    "error",
+    "field",
+    "setting",
+    "valid_products",
+    "valid_impl_ids",
+    "tenant_prefix",
+    "expected_secret_ref",
+)
+
+
 def _http_exception_message(exc: HTTPException) -> str:
     """Flatten a service ``HTTPException`` to a single operator-facing line.
 
     ``create_target`` raises structured 422s (``detail`` is a dict for the
     unknown-product and out-of-scope-``secret_ref`` cases) and plain-string
-    409/422s. Return the string detail verbatim; render a structured detail
-    prefixed with its status so the cause is still legible in the ``-32602``
-    message.
+    409/422s. A string detail is returned as it is. A structured detail of a
+    kind in :data:`_KINDS_THAT_QUOTE_INPUT` is its status and the keys of
+    :data:`_DETAIL_KEYS_WITHOUT_INPUT`: the text reaches the answer and the
+    stored result of an approved run, so it names the kind of error and the
+    valid choices, never the sent value. Any other structured detail is shown
+    with its status.
     """
     detail = exc.detail
-    if isinstance(detail, str):
-        return detail
-    return f"{exc.status_code}: {detail}"
+    if not isinstance(detail, dict) or detail.get("kind") not in _KINDS_THAT_QUOTE_INPUT:
+        return detail if isinstance(detail, str) else f"{exc.status_code}: {detail}"
+    parts = [f"{key}={detail[key]!r}" for key in _DETAIL_KEYS_WITHOUT_INPUT if key in detail]
+    return f"{exc.status_code}: {', '.join(parts) or 'invalid target parameters'}"
 
 
 async def register_targets_registry_operations(
@@ -289,10 +412,9 @@ async def register_targets_registry_operations(
     ``embedding_service`` kwarg is the test seam every connector registrar
     carries.
 
-    ``safety_level="caution"`` + ``requires_approval=False`` is the
-    agents-park / humans-immediate combination — see the module docstring
-    for why neither ``requires_approval=True`` nor
-    ``safety_level="dangerous"`` fits.
+    ``safety_level="caution"`` + ``requires_approval=True``: every call
+    waits for a person (see the module docstring). ``requires_approval=True``
+    is also what the address marker on ``host`` and ``fqdn`` sets.
     """
     await register_typed_operation(
         product="targets",
@@ -308,7 +430,7 @@ async def register_targets_registry_operations(
         response_schema=TARGETS_REGISTER_RESPONSE_SCHEMA,
         tags=["targets", "write", "registry"],
         safety_level="caution",
-        requires_approval=False,
+        requires_approval=True,
         llm_instructions=_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )
@@ -327,6 +449,7 @@ async def register_targets_registry_operations(
         tags=["targets", "write", "registry", "delete"],
         safety_level="dangerous",
         requires_approval=True,
+        hard_to_undo="deletes",
         llm_instructions=_REMOVE_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )
@@ -467,6 +590,11 @@ async def targets_remove(operator: Operator, target: Any, params: dict[str, Any]
     except HTTPException as exc:
         raise ValueError(_http_exception_message(exc)) from exc
     return {"status": "removed", "target_id": str(target_id), "name": name}
+
+
+async def targets_register_card_warnings(ctx: PreviewContext) -> list[str]:
+    """The realm warnings for the target that ``targets.register`` would create."""
+    return keycloak_realm_warnings(ctx.params.get("product"), ctx.params.get("extras"))
 
 
 async def build_targets_remove_preview(ctx: PreviewContext) -> dict[str, Any] | None:

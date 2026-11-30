@@ -21,6 +21,7 @@ import (
 
 	"github.com/evoila/meho/cli/internal/api"
 	"github.com/evoila/meho/cli/internal/backplane"
+	"github.com/evoila/meho/cli/internal/dispatch"
 	"github.com/evoila/meho/cli/internal/output"
 )
 
@@ -39,8 +40,13 @@ import (
 // field through a `mapstructure`-style fallback and lose source-line
 // information from the YAML node — the generic map keeps the path
 // open to per-key warnings without bookkeeping at the parser layer.
+//
+// Targets is a pointer so a file without the key differs from an empty
+// list: `meho targets export` of a tenant with no targets writes
+// `targets: []`, and importing it again is a valid import that writes
+// nothing.
 type importDoc struct {
-	Targets []map[string]any `yaml:"targets"`
+	Targets *[]map[string]any `yaml:"targets"`
 }
 
 // knownTopLevel is the set of YAML keys that map 1:1 to columns on
@@ -119,6 +125,18 @@ var skipSilent = map[string]struct{}{
 	"fingerprint": {},
 }
 
+// importManyRowsNote is the help text paragraph that says what a file
+// with many rows does: each row is its own write, so each row makes its
+// own approval request.
+const importManyRowsNote = "Each row of the file makes its own approval " +
+	"request. A file with 50 rows makes 50 requests, and a person approves " +
+	"each one. For a large file, import it in the web console, where it is " +
+	"written at once. Or give the import a change ticket, for example " +
+	"`meho --work-ref gh:acme/ops#42 targets import <file>`. Then a person " +
+	"goes through all its rows with one command: " +
+	"`meho approvals approve --filter-work-ref gh:acme/ops#42 --in-order`. " +
+	"It shows each row and asks for a yes.\n\n"
+
 // --- Plan model --------------------------------------------------------
 
 // action describes what the import would do for one entry.
@@ -149,6 +167,10 @@ type planEntry struct {
 	// field `fingerprint`: server-managed"). Surfaced in dry-run
 	// output and on apply.
 	Warnings []string `json:"warnings,omitempty"`
+	// ApprovalRequestID is set when the write waits for approval: a call
+	// made with a token waits, and only a person in the web interface
+	// writes at once.
+	ApprovalRequestID string `json:"approval_request_id,omitempty"`
 }
 
 // plan is the full set of actions, partitioned for `--json` output.
@@ -199,6 +221,8 @@ func newImportCmd() *cobra.Command {
 		Short: "Bulk-import targets from a targets.yaml file",
 		Long: "import reads a YAML file shaped as `targets: [<entry>, ...]` and " +
 			"applies each entry against the backplane.\n\n" +
+			dispatch.RESTWriteApprovalNote +
+			importManyRowsNote +
 			"Mapping rules. Top-level columns recognised on the API's " +
 			"TargetCreate / TargetUpdate models are mapped 1:1: name, aliases, " +
 			"product, host, port, fqdn, secret_ref, auth_model, vpn_required, " +
@@ -380,14 +404,15 @@ func parseTargetsYAML(data []byte) ([]map[string]any, error) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("parse YAML: %w", err)
 	}
-	if len(doc.Targets) == 0 {
-		return nil, errors.New("parse YAML: no `targets:` list found, or list is empty")
+	if doc.Targets == nil {
+		return nil, errors.New("parse YAML: no `targets:` list found")
 	}
+	targets := *doc.Targets
 	// Validate required-field contract per entry. The API rejects
 	// missing `name`/`product`/`host` with 422, but a local check
 	// here lets us abort before the first HTTP request, which is the
 	// contract the issue body calls out for malformed entries.
-	for i, e := range doc.Targets {
+	for i, e := range targets {
 		name, _ := e["name"].(string)
 		if name == "" {
 			return nil, fmt.Errorf("entry %d: missing or empty `name` field", i)
@@ -409,7 +434,7 @@ func parseTargetsYAML(data []byte) ([]map[string]any, error) {
 			}
 		}
 	}
-	return doc.Targets, nil
+	return targets, nil
 }
 
 // entryToCreateBody maps one YAML entry to a JSON body for
@@ -503,7 +528,9 @@ func mapEntry(entry map[string]any) (map[string]any, []string) {
 			fmt.Sprintf("unknown field %q: not a target column, stored in extras", k))
 	}
 
-	if len(extras) > 0 {
+	// An explicit `extras: {}` is kept: on --update it clears the stored
+	// map, the same as in the settings file.
+	if _, explicit := entry["extras"].(map[string]any); explicit || len(extras) > 0 {
 		body["extras"] = extras
 	}
 	return body, warnings
@@ -583,7 +610,7 @@ func doAuthedRequest(
 		return nil, errMissingAccessToken
 	}
 
-	resp, err := sendRequest(ctx, httpClient, backplaneURL, method, path, bearer, body)
+	resp, err := sendRequest(ctx, httpClient, backplaneURL, method, path, bearer, authed.SessionID(), body)
 	if err != nil {
 		return nil, err
 	}
@@ -596,7 +623,7 @@ func doAuthedRequest(
 		}
 		resp.Body.Close() //nolint:errcheck
 		bearer = authed.AccessToken()
-		resp, err = sendRequest(ctx, httpClient, backplaneURL, method, path, bearer, body)
+		resp, err = sendRequest(ctx, httpClient, backplaneURL, method, path, bearer, authed.SessionID(), body)
 		if err != nil {
 			return nil, err
 		}
@@ -620,7 +647,7 @@ func doAuthedRequest(
 func sendRequest(
 	ctx context.Context,
 	client *http.Client,
-	backplaneURL, method, path, bearer string,
+	backplaneURL, method, path, bearer, sessionID string,
 	body []byte,
 ) (*http.Response, error) {
 	fullURL := backplaneURL + path
@@ -633,7 +660,9 @@ func sendRequest(
 		return nil, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
+	api.SetSessionIDHeader(req, sessionID)
 	api.SetWorkRefHeader(req)
+	api.SetCommandHeader(req)
 	api.SetTenantHeader(req)
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
@@ -749,8 +778,31 @@ func renderApplyResult(cmd *cobra.Command, p *plan, jsonOut bool) error {
 		return output.PrintJSON(cmd.OutOrStdout(), p)
 	}
 	w := cmd.OutOrStdout()
-	fmt.Fprintf(w, "Applied: %d created, %d updated.\n",
-		len(p.Create), len(p.Update))
+	var waiting []planEntry
+	for _, e := range append(append([]planEntry{}, p.Create...), p.Update...) {
+		if e.ApprovalRequestID != "" {
+			waiting = append(waiting, e)
+		}
+	}
+	created, updated := len(p.Create), len(p.Update)
+	for _, e := range waiting {
+		if e.Action == actionCreate {
+			created--
+		} else {
+			updated--
+		}
+	}
+	if len(waiting) == 0 {
+		fmt.Fprintf(w, "Applied: %d created, %d updated.\n", created, updated)
+		return nil
+	}
+	fmt.Fprintf(w, "Applied: %d created, %d updated, %d waiting for approval.\n",
+		created, updated, len(waiting))
+	for _, e := range waiting {
+		fmt.Fprintf(w, "  %s %q: approval id %s — inspect with: meho approvals show %s\n",
+			e.Action, e.Name, e.ApprovalRequestID, e.ApprovalRequestID)
+	}
+	fmt.Fprintf(w, "  %s\n", dispatch.ParkedHint)
 	return nil
 }
 
@@ -810,24 +862,38 @@ func listExistingNames(ctx context.Context, doer httpDoer) (map[string]struct{},
 // surprises (audit log row interleaving, partial-failure
 // rollback semantics); v0.2 deliberately stays serial.
 func executePlan(ctx context.Context, doer httpDoer, p *plan) error {
-	for _, e := range p.Create {
+	for i := range p.Create {
+		e := &p.Create[i]
 		body, err := json.Marshal(e.Body)
 		if err != nil {
 			return fmt.Errorf("marshal create body for %q: %w", e.Name, err)
 		}
-		if _, err := doer(ctx, http.MethodPost, "/api/v1/targets", body); err != nil {
+		raw, err := doer(ctx, http.MethodPost, "/api/v1/targets", body)
+		if err != nil {
 			return fmt.Errorf("create %q: %w", e.Name, err)
 		}
+		recordParked(e, raw)
 	}
-	for _, e := range p.Update {
+	for i := range p.Update {
+		e := &p.Update[i]
 		body, err := json.Marshal(e.Body)
 		if err != nil {
 			return fmt.Errorf("marshal update body for %q: %w", e.Name, err)
 		}
 		path := "/api/v1/targets/" + url.PathEscape(e.Name)
-		if _, err := doer(ctx, http.MethodPatch, path, body); err != nil {
+		raw, err := doer(ctx, http.MethodPatch, path, body)
+		if err != nil {
 			return fmt.Errorf("update %q: %w", e.Name, err)
 		}
+		recordParked(e, raw)
 	}
 	return nil
+}
+
+// recordParked notes the approval request id on e when the answer says
+// the write waits for approval.
+func recordParked(e *planEntry, raw []byte) {
+	if parked, ok := dispatch.ParseRESTParked(raw); ok {
+		e.ApprovalRequestID = parked.ApprovalRequestID
+	}
 }

@@ -14,7 +14,8 @@ Two places hold classification entries:
 :func:`classify_rows` reads both and returns the classified values of
 each operation row (:func:`~meho_backplane.policy.classification.classify`).
 :func:`set_classification` changes one entry of a tenant's document. It
-runs only after a second admin approved the change (the
+runs after an admin approved the change, or at once for an admin in the
+web console (the
 ``policy.classify`` operation, :mod:`meho_backplane.connectors.policy`).
 
 Nothing here runs while the ``POLICY_CLASSIFICATION`` switch is off
@@ -56,6 +57,7 @@ from meho_backplane.policy.classification import (
     label_text_ok,
     taxonomy_from_documents,
 )
+from meho_backplane.policy.switches import classification_on
 from meho_backplane.settings import get_settings
 
 __all__ = [
@@ -81,14 +83,16 @@ class InvalidStoredPolicyError(ValueError):
 
 #: What every surface says while the switch is off.
 SWITCH_OFF_REFUSAL: Final[str] = (
-    "Classification is off on this MEHO. An admin turns it on with the "
-    "POLICY_CLASSIFICATION setting."
+    "Classification is off on this MEHO. An admin can turn it on in one of two ways. "
+    "The POLICY_CLASSIFICATION setting turns on classification only. The CUSTOM_POLICY "
+    "setting turns on all three policy parts: classification, the policy evaluator and "
+    "approver routing."
 )
 
 
 def classification_enabled() -> bool:
-    """True when the ``POLICY_CLASSIFICATION`` switch is on."""
-    return get_settings().policy_classification
+    """True when ``POLICY_CLASSIFICATION`` or ``CUSTOM_POLICY`` is on."""
+    return classification_on(get_settings())
 
 
 def connector_id_of(row: EndpointDescriptor) -> str:
@@ -243,7 +247,11 @@ async def _stored_group_key(
 
 
 async def classify_step(
-    session: AsyncSession, *, tenant_id: UUID | None, step: EndpointDescriptor
+    session: AsyncSession,
+    *,
+    tenant_id: UUID | None,
+    step: EndpointDescriptor,
+    overrides: Sequence[OperationPolicyOverride] = (),
 ) -> Classification:
     """Return the classified values of one step of a multi-step operation.
 
@@ -251,12 +259,15 @@ async def classify_step(
     Entries for the connector and the operation match it. The group key
     comes from the step's stored row when one exists, so a group entry
     matches too; without a stored row the step still runs, and only the
-    group entries do not match.
+    group entries do not match. *overrides* are the override rows of the
+    step's operation: their ``category`` and ``labels`` count as for a
+    direct call (:func:`classify_rows`).
     """
     taxonomy, entries = await load_classification(session, tenant_id)
     group_key = await _stored_group_key(session, tenant_id, step)
-    coords = OpCoordinates(connector_id_of(step), group_key, step.op_id)
-    return classify(coords, entries, taxonomy)
+    connector_id = connector_id_of(step)
+    coords = OpCoordinates(connector_id, group_key, step.op_id)
+    return classify(coords, [*entries, *_override_entries(overrides, connector_id)], taxonomy)
 
 
 # ---------------------------------------------------------------------------

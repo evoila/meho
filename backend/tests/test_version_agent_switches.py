@@ -8,7 +8,7 @@ These tests check:
 * every ``Settings`` field is in exactly one of two groups: agent-facing
   or not agent-facing, so a new setting cannot be left out by mistake;
 * the fields with the ``AGENT_FACING`` mark are exactly the agent-facing
-  group, and each of them is a ``bool``;
+  group, and each of them is a ``bool`` or an ``int``;
 * ``GET /version`` lists each switch by env name, sorted, with the value
   ``get_settings`` read from that env name;
 * the answer holds only these names and ``true`` / ``false``, no secret
@@ -37,21 +37,47 @@ from tests.mcp_test_fixtures import (
 AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
     {
         "agent_operation_tools_from_mcp",
+        "agent_topology_off_with_connector_list",
         "agent_reads_custom_description",
+        "approval_retry_own_audit_row",
+        "approval_same_call_reuse",
+        "audit_session_links",
         "checks_agent_events",
+        "connector_list_product_aliases",
+        "custom_policy",
+        "embedding_model_health_check",
+        "group_listing_operations",
         "jsonflux_answer_ready",
+        "k8s_apply_preview_dry_run",
         "k8s_node_list_resources",
+        "keycloak_answer_realm",
+        "file_ref_params",
+        "kb_search_plain_sentences",
+        "kb_search_word_hint",
         "kb_similar_check",
+        "kb_wiki_filtered_search",
+        "kb_wiki_interleave",
+        "keycloak_rights_change_cards",
         "knowledge_upkeep_enabled",
         "mcp_approval_exit_code",
+        "mcp_call_flow_guide",
+        "mcp_own_request_status",
+        "mcp_profile_connector_lists",
         "mcp_reveal_fetch",
         "mcp_short_tool_texts",
         "mcp_topology_off_default_list",
         "operation_contract_guidance",
         "policy_classification",
         "preview_typed_writes",
+        "redirect_on_change_result",
+        "retrieval_ivfflat_probes",
+        "result_query_small_form",
+        "runner_checks_enabled",
         "search_clear_lead",
+        "search_hit_call_hints",
         "search_plain_sentences",
+        "search_typed_first",
+        "secret_move_linux_target_card",
         "team_knowledge_recall",
     }
 )
@@ -86,6 +112,7 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "approval_reveal_fetch_window_seconds",
         "approval_sign_in_level",
         "audit_client_identity",
+        "audit_secret_read_as",
         "audit_wrapper_rows_retired",
         "backplane_url",
         "bedrock_default_model",
@@ -107,6 +134,7 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "checks_investigator_agent",
         "checks_notify_suppression_window_minutes",
         "composite_max_depth",
+        "console_ca_file",
         "corpus_allowed_hosts",
         "corpus_answer_timeout_seconds",
         "corpus_audience",
@@ -129,6 +157,7 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "event_drain_enabled",
         "event_drain_tick_interval_seconds",
         "events_ingest_rate_per_minute",
+        "feed_stream_max_seconds",
         "flight_recorder_enabled",
         "flight_recorder_reaper_enabled",
         "flight_recorder_reaper_max_per_tick",
@@ -189,6 +218,7 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "mail_smtp_starttls",
         "mail_smtp_username",
         "mcp_client_per_tool_kind",
+        "mcp_connector_profiles",
         "mcp_require_session_id",
         "mcp_resource_uri",
         "mcp_session_start_limit_per_minute",
@@ -232,6 +262,8 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "result_reduction_max_nodes",
         "retrieval_embedding_model",
         "retrieval_model_cache_dir",
+        "runner_check_results_retention_days",
+        "runner_enroll_rate_per_minute",
         "sandbox_delete_grants_from_api",
         "sandbox_mode",
         "sandbox_mode_confirm",
@@ -256,6 +288,7 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "topology_history_prune_interval_seconds",
         "topology_history_retention_days",
         "topology_refresh_interval_seconds",
+        "ui_keycloak_approve_client_id",
         "ui_keycloak_client_id",
         "ui_keycloak_client_secret",
         "ui_session_absolute_lifetime_seconds",
@@ -270,6 +303,7 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "vault_oidc_mount_path",
         "vault_oidc_role",
         "vault_oidc_role_by_tenant",
+        "vault_oidc_role_tenants",
         "vault_scheduler_token",
         "vault_scheduler_token_file",
         "vault_timeout_seconds",
@@ -299,9 +333,21 @@ def _marked() -> set[str]:
     }
 
 
+#: Agent-facing settings that are whole numbers; 0 means off.
+INT_SETTINGS: frozenset[str] = frozenset({"retrieval_ivfflat_probes"})
+
+
+def _on(name: str) -> str:
+    return "7" if name in INT_SETTINGS else "true"
+
+
+def _off(name: str) -> str:
+    return "0" if name in INT_SETTINGS else "false"
+
+
 def _set_all(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     for name in AGENT_FACING_SETTINGS:
-        monkeypatch.setenv(name.upper(), value)
+        monkeypatch.setenv(name.upper(), _on(name) if value == "true" else _off(name))
     get_settings.cache_clear()
 
 
@@ -318,13 +364,13 @@ def test_marked_settings_are_the_agent_facing_group() -> None:
     assert _marked() == set(AGENT_FACING_SETTINGS), _DECIDE
 
 
-def test_only_bool_settings_are_marked() -> None:
+def test_only_bool_and_int_settings_are_marked() -> None:
     wrong = {
         name: Settings.model_fields[name].annotation
         for name in _marked()
-        if Settings.model_fields[name].annotation is not bool
+        if Settings.model_fields[name].annotation not in (bool, int)
     }
-    assert not wrong, f"only bool settings may be agent-facing: {wrong}"
+    assert not wrong, f"only bool and int settings may be agent-facing: {wrong}"
 
 
 def test_version_lists_each_switch_off_by_default(
@@ -352,16 +398,16 @@ def test_version_reads_each_switch_from_its_env_name(
 ) -> None:
     client, _ = client_with_operator
     _set_all(monkeypatch, "false")
-    monkeypatch.setenv(name.upper(), "true")
+    monkeypatch.setenv(name.upper(), _on(name))
     get_settings.cache_clear()
 
     switches = client.get("/version").json()["agent_switches"]
 
-    assert switches[name.upper()] is True
+    assert switches[name.upper()] == (7 if name in INT_SETTINGS else True)
     assert [key for key, on in switches.items() if on] == [name.upper()]
 
 
-def test_version_answer_holds_only_switch_names_and_bools(
+def test_version_answer_holds_only_switch_names_and_numbers(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -375,7 +421,10 @@ def test_version_answer_holds_only_switch_names_and_bools(
 
     switches = response.json()["agent_switches"]
     assert set(switches) == {name.upper() for name in AGENT_FACING_SETTINGS}
-    assert all(value is True for value in switches.values())
+    assert all(
+        value == 7 if name.lower() in INT_SETTINGS else value is True
+        for name, value in switches.items()
+    )
     text = json.dumps(switches)
     for forbidden in (made_up_secret, "keycloak.test", "vault.test", "meho.test", "corpus.test"):
         assert forbidden not in response.text

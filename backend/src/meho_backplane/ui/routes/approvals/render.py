@@ -14,13 +14,16 @@ under the chassis ~600-line cap.
 from __future__ import annotations
 
 import uuid
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from fastapi.responses import HTMLResponse
 
+from meho_backplane.auth.caller_record import CALLER_KIND_KEY, caller_record_on
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
+from meho_backplane.operations._preview import stored_requester_record
 from meho_backplane.operations.approval_outcome import (
+    AWAITING_APPROVAL,
     ResumeOutcome,
     resume_outcome,
     resume_outcome_from_envelope,
@@ -42,14 +45,22 @@ from meho_backplane.operations.approval_queue import (
     pending_chain_positions,
     result_state_of_envelope,
 )
-from meho_backplane.operations.grant_approval import is_rights_change
+from meho_backplane.operations.grant_approval import is_rights_change, platform_admin_reason
+from meho_backplane.operations.people_behind import entries_of, people_behind_line
+from meho_backplane.operations.platform_admin_card import card_for_reader
 from meho_backplane.policy.routing import routing_enabled, who_can_approve
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME
 from meho_backplane.ui.references import subject_ref
 
+if TYPE_CHECKING:
+    from meho_backplane.auth.operator import Operator
+
 __all__ = [
     "RESULT_STATE_PILL",
     "STATUS_PILL_CLASS",
+    "WAITS_FOR_STEP_APPROVAL",
+    "caller_line",
+    "console_result_state",
     "parked_request_chain",
     "project_outcome",
     "project_request_to_view",
@@ -88,7 +99,24 @@ RESULT_STATE_PILL: Final[dict[str, tuple[str, str]]] = {
     "ended_no_result": ("no result: check it", "badge-warning"),
     # Another caller runs it, and it started too long ago with no result (#5110).
     "started_no_result": ("no result", "badge-warning"),
+    # A step of the run made a request of its own.
+    "waits_for_step_approval": ("a step asked for approval", "badge-info"),
 }
+
+#: The console's run state of an approved request whose run ended
+#: ``awaiting_approval``: a step made a request of its own. The stored
+#: state is ``failed``, but nothing failed, so the console says so.
+WAITS_FOR_STEP_APPROVAL: Final[str] = "waits_for_step_approval"
+
+
+def console_result_state(result_state: str | None, outcome: dict[str, Any] | None) -> str | None:
+    """*result_state*, or :data:`WAITS_FOR_STEP_APPROVAL` when the run waits for a step.
+
+    *outcome* is the projected run summary (:func:`project_outcome`).
+    """
+    if result_state == "failed" and outcome and outcome["result_status"] == AWAITING_APPROVAL:
+        return WAITS_FOR_STEP_APPROVAL
+    return result_state
 
 
 #: What the console says for a run MEHO refused before it ran, by the error
@@ -133,6 +161,7 @@ def project_outcome(outcome: ResumeOutcome | None) -> dict[str, Any] | None:
     if outcome is None:
         return None
     audit_id = str(outcome.audit_id) if outcome.audit_id else None
+    waiting_id = str(outcome.waiting_request_id) if outcome.waiting_request_id else None
     return {
         "resumed_at": outcome.resumed_at,
         "result_status": outcome.result_status,
@@ -143,6 +172,8 @@ def project_outcome(outcome: ResumeOutcome | None) -> dict[str, Any] | None:
         "execution_outcome": outcome.execution_outcome,
         "exit_code": outcome.exit_code,
         "refused_message": RESUME_REFUSAL_MESSAGES.get(outcome.error_code or ""),
+        "waiting_request_id": waiting_id,
+        "waiting_request_href": f"/ui/approvals/{waiting_id}" if waiting_id else None,
     }
 
 
@@ -154,12 +185,16 @@ def project_run_envelope(
     *envelope* is the run's result in its JSON form: the stored result of
     the background run the console started (#5110).
     """
-    outcome = resume_outcome_from_envelope(
-        with_approval_guidance(envelope, parked_op_id=parked_op_id, parked_op_class=parked_op_class)
+    outcome = project_outcome(
+        resume_outcome_from_envelope(
+            with_approval_guidance(
+                envelope, parked_op_id=parked_op_id, parked_op_class=parked_op_class
+            )
+        )
     )
     return {
-        "result_state": result_state_of_envelope(envelope).value,
-        "outcome": project_outcome(outcome),
+        "result_state": console_result_state(result_state_of_envelope(envelope).value, outcome),
+        "outcome": outcome,
     }
 
 
@@ -168,6 +203,8 @@ def project_request_to_view(
     delegation: Delegation | None = None,
     chain: ChainPosition | None = None,
     target_name: str | None = None,
+    *,
+    reader: Operator | None = None,
 ) -> dict[str, Any]:
     """Project an :class:`ApprovalRequest` ORM row into a template dict.
 
@@ -180,14 +217,11 @@ def project_request_to_view(
     strings here so the templates never touch the ORM row (which carries
     lazy-load + secret-bearing fields).
 
-    The ``requester`` / ``reviewer`` keys carry the display-name resolution
-    (#3300): a :class:`~meho_backplane.ui.references.SubjectRef` pairing the
-    ``sub`` with the name captured on the row at write time, so the
-    ``_subject`` macro renders the human name **alongside** the GUID
-    (fail-open to the GUID when no name was recorded). ``reviewer`` is
-    ``None`` for an undecided request. The raw ``principal_sub`` /
-    ``reviewed_by`` keys stay projected so the ``sub`` remains directly
-    reachable and pre-existing consumers are unaffected.
+    ``requester`` / ``reviewer`` are :class:`~meho_backplane.ui.references.SubjectRef`
+    values: the name **alongside** the ``sub``, or the ``sub``
+    alone. ``reviewer`` is ``None`` for an undecided request.
+    ``people_behind`` / ``people_behind_line``: see
+    :func:`_project_people_behind`.
 
     The internal ``params`` / ``params_hash`` columns are **never**
     projected: they are the swap-defence + re-dispatch input the approvals
@@ -206,12 +240,9 @@ def project_request_to_view(
     values of the answer. Approving runs nothing: the operation runs once,
     when the requester gets the values.
 
-    ``withdrawn_at`` / ``withdraw_reason`` (#4987) say when and why the
-    sender withdrew the request; both are ``None`` on any other row.
-
-    ``result_state`` and ``outcome`` (#3543) say whether an approved request
-    ran and how it ended. Both are ``None`` for a request that is not
-    approved; ``outcome`` is also ``None`` before the run starts.
+    ``withdrawn_at`` / ``withdraw_reason``: when and why the sender
+    withdrew the request. ``result_state`` and ``outcome``: whether
+    an approved request ran and how it ended (``None`` before that).
 
     ``chain`` (#3596) is ``{"work_ref", "step", "total"}`` when the request
     is step ``step`` of ``total`` pending requests under one change ticket,
@@ -224,7 +255,7 @@ def project_request_to_view(
     request that is not expired.
 
     ``policy_rule`` and ``policy_version`` (#6044): see
-    :func:`_project_policy_rule`.
+    :func:`_project_policy_rule`. The approver keys: :func:`_project_rights`.
 
     ``who_can_approve`` names the login groups that may approve the
     request, when approver routing stored them
@@ -233,9 +264,12 @@ def project_request_to_view(
     ``target_id``, ``target_name`` and ``run_started_at`` (#5026): see
     :func:`_project_target_and_run_start`. ``outcome_unknown`` and
     ``outcome_check`` (#5026): see :func:`_project_outcome_check`.
+
+    ``proposed_effect``: the card as *reader* reads it (:func:`card_for_reader`,
+    without the platform admin parts when *reader* is ``None``).
+
+    ``caller_line`` names the kind of caller who asked (:func:`caller_line`).
     """
-    result_state = approval_result_state(row)
-    expired_reason = approval_expired_reason(row)
     return {
         "id": str(row.id),
         "op_id": row.op_id,
@@ -243,29 +277,90 @@ def project_request_to_view(
         "principal_sub": row.principal_sub,
         "principal_act": row.principal_act,
         "requester": subject_ref(row.principal_sub, row.principal_name, row.principal_kind),
+        **_project_people_behind(row),
         "reviewer": subject_ref(row.reviewed_by, row.reviewed_by_name),
-        "proposed_effect": row.proposed_effect,
+        "proposed_effect": card_for_reader(
+            row.op_id, row.proposed_effect, reader=reader, whole=True
+        ),
         "reveal_secret": bool(row.reveal_secret),
-        "rights_change": is_rights_change(row),
-        "who_can_approve": who_can_approve(row.approver_roles) if routing_enabled() else None,
         "status": row.status,
         "reviewed_by": row.reviewed_by,
         "work_ref": row.work_ref,
-        "created_at": row.created_at.isoformat() if row.created_at else None,
-        "decided_at": row.decided_at.isoformat() if row.decided_at else None,
-        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
-        "withdrawn_at": row.withdrawn_at.isoformat() if row.withdrawn_at else None,
+        **_project_times(row),
         "withdraw_reason": row.withdraw_reason,
         "delegation": delegation.to_payload() if delegation is not None else None,
-        "result_state": result_state.value if result_state is not None else None,
-        "outcome": project_outcome(resume_outcome(row)),
+        **_project_run(row),
         "chain": _project_chain(chain),
-        "expired_reason": expired_reason.value if expired_reason else None,
-        "expired_message": EXPIRED_REASON_MESSAGES[expired_reason] if expired_reason else None,
-        "release_id": row.release_id,
+        **_project_expiry(row),
+        **_project_rights(row),
         **_project_policy_rule(row),
         **_project_target_and_run_start(row, target_name),
         **_project_outcome_check(row),
+        "caller_line": caller_line(row, reader),
+    }
+
+
+def caller_line(row: ApprovalRequest, reader: Operator | None) -> str | None:
+    """The line that names the kind of caller who asked, or ``None``.
+
+    Read from ``proposed_effect["caller_kind"]``, stored when the call
+    started to wait with ``CUSTOM_POLICY`` on. ``None`` with the switch off
+    and for a request with no kind. "Your personal agent asked" only for
+    the person behind it (*reader*); another reader sees that person named.
+    """
+    if not caller_record_on():
+        return None
+    kind = (row.proposed_effect or {}).get(CALLER_KIND_KEY)
+    if kind == "personal_agent" and reader is not None and reader.sub == row.principal_sub:
+        return "Your personal agent asked."
+    who = row.principal_name or row.principal_sub
+    lines = {
+        "personal_agent": f"The personal agent of {who} asked.",
+        "service_agent": f"The service agent {_service_agent_name(row)} asked.",
+        "person": f"{who} asked in the web console.",
+        "runner": f"The runner {row.principal_sub} asked.",
+        "system": "MEHO itself asked.",
+    }
+    return lines.get(kind) if isinstance(kind, str) else None
+
+
+def _service_agent_name(row: ApprovalRequest) -> str:
+    """The agent of a ``service_agent`` request: ``agent:<name>`` when known.
+
+    The acting agent of a delegated call, else the client id of the stored
+    requester record (a direct agent token's ``sub`` is an account id),
+    else the stored name of the login, else the login.
+    """
+    if row.principal_act:
+        return row.principal_act
+    record = stored_requester_record(row.proposed_effect)
+    client_id = record.get("client_id") if isinstance(record, dict) else None
+    if isinstance(client_id, str) and client_id:
+        return client_id
+    return row.principal_name or row.principal_sub
+
+
+def _project_expiry(row: ApprovalRequest) -> dict[str, Any]:
+    """Why an ``expired`` request expired, and the release it was made under."""
+    expired_reason = approval_expired_reason(row)
+    return {
+        "expired_reason": expired_reason.value if expired_reason else None,
+        "expired_message": EXPIRED_REASON_MESSAGES[expired_reason] if expired_reason else None,
+        "release_id": row.release_id,
+    }
+
+
+def _project_rights(row: ApprovalRequest) -> dict[str, Any]:
+    """Who may approve: a change of rights, why only a platform admin may, the routed groups.
+
+    ``platform_admin_reason`` is ``None`` unless the request is a change in
+    MEHO's own login realm that can give platform admin rights
+    (:func:`~meho_backplane.operations.grant_approval.platform_admin_reason`).
+    """
+    return {
+        "rights_change": is_rights_change(row),
+        "platform_admin_reason": platform_admin_reason(row),
+        "who_can_approve": who_can_approve(row.approver_roles) if routing_enabled() else None,
     }
 
 
@@ -335,6 +430,41 @@ def _project_outcome_check(row: ApprovalRequest) -> dict[str, Any]:
             else None
         ),
     }
+
+
+def _project_times(row: ApprovalRequest) -> dict[str, str | None]:
+    """The four times of *row* as ISO strings, ``None`` when unset."""
+    times = {
+        "created_at": row.created_at,
+        "decided_at": row.decided_at,
+        "expires_at": row.expires_at,
+        "withdrawn_at": row.withdrawn_at,
+    }
+    return {key: value.isoformat() if value else None for key, value in times.items()}
+
+
+def _project_run(row: ApprovalRequest) -> dict[str, Any]:
+    """``result_state`` (the console's, see :func:`console_result_state`) and ``outcome``."""
+    result_state = approval_result_state(row)
+    outcome = project_outcome(resume_outcome(row))
+    state = result_state.value if result_state is not None else None
+    return {"result_state": console_result_state(state, outcome), "outcome": outcome}
+
+
+def _project_people_behind(row: ApprovalRequest) -> dict[str, Any]:
+    """The people behind the machine login that asked.
+
+    ``people_behind`` is the list for the request modal, and
+    ``people_behind_line`` the line for the request card. Both are ``None``
+    for a person's request. An empty list when MEHO knows nobody behind the
+    login: the modal and the card then say "not known".
+    """
+    line = people_behind_line(row.principal_kind, row.people_behind)
+    people = [
+        {"why_text": entry.why_text, "person": subject_ref(entry.sub, entry.name)}
+        for entry in entries_of(row.people_behind)
+    ]
+    return {"people_behind": people if line is not None else None, "people_behind_line": line}
 
 
 def _project_chain(chain: ChainPosition | None) -> dict[str, Any] | None:

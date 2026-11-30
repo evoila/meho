@@ -392,7 +392,7 @@
         },
         "keycloakCliClientId": {
           "type": "string",
-          "description": "Public OAuth client_id surfaced to `meho login` via `GET /api/v1/auth-config` as `cli_client_id`. The CLI maps this field (NOT `keycloakAudience`) to the device-code `client_id`. Must be a Keycloak public client (no client secret) with the device-grant flow enabled and an audience mapper that injects `keycloakAudience` into the issued access token. Default `\"\"` keeps backwards compatibility with v0.3.1 — the backplane endpoint still returns the field but the CLI surfaces an actionable public-client error rather than silently misusing `keycloakAudience` (which is the confidential resource-server id and is rejected by Keycloak's device-grant endpoint with `401 unauthorized_client`). G0.9.1-T9, RDC dogfood Signal #16, 2026-05-21. See `deploy/values-examples/README.md` for the realm-side recipe."
+          "description": "Public OAuth client_id surfaced to `meho login` via `GET /api/v1/auth-config` as `cli_client_id`. The CLI maps this field (NOT `keycloakAudience`) to the device-code `client_id`. Must be a Keycloak public client (no client secret) with the device-grant flow enabled and an audience mapper that injects `keycloakAudience` into the issued access token. Default `\"\"` keeps backwards compatibility with v0.3.1 — the backplane endpoint still returns the field but the CLI surfaces an actionable public-client error rather than silently misusing `keycloakAudience` (which is the confidential resource-server id and is rejected by Keycloak's device-grant endpoint with `401 unauthorized_client`). See `deploy/values-examples/README.md` for the realm-side recipe."
         },
         "keycloakCliApproveClientId": {
           "type": "string",
@@ -425,7 +425,7 @@
         "retrievalEmbeddingModel": {
           "type": "string",
           "minLength": 1,
-          "description": "fastembed-supported model identifier (G0.4-T2 #259). Default `BAAI/bge-small-en-v1.5` (384-dim, English). Swapping to a model with different output dimensionality requires a re-embed-everything migration because `documents.embedding` is hard-pinned to `vector(384)` by migration 0003."
+          "description": "fastembed-supported model identifier (G0.4-T2 #259). Default `BAAI/bge-small-en-v1.5` (384-dim, English). The vector columns are `vector(384)`, so only a model with 384 dimensions fits. Every model change needs `python -m meho_backplane.retrieval.reembed` (see `docs/codebase/retrieval.md`, \"How to change the embedding model\")."
         },
         "retrievalModelCacheDir": {
           "type": "string",
@@ -452,7 +452,7 @@
         "forwardedAllowIps": {
           "type": "string",
           "minLength": 1,
-          "description": "Comma-separated IPs / CIDRs uvicorn trusts as upstream proxies for `X-Forwarded-Proto` / `X-Forwarded-For` parsing (rendered into the `FORWARDED_ALLOW_IPS` env var; uvicorn reads it natively). Fixes the HTTPS→HTTP redirect downgrade behind a TLS-terminating Ingress (Issue #730, Signal #3, RDC dogfood 2026-05-20). Default `127.0.0.1` matches uvicorn's secure default and fails-closed in-cluster (the Ingress controller's pod IP is never the loopback). Operators MUST override for production with the Ingress controller's pod CIDR (e.g. `10.42.0.0/16` for the RKE2 default). `*` disables the allow-list and is acceptable only for ephemeral CI / single-tenant labs where every connecting peer is the cluster's own proxy. See `docs/cross-repo/reverse-proxy-contract.md`."
+          "description": "Comma-separated IPs / CIDRs uvicorn trusts as upstream proxies for `X-Forwarded-Proto` / `X-Forwarded-For` parsing (rendered into the `FORWARDED_ALLOW_IPS` env var; uvicorn reads it natively). It keeps the `https://` scheme of a TLS-terminating Ingress in the backplane's redirects. Default `127.0.0.1` matches uvicorn's secure default and fails-closed in-cluster (the Ingress controller's pod IP is never the loopback). Operators MUST override it with the ingress controller's own address (a `/32`, or the tightest slice you have subnetted the controller onto). Never use the whole pod network, and never `*`: any workload that can reach the backplane could then forge the client address. See `docs/cross-repo/reverse-proxy-contract.md`."
         },
         "targetSsrfAllowlist": {
           "type": "string",
@@ -470,7 +470,7 @@
         "approvalAllowSelfApproval": {
           "type": "string",
           "enum": ["true", "false"],
-          "description": "Self-approval audited break-glass switch (#1401, #2669), rendered unconditionally into the `APPROVAL_ALLOW_SELF_APPROVAL` env var (`parse_bool_env` in `backend/src/meho_backplane/settings.py` reads it). Constrained to `\"true\"` / `\"false\"` so a typo fails at install rather than being silently coerced. Default `\"false\"` (fail-closed) enforces the four-eyes rule: the operator who requested a parked `requires_approval` write may not approve their own request (requester != approver). Set `\"true\"` ONLY for a genuine, audited emergency — it lifts the guard posture-wide and re-opens the single-account request+grant hole for every op, so it is NOT the single-operator answer (that is an agent-requester: park the write under a scheduled agent run whose distinct subject clears the gate with no flag). Deliberately absent from `config.required` — the safe default carries every install. Even under break-glass a self-approval is forensically visible: a decision audit row (requester == approver), a WARNING `approval_self_approval_break_glass` log, and `GET /ready` → `features.approval_queue.effective_posture: single_operator_break_glass`. See the operator guide (docs-site \"Do real work → Approvals and break-glass\") and `docs/codebase/approvals.md`."
+          "description": "Self-approval audited break-glass switch, rendered unconditionally into the `APPROVAL_ALLOW_SELF_APPROVAL` env var (`parse_bool_env` in `backend/src/meho_backplane/settings.py` reads it). Constrained to `\"true\"` / `\"false\"` so a typo fails at install rather than being silently coerced. Default `\"false\"` (fail-closed) enforces the four-eyes rule: the operator who requested a parked `requires_approval` write may not approve their own request (requester != approver). Set `\"true\"` ONLY for a genuine, audited emergency — it lifts the guard posture-wide and re-opens the single-account request+grant hole for every op, so it is NOT the single-operator answer (that is the MEHO-Admins group: its members approve their own changes on purpose in the web interface). Deliberately absent from `config.required` — the safe default carries every install. Even under break-glass a self-approval is forensically visible: a decision audit row (requester == approver), a WARNING `approval_self_approval_break_glass` log, and `GET /ready` → `features.approval_queue.effective_posture: single_operator_break_glass`. See the operator guide (docs-site \"Do real work → Approvals and break-glass\") and `docs/codebase/approvals.md`."
         },
         "approvalAllowDelegatedDecision": {
           "type": "string",
@@ -521,10 +521,39 @@
           "enum": ["true", "false"],
           "description": "Check a new knowledge entry for similar entries first; when some exist, nothing is written and the writer gets the list. Rendered into `KB_SIMILAR_CHECK`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/kb.md`."
         },
+        "kbSearchWordHint": {
+          "type": "string",
+          "enum": ["true", "false"],
+          "description": "`search_knowledge` tells the agent to search with a few key words, and its answer has `word_match` (`some` or `none`). Rendered into `KB_SEARCH_WORD_HINT`. Default `\"false\"`: off until a measurement shows it helps. See `docs/codebase/kb.md`."
+        },
+        "kbWikiFilteredSearch": {
+          "type": "string",
+          "enum": ["true", "false"],
+          "description": "A product or version filter on `search_knowledge` can still search the wiki. Rendered into `KB_WIKI_FILTERED_SEARCH`. Default `\"false\"`: off until a measurement shows it helps. See `docs/codebase/kb.md`."
+        },
+        "kbWikiInterleave": {
+          "type": "string",
+          "enum": ["true", "false"],
+          "description": "`search_knowledge` mixes wiki hits into the knowledge hits in turns. Rendered into `KB_WIKI_INTERLEAVE`. Default `\"false\"`: off until a measurement shows it helps. See `docs/codebase/kb.md`."
+        },
+        "fileRefParams": {
+          "type": "string",
+          "enum": ["true", "false"],
+          "description": "Show the operation parameters that wait behind this switch, and accept them. Rendered into `FILE_REF_PARAMS`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/mcp.md`."
+        },
         "mcpShortToolTexts": {
           "type": "string",
           "enum": ["true", "false"],
-          "description": "Send a short text for the biggest tools on the default MCP tool list. The inputs they accept stay the same. Rendered into `MCP_SHORT_TOOL_TEXTS`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/mcp.md`."
+          "description": "Send a short text for the biggest tools on the default MCP tool list, and no output schemas. The inputs they accept stay the same. Rendered into `MCP_SHORT_TOOL_TEXTS`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/mcp.md`."
+        },
+        "mcpProfileConnectorLists": {
+          "type": "string",
+          "enum": ["true", "false"],
+          "description": "The profiles of `mcpConnectorProfiles` count: a session at `/mcp?profile=<name>` may use only the connectors of that profile. Rendered into `MCP_PROFILE_CONNECTOR_LISTS`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/mcp.md`."
+        },
+        "mcpConnectorProfiles": {
+          "type": "string",
+          "description": "Extra MCP tool profiles as one JSON object, each with a base tool list and a connector list. Rendered into `MCP_CONNECTOR_PROFILES`. Empty means none; a bad value stops the start. Read only when `mcpProfileConnectorLists` is `\"true\"`. See `docs/codebase/mcp.md`."
         },
         "mcpClientPerToolKind": {
           "type": "string",
@@ -538,17 +567,22 @@
             "classification": {
               "type": "string",
               "enum": ["true", "false"],
-              "description": "Let each connector, operation group and operation carry a category, labels and an \"always wait\" mark. Rendered into `POLICY_CLASSIFICATION`. Default `\"false\"`: MEHO reads none of it. See `docs/codebase/policy-classification.md`."
+              "description": "Let each connector, operation group and operation carry a category, labels and an \"always wait\" mark. Rendered into `POLICY_CLASSIFICATION`. While `CUSTOM_POLICY` and `POLICY_CLASSIFICATION` are `\"false\"` (the default), MEHO reads none of it. See `docs/codebase/policy-classification.md`."
             },
             "engineShadow": {
               "type": "string",
               "enum": ["true", "false"],
-              "description": "Run the policy evaluator next to today's checks, log every difference, and write the rule it matched on audit rows and approval requests. A preview shows the rule and who may approve. It decides nothing. Rendered into `POLICY_ENGINE_SHADOW`. Default `\"false\"`: the evaluator does not run. See `docs/codebase/policy-evaluator.md`."
+              "description": "Run the policy evaluator next to today's checks, log every difference, and write the rule it matched on audit rows and approval requests. A preview shows the rule and who may approve. It decides nothing. Rendered into `POLICY_ENGINE_SHADOW`. While `CUSTOM_POLICY` and `POLICY_ENGINE_SHADOW` are `\"false\"` (the default), the evaluator does not run. See `docs/codebase/policy-evaluator.md`."
             },
             "approverRouting": {
               "type": "string",
               "enum": ["true", "false"],
-              "description": "A waiting request stores the login group kinds that may approve it, from the policy file's routing section, and MEHO checks them at the click. The bindings of the tenant's policy file give login groups, matched by full path or group attribute, a group kind and categories. Rendered into `POLICY_APPROVER_ROUTING`. Default `\"false\"`: MEHO reads no binding and today's rule decides who may approve. See `docs/codebase/approvals.md` and `docs/codebase/policy-bindings.md`."
+              "description": "A waiting request stores the login group kinds that may approve it, from the policy file's routing section, and MEHO checks them at the click. The bindings of the tenant's policy file give login groups, matched by full path or group attribute, a group kind and categories. Rendered into `POLICY_APPROVER_ROUTING`. While `CUSTOM_POLICY` and `POLICY_APPROVER_ROUTING` are `\"false\"` (the default), MEHO reads no binding and today's rule decides who may approve. See `docs/codebase/approvals.md` and `docs/codebase/policy-bindings.md`."
+            },
+            "customPolicy": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "The one switch of the custom policy model. When `\"true\"`, the three switches `classification`, `engineShadow` and `approverRouting` count as on; each of them still works alone. Rendered into `CUSTOM_POLICY`. Default `\"false\"`: the three parts follow their own switches. See `docs/codebase/policy.md`."
             }
           }
         },
@@ -1088,8 +1122,8 @@
         "enabled": { "type": "boolean" },
         "hostname": { "type": "string", "description": "MEHO's public DNS name, equal to `ingress.host`. Keycloak's public address is `https://<hostname>/auth`. Required when enabled." },
         "firstTenantId": { "type": "string", "description": "The first tenant's id (a UUID). Every realm group carries it as `tenant_id`. Required when enabled." },
-        "tenantName": { "type": "string", "description": "The first tenant's short name. The five role groups carry it in `meho_tenant`." },
-        "tenants": { "type": "array", "description": "More tenants, as `{name, id}`. The bootstrap Job makes the five groups `MEHO-<name>-<Role>` for each one." },
+        "tenantName": { "type": "string", "description": "The first tenant's short name. The three role groups carry it in `meho_tenant`." },
+        "tenants": { "type": "array", "description": "More tenants, as `{name, id}`. The bootstrap Job makes the three groups `MEHO-<name>-<Role>` for each one." },
         "ingress": { "type": "object", "description": "`exposeAdmin`: also route the admin console on the MEHO host." },
         "image": { "type": "object" },
         "waitForDatabase": { "type": "object" },
@@ -1113,10 +1147,10 @@
         "firstLogin": {
           "type": "object",
           "additionalProperties": false,
-          "description": "The users the bootstrap Job makes at the first start (docs/codebase/core-bootstrap.md): two people, with temporary passwords in <release>-core-first-login, and the console admin (a user of realm master), with its temporary password in <release>-core-console-admin.",
+          "description": "The users the bootstrap Job makes at the first start (docs/codebase/core-bootstrap.md): one Admin login, with a temporary password in <release>-core-first-login, and the console admin (a user of realm master), with its temporary password in <release>-core-console-admin.",
           "properties": {
-            "adminUsername": { "type": "string", "minLength": 1, "not": { "pattern": "^\\s*[Ss][Ee][Rr][Vv][Ii][Cc][Ee]-[Aa][Cc][Cc][Oo][Uu][Nn][Tt]-" }, "description": "User name of the first admin (MEHO-Admins, with platform_admin)." },
-            "approverUsername": { "type": "string", "minLength": 1, "not": { "pattern": "^\\s*[Ss][Ee][Rr][Vv][Ii][Cc][Ee]-[Aa][Cc][Cc][Oo][Uu][Nn][Tt]-" }, "description": "User name of the second person, who can approve (MEHO-SA-Operators)." },
+            "adminUsername": { "type": "string", "minLength": 1, "not": { "pattern": "^\\s*[Ss][Ee][Rr][Vv][Ii][Cc][Ee]-[Aa][Cc][Cc][Oo][Uu][Nn][Tt]-" }, "description": "User name of the one Admin login (MEHO-Admins and MEHO-Platform-Admins, with platform_admin)." },
+            "approverUsername": { "type": "string", "minLength": 1, "not": { "pattern": "^\\s*[Ss][Ee][Rr][Vv][Ii][Cc][Ee]-[Aa][Cc][Cc][Oo][Uu][Nn][Tt]-" }, "description": "Not used. The install makes one Admin login. An old values file that sets this key still installs; the key is ignored." },
             "consoleAdminUsername": { "type": "string", "minLength": 1, "not": { "pattern": "^\\s*[Ss][Ee][Rr][Vv][Ii][Cc][Ee]-[Aa][Cc][Cc][Oo][Uu][Nn][Tt]-" }, "description": "User name of the console admin: a user of realm master with every role of the master client meho-realm except impersonation, so it administers realm meho in the Keycloak admin console. Its temporary password is in <release>-core-console-admin; it sets up an authenticator code at the first login." }
           }
         },
@@ -1734,6 +1768,26 @@
           "minLength": 1,
           "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
           "description": "Namespace label value selecting the ingress controller. Must match RFC 1123 label syntax."
+        },
+        "ingressControllerEgress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "podLabels": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Labels of the ingress controller Pods in ingressControllerNamespace. Empty: no rule."
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535,
+              "description": "The Pod port of the HTTPS entry point of the ingress controller (Traefik: 8443)."
+            }
+          },
+          "description": "An egress rule to the ingress controller Pods, so the backplane can reach its own console address (the first-start certificate check). Rendered only when podLabels is not empty."
         },
         "postgresCIDR": {
           "type": "string",

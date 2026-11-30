@@ -35,9 +35,12 @@ authenticates, and maturity.
 - `config.credentialBackend: vault` (the default — omitting it selects
   Vault).
 - A reachable Vault with a **KV v2** mount and a **JWT auth role**
-  (conventionally named `meho-mcp`) bound to your Keycloak issuer and
-  audience, so MEHO can exchange a caller's Keycloak token for a Vault
-  token. The role + policy provisioning walk-through is
+  (conventionally named `meho-mcp`) bound to your Keycloak issuer,
+  audience and MEHO's addresses (`token_bound_cidrs`), so MEHO can
+  exchange a caller's Keycloak token for a Vault token. Only MEHO needs
+  to reach the Vault login path. The policy is the per-tenant policy:
+  each tenant reads only `secret/tenants/<tenant id>/`. The role + policy
+  provisioning walk-through is
   [`docs/cross-repo/vault-provisioning.md`](https://github.com/evoila/meho/blob/main/docs/cross-repo/vault-provisioning.md).
 - The `vault.address`, `vault.role`, `vault.paths.kv` values (plus the
   mirrored `config.vaultAddr`) — shown on
@@ -57,9 +60,12 @@ has the path shapes.
     The per-tenant prefix is the setting `VAULT_KV_TENANT_SCOPE_PREFIX`,
     which **defaults to `secret/tenants/{tenant_id}/`** — the cross-tenant
     credential guard is on out of the box, and this is the secure baseline.
-    Emptying it (`VAULT_KV_TENANT_SCOPE_PREFIX=""`) turns the guard off:
+    Emptying it (`VAULT_KV_TENANT_SCOPE_PREFIX=""`) turns the guard off
+    for each tenant without an entry in `VAULT_OIDC_ROLE_BY_TENANT`:
     schemeless references then resolve unscoped and the Vault
-    target-registration guard becomes a no-op. That is a **documented
+    target-registration guard becomes a no-op for that tenant. A tenant
+    with an entry (its own Vault login role) always keeps the guard, with
+    the folder `secret/tenants/<tenant-uuid>/`. Emptying it is a **documented
     downgrade**, valid only mid-migration (while a tenant's secrets are
     being relocated under the prefix) or on a genuinely single-tenant
     install. Never empty it on a multi-tenant deployment. It is a backend
@@ -165,20 +171,18 @@ Realm-side, create the confidential client with the
 other service principals
 ([`docs/cross-repo/keycloak-agent-client.md`](https://github.com/evoila/meho/blob/main/docs/cross-repo/keycloak-agent-client.md)).
 
-!!! warning "On Vault, the check-runner is a privilege decision — not a no-op"
+!!! warning "On Vault, give the check-runner a role of its own"
 
-    The conventionally-provisioned `meho-mcp` Vault role accepts *any*
-    principal carrying the backplane audience, and its policy reads
-    the whole MEHO secret tree. Enable the check-runner against that
-    role unchanged, and **every scheduled evaluation can read any
-    target credential** — the "background work cannot read
-    operator-context secrets" carve-out is gone. That may be exactly
-    what you want (it is what makes credentialed sensors work on
-    Vault), but decide it consciously: give the runner its own,
-    narrower Vault role, or bind the existing role to operator-only
-    claims. Both recipes, with verification commands, are in
+    The conventionally-provisioned `meho-mcp` Vault role accepts a
+    principal that carries the backplane audience, from MEHO's
+    addresses. The check-runner carries that audience too. On Vault the
+    check-runner does not start unless `VAULT_CHECK_RUNNER_ROLE` names a
+    narrower Vault role of its own, other than `VAULT_OIDC_ROLE`. Without
+    one it logs `sensor_runner_refused` and evaluates no Sensor. Binding
+    the existing role to operator-only claims is an extra step; the runner
+    still needs its own role. The recipe, with verification commands, is in
     [`docs/cross-repo/vault-provisioning.md` § Bounding the check-runner principal](https://github.com/evoila/meho/blob/main/docs/cross-repo/vault-provisioning.md).
-    The chart prints this same warning at install time when
+    The chart prints a note about this at install time when
     `checkRunner.enabled: true` meets the Vault backend.
 
 ## Can I switch later?

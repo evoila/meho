@@ -22,9 +22,9 @@ What is proven:
   that matches two is an error too;
 * a vendor error is an error, not a success;
 * the approval gate holds, and the audit row names the scope and the mapper;
-* the op is a change of rights: the requester never approves it, the
-  approver is another admin, and no standing grant, run approval or agent
-  grant clears the wait;
+* the op is a change of rights: no approval with a token counts, the
+  approver is an admin in the web console, and no standing grant, run
+  approval or agent grant clears the wait;
 * the card shows the mapper as it is now (type, protocol, claim name, old
   values) next to the new values, and the approved run is refused when the
   mapper's content changed after approval;
@@ -47,6 +47,7 @@ from sqlalchemy import select
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.keycloak import KeycloakConnector
 from meho_backplane.connectors.keycloak.ops_write import WRITE_OPS
+from meho_backplane.connectors.keycloak.redaction import redact_preview_fields
 from meho_backplane.connectors.keycloak.session import (
     KeycloakAdminCredentials,
     KeycloakClientCredentials,
@@ -218,10 +219,12 @@ async def _run(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _mount_token(mock: respx.MockRouter) -> respx.Route:
-    """Mount the admin login and the scope read; return the scope read."""
+    """Mount the admin login, the scope read and the client list; return the scope read."""
     mock.post(f"/realms/{_ADMIN_REALM}/protocol/openid-connect/token").respond(
         200, json={"access_token": "kc-admin-token", "expires_in": 300}
     )
+    # No client of MEHO's own sign-in uses the scope.
+    mock.get(f"/admin/realms/{_REALM}/clients").respond(200, json=[])
     return mock.get(_SCOPE_PATH).respond(200, json={"id": _SCOPE_UUID, "name": _SCOPE_NAME})
 
 
@@ -517,7 +520,9 @@ async def test_change_waits_for_approval_then_runs_and_audit_names_both(
     kc: KeycloakConnector,
 ) -> None:
     requester = _operator("kc-mapper-requester")
-    approver = _operator("kc-mapper-approver", TenantRole.TENANT_ADMIN)
+    approver = _operator("kc-mapper-approver", TenantRole.TENANT_ADMIN).model_copy(
+        update={"platform_admin": True, "web_session": True}
+    )
     args = {
         "connector_id": _CONNECTOR_ID,
         "op_id": _OP,
@@ -581,7 +586,9 @@ async def _card(request_id: uuid.UUID) -> dict[str, Any]:
 
 
 async def _approve_and_resume(request_id: uuid.UUID) -> Any:
-    approver = _operator("kc-mapper-approver", TenantRole.TENANT_ADMIN)
+    approver = _operator("kc-mapper-approver", TenantRole.TENANT_ADMIN).model_copy(
+        update={"platform_admin": True, "web_session": True}
+    )
     async with get_sessionmaker()() as session:
         await approve_request(session, request_id, operator=approver, params=None)
         await session.commit()
@@ -679,25 +686,45 @@ async def test_card_shows_the_ids_and_the_stored_names(
     assert not put.called
 
 
+@pytest.fixture
+def _outside_login_realm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The managed realm is not one of MEHO's own login.
+
+    In the login realm MEHO reads the mapper by the names of the request
+    again right before the run, to check for the platform admin claim; a
+    mapper it cannot read refuses the run there. These tests check how the
+    handler itself binds the run to the card.
+    """
+
+    async def _not_login_realm(_ctx: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(
+        "meho_backplane.connectors.keycloak.ops_write_grant.is_login_realm", _not_login_realm
+    )
+
+
+@pytest.mark.usefixtures("_outside_login_realm")
 async def test_approved_run_acts_on_the_mapper_id_on_the_card(kc: KeycloakConnector) -> None:
     with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
         put = _mount_all(mock)
         call = await _park(
             {"scope_name": _SCOPE_NAME, "mapper_name": _MAPPER_NAME, "representation": _CHANGE}
         )
-        # While the request waits, the lookups would find other objects.
-        scopes = mock.get(f"/admin/realms/{_REALM}/client-scopes").respond(200, json=[])
-        mappers = mock.get(_MAPPERS_PATH).respond(200, json=[])
+        # While the request waits, the lookups would find other objects. The
+        # check before the run builds the card again (it looks the names up);
+        # the run itself acts on the ids on the card.
+        mock.get(f"/admin/realms/{_REALM}/client-scopes").respond(200, json=[])
+        mock.get(_MAPPERS_PATH).respond(200, json=[])
         mock.reset()  # count only the calls of the approved run
         resumed = await _approve_and_resume(uuid.UUID(call["extras"]["approval_request_id"]))
     assert resumed.status == "ok", resumed
-    assert not scopes.called
-    assert not mappers.called
     assert put.call_count == 1
     assert put.calls.last.request.url.path == _MAPPER_PATH
     assert resumed.result["mapper_name"] == _MAPPER_NAME
 
 
+@pytest.mark.usefixtures("_outside_login_realm")
 @pytest.mark.parametrize("renamed", ["scope", "mapper"])
 async def test_approved_run_is_refused_when_a_name_changed_after_approval(
     kc: KeycloakConnector, renamed: str
@@ -717,6 +744,7 @@ async def test_approved_run_is_refused_when_a_name_changed_after_approval(
     assert not put.called
 
 
+@pytest.mark.usefixtures("_outside_login_realm")
 async def test_approved_run_is_refused_when_the_card_has_no_ids(kc: KeycloakConnector) -> None:
     with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
         put = _mount_all(mock)
@@ -776,7 +804,7 @@ def test_op_is_a_change_of_rights_approved_call_by_call() -> None:
     ],
     ids=["tenant-admin", "sa-operator"],
 )
-async def test_the_requester_cannot_approve_their_own_request(
+async def test_the_requester_cannot_approve_their_own_request_with_a_token(
     kc: KeycloakConnector, requester: Operator, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("APPROVAL_ALLOW_SELF_APPROVAL", "true")
@@ -960,3 +988,88 @@ async def test_approved_run_is_refused_when_the_mapper_changed_after_approval(
     assert "the mapper changed after the approval" in dumped
     assert "A new request is needed" in dumped
     assert not put.called
+
+
+# ---------------------------------------------------------------------------
+# A secret in the mapper config on the card: new value and old value
+# ---------------------------------------------------------------------------
+
+_SECRET_CASES = {
+    "token_1_text": ("token_1", "sample-new-9e4f71", "sample-old-2b6d03"),
+    "bindCredential_text": ("bindCredential", "sample-new-c7a512", "sample-old-48e0bd"),
+}
+
+
+def _stored_row_text(row: ApprovalRequest) -> str:
+    """Every column of the stored row, as one text."""
+    return "\n".join(
+        f"{c.name}={getattr(row, c.name)!r}" for c in ApprovalRequest.__table__.columns
+    )
+
+
+async def _park_config_change(
+    key: str, new: Any, old: Any
+) -> tuple[dict[str, Any], ApprovalRequest]:
+    stored = _mapper()
+    stored["config"] = {**stored["config"], key: old}
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        _mount_token(mock)
+        mock.get(f"/admin/realms/{_REALM}/client-scopes").respond(200, json=_scope_rows())
+        mock.get(_MAPPERS_PATH).respond(200, json=[stored])
+        mock.get(_MAPPER_PATH).respond(200, json=stored)
+        put = mock.put(url__regex=r".*/protocol-mappers/.*").respond(204)
+        call = await _park(
+            {
+                "scope_name": _SCOPE_NAME,
+                "mapper_name": _MAPPER_NAME,
+                "representation": {"config": {key: new}},
+            }
+        )
+    assert call["status"] == "awaiting_approval", call
+    assert not put.called
+    request_id = uuid.UUID(call["extras"]["approval_request_id"])
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+    assert row is not None
+    return await _card(request_id), row
+
+
+@pytest.mark.parametrize(("key", "new", "old"), _SECRET_CASES.values(), ids=_SECRET_CASES.keys())
+async def test_card_hides_a_secret_in_the_mapper_config(
+    kc: KeycloakConnector, key: str, new: Any, old: Any
+) -> None:
+    card, row = await _park_config_change(key, new, old)
+
+    assert card["current_available"] is True
+    assert card["representation"]["config"][key] == "***REDACTED***"
+    assert card["current"]["before"]["config"][key] == "***REDACTED***"
+    text = _stored_row_text(row)
+    assert str(new) not in text
+    assert str(old) not in text
+
+
+async def test_a_number_in_the_mapper_config_never_waits(kc: KeycloakConnector) -> None:
+    """The params schema takes only text in ``config``; the card rule hides a number too."""
+    params = {
+        "scope_name": _SCOPE_NAME,
+        "mapper_name": _MAPPER_NAME,
+        "representation": {"config": {"token_1": 86753094711}},
+    }
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        put = _mount_all(mock)
+        call = await _park(params)
+
+    assert call["status"] == "error", call
+    assert "invalid_params" in call["error"]
+    assert await _stored_requests() == []
+    assert not put.called
+    assert redact_preview_fields(params["representation"]) == {
+        "config": {"token_1": "***REDACTED***"}
+    }
+
+
+async def test_card_shows_a_plain_mapper_setting(kc: KeycloakConnector) -> None:
+    card, _row = await _park_config_change("claim.name", "groups", "capabilities")
+
+    assert card["representation"]["config"] == {"claim.name": "groups"}
+    assert card["current"]["before"]["config"] == {"claim.name": "capabilities"}

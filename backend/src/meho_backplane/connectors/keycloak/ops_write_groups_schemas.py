@@ -97,6 +97,7 @@ GROUP_WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "group", "keycloak"),
         safety_level="dangerous",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions={
             "when_to_use": WHEN_TO_USE_GROUP_WRITE,
             "parameter_hints": {
@@ -153,6 +154,8 @@ GROUP_WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "group", "keycloak"),
         safety_level="dangerous",
         requires_approval=True,
+        hard_to_undo="overwrites",
+        changes_rights=True,
         llm_instructions={
             "when_to_use": WHEN_TO_USE_GROUP_WRITE,
             "parameter_hints": {
@@ -209,13 +212,14 @@ GROUP_WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "group", "keycloak"),
         safety_level="dangerous",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions={
             "when_to_use": WHEN_TO_USE_GROUP_WRITE,
             "parameter_hints": {
                 "group_id": "Group UUID (from keycloak.group.list).",
                 "username": "Username; resolved to UUID when user_id is absent.",
             },
-            "output_shape": "``{user_id, group_id, added, unchanged}``.",
+            "output_shape": "``{user_id, username, group_id, added, unchanged}``.",
         },
     ),
     KeycloakOp(
@@ -264,13 +268,14 @@ GROUP_WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "group", "keycloak"),
         safety_level="dangerous",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions={
             "when_to_use": WHEN_TO_USE_GROUP_WRITE,
             "parameter_hints": {
                 "group_id": "Group UUID (from keycloak.group.list).",
                 "username": "Username; resolved to UUID when user_id is absent.",
             },
-            "output_shape": "``{user_id, group_id, removed, unchanged}``.",
+            "output_shape": "``{user_id, username, group_id, removed, unchanged}``.",
         },
     ),
 )

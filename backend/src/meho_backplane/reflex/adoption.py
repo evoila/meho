@@ -49,7 +49,9 @@ of ``agent_session_id`` on the row:
 * ``agent`` — rows **with** ``agent_session_id`` (MCP/agent-run
   traffic, where client-side reflex levers such as plugin hooks apply).
 * ``cli_rest`` — rows **without** ``agent_session_id`` (CLI/REST
-  traffic, which can only ever receive server-side levers).
+  traffic, which can only ever receive server-side levers). A row whose
+  ``agent_session_id`` is the CLI login session (payload key
+  ``session_from_client``) counts here too, as a row without a session.
 
 The split is the comparison the reflex work needs: read-before-act and
 write-back are structurally computable only on the ``agent`` surface
@@ -147,6 +149,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.broadcast.events import classify_op
 from meho_backplane.db.models import AgentAnnouncement, AuditLog
 from meho_backplane.lessons.metrics import LearningMetrics, compute_learning_metrics
+from meho_backplane.operations._audit import agent_session_rows
 from meho_backplane.request_usage.reader import (
     MCP_TOOL_ROUTE_PREFIX,
     UsageSource,
@@ -279,11 +282,12 @@ class ReflexReport(BaseModel):
 
 
 class _MetaToolRow(NamedTuple):
-    """A meta-tool call read from usage events, in the audit row shape."""
+    """A meta-tool call or a dispatch row, in the audit row shape."""
 
     occurred_at: datetime
     agent_session_id: UUID | None
     path: str
+    op_class: str | None = None
 
 
 def _tool_path(tool_name: str) -> str:
@@ -361,13 +365,16 @@ async def _fetch_dispatch_rows(
     the descriptor ``op_id`` and ``op_class`` the class the dispatcher stored
     on the row (``None`` on an old row); the write-class filter is applied in Python via
     :func:`classify_op` because the classifier is match-order-significant
-    Python, not expressible in portable SQL.
+    Python, not expressible in portable SQL. A row whose session id is the
+    CLI login session comes back without a session id, so it stays on the
+    ``cli_rest`` surface.
     """
     stmt = (
         select(
             AuditLog.occurred_at,
             AuditLog.agent_session_id,
             AuditLog.path,
+            agent_session_rows().label("agent_session"),
             AuditLog.payload["op_class"].as_string().label("op_class"),
         )
         .where(AuditLog.occurred_at >= since)
@@ -377,7 +384,15 @@ async def _fetch_dispatch_rows(
     )
     if tenant_id is not None:
         stmt = stmt.where(AuditLog.tenant_id == tenant_id)
-    return list((await session.execute(stmt)).all())
+    return [
+        _MetaToolRow(
+            occurred_at=row.occurred_at,
+            agent_session_id=row.agent_session_id if row.agent_session else None,
+            path=row.path,
+            op_class=row.op_class,
+        )
+        for row in (await session.execute(stmt)).all()
+    ]
 
 
 async def _fetch_announce_first_seen(
@@ -466,8 +481,7 @@ def _announce_coverage(
             continue
         # The class the dispatcher stored on the row counts too: a stored
         # class on an ingested operation is not in the op id.
-        stored = getattr(row, "op_class", None)
-        if stored not in WRITE_OP_CLASSES and classify_op(row.path) not in WRITE_OP_CLASSES:
+        if row.op_class not in WRITE_OP_CLASSES and classify_op(row.path) not in WRITE_OP_CLASSES:
             continue
         write_ops += 1
         sid = row.agent_session_id

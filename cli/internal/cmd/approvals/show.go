@@ -264,7 +264,12 @@ func printRunOutcome(w io.Writer, d *api.ApprovalRequestView) {
 	if d.ResultState == nil {
 		return
 	}
-	fmt.Fprintf(w, "Run:          %s\n", output.SafeText(runStateLabel(d.ResultState)))
+	waits := waitsForStepApproval(d)
+	if waits {
+		fmt.Fprintln(w, "Run:          waits for approval (the next step needs its own approval)")
+	} else {
+		fmt.Fprintf(w, "Run:          %s\n", output.SafeText(runStateLabel(d.ResultState)))
+	}
 	o := d.ResumeOutcome
 	if o == nil {
 		return
@@ -294,12 +299,39 @@ func printRunOutcome(w io.Writer, d *api.ApprovalRequestView) {
 	// warning line stands for both.
 	if d.ResultState != nil && *d.ResultState == api.ApprovalResultStateUncertain {
 		fmt.Fprintln(w, "Warning:      "+uncertainAdvice)
+	} else if waits {
+		fmt.Fprintln(w, "Next step:    "+stepWaitsHint)
 	} else if o.Guidance != nil && *o.Guidance != "" {
 		fmt.Fprintf(w, "Next step:    %s\n", output.SafeText(*o.Guidance))
 	}
 	if o.AuditId != nil {
 		fmt.Fprintf(w, "Run audit:    %s (meho audit show %s)\n", o.AuditId.String(), o.AuditId.String())
 	}
+}
+
+// runAwaitingApproval is the result status of a run in which a step
+// made an approval request of its own.
+const runAwaitingApproval = "awaiting_approval"
+
+// stepWaitsHint says where to find the request a waiting step made.
+const stepWaitsHint = "approve the request of that step. Find it with: meho approvals list"
+
+// viewRunLabel is runStateLabel for a request, with "waits" for a run
+// whose next step waits for its own approval.
+func viewRunLabel(d *api.ApprovalRequestView) string {
+	if waitsForStepApproval(d) {
+		return "waits"
+	}
+	return runStateLabel(d.ResultState)
+}
+
+// waitsForStepApproval says whether the run of an approved request
+// waits for the approval of one of its own steps. The stored state is
+// "failed", but nothing failed.
+func waitsForStepApproval(d *api.ApprovalRequestView) bool {
+	return d.ResultState != nil && *d.ResultState == api.ApprovalResultStateFailed &&
+		d.ResumeOutcome != nil && d.ResumeOutcome.ResultStatus != nil &&
+		*d.ResumeOutcome.ResultStatus == runAwaitingApproval
 }
 
 // printResultHint names the command that prints the output of a run

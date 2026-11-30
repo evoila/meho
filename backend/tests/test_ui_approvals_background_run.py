@@ -255,6 +255,63 @@ def test_failing_operation_shows_run_failed_with_the_audit_link() -> None:
     assert "run failed" in row
 
 
+def _awaiting_step(step_request_id: uuid.UUID | None) -> dict[str, Any]:
+    """The result of a run in which a step made an approval request of its own."""
+    extras: dict[str, Any] = {"error_code": "awaiting_approval"}
+    if step_request_id is not None:
+        extras["approval_request_id"] = str(step_request_id)
+    return {"status": "awaiting_approval", "op_id": _OP_ID, "extras": extras}
+
+
+def _run_to_end(envelope: dict[str, Any]) -> tuple[uuid.UUID, str, str, str]:
+    """Approve a request whose run ends with *envelope*; the card, list row and dialog."""
+    client, csrf = _client()
+    rid = _seed_request(tenant_id=_TENANT_A, principal_sub=_REQUESTER_SUB)
+    operation = _SlowOperation(rid, envelope)
+    operation.release.set()
+    operator = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB)
+    with (
+        respx.mock(assert_all_called=False),
+        patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator),
+        patch(_RESUME_DISPATCH, operation),
+        client,
+    ):
+        _approve(client, csrf, rid)
+        card = _ask_until(client, f"/ui/approvals/{rid}/run", _has_ended)
+        row = _ask_until(client, f"/ui/approvals/{rid}/row", _has_ended)
+        dialog = client.get(f"/ui/approvals/{rid}").text
+    return rid, card, row, dialog
+
+
+def test_a_run_whose_step_waits_for_approval_links_the_new_request() -> None:
+    """Nothing failed: the card says the next step waits, and links its request."""
+    step_request = uuid.uuid4()
+    _, card, row, dialog = _run_to_end(_awaiting_step(step_request))
+
+    assert 'data-result-state="waits_for_step_approval"' in card
+    assert "Approved. The next step waits for its own approval." in card
+    assert f'href="/ui/approvals/{step_request}"' in card
+    assert "Approved, but the run failed" not in card
+    assert "did not succeed" not in card
+    assert 'data-result-state="waits_for_step_approval"' in row
+    assert "next step waits for approval" in row
+    assert "run failed" not in row
+    assert 'data-testid="approval-run-waits-for-step"' in dialog
+    assert f'href="/ui/approvals/{step_request}"' in dialog
+    assert "did not succeed" not in dialog
+
+
+def test_a_run_whose_step_waits_for_an_unknown_request_points_to_the_list() -> None:
+    """Without the id of the new request, the card points to the waiting requests."""
+    _, card, _, dialog = _run_to_end(_awaiting_step(None))
+
+    assert "Approved. The next step waits for its own approval." in card
+    assert 'href="/ui/approvals?tab=pending"' in card
+    assert 'data-testid="approval-run-next-request"' not in card
+    assert "Approved, but the run failed" not in card
+    assert 'href="/ui/approvals?tab=pending"' in dialog
+
+
 def test_closing_the_dialog_does_not_stop_the_run() -> None:
     """Nobody asks again after the approve: the run still ends and stores its result."""
     client, csrf = _client()

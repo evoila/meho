@@ -243,6 +243,9 @@ func (r *inOrderRunner) runStep(ctx context.Context, item *api.ApprovalRequestVi
 					"and this run cannot go past it before that. To go on now, approve the later "+
 					"steps by id", step.ID)}
 		}
+		if waitsForStepApproval(item) {
+			return &stepStop{detail: "approved earlier. " + stepWaitsStop}
+		}
 		return &stepStop{detail: fmt.Sprintf(
 			"approved earlier, but its run did not end OK (run: %s). An approval is used once, "+
 				"so this step cannot run again from here. Ask the requester to send it again",
@@ -278,6 +281,11 @@ func (r *inOrderRunner) runStep(ctx context.Context, item *api.ApprovalRequestVi
 	return stop
 }
 
+// stepWaitsStop is the stop text of a step whose run waits for the
+// approval of one of its own steps. Nothing failed.
+const stepWaitsStop = "The next step of this operation waits for its own approval; " +
+	stepWaitsHint + ". The steps after it wait until then"
+
 // checkDispatch reads how the run of a just-approved step ended. Only
 // "ok" lets the run go on. "already_resumed" means the waiting
 // requester claimed the run, not that it ended; the second return value
@@ -311,6 +319,9 @@ func checkDispatch(resp *api.DecideApprovalRequestApiV1ApprovalsRequestIdDecideP
 		step.Outcome = stepApproved
 		step.Detail = requesterFetchNote(step.ID)
 		return nil, false
+	}
+	if status == runAwaitingApproval {
+		return &stepStop{detail: "approved. " + stepWaitsStop}, false
 	}
 	detail := fmt.Sprintf("approved, but the run ended with %q", status)
 	if resp.JSON200.DispatchError != nil && *resp.JSON200.DispatchError != "" {
@@ -346,6 +357,9 @@ func (r *inOrderRunner) waitForStoredResult(ctx context.Context, id uuid.UUID, s
 			case api.ApprovalResultStateUncertain:
 				return &stepStop{detail: "approved, but " + uncertainStopAdvice}
 			case api.ApprovalResultStateFailed:
+				if waitsForStepApproval(detail) {
+					return &stepStop{detail: "approved; the waiting requester ran it. " + stepWaitsStop}
+				}
 				return &stepStop{detail: "approved, but the run by the waiting requester failed. An approval " +
 					"is used once, so this step cannot run again from here. Ask the requester to send it again"}
 			}

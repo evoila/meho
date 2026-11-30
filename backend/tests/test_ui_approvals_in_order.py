@@ -563,6 +563,48 @@ def test_other_caller_claims_the_run_and_it_ends_ok_goes_on() -> None:
     ]
 
 
+def test_a_step_whose_run_waits_for_its_own_approval_names_the_new_request() -> None:
+    """A step that made an approval request of its own did not fail: say what waits."""
+    session_id = _session()
+    s1 = _seed(1, "caution")
+    s2 = _seed(2, "caution")
+    step_request = str(uuid.uuid4())
+    waiting = {
+        "status": "awaiting_approval",
+        "extras": {"error_code": "awaiting_approval", "approval_request_id": step_request},
+    }
+
+    async def _run(*, operator: Any, request: ApprovalRequest, params: Any) -> SimpleNamespace:
+        async with get_sessionmaker()() as session, session.begin():
+            await session.execute(
+                update(ApprovalRequest)
+                .where(ApprovalRequest.id == request.id)
+                .values(resumed_at=datetime.now(UTC), resume_result=waiting)
+            )
+        return SimpleNamespace(
+            status="awaiting_approval",
+            op_id=request.op_id,
+            result={},
+            error="awaiting_approval: 'op.step1' requires approval before execution",
+            extras=waiting["extras"],
+        )
+
+    resume = AsyncMock(side_effect=_run)
+    first = _post(session_id, resume)
+    again = _post(session_id, resume)
+
+    for response in (first, again):
+        assert 'data-approval-in-order-stopped="1"' in response.text
+        assert "The next step of this operation waits for its own approval." in response.text
+        assert f"Its request is {step_request}." in response.text
+        assert "run ended with" not in response.text
+        assert "send it again" not in response.text
+    assert "Approved earlier." in again.text
+    assert _request_status(s1) == "approved"
+    assert _request_status(s2) == "pending"
+    assert resume.await_count == 1
+
+
 def test_no_stored_result_in_time_stops_the_run_and_the_rerun() -> None:
     """An unknown outcome stops the run; a rerun stops at the same step."""
     session_id = _session()

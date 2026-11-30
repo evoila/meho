@@ -107,6 +107,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.operations.approval_context import resolve_reviewer_context
+from meho_backplane.operations.approval_outcome import AWAITING_APPROVAL
 from meho_backplane.operations.approval_queue import (
     MAX_REASON_LENGTH,
     ApprovalResultState,
@@ -453,6 +454,10 @@ def _settle_approved_step(step: _Step) -> None:
             "Approved earlier. It did not run yet: it runs when the person who "
             "asked gets the value. The steps after it wait until then.",
         )
+    elif (step.row.resume_result or {}).get("status") == AWAITING_APPROVAL:
+        stored = step.row.resume_result or {}
+        step.outcome = "stopped"
+        step.detail = f"Approved earlier. {_waits_for_step_detail(stored.get('extras'))}"
     else:
         step.outcome = "stopped"
         step.detail = f"Approved earlier, but its run did not end OK. {_ONE_USE}"
@@ -520,7 +525,9 @@ async def _run_step(
             f"Approved, but the outcome is unknown. {UNCERTAIN_ADVICE}",
         )
     else:
-        _stop_on_run_status(step, status, getattr(result, "error", None))
+        _stop_on_run_status(
+            step, status, getattr(result, "error", None), getattr(result, "extras", None)
+        )
 
 
 async def _approve_step(
@@ -545,7 +552,29 @@ async def _approve_step(
         return None
 
 
-def _stop_on_run_status(step: _Step, status: object, error: object) -> None:
+def _waits_for_step_detail(extras: object) -> str:
+    """What a step says when its run waits for the approval of one of its own steps.
+
+    Nothing failed, so the sentence does not say so. *extras* is the
+    ``extras`` of the run's result; its ``approval_request_id`` names the
+    new request, when MEHO knows it.
+    """
+    request_id = extras.get("approval_request_id") if isinstance(extras, dict) else None
+    where = (
+        f"Its request is {request_id}."
+        if request_id
+        else "Find its request in the list of waiting requests."
+    )
+    return (
+        "Approved. The next step of this operation waits for its own approval. "
+        f"{where} The steps after it wait until then."
+    )
+
+
+def _stop_on_run_status(step: _Step, status: object, error: object, extras: object = None) -> None:
+    if status == AWAITING_APPROVAL:
+        step.outcome, step.detail = "stopped", _waits_for_step_detail(extras)
+        return
     ended = f"Approved, but the run ended with '{status}'"
     if error:
         ended += f": {error}"
@@ -577,7 +606,9 @@ async def _wait_for_stored_result(step: _Step) -> None:
             return
         if state == ApprovalResultState.FAILED:
             stored = fresh.resume_result or {}
-            _stop_on_run_status(step, stored.get("status"), stored.get("error"))
+            _stop_on_run_status(
+                step, stored.get("status"), stored.get("error"), stored.get("extras")
+            )
             step.detail = f"The waiting requester ran it. {step.detail}"
             return
         if asyncio.get_running_loop().time() >= deadline:

@@ -1437,6 +1437,52 @@ func TestPrintDecisionOkRunHasNoGuidance(t *testing.T) {
 	}
 }
 
+// TestPrintDecisionStepWaitsIsNotAFailure: a run in which a step made an
+// approval request of its own did not fail. It says what waits and where
+// to find the request.
+func TestPrintDecisionStepWaitsIsNotAFailure(t *testing.T) {
+	d := newApprovalView(t, "approved", "T-test")
+	failed := api.ApprovalResultStateFailed
+	resultStatus := "awaiting_approval"
+	d.ResultState = &failed
+	d.ResumeOutcome = &api.ApprovalResumeOutcomeView{ResultStatus: &resultStatus}
+	var buf bytes.Buffer
+	printDecision(&buf, stubID, &d, nil)
+	out := buf.String()
+	if strings.Contains(out, "FAILED") {
+		t.Errorf("a waiting step printed FAILED:\n%s", out)
+	}
+	for _, w := range []string{
+		"Run:          waits for approval (the next step needs its own approval)",
+		"Next step:    approve the request of that step. Find it with: meho approvals list",
+	} {
+		if !strings.Contains(out, w) {
+			t.Errorf("missing %q in:\n%s", w, out)
+		}
+	}
+	if got := viewRunLabel(&d); got != "waits" {
+		t.Errorf("list RUN label: got %q want waits", got)
+	}
+}
+
+// TestPrintDecisionFailedRunStillSaysFailed: a run that really failed
+// keeps its FAILED line.
+func TestPrintDecisionFailedRunStillSaysFailed(t *testing.T) {
+	d := newApprovalView(t, "approved", "T-test")
+	failed := api.ApprovalResultStateFailed
+	resultStatus := "error"
+	d.ResultState = &failed
+	d.ResumeOutcome = &api.ApprovalResumeOutcomeView{ResultStatus: &resultStatus}
+	var buf bytes.Buffer
+	printDecision(&buf, stubID, &d, nil)
+	if out := buf.String(); !strings.Contains(out, "Run:          FAILED") {
+		t.Errorf("a failed run lost its FAILED line:\n%s", out)
+	}
+	if got := viewRunLabel(&d); got != "FAILED" {
+		t.Errorf("list RUN label: got %q want FAILED", got)
+	}
+}
+
 // ---------- approve answers at once; --wait; a lost answer (#5110) ----------
 
 const stubRunID = "33333333-3333-3333-3333-333333333333"

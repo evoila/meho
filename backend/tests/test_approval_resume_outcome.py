@@ -169,6 +169,20 @@ def test_outcome_reads_status_error_code_and_audit_id() -> None:
     )
 
 
+def test_outcome_names_the_request_a_waiting_step_made() -> None:
+    """A run that ended ``awaiting_approval`` names the new request; others do not."""
+    step_request = uuid.uuid4()
+    waiting = {
+        "status": "awaiting_approval",
+        "extras": {"error_code": "awaiting_approval", "approval_request_id": str(step_request)},
+    }
+    assert resume_outcome_from_envelope(waiting).waiting_request_id == step_request
+    no_id = {"status": "awaiting_approval", "extras": {"error_code": "awaiting_approval"}}
+    assert resume_outcome_from_envelope(no_id).waiting_request_id is None
+    other = {"status": "error", "extras": {"approval_request_id": str(step_request)}}
+    assert resume_outcome_from_envelope(other).waiting_request_id is None
+
+
 @pytest.mark.parametrize(
     "envelope",
     [

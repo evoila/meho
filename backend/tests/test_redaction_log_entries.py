@@ -5,8 +5,9 @@
 
 ``linux.journal.tail`` returns one object per journal entry, with the text
 in ``message``. A service that prints a PEM key gives one entry per line.
-The engine matches each text column of a list of objects as one text, so
-the key rules see the whole key. Every key text here is made up.
+Each field is checked by itself, and the two key rules also run over the
+values of each field in every entry, joined in order, so they see the
+whole key. Every key text here is made up.
 """
 
 from __future__ import annotations
@@ -214,11 +215,137 @@ def test_trace_content_hides_a_key_spread_over_journal_entries() -> None:
     assert scrubbed["rows"][2]["message"] == "after"
 
 
-def test_object_list_with_a_non_text_value_in_a_field_is_walked_per_object() -> None:
-    # ``message`` is a number in one object, so it is no text column; each value stays alone.
-    payload = [{"message": "madeupbodyone"}, {"message": 7}, {"message": _key_line("END")}]
+def test_entry_with_a_number_in_the_field_stays_and_the_key_around_it_is_hidden() -> None:
+    payload = [
+        {"ts": "t1", "message": "plain"},
+        {"ts": "t2", "message": _key_line("BEGIN")},
+        {"ts": "t3", "message": "madeupbodyone"},
+        {"ts": "t4", "message": 12345},
+        {"ts": "t5", "message": "madeupbodytwo"},
+        {"ts": "t6", "message": _key_line("END")},
+        {"ts": "t7", "message": "plain"},
+    ]
     result = redact(payload, get_default_policy())
-    assert result.redacted == [{"message": "madeupbodyone"}, {"message": 7}, {"message": _TAIL}]
+    assert result.redacted == [
+        {"ts": "t1", "message": "plain"},
+        {"ts": "t2", "message": _BLOCK},
+        {"ts": "t3", "message": _BLOCK},
+        {"ts": "t4", "message": 12345},
+        {"ts": "t5", "message": _BLOCK},
+        {"ts": "t6", "message": _BLOCK},
+        {"ts": "t7", "message": "plain"},
+    ]
+
+
+def test_entry_without_the_field_stays_and_the_key_around_it_is_hidden() -> None:
+    payload = [
+        {"ts": "t1", "message": "plain"},
+        {"ts": "t2", "message": _key_line("BEGIN")},
+        {"ts": "t3", "message": "madeupbodyone"},
+        {"ts": "t4", "unit": "kernel"},
+        {"ts": "t5", "message": "madeupbodytwo"},
+        {"ts": "t6", "message": _key_line("END")},
+        {"ts": "t7", "message": "plain"},
+    ]
+    result = redact(payload, get_default_policy())
+    assert result.redacted == [
+        {"ts": "t1", "message": "plain"},
+        {"ts": "t2", "message": _BLOCK},
+        {"ts": "t3", "message": _BLOCK},
+        {"ts": "t4", "unit": "kernel"},
+        {"ts": "t5", "message": _BLOCK},
+        {"ts": "t6", "message": _BLOCK},
+        {"ts": "t7", "message": "plain"},
+    ]
+
+
+def test_a_label_in_one_entry_does_not_take_the_next_entry_as_its_value() -> None:
+    payload = {"rows": [{"message": "password:"}, {"message": "password: madeupvalue"}]}
+    alone = redact("password: madeupvalue", get_default_policy()).redacted
+    redacted = redact(payload, get_default_policy()).redacted
+    assert redacted == {"rows": [{"message": "password:"}, {"message": alone}]}
+    assert "madeupvalue" not in json.dumps(redacted)
+    scrubbed, fired = scrub_content(payload)
+    assert fired
+    assert "madeupvalue" not in json.dumps(scrubbed)
+
+
+def test_entries_that_are_not_a_secret_stay_as_they_are() -> None:
+    payload = {
+        "items": [
+            {"name": "a", "manifest": "apiVersion: v1\nkind: Pod"},
+            {"name": "b", "manifest": "kind: ConfigMap\napiVersion: v1"},
+        ]
+    }
+    result = redact(payload, get_default_policy())
+    assert result.redacted == payload
+    assert result.manifest == ()
+
+
+def test_plain_log_entries_without_a_key_stay_as_they_are() -> None:
+    rows = _journal([("app.service", "starting"), ("app.service", "ready"), ("cron", "tick")])
+    assert _redacted_journal(rows) == rows
+
+
+def test_key_in_a_field_named_line_is_hidden_in_every_entry() -> None:
+    lines = [
+        "plain",
+        _key_line("BEGIN"),
+        "madeupbodyone",
+        "madeupbodytwo",
+        _key_line("END"),
+        "plain",
+    ]
+    payload = [{"time": f"t{i}", "line": line} for i, line in enumerate(lines)]
+    result = redact(payload, get_default_policy())
+    assert [item["line"] for item in result.redacted] == [  # type: ignore[attr-defined]
+        "plain",
+        _BLOCK,
+        _BLOCK,
+        _BLOCK,
+        _BLOCK,
+        "plain",
+    ]
+    assert [item["time"] for item in result.redacted] == [f"t{i}" for i in range(6)]  # type: ignore[attr-defined]
+
+
+def test_key_split_over_two_entries_is_hidden() -> None:
+    payload = [
+        {"message": _key_line("BEGIN") + "\nmadeupbodyone"},
+        {"message": "madeupbodytwo\n" + _key_line("END")},
+    ]
+    result = redact(payload, get_default_policy())
+    assert result.redacted == [{"message": _BLOCK}, {"message": _BLOCK}]
+
+
+def test_report_only_mode_names_the_same_entries_as_enforce_mode() -> None:
+    lines = [
+        "plain",
+        _key_line("BEGIN"),
+        "madeupbodyone",
+        "madeupbodytwo",
+        _key_line("END"),
+        "plain",
+    ]
+    payload = {"rows": [{"ts": f"t{i}", "message": line} for i, line in enumerate(lines)]}
+    enforce = redact(payload, get_default_policy())
+    shadow = redact(payload, get_default_policy().model_copy(update={"mode": "shadow"}))
+    assert shadow.redacted == payload
+    named = [(entry.rule, entry.path) for entry in shadow.manifest]
+    assert named == [(entry.rule, entry.path) for entry in enforce.manifest]
+    assert len(named) == 4
+
+
+def test_a_key_cut_off_in_a_list_that_is_not_a_log_hides_the_entries_after_it() -> None:
+    payload = [
+        {"id": 1, "note": "see " + _key_line("BEGIN") + "\nmadeupbodyone"},
+        {"id": 2, "note": "plain note"},
+    ]
+    result = redact(payload, get_default_policy())
+    assert result.redacted == [
+        {"id": 1, "note": "see " + _BLOCK},
+        {"id": 2, "note": _BLOCK},
+    ]
 
 
 def test_large_journal_answer_is_scanned_in_time() -> None:

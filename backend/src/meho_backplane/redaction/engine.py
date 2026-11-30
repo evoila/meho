@@ -29,9 +29,10 @@ the rows joined with newlines, so a secret that spans rows -- a PEM
 key is a ``BEGIN`` row, body rows and an ``END`` row -- is found as a
 whole; every row keeps its place and loses only its part of the match
 (see :func:`_apply_to_rows`). A sequence of mappings (the entries of
-``linux.journal.tail``) is matched the same way per text column: the
-values of one key in every entry, joined in order (see
-:func:`_apply_to_objects`). Anything that is not a str / Mapping /
+``linux.journal.tail``) is walked object by object, and the two
+private key rules also run over the text values of each field in
+every entry, joined in order, so a key printed one entry per line is
+found whole (see :func:`_apply_to_objects`). Anything that is not a str / Mapping /
 Sequence (numbers, booleans, None, bytes) is passed through verbatim
 -- regex redaction on numerics is nonsensical and bytes are not
 expected at the JSONFlux boundary.
@@ -98,6 +99,11 @@ _HASH_PREFIX: Final[str] = "hmac-sha256:"
 #: tokens it carries enough to disambiguate without leaking more than
 #: log2(16^4) = 16 bits.
 _MASK_SUFFIX_LEN: Final[int] = 4
+
+#: Patterns of the key block rules: the only rules that also run over
+#: the joined values of one field in a list of objects
+#: (:func:`_apply_to_objects`).
+_KEY_BLOCK_PATTERNS: Final[frozenset[str]] = frozenset({"pem_private_key_tail", "pem_private_key"})
 
 
 class RedactionManifestEntry(BaseModel):
@@ -354,95 +360,94 @@ def _apply_to_objects(
     path: str,
     mutate: bool,
 ) -> list[object]:
-    """Walk a list of objects; match each text column as one text.
+    """Walk a list of objects; also scan each field over all entries for private keys.
 
     A log read often returns one object per entry, with the text of the
     entry in one field (``message`` of ``linux.journal.tail``, ``line``
     of ``pfsense.openvpn.log``). A service that prints a PEM key gives
-    one entry per line, so the key is spread over the objects. A *text
-    column* is a key that every object has, with a string (or ``None``)
-    in each and a string in at least one. Each text column is matched
-    like a list of strings (:func:`_row_hits`): the values joined with
-    newlines, in list order. ``None`` stays ``None``. Every other field
-    is walked as usual, so the time and the unit of an entry stay as
-    they are.
+    one entry per line, so the key is spread over the objects.
 
-    The manifest of each rule keeps the walk order: the entries of a
-    text column are put in at the place of their object and field.
+    Every field of every object is checked by itself, as in a lone
+    object. Before that, the two key block rules
+    (:data:`_KEY_BLOCK_PATTERNS`, in policy order) run one more time
+    per field over the text values of that field in every object,
+    joined with newlines in list order (:func:`_row_hits`). A value that
+    is not a text (missing, ``None``, a number) adds nothing to the
+    join and stays as it is. A value that a key block touches loses its
+    part of the block, and its own field check then runs without the two
+    key block rules, so the manifest names it once, also in shadow mode.
+    Only these two rules see the joined values: a key block is marked by
+    its own ``BEGIN`` and ``END`` lines, while a label and its value
+    belong to one entry.
+
+    The manifest of each rule keeps the walk order: the entries of the
+    joined scan are put in at the place of their object and field.
     """
-    column_entries: list[dict[tuple[int, object], RedactionManifestEntry]] = [{} for _ in rules]
-    values = {
-        key: _apply_to_column(items, key, rules, column_entries, path=path, mutate=mutate)
-        for key in _text_columns(items)
-    }
+    key_rules = [i for i, rule in enumerate(rules) if rule.pattern in _KEY_BLOCK_PATTERNS]
+    joined = _scan_key_blocks(items, rules, key_rules, path=path, mutate=mutate)
+    field_rules = tuple(rule for i, rule in enumerate(rules) if i not in key_rules)
+    field_manifests = [manifest for i, manifest in enumerate(manifests) if i not in key_rules]
 
     out: list[object] = []
     for index, item in enumerate(items):
         item_path = _join_path(path, str(index))
         walked: dict[object, object] = {}
         for key, value in item.items():
-            if key in values:
-                for entries, manifest in zip(column_entries, manifests, strict=True):
-                    entry = entries.get((index, key))
-                    if entry is not None:
-                        manifest.append(entry)
-                walked[key] = values[key][index]
-            else:
+            value_path = _join_path(item_path, str(key))
+            hit = joined.get((index, key))
+            if hit is None:
                 walked[key] = _walk_and_apply(
-                    value,
-                    rules,
-                    manifests,
-                    path=_join_path(item_path, str(key)),
-                    mutate=mutate,
+                    value, rules, manifests, path=value_path, mutate=mutate
                 )
+                continue
+            text, entries = hit
+            for rule_index, entry in entries:
+                manifests[rule_index].append(entry)
+            walked[key] = _walk_and_apply(
+                text, field_rules, field_manifests, path=value_path, mutate=mutate
+            )
         out.append(walked)
     return out
 
 
-def _apply_to_column(
+def _scan_key_blocks(
     items: Sequence[Mapping[object, object]],
-    key: object,
     rules: tuple[RedactionRule, ...],
-    column_entries: list[dict[tuple[int, object], RedactionManifestEntry]],
+    key_rules: list[int],
     *,
     path: str,
     mutate: bool,
-) -> list[str | None]:
-    """Match every rule against the values of *key* as one text; return the new values.
+) -> dict[tuple[int, object], tuple[str, list[tuple[int, RedactionManifestEntry]]]]:
+    """Run the key block rules over the joined text values of each field.
 
-    Rule ``i`` puts its manifest entries into ``column_entries[i]``, by
-    ``(object index, key)``.
+    Returns, for each ``(object index, key)`` that a key block touches,
+    the new text (the old text when *mutate* is ``False``) and the
+    manifest entries as ``(rule index, entry)``.
     """
-    raw = [value if isinstance(value, str) else None for value in (item[key] for item in items)]
-    texts = [value or "" for value in raw]
-    for rule, entries in zip(rules, column_entries, strict=True):
-        for index, row_spans in _row_hits(texts, rule):
-            if raw[index] is None:
-                continue
-            entry_path = _join_path(_join_path(path, str(index)), str(key))
-            entries[(index, key)] = _row_entry(rule, row_spans, entry_path)
-            if mutate:
-                texts[index] = _replace_spans(rule, texts[index], row_spans)
-    return [None if value is None else text for value, text in zip(raw, texts, strict=True)]
-
-
-def _text_columns(items: Sequence[Mapping[object, object]]) -> list[object]:
-    """Return the keys every object has with a string or ``None``, a string at least once."""
-    columns: list[object] = []
-    for key in items[0]:
-        has_text = False
-        for item in items:
-            if key not in item:
-                break
-            value = item[key]
+    touched: dict[tuple[int, object], tuple[str, list[tuple[int, RedactionManifestEntry]]]] = {}
+    if not key_rules:
+        return touched
+    fields: dict[object, list[tuple[int, str]]] = {}
+    for index, item in enumerate(items):
+        for key, value in item.items():
             if isinstance(value, str):
-                has_text = True
-            elif value is not None:
-                break
-        else:
-            if has_text:
-                columns.append(key)
-    return columns
+                fields.setdefault(key, []).append((index, value))
+    for key, cells in fields.items():
+        texts = [text for _, text in cells]
+        entries: dict[int, list[tuple[int, RedactionManifestEntry]]] = {}
+        for rule_index in key_rules:
+            rule = rules[rule_index]
+            for row, row_spans in _row_hits(texts, rule):
+                index = cells[row][0]
+                entry_path = _join_path(_join_path(path, str(index)), str(key))
+                entries.setdefault(row, []).append(
+                    (rule_index, _row_entry(rule, row_spans, entry_path))
+                )
+                if mutate:
+                    texts[row] = _replace_spans(rule, texts[row], row_spans)
+        for row, row_entries in entries.items():
+            touched[(cells[row][0], key)] = (texts[row], row_entries)
+    return touched
 
 
 def _row_hits(rows: list[str], rule: RedactionRule) -> list[tuple[int, list[tuple[int, int]]]]:

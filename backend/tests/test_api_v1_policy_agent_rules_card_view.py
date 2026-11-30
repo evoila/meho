@@ -70,7 +70,7 @@ _FILE_BIG = (
 )
 
 #: The parts of the card that only the switch adds.
-_SWITCHED = ("agents", "runs_at_once", "agents_above_limit")
+_SWITCHED = ("runs_at_once", "agents_above_limit")
 
 
 def _switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:

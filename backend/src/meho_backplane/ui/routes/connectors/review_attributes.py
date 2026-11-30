@@ -115,9 +115,7 @@ async def load_group_attributes(payload: ConnectorReviewPayload, group_key: str)
         )
 
 
-def _panel(
-    request: Request, *, group_key: str, title: str, message: str, link: str | None = None
-) -> HTMLResponse:
+def _panel(request: Request, *, title: str, message: str, link: str | None = None) -> HTMLResponse:
     """The panel of a confirmation that stored nothing.
 
     It answers ``200`` and goes into the result slot next to the button
@@ -129,7 +127,7 @@ def _panel(
         "connectors/_review_confirm_panel.html",
         {"title": title, "message": message, "link": link},
     )
-    response.headers["HX-Retarget"] = f"#confirm-result-{group_key}"
+    response.headers["HX-Retarget"] = "next [data-confirm-result]"
     response.headers["HX-Reswap"] = "innerHTML"
     return response
 
@@ -149,7 +147,6 @@ async def submit_confirm(
     if await console_run_auth(operator) is None:
         return _panel(
             request,
-            group_key=group_key,
             title="Sign in again",
             message=(
                 "Confirming the attributes of a group needs a recent sign-in. "
@@ -167,5 +164,5 @@ async def submit_confirm(
     except HTTPException as exc:
         detail = exc.detail
         message = str(detail.get("message", detail)) if isinstance(detail, dict) else str(detail)
-        return _panel(request, group_key=group_key, title="Not confirmed", message=message)
+        return _panel(request, title="Not confirmed", message=message)
     return None

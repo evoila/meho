@@ -1401,6 +1401,7 @@ def _confirm_click(
     *,
     fresh: bool,
     role: TenantRole = TenantRole.TENANT_ADMIN,
+    group_key: str = "resources",
 ) -> Any:
     import meho_backplane.ui.routes.connectors.review_attributes as attrs_mod
 
@@ -1415,7 +1416,7 @@ def _confirm_click(
     )
     try:
         return client.post(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/resources/confirm-attributes",
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/{group_key}/confirm-attributes",
             headers=_edit_headers(csrf),
         )
     finally:
@@ -1471,9 +1472,23 @@ def test_confirm_without_a_fresh_sign_in_asks_to_sign_in_and_stores_nothing(
     response = _confirm_click(monkeypatch, fresh=False)
 
     assert response.status_code == 200, response.text
-    assert response.headers["HX-Retarget"] == "#confirm-result-resources"
+    assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
     assert "Sign in again" in response.text
     assert 'data-action="sign-in-to-confirm"' in response.text
+    assert _read_attributes() == (None, None)
+
+
+def test_confirm_with_a_group_key_outside_latin_1_asks_to_sign_in_and_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    response = _confirm_click(monkeypatch, fresh=False, group_key="r\u2713")
+
+    assert response.status_code == 200, response.text
+    assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
+    assert "Sign in again" in response.text
     assert _read_attributes() == (None, None)
 
 
@@ -1486,6 +1501,6 @@ def test_confirm_click_by_an_operator_on_a_tenant_import_stores_nothing(
     response = _confirm_click(monkeypatch, fresh=True, role=TenantRole.OPERATOR)
 
     assert response.status_code == 200, response.text
-    assert response.headers["HX-Retarget"] == "#confirm-result-resources"
+    assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
     assert "Admin role" in response.text
     assert _read_attributes() == (None, None)

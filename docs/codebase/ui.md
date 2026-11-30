@@ -754,7 +754,8 @@ that is not MEHO's own origin gives the same `403`. With `BACKPLANE_URL`
 set, MEHO's own origin has the scheme, host and port of `BACKPLANE_URL`
 (a port that is not written is the default port of the scheme). With it
 empty, the `Origin` must name the host and port of the request's `Host`
-header, with no scheme check. The log line `ui_csrf_rejected` of such a
+header, with no scheme check. There, a port that is not written, in the
+`Origin` or in `Host`, is the default port of the `Origin`'s scheme. The log line `ui_csrf_rejected` of such a
 refusal has an `origin_check` field that names the setting it was
 compared with. A request with neither header
 goes on to the token check. GET, HEAD and OPTIONS are not checked, so a

@@ -39,6 +39,7 @@ def own_url(monkeypatch: pytest.MonkeyPatch) -> None:
         ({"Origin": "https://meho.example.test.evil.test"}, True),
         ({"Origin": "http://meho.example.test", "Host": "meho.example.test"}, True),
         ({"Origin": "https://meho.example.test:443"}, False),
+        ({"Origin": "https://meho.example.test:0"}, True),
         ({"Origin": "https://meho.example.test:8443"}, True),
         ({"Origin": "https://internal.example.test", "Host": "internal.example.test"}, True),
         ({"Origin": "https://sibling.example.test", "Sec-Fetch-Site": "same-origin"}, False),
@@ -71,3 +72,17 @@ def test_without_a_backplane_url_only_the_host_and_port_are_compared(
 ) -> None:
     scope = _scope(Origin=origin, Host="internal.example.test:8443")
     assert csrf._from_another_origin(scope) is refused
+
+
+@pytest.mark.parametrize(
+    ("origin", "host", "refused"),
+    [
+        ("https://meho.example.test", "meho.example.test:443", False),
+        ("http://meho.example.test", "meho.example.test:80", False),
+        ("https://meho.example.test", "meho.example.test:8443", True),
+    ],
+)
+def test_without_a_backplane_url_a_port_not_written_is_the_default_port(
+    no_url: None, origin: str, host: str, refused: bool
+) -> None:
+    assert csrf._from_another_origin(_scope(Origin=origin, Host=host)) is refused

@@ -571,7 +571,7 @@ def _origin_parts(origin: str) -> tuple[str, str, int | None] | None:
     if not parts.hostname:
         return None
     scheme = parts.scheme.lower()
-    return scheme, parts.hostname.lower(), port or _DEFAULT_PORTS.get(scheme)
+    return scheme, parts.hostname.lower(), port if port is not None else _DEFAULT_PORTS.get(scheme)
 
 
 def _from_another_origin(scope: Scope) -> bool:
@@ -582,9 +582,10 @@ def _from_another_origin(scope: Scope) -> bool:
     present and is not MEHO's own origin is refused. With
     ``BACKPLANE_URL`` set, MEHO's own origin has the scheme, host and
     port of ``BACKPLANE_URL``. With it empty, the ``Origin`` must name
-    the host and port of the request's ``Host`` header; the scheme is
-    not compared, because behind a TLS proxy the request's own scheme is
-    not the browser's. A request with neither header (an old browser, a
+    the host and port of the request's ``Host`` header (a port that is
+    not written is the default port of the ``Origin``'s scheme); the
+    scheme is not compared, because behind a TLS proxy the request's own
+    scheme is not the browser's. A request with neither header (an old browser, a
     test client) is not refused here.
     """
     fetch_site = _extract_header(scope, "sec-fetch-site")
@@ -600,8 +601,12 @@ def _from_another_origin(scope: Scope) -> bool:
     if backplane_url:
         own = _origin_parts(backplane_url)
         return own is None or _origin_parts(origin) != own
-    request_host = (_extract_header(scope, "host") or "").strip().lower()
-    return origin_host != request_host
+    origin_parts = _origin_parts(origin)
+    if origin_parts is None:
+        return True
+    scheme, host, port = origin_parts
+    request_host = _origin_parts(f"{scheme}://{(_extract_header(scope, 'host') or '').strip()}")
+    return request_host is None or request_host[1:] != (host, port)
 
 
 def _origin_check_field(scope: Scope) -> dict[str, str]:

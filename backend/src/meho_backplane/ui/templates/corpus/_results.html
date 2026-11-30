@@ -171,6 +171,7 @@
             <form method="post" action="{{ read_href }}" class="self-start">
               <input type="hidden" name="read_handle" value="{{ chunk.read_handle }}">
               <input type="hidden" name="csrf_token" value="{{ csrf_token | default('') }}">
+              {% if session_tenant is not none %}<input type="hidden" name="meho_tenant" value="{{ session_tenant.id }}">{% endif %}
               <button
                 type="submit"
                 class="btn btn-ghost btn-xs px-1"

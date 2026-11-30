@@ -3936,27 +3936,6 @@ Three invariants make the hook safe to wire on the park path:
    So a card stored under an older rule (a number under `password`)
    shows the value hidden. The stored row is not changed.
 
-   When a call's params go to the one-time store, the row keeps no
-   params. The park then keeps a copy of the params on the card, under
-   the internal key `hidden_params` (`HIDDEN_PARAMS_KEY`). The copy gets
-   both hide passes of the params echo: each secret-named value
-   (`params_with_secret_fields_hidden`), then each secret-shaped value
-   under any name (`_redact_echoed_params`). The caller's
-   card (`proposed_effect_for_agent`) builds its `params_echo` from that
-   copy when the row has no params, so an op with its builder switch
-   off (`targets.register` with `PREVIEW_TYPED_WRITES` off) still shows
-   the target name and the product. No reader gets the `hidden_params`
-   key, also not a person in the console (`card_for_reader` leaves it
-   out), and the run never reads it: the run reads the one-time store.
-   The park keeps the copy only when it hides a value of the call's own
-   params: a secret-named value, the param a connector hides by its own
-   rule (the manifest of a `k8s.apply` that holds a Secret, with the fixed
-   mark in its place), or a value of a map param whose values the
-   connector hides (the `extras_changes` of `targets.update`). It keeps no
-   copy when the call or its parent is a credential write or use
-   (`SECRET_REQUEST_OP_CLASSES`, the same check as the one-time store),
-   and no copy when it hides no value of the call's own params.
-
 The only builder wired in #1437 is **`k8s.apply`**: it re-invokes the
 `k8s_apply` handler with `dry_run="server"` forced on (the API's
 `?dryRun=All`), so nothing persists and the per-document summary

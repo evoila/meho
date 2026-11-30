@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import is_human_principal
-from meho_backplane.operations._preview import HIDDEN_PARAMS_KEY, card_with_params_echo_hidden
+from meho_backplane.operations._preview import card_with_params_echo_hidden
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -96,14 +96,9 @@ def card_for_reader(op_id: str, effect: Any, *, reader: Operator | None, whole: 
     of the card hides each secret value by the rule of today, also on a
     card stored earlier
     (:func:`~meho_backplane.operations._preview.card_with_params_echo_hidden`).
-    No reader gets the internal copy of the params
-    (:data:`~meho_backplane.operations._preview.HIDDEN_PARAMS_KEY`); the REST
-    and MCP paths build the caller's echo from it before this call.
     """
     if not isinstance(effect, dict):
         return effect
-    if HIDDEN_PARAMS_KEY in effect:
-        effect = {key: value for key, value in effect.items() if key != HIDDEN_PARAMS_KEY}
     effect = card_with_params_echo_hidden(effect)
     view = _VIEWS.get(op_id)
     if view is not None:

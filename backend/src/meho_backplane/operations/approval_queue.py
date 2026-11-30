@@ -2387,21 +2387,16 @@ async def create_pending_request(
     # never holds them, also not when the request is approved and never runs.
     parent_op_id = resume_parent.get("op_id") if resume_parent is not None else None
     if (
-        _is_secret_request_class(op_id, parent_op_id)
+        classify_op(op_id) in SECRET_REQUEST_OP_CLASSES
+        or (
+            isinstance(parent_op_id, str) and classify_op(parent_op_id) in SECRET_REQUEST_OP_CLASSES
+        )
         or (params is not None and hidden_stored_param(op_id, params) is not None)
         or holds_secret_named_value(params)
         or (resume_parent is not None and holds_secret_named_value(resume_parent.get("params")))
     ):
         handoff_payload = {"params": params, "resume_parent": resume_parent}
         stored_params = None
-        proposed_effect = _with_hidden_params(
-            proposed_effect,
-            params,
-            op_id=op_id,
-            parent_op_id=parent_op_id,
-            connector_id=connector_id,
-            tenant=str(operator.tenant_id),
-        )
         if resume_parent is not None:
             stored_resume_parent = {
                 key: resume_parent[key] for key in ("op_id", "request_sent") if key in resume_parent
@@ -4053,47 +4048,6 @@ def requester_of(request: ApprovalRequest) -> ResumeRequester:
         request.people_behind,
         kind if isinstance(kind, str) else None,
     )
-
-
-def _is_secret_request_class(op_id: str, parent_op_id: object) -> bool:
-    """True when the call or its parent is a credential write or use."""
-    return classify_op(op_id) in SECRET_REQUEST_OP_CLASSES or (
-        isinstance(parent_op_id, str) and classify_op(parent_op_id) in SECRET_REQUEST_OP_CLASSES
-    )
-
-
-def _with_hidden_params(
-    proposed_effect: dict[str, Any],
-    params: dict[str, Any] | None,
-    *,
-    op_id: str,
-    parent_op_id: object,
-    connector_id: str,
-    tenant: str,
-) -> dict[str, Any]:
-    """*proposed_effect* with the params of a call whose row keeps none, hidden.
-
-    The params are only in the one-time store, so the caller's card keeps
-    a copy under
-    :data:`~meho_backplane.operations._preview.HIDDEN_PARAMS_KEY`. The copy
-    gets both hide passes of the params echo: each secret-named value
-    (:func:`params_with_secret_fields_hidden`), then each secret-shaped
-    value under any name
-    (:func:`~meho_backplane.operations._preview._redact_echoed_params`).
-    Its ``params_echo`` then names what is asked. *proposed_effect* itself
-    when the call or its parent (*parent_op_id*) is a credential write or
-    use (every value of such a call stays in the one-time store), and when
-    no value is hidden.
-    """
-    from meho_backplane.operations._preview import HIDDEN_PARAMS_KEY, _redact_echoed_params
-
-    if _is_secret_request_class(op_id, parent_op_id):
-        return proposed_effect
-    hidden = params_with_secret_fields_hidden(params, op_id=op_id)
-    if hidden is None:
-        return proposed_effect
-    shown = _redact_echoed_params(hidden, connector_id=connector_id, tenant=tenant, op_id=op_id)
-    return {**proposed_effect, HIDDEN_PARAMS_KEY: shown}
 
 
 def _with_caller_kind(

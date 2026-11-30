@@ -70,20 +70,35 @@ _ALL_NO = OperationFacts(
 _ONE_RULE: list[tuple[str, dict[str, Any], str]] = [
     ("read", {}, "safe"),
     ("change", {"effect": "change"}, "caution"),
-    ("effect_not_declared", {"effect": None}, "caution"),
     ("credential", {"credential": "mint"}, "dangerous"),
     ("changes_rights", {"changes_rights": True}, "dangerous"),
     ("caller_address", {"caller_address": True}, "dangerous"),
     ("runs_caller_code", {"runs_caller_code": True}, "dangerous"),
-    ("runs_caller_code_not_declared", {"runs_caller_code": None}, "dangerous"),
     ("turns_off_safeguard", {"turns_off_safeguard": True}, "dangerous"),
-    ("turns_off_safeguard_not_declared", {"turns_off_safeguard": None}, "dangerous"),
     ("interrupts_service", {"interrupts_service": True}, "dangerous"),
-    ("interrupts_service_not_declared", {"interrupts_service": None}, "dangerous"),
     ("deletes", {"deletes": True}, "dangerous"),
-    ("deletes_not_declared", {"deletes": None}, "dangerous"),
     ("cannot_be_undone", {"cannot_be_undone": True}, "destructive"),
+    ("effect_not_declared", {"effect": None}, "destructive"),
+    ("changes_rights_not_declared", {"changes_rights": None}, "destructive"),
+    ("caller_address_not_declared", {"caller_address": None}, "destructive"),
+    ("runs_caller_code_not_declared", {"runs_caller_code": None}, "destructive"),
+    ("turns_off_safeguard_not_declared", {"turns_off_safeguard": None}, "destructive"),
+    ("interrupts_service_not_declared", {"interrupts_service": None}, "destructive"),
+    ("deletes_not_declared", {"deletes": None}, "destructive"),
     ("cannot_be_undone_not_declared", {"cannot_be_undone": None}, "destructive"),
+]
+
+#: Every fact that can be "not declared". The credential kind cannot: its
+#: source always decides it.
+_CAN_BE_NOT_DECLARED = [
+    "effect",
+    "changes_rights",
+    "caller_address",
+    "runs_caller_code",
+    "turns_off_safeguard",
+    "interrupts_service",
+    "deletes",
+    "cannot_be_undone",
 ]
 
 
@@ -115,25 +130,35 @@ def test_the_highest_rule_wins_and_a_tie_names_the_first_rule() -> None:
     assert lowest_level(delete_that_can_be_undone) == Decision("dangerous", "deletes")
 
 
-def test_a_fact_that_is_not_declared_counts_as_yes() -> None:
-    assert lowest_level(replace(_ALL_NO, effect=None)) == Decision("caution", "effect_not_declared")
-    assert lowest_level(replace(_ALL_NO, effect="change", deletes=None)) == Decision(
-        "dangerous", "deletes_not_declared"
+@pytest.mark.parametrize("fact", _CAN_BE_NOT_DECLARED)
+def test_one_fact_not_declared_makes_the_level_destructive(fact: str) -> None:
+    assert lowest_level(replace(_ALL_NO, **{fact: None})) == Decision(
+        "destructive", f"{fact}_not_declared"
     )
+
+
+def test_every_fact_but_the_credential_can_be_not_declared() -> None:
+    assert {*_CAN_BE_NOT_DECLARED, "credential"} == set(OperationFacts.__annotations__)
+
+
+def test_a_declared_yes_names_its_own_rule_before_a_fact_not_declared() -> None:
+    assert lowest_level(replace(_ALL_NO, effect="change", deletes=None)) == Decision(
+        "destructive", "deletes_not_declared"
+    )
+    lost = replace(_ALL_NO, effect=None, cannot_be_undone=True)
+    assert lowest_level(lost) == Decision("destructive", "cannot_be_undone")
     nothing_declared = OperationFacts(
         effect=None,
         credential=None,
-        changes_rights=False,
-        caller_address=False,
+        changes_rights=None,
+        caller_address=None,
         cannot_be_undone=None,
         runs_caller_code=None,
         turns_off_safeguard=None,
         interrupts_service=None,
         deletes=None,
     )
-    assert lowest_level(nothing_declared) == Decision(
-        "destructive", "cannot_be_undone_not_declared"
-    )
+    assert lowest_level(nothing_declared) == Decision("destructive", "effect_not_declared")
 
 
 # --- facts_of: each attribute comes from its declared source ---------------------
@@ -318,8 +343,8 @@ def test_the_review_list_sorts_by_rule_then_op_id_and_counts_not_declared() -> N
         "demo.d | facts-demo-1.x | destructive | caution | change",
         "",
         "## Not declared yet (2)",
-        "cannot_be_undone_not_declared: 1",
         "deletes_not_declared: 1",
+        "effect_not_declared: 1",
     ]
 
 

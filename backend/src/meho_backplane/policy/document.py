@@ -20,17 +20,18 @@ It holds:
   full path or its group attribute, gets one of the five group kinds and a
   set of categories (:mod:`meho_backplane.policy.bindings`). Only a
   tenant's file holds bindings.
-* ``limits``: in the install's file only, how far a tenant's policy may go
-  (:mod:`meho_backplane.policy.limits`). The install's file may hold it
-  only while the ``CUSTOM_POLICY`` switch is on (the caller passes
-  ``custom_policy=True``), and a tenant's file that holds it is always
-  refused.
-* ``agents``: in a tenant's file only, the rules for personal agents
-  (:mod:`meho_backplane.policy.agent_rules`). A file may hold it only while
-  the ``CUSTOM_POLICY`` switch is on: with it off, the parser refuses the
-  key like the five refused keys. With it on, the part holds at most 200
-  rules, the parser keeps each rule as written, and
+* ``limits``: in the install's file only, the outer limit of each kind of
+  agent (:mod:`meho_backplane.policy.limits`). A tenant's file that holds
+  it is refused.
+* ``agents``: in a tenant's file only, the rules for personal agents and
+  service agents (:mod:`meho_backplane.policy.agent_rules`). The part holds
+  at most 200 rules, the parser keeps each rule as written, and
   :func:`~meho_backplane.policy.validate.check_document` checks them.
+* ``approvals``: in both files, stricter approvals by level and by
+  operation (:mod:`meho_backplane.policy.approvals_part`).
+
+The three parts ``limits``, ``agents`` and ``approvals`` are accepted with
+any state of the ``CUSTOM_POLICY`` switch.
 
 The file reserves seven top-level keys: ``limits``, ``agents`` and five
 refused keys, ``approvers``, ``role_bindings``, ``risk_levels``,
@@ -75,7 +76,8 @@ from meho_backplane.instance_settings.schema import (
     render_path,
     unbuilt_value_mistake,
 )
-from meho_backplane.policy.agent_rules import AGENTS_NEED_CUSTOM_POLICY, stored_agents
+from meho_backplane.policy.agent_rules import stored_agents
+from meho_backplane.policy.approvals_part import PolicyApprovals
 from meho_backplane.policy.limits import PolicyLimits, not_read_mistake
 from meho_backplane.policy.store import _check_labels, classification_enabled
 
@@ -333,6 +335,7 @@ class PolicyFile(_Strict):
     limits: PolicyLimits | None = None
     # Checked with the switch and the outer limit: policy/agent_rules.py.
     agents: list[Any] | None = Field(default=None, max_length=200)
+    approvals: PolicyApprovals | None = None
 
 
 @dataclass
@@ -381,15 +384,8 @@ def _repeated_match_mistakes(model: PolicyFile) -> list[str]:
     return mistakes
 
 
-def parse_policy_file(
-    content: bytes, *, custom_policy: bool = True, read_risk_levels: bool = False
-) -> ParsedPolicy:
+def parse_policy_file(content: bytes, *, read_risk_levels: bool = False) -> ParsedPolicy:
     """Parse and check *content*; collect every mistake as one sentence each.
-
-    With *custom_policy* false (the ``CUSTOM_POLICY`` switch is off), the
-    key ``agents`` is refused here like the five refused keys, so its
-    sentence comes back also when the file has other mistakes. True keeps
-    the part for :func:`~meho_backplane.policy.validate.check_document`.
 
     *read_risk_levels* true (the import with the switch on) does not refuse
     the key ``risk_levels``; the model never holds it, and
@@ -423,9 +419,6 @@ def parse_policy_file(
         return ParsedPolicy(None, mistakes)
     if "policy" in raw and raw["policy"] != POLICY_VERSION:
         mistakes.append(f"`policy` is not a file format this MEHO reads; use `{POLICY_VERSION}`.")
-    refused = _REFUSED_KEYS if custom_policy else ("agents", *_REFUSED_KEYS)
-    if not custom_policy and "agents" in raw:
-        mistakes.append(AGENTS_NEED_CUSTOM_POLICY)
     mistakes.extend(
         not_read_mistake(key)
         for key in _REFUSED_KEYS
@@ -433,7 +426,7 @@ def parse_policy_file(
     )
     model: PolicyFile | None = None
     try:
-        model = PolicyFile.model_validate({k: v for k, v in raw.items() if k not in refused})
+        model = PolicyFile.model_validate({k: v for k, v in raw.items() if k not in _REFUSED_KEYS})
     except ValidationError as exc:
         mistakes.extend(format_validation_errors(exc))
     if model is not None:
@@ -478,14 +471,26 @@ def document_of(model: PolicyFile) -> dict[str, Any]:
         ]
     if model.bindings:
         document["bindings"] = [binding_dict(b) for b in model.bindings]
-    if "limits" in model.model_fields_set:
-        # Kept when empty: the checks read whether the file has the key.
-        document["limits"] = (
-            model.limits.model_dump(exclude_none=True) if model.limits is not None else {}
-        )
-    if "agents" in model.model_fields_set:
-        document["agents"] = [] if model.agents is None else stored_agents(model.agents)
+    document.update(_model_parts(model))
     return document
+
+
+def _model_parts(model: PolicyFile) -> dict[str, Any]:
+    """The stored ``limits``, ``agents`` and ``approvals`` parts that the file sets.
+
+    Each part is kept when empty: the checks read whether the file has the key.
+    The ``approvals`` part keeps only its entries that are not empty.
+    """
+    parts: dict[str, Any] = {}
+    for key in ("limits", "approvals"):
+        if key in model.model_fields_set:
+            value = getattr(model, key)
+            parts[key] = value.model_dump(exclude_none=True) if value is not None else {}
+    if "approvals" in parts:
+        parts["approvals"] = {name: entry for name, entry in parts["approvals"].items() if entry}
+    if "agents" in model.model_fields_set:
+        parts["agents"] = [] if model.agents is None else stored_agents(model.agents)
+    return parts
 
 
 def binding_dict(binding: PolicyBinding) -> dict[str, Any]:
@@ -536,7 +541,9 @@ def canonical_sha256(document: dict[str, Any] | None) -> str:
     the kind MEHO reads it as (:func:`binding_meaning`). The order of the ``routing``
     entries counts: the first entry that matches wins. The order of the
     bindings and of the ``agents`` rules does not count: every binding that
-    matches a login counts, and the rule that fits best counts.
+    matches a login counts, and the rule that fits best counts. Nor does
+    the order of the ``approvals.operations`` entries: each names its own
+    operation.
     """
     meaning = normalise_document(document)
     if isinstance(meaning.get("bindings"), list):
@@ -546,6 +553,9 @@ def canonical_sha256(document: dict[str, Any] | None) -> str:
     for key in ("classifications", "bindings", "agents"):
         if isinstance(meaning.get(key), list):
             meaning[key] = sorted(meaning[key], key=_json)
+    approvals = meaning.get("approvals")
+    if isinstance(approvals, dict) and isinstance(approvals.get("operations"), list):
+        approvals["operations"] = sorted(approvals["operations"], key=_json)
     taxonomy = meaning.get("taxonomy")
     if isinstance(taxonomy, dict) and "categories" in taxonomy:
         taxonomy["categories"] = sorted(taxonomy["categories"], key=_json)

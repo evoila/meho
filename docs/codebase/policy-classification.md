@@ -346,6 +346,8 @@ connector kit (`hard_to_undo` and `changes_rights` from kit 1.7, `effect`
 and `deletes` from kit 1.9, `cannot_be_undone`, `runs_caller_code`,
 `turns_off_safeguard` and `interrupts_service` from kit 1.10).
 
+<!-- policy-plan:attributes -->
+
 | Field | Values | Means |
 |---|---|---|
 | `hard_to_undo` | `deletes`, `stops`, `overwrites`, or none (the default) | A call can delete, stop or overwrite something, and no later call of the same connector brings it back. |
@@ -356,6 +358,8 @@ and `deletes` from kit 1.9, `cannot_be_undone`, `runs_caller_code`,
 | `runs_caller_code` | yes, no, or not declared (the default) | A parameter is code, a command or a query that the target runs as given: a shell command, a script, SQL, a query language. A host or web address is not code (that is "address from the caller"). |
 | `turns_off_safeguard` | yes, no, or not declared (the default) | The call can turn off a protection: logging, audit, a backup, a lock, a password rule. Who may reach what is not a safeguard here (that is "changes rights"). |
 | `interrupts_service` | yes, no, or not declared (the default) | The call stops, restarts or moves running work, and a later call of the same connector brings it back. If nothing brings it back, it is "cannot be undone". |
+
+<!-- end policy-plan:attributes -->
 
 An attribute never depends on a parameter of a call. When any parameter
 value can cause it, the operation has it.
@@ -547,7 +551,6 @@ decision yet, so no answer and no risk level changes.
 |---|---|---|
 | `read` | `effect` is `read` | `safe` |
 | `change` | `effect` is `change` | `caution` |
-| `effect_not_declared` | `effect` is not declared (counts as a change) | `caution` |
 | `credential` | any credential: `read`, `mint`, `write`, `use` | `dangerous` |
 | `changes_rights` | changes rights | `dangerous` |
 | `caller_address` | address from the caller | `dangerous` |
@@ -557,11 +560,26 @@ decision yet, so no answer and no risk level changes.
 | `deletes` | deletes | `dangerous` |
 | `cannot_be_undone` | cannot be undone | `destructive` |
 
-A yes-or-no attribute that is not declared (`deletes`, `cannot_be_undone`,
-`runs_caller_code`, `turns_off_safeguard`, `interrupts_service`) counts as
-yes. Its rule then has the name with `_not_declared` at the end (for
-example `deletes_not_declared`), at the same level. In table order it comes
-right after its own rule.
+| `<attribute>_not_declared` | the attribute is not declared | `destructive` |
+
+A fact that is not declared counts as the strictest case. When at least one
+of `effect`, `changes_rights`, `caller_address`, `deletes`,
+`cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard` or
+`interrupts_service` is not declared, the level is `destructive`, and the
+rule has the name of the attribute with `_not_declared` at the end (for
+example `deletes_not_declared`). These rules come after the rules above, in
+the order of this list. An operation that declares every fact is not
+touched by them. `facts_of` takes the credential kind from the op class
+(`resolve_op_class`): the class stored on the row, which a connector's
+safety floor sets on an imported row, and the class of the op id (a class
+the connector declares, the op id lists, or a rule on the op id's name or
+HTTP verb). A `credential_read` class counts only when the answer can hold
+a secret value. When the op class gives no credential, the kind is "no
+credential", so the rule table has no "not declared" case for it. `facts_of` still reads an empty
+"changes rights" as no, and "address from the caller" from the parameter
+schema, so for a stored row only the six newer attributes can be "not
+declared" today. `level_in_force` (`policy/level.py`) reads an empty
+`changes_rights` of an imported row as not declared.
 
 `backend/tests/test_attribute_rules.py::test_print_the_review_list` prints
 the review list: the built-in operations whose level today is below or

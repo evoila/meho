@@ -12,6 +12,11 @@ minutes for each try.
 
 One kind of call is left out: a call that writes to ``/dev/null``. It only
 checks that an address answers, inside a loop that already tries again.
+
+The guard finds ``curl`` as a command: at the start of a line, in a one-line
+``run:`` step (also in quotes), after ``$(``, ``|``, ``;``, ``&``, ``!``, ``if``,
+``then``, ``do``, ``else``, ``sudo`` or ``timeout N``. Each call ends at the next
+``&&``, ``||``, ``;`` or ``|``, and only the words of that part count.
 """
 
 from __future__ import annotations
@@ -28,11 +33,11 @@ _WORKFLOWS = _REPO / ".github" / "workflows"
 _FORM = "--retry 3 --retry-all-errors --max-time 120"
 
 # "curl" as a command: at the start of the line, after "$(", "|", ";", "&" or "!",
-# after "run:" of a one-line step, or after "if", "then", "do", "else", "sudo"
+# after "run:" of a one-line step (also with a quote), or after "if", "then", "do", "else", "sudo"
 # or "timeout N". A "curl" inside a quoted text (for example in an echo) does
 # not match.
 _CURL_CALL = re.compile(
-    r"(?:^|[(|;&!]\s*|\brun:\s+|\b(?:if|then|do|else|sudo|timeout\s+\S+)\s+)curl\s"
+    r"(?:^|[(|;&!]\s*|\brun:\s+[\"']?|\b(?:if|then|do|else|sudo|timeout\s+\S+)\s+)curl\s"
 )
 # The -f option ("--fail", or "f" in a short group such as "-fsSL"). Without it,
 # curl takes an HTTP error answer as a normal answer and does not try again.
@@ -59,11 +64,23 @@ def _curl_calls(text: str) -> list[tuple[int, str]]:
     return calls
 
 
+# The end of one command: the next "&&", "||", ";" or "|".
+_COMMAND_END = re.compile(r"&&|\|\|?|;")
+
+
 def _split_calls(command: str) -> list[str]:
-    """Split one joined line into its curl calls, so each call is checked on its own."""
+    """Split one joined line into its curl calls, so each call is checked on its own.
+
+    A call ends at the next "&&", "||", ";" or "|", so the words of the next
+    command (for example "tar -xf") never count for the curl call.
+    """
     # The pattern ends with "curl" and one space: each call starts at its "curl".
     starts = [match.end() - len("curl ") for match in _CURL_CALL.finditer(command)]
-    return [command[a:b] for a, b in zip(starts, [*starts[1:], len(command)], strict=True)]
+    calls = []
+    for start in starts:
+        end = _COMMAND_END.search(command, start)
+        calls.append(command[start : end.start() if end else len(command)])
+    return calls
 
 
 def _calls_where(text: str, bad: Callable[[str], bool]) -> list[tuple[int, str]]:
@@ -115,9 +132,10 @@ def test_the_guard_finds_a_retrying_download_without_fail() -> None:
             f'          curl --fail -sSL {_FORM} -o out "$URL"',
             f'          curl -sS {_FORM} -o /dev/null "$URL"',
             f'          curl -sSL {_FORM} --form-string a=b -o out "$URL"',
+            f"          curl -sSL {_FORM} -o x https://example.invalid/x && tar -f x",
         ]
     )
-    assert [line for line, _ in _missing_fail(text)] == [1, 5]
+    assert [line for line, _ in _missing_fail(text)] == [1, 5, 6]
 
 
 def test_the_guard_finds_a_download_without_retry() -> None:
@@ -133,11 +151,15 @@ def test_the_guard_finds_a_download_without_retry() -> None:
             f'          curl -fsSL {_FORM} -o a "$A" && curl -fsSL -o b "$B"',
             "          if ! timeout 30 curl -fsSL -o x https://example.invalid/x; then",
             "          sudo curl -fsSL -o /usr/local/bin/x https://example.invalid/x",
+            "      - run: 'curl -fsSL -o x https://example.invalid/x'",
+            '      - run: "curl -fsSL -o x https://example.invalid/x"',
+            f'          curl -fsSL -o x https://example.invalid/x && echo "{_FORM}"',
         ]
     )
     found = _missing_retry(text)
-    assert [line for line, _ in found] == [2, 4, 5, 6, 7, 8, 9, 10]
+    assert [line for line, _ in found] == [2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
     assert found[5][1] == 'curl -fsSL -o b "$B"'
+    assert found[8][1] == "curl -fsSL -o x https://example.invalid/x'"
 
 
 def test_the_guard_accepts_the_form_and_skips_text_and_probes() -> None:

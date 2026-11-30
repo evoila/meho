@@ -27,8 +27,10 @@ The order:
    ``changes_rights`` that is not declared counts as yes. Every other
    operation keeps its level, and the raise never lowers.
 
-The policy never reads ``changes_rights`` or ``credential`` itself: only
-this function does, to give the level.
+Two other parts of the policy read ``changes_rights`` too: the fixed rules
+(``fixed_rules.py``, with the switch ``CUSTOM_POLICY`` on) and the rules for
+personal agents (``agent_rules.py``). This function reads it as well, with
+``credential``, to give the level.
 """
 
 from __future__ import annotations

@@ -341,8 +341,10 @@ passes a real mark yet.
    connector whose handlers live in MEHO's own connector packages is
    missing from the list.
 
-The policy itself never reads `changes_rights` or `credential`: only
-`level_in_force` does, to give the level. `decide()` does not change.
+Two other parts of the policy read `changes_rights` too: the fixed rules
+(`policy/fixed_rules.py`, with the switch `CUSTOM_POLICY` on) and the rules
+for personal agents (`policy/agent_rules.py`). `level_in_force` reads it as
+well, with `credential`, to give the level. `decide()` does not change.
 
 ### The default policy
 
@@ -991,7 +993,7 @@ make the table stricter, never looser.
 components get it by default, and an admin may set it on any other target.
 MEHO itself counts too, but it is not a target. On a high-risk target, and
 inside MEHO, a change of rights or a credential write is `destructive`: it
-always waits, and only an Admin approves it. So an agent cannot raise its own
+always waits, and only an Admin or a Platform Admin approves it. So an agent cannot raise its own
 rights through MEHO's login system, its secret store or its own policy.
 `level_in_force` gives these levels already (see "The level in force"), but
 no decision reads it yet.

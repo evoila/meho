@@ -2740,7 +2740,16 @@ run, not a broken `main`.
   arguments of a program a test starts, or the folder the program runs in
   (stored as `<folder>/**`, but never the repository root or `backend/`),
   and a folder whose file list a test reads (`Path.glob`,
-  `Path.iterdir`; stored as `<folder>/`). The reader comes from the
+  `Path.iterdir`; stored as `<folder>/`, the repository root as `/`). A
+  program counts the same way when it starts with `subprocess`,
+  `os.system`, `os.spawn*` or `os.posix_spawn`, and the paths of a program
+  whose folder is a relative path are read from that folder. Two folder
+  listings are no read and are left out: pytest's own listing of the test
+  folders while it collects (it looks only for Python test files and
+  `conftest.py`), and a search for installed packages (`importlib.metadata`,
+  which looks only for `*.dist-info` and `*.egg-info`). Without them,
+  `backend/`, `backend/tests/` and `backend/src/` got the reader "unknown",
+  and every file under them that is not Python meant all the shards. The reader comes from the
   innermost call in the repository: a template that Jinja looks up belongs
   to the running test; a read by the code of the running test's own file
   (the test, or a fixture or helper in that file) belongs to that whole
@@ -2751,7 +2760,18 @@ run, not a broken `main`.
   The same holds for a folder that other code lists and for the paths of
   a program that other code starts. What a program reads by itself is not
   known, so the record also keeps every test that started a program (key
-  `<programs>`). Two reads stay unseen: a template that the code keeps
+  `<programs>`). A fixture that runs once for many tests (scope `class`,
+  `module`, `package` or `session`) can start a program during the first
+  test and serve the others. So when the code of such a fixture starts a
+  program, at setup or at teardown, every test that uses a fixture of that
+  name is kept in `<programs>`, not only the test that ran. When no test
+  that uses it is known, `<programs>` gets the reader "unknown", and every
+  file that is not Python means all the shards. A tool that the standard
+  library starts to look up system libraries (`ctypes.util`, `platform`:
+  `ldconfig`, `gcc`, `file`) reads no file of the repository, so it keeps
+  only the running test, also from a shared fixture: a session fixture
+  that imports all modules would else put every test into every pick.
+  Two reads stay unseen: a template that the code keeps
   after one lookup and uses again with no new lookup, and a check whether
   a file exists (`os.path.exists`), which opens nothing. Python files, the
   virtual environment and git data are left out. Each test worker writes
@@ -2776,11 +2796,13 @@ run, not a broken `main`.
   Python (a template, a data file, a snapshot under `backend/tests/`, the
   Dockerfile, a file outside `backend/` such as the Go CLI) picks the
   tests and test files that read it in the record, plus the tests that
-  listed its folder or a folder above it, or started a program on a
-  folder above it, plus every test that started a program. A file with no
+  listed its folder or a folder above it (the repository root too), or
+  started a program on a folder above it, plus every test that started a
+  program. A file with no
   record means all the shards, and so does a file that "unknown" code
   read, or whose folder or a folder above it "unknown" code listed or
-  started a program on. One exception: a file under
+  started a program on, and every such file when `<programs>` holds
+  "unknown". One exception: a file under
   `cli/` with no record picks only the tests that listed its folder or a
   folder above it; when no folder above it has a record either, all the
   shards run. No unit test starts a program in `cli/`, so the record sees every read

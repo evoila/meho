@@ -63,11 +63,14 @@ The rules of ``pick``. Any doubt means the full suite:
   the tests that looked it up as a Jinja template, the test files whose
   own code read it, the tests that started a program on it or on a
   folder above it, the tests that listed its folder or a folder above
-  it, and every test that started a program (:data:`PROGRAMS`: what a
-  program reads by itself is not known). A file with no record means the
-  full suite, and so does a file that other code read (a ``conftest.py``,
-  a helper, the source, at import), or whose folder or a folder above it
-  other code listed or started a program on. A file under a folder of
+  it (also the tests that listed the repository root), and every test
+  that started a program (:data:`PROGRAMS`: what a program reads by itself
+  is not known; a fixture shared by many tests counts for all of them). A
+  file with no record means the full suite, and so does a file that other
+  code read (a ``conftest.py``, a helper, the source, at import), or whose
+  folder or a folder above it other code listed or started a program on,
+  and every such file when a shared fixture started a program and the
+  tests that use it are not known. A file under a folder of
   :data:`NO_PROGRAM_FOLDERS` with no record picks only the tests that
   listed its folder or a folder above it, and means the full suite when
   there is no record of those folders either: no unit test starts a
@@ -796,7 +799,8 @@ def _read_by(path: str, test_map: TestMap) -> tuple[set[int], set[str]]:
     if entry is not None and "" in entry:
         raise FullSuiteError(f"{path} is read outside a test")
     parts = path.split("/")[:-1]
-    folders = {"/".join(parts[:depth]) + "/" for depth in range(1, len(parts) + 1)}
+    # Depth 0 is the repository root; the record stores its listing as "/".
+    folders = {"/".join(parts[:depth]) + "/" for depth in range(len(parts) + 1)}
     readers = list(entry or ())
     folder_known = False
     for key, more in reads.items():
@@ -807,7 +811,12 @@ def _read_by(path: str, test_map: TestMap) -> tuple[set[int], set[str]]:
             folder_known = True
     if entry is None and not folder_known:
         raise FullSuiteError(f"the test map has no record of {path} or a folder above it")
-    readers += reads.get(PROGRAMS, [])
+    programs = reads.get(PROGRAMS, [])
+    if "" in programs:
+        raise FullSuiteError(
+            f"a shared fixture started a program for tests that are not known ({path})"
+        )
+    readers += programs
     numbers = {r for r in readers if isinstance(r, int)}
     files = {r for r in readers if isinstance(r, str) and r}
     return numbers, files

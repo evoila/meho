@@ -254,7 +254,7 @@ async def test_a_marked_target_of_another_tenant_gives_no_mark(client: TestClien
 
 
 async def test_patch_with_the_mark_is_refused(client: TestClient) -> None:
-    await _insert_target(name="web", product="linux", host="10.5.5.5")
+    await _insert_target(name="web", product="linux", host="10.2.2.2")
 
     for body in (
         {"high_risk": False},
@@ -268,8 +268,8 @@ async def test_patch_with_the_mark_is_refused(client: TestClient) -> None:
 
 def test_create_with_the_mark_is_refused(client: TestClient) -> None:
     for body in (
-        {"name": "web", "product": "linux", "host": "10.5.5.5", "high_risk": True},
-        {"name": "web", "product": "linux", "host": "10.5.5.5", "extras": {"high_risk": True}},
+        {"name": "web", "product": "linux", "host": "10.2.2.2", "high_risk": True},
+        {"name": "web", "product": "linux", "host": "10.2.2.2", "extras": {"high_risk": True}},
     ):
         response = _call(client, "POST", "/api/v1/targets", body)
         assert response.status_code == 422, (body, response.text)
@@ -279,7 +279,7 @@ def test_the_models_of_the_target_operations_refuse_the_mark_keys() -> None:
     with pytest.raises(ValidationError, match="high_risk"):
         TargetUpdate(extras_changes={"high_risk": False})
     with pytest.raises(ValidationError, match="high_risk_source"):
-        TargetCreate(name="web", product="linux", host="10.5.5.5", extras={"high_risk_source": 1})
+        TargetCreate(name="web", product="linux", host="10.2.2.2", extras={"high_risk_source": 1})
 
 
 # --- 7. Settings that cannot be read --------------------------------------------
@@ -322,7 +322,7 @@ def test_is_high_risk_reads_the_stored_mark() -> None:
 
 async def test_describe_and_list_show_the_mark(client: TestClient) -> None:
     _create(client, name="store", product="vault", host="10.9.9.9")
-    _create(client, name="web", product="linux", host="10.5.5.5")
+    _create(client, name="web", product="linux", host="10.2.2.2")
 
     described = _call(client, "GET", "/api/v1/targets/store").json()
     listed = {t["name"]: t for t in _call(client, "GET", "/api/v1/targets").json()["items"]}

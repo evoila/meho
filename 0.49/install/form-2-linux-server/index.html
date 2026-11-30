@@ -4446,6 +4446,11 @@ record still names the old version. So you can fix the problem and run
 the update again, or go back to the snapshot.</p>
 <h2 id="daily-work">Daily work<a class="headerlink" href="#daily-work" title="Permanent link">&para;</a></h2>
 <p>All commands run as root on the server.</p>
+<p>While <code>install.sh</code> runs, for example during an update, a <code>meho-host</code>
+command that changes the machine stops with a <code>[FAIL]</code> line and changes
+nothing. Run it again when <code>install.sh</code> is done. <code>unseal</code> is the
+exception: in keyholder mode, a keyholder runs it during an update.
+<code>check</code> and <code>support-bundle</code> only read, so they always run.</p>
 <h3 id="check-the-server">Check the server<a class="headerlink" href="#check-the-server" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>meho-host<span class="w"> </span>check
 </code></pre></div>

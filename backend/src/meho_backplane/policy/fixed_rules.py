@@ -133,8 +133,10 @@ FIXED_RULES: Final[Mapping[FixedRuleId, str]] = MappingProxyType(
             "approval covers it; a standing grant made for the operation may."
         ),
         TARGET_RIGHTS_WAITS: (
-            "With the switch CUSTOM_POLICY on, a change of rights in a target system "
-            "waits for approval, and no standing grant and no run approval covers it."
+            "With the switch CUSTOM_POLICY on, a change of rights in a target system, or a "
+            "change or removal of a target inside MEHO, waits for approval, and no standing "
+            "grant and no run approval covers it; in sandbox mode a delete grant may cover "
+            "the removal of a target."
         ),
     }
 )

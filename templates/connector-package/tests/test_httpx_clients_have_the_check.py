@@ -65,31 +65,31 @@ def _package_folder() -> Path:
     return Path(next(iter(spec.submodule_search_locations)))
 
 
-def _imports(tree: ast.Module) -> dict[str, str]:
-    """Each name the file's imports bind, with the full name it stands for."""
-    names: dict[str, str] = {}
+def _imports(tree: ast.Module) -> dict[str, set[str]]:
+    """Each name the file's imports bind, with every full name it stands for."""
+    names: dict[str, set[str]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.asname:
-                    names[alias.asname] = alias.name
+                    names.setdefault(alias.asname, set()).add(alias.name)
                 else:
                     root = alias.name.split(".")[0]
-                    names[root] = root
+                    names.setdefault(root, set()).add(root)
         elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
             for alias in node.names:
-                names[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+                full = f"{node.module}.{alias.name}"
+                names.setdefault(alias.asname or alias.name, set()).add(full)
     return names
 
 
-def _full_name(node: ast.AST, names: dict[str, str]) -> list[str] | None:
-    """The parts of the full name *node* stands for, when it starts with an import."""
+def _full_name(node: ast.AST, names: dict[str, set[str]]) -> list[list[str]]:
+    """The parts of each full name *node* may stand for, when it starts with an import."""
     if isinstance(node, ast.Name):
-        return names[node.id].split(".") if node.id in names else None
+        return [full.split(".") for full in sorted(names.get(node.id, ()))]
     if isinstance(node, ast.Attribute):
-        base = _full_name(node.value, names)
-        return [*base, node.attr] if base else None
-    return None
+        return [[*base, node.attr] for base in _full_name(node.value, names)]
+    return []
 
 
 def _annotations(tree: ast.Module) -> set[int]:
@@ -106,6 +106,9 @@ def _annotations(tree: ast.Module) -> set[int]:
 
 
 def _retries_other_than_zero(call: ast.Call) -> bool:
+    """True unless the call shows 0 retries: only keywords, and ``retries`` is 0 or absent."""
+    if call.args or any(keyword.arg is None for keyword in call.keywords):
+        return True
     return any(
         keyword.arg == "retries"
         and not (isinstance(keyword.value, ast.Constant) and keyword.value.value == 0)
@@ -113,25 +116,26 @@ def _retries_other_than_zero(call: ast.Call) -> bool:
     )
 
 
-def _finding(node: ast.AST, names: dict[str, str], skip: set[int]) -> str | None:
-    """What *node* builds, or ``None`` when it builds no ``httpx`` client."""
+def _findings(node: ast.AST, names: dict[str, set[str]], skip: set[int]) -> set[str]:
+    """What *node* builds, under each meaning of its name; empty when it builds no client."""
     if isinstance(node, ast.ImportFrom) and node.module == "httpx":
-        return "httpx.*" if any(alias.name == "*" for alias in node.names) else None
+        return {"httpx.*"} if any(alias.name == "*" for alias in node.names) else set()
     if isinstance(node, ast.Call):
-        parts = _full_name(node.func, names)
-        if parts and parts[0] == "httpx" and parts[-1] in _TRANSPORTS:
-            return "retries" if _retries_other_than_zero(node) else None
-        return None
+        return {
+            "retries"
+            for parts in _full_name(node.func, names)
+            if parts[0] == "httpx" and parts[-1] in _TRANSPORTS and _retries_other_than_zero(node)
+        }
     if not isinstance(node, ast.Name | ast.Attribute) or not isinstance(node.ctx, ast.Load):
-        return None
+        return set()
     if id(node) in skip:
-        return None
-    parts = _full_name(node, names)
-    if not parts or parts[0] != "httpx":
-        return None
-    if parts[-1] in _CLIENTS or (len(parts) == 2 and parts[1] in _REQUEST_FUNCTIONS):
-        return parts[-1]
-    return None
+        return set()
+    return {
+        parts[-1]
+        for parts in _full_name(node, names)
+        if parts[0] == "httpx"
+        and (parts[-1] in _CLIENTS or (len(parts) == 2 and parts[1] in _REQUEST_FUNCTIONS))
+    }
 
 
 def clients_found(source: str, *, blocking_client_allowed: bool = False) -> list[int]:
@@ -142,13 +146,9 @@ def clients_found(source: str, *, blocking_client_allowed: bool = False) -> list
     tree = ast.parse(source)
     names = _imports(tree)
     skip = _annotations(tree)
+    allowed = {_BLOCKING_CLIENT} if blocking_client_allowed else set()
     return sorted(
-        {
-            node.lineno
-            for node in ast.walk(tree)
-            if (found := _finding(node, names, skip)) is not None
-            and not (blocking_client_allowed and found == _BLOCKING_CLIENT)
-        }
+        {node.lineno for node in ast.walk(tree) if _findings(node, names, skip) - allowed}
     )
 
 
@@ -249,6 +249,32 @@ def test_a_client_under_another_import_name_is_found() -> None:
     assert clients_found("from httpx import post as send\nsend('https://t')\n") == [2]
     assert clients_found("from httpx import *\n") == [1]
     assert clients_found("AsyncClient = object\nc = AsyncClient()\n") == []
+
+
+def test_a_name_that_two_imports_bind_keeps_every_meaning() -> None:
+    """An import of the same name in another function hides no client."""
+    source = (
+        "def sync_fetch():\n"
+        "    from httpx import Client\n"
+        "    return Client()\n"
+        "def other():\n"
+        "    from ftplib import FTP as Client\n"
+        "    return Client()\n"
+    )
+    assert 3 in clients_found(source)
+
+
+def test_a_transport_whose_retries_are_unknown_is_found() -> None:
+    """A ``**`` spread or positional arguments do not show 0 retries."""
+    for transport in ("AsyncHTTPTransport", "HTTPTransport"):
+        source = _IMPORTS + (
+            f"a = httpx.{transport}(**options)\n"
+            f"b = httpx.{transport}(True, None, None, None, None, 0, 2)\n"
+            f"c = httpx.{transport}(retries=0)\n"
+            f"d = httpx.{transport}()\n"
+        )
+        assert clients_found(source) == [3, 4], transport
+        assert clients_found(source, blocking_client_allowed=True) == [3, 4], transport
 
 
 def test_a_listed_file_leaves_out_only_its_blocking_client(tmp_path: Path) -> None:

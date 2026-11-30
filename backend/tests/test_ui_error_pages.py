@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import pytest
 from cryptography.fernet import Fernet
@@ -32,11 +32,6 @@ from meho_backplane.db.models import Tenant
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.auth.session_store import create_session, reset_fernet_cache_for_testing
-from meho_backplane.ui.csrf import (
-    CSRF_COOKIE_NAME,
-    CSRF_HEADER_NAME,
-    mint_csrf_token,
-)
 from meho_backplane.ui.error_pages import (
     is_web_path,
     web_http_exception_handler,

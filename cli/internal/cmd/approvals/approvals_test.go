@@ -1454,7 +1454,7 @@ func TestPrintDecisionStepWaitsIsNotAFailure(t *testing.T) {
 	}
 	for _, w := range []string{
 		"Run:          a step asked for its own approval",
-		"Next step:    open the request of that step to see where it is. Find it with: meho approvals list",
+		"Next step:    open the request of that step to see where it is. Find it with: meho approvals list --status all",
 	} {
 		if !strings.Contains(out, w) {
 			t.Errorf("missing %q in:\n%s", w, out)

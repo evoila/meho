@@ -314,7 +314,7 @@ func printRunOutcome(w io.Writer, d *api.ApprovalRequestView) {
 const runAwaitingApproval = "awaiting_approval"
 
 // stepWaitsHint says where to find the request a step of the run made.
-const stepWaitsHint = "open the request of that step to see where it is. Find it with: meho approvals list"
+const stepWaitsHint = "open the request of that step to see where it is. Find it with: meho approvals list --status all"
 
 // viewRunLabel is runStateLabel for a request, with "step asked" for a
 // run in which a step asked for its own approval.

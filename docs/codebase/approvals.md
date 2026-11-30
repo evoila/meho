@@ -3638,7 +3638,7 @@ Where it shows:
   words say what happened, not that the step waits, so they stay true
   after the step's request is approved, refused, expires or is withdrawn.
   The CLI prints `Run: a step asked for its own approval` (the list's
-  `RUN` column `step asked`) and names `meho approvals list`. The in-order
+  `RUN` column `step asked`) and names `meho approvals list --status all`. The in-order
   approve, in the console and the CLI, stops at such a step and says the
   same, not "send it again". The console's stopped card also links that
   request when its id is a UUID. Every link to that request opens it in

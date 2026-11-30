@@ -3979,8 +3979,8 @@ async def _audit_denied_and_return(
 
     The one audit path for every refusal that stops a park before an approval
     row exists: the destructive-tier binding checks (#3197, #4647), a
-    ``write_capability_denied`` preflight (#3542) and an idempotency-key
-    conflict (#3486). Shared by the dispatcher park
+    ``write_capability_denied`` preflight, an idempotency-key conflict, and
+    a missing or malformed key of the encrypted one-time store. Shared by the dispatcher park
     (:func:`_handle_needs_approval`) and the composite sub-op gate
     (``composite.enforce_subop_policy``). The row lands
     on the refused op's own path with the refusal details under
@@ -4058,13 +4058,12 @@ async def _handle_needs_approval(
     preflight refusal above (#4647). The verified ``preview_hash`` is then
     persisted on the row for approve-time re-verification.
 
-    Two refusals write no audit row on purpose. Neither is a decision about
-    the call; both are a MEHO-side fault, and no audit event class describes
-    them. A missing or malformed approval encryption key
-    (``ApprovalHandoffKeyError``) only returns a ``denied`` result whose
-    message names the key setting; nothing is logged. A failure while saving
-    the approval request is logged as ``approval_queue_create_failed`` and
-    returns a ``denied`` result.
+    A missing or malformed approval encryption key
+    (``ApprovalHandoffKeyError``) returns a ``denied`` result whose message
+    names the key setting, and writes the same ``denied`` audit row as the
+    refusals above (keyed audit hash only, no param values). A failure
+    while saving the approval request writes no audit row: it is logged as
+    ``approval_queue_create_failed`` and returns a ``denied`` result.
 
     On success returns :func:`~meho_backplane.operations._errors.result_awaiting_approval`
     with the pending row's id in ``extras["approval_request_id"]``.
@@ -4260,10 +4259,18 @@ async def _handle_needs_approval(
             duration_ms=duration_ms,
         )
     except ApprovalHandoffKeyError:
-        return result_denied(
-            op_id,
-            hidden_stored_param_refusal(op_id, params) or HANDOFF_KEY_MISSING_REASON,
-            duration_ms,
+        return await _audit_denied_and_return(
+            result_denied(
+                op_id,
+                hidden_stored_param_refusal(op_id, params) or HANDOFF_KEY_MISSING_REASON,
+                duration_ms,
+            ),
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
         )
     except Exception:
         import structlog as _structlog

@@ -24,8 +24,11 @@ MEHO's own sign-in realm with the backplane's Keycloak admin client
 (:class:`~meho_backplane.auth.keycloak_admin.KeycloakAdminClient`): the
 enabled members of each group that gives the ``tenant_admin`` role in the
 tenant, plus the members of each group that gives ``platform_admin``.
-A person counts as a platform admin only when their sign-in gives the
-rights: their own ``platform_admin`` value wins over the group value.
+A member of a group that gives ``platform_admin`` counts as a platform
+admin, unless their own ``platform_admin`` value is not ``true``. A person
+who has the rights only from their own value is not counted, in line with
+the guard for the last platform admin, which also counts only the people
+who have the rights from a group.
 Service accounts (logins of a client) are not counted: only a person may
 approve a change of rights. A
 group without these attributes takes them from its parent group, as

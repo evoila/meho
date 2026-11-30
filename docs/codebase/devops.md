@@ -2889,16 +2889,22 @@ shards 5-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
   to see the queue. Of `ci.yml` it counts only the open pull request runs.
   When more than 8 runs that can use the site are open (`max_open_runs`),
   it reads the jobs of only the 8 newest (by `created_at`) and decides from
-  those. The notice says how many runs are open and how many were read.
+  those. Each open run counts once, also when it shows on two pages of the
+  run list. An open run whose id is not a number is a doubt. The notice says
+  how many runs are open and how many were read, also when the count stopped
+  early because the site was already full ("read 1 of 2 open runs").
 
 **How many reads one pick makes.** The job token may make 1,000 API reads
 per hour in this repository. So one pick has a fixed upper limit of 13
-reads: the list of smoke passes, the jobs of the newest pass, at most 2
-pages of 100 pull request runs of `ci.yml`, open and finished
-(`run_pages`), 1 page of smoke runs, and at most 8 job lists of 1 page each.
-A list that goes on after its last allowed page is a doubt. At 30 pull
-request runs per hour that is at most 390 reads per hour, under half of the
-limit.
+reads for the second site: the list of smoke passes, the jobs of the newest
+pass, at most 2 pages of 100 pull request runs of `ci.yml`, open and
+finished (`run_pages`), 1 page of smoke runs, and at most 8 job list pages.
+A job list of 100 or more jobs is read on a second page, and that page is
+one of the 8. A list that goes on after its last allowed page is a doubt,
+and the notice then says that a list was longer than the reads allow. At
+30 pull request runs per hour that is at most 390 reads per hour, under
+half of the limit. With the third site switched on too, see "Third runner
+site".
 
 Every doubt (an API error, an odd answer, no smoke run, a queue that
 cannot be counted) gives empty, which
@@ -2993,6 +2999,88 @@ contributors" must stay on, because a fork can edit its own copy of a
 workflow.
 
 **Tests.** `tests/test_ci_second_runner_site.py`.
+
+### Third runner site
+
+**What it is for.** Shard 4 is the shard that always waited for our heavy
+pool. A third runner site takes it, so with the GitHub-hosted runners, the
+second site and the third site all picked, our heavy pool runs only shard 1
+of a full pull request run.
+
+**How it works.** The same way as the second site, with its own values:
+
+- the repository variable `MEHO_CI_THIRD_SITE` (only the exact value `on`
+  counts);
+- the runner label `meho-runners-ci-heavy-site3`. Only the job
+  `python-unit-shard-third-site` in `ci.yml` and `third-site-smoke.yml`
+  name it;
+- the smoke check `third-site-smoke.yml` with the job "Smoke check of the
+  third runner site", at minutes 22 and 52 of each hour. It runs
+  `scripts/ci/second_site_smoke.sh --site site3`, so the runner must have
+  `MEHO_CI_SITE=site3`;
+- at most 3 jobs may already wait for a runner with the site's label.
+
+The same step "Pick the runner sites for unit shards 4-6"
+(`scripts/ci/pick_second_site.sh`) decides both sites in one call. It
+writes `second_site=` and `third_site=` (each `on` or empty) and one notice
+per site. The shared rules (a pull request from this repository, no label
+`ci-coverage-validate`, not Dependabot, the first attempt, all six shards
+run) hold for both. The two answers do not depend on each other: a full
+second site does not stop the third, and the other way round. With
+`MEHO_CI_THIRD_SITE` off, the second site works exactly as before, with the
+same reads.
+
+**How many reads.** When both sites are still in the running, the pick reads
+each open run's job list once and counts the waiting jobs of both labels
+from it. The third site adds 3 reads: its list of smoke passes, the jobs of
+its newest pass, and 1 page of its smoke runs. So one pick makes at most 16
+reads, and at 30 pull request runs per hour at most 480 reads per hour,
+under half of the 1,000 reads per hour of the job token.
+
+**The job.** `python-unit-shard-third-site` runs shard 4 (check name
+`Python unit shard 4/6`). It has the same safety shape as the second-site
+job: the same `if:` with `third_site`, no secret, no `environment`, no
+`id-token`, a read-only token, `cache-mode: read`, and its label only on
+the first attempt (else `meho-runners-ci-heavy`). Its steps are the steps
+of the second-site job as YAML aliases, except the first step, which fails
+on the first attempt unless the runner has `MEHO_CI_SITE=site3`.
+
+The required check `Python (ruff + mypy + pytest)` needs the third-site job
+to pass when `third_site` is `on`, and to be skipped when it is empty.
+
+**When the site dies.** The job `second-site-watchdog` runs once per picked
+site (a matrix of `site2` and `site3`). `scripts/ci/second_site_watchdog.sh
+site3` watches only shard 4, the label of the third site and the runs of
+`ci.yml` and `third-site-smoke.yml`, and its messages name
+`MEHO_CI_THIRD_SITE`. It is still the only job with `actions: write`.
+
+**Which shard runs where** (first = `python-unit-shard`, our heavy pool):
+
+| GitHub-hosted / second site / third site | first | GitHub-hosted | second site | third site |
+| --- | --- | --- | --- | --- |
+| off / off / off | 1-6 | - | - | - |
+| off / on / off | 1-4 | - | 5, 6 | - |
+| on / off / off | 4, 5, 6 | 1, 2, 3 | - | - |
+| on / on / off | 1, 4 | 2, 3 | 5, 6 | - |
+| off / off / on | 1, 2, 3, 5, 6 | - | - | 4 |
+| off / on / on | 1, 2, 3 | - | 5, 6 | 4 |
+| on / off / on | 5, 6 | 1, 2, 3 | - | 4 |
+| on / on / on | 1 | 2, 3 | 5, 6 | 4 |
+
+"On" means that the pick of the run said `on`. `python-unit-shard` keeps at
+least one shard in every row, because only it checks the spec shelf.
+
+**Switch on.** First, outside this repository: register the runner set of
+the third site for this repository with the label
+`meho-runners-ci-heavy-site3`; give each runner `MEHO_CI_SITE=site3` and a
+filled `MEHO_CI_DENY_PROBE_HOSTS` in its env; keep every secret of this
+repository off the site. Then start "Third runner site smoke" by hand on
+`main` and check that it passes. Then set `MEHO_CI_THIRD_SITE` to `on`.
+
+**Switch off.** Set `MEHO_CI_THIRD_SITE` to any other value, or delete it.
+Shard 4 then runs where it ran before.
+
+**Tests.** `tests/test_ci_third_runner_site.py`.
 
 ### GitHub-hosted unit shards
 

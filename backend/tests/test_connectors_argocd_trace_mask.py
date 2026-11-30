@@ -39,6 +39,8 @@ from meho_backplane.connectors.result_handle_store import ResultHandleStore
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import DispatchTrace, DispatchTraceSpan, Tenant
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.flight_recorder import capture
+from meho_backplane.flight_recorder._capture_util import MAX_SPAN_BODY_BYTES
 from meho_backplane.flight_recorder.agent_read import AGENT_TRACE_HANDLE_EXTRA_KEY
 from meho_backplane.flight_recorder.config import reset_flight_recorder_config_cache_for_testing
 from meho_backplane.operations import reset_dispatcher_caches
@@ -109,6 +111,34 @@ def _stub_loader(_target: ArgoCdTargetLike, _operator: Operator) -> Any:
 def _hook(answer: Any) -> Any:
     connector = ArgoCdConnector(credentials_loader=_stub_loader)
     return connector.trace_response_body(httpx.Response(200, json=answer))
+
+
+def _filtered(response: httpx.Response) -> Any:
+    """What the recorder stores of *response*: the hook, then the shared filter."""
+    response.request = httpx.Request("GET", f"{_ARGOCD_BASE_URL}/api/v1/applications")
+    connector = ArgoCdConnector(credentials_loader=_stub_loader)
+    op = capture._OpContext(
+        op_id="argocd.app.get",
+        connector_id=_CONNECTOR_ID,
+        impl_id="argocd-api",
+        product="argocd",
+        tags=(),
+        body_paths=(),
+        delete_shaped_patterns=(),
+    )
+    token = capture._op_context_var.set(op)
+    try:
+        redaction, _url, _truncated = capture._redact_vendor_call(
+            method="GET",
+            request_headers={},
+            response=response,
+            request_body=None,
+            request_content_type=None,
+            response_body=connector.trace_response_body(response),
+        )
+    finally:
+        capture._op_context_var.reset(token)
+    return redaction
 
 
 # ---------------------------------------------------------------------------
@@ -243,7 +273,42 @@ def test_the_trace_hook_withholds_a_body_the_mask_cannot_walk(
 
     monkeypatch.setattr(trace_mask_mod, "mask_answer", _boom)
 
-    assert _hook(copy.deepcopy(_APPLICATION)) == TRACE_BODY_WITHHELD
+    redaction = _filtered(httpx.Response(200, json=copy.deepcopy(_APPLICATION)))
+
+    assert redaction.response_body == TRACE_BODY_WITHHELD
+    assert redaction.uncertain is False
+    assert _MADE_UP_HELM_VALUE not in json.dumps(redaction.response_body)
+
+
+def test_the_trace_keeps_a_json_string_answer_after_the_filter() -> None:
+    redaction = _filtered(httpx.Response(200, json="hello"))
+
+    assert redaction.response_body == "hello"
+    assert redaction.uncertain is False
+
+
+def test_the_trace_stays_operator_only_for_json_sent_as_plain_text() -> None:
+    response = httpx.Response(
+        200,
+        content=json.dumps(_APPLICATION).encode(),
+        headers={"content-type": "text/plain"},
+    )
+
+    redaction = _filtered(response)
+
+    assert redaction.uncertain is True
+    assert _MADE_UP_HELM_VALUE not in json.dumps(redaction.response_body)
+
+
+def test_the_trace_stays_operator_only_for_an_answer_over_the_size_limit() -> None:
+    big = copy.deepcopy(_APPLICATION)
+    big["spec"]["source"] = copy.deepcopy(_HELM_SOURCE)
+    big["spec"]["source"]["helm"]["values"] = "x" * MAX_SPAN_BODY_BYTES + _MADE_UP_HELM_VALUE
+
+    redaction = _filtered(httpx.Response(200, json=big))
+
+    assert redaction.uncertain is True
+    assert _MADE_UP_HELM_VALUE not in json.dumps(redaction.response_body)
 
 
 # ---------------------------------------------------------------------------
@@ -437,3 +502,42 @@ async def test_application_read_trace_and_agent_copy_hold_no_helm_value(
     for made_up in (_MADE_UP_HELM_VALUE, _MADE_UP_PARAM_VALUE):
         assert made_up not in json.dumps(window)
         assert made_up not in json.dumps(handle_json)
+
+
+#: A resource state whose last closing brace is missing, so it does not parse.
+_BROKEN_STATE = json.dumps({"spec": {"source": _HELM_SOURCE}})[:-1]
+
+
+@pytest.mark.asyncio
+async def test_diff_trace_and_agent_copy_hold_no_resource_text_that_does_not_parse(
+    recorded_argocd: Operator,
+    shared_store: ResultHandleStore,
+) -> None:
+    operator = recorded_argocd
+    answer = {"items": [{"kind": "ConfigMap", "liveState": _BROKEN_STATE, "targetState": "null"}]}
+    with respx.mock(base_url=_ARGOCD_BASE_URL, assert_all_called=False) as mock:
+        mock.get(f"/api/v1/applications/{_APP_NAME}/managed-resources").respond(200, json=answer)
+        result = await call_operation(
+            operator,
+            {
+                "connector_id": _CONNECTOR_ID,
+                "op_id": "argocd.app.diff",
+                "target": {"name": _TARGET_NAME},
+                "params": {"name": _APP_NAME},
+            },
+        )
+    assert result["status"] == "ok", f"argocd.app.diff failed: {result.get('error')}"
+
+    header, spans = await _stored_spans(operator.tenant_id)
+    assert header.redaction_uncertain is False
+    stored = json.dumps([span.attributes for span in spans])
+    assert LEFT_OUT in stored
+    assert "ConfigMap" in stored
+    for made_up in (_MADE_UP_HELM_VALUE, _MADE_UP_PARAM_VALUE):
+        assert made_up not in stored
+
+    handle_json = result["extras"][AGENT_TRACE_HANDLE_EXTRA_KEY]
+    window = await read_result_window(operator, UUID(handle_json["handle_id"]), offset=0, limit=50)
+    assert window["total_rows"] >= 1
+    for made_up in (_MADE_UP_HELM_VALUE, _MADE_UP_PARAM_VALUE):
+        assert made_up not in json.dumps(window)

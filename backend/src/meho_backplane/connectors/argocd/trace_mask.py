@@ -21,7 +21,8 @@ The rule goes by the source block, not by the place of the block, so it
 covers ``spec.source``, ``spec.sources``, the sources in ``status`` and
 ``operation``, and the template of an ApplicationSet alike. A string that
 holds JSON, such as the ``liveState`` and ``targetState`` of a managed
-resource, is read and masked the same way. The names, the chart, the repo
+resource, is read and masked the same way; such a string that does not
+parse is left out. The names, the chart, the repo
 and the paths stay, so the trace still shows what the source is. The
 shared filter then still runs on the result.
 """
@@ -81,13 +82,17 @@ _SOURCE_BLOCKS: Final = {
 
 
 def _mask_json_text(text: str) -> str:
-    """*text* masked, when it is a JSON object or list; else *text* as it is."""
+    """*text* masked, when it is a JSON object or list; else *text* as it is.
+
+    Text that starts like a JSON object or list but does not parse cannot be
+    masked, so :data:`LEFT_OUT` takes its place.
+    """
     if not text.lstrip().startswith(("{", "[")):
         return text
     try:
         parsed = json.loads(text)
     except ValueError:
-        return text
+        return LEFT_OUT
     if not isinstance(parsed, (dict, list)):
         return text
     before = json.dumps(parsed, sort_keys=True)
@@ -102,7 +107,8 @@ def mask_answer(body: Any) -> Any:
 
     Walks objects and lists at any depth and changes them in place (a freshly
     parsed answer). A string that holds a JSON object or list is masked too
-    and comes back as new JSON text; any other string comes back as it is.
+    and comes back as new JSON text; a string that starts like one but does
+    not parse becomes :data:`LEFT_OUT`; any other string comes back as it is.
     """
     if isinstance(body, dict):
         for key, value in body.items():

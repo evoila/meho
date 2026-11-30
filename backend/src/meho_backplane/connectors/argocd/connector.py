@@ -78,6 +78,7 @@ connector at this Task's stage.
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -117,6 +118,8 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.flight_recorder._capture_util import MAX_SPAN_BODY_BYTES
+from meho_backplane.redaction.flight_recorder import redact_body
 
 __all__ = ["ArgoCdConnector"]
 
@@ -432,25 +435,28 @@ class ArgoCdConnector(HttpConnector):
         env and parameter values, the Kustomize patches and the Jsonnet
         variables replaced
         (:func:`~meho_backplane.connectors.argocd.trace_mask.mask_answer`).
-        The caller's answer is parsed on its own and stays as it is. An empty
-        answer or one that is not JSON gives ``None``, so the shared
-        redaction records the raw answer. An answer the mask cannot parse or
-        walk is left out
+        The caller's answer is parsed on its own and stays as it is.
+
+        An empty answer gives ``None``, and so does an answer that the shared
+        filter keeps for operators only when it reads the bytes as sent (a
+        content type that is not JSON, text that does not parse, or a body
+        over the size limit of the trace). Then the recorder decides on the
+        original bytes. A masked string goes out as JSON text, the form the
+        shared filter reads. An answer the mask cannot walk is left out
         (:data:`~meho_backplane.connectors.argocd.trace_mask.TRACE_BODY_WITHHELD`).
         Never raises.
         """
-        if not response.content:
-            return None
         try:
-            body = response.json()
-        except ValueError:
-            return None
-        except RecursionError:  # JSON nested too deep to parse cannot be masked either
-            return trace_mask.TRACE_BODY_WITHHELD
-        try:
-            return trace_mask.mask_answer(body)
+            content = response.content
+            if not content or len(content) > MAX_SPAN_BODY_BYTES:
+                return None
+            content_type = response.headers.get("content-type")
+            if redact_body(content, content_type=content_type).uncertain:
+                return None
+            masked = trace_mask.mask_answer(response.json())
+            return json.dumps(masked) if isinstance(masked, str) else masked
         except Exception:  # a trace must never break the call, and never hold a secret
-            return trace_mask.TRACE_BODY_WITHHELD
+            return json.dumps(trace_mask.TRACE_BODY_WITHHELD)
 
     async def execute(
         self,

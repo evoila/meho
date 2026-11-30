@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The one place that gives the class of an operation (#6517).
+"""The one place that gives the class of an operation.
 
 An operation has a class (``read``, ``write``, ``credential_read``,
 ``credential_write``, ``credential_mint`` and a few more). Other rules read

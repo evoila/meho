@@ -117,8 +117,39 @@ class _NoCredentialConnector(_Base):
     credential_ways = ()
 
 
+class _PrefCliConnector(_Base):
+    product = "pref"
+    impl_id = "pref-cli"
+
+
+class _PrefPasswordConnector(_Base):
+    product = "pref"
+    impl_id = "pref-pw"
+    credential_ways = (_WAYS[1],)
+
+
+class _PairPasswordConnector(_Base):
+    product = "pair"
+    impl_id = "pair-pw"
+    credential_ways = (_WAYS[1],)
+
+
+class _PairKeyConnector(_Base):
+    product = "pair"
+    impl_id = "pair-key"
+    credential_ways = (_WAYS[0],)
+
+
 def _register_connectors() -> None:
-    for cls in (_WaysConnector, _CliConnector, _NoCredentialConnector):
+    for cls in (
+        _WaysConnector,
+        _CliConnector,
+        _NoCredentialConnector,
+        _PrefCliConnector,
+        _PrefPasswordConnector,
+        _PairPasswordConnector,
+        _PairKeyConnector,
+    ):
         register_connector_v2(product=cls.product, version="1.0", impl_id=cls.impl_id, cls=cls)
 
 
@@ -129,6 +160,7 @@ def _seed_target(
     product: str = "credprod",
     secret_ref: str | None = "",
     secret_field_map: dict[str, str] | None = None,
+    preferred_impl_id: str | None = None,
 ) -> None:
     ref = f"tenants/{tenant_id}/{name}" if secret_ref == "" else secret_ref
 
@@ -147,6 +179,7 @@ def _seed_target(
                     vpn_required=False,
                     extras={},
                     secret_field_map=secret_field_map,
+                    preferred_impl_id=preferred_impl_id,
                 )
             )
 
@@ -423,6 +456,34 @@ def test_no_declaration_shows_no_form_and_the_guide_link(monkeypatch: pytest.Mon
     assert "<form" not in card.text
     assert post.status_code == 409
     assert _puts(calls) == []
+
+
+def test_a_preferred_class_without_fields_never_takes_a_sibling_form(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "pref-1", product="pref", preferred_impl_id="pref-cli")
+    _patch_ops(monkeypatch)
+    client, mock, _csrf = _client()
+    with mock:
+        card = client.get("/ui/connectors/pref-1/credential")
+    assert 'data-credential-state="cli"' in card.text
+    assert "This connector is set up with the command line for now" in card.text
+    assert "<form" not in card.text
+
+
+def test_a_preferred_class_named_with_its_version_gives_its_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "pair-1", product="pair", preferred_impl_id="pair-key-1.0")
+    _patch_ops(monkeypatch)
+    client, mock, _csrf = _client()
+    with mock:
+        card = client.get("/ui/connectors/pair-1/credential")
+    assert 'data-credential-state="form"' in card.text
+    assert 'name="field__key__private_key"' in card.text
+    assert 'name="field__password__password"' not in card.text
 
 
 def test_declared_no_credential_shows_no_form(monkeypatch: pytest.MonkeyPatch) -> None:

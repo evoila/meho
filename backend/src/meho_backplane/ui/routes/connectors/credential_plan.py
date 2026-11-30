@@ -99,18 +99,27 @@ def _declared_ways(
 ) -> tuple[CredentialWay, ...] | None:
     """The ways of the one class that applies, or ``None`` when none declares them.
 
-    Several classes of a product can serve one target. When they declare
-    different ways, the target's preferred implementation decides. When that
-    does not settle it, the connector counts as not declared: a wrong form is
-    worse than no form.
+    Several classes of a product can serve one target. When the target names
+    a preferred implementation (``<impl_id>`` or ``<impl_id>-<version>``, as
+    the resolver reads it), only that class counts, also when it declares
+    nothing: the card never takes the fields of a sibling. Without a
+    preference, classes that declare different ways count as not declared: a
+    wrong form is worse than no form.
     """
+    if preferred_impl_id:
+        chosen = [
+            c
+            for c in classes
+            if c.impl_id == preferred_impl_id
+            or (c.impl_id and c.version and f"{c.impl_id}-{c.version}" == preferred_impl_id)
+        ]
+        if chosen:
+            classes = chosen
+            if any(c.credential_ways is None for c in chosen):
+                return None
     declared = [c for c in classes if c.credential_ways is not None]
     if not declared:
         return None
-    if preferred_impl_id:
-        chosen = [c for c in declared if c.impl_id == preferred_impl_id]
-        if chosen:
-            declared = chosen
     first = declared[0].credential_ways
     if all(c.credential_ways == first for c in declared):
         return first

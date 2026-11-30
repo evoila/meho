@@ -64,6 +64,7 @@ from meho_backplane.connectors.schemas import AuthModel
 from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.targets.extras_limits import check_extras_size
 from meho_backplane.targets.field_rules import check_target_host, check_target_name
+from meho_backplane.targets.high_risk import HighRiskSource, high_risk_view, refuse_mark_keys
 from meho_backplane.targets.keycloak_realm_warnings import shown_fingerprint
 from meho_backplane.targets.ssrf_guard import assert_public_destination
 
@@ -91,6 +92,17 @@ __all__ = [
 #: that check must not do I/O. The handler of each op checks the model again
 #: without it, so the screen still runs before anything is stored.
 NO_DESTINATION_SCREEN = "no_destination_screen"
+
+
+_HIGH_RISK_DESCRIPTION = (
+    "True when the target is high risk: it has the stored mark, or it is one of "
+    "MEHO's own components (its secret store, login system or database). A "
+    "target change never sets or clears it."
+)
+_HIGH_RISK_SOURCE_DESCRIPTION = (
+    "Who set the high risk mark: `meho` (MEHO found its own component; nobody "
+    "can take it off) or `admin`. null when there is no mark."
+)
 
 
 def _screens_destination(info: ValidationInfo) -> bool:
@@ -228,6 +240,10 @@ class TargetSummary(BaseModel):
     # #3272. Per-target capture tri-state (see :class:`Target`); listed so the
     # list row doesn't silently mask the detail field (api-shape-conventions §5).
     flight_recorder_capture: bool | None = None
+    high_risk: bool = Field(default=False, description=_HIGH_RISK_DESCRIPTION)
+    high_risk_source: HighRiskSource | None = Field(
+        default=None, description=_HIGH_RISK_SOURCE_DESCRIPTION
+    )
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
@@ -365,6 +381,10 @@ class Target(BaseModel):
     # #3272 / #3212 (F1). Per-target capture override, tri-state: ``None`` inherit
     # / ``True`` force ON / ``False`` force OFF (resolved by ``should_capture``).
     flight_recorder_capture: bool | None = None
+    high_risk: bool = Field(default=False, description=_HIGH_RISK_DESCRIPTION)
+    high_risk_source: HighRiskSource | None = Field(
+        default=None, description=_HIGH_RISK_SOURCE_DESCRIPTION
+    )
     created_at: datetime
     updated_at: datetime
     # Soft-delete timestamp (G0.14-T4 #1145). ``None`` for live
@@ -483,7 +503,7 @@ class TargetCreate(BaseModel):
     @field_validator("extras")
     @classmethod
     def _check_extras_size(cls, value: Any) -> Any:
-        return check_extras_size(value)
+        return refuse_mark_keys(check_extras_size(value), "extras")
 
     @field_validator("name", "aliases")
     @classmethod
@@ -663,14 +683,14 @@ class TargetUpdate(BaseModel):
     @field_validator("extras")
     @classmethod
     def _check_extras_size(cls, value: Any) -> Any:
-        return check_extras_size(value)
+        return refuse_mark_keys(check_extras_size(value), "extras")
 
     @field_validator("extras_changes")
     @classmethod
     def _check_extras_changes(cls, value: dict[str, Any] | None) -> dict[str, Any]:
         if not value:
             raise FixedMessageError("extras_changes must name at least one key")
-        return check_extras_size(value)
+        return refuse_mark_keys(check_extras_size(value), "extras_changes")
 
     @model_validator(mode="after")
     def _extras_or_extras_changes(self) -> TargetUpdate:
@@ -765,6 +785,7 @@ def project_target_to_summary(t: TargetORM) -> TargetSummary:
     # Call-time import: ``tenant_paths`` pulls in the Vault ops module.
     from meho_backplane.connectors.vault.tenant_paths import is_derived_secret_ref
 
+    high_risk, high_risk_source = high_risk_view(t)
     return TargetSummary(
         id=t.id,
         tenant_id=t.tenant_id,
@@ -791,6 +812,8 @@ def project_target_to_summary(t: TargetORM) -> TargetSummary:
         fingerprint=t.fingerprint,
         preferred_impl_id=t.preferred_impl_id,
         flight_recorder_capture=t.flight_recorder_capture,
+        high_risk=high_risk,
+        high_risk_source=high_risk_source,
         created_at=t.created_at,
         updated_at=t.updated_at,
         deleted_at=t.deleted_at,

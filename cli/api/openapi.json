@@ -47267,6 +47267,22 @@
             "nullable": true,
             "title": "Flight Recorder Capture"
           },
+          "high_risk": {
+            "type": "boolean",
+            "title": "High Risk",
+            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "default": false
+          },
+          "high_risk_source": {
+            "type": "string",
+            "enum": [
+              "meho",
+              "admin"
+            ],
+            "nullable": true,
+            "title": "High Risk Source",
+            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -47728,6 +47744,22 @@
             "nullable": true,
             "title": "Flight Recorder Capture"
           },
+          "high_risk": {
+            "type": "boolean",
+            "title": "High Risk",
+            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "default": false
+          },
+          "high_risk_source": {
+            "type": "string",
+            "enum": [
+              "meho",
+              "admin"
+            ],
+            "nullable": true,
+            "title": "High Risk Source",
+            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -47999,6 +48031,22 @@
             "type": "boolean",
             "nullable": true,
             "title": "Flight Recorder Capture"
+          },
+          "high_risk": {
+            "type": "boolean",
+            "title": "High Risk",
+            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "default": false
+          },
+          "high_risk_source": {
+            "type": "string",
+            "enum": [
+              "meho",
+              "admin"
+            ],
+            "nullable": true,
+            "title": "High Risk Source",
+            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
           },
           "created_at": {
             "type": "string",

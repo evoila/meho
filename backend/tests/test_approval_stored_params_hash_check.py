@@ -3,7 +3,7 @@
 
 """An approved run checks the stored params against the approved hash every time.
 
-The console, ``/decide`` and the MCP approve send no params, so MEHO runs the
+The console and ``/decide`` send no params, so MEHO runs the
 approved call with the params stored on the request row. Before it uses them,
 MEHO checks them against the request's ``params_hash``:
 
@@ -151,7 +151,7 @@ async def _load(request_id: uuid.UUID) -> Any:
 
 
 async def _resume(request_id: uuid.UUID) -> OperationResult:
-    # The console, ``/decide`` and the MCP approve send no params.
+    # The console and ``/decide`` send no params.
     return await resume_dispatch_after_approval(
         operator=_reviewer(), request=await _load(request_id)
     )

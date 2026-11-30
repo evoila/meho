@@ -1463,8 +1463,8 @@ func TestPrintDecisionStepWaitsIsNotAFailure(t *testing.T) {
 	if strings.Contains(out, "waits for") || strings.Contains(out, "needs its own approval") {
 		t.Errorf("the words go untrue once the step's request is decided:\n%s", out)
 	}
-	if got := viewRunLabel(&d); got != "step asked" {
-		t.Errorf("list RUN label: got %q want step asked", got)
+	if got := viewRunLabel(&d); got != "step-asked" {
+		t.Errorf("list RUN label: got %q want step-asked", got)
 	}
 }
 

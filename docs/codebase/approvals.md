@@ -3603,7 +3603,8 @@ Where it shows:
 - **MCP** `meho_approvals_list` / `meho_approvals_get`: `result_state` and
   `resume_outcome`, same shape.
 - **CLI** `meho approvals list`: a `RUN` column (`not-run`, `started`,
-  `ok`, `FAILED`, or `-` when the request is not approved). `meho approvals
+  `ok`, `FAILED`, `step-asked` when a step asked for its own approval, or
+  `-` when the request is not approved). `meho approvals
   show` and `approve`: `Run:`, `Run started:`, `Run result:`, `Error code:`,
   `Next step:` (the `guidance`, when set; for an `UNCERTAIN` run one
   `Warning:` line with the advice instead) and `Run audit:` lines, with the
@@ -3638,7 +3639,7 @@ Where it shows:
   words say what happened, not that the step waits, so they stay true
   after the step's request is approved, refused, expires or is withdrawn.
   The CLI prints `Run: a step asked for its own approval` (the list's
-  `RUN` column `step asked`) and names `meho approvals list --status all`. The in-order
+  `RUN` column `step-asked`) and names `meho approvals list --status all`. The in-order
   approve, in the console and the CLI, stops at such a step and says the
   same, not "send it again". The console's stopped card also links that
   request when its id is a UUID. Every link to that request opens it in

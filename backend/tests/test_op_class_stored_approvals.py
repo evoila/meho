@@ -326,7 +326,6 @@ async def test_stored_result_of_a_credential_mint_from_the_op_id_has_no_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A ``credential_mint`` from the op id is stored without its answer too."""
-    import meho_backplane.db.engine as engine
     from meho_backplane.operations.approval_queue import persist_resume_result
 
     written: dict[str, Any] = {}
@@ -344,7 +343,7 @@ async def test_stored_result_of_a_credential_mint_from_the_op_id_has_no_answer(
         async def commit(self) -> None:
             return None
 
-    monkeypatch.setattr(engine, "get_sessionmaker", lambda: _Session)
+    monkeypatch.setattr("meho_backplane.db.engine.get_sessionmaker", lambda: _Session)
     envelope = {"status": "ok", "op_id": "x", "result": {"token": MADE_UP_VALUE}, "extras": {}}
 
     await persist_resume_result(

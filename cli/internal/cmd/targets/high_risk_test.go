@@ -37,8 +37,20 @@ func TestPrintTargetSummaryShowsHighRisk(t *testing.T) {
 	tgt.HighRisk, tgt.HighRiskSource = nil, nil
 	buf.Reset()
 	printTargetSummary(&buf, tgt)
-	if !strings.Contains(buf.String(), "high_risk:         no") {
-		t.Errorf("describe of a target without the mark; got %q", buf.String())
+	if !strings.Contains(buf.String(), "high_risk:         unknown") {
+		t.Errorf("describe of a target without the field; got %q", buf.String())
+	}
+}
+
+// TestHighRiskTextSaysUnknownWhenTheFieldIsMissing — no field is "unknown",
+// and only an explicit false is "no".
+func TestHighRiskTextSaysUnknownWhenTheFieldIsMissing(t *testing.T) {
+	if got := highRiskText(nil, nil); got != "unknown" {
+		t.Errorf("highRiskText(nil, nil) = %q, want %q", got, "unknown")
+	}
+	no := false
+	if got := highRiskText(&no, nil); got != "no" {
+		t.Errorf("highRiskText(&false, nil) = %q, want %q", got, "no")
 	}
 }
 
@@ -56,7 +68,7 @@ func TestPrintTargetsTableShowsHighRisk(t *testing.T) {
 	if len(lines) != 3 || !strings.HasSuffix(lines[0], "HIGH RISK") {
 		t.Fatalf("table header; got %q", buf.String())
 	}
-	if !strings.HasSuffix(lines[1], "yes (set by admin)") || !strings.HasSuffix(lines[2], "no") {
+	if !strings.HasSuffix(lines[1], "yes (set by admin)") || !strings.HasSuffix(lines[2], "unknown") {
 		t.Errorf("table rows; got %q", buf.String())
 	}
 }

@@ -283,9 +283,13 @@ func formatScalar(v any) string {
 }
 
 // highRiskText says whether a target is high risk, and who set the mark:
-// "yes (set by meho)", "yes (set by admin)" or "no".
+// "yes (set by meho)", "yes (set by admin)" or "no". It says "unknown"
+// when the server's answer has no high_risk field.
 func highRiskText(highRisk *bool, source *string) string {
-	if highRisk == nil || !*highRisk {
+	if highRisk == nil {
+		return "unknown"
+	}
+	if !*highRisk {
 		return "no"
 	}
 	if source == nil || *source == "" {

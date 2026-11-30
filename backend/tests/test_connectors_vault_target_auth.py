@@ -456,3 +456,56 @@ def test_plain_login_mount_refuses_install_value(mount: str) -> None:
     """The start check of ``VAULT_OIDC_MOUNT_PATH`` refuses such a value."""
     with pytest.raises(VaultClientError, match="must be a plain mount path"):
         plain_login_mount(mount)
+
+
+# The start steps that run before the install login mount check. Each one
+# needs a database, a network or env vars this file does not set.
+_START_STEPS_BEFORE_MOUNT_CHECK = (
+    "configure_logging",
+    "register_probe",
+    "get_engine",
+    "get_broadcast_client",
+    "_eager_import_connectors",
+    "load_catalog",
+    "validate_catalog_registry_coverage",
+    "validate_shipped_artifacts",
+    "_wire_ingest_llm_client",
+    "set_default_reducer",
+    "configure_result_read_admission",
+    "eager_import_mcp_modules",
+    "_assert_mcp_resource_uri_configured",
+    "_advise_vault_tenant_scope_unenforced",
+)
+_ASYNC_START_STEPS_BEFORE_MOUNT_CHECK = (
+    "assert_sandbox_mode_consistent",
+    "stamp_catalog_profiled_connectors",
+    "restore_ingested_profiled_connectors",
+)
+
+
+@pytest.mark.asyncio
+async def test_start_stops_when_install_mount_is_not_plain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MEHO stops at start with the mount rule's error for a bad install login mount."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from meho_backplane import main
+    from meho_backplane.connectors.kubernetes import short_path_warning
+
+    monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt/../sys")
+    get_settings.cache_clear()
+    for name in _START_STEPS_BEFORE_MOUNT_CHECK:
+        monkeypatch.setattr(main, name, MagicMock())
+    for name in _ASYNC_START_STEPS_BEFORE_MOUNT_CHECK:
+        monkeypatch.setattr(main, name, AsyncMock())
+    monkeypatch.setattr(short_path_warning, "warn_stored_short_kubernetes_paths", AsyncMock())
+    next_step = MagicMock()
+    monkeypatch.setattr(main, "warn_if_model_unpriced", next_step)
+
+    with pytest.raises(VaultClientError, match="must be a plain mount path") as caught:
+        await main._run_lifespan_startup()
+
+    assert caught.value.kind == "login_mount_invalid"
+    assert "VAULT_OIDC_MOUNT_PATH" in str(caught.value)
+    next_step.assert_not_called()

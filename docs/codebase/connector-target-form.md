@@ -96,7 +96,7 @@ map.
    that MEHO did not leave out (for example a typo in the op id) still
    fails step 3.
 
-The route `GET /api/v1/connectors/target-form?product=<product>`
+The route `GET /api/v1/connectors/target-form?product=<product>[&target=<name>]`
 (`backend/src/meho_backplane/api/v1/connectors_target_form.py`) returns the
 declarations of every class of one product, each with its `impl_id`, version
 and version range. Role: operator. It answers 404 with a plain message for an
@@ -109,15 +109,22 @@ caller's tenant. A connector that another tenant imported answers 404.
 The route names the test read each class declares in `test_operation`. For a
 class with a test read it also answers `test_operation_run`: whether the
 caller can run that read now, with no wait. MEHO decides this with the same
-steps a real call of the read takes for the same caller
+steps a real call of the read takes for the same caller, in the same order
 (`operations/run_now_check.py`, `run_now`):
 
-1. The call's own row lookup (`lookup_descriptor`). It knows the tenant's own
+1. The call's own target lookup (`_resolve_target_or_error`), when the query
+   `target` names a target of the caller's tenant. The answer is then for a
+   call of the read on that target. Without `target`, the answer is for a
+   call with no target. A grant that covers only one target does not cover
+   a call with no target.
+2. The call's own row lookup (`lookup_descriptor`). It knows the tenant's own
    on/off setting of a built-in operation, the tenant's own rows of the
    connector, and the final risk level and approval flag (stored values,
    overrides of the install and of the caller's tenant, the classification
    rules when that switch is on, and the floors).
-2. The call's own policy gate (`governance_and_gate`, asked with
+3. The call's own parameter check (`_params_error`) on that row, with no
+   input (`{}`).
+4. The call's own policy gate (`governance_and_gate`, asked with
    `decide_only`: it writes no audit row, no approval request and no grant
    use).
 
@@ -137,8 +144,12 @@ read, `code` and `reason` are `null`. When not, `code` is one of these, and
 | `code` | Meaning |
 |---|---|
 | `not_enabled` | The read is turned off for the caller's tenant, or the tenant's own rows of the connector do not have it. A call is refused. |
+| `fails_input_check` | A call of the read with no input fails the call's parameter check, for example a tenant's own row of the read needs an input. A call is refused. |
 | `waits_for_approval` | A call of the read waits for a person to approve it: its risk level is above `safe`, or it needs approval. |
+| `needs_preview` | A call of the read would wait for approval, but its risk level is `destructive`, so it needs a preview first. A call without one is refused. |
 | `not_allowed` | The caller may not run the read, for example an agent login with no grant for it while the agent grant setting is on. |
+| `no_target` | The `target` name matches no target of the caller's tenant. |
+| `ambiguous_target` | The `target` name matches more than one target of the caller's tenant. |
 
 The answer shows no stored value: no risk level text from a row, no override
 reason, no tenant id and no reason string from the gate. The console button

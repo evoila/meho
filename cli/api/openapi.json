@@ -5429,6 +5429,19 @@
             "description": "The product slug, for example `harbor` or `linux`."
           },
           {
+            "name": "target",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "nullable": true,
+              "description": "A target name of your tenant. The answer is then for a call on that target. Without it, the answer is for a call with no target.",
+              "title": "Target"
+            },
+            "description": "A target name of your tenant. The answer is then for a call on that target. Without it, the answer is for a call with no target."
+          },
+          {
             "name": "authorization",
             "in": "header",
             "required": false,
@@ -43682,7 +43695,7 @@
           "reason"
         ],
         "title": "RunNowModel",
-        "description": "Whether the caller can run the test read now, with no wait.\n\n``code`` and ``reason`` are ``None`` when ``can_run`` is true. Otherwise\n``code`` is one of ``not_enabled``, ``waits_for_approval`` and\n``not_allowed``, and ``reason`` is the one fixed sentence of that code."
+        "description": "Whether the caller can run the test read now, with no wait.\n\n``code`` and ``reason`` are ``None`` when ``can_run`` is true. Otherwise\n``code`` is one of ``not_enabled``, ``fails_input_check``,\n``waits_for_approval``, ``needs_preview``, ``not_allowed``, ``no_target``\nand ``ambiguous_target``, and ``reason`` is the one fixed sentence of that\ncode."
       },
       "RunSummary": {
         "properties": {
@@ -47370,7 +47383,7 @@
           "test_operation_run"
         ],
         "title": "TargetFormClass",
-        "description": "What one connector class declares. ``None`` means \"not declared\".\n\n``test_operation`` names the test read the class declares.\n``test_operation_run`` is ``None`` when the class declares none. Otherwise\nit says whether the caller can run that read now, with the code and the\nfixed sentence of the reason when not."
+        "description": "What one connector class declares. ``None`` means \"not declared\".\n\n``test_operation`` names the test read the class declares.\n``test_operation_run`` is ``None`` when the class declares none, or when\nMEHO left that read out at registration (then ``test_operation`` is\n``None`` too). Otherwise it says whether the caller can run that read now,\nwith the code and the fixed sentence of the reason when not. The code is\none of ``not_enabled``, ``fails_input_check``, ``waits_for_approval``,\n``needs_preview``, ``not_allowed``, ``no_target`` and\n``ambiguous_target``."
       },
       "TargetFormResponse": {
         "properties": {

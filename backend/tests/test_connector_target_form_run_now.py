@@ -21,6 +21,7 @@ import pytest
 import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from meho_backplane.api.v1.connectors_target_form import router as form_router
 from meho_backplane.api.v1.operations import router as operations_router
@@ -31,14 +32,17 @@ from meho_backplane.connectors import Connector
 from meho_backplane.connectors import registry as connector_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
+    AgentPermission,
     EndpointDescriptor,
     OperationPolicyOverride,
     PrincipalBlock,
+    Target,
+    Tenant,
     TenantOperationSetting,
     TenantPolicy,
 )
 from meho_backplane.middleware import RequestContextMiddleware
-from meho_backplane.operations import reset_dispatcher_caches
+from meho_backplane.operations import _left_out, reset_dispatcher_caches
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
@@ -53,8 +57,7 @@ _FORM = "/api/v1/connectors/target-form"
 _CALL = "/api/v1/operations/call"
 _TENANT = uuid.UUID("00000000-0000-0000-0000-00000000a701")
 _OTHER_TENANT = uuid.UUID("00000000-0000-0000-0000-00000000a702")
-#: Made-up values that must never reach an answer.
-_MADE_UP = "made-up-reason-7f3a91c2"
+_AGENT_SUB = "agent-run-now"
 
 
 async def _handler(operator: Any, target: Any, params: dict[str, Any]) -> dict[str, Any]:
@@ -89,6 +92,12 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
     clear_jwks_cache()
     reset_dispatcher_caches()
+
+
+@pytest.fixture
+def made_up() -> str:
+    """A made-up value that must never reach an answer, new for each test."""
+    return f"made-up-reason-{uuid.uuid4().hex}"
 
 
 @pytest.fixture
@@ -136,15 +145,16 @@ def _token(**kwargs: Any) -> str:
     return mint_token(_KEY, **kwargs)
 
 
-def _ask(client: TestClient, token: str) -> tuple[Any, Any]:
-    """The route's answer and the real call's answer, for the same token."""
+def _ask(client: TestClient, token: str, target: str | None = None) -> tuple[Any, Any]:
+    """The route's answer and the real call's answer, for the same token and target."""
     headers = {"Authorization": f"Bearer {token}"}
+    params = {"product": _PRODUCT} if target is None else {"product": _PRODUCT, "target": target}
     with respx.mock as mock_router:
         mock_discovery_and_jwks(mock_router, public_jwks(_KEY))
-        form = client.get(_FORM, params={"product": _PRODUCT}, headers=headers)
+        form = client.get(_FORM, params=params, headers=headers)
         call = client.post(
             _CALL,
-            json={"connector_id": _CONNECTOR_ID, "op_id": _OP, "target": None, "params": {}},
+            json={"connector_id": _CONNECTOR_ID, "op_id": _OP, "target": target, "params": {}},
             headers=headers,
         )
     return form, call
@@ -158,8 +168,8 @@ def _run_answer(form: Any) -> dict[str, Any]:
     return run
 
 
-def _assert_runs(client: TestClient, token: str) -> None:
-    form, call = _ask(client, token)
+def _assert_runs(client: TestClient, token: str, target: str | None = None) -> None:
+    form, call = _ask(client, token, target)
     assert _run_answer(form) == {"can_run": True, "code": None, "reason": None}
     assert call.status_code == 200, call.text
     assert call.json()["status"] == "ok", call.text
@@ -290,7 +300,7 @@ async def test_the_classification_is_not_read_while_its_switch_is_off(
 
 @pytest.mark.asyncio
 async def test_an_override_of_another_tenant_does_not_change_the_answer(
-    client: TestClient,
+    client: TestClient, made_up: str
 ) -> None:
     await _add(
         _row(),
@@ -302,7 +312,7 @@ async def test_an_override_of_another_tenant_does_not_change_the_answer(
             op_id=_OP,
             safety_level="dangerous",
             requires_approval=True,
-            reason=_MADE_UP,
+            reason=made_up,
             set_by_sub="admin",
         ),
     )
@@ -312,10 +322,10 @@ async def test_an_override_of_another_tenant_does_not_change_the_answer(
 
 @pytest.mark.asyncio
 async def test_an_override_of_the_callers_tenant_waits_and_shows_no_stored_value(
-    client: TestClient,
+    client: TestClient, made_up: str
 ) -> None:
     await _add(
-        _row(summary=_MADE_UP, description=_MADE_UP),
+        _row(summary=made_up, description=made_up),
         OperationPolicyOverride(
             tenant_id=_TENANT,
             product=_PRODUCT,
@@ -324,8 +334,8 @@ async def test_an_override_of_the_callers_tenant_waits_and_shows_no_stored_value
             op_id=_OP,
             safety_level="caution",
             requires_approval=True,
-            reason=_MADE_UP,
-            set_by_sub=_MADE_UP,
+            reason=made_up,
+            set_by_sub=made_up,
         ),
     )
     form, call = _ask(client, _token())
@@ -336,7 +346,7 @@ async def test_an_override_of_the_callers_tenant_waits_and_shows_no_stored_value
         "reason": "A call of this test read waits until a person approves it.",
     }
     assert call.json()["status"] == "awaiting_approval"
-    assert _MADE_UP not in form.text
+    assert made_up not in form.text
     assert str(_TENANT) not in form.text
     assert "caution" not in form.text
 
@@ -348,7 +358,7 @@ async def test_an_agent_with_no_grant_is_not_allowed_while_grants_are_required(
     monkeypatch.setenv("AGENT_GRANT_REQUIRED", "on")
     get_settings.cache_clear()
     await _add(_row())
-    form, call = _ask(client, _token(sub="agent-run-now", principal_kind="agent"))
+    form, call = _ask(client, _token(sub=_AGENT_SUB, principal_kind="agent"))
     run = _run_answer(form)
     assert (run["can_run"], run["code"]) == (False, "not_allowed")
     assert run["reason"] == "Your login is not allowed to run this test read."
@@ -367,13 +377,15 @@ async def test_a_reader_gets_403_and_the_call_is_refused(client: TestClient) -> 
 
 
 @pytest.mark.asyncio
-async def test_a_blocked_login_gets_403_and_the_call_is_refused(client: TestClient) -> None:
+async def test_a_blocked_login_gets_403_and_the_call_is_refused(
+    client: TestClient, made_up: str
+) -> None:
     await _add(
         _row(),
         PrincipalBlock(
             sub="blocked-run-now",
             scope=BLOCK_SCOPE_ALL,
-            reason=_MADE_UP,
+            reason=made_up,
             blocked_by_sub="admin",
             blocked_at=datetime.now(UTC),
         ),
@@ -381,7 +393,7 @@ async def test_a_blocked_login_gets_403_and_the_call_is_refused(client: TestClie
     form, call = _ask(client, _token(sub="blocked-run-now"))
     assert form.status_code == 403
     assert call.status_code == 403
-    assert _MADE_UP not in form.text
+    assert made_up not in form.text
 
 
 @pytest.mark.asyncio
@@ -394,3 +406,122 @@ async def test_a_class_with_no_test_read_has_no_run_answer(
     (answer,) = form.json()["classes"]
     assert answer["test_operation"] is None
     assert answer["test_operation_run"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_left_out_test_read_has_no_test_read_in_the_route(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _add(_row())
+    left_out = _left_out.LeftOutOp(_PRODUCT, _VERSION, _IMPL, _OP, None)
+    monkeypatch.setattr(_left_out, "_LEFT_OUT", frozenset({left_out}))
+    form, call = _ask(client, _token())
+    assert form.status_code == 200, form.text
+    (answer,) = form.json()["classes"]
+    assert answer["test_operation"] is None
+    assert answer["test_operation_run"] is None
+    assert call.json()["extras"]["error_code"] == "operation_left_out", call.text
+
+
+async def _target(name: str) -> None:
+    async with get_sessionmaker()() as session, session.begin():
+        if await session.get(Tenant, _TENANT) is None:
+            session.add(Tenant(id=_TENANT, slug="t-run-now", name="Tenant run now"))
+        session.add(
+            Target(
+                tenant_id=_TENANT,
+                name=name,
+                aliases=[],
+                product=_PRODUCT,
+                host=f"{name}.test",
+                port=443,
+                fqdn=None,
+                secret_ref=None,
+                auth_model="shared_service_account",
+                vpn_required=False,
+                extras={},
+                fingerprint={},
+                notes=None,
+            )
+        )
+
+
+async def _target_id(name: str) -> str:
+    async with get_sessionmaker()() as session:
+        target = (await session.execute(select(Target).where(Target.name == name))).scalar_one()
+        return str(target.id)
+
+
+@pytest.mark.asyncio
+async def test_an_agent_grant_on_one_target_can_run_on_that_target_only(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_GRANT_REQUIRED", "on")
+    get_settings.cache_clear()
+    await _add(_row())
+    await _target("covered")
+    await _target("uncovered")
+    await _add(
+        AgentPermission(
+            tenant_id=_TENANT,
+            principal_sub=_AGENT_SUB,
+            op_pattern=_OP,
+            verdict="auto-execute",
+            target_scope=await _target_id("covered"),
+            created_by_sub="admin",
+        )
+    )
+    agent = _token(sub=_AGENT_SUB, principal_kind="agent")
+    _assert_runs(client, agent, "covered")
+    form, call = _ask(client, agent, "uncovered")
+    assert (_run_answer(form)["can_run"], _run_answer(form)["code"]) == (False, "not_allowed")
+    assert call.json()["status"] == "denied", call.text
+    # With no target the grant row of one target does not cover the call either.
+    form, call = _ask(client, agent)
+    assert _run_answer(form)["code"] == "not_allowed"
+    assert call.json()["status"] == "denied", call.text
+
+
+@pytest.mark.asyncio
+async def test_a_target_name_that_does_not_resolve_gets_the_calls_code(
+    client: TestClient,
+) -> None:
+    await _add(_row())
+    form, call = _ask(client, _token(), "no-such-target")
+    run = _run_answer(form)
+    assert (run["can_run"], run["code"]) == (False, "no_target")
+    assert call.json()["extras"]["error_code"] == "no_target", call.text
+
+
+@pytest.mark.asyncio
+async def test_a_destructive_test_read_says_it_needs_a_preview_like_the_real_call(
+    client: TestClient,
+) -> None:
+    await _add(_row(safety_level="destructive", requires_approval=True))
+    form, call = _ask(client, _token())
+    run = _run_answer(form)
+    assert run == {
+        "can_run": False,
+        "code": "needs_preview",
+        "reason": "A call of this test read needs a preview first, so MEHO refuses a call "
+        "without one.",
+    }
+    assert call.json()["extras"]["error_code"] == "preview_binding_required", call.text
+
+
+@pytest.mark.asyncio
+async def test_a_tenant_row_that_needs_an_input_cannot_run_like_the_real_call(
+    client: TestClient,
+) -> None:
+    needs_name = {
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+        "required": ["name"],
+    }
+    await _add(_row(), _row(tenant_id=_TENANT, parameter_schema=needs_name))
+    form, call = _ask(client, _token())
+    run = _run_answer(form)
+    assert (run["can_run"], run["code"]) == (False, "fails_input_check")
+    assert call.json()["extras"]["error_code"] == "invalid_params", call.text
+    # Another tenant has no rows of its own and runs the built-in read.
+    _assert_runs(client, _token(tenant_id=str(_OTHER_TENANT)))

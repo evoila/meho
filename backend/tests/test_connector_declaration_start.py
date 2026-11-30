@@ -301,7 +301,9 @@ async def test_a_stored_risk_level_warns_starts_and_the_test_read_waits(
         ("FakeConnector", "formfake.ping", f"stored risk level {level!r}")
     ]
     assert warnings[0]["log_level"] == "warning"
-    assert _route_test_run(cls)["code"] == "waits_for_approval"
+    # A destructive call needs a preview first; a call without one is refused.
+    expected = "needs_preview" if level == "destructive" else "waits_for_approval"
+    assert _route_test_run(cls)["code"] == expected
 
 
 @pytest.mark.asyncio

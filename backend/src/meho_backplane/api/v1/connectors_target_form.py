@@ -19,14 +19,24 @@ declares none). For a class with a test read, ``test_operation_run`` also
 says whether the caller can run that read now, with no wait. MEHO decides it
 with the steps a real call of the read takes for the same caller
 (:func:`~meho_backplane.operations.run_now_check.run_now`): the call's own row
-lookup and the call's own policy. When the caller cannot, the answer holds a
+lookup, parameter check and policy. The optional query ``target`` names a
+target of the caller's tenant; the answer is then for a call on that target.
+Without it, the answer is for a call with no target. A test read that MEHO
+left out at registration counts as no test read: ``test_operation`` and
+``test_operation_run`` are ``null``. When the caller cannot, the answer holds a
 fixed ``code`` and one fixed sentence, so the console button can show them:
 
 * ``not_enabled``: the read is turned off for the caller's tenant, or the
   tenant's own rows of the connector do not have it. A call is refused.
+* ``fails_input_check``: a call of the read with no input fails the call's
+  parameter check. A call is refused.
 * ``waits_for_approval``: a call of the read waits for a person to approve it.
+* ``needs_preview``: a call of the read needs a preview first (its risk level
+  is ``destructive``). A call without one is refused.
 * ``not_allowed``: the caller may not run the read, for example an agent login
   with no grant for it while the agent grant setting is on.
+* ``no_target`` and ``ambiguous_target``: the ``target`` name matches no
+  target, or more than one target, of the caller's tenant.
 
 The answer holds no stored value: no risk level text from a row, no override
 reason and no tenant id.
@@ -52,6 +62,7 @@ from meho_backplane.auth.rbac import require_role
 from meho_backplane.connectors.base import Connector, shim_kind
 from meho_backplane.connectors.registry import connectors_for_tenant
 from meho_backplane.connectors.target_form import CredentialWay, TargetField
+from meho_backplane.operations._left_out import left_out_op
 from meho_backplane.operations._lookup import connector_triples_visible_to
 from meho_backplane.operations.run_now_check import RunNow, run_now
 
@@ -61,6 +72,14 @@ router = APIRouter(prefix="/api/v1/connectors", tags=["connectors"])
 
 _require_operator = Depends(require_role(TenantRole.OPERATOR))
 _PRODUCT_QUERY = Query(description="The product slug, for example `harbor` or `linux`.")
+_TARGET_QUERY = Query(
+    None,
+    min_length=1,
+    description=(
+        "A target name of your tenant. The answer is then for a call on that "
+        "target. Without it, the answer is for a call with no target."
+    ),
+)
 
 
 class TargetFieldModel(BaseModel):
@@ -98,8 +117,10 @@ class RunNowModel(BaseModel):
     """Whether the caller can run the test read now, with no wait.
 
     ``code`` and ``reason`` are ``None`` when ``can_run`` is true. Otherwise
-    ``code`` is one of ``not_enabled``, ``waits_for_approval`` and
-    ``not_allowed``, and ``reason`` is the one fixed sentence of that code.
+    ``code`` is one of ``not_enabled``, ``fails_input_check``,
+    ``waits_for_approval``, ``needs_preview``, ``not_allowed``, ``no_target``
+    and ``ambiguous_target``, and ``reason`` is the one fixed sentence of that
+    code.
     """
 
     can_run: bool
@@ -111,9 +132,13 @@ class TargetFormClass(BaseModel):
     """What one connector class declares. ``None`` means "not declared".
 
     ``test_operation`` names the test read the class declares.
-    ``test_operation_run`` is ``None`` when the class declares none. Otherwise
-    it says whether the caller can run that read now, with the code and the
-    fixed sentence of the reason when not.
+    ``test_operation_run`` is ``None`` when the class declares none, or when
+    MEHO left that read out at registration (then ``test_operation`` is
+    ``None`` too). Otherwise it says whether the caller can run that read now,
+    with the code and the fixed sentence of the reason when not. The code is
+    one of ``not_enabled``, ``fails_input_check``, ``waits_for_approval``,
+    ``needs_preview``, ``not_allowed``, ``no_target`` and
+    ``ambiguous_target``.
     """
 
     impl_id: str
@@ -175,7 +200,7 @@ def _describe(cls: type[Connector], *, test_run: RunNow | None) -> TargetFormCla
         credential_ways=(
             None if cls.credential_ways is None else [_way(w) for w in cls.credential_ways]
         ),
-        test_operation=cls.test_operation,
+        test_operation=None if test_run is None else cls.test_operation,
         test_operation_run=(
             None
             if test_run is None
@@ -210,16 +235,20 @@ async def _classes_for(operator: Operator, wanted: str) -> list[type[Connector]]
     return sorted(kept, key=lambda cls: (cls.product, cls.version, cls.impl_id, cls.__name__))
 
 
-async def _test_run(operator: Operator, cls: type[Connector]) -> RunNow | None:
-    """Can *operator* run the test read of *cls* now? ``None`` when it declares none."""
-    if cls.test_operation is None:
+async def _test_run(operator: Operator, cls: type[Connector], target: str | None) -> RunNow | None:
+    """Can *operator* run the test read of *cls* now, on *target*?
+
+    ``None`` when the class declares no test read, or when registration left
+    it out in this start (:func:`~meho_backplane.operations._left_out.left_out_op`).
+    """
+    op_id = cls.test_operation
+    if op_id is None:
+        return None
+    product, version, impl_id = cls.product, cls.version, cls.impl_id
+    if left_out_op(product=product, version=version, impl_id=impl_id, op_id=op_id) is not None:
         return None
     return await run_now(
-        operator,
-        product=cls.product,
-        version=cls.version,
-        impl_id=cls.impl_id,
-        op_id=cls.test_operation,
+        operator, product=product, version=version, impl_id=impl_id, op_id=op_id, target=target
     )
 
 
@@ -230,6 +259,7 @@ async def _test_run(operator: Operator, cls: type[Connector]) -> RunNow | None:
 )
 async def get_target_form(
     product: str = _PRODUCT_QUERY,
+    target: str | None = _TARGET_QUERY,
     operator: Operator = _require_operator,
 ) -> TargetFormResponse:
     """Return the target form declarations of every connector class of *product*."""
@@ -241,5 +271,5 @@ async def get_target_form(
         )
     return TargetFormResponse(
         product=classes[0].product,
-        classes=[_describe(c, test_run=await _test_run(operator, c)) for c in classes],
+        classes=[_describe(c, test_run=await _test_run(operator, c, target)) for c in classes],
     )

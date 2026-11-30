@@ -4,20 +4,29 @@
 """Can this caller run one operation now, with no wait? Answered with the call's own steps.
 
 The target form route uses it for the test read of a connector class. It
-does not keep a copy of the rule. It asks the same two things a real call
-asks:
+does not keep a copy of the rule. It asks the same things a real call asks,
+in the same order:
 
-1. The call's row lookup
+1. The call's target lookup
+   (:func:`~meho_backplane.operations.meta_tools._resolve_target_or_error`),
+   when a target name is given. Without one, the answer is for a call with
+   no target.
+2. The call's row lookup
    (:func:`~meho_backplane.operations._lookup.lookup_descriptor`). It knows
    the tenant's own on/off setting of a built-in operation, the tenant's
    own rows of a connector, and the final risk level and approval flag
    (stored values, overrides, the classification rules when that switch is
    on, and the floors). No row means the call is refused.
-2. The call's policy gate
+3. The call's parameter check
+   (:func:`~meho_backplane.operations.dispatcher._params_error`) on that
+   row, with no input.
+4. The call's policy gate
    (:func:`~meho_backplane.operations._request_preview.governance_and_gate`),
    asked with ``decide_only`` so it writes nothing: no audit row, no
    approval request, no grant use. This is the gate the preview and
-   ``meho policy explain`` use too.
+   ``meho policy explain`` use too. A call that would wait for approval
+   with the final risk level ``destructive`` needs a preview first; a call
+   without one is refused, so the answer says that instead.
 
 The answer holds a fixed code and a fixed sentence. It never holds a stored
 value: no risk level text from a row, no override reason, no tenant id, and
@@ -27,16 +36,22 @@ no reason string from the gate.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.models import PermissionVerdict
 from meho_backplane.operations._lookup import _render_connector_id, lookup_descriptor
 from meho_backplane.operations._request_preview import governance_and_gate
+from meho_backplane.operations.dispatcher import _params_error
+from meho_backplane.operations.meta_tools import _resolve_target_or_error
 
 __all__ = [
+    "AMBIGUOUS_TARGET",
+    "FAILS_INPUT_CHECK",
+    "NEEDS_PREVIEW",
     "NOT_ALLOWED",
     "NOT_ENABLED",
+    "NO_TARGET",
     "RUN_NOW_SENTENCES",
     "WAITS_FOR_APPROVAL",
     "RunNow",
@@ -50,12 +65,33 @@ NOT_ENABLED: Final = "not_enabled"
 WAITS_FOR_APPROVAL: Final = "waits_for_approval"
 #: The caller may not run the read.
 NOT_ALLOWED: Final = "not_allowed"
+#: A call of the read needs a preview first (its risk level is ``destructive``).
+#: A call without one is refused.
+NEEDS_PREVIEW: Final = "needs_preview"
+#: A call of the read with no input fails the call's parameter check.
+FAILS_INPUT_CHECK: Final = "fails_input_check"
+#: The given target name matches no target of the caller's tenant.
+NO_TARGET: Final = "no_target"
+#: The given target name matches more than one target of the caller's tenant.
+AMBIGUOUS_TARGET: Final = "ambiguous_target"
 
 #: The one sentence of each code. Fixed text; never built from stored values.
 RUN_NOW_SENTENCES: Final[dict[str, str]] = {
     NOT_ENABLED: "This test read is not turned on for your tenant, so MEHO refuses a call of it.",
     WAITS_FOR_APPROVAL: "A call of this test read waits until a person approves it.",
     NOT_ALLOWED: "Your login is not allowed to run this test read.",
+    NEEDS_PREVIEW: "A call of this test read needs a preview first, so MEHO refuses a call "
+    "without one.",
+    FAILS_INPUT_CHECK: "A call of this test read with no input fails the input check, so MEHO "
+    "refuses it.",
+    NO_TARGET: "No target of your tenant has this name.",
+    AMBIGUOUS_TARGET: "More than one target of your tenant has this name.",
+}
+
+#: The call's error code of a target name that does not resolve, and the code here.
+_TARGET_ERRORS: Final[dict[str, str]] = {
+    "no_target": NO_TARGET,
+    "ambiguous_target": AMBIGUOUS_TARGET,
 }
 
 
@@ -73,9 +109,26 @@ class RunNow:
 
 
 async def run_now(
-    operator: Operator, *, product: str, version: str, impl_id: str, op_id: str
+    operator: Operator,
+    *,
+    product: str,
+    version: str,
+    impl_id: str,
+    op_id: str,
+    target: str | None = None,
 ) -> RunNow:
-    """Ask the call's own lookup and policy whether *operator* can run *op_id* now."""
+    """Ask the call's own steps whether *operator* can run *op_id* now, on *target*.
+
+    *target* is a target name, looked up in the caller's tenant as a real
+    call looks it up. ``None`` asks for a call with no target.
+    """
+    resolved: Any = None
+    if target is not None:
+        resolved, target_error = await _resolve_target_or_error(
+            operator, op_id, target, bind_audit_target=False
+        )
+        if target_error is not None:
+            return RunNow(False, _TARGET_ERRORS[target_error["extras"]["error_code"]])
     descriptor = await lookup_descriptor(
         tenant_id=operator.tenant_id,
         product=product,
@@ -86,10 +139,12 @@ async def run_now(
     connector_id = _render_connector_id(product, version, impl_id)
     if descriptor is None or connector_id is None:
         return RunNow(False, NOT_ENABLED)
+    if _params_error(descriptor, op_id, {}, 0.0) is not None:
+        return RunNow(False, FAILS_INPUT_CHECK)
     fields, _gate = await governance_and_gate(
         operator=operator,
         descriptor=descriptor,
-        target=None,
+        target=resolved,
         connector_id=connector_id,
         params={},
     )
@@ -98,5 +153,7 @@ async def run_now(
     if verdict is PermissionVerdict.AUTO_EXECUTE:
         return RunNow(True)
     if verdict is PermissionVerdict.NEEDS_APPROVAL:
+        if descriptor.safety_level == "destructive":
+            return RunNow(False, NEEDS_PREVIEW)
         return RunNow(False, WAITS_FOR_APPROVAL)
     return RunNow(False, NOT_ALLOWED)

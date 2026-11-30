@@ -202,7 +202,7 @@
     <meta name="color-scheme" content="light dark" />
     {% include "_head_assets.html" %}
     {#- The shared top bar's own precompiled stylesheet, served out of
-       meho-ui by the /ui/static/shell mount. After evoila-tokens.css
+       meho-ui by a mount of its own (paths.static_mounts). After evoila-tokens.css
        (in the include above): it reads every value from those tokens. -#}
     <link rel="stylesheet" href="/ui/static/shell/meho-topbar.css" />
 {% endblock %}

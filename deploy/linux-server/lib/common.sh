@@ -31,10 +31,10 @@ readonly MEHO_UNSEAL_KEY_FILE=/var/lib/meho/unseal-key
 # the appliance's cleaning step removes it with the rest of /var/lib/meho.
 readonly MEHO_CONSOLE_CA_FILE=/var/lib/meho/console-ca.crt
 readonly MEHO_CLI_PATH=/usr/local/bin/meho
-# The lock that install.sh and meho-host target-networks share, so that the
-# two never change the machine at the same time (take_host_lock below). The
-# lock is this folder itself. /run is emptied at each boot, and the lock is
-# never held across one.
+# The lock that install.sh and the meho-host commands that change the machine
+# share, so that no two of them change the machine at the same time
+# (take_host_lock below). The lock is this folder itself. /run is emptied at
+# each boot, and the lock is never held across one.
 readonly MEHO_HOST_LOCK=/run/meho
 readonly RKE2_CONFIG_FILE=/etc/rancher/rke2/config.yaml
 readonly RKE2_KUBECONFIG=/etc/rancher/rke2/rke2.yaml
@@ -88,16 +88,18 @@ fail() {
     exit 1
 }
 
-# take_host_lock: hold MEHO_HOST_LOCK until install.sh ends. meho-host
-# target-networks takes the same lock with its own copy of this function.
-# Without the lock, an update that read the install record could write an
-# old list of target networks back after meho-host changed it. A second run
-# does not wait: it stops at once, before it reads or changes anything.
-# flock holds the lock on the open folder, so it ends with the process,
-# also after a crash. The processes that install.sh starts end before it
-# does, so none of them keeps the lock.
+# take_host_lock: hold MEHO_HOST_LOCK until install.sh ends. Every meho-host
+# command that changes the machine takes the same lock, with its own copy of
+# this function; unseal, check and support-bundle do not. Without the lock,
+# an update that read the install record could write an old list of target
+# networks back after meho-host changed it, and meho-host certificate and
+# the update could both write the CA file. A second run does not wait: it
+# stops at once, before it reads or changes anything. flock holds the lock
+# on the open folder, so it ends with the process, also after a crash. The
+# processes that install.sh starts end before it does, so none of them
+# keeps the lock.
 take_host_lock() {
-    local lock="${HOST_ROOT}${MEHO_HOST_LOCK}"
+    local lock="${HOST_ROOT}${MEHO_HOST_LOCK}" problem="" remove
     command -v flock >/dev/null ||
         fail "the command flock is missing, so install.sh cannot make sure that no meho-host command changes the machine at the same time. Nothing was changed." \
             "install the package util-linux, then run install.sh again."
@@ -112,9 +114,27 @@ take_host_lock() {
         # shellcheck disable=SC2174
         mkdir -p -m 0700 "$lock"
     fi
-    if [[ -L $lock || ! -d $lock || ! -O $lock || $(stat -c %a "$lock") != 700 ]]; then
-        fail "the lock folder $MEHO_HOST_LOCK is not a folder that only root may open, so another account could hold the lock. Nothing was changed." \
-            "remove it with 'sudo rm -r $MEHO_HOST_LOCK' (it holds only the lock), then run install.sh again."
+    if [[ -L $lock ]]; then
+        problem="is a link"
+    elif [[ ! -d $lock ]]; then
+        problem="is not a folder"
+    elif [[ $(stat -c %u "$lock") != "$EUID" ]]; then
+        problem="belongs to the user $(stat -c %U "$lock")"
+    elif [[ $(stat -c %a "$lock") != 700 ]]; then
+        problem="has mode $(stat -c %a "$lock")"
+    fi
+    if [[ -n $problem ]]; then
+        # Nothing here checks what the folder holds, so the advice has no
+        # recursive delete: rmdir removes only an empty folder. rm without
+        # -r removes only the link or the file that the admin looked at,
+        # never what a link points to.
+        if [[ -d $lock && ! -L $lock ]]; then
+            remove="When the folder is empty, remove it with 'sudo rmdir $MEHO_HOST_LOCK', which never deletes a file."
+        else
+            remove="When no program needs it, remove it with 'sudo rm $MEHO_HOST_LOCK'. For a link, this removes only the link."
+        fi
+        fail "the lock folder $MEHO_HOST_LOCK $problem. The lock must be a folder of root with mode 700, so that no other account can hold it. Nothing was changed." \
+            "make sure that no install.sh or meho-host command runs, and look at it with 'sudo ls -la $MEHO_HOST_LOCK'. $remove A restart of the machine also empties /run. Then run install.sh again."
     fi
     exec {MEHO_HOST_LOCK_FD}<"$lock"
     flock -n "$MEHO_HOST_LOCK_FD" ||

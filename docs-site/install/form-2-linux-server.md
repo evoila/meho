@@ -564,6 +564,12 @@ the update again, or go back to the snapshot.
 
 All commands run as root on the server.
 
+While `install.sh` runs, for example during an update, a `meho-host`
+command that changes the machine stops with a `[FAIL]` line and changes
+nothing. Run it again when `install.sh` is done. `unseal` is the
+exception: in keyholder mode, a keyholder runs it during an update.
+`check` and `support-bundle` only read, so they always run.
+
 ### Check the server
 
 ```bash

@@ -37,6 +37,12 @@
 # a command, so it is not in the process list or the shell history, and
 # meho-host never prints it.
 #
+# Every command that changes the machine takes the lock of install.sh first
+# (take_host_lock, #6870). So while install.sh runs, for example during an
+# update, it stops with a [FAIL] line and changes nothing. unseal takes no
+# lock: in keyholder mode, a keyholder runs it during an update. check and
+# support-bundle only read.
+#
 # meho-host sources three files of lib/, the files install.sh uses too:
 # lib/firewall.sh and lib/cis.sh, for their read-only functions
 # firewall_state and cis_state, and lib/targets.sh, for the rule of the
@@ -469,13 +475,19 @@ check_root() {
 
 # take_host_lock: hold MEHO_HOST_LOCK until meho-host ends. It is a copy
 # of take_host_lock in lib/common.sh, which install.sh takes for its whole
-# run. So an update that waits for its backup answer cannot write an old
-# list of target networks back after this command changed it. A second run
-# does not wait: it stops at once, before it reads or changes anything.
-# flock holds the lock on the open folder, so it ends with the process,
-# also after a crash.
+# run. Every command that changes the machine takes it right after its root
+# check: admin-network, target-networks, log-server, uninstall, certificate,
+# keyholder and reset-second-factor. So an update that waits for its backup
+# answer cannot write an old list of target networks back after
+# target-networks changed it, and certificate and the update never both
+# write the CA file. check and support-bundle only read, and unseal must
+# run during an update (see command_unseal), so these three take no lock.
+# A second run does not wait: it stops at once, before it reads or changes
+# anything. flock holds the lock on the open folder, so it ends with the
+# process, also after a crash. The processes that meho-host starts end
+# before it does, so none of them keeps the lock.
 take_host_lock() {
-    local lock="${HOST_ROOT}${MEHO_HOST_LOCK}"
+    local lock="${HOST_ROOT}${MEHO_HOST_LOCK}" problem="" remove
     command -v flock >/dev/null ||
         fail "the command flock is missing, so meho-host cannot make sure that install.sh does not change the machine at the same time. Nothing was changed." \
             "install the package util-linux, then run the command again."
@@ -490,9 +502,27 @@ take_host_lock() {
         # shellcheck disable=SC2174
         mkdir -p -m 0700 "$lock"
     fi
-    if [[ -L $lock || ! -d $lock || ! -O $lock || $(stat -c %a "$lock") != 700 ]]; then
-        fail "the lock folder $MEHO_HOST_LOCK is not a folder that only root may open, so another account could hold the lock. Nothing was changed." \
-            "remove it with 'sudo rm -r $MEHO_HOST_LOCK' (it holds only the lock), then run the command again."
+    if [[ -L $lock ]]; then
+        problem="is a link"
+    elif [[ ! -d $lock ]]; then
+        problem="is not a folder"
+    elif [[ $(stat -c %u "$lock") != "$EUID" ]]; then
+        problem="belongs to the user $(stat -c %U "$lock")"
+    elif [[ $(stat -c %a "$lock") != 700 ]]; then
+        problem="has mode $(stat -c %a "$lock")"
+    fi
+    if [[ -n $problem ]]; then
+        # Nothing here checks what the folder holds, so the advice has no
+        # recursive delete: rmdir removes only an empty folder. rm without
+        # -r removes only the link or the file that the admin looked at,
+        # never what a link points to.
+        if [[ -d $lock && ! -L $lock ]]; then
+            remove="When the folder is empty, remove it with 'sudo rmdir $MEHO_HOST_LOCK', which never deletes a file."
+        else
+            remove="When no program needs it, remove it with 'sudo rm $MEHO_HOST_LOCK'. For a link, this removes only the link."
+        fi
+        fail "the lock folder $MEHO_HOST_LOCK $problem. The lock must be a folder of root with mode 700, so that no other account can hold it. Nothing was changed." \
+            "make sure that no install.sh or meho-host command runs, and look at it with 'sudo ls -la $MEHO_HOST_LOCK'. $remove A restart of the machine also empties /run. Then run the command again."
     fi
     exec {MEHO_HOST_LOCK_FD}<"$lock"
     flock -n "$MEHO_HOST_LOCK_FD" ||
@@ -1278,6 +1308,7 @@ command_admin_network() {
         range=$wanted
     fi
     check_root
+    take_host_lock
     rules="${HOST_ROOT}${MEHO_FIREWALL_FILE}"
     grep -qx '    set admin_network {' "$rules" 2>/dev/null ||
         fail "$MEHO_FIREWALL_FILE has no set admin_network, so meho-host cannot find the SSH rule." \
@@ -1532,6 +1563,7 @@ command_log_server() {
         fi
     fi
     check_root
+    take_host_lock
     [[ -d ${HOST_ROOT}${APPLIANCE_DIR} ]] ||
         fail "This is a Linux server with MEHO (install form 2). Its operating system and its logging belong to you, so meho-host changes nothing." \
             "send the logs to your log server with your own settings of rsyslog or journald, as on your other servers."
@@ -1726,6 +1758,7 @@ remove_etcd_account() {
 command_uninstall() {
     (($# == 0)) || usage_error "uninstall takes no option: $1"
     check_root
+    take_host_lock
     local uninstall="${HOST_ROOT}${RKE2_UNINSTALL}" etc_dir="${HOST_ROOT}${MEHO_ETC_DIR}"
     printf 'This removes MEHO and the built-in Kubernetes (RKE2) from this machine, with all their data: %s, %s and the cluster data in %s. It also removes RKE2'"'"'s kernel settings file %s and the %s user and group that the install created. There is no way back without a backup.\n' \
         "$MEHO_STATE_DIR" "$MEHO_ETC_DIR" "$RKE2_DATA_DIR" "$CIS_SYSCTL_FILE" "$ETCD_ACCOUNT"
@@ -1933,6 +1966,7 @@ command_certificate() {
     [[ -n $cert_file && -n $key_file ]] ||
         usage_error "certificate needs both files: --cert <chain.pem> --key <key.pem>."
     check_root
+    take_host_lock
     command -v openssl >/dev/null 2>&1 ||
         fail "openssl not found, so the certificate cannot be checked. Nothing was changed." \
             "install the package openssl from your distribution's mirror, then run the command again."
@@ -2205,6 +2239,7 @@ command_keyholder() {
     (($# == 1)) && [[ $1 == on || $1 == off ]] ||
         usage_error "keyholder takes one value: on or off. The unseal key is never given on the command line."
     check_root
+    take_host_lock
     if [[ $1 == on ]]; then
         keyholder_on
     else
@@ -2225,6 +2260,7 @@ command_reset_second_factor() {
         printf '[FAIL] meho-host does not run as root. Nothing was changed. Fix: run it with sudo: sudo meho-host reset-second-factor %s\n' "$1" >&2
         exit 2
     fi
+    take_host_lock
     local by=${SUDO_USER:-root} host rc=0
     host=$(hostname 2>/dev/null) || host=unknown
     rke2_kubectl --request-timeout="$RESET_TIMEOUT" -n "$MEHO_NAMESPACE" exec "deploy/$CORE_DEPLOYMENT" -c "$CORE_CONTAINER" -- \
@@ -2239,6 +2275,15 @@ command_reset_second_factor() {
     esac
 }
 
+# command_unseal takes no lock (take_host_lock), unlike the other commands
+# that change the machine. In keyholder mode, an update that restarts
+# OpenBao holds the lock while the vault-init Job of the chart waits up to
+# 10 minutes for the unseal (_WAIT_S in
+# backend/src/meho_backplane/core/vault_init.py). A keyholder runs unseal
+# in a second SSH session during that wait. With the lock, unseal would
+# stop at once, and the update would wait until its time limit. unseal
+# writes no file and no setting of the machine: it only sends the key to
+# OpenBao.
 command_unseal() {
     (($# == 0)) ||
         usage_error "unseal takes no argument: it reads the unseal key from a hidden prompt or from standard input, never from the command line."

@@ -593,8 +593,8 @@ finds the field, and returns a copy of the operation with
   audit class that the op id already gives (`resolve_op_class`). So it also
   holds in a process that has no floor and no op class list.
 - **No place reads the op id alone.** Each place below reads the stored
-  class, and `tests/test_op_class_stored_readers.py` has a test for each
-  one with an operation whose class is only stored.
+  class, and the tests `tests/test_op_class_stored_*.py` have a test for
+  each one with an operation whose class is only stored.
   - The credential read floor, at ingest and at lookup (`op_policy.py`):
     a stored `credential_read` is at least `caution` and waits for a
     person. A stored `credential_mint` gets the same floor
@@ -607,7 +607,9 @@ finds the field, and returns a copy of the operation with
     call waits for approval (`approval_queue.py`).
   - The approval request: the class in `proposed_effect`, and the preview,
     which hides the parameters for a secret class (`_preview.py`,
-    `_request_preview.py`).
+    `_request_preview.py`). The preview of a `credential_write` or
+    `credential_use` call also marks the secret-named values of its request
+    body and query (`_redact_request_body` in `_request_preview.py`).
   - The subject and the preview subject of the approval card
     (`approval_context.py`): no subject for a secret class. The check of an
     approved reveal (`approved_reveal.py`) and the guidance stamp of a run
@@ -616,11 +618,11 @@ finds the field, and returns a copy of the operation with
     changes something (a `POST`, `PUT` or `DELETE`) counts as a change, so
     an approve in order stops at it.
   - The stored parameters of an approval request (`approval_queue.py`):
-    for a `credential_write` the parameters are not stored in plain. They
-    go to the encrypted payload. When the effect of a call cannot be built,
+    for a `credential_write` or `credential_use` the parameters are not
+    stored in plain. They go to the encrypted payload. When the effect of a call cannot be built,
     the dispatcher still passes the class of the row.
   - The vendor error text (`_vendor_text.py`): kept for no
-    `credential_write`.
+    `credential_write` and no `credential_use`.
   - The policy file check (`policy/validate.py`): an operation that shows a
     secret is known as one.
   - The result reducer (`jsonflux_reducer.py`): it gets the class of the row
@@ -637,20 +639,28 @@ finds the field, and returns a copy of the operation with
   - The console drawers (`ui/routes/broadcast/aggregate_gate.py`): the
     secret class that the audit row stored wins. The count of write calls in
     `reflex/adoption.py` also counts the stored class.
-  - Standing grants (`service_grants.py`): grant create refuses an op with
-    a stored `credential_read` or `credential_mint`, and an existing grant
-    row does not run it.
-    Grant create and use also refuse a `credential_write` that has no
-    preview builder, whatever its source, because the approver then sees
-    nothing of the call. The shadow policy marks use the same checks
-    (`policy/shadow.py`).
+  - Standing grants, agent grants and run approvals (`service_grants.py`,
+    `credential_grant_reason` and `never_covered_reason`): none covers an
+    op of any credential class, stored on the row or given by its op id.
+    Grant create and a run approval request refuse such an op, and an
+    existing grant or run approval does not run it. The shadow policy marks
+    use the same check (`policy/shadow.py`).
   - The call trace (`flight_recorder/capture.py` and `typed.py`, through
     `classify_body_exclusion`): no request body and no answer body is
-    recorded.
+    recorded. For a stored `credential_write`, the trace address also
+    masks the call's values in the path (`_op_sends_secret` in
+    `capture.py`).
+  - The step journal of a multi-step operation (`composite_steps.py`): the
+    dispatcher keeps the class of the row a step runs on the step's entry
+    (`note_child_op_class`). A step whose row stores `credential_mint` or
+    `credential_write` keeps no value, and a stored `credential_read` step
+    is a credential read when a resumed run stops at it (`composite.py`).
 - **A guard keeps it that way.** `tests/test_op_class_readers.py` reads the
   source and fails when code calls `classify_op(op_id)` or
   `resolve_op_class(op_id)` on an op id alone. Its list of allowed files
-  holds only places that read the stored class first, and says why.
+  holds only places that read the stored class first, or that have no row
+  (the parent of a waiting step in `approval_queue.py` is a multi-step
+  operation written in code), and says why.
 - **Write notes of a stored `credential_read`.** The run row of a stored
   `credential_read` on an operation that also changes something (a `POST`,
   `PUT` or `DELETE`) says `credential_read`, because that class decides what

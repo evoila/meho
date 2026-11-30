@@ -210,6 +210,7 @@ from meho_backplane.operations._handler_resolve import (
 )
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.extras_changes import extras_change_keys, merge_extras_changes
+from meho_backplane.targets.high_risk import high_risk_view, mark_after_write, mark_meho_own
 from meho_backplane.targets.keycloak_realm_warnings import keycloak_realm_warnings
 from meho_backplane.targets.required_extras import check_keycloak_managed_realm
 from meho_backplane.targets.resolver import (
@@ -466,6 +467,7 @@ def _canonicalise_and_validate_product(supplied: str) -> str:
 
 
 def _to_full(t: TargetORM) -> Target:
+    high_risk, high_risk_source = high_risk_view(t)
     return Target(
         id=t.id,
         tenant_id=t.tenant_id,
@@ -491,6 +493,8 @@ def _to_full(t: TargetORM) -> Target:
         fingerprint=t.fingerprint,
         preferred_impl_id=t.preferred_impl_id,
         flight_recorder_capture=t.flight_recorder_capture,
+        high_risk=high_risk,
+        high_risk_source=high_risk_source,
         created_at=t.created_at,
         updated_at=t.updated_at,
         deleted_at=t.deleted_at,
@@ -1762,6 +1766,7 @@ async def create_target(
             status_code=409,
             detail=f"target {body.name!r} already exists in tenant",
         ) from exc
+    await mark_after_write(session, t)
     # Bind target_id so AuditMiddleware writes audit_log.target_id (G0.3-T4).
     # For create, resolve_target is not called, so we bind directly here.
     structlog.contextvars.bind_contextvars(target_id=str(t.id))
@@ -2025,6 +2030,8 @@ async def apply_target_update(
     _validate_update_body_fields(updates, t, operator)
     if extras_changes:
         _bind_extras_changes_audit(extras_changes)
+    # A row from before the mark keeps MEHO's mark when its address changes.
+    mark_meho_own(t)
     for k, v in updates.items():
         setattr(t, k, v)
     if "extras" in updates:
@@ -2074,6 +2081,7 @@ async def apply_target_update(
         _audit_flight_recorder_capture_write(
             t, tenant_id=operator.tenant_id, before=fr_capture_before
         )
+    await mark_after_write(session, t)
     await _drop_kept_logins_on_connection_change(session, t, updates)
     return _to_full(t)
 

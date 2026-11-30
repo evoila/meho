@@ -146,6 +146,7 @@ func printTargetSummary(w io.Writer, t *api.Target) {
 	}
 	fmt.Fprintf(w, "%-18s %s\n", "auth_model:", string(t.AuthModel))
 	fmt.Fprintf(w, "%-18s %t\n", "vpn_required:", t.VpnRequired)
+	fmt.Fprintf(w, "%-18s %s\n", "high_risk:", highRiskText(t.HighRisk, (*string)(t.HighRiskSource)))
 	if t.SecretRef != nil && *t.SecretRef != "" {
 		if t.SecretRefDerived != nil && *t.SecretRefDerived {
 			fmt.Fprintf(w, "%-18s %s (built from the target name; store the credential there or set --secret-ref)\n", "secret_ref:", output.SafeText(*t.SecretRef))
@@ -279,4 +280,16 @@ func formatScalar(v any) string {
 		}
 		return string(blob)
 	}
+}
+
+// highRiskText says whether a target is high risk, and who set the mark:
+// "yes (set by meho)", "yes (set by admin)" or "no".
+func highRiskText(highRisk *bool, source *string) string {
+	if highRisk == nil || !*highRisk {
+		return "no"
+	}
+	if source == nil || *source == "" {
+		return "yes"
+	}
+	return "yes (set by " + *source + ")"
 }

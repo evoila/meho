@@ -141,6 +141,7 @@ from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.operations.meta_tools import UnknownConnectorError
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.high_risk import agent_sees_mark, high_risk_view
 from meho_backplane.topology.evidence import (
     FRESHNESS_COPY,
     OBSERVATION_NOTE,
@@ -1633,7 +1634,17 @@ async def _list_targets_handler(
     columns: tuple[Any, ...] = (
         (TargetORM,)
         if limited
-        else (TargetORM.id, TargetORM.name, TargetORM.aliases, TargetORM.product, TargetORM.host)
+        else (
+            TargetORM.id,
+            TargetORM.name,
+            TargetORM.aliases,
+            TargetORM.product,
+            TargetORM.host,
+            TargetORM.fqdn,
+            TargetORM.tls_server_name,
+            TargetORM.high_risk,
+            TargetORM.high_risk_source,
+        )
     )
     stmt = select(*columns).where(
         TargetORM.tenant_id == scope_tenant_id,
@@ -1660,11 +1671,20 @@ async def _list_targets_handler(
             "aliases": list(t.aliases),
             "product": t.product,
             "host": t.host,
+            **_high_risk_fields(t),
         }
         for t in rows
         if not limited or await profile_target_denial(operator.mcp_tool_profile, t) is None
     ]
     return await _reduce_target_page(operator, {"targets": targets, "next_cursor": next_cursor})
+
+
+def _high_risk_fields(row: Any) -> dict[str, Any]:
+    """The high risk mark of a target row and who set it, while ``AGENT_TARGET_HIGH_RISK`` is on."""
+    if not agent_sees_mark():
+        return {}
+    high_risk, source = high_risk_view(row)
+    return {"high_risk": high_risk, "high_risk_source": source}
 
 
 async def _read_target_page(
@@ -1792,6 +1812,19 @@ register_mcp_tool(
                             },
                             "product": {"type": "string"},
                             "host": {"type": "string"},
+                            "high_risk": {
+                                "type": "boolean",
+                                "description": (
+                                    "True when the target is high risk: it has the "
+                                    "mark, or it is one of MEHO's own components. "
+                                    "Only present while AGENT_TARGET_HIGH_RISK is on."
+                                ),
+                            },
+                            "high_risk_source": {
+                                "type": ["string", "null"],
+                                "enum": ["meho", "admin", None],
+                                "description": "Who set the mark: `meho` or `admin`.",
+                            },
                         },
                         "required": ["id", "name", "aliases", "product", "host"],
                     },

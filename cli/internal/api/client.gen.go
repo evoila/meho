@@ -923,6 +923,12 @@ const (
 	SurfaceMetricsSurfaceCliRest SurfaceMetricsSurface = "cli_rest"
 )
 
+// Defines values for TargetHighRiskSource.
+const (
+	TargetHighRiskSourceAdmin TargetHighRiskSource = "admin"
+	TargetHighRiskSourceMeho  TargetHighRiskSource = "meho"
+)
+
 // Defines values for TargetCreateProduct.
 const (
 	TargetCreateProductArgocd     TargetCreateProduct = "argocd"
@@ -954,6 +960,18 @@ const (
 	TargetCreateProductWindns     TargetCreateProduct = "windns"
 	TargetCreateProductWinsrv     TargetCreateProduct = "winsrv"
 	TargetCreateProductWsfc       TargetCreateProduct = "wsfc"
+)
+
+// Defines values for TargetSummaryHighRiskSource.
+const (
+	TargetSummaryHighRiskSourceAdmin TargetSummaryHighRiskSource = "admin"
+	TargetSummaryHighRiskSourceMeho  TargetSummaryHighRiskSource = "meho"
+)
+
+// Defines values for TargetWriteResultHighRiskSource.
+const (
+	TargetWriteResultHighRiskSourceAdmin TargetWriteResultHighRiskSource = "admin"
+	TargetWriteResultHighRiskSourceMeho  TargetWriteResultHighRiskSource = "meho"
 )
 
 // Defines values for TemplateSummaryStatus.
@@ -12215,15 +12233,21 @@ type Target struct {
 	Fingerprint           *map[string]interface{} `json:"fingerprint"`
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
-	Host                  string                  `json:"host"`
-	Id                    openapi_types.UUID      `json:"id"`
-	Name                  string                  `json:"name"`
-	Notes                 *string                 `json:"notes"`
-	Port                  *int                    `json:"port"`
-	PreferredImplId       *string                 `json:"preferred_impl_id"`
-	Product               string                  `json:"product"`
-	SecretFieldMap        *map[string]string      `json:"secret_field_map,omitempty"`
-	SecretRef             *string                 `json:"secret_ref"`
+
+	// HighRisk True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.
+	HighRisk *bool `json:"high_risk,omitempty"`
+
+	// HighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+	HighRiskSource  *TargetHighRiskSource `json:"high_risk_source"`
+	Host            string                `json:"host"`
+	Id              openapi_types.UUID    `json:"id"`
+	Name            string                `json:"name"`
+	Notes           *string               `json:"notes"`
+	Port            *int                  `json:"port"`
+	PreferredImplId *string               `json:"preferred_impl_id"`
+	Product         string                `json:"product"`
+	SecretFieldMap  *map[string]string    `json:"secret_field_map,omitempty"`
+	SecretRef       *string               `json:"secret_ref"`
 
 	// SecretRefDerived True when secret_ref is the path MEHO builds from the target name (tenants/<tenant_id>/<name>), as it does for a target added without a secret_ref.
 	SecretRefDerived *bool              `json:"secret_ref_derived,omitempty"`
@@ -12235,6 +12259,9 @@ type Target struct {
 	Version          *string            `json:"version"`
 	VpnRequired      bool               `json:"vpn_required"`
 }
+
+// TargetHighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+type TargetHighRiskSource string
 
 // TargetCreate POST /api/v1/targets body.
 //
@@ -12388,14 +12415,20 @@ type TargetSummary struct {
 	Fingerprint           *map[string]interface{} `json:"fingerprint"`
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
-	Host                  string                  `json:"host"`
-	Id                    openapi_types.UUID      `json:"id"`
-	Name                  string                  `json:"name"`
-	Port                  *int                    `json:"port"`
-	PreferredImplId       *string                 `json:"preferred_impl_id"`
-	Product               string                  `json:"product"`
-	SecretFieldMap        *map[string]string      `json:"secret_field_map,omitempty"`
-	SecretRef             *string                 `json:"secret_ref"`
+
+	// HighRisk True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.
+	HighRisk *bool `json:"high_risk,omitempty"`
+
+	// HighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+	HighRiskSource  *TargetSummaryHighRiskSource `json:"high_risk_source"`
+	Host            string                       `json:"host"`
+	Id              openapi_types.UUID           `json:"id"`
+	Name            string                       `json:"name"`
+	Port            *int                         `json:"port"`
+	PreferredImplId *string                      `json:"preferred_impl_id"`
+	Product         string                       `json:"product"`
+	SecretFieldMap  *map[string]string           `json:"secret_field_map,omitempty"`
+	SecretRef       *string                      `json:"secret_ref"`
 
 	// SecretRefDerived True when secret_ref is the path MEHO builds from the target name (tenants/<tenant_id>/<name>), as it does for a target added without a secret_ref.
 	SecretRefDerived *bool              `json:"secret_ref_derived,omitempty"`
@@ -12407,6 +12440,9 @@ type TargetSummary struct {
 	Version          *string            `json:"version"`
 	VpnRequired      bool               `json:"vpn_required"`
 }
+
+// TargetSummaryHighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+type TargetSummaryHighRiskSource string
 
 // TargetUpdate PATCH /api/v1/targets/{name} body.
 //
@@ -12485,15 +12521,21 @@ type TargetWriteResult struct {
 	Fingerprint           *map[string]interface{} `json:"fingerprint"`
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
-	Host                  string                  `json:"host"`
-	Id                    openapi_types.UUID      `json:"id"`
-	Name                  string                  `json:"name"`
-	Notes                 *string                 `json:"notes"`
-	Port                  *int                    `json:"port"`
-	PreferredImplId       *string                 `json:"preferred_impl_id"`
-	Product               string                  `json:"product"`
-	SecretFieldMap        *map[string]string      `json:"secret_field_map,omitempty"`
-	SecretRef             *string                 `json:"secret_ref"`
+
+	// HighRisk True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.
+	HighRisk *bool `json:"high_risk,omitempty"`
+
+	// HighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+	HighRiskSource  *TargetWriteResultHighRiskSource `json:"high_risk_source"`
+	Host            string                           `json:"host"`
+	Id              openapi_types.UUID               `json:"id"`
+	Name            string                           `json:"name"`
+	Notes           *string                          `json:"notes"`
+	Port            *int                             `json:"port"`
+	PreferredImplId *string                          `json:"preferred_impl_id"`
+	Product         string                           `json:"product"`
+	SecretFieldMap  *map[string]string               `json:"secret_field_map,omitempty"`
+	SecretRef       *string                          `json:"secret_ref"`
 
 	// SecretRefDerived True when secret_ref is the path MEHO builds from the target name (tenants/<tenant_id>/<name>), as it does for a target added without a secret_ref.
 	SecretRefDerived *bool              `json:"secret_ref_derived,omitempty"`
@@ -12508,6 +12550,9 @@ type TargetWriteResult struct {
 	// Warnings Plain lines about a setting that is allowed but risky. Empty when none.
 	Warnings *[]string `json:"warnings,omitempty"`
 }
+
+// TargetWriteResultHighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+type TargetWriteResultHighRiskSource string
 
 // TargetsDiscoverResult Aggregated discover output across every connector for a product.
 //

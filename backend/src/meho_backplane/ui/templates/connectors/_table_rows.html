@@ -51,6 +51,11 @@
           >
             {{ row.name }}
           </a>
+          {% if row.high_risk %}
+            {{ badge("high risk", variant="warning", size="xs",
+                     title="Set by MEHO: this is one of MEHO's own components"
+                           if row.high_risk_source == "meho" else "Set by an admin") }}
+          {% endif %}
         </td>
         <td>{{ row.product }}</td>
         <td class="font-mono text-xs">{{ row.host }}</td>

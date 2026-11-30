@@ -476,6 +476,25 @@ Two kinds of rows carry a keyed hash of a call's params:
     because the hash covers it. Example: an object read from MEHO and
     passed back unchanged, like the `expected_before` of a FortiGate
     interface update. Such params run as sent.
+  - A step of a multi-step operation also keeps the params of its parent
+    (`resume_parent["params"]`): on the row, or only in the one-time
+    handoff for the calls listed above. When the step's request is
+    stored, MEHO keeps a keyed hash of these params in
+    `approval_request.resume_parent_params_hash` (migration `0197`).
+    Before the step runs after approval, MEHO checks the parent's params
+    it is about to run against that hash, on both resume paths, after the
+    run claim (`refuse_resume_if_parent_params_changed`). Only the keyed
+    hash counts; a plain SHA-256 in this column does not match. Params
+    that do not match, a parent with no params, a request that has the
+    hash but no parent, and a step request with no hash (a request stored
+    before migration `0197`) never run: the resume ends
+    with `approval_resume_params_unavailable`, one audit row records the
+    refusal, and nothing reaches the vendor. The log line
+    `approval_parent_params_do_not_match` holds the request id, the op
+    ids and whether the row has a hash, no values.
+    The saved `state` of the parent is not part of this hash.
+    The direct call of the in-process agent waiter runs the agent's own
+    call arguments from memory; they are not read from a stored copy.
   - For a `credential_write` operation they are not on the request row.
     They are encrypted in `approval_execution_payload` instead (see
     "Credential-write execution custody" below).
@@ -1923,13 +1942,34 @@ there.
   the parked hint. The web console shows it in the waiting answer of the
   Keycloak pages, the operation run window, and the classify page.
 - `/api/v1/health` and `meho_status` report the number of tenant admins and
-  platform admins together in `approvals.rights_change_admins`. `meho doctor`
-  shows the line "second admin". For one admin it warns "This tenant has only
-  one admin. Some changes of rights in MEHO's own login realm need a platform
-  admin other than the person who asked." Its fix says "add a second platform
-  admin in Keycloak (in MEHO-Platform-Admins)" with the guide link. Two or
-  more admins give an ok line. When the count is not known or the backplane
-  is older, there is no line.
+  platform admins together in `approvals.rights_change_admins`. The number
+  of platform admins on their own is not in them.
+- `GET /api/v1/tenants/platform-admins` gives the number of platform admins
+  of the caller's tenant (`platform_admin_count`), or `null` when MEHO
+  cannot count them. Only an Admin of the tenant or a platform admin (also
+  one with a lower role group in the tenant) may call it; anyone else gets
+  403 `insufficient_role`.
+- `meho doctor` reads that route for its line "second admin"
+  (`cli/internal/cmd/doctor_approval.go`). With zero or one platform admin it
+  warns "Some changes of rights in MEHO's own login realm need a platform
+  admin other than the person who asked." Its fix says "add a platform admin
+  other than the person who asks". Two or more platform admins give an ok
+  line. A caller who may not call the route (403) gets a skipped line "not
+  checked: needs an admin login", and the doctor does not fail. A count that
+  is not known, and a backplane without the route (404), give no line.
+- For a change that can change the approval sign-in, the approve refuses the
+  people behind the agent, service or runner login that asked, like the
+  person who asked. So the note counts them like the asker too
+  (`also_refused` of `only_admin_note`): when they are the only platform
+  admins, the note shows.
+- The count skips a group member with no id, an empty id or an id of only
+  spaces. The platform admins are then not known.
+- A member of a group that gives `platform_admin` counts as a platform
+  admin, unless their own `platform_admin` value is not `true`. Such a
+  member still counts in `approvals.rights_change_admins`, but not as a
+  platform admin. A person who has the rights only from their own value is
+  not counted, in line with the guard for the last platform admin, which
+  also counts only the people who have the rights from a group.
 - The fix of the `meho doctor` line "approval sign-in" says who runs
   `keycloak.authflow.ensure_approval_flow`: a platform admin in the web
   console runs it at once; asked with a token, it waits and a second
@@ -4514,17 +4554,19 @@ linked to the parent operation's audit id in `parent_audit_id`. The parent
 operation gets its own `denied` execution row from the dispatcher when the
 handler returns the refusal (#4275).
 
-Two system faults in `_handle_needs_approval` write no audit row on
-purpose. Neither is a decision about the call; both are a MEHO-side fault
-with no fitting audit event class. They leave different traces:
+Two system faults in `_handle_needs_approval` leave different traces:
 
 - A missing or malformed approval encryption key
   (`ApprovalHandoffKeyError`) returns a `denied` result whose message names
-  the key setting. Nothing is logged. The returned result is the only
-  record.
-- A failure while saving the approval request is logged as
-  `approval_queue_create_failed` (with the op id and the operator) and
-  returns a `denied` result.
+  the key setting. It writes the same `denied` audit row as the refusals
+  above, through `dispatcher._audit_denied_and_return`, with the keyed
+  audit hash of the params and no param value. A step of a multi-step
+  operation that is refused for the same reason
+  (`composite.enforce_subop_policy`) writes its own `denied` row on the
+  step's path too, linked to the parent operation's audit id.
+- A failure while saving the approval request writes no audit row. It is
+  logged as `approval_queue_create_failed` (with the op id and the
+  operator) and returns a `denied` result.
 
 The verified hash is persisted on `ApprovalRequest.preview_hash` (nullable
 `Text`, migration `0086`) — **distinct** from `params_hash` (that hashes

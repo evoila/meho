@@ -1707,11 +1707,11 @@ def _validate_create_body_fields(body: TargetCreate, operator: Operator) -> str:
     """
     product = _canonicalise_and_validate_product(body.product)
     _require_keycloak_managed_realm(product, body.extras, body.name)
-    _require_plain_vault_login_mount(product, body.extras)
     _validate_preferred_impl_id(body.preferred_impl_id, product)
     enforce_vault_login_extras_platform_admin(
         operator, before=None, after=body.extras, target_name=body.name
     )
+    _require_plain_vault_login_mount(product, body.extras)
     return product
 
 
@@ -1954,7 +1954,6 @@ def _validate_update_body_fields(
         t.name,
         quote_value=not sends_changes,
     )
-    _require_plain_vault_login_mount(effective_product, updates.get("extras", t.extras))
     _screen_sent_destination(updates, t)
     _validate_preferred_impl_id(updates.get("preferred_impl_id"), effective_product)
     if updates.get("secret_ref") is not None:
@@ -1963,6 +1962,7 @@ def _validate_update_body_fields(
         enforce_vault_login_extras_platform_admin(
             operator, before=t.extras, after=updates["extras"], target_name=t.name
         )
+    _require_plain_vault_login_mount(effective_product, updates.get("extras", t.extras))
     if "secret_field_map" in updates:
         updates["secret_field_map"] = merge_secret_field_map(
             t.secret_field_map, updates["secret_field_map"]

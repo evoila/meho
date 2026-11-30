@@ -3627,7 +3627,8 @@ Where it shows:
 - **MCP** `meho_approvals_list` / `meho_approvals_get`: `result_state` and
   `resume_outcome`, same shape.
 - **CLI** `meho approvals list`: a `RUN` column (`not-run`, `started`,
-  `ok`, `FAILED`, or `-` when the request is not approved). `meho approvals
+  `ok`, `FAILED`, `step-asked` when a step asked for its own approval, or
+  `-` when the request is not approved). `meho approvals
   show` and `approve`: `Run:`, `Run started:`, `Run result:`, `Error code:`,
   `Next step:` (the `guidance`, when set; for an `UNCERTAIN` run one
   `Warning:` line with the advice instead) and `Run audit:` lines, with the
@@ -3650,6 +3651,23 @@ Where it shows:
   going" card that names the approvals history as the place where the
   result will show. The card never says the operation was re-dispatched
   when another caller may have refused it.
+- **A step asked for its own approval.** A run that ends
+  `awaiting_approval` (a step of a multi-step operation made a request of
+  its own) is stored as `failed`, but nothing failed. The summary keeps
+  the id of the new request (`waiting_request_id`, read off
+  `extras.approval_request_id`; console only, not on REST or MCP). The
+  console shows the state `waits_for_step_approval`: the card and the
+  detail modal say "a step of the run asked for its own approval" and
+  link the new request, or point to the list of all requests when the id
+  is not known; the list badge says "a step asked for approval". The
+  words say what happened, not that the step waits, so they stay true
+  after the step's request is approved, refused, expires or is withdrawn.
+  The CLI prints `Run: a step asked for its own approval` (the list's
+  `RUN` column `step-asked`) and names `meho approvals list --status all`. The in-order
+  approve, in the console and the CLI, stops at such a step and says the
+  same, not "send it again". The console's stopped card also links that
+  request when its id is a UUID. Every link to that request opens it in
+  the approvals dialog (`hx-get`), not as a page load.
 
 **Decision: reads of an approval request stay as they are here.** A client
 that polls `GET /api/v1/approvals/{id}` until the run ends makes one

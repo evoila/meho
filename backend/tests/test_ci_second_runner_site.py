@@ -2345,17 +2345,25 @@ def _smoke(
     resolved: str = "0.000100",
     connected: str = "0.000000",
     statuses: dict[str, str] | None = None,
+    try_exits: dict[str, list[int]] | None = None,
+    pull_exits: list[int] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    """Run the smoke check with a fake curl and docker.
+    """Run the smoke check with a fake curl, docker and sleep.
 
     ``exits`` gives the exit code for a URL, ``statuses`` the HTTP status of
     a reach check. By default a reach check gets 200 and a deny check times
-    out.
+    out. ``try_exits`` gives the exit code of each call to a URL in turn, and
+    ``pull_exits`` that of each pull; the last code then stays. The fake
+    sleep writes its argument to ``sleep.log`` and returns at once.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     calls = tmp_path / "curl.log"
     rules = "\n".join(f'  "{url}") code={code} ;;' for url, code in (exits or {}).items())
+    rules += "\n" + "\n".join(
+        f'  "{url}") codes=({" ".join(map(str, codes))}) ;;'
+        for url, codes in (try_exits or {}).items()
+    )
     status_rules = "\n".join(
         f'  "{url}") status={code} ;;' for url, code in (statuses or {}).items()
     )
@@ -2374,19 +2382,31 @@ if [[ "$*" == *--noproxy* ]]; then
 else
   printf '%s' "$status"
 fi
+codes=()
 case "$url" in
 {rules}
 esac
+if [[ ${{#codes[@]}} -gt 0 ]]; then
+  n=$(awk -v u="$url" '$NF == u' "{calls}" | wc -l)
+  (( n > ${{#codes[@]}} )) && n=${{#codes[@]}}
+  code=${{codes[n - 1]}}
+fi
 exit "$code"
 """,
     )
+    pull_codes = " ".join(map(str, pull_exits or [pull_exit]))
     _fake(
         bin_dir,
         "docker",
         f"""echo "docker $*" >> "{calls}"
 echo "error from cache.{_ADDRESS}" >&2
-exit {pull_exit}""",
+codes=({pull_codes})
+n=$(grep -c '^docker ' "{calls}")
+(( n > ${{#codes[@]}} )) && n=${{#codes[@]}}
+exit "${{codes[n - 1]}}"
+""",
     )
+    _fake(bin_dir, "sleep", f'echo "$*" >> "{tmp_path / "sleep.log"}"')
     env = {"MEHO_CI_SITE": site}
     if deny is not None:
         env["MEHO_CI_DENY_PROBE_HOSTS"] = deny
@@ -2499,7 +2519,8 @@ def test_smoke_needs_a_2xx_answer_to_count_a_url_as_reached(tmp_path: Path, stat
     assert result.returncode == 1
     assert f"Cannot reach {_REACH} (HTTP status {status})" in result.stdout
     assert "reached" not in result.stdout
-    assert len(calls) == 1, "no other check runs when a reach check fails"
+    # Three tries of the URL, then no other check.
+    assert calls == [calls[0]] * 3, "no other check runs when a reach check fails"
 
 
 def test_smoke_reach_check_follows_redirects_and_reads_the_status(tmp_path: Path) -> None:
@@ -2570,6 +2591,7 @@ def test_smoke_fails_when_the_image_pull_fails(tmp_path: Path) -> None:
     result, calls = _smoke(tmp_path, _ADDRESS, _REACH, pull_exit=1)
     assert result.returncode == 1
     assert f"docker pull {_IMAGE} failed (exit code 1)" in result.stdout
+    assert calls.count(f"docker pull --quiet {_IMAGE}") == 3
     assert not any(call.endswith(_ADDRESS_URL) for call in calls), "no deny check after it"
     # docker's own error text is dropped: it can name the cache.
     _assert_private(result, _ADDRESS)
@@ -2579,8 +2601,72 @@ def test_smoke_fails_when_a_needed_url_is_out_of_reach(tmp_path: Path) -> None:
     result, calls = _smoke(tmp_path, _ADDRESS, _REACH, exits={_REACH: 28})
     assert result.returncode == 1
     assert f"Cannot reach {_REACH} (curl exit code 28)" in result.stdout
-    assert len(calls) == 1, "no other check runs when a reach check fails"
+    # Three tries of the URL, then no other check.
+    assert calls == [calls[0]] * 3, "no other check runs when a reach check fails"
     _assert_private(result, _ADDRESS)
+
+
+def test_smoke_passes_when_a_needed_url_answers_on_the_third_try(tmp_path: Path) -> None:
+    """A public server that is slow for a moment does not switch the site off."""
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, try_exits={_REACH: [28, 28, 0]})
+    assert result.returncode == 0, result.stdout
+    assert f"try 1 of 3: cannot reach {_REACH} (curl exit code 28)" in result.stdout
+    assert f"try 2 of 3: cannot reach {_REACH} (curl exit code 28)" in result.stdout
+    assert f"reached {_REACH} (HTTP status 200) on try 3 of 3, after a retry" in result.stdout
+    assert [call.split()[-1] for call in calls].count(_REACH) == 3
+    assert (tmp_path / "sleep.log").read_text().split() == ["10", "10"]
+    _assert_private(result, _ADDRESS)
+
+
+def test_smoke_retries_a_needed_url_that_gives_an_error_answer(tmp_path: Path) -> None:
+    result, _ = _smoke(
+        tmp_path, _ADDRESS, _REACH, try_exits={_REACH: [0]}, statuses={_REACH: "502"}
+    )
+    assert result.returncode == 1
+    for attempt in (1, 2, 3):
+        assert f"try {attempt} of 3: cannot reach {_REACH} (HTTP status 502)" in result.stdout
+
+
+def test_smoke_tries_each_needed_url_on_its_own(tmp_path: Path) -> None:
+    other = "https://other.example/file"
+    result, calls = _smoke(
+        tmp_path, _ADDRESS, _REACH, other, try_exits={_REACH: [28, 0], other: [7, 0]}
+    )
+    assert result.returncode == 0, result.stdout
+    assert f"reached {_REACH} (HTTP status 200) on try 2 of 3, after a retry" in result.stdout
+    assert f"reached {other} (HTTP status 200) on try 2 of 3, after a retry" in result.stdout
+    assert [call.split()[-1] for call in calls[:4]] == [_REACH, _REACH, other, other]
+
+
+def test_smoke_passes_on_one_try_without_a_pause(tmp_path: Path) -> None:
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH)
+    assert result.returncode == 0, result.stdout
+    assert "try " not in result.stdout
+    assert "retry" not in result.stdout
+    assert len(calls) == 3, "one reach check, one pull and one deny check"
+    assert not (tmp_path / "sleep.log").exists()
+
+
+@pytest.mark.parametrize("code", [0, 7])
+def test_smoke_tries_an_address_that_must_not_be_reached_only_once(
+    tmp_path: Path, code: int
+) -> None:
+    """One answer fails the check. No second request may turn it into a pass."""
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, try_exits={_ADDRESS_URL: [code, 28, 28]})
+    assert result.returncode == 1
+    assert f"Address 1 of 1: exit code {code}" in result.stdout
+    assert [call.split()[-1] for call in calls].count(_ADDRESS_URL) == 1
+    assert not (tmp_path / "sleep.log").exists()
+    _assert_private(result, _ADDRESS)
+
+
+def test_smoke_pulls_the_image_again_after_a_failed_pull(tmp_path: Path) -> None:
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, pull_exits=[1, 0])
+    assert result.returncode == 0, result.stdout
+    assert f"try 1 of 3: docker pull {_IMAGE} failed (exit code 1)" in result.stdout
+    assert f"pulled {_IMAGE} on try 2 of 3, after a retry" in result.stdout
+    assert calls.count(f"docker pull --quiet {_IMAGE}") == 2
+    assert (tmp_path / "sleep.log").read_text().split() == ["10"]
 
 
 @pytest.mark.parametrize(

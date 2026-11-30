@@ -311,10 +311,10 @@ next_run() {
 # of that site and the runs among them whose job lists it may read. It stops
 # counting for a site once its count is above max_waiting, so then the real
 # number can be higher. A site it cannot count gets the line "<site> - 1"
-# when a read fails or its answer is odd, and "<site> - 2" when a list is
-# list needs reads after the reads of one pick ran out. Such a doubt is only for the sites that need
-# that list. Returns 1 or 2 the same way when the run list of ci.yml, which
-# every site needs, cannot be read.
+# when a read fails or its answer is odd, and "<site> - 2" when a list it
+# needs has more pages than the reads that are left. Such a doubt is only
+# for the sites that need that list. Returns 1 or 2 the same way when the
+# run list of ci.yml, which every site needs, cannot be read.
 site_waiting() {
   local since site workflow runs ci_runs picked open listed ids run jobs counts code
   local pages_left="${max_open_runs}" max_pages used labels="" index

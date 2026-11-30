@@ -432,6 +432,39 @@ html:has(.meho-console-topbar) {
   scroll-padding-top: var(--meho-topbar-height);
 }
 
+/*
+ * The bar's menus in browsers without native popovers (Chrome 111-113,
+ * Safari 16.4-16.6: older than popovers, but supported by the console).
+ * There the browser never hides a closed `[popover]` panel, so these
+ * rules do. `app/topbar-popover-fallback.js` opens and closes the menus:
+ * it puts `meho-no-popover` on <html> and `meho-popover-open` on the open
+ * panel, and sets `aria-expanded` on its button.
+ *
+ * The `@supports` rule hides the panels before that script has run, so a
+ * closed menu never shows while the page loads. A browser that supports
+ * popovers skips it.
+ */
+@supports not selector(:popover-open) {
+  .meho-topbar__panel:not(.meho-popover-open) {
+    display: none;
+  }
+}
+
+html.meho-no-popover .meho-topbar__panel:not(.meho-popover-open) {
+  display: none;
+}
+
+html.meho-no-popover .meho-topbar__panel.meho-popover-open {
+  display: block;
+}
+
+/* The open state of the button, as meho-topbar.css draws it with
+   `:popover-open` for native popovers. */
+html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--evoila-headline) 8%, transparent);
+  color: var(--evoila-headline);
+}
+
 @media (min-width: 64rem) {
   .meho-console-topbar .meho-topbar__start {
     display: none;

@@ -586,8 +586,22 @@ Knowledge use. It shows, at every screen width:
 
 The bar renders what `base.html` hands it and reads nothing itself. No
 app list is passed, so it shows no app switcher: how people move between
-the apps is decided later. Its menus are native popovers, so the
-bar adds no script.
+the apps is decided later.
+
+**Its menus are native popovers** (`<button popovertarget>` and a
+`[popover]` panel). Chrome 114 and Safari 17 were the first browsers to
+support them, but the console supports Chrome 111 and Safari 16.4
+(docs-site, "Install"). In those older browsers the closed panel would
+always show and the name would do nothing. So
+`static/src/app/topbar-popover-fallback.js` (loaded by `base.html`) opens
+and closes the menus there: a click or Enter on the name opens the
+panel, a second click, Escape or a click outside closes it, focus goes
+back to the name on Escape, and the button's `aria-expanded` follows.
+`styles.css` hides closed panels in those browsers, with an
+`@supports not selector(:popover-open)` rule so no panel shows while the
+page loads. Where popovers work, the script does nothing.
+`tests/test_ui_topbar_popover_fallback_js.py` runs the script in Node
+with and without popover support.
 
 Its look is `meho-topbar.css`, plain CSS on the `--evoila-*` tokens,
 served out of the installed meho-ui by the `/ui/static/shell` mount

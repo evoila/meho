@@ -173,6 +173,11 @@
        bubble) + ``htmx:afterSwap`` listeners, so its order relative to
        ``alpine.min.js`` is not load-bearing. -#}
     <script src="/ui/static/src/app/modal-dialogs.js" defer></script>
+    {#- The top bar's menus in browsers without native popovers (Chrome
+       111-113, Safari 16.4-16.6, which the console supports). Does
+       nothing where popovers work. Plain JS, no Alpine, so its order is
+       not load-bearing. -#}
+    <script src="/ui/static/src/app/topbar-popover-fallback.js" defer></script>
     {#- Alpine component-registration scripts. This block MUST render
        BEFORE the _head_assets.html include: every script here and in
        the include is ``defer``red, and deferred scripts execute in
@@ -226,8 +231,10 @@
            ``meho:approval-bump``.
        No app list is passed, so the bar shows no app switcher: the
        switcher waits until the team decides how people move between
-       the apps. The menus are native popovers, so the bar adds no
-       script. ``meho-console-topbar`` keeps it at the top of the window
+       the apps. The menus are native popovers; in browsers without
+       them (Chrome 111-113, Safari 16.4-16.6)
+       ``app/topbar-popover-fallback.js`` opens and closes them.
+       ``meho-console-topbar`` keeps it at the top of the window
        while the page scrolls (``styles.css``). #}
     {% set topbar_menu_button %}
       <label

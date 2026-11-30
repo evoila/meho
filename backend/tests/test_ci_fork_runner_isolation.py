@@ -389,6 +389,19 @@ _HOSTED_ON_MERGE_GROUP_ALLOWED: dict[tuple[str, str], str] = {
     ),
 }
 
+# The light jobs whose runs-on has the switch: with the repository variable
+# MEHO_CI_QUEUE_LIGHT_HOSTED set to "on", a merge-queue run sends them to a
+# GitHub-hosted runner (see devops.md, "Light merge-queue jobs on
+# GitHub-hosted runners"). Only these jobs, and only with the switched route,
+# may do that. Each needs a reason.
+_SWITCHED_HOSTED_ON_MERGE_GROUP_ALLOWED: dict[tuple[str, str], str] = {
+    ("ci.yml", "python-lint"): "uv, ruff and mypy from public sources; no secret, no image",
+    ("ci.yml", "connector-package-template"): "public Python packages only; no secret, no image",
+    ("ci.yml", "go-lint-test"): "Go and golangci-lint from public sources; no secret",
+    ("ci.yml", "cli-api-snapshot-freshness"): "uv, Go and make from public sources; no secret",
+    ("chart.yml", "validate"): "helm and kubeconform from public sources; no cluster, no secret",
+}
+
 
 # The merge-queue route whose other side is an own pool too.
 _MERGE_QUEUE_OWN_ROUTE = re.compile(
@@ -420,7 +433,18 @@ def _merge_group_hosted_jobs(path: Path, wf: dict[Any, Any]) -> list[str]:
             continue
         if "uses" in job and "runs-on" not in job:
             continue
-        label = _merge_group_label(_runs_on_str(job))
+        runs_on = _runs_on_str(job)
+        switched = _SWITCHED_MERGE_QUEUE_ROUTE.fullmatch(runs_on)
+        if switched is not None:
+            # With the switch on, the job gets 'ubuntu-latest' on merge_group.
+            if (
+                switched.group("pool") in _KNOWN_POOLS
+                and (path.name, name) in _SWITCHED_HOSTED_ON_MERGE_GROUP_ALLOWED
+            ):
+                continue
+            found.append(f"{path.name}:{name} -> 'ubuntu-latest' (switch on)")
+            continue
+        label = _merge_group_label(runs_on)
         if label in _KNOWN_POOLS or (path.name, name) in _HOSTED_ON_MERGE_GROUP_ALLOWED:
             continue
         found.append(f"{path.name}:{name} -> {label!r}")
@@ -506,6 +530,38 @@ def test_merge_group_hosted_check_flags_a_hosted_job() -> None:
         },
     }
     assert _merge_group_hosted_jobs(Path("x.yml"), wf) == ["x.yml:hosted -> 'ubuntu-latest'"]
+
+
+def test_merge_group_hosted_check_allows_only_the_switched_light_jobs() -> None:
+    wf = {
+        "on": {"merge_group": {}, "pull_request": {}},
+        "jobs": {
+            # A listed job with the switched route passes.
+            "python-lint": {"runs-on": _SWITCHED_MQ_ROUTE},
+            # A listed job on a plain hosted label still fails.
+            "go-lint-test": {"runs-on": "ubuntu-latest"},
+            # A job that is not listed fails with the switched route.
+            "redaction-compare": {"runs-on": _SWITCHED_MQ_ROUTE},
+            # A listed job with the switched route and an unknown pool fails.
+            "cli-api-snapshot-freshness": {
+                "runs-on": _SWITCHED_MQ_ROUTE.replace("'meho-runners-ci'", "'meho-runners-x'")
+            },
+        },
+    }
+    assert _merge_group_hosted_jobs(Path("ci.yml"), wf) == [
+        "ci.yml:go-lint-test -> 'ubuntu-latest'",
+        "ci.yml:redaction-compare -> 'ubuntu-latest' (switch on)",
+        "ci.yml:cli-api-snapshot-freshness -> 'ubuntu-latest' (switch on)",
+    ]
+
+
+def test_switched_light_jobs_are_the_jobs_that_have_the_switch() -> None:
+    switched = set()
+    for path in _workflow_files():
+        for name, job in (_load_workflow(path).get("jobs") or {}).items():
+            if _SWITCHED_MERGE_QUEUE_ROUTE.fullmatch(_runs_on_str(job)):
+                switched.add((path.name, name))
+    assert switched == set(_SWITCHED_HOSTED_ON_MERGE_GROUP_ALLOWED)
 
 
 @pytest.mark.parametrize(

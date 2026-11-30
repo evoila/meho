@@ -1337,9 +1337,8 @@ def test_pick_counts_every_waiting_status(tmp_path: Path, status: str) -> None:
         _site_waiting_jobs(5, label=_HEAVY),
         _site_waiting_jobs(5, status="in_progress"),
         _site_waiting_jobs(5, status="completed"),
-        json.dumps({"jobs": [{"name": "x", "status": "queued"}] * 5}),
     ],
-    ids=["other-label", "pool-label", "in-progress", "completed", "no-labels"],
+    ids=["other-label", "pool-label", "in-progress", "completed"],
 )
 def test_pick_counts_only_jobs_that_wait_for_the_site(tmp_path: Path, jobs: str) -> None:
     value, result = _pick_with_queue(tmp_path, {"ci.yml": _open_runs(7)}, {7: jobs})

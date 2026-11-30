@@ -236,74 +236,114 @@ open_runs() {
 }
 
 # Counts the jobs that wait for a runner of each site in the list `counting`.
-# Prints a line "open <runs> <listed>" with the runs that are not completed
-# of the workflows that use these sites and the runs among them whose job
-# lists it may read, then a line "<site> <waiting> <read>" per site with the
-# waiting jobs and the runs whose job list it read for that site. It stops
+# The runs of a site are the open pull request runs of ci.yml and the open
+# runs of the site's own smoke workflow; it reads the job lists of only the
+# max_open_runs newest of them. A job list that more sites need is read once.
+# Prints a line "<site> <waiting> <read> <open> <listed>" per site: the
+# waiting jobs, the runs whose job list it read for that site, the open runs
+# of that site and the runs among them whose job lists it may read. It stops
 # counting for a site once its count is above max_waiting, so then the real
-# number can be higher. A site whose smoke runs cannot be read gets the line
-# "<site> -". Returns 1 when a read fails or its answer is odd, and 2 when a
-# list is longer than the reads allow.
+# number can be higher. A site it cannot count gets the line "<site> - 1"
+# when a read fails or its answer is odd, and "<site> - 2" when a list is
+# longer than the reads allow. Such a doubt is only for the sites that need
+# that list. Returns 1 or 2 the same way when the run list of ci.yml, which
+# every site needs, cannot be read.
 site_waiting() {
-  local since site workflow runs lists="" picked open ids run jobs counts code index
-  local listed=0 pages_left="${max_open_runs}" max_pages labels="" done_sites=0
-  local -a numbers=()
-  local -A total=() read_runs=() stopped=()
+  local since site workflow runs ci_runs picked open listed ids run jobs counts code
+  local pages_left="${max_open_runs}" max_pages used labels="" index
+  local -a numbers=() counted=() order=() needing=()
+  local -A total=() read_runs=() stopped=() failed=() wanted=() position=() \
+    site_open=() site_listed=()
   since="$(jq -nr --argjson h "${lookback_hours}" \
     'now - $h * 3600 | floor | strftime("%Y-%m-%dT%H:%M:%SZ")')" || return 1
 
   runs="$(read_pages \
     "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?per_page=100&event=pull_request&created=%3E%3D${since}" \
     "${run_pages}" workflow_runs)" || return $?
-  lists+="$(open_runs "${runs}" pull_request)"$'\n' || return 1
-  local -a counted=()
+  ci_runs="$(open_runs "${runs}" pull_request)" || return 1
   for site in "${counting[@]}"; do
     workflow="$(value "${site}" smoke_workflow)"
     code=0
     runs="$(read_pages \
       "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs?per_page=100&created=%3E%3D${since}" \
       1 workflow_runs)" || code=$?
-    if (( code == 0 )) && runs="$(open_runs "${runs}" "")"; then
-      lists+="${runs}"$'\n'
-      counted+=("${site}")
-      total[${site}]=0
-      read_runs[${site}]=0
-      labels+="$(value "${site}" label) "
-    else
-      echo "${site} -"
+    if (( code != 0 )); then
+      echo "${site} - ${code}"
+      continue
     fi
+    if ! runs="$(open_runs "${runs}" "")"; then
+      echo "${site} - 1"
+      continue
+    fi
+    # The open runs of the site, each once (a run can show on two pages when
+    # the list changes between the reads), and the ids of the newest
+    # max_open_runs. Above the limit every open run needs a readable created_at.
+    if ! picked="$(jq -ser --argjson max "${max_open_runs}" '
+      add | reduce .[] as $run ([]; if any(.[]; .id == $run.id) then . else . + [$run] end)
+      | length as $open
+      | if $open > $max then
+          [.[] | .created |= (if type == "string" then fromdateiso8601
+                              else error("no time") end)]
+          | sort_by(-.created) | .[:$max]
+        else . end
+      | "\($open) \(length) \(map(.id) | join(" "))"' \
+      <<<"${ci_runs}"$'\n'"${runs}" 2>/dev/null)"; then
+      echo "${site} - 1"
+      continue
+    fi
+    read -r open listed ids <<<"${picked}"
+    if [[ ! "${open}" =~ ^[0-9]+$ || ! "${listed}" =~ ^[0-9]+$ \
+      || ! "${ids}" =~ ^[0-9\ ]*$ ]]; then
+      echo "${site} - 1"
+      continue
+    fi
+    position[${site}]="${#counted[@]}"
+    counted+=("${site}")
+    total[${site}]=0
+    read_runs[${site}]=0
+    site_open[${site}]="${open}"
+    site_listed[${site}]="${listed}"
+    labels+="$(value "${site}" label) "
+    for run in ${ids}; do
+      [[ -n "${wanted[${run}]:-}" ]] || order+=("${run}")
+      wanted[${run}]+="${site} "
+    done
   done
-  (( ${#counted[@]} > 0 )) || { echo "open 0 0"; return 0; }
+  (( ${#counted[@]} > 0 )) || return 0
 
-  # The open runs of all workflows, each once (a run can show on two pages
-  # when the list changes between the reads), and the ids of the newest
-  # max_open_runs. Above the limit every open run needs a readable created_at.
-  picked="$(jq -ser --argjson max "${max_open_runs}" '
-    add | reduce .[] as $run ([]; if any(.[]; .id == $run.id) then . else . + [$run] end)
-    | length as $open
-    | if $open > $max then
-        [.[] | .created |= (if type == "string" then fromdateiso8601
-                            else error("no time") end)]
-        | sort_by(-.created) | .[:$max]
-      else . end
-    | "\($open) \(length) \(map(.id) | join(" "))"' <<<"${lists}" 2>/dev/null)" || return 1
-  read -r open listed ids <<<"${picked}"
-  [[ "${open}" =~ ^[0-9]+$ && "${listed}" =~ ^[0-9]+$ ]] || return 1
-  for run in ${ids}; do
-    [[ "${run}" =~ ^[0-9]+$ ]] || return 1
+  for run in "${order[@]}"; do
+    # The sites that still count and need this run.
+    needing=()
+    for site in ${wanted[${run}]}; do
+      if [[ -z "${stopped[${site}]:-}" && -z "${failed[${site}]:-}" ]]; then
+        needing+=("${site}")
+      fi
+    done
+    (( ${#needing[@]} > 0 )) || continue
     # A job list of 100 or more jobs goes on to a second page. All pages of
     # all job lists together stay within max_open_runs reads.
-    (( pages_left > 0 )) || return 2
+    if (( pages_left <= 0 )); then
+      for site in "${needing[@]}"; do failed[${site}]=2; done
+      continue
+    fi
     max_pages=$(( pages_left < 2 ? pages_left : 2 ))
+    code=0
     jobs="$(read_pages \
       "repos/${GITHUB_REPOSITORY}/actions/runs/${run}/jobs?per_page=100&filter=all" \
-      "${max_pages}" jobs)" || return $?
-    pages_left=$(( pages_left - $(jq -s length <<<"${jobs}") ))
-    counts="$(jq -ser --arg labels "${labels}" '
+      "${max_pages}" jobs)" || code=$?
+    used="$(jq -s length <<<"${jobs}" 2>/dev/null)" || used="${max_pages}"
+    (( code == 1 )) && used=$(( used + 1 ))
+    pages_left=$(( pages_left - used ))
+    # A job that waits must have a list of labels: without one, it could be
+    # waiting for any site.
+    if (( code == 0 )) && ! counts="$(jq -ser --arg labels "${labels}" '
       ($labels | split(" ") | map(select(. != ""))) as $labels
       | if length == 0 then error("no answer") else . end
       | if all(.[]; (.jobs | type) == "array") then . else error("not a list") end
-      | [.[].jobs[]] as $jobs
+      | [.[].jobs[]
+         | if (.status | IN("queued", "waiting", "requested", "pending"))
+              and (.labels | type) != "array"
+           then error("no labels") else . end] as $jobs
       | [$labels[] as $label
          | [$jobs[]
             | select((.labels // []) | any(. == $label))
@@ -312,29 +352,32 @@ site_waiting() {
             | select(.status == "queued" or .status == "waiting"
                      or .status == "requested" or .status == "pending")]
          | length]
-      | join(" ")' <<<"${jobs}" 2>/dev/null)" || return 1
-    read -ra numbers <<<"${counts}"
-    (( ${#numbers[@]} == ${#counted[@]} )) || return 1
-    done_sites=0
-    for index in "${!counted[@]}"; do
-      site="${counted[index]}"
-      [[ "${numbers[index]}" =~ ^[0-9]+$ ]] || return 1
-      if [[ -z "${stopped[${site}]:-}" ]]; then
-        total[${site}]=$(( total[${site}] + numbers[index] ))
-        read_runs[${site}]=$(( read_runs[${site}] + 1 ))
-        if (( total[${site}] > max_waiting )); then
-          stopped[${site}]=1
-        fi
-      fi
-      [[ -n "${stopped[${site}]:-}" ]] && done_sites=$(( done_sites + 1 ))
-    done
-    if (( done_sites == ${#counted[@]} )); then
-      break
+      | join(" ")' <<<"${jobs}" 2>/dev/null)"; then
+      code=1
     fi
+    if (( code == 0 )); then
+      read -ra numbers <<<"${counts}"
+      (( ${#numbers[@]} == ${#counted[@]} )) || code=1
+    fi
+    for site in "${needing[@]}"; do
+      index="${position[${site}]}"
+      if (( code != 0 )) || [[ ! "${numbers[index]:-}" =~ ^[0-9]+$ ]]; then
+        failed[${site}]="${code/#0/1}"
+        continue
+      fi
+      total[${site}]=$(( total[${site}] + numbers[index] ))
+      read_runs[${site}]=$(( read_runs[${site}] + 1 ))
+      if (( total[${site}] > max_waiting )); then
+        stopped[${site}]=1
+      fi
+    done
   done
-  echo "open ${open} ${listed}"
   for site in "${counted[@]}"; do
-    echo "${site} ${total[${site}]} ${read_runs[${site}]}"
+    if [[ -n "${failed[${site}]:-}" ]]; then
+      echo "${site} - ${failed[${site}]}"
+    else
+      echo "${site} ${total[${site}]} ${read_runs[${site}]} ${site_open[${site}]} ${site_listed[${site}]}"
+    fi
   done
 }
 
@@ -349,25 +392,30 @@ done
 if (( ${#counting[@]} > 0 )); then
   code=0
   lines="$(site_waiting)" || code=$?
-  why=""
-  if (( code == 2 )); then
-    why=" (a list was longer than the reads allow)"
-  fi
-  open=""
-  listed=""
-  declare -A waiting=() read_runs=()
-  while read -r key first second; do
+  declare -A waiting=() read_runs=() open_runs=() listed_runs=()
+  while read -r key w r o l; do
     case "${key}" in
-      open) open="${first}"; listed="${second}" ;;
-      site2|site3) waiting[${key}]="${first}"; read_runs[${key}]="${second:-}" ;;
+      site2|site3)
+        waiting[${key}]="${w:-}"; read_runs[${key}]="${r:-}"
+        open_runs[${key}]="${o:-}"; listed_runs[${key}]="${l:-}" ;;
     esac
   done <<<"${lines}"
   for site in "${counting[@]}"; do
     name="$(value "${site}" name)"
     w="${waiting[${site}]:-}"
     r="${read_runs[${site}]:-}"
-    if (( code != 0 )) || [[ ! "${w}" =~ ^[0-9]+$ || ! "${r}" =~ ^[0-9]+$ \
+    open="${open_runs[${site}]:-}"
+    listed="${listed_runs[${site}]:-}"
+    failure="${code}"
+    if [[ "${w}" == "-" ]]; then
+      failure="${r:-1}"
+    fi
+    if [[ "${failure}" != "0" || ! "${w}" =~ ^[0-9]+$ || ! "${r}" =~ ^[0-9]+$ \
       || ! "${open}" =~ ^[0-9]+$ || ! "${listed}" =~ ^[0-9]+$ ]]; then
+      why=""
+      if [[ "${failure}" == "2" ]]; then
+        why=" (a list was longer than the reads allow)"
+      fi
       answer "${site}" "" "today's pool: could not count the jobs that wait for the ${name} runner site${why}"
       continue
     fi

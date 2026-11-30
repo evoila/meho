@@ -431,7 +431,9 @@ def test_one_pick_reads_at_most_sixteen_times(tmp_path: Path) -> None:
     """13 reads for the second site, and 3 more for the third.
 
     The third site adds its list of smoke passes, the jobs of its newest
-    pass and one page of its smoke runs. The 8 job lists are shared.
+    pass and one page of its smoke runs. The open smoke runs are older than
+    the 8 newest pull request runs, so both sites need the same 8 job lists,
+    and each is read once.
     """
     first = json.dumps(
         {"workflow_runs": [{"id": i, "status": "completed"} for i in range(100, 200)]}
@@ -442,17 +444,18 @@ def test_one_pick_reads_at_most_sixteen_times(tmp_path: Path) -> None:
             "ci.yml.p1": first,
             "ci.yml.p2": _dated({run_id: run_id - 10 for run_id in range(11, 27)}),
             _SMOKE2: json.dumps(
-                {"workflow_runs": [{"id": 9, "status": "queued", "created_at": _iso(30)}]}
+                {"workflow_runs": [{"id": 9, "status": "queued", "created_at": _iso(30 * 60)}]}
             ),
             _SMOKE3: json.dumps(
-                {"workflow_runs": [{"id": 10, "status": "queued", "created_at": _iso(40)}]}
+                {"workflow_runs": [{"id": 10, "status": "queued", "created_at": _iso(40 * 60)}]}
             ),
         },
     )
     assert (second, third) == ("on", "on")
     assert len(calls) == 16
-    assert set(_job_reads(calls)) == {9, 10} | set(range(11, 17))
-    assert "18 runs that can use the site are open" in notices[1]
+    assert _job_reads(calls) == list(range(11, 19))
+    assert "17 runs that can use the site are open" in notices[0]
+    assert "17 runs that can use the site are open" in notices[1]
 
 
 # --- Points A-D: how the open runs are counted ---------------------------------
@@ -548,6 +551,68 @@ def test_long_job_lists_that_need_more_reads_than_allowed_are_a_doubt(tmp_path: 
     for notice in notices:
         assert "(a list was longer than the reads allow)" in notice
     assert len(_job_reads(calls)) == 8
+
+
+def _eight_runs_two_old_ones_wait_for_the_second_site() -> tuple[str, dict[str, str]]:
+    """8 open pull request runs; 2 jobs wait for the second site in each of the 2 oldest."""
+    runs = _dated({run_id: 60 - run_id for run_id in range(11, 19)})
+    jobs = {"11": _waiting(site2=2), "12": _waiting(site2=2)}
+    return runs, jobs
+
+
+@pytest.mark.parametrize(
+    ("smoke3_open", "third_switch"),
+    [(True, "on"), (False, "on"), (True, None)],
+    ids=["third-site-smoke-run-open", "no-smoke-run", "third-switch-off"],
+)
+def test_a_smoke_run_of_one_site_does_not_push_a_run_out_of_the_other_sites_count(
+    tmp_path: Path, smoke3_open: bool, third_switch: str | None
+) -> None:
+    runs, jobs = _eight_runs_two_old_ones_wait_for_the_second_site()
+    site_runs = {"ci.yml": runs}
+    if smoke3_open:
+        site_runs[_SMOKE3] = json.dumps(
+            {"workflow_runs": [{"id": 30, "status": "queued", "created_at": _iso(60)}]}
+        )
+    second, _, notices, calls = _pick(
+        tmp_path, MEHO_CI_THIRD_SITE=third_switch, site_runs=site_runs, site_jobs=jobs
+    )
+    assert second == ""
+    assert "(limit 3)" in notices[0] or "could not count" in notices[0]
+    assert len(_job_reads(calls)) <= 8
+
+
+@pytest.mark.parametrize(
+    ("smoke", "expected", "doubt"),
+    [(_SMOKE3, ("on", ""), 1), (_SMOKE2, ("", "on"), 0)],
+    ids=["third-site-smoke-jobs-fail", "second-site-smoke-jobs-fail"],
+)
+def test_a_failed_read_of_one_sites_smoke_jobs_does_not_stop_the_other_site(
+    tmp_path: Path, smoke: str, expected: tuple[str, str], doubt: int
+) -> None:
+    second, third, notices, _ = _pick(
+        tmp_path,
+        site_runs={"ci.yml": _open_runs(7, 8), smoke: _open_runs(9)},
+        site_jobs={"7": _waiting(), "8": _waiting(), "9": "FAIL"},
+    )
+    assert (second, third) == expected
+    assert "could not count the jobs that wait" in notices[doubt]
+    assert "and 0 jobs wait there" in notices[1 - doubt]
+
+
+@pytest.mark.parametrize(
+    ("site", "shard"),
+    [("third", "Python unit shard 4/6"), ("second", "Python unit shard 5/6")],
+)
+def test_a_waiting_job_without_labels_is_a_doubt(tmp_path: Path, site: str, shard: str) -> None:
+    switches = {"MEHO_CI_SECOND_SITE": None} if site == "third" else {"MEHO_CI_THIRD_SITE": None}
+    jobs = json.dumps({"jobs": [{"name": shard, "status": "queued"}] * 4})
+    second, third, notices, _ = _pick(
+        tmp_path, site_runs={"ci.yml": _open_runs(7)}, site_jobs={"7": jobs}, **switches
+    )
+    assert (second, third) == ("", "")
+    notice = notices[1] if site == "third" else notices[0]
+    assert f"could not count the jobs that wait for the {site} runner site" in notice
 
 
 # --- Where each shard runs --------------------------------------------------------

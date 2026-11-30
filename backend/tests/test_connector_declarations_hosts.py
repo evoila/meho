@@ -161,14 +161,18 @@ async def test_the_test_read_fails_the_call_when_its_command_fails(
     (op,) = [op for op in ops if op.op_id == cls.test_operation]
     assert op.safety_level == "safe"
     assert not op.parameter_schema.get("required")
-    connector = cls()
-    failed = SimpleNamespace(exit_status=1, stdout="", stderr="Permission denied")
     target = SimpleNamespace(name="t", host="h", port=22, extras={})
-    run = AsyncMock(return_value=failed)
-    # Any raise ends the call as failed; a returned answer would count as a success.
-    with patch.object(connector, "_run_command", run), pytest.raises(Exception):  # noqa: B017
-        await getattr(connector, op.handler_attr)(target, {})
-    run.assert_awaited()
+    failed_answers = (
+        SimpleNamespace(exit_status=1, stdout="", stderr="Permission denied"),
+        SimpleNamespace(exit_status=1, stdout="<pfsense/>", stderr="Permission denied"),
+    )
+    for failed in failed_answers:
+        connector = cls()
+        run = AsyncMock(return_value=failed)
+        # Any raise ends the call as failed; a returned answer would count as a success.
+        with patch.object(connector, "_run_command", run), pytest.raises(Exception):  # noqa: B017
+            await getattr(connector, op.handler_attr)(target, {})
+        run.assert_awaited()
 
 
 def test_bind9_has_no_test_read() -> None:

@@ -8,7 +8,7 @@
 # MEHO_CI_SITE=site2, it reaches what a unit test shard needs, it pulls a test
 # image, and every address in the private pod env MEHO_CI_DENY_PROBE_HOSTS
 # ends in a timeout. And it tells CI the site is online: the `changes` job of
-# ci.yml reads this workflow's run history and sends unit test shards 4-6 to
+# ci.yml reads this workflow's run history and sends unit test shards 5-6 to
 # the site only after its smoke job passed in the last 45 minutes. So no
 # pass means today's pool.
 #

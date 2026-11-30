@@ -825,6 +825,18 @@ reports every other way, by what each name means in the file's imports. The
 rules for a package, also for blocking and non-`httpx` clients, are in
 [Write a connector package, "A client your package builds"](../../docs-site/extend/connector-kit.md#a-client-your-package-builds).
 
+The kit also has `login_request` (kit 1.13), from
+`connectors/_shared/login_mark.py`. A request that the code sends inside it,
+straight on the pooled client of `HttpConnector`, is a login: it follows a
+redirect on the same origin. A connector package gets the change rule for its
+other requests that are not reads only when its class declares
+`names_its_logins = True` (`HttpConnector.uses_change_rule`). It may declare it
+when every login is sent inside `auth_headers` or inside `login_request`. A
+package sends its own login with `send_login_request` (kit 1.13, in the kit
+module): it sends one request on the pooled client inside `login_request`, so a
+package never calls the private `_http_client`. The docs page for package authors explains it ("Logins and redirects"), and
+`tests/test_connector_kit_login_request.py` checks it with a made-up package.
+
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,
 `trace_response_body`, `_get_json`, `_post_json`), `PreviewContext`

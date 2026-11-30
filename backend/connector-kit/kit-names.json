@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.12",
+  "kit_version": "1.13",
   "names": {
     "AUTH_REASON_MISSING_RIGHT": {
       "kind": "value",
@@ -333,6 +333,11 @@
       "kind": "function",
       "returns": "dict[str, object]"
     },
+    "login_request": {
+      "inputs": [],
+      "kind": "function",
+      "returns": "Iterator[None]"
+    },
     "register_connector_catalog": {
       "inputs": [
         "package: str",
@@ -415,6 +420,20 @@
       ],
       "kind": "function",
       "returns": "None"
+    },
+    "send_login_request": {
+      "inputs": [
+        "connector: HttpConnector",
+        "target: Target",
+        "method: str",
+        "url: str",
+        "*",
+        "json: object = None",
+        "data: Mapping[str, str] | None = None",
+        "headers: Mapping[str, str] | None = None"
+      ],
+      "kind": "function",
+      "returns": "httpx.Response"
     },
     "strip_credential_value": {
       "inputs": [

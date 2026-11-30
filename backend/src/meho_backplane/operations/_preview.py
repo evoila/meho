@@ -121,6 +121,7 @@ __all__ = [
     "build_card_warnings",
     "build_permission_preflight",
     "build_proposed_effect",
+    "card_with_params_echo_hidden",
     "describe_preview_provenance",
     "grant_preview",
     "grant_preview_var",
@@ -870,6 +871,29 @@ def proposed_effect_for_agent(
     if preview_filter is not None:
         preview = preview_filter(preview)
     return {**effect, "preview": preview}
+
+
+def card_with_params_echo_hidden(effect: Any) -> Any:
+    """A stored card *effect* with the secret rule run again over its params echo.
+
+    MEHO stores the card of a waiting call when the call waits. A card
+    stored under an older rule can hold a value that the rule of today
+    hides (a number under ``password``). So each reader gets the
+    ``params_echo`` of the card, and the one inside its ``preview``, after
+    :func:`_scrub_secret_param_keys`. The stored card is not changed; a
+    new dict is returned. *effect* itself when it has no echo.
+    """
+    if not isinstance(effect, dict):
+        return effect
+    shown = effect
+    echo = effect.get("params_echo")
+    if isinstance(echo, (Mapping, list)):
+        shown = {**shown, "params_echo": _scrub_secret_param_keys(echo)}
+    preview = effect.get("preview")
+    if isinstance(preview, dict) and isinstance(preview.get("params_echo"), (Mapping, list)):
+        inner = _scrub_secret_param_keys(preview["params_echo"])
+        shown = {**shown, "preview": {**preview, "params_echo": inner}}
+    return shown
 
 
 def _preview_builder(op_id: str, *, for_agent: bool) -> PreviewBuilder | None:

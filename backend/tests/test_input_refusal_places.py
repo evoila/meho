@@ -38,6 +38,7 @@ from meho_backplane.operations.jsonflux_reducer import _resolve_pagination_hint
 from meho_backplane.runner.client import RunnerClientError
 from meho_backplane.runner.wire import RunnerResult
 from meho_backplane.targets.schemas import TargetCreate
+from tests.conftest import MehoLogs
 from tests.test_runner_client import _client
 
 _ASSERTION = {
@@ -200,18 +201,15 @@ async def test_a_hosted_agent_discovery_argument_refusal_names_field_and_kind() 
     assert "(type)" in str(caught.value)
 
 
-def test_a_pagination_hint_refusal_logs_field_and_kind(
-    capfd: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
-) -> None:
+def test_a_pagination_hint_refusal_logs_field_and_kind(meho_logs: MehoLogs) -> None:
     made = _made()
-    caplog.set_level(logging.DEBUG)
+    meho_logs.caplog.set_level(logging.DEBUG)
 
     hint = _resolve_pagination_hint(
         {"op_id": "x.list", "pagination_hint": {"params": made, "example_next_call": {}}}
     )
 
-    out, err = capfd.readouterr()
-    logged = out + err + caplog.text
+    logged = meho_logs.text()
     assert hint is None
     assert "jsonflux_pagination_hint_validation_failed" in logged
     assert made not in logged

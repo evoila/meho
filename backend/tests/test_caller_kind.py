@@ -52,7 +52,7 @@ from meho_backplane.ui.routes.memory.operator import build_read_operator
 from meho_backplane.ui.routes.operator_read import require_ui_read_operator
 from meho_backplane.web_push.recipients import _operator_of
 
-from .cross.test_in_code_logins_have_a_kind import scan
+from .cross.test_in_code_logins_have_a_kind import InCodeLogin, scan
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-00000000c0de")
 
@@ -354,21 +354,36 @@ _IN_CODE: dict[str, tuple[str, _Build, CallerKind]] = {
 }
 
 
-def test_every_place_the_scan_finds_is_built_here() -> None:
-    scanned = {login.file for login in scan()}
+@pytest.fixture(scope="module")
+def scanned_logins() -> tuple[InCodeLogin, ...]:
+    """The source scan, read once for this file.
+
+    A tuple of frozen rows, so no test can change it.
+    """
+    return tuple(scan())
+
+
+def test_every_place_the_scan_finds_is_built_here(
+    scanned_logins: tuple[InCodeLogin, ...],
+) -> None:
+    scanned = {login.file for login in scanned_logins}
     built = {file for file, _, _ in _IN_CODE.values()}
     assert scanned == built
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("login", list(_IN_CODE))
-async def test_each_in_code_login_has_its_kind(login: str, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_each_in_code_login_has_its_kind(
+    login: str, monkeypatch: pytest.MonkeyPatch, scanned_logins: tuple[InCodeLogin, ...]
+) -> None:
     file, build, expected = _IN_CODE[login]
     operator = await build(monkeypatch)
     assert operator.in_code_kind == expected
     assert operator.token_checked is False
     assert caller_kind(operator, None) == expected
-    named = {found.kind for found in scan() if found.file == file and found.kind is not None}
+    named = {
+        found.kind for found in scanned_logins if found.file == file and found.kind is not None
+    }
     assert named <= {expected}
 
 

@@ -4,9 +4,10 @@
 """The redaction engine walks a payload one time and runs every rule at each text.
 
 These tests pin that one walk gives the same redacted payload and the same
-manifest, in the same order, as one walk per rule in policy order: in
-enforce mode and in shadow mode, for nested maps, lists of texts read as
-rows, tuples and texts that more than one rule changes.
+manifest, in the same order, as one walk per rule in policy order, for
+nested maps, lists of texts read as rows, tuples and texts that more than
+one rule changes. Shadow mode gives the same manifest and returns the
+payload unchanged.
 """
 
 from __future__ import annotations
@@ -60,7 +61,14 @@ def test_one_walk_matches_one_walk_per_rule(mode: str) -> None:
 
     result = redact(_payload(), policy)
 
-    assert result == _one_walk_per_rule(_payload(), policy)
+    expected = _one_walk_per_rule(_payload(), get_default_policy())
+    assert result.manifest == expected.manifest
+    if mode == "enforce":
+        assert result.redacted == expected.redacted
+    else:
+        unchanged = _payload()
+        unchanged["items"][2] = list(unchanged["items"][2])
+        assert result.redacted == unchanged
     assert len({entry.rule for entry in result.manifest}) > 1
 
 

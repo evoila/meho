@@ -7547,6 +7547,16 @@ class ApprovalRequest(Base):
       Internal resume input only; like ``params`` it is never projected onto a
       read view or a broadcast frame. Added by migration ``0099``.
 
+    * ``resume_parent_params_hash`` -- Text nullable. The keyed hash
+      (:func:`~meho_backplane.operations._validate.compute_params_hash`) of
+      ``resume_parent["params"]``, made when the step's request is stored.
+      Also set when the parent's params are kept only in the encrypted
+      one-time store. Before the step runs after approval, MEHO checks the
+      parent's params it is about to run against it, on both resume paths
+      (:func:`~meho_backplane.operations.approval_queue.refuse_resume_if_parent_params_changed`).
+      A step request with no such hash never runs. NULL for a request that
+      is not a step. Added by migration ``0197``.
+
     * ``release_id`` -- Text nullable. The MEHO release the request was
       made under (#5030): the full ``GIT_SHA`` plus the ``CHART_VERSION``
       when set (:func:`~meho_backplane.version.running_release_id`). A
@@ -7842,6 +7852,9 @@ class ApprovalRequest(Base):
         nullable=True,
         default=None,
     )
+    # Keyed hash of ``resume_parent["params"]`` made at park time. See the
+    # class docstring. Added by migration ``0197``.
+    resume_parent_params_hash: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     # The MEHO release the request was made under (#5030). See the class
     # docstring. Added by migration ``0120``.
     release_id: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)

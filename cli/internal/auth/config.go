@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/evoila/meho/cli/internal/privatefile"
 )
 
 // Config is the unauthenticated companion to StoredToken: it
@@ -102,7 +104,8 @@ func LoadConfigAt(path string) (Config, error) {
 
 // SaveConfig writes the config atomically (tmpfile + rename) so a
 // crashed `meho login` can't truncate a previously good config.
-// Mode 0600 because the file shares its parent directory with the
+// The file is owner-only (privatefile: mode 0600, and on Windows an
+// access list for the current user only) because the file shares its parent directory with the
 // credentials.json (which is mandatorily 0600); mixing modes
 // within $XDG_CONFIG_HOME/meho/ would be a footgun. The parent
 // directory is 0700 — same posture credentials.json enforces.
@@ -123,26 +126,8 @@ func SaveConfigAt(path string, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("meho: marshal config: %w", err)
 	}
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("meho: stale config tmpfile at %s — remove and retry", tmp)
-		}
-		return fmt.Errorf("meho: open config tmpfile: %w", err)
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
+	if err := privatefile.Write(path, data); err != nil {
 		return fmt.Errorf("meho: write config: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("meho: close config: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("meho: install config: %w", err)
 	}
 	return nil
 }

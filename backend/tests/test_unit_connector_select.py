@@ -177,6 +177,7 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_ci_test_image_build.py": "the test files",
     "tests/test_ci_test_images.py": "the test files",
     "tests/test_ci_pull_test_images.py": "the integration test files",
+    "tests/test_integration_container_start_guard.py": "the integration test files",
     "tests/test_time_limits.py": "the test files",
     "tests/test_ui_brand_theme.py": "the UI templates and static source",
     "tests/test_ui_static_assets.py": "the UI templates",
@@ -185,6 +186,7 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_ui_text_contrast.py": "the UI templates and UI route files",
     "tests/test_unit_connector_select.py": "this file",
     "tests/test_unit_shard_split.py": "the test files",
+    "tests/test_unit_test_map.py": "the test files",
 }
 
 

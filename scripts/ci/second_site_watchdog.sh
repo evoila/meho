@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 #
-# Stops a CI run when unit test shards on the second runner site cannot get a
+# Stops a CI run when unit test shards on another runner site cannot get a
 # runner because the site is down. The site can die after its last good smoke
 # check. A job with no runner is not stopped by `timeout-minutes`, GitHub gives
 # up on it only after 24 hours, and the required check would wait with it.
@@ -22,8 +22,13 @@
 # red, and then it asks for a cancel by hand.
 #
 # A stopped run goes red instead of hanging. A re-run uses today's pool (see
-# `runs-on` of python-unit-shard-second-site). GitHub has no way to stop one
-# job in a run, only the run.
+# `runs-on` of python-unit-shard-second-site and python-unit-shard-third-site).
+# GitHub has no way to stop one job in a run, only the run.
+#
+# Usage: second_site_watchdog.sh [site2|site3]
+#   The site to watch. No value means site2. Any other value is a mistake:
+#   then the watchdog cannot know the shards, and it stops the run after the
+#   limit, as when it cannot read the jobs of the other runs.
 set -uo pipefail
 
 interval_seconds=60
@@ -31,23 +36,66 @@ retry_seconds=15
 last_tries=3
 limit_minutes=30
 polls_left=$(( limit_minutes * 60 / interval_seconds ))
-# The time limit of python-unit-shard-second-site. A shard on a busy site
-# waits at most this much longer.
+# The time limit of python-unit-shard-second-site and
+# python-unit-shard-third-site. A shard on a busy site waits at most this
+# much longer.
 busy_minutes=35
 busy_polls_left=$(( busy_minutes * 60 / interval_seconds ))
-# The unit shards that run on the second site: the matrix of
-# python-unit-shard-second-site. The count and the job names come from it.
-site_shards=(5 6)
+
+# The values of each site. `shards`: the unit shards that run there, the
+# matrix of its job in ci.yml (the count and the job names come from it).
+# `label`: its runner label. `workflows`: the only workflows that name that
+# label. `switch`: the repository variable that switches it on.
+site2_shards=(5 6)
+site2_label="meho-runners-ci-heavy-site2"
+site2_workflows=(ci.yml second-site-smoke.yml)
+site2_switch="MEHO_CI_SECOND_SITE"
+site2_title="Second runner site"
+site2_name="second"
+site3_shards=(4)
+site3_label="meho-runners-ci-heavy-site3"
+site3_workflows=(ci.yml third-site-smoke.yml)
+site3_switch="MEHO_CI_THIRD_SITE"
+site3_title="Third runner site"
+site3_name="third"
+
+site="${1:-site2}"
+case "${site}" in
+  site2)
+    site_shards=("${site2_shards[@]}")
+    site_label="${site2_label}"
+    site_workflows=("${site2_workflows[@]}")
+    site_switch="${site2_switch}"
+    site_title="${site2_title}"
+    site_name="${site2_name}"
+    ;;
+  site3)
+    site_shards=("${site3_shards[@]}")
+    site_label="${site3_label}"
+    site_workflows=("${site3_workflows[@]}")
+    site_switch="${site3_switch}"
+    site_title="${site3_title}"
+    site_name="${site3_name}"
+    ;;
+  *)
+    # No shard, label or workflow: every read of this run fails (see
+    # read_shards), so the run is stopped after the limit.
+    echo "::error title=Runner site watchdog::'${site}' is not a runner site this watchdog knows (site2 or site3). It stops this run after ${limit_minutes} minutes."
+    site_shards=()
+    site_label=""
+    site_workflows=()
+    site_switch="MEHO_CI_SECOND_SITE or MEHO_CI_THIRD_SITE"
+    site_title="Runner site watchdog"
+    site_name="other"
+    ;;
+esac
 expected=${#site_shards[@]}
 shard_names="^Python unit shard ($(IFS='|'; printf '%s' "${site_shards[*]}"))/6$"
-# The runner label of the second site, and the only workflows that name it.
-site_label="meho-runners-ci-heavy-site2"
-site_workflows=(ci.yml second-site-smoke.yml)
 # How long ago a run of a workflow can have been created and still hold a job
 # that a runner of the site started in the last limit minutes. GitHub lets a
 # person re-run a run up to 30 days after it was created, and a re-run of the
 # smoke check uses the site again. A re-run of ci.yml uses today's pool (see
-# `runs-on` of python-unit-shard-second-site), so its first attempt is the
+# `runs-on` of the site jobs in ci.yml), so its first attempt is the
 # only one on the site, and that started a few hours after the run at most.
 lookback_hours() {
   case "$1" in
@@ -78,14 +126,15 @@ created_filters() {
 
 api="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100"
 
-# Prints "<found> <waiting> <started>" for the shards of the second site (the
-# job python-unit-shard-second-site names them like the other shards, so the
-# other shards are left out by their number). A job that
+# Prints "<found> <waiting> <started>" for the shards of the site (its job
+# names them like the other shards, so the other shards are left out by their
+# number). A job that
 # is in_progress or completed has started on a runner. A job that is queued,
 # waiting, requested or pending still waits for one. Any other status, or
 # none, counts as neither: an incomplete answer proves nothing.
 read_shards() {
   local jobs
+  (( expected > 0 )) || return 1
   jobs="$(gh api "${api}" 2>/dev/null)" || return 1
   jq -er --arg names "${shard_names}" '
     [.jobs[] | select(.name | test($names))]
@@ -102,7 +151,7 @@ while (( polls_left > 0 )); do
   if result="$(read_shards)"; then
     read -r found waiting_now started <<<"${result}"
     if [[ "${found}" -eq "${expected}" && "${started}" -eq "${expected}" ]]; then
-      echo "Every unit shard on the second site has a runner. Nothing left to watch."
+      echo "Every unit shard on the ${site_name} site has a runner. Nothing left to watch."
       exit 0
     fi
     echo "shards found: ${found}/${expected}, started: ${started}, still waiting for a runner: ${waiting_now}"
@@ -116,7 +165,7 @@ done
 jq_defs='def epoch: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;'
 
 # Prints the start time (seconds since 1970) of a job that a runner of the
-# second site started in the last limit minutes, in a run of one workflow
+# site started in the last limit minutes, in a run of one workflow
 # that was created in one `created` filter. Prints nothing when there is
 # none. Returns 1 when a read fails or its answer is odd. Stops at the first
 # run with such a job, so a busy site costs few API calls.
@@ -180,24 +229,24 @@ decide() {
   now="$(date +%s)"
   site_down=0
   if (( busy_polls_left <= 0 )); then
-    reason="${waiting_now} unit shard(s) waited $(( limit_minutes + busy_minutes )) minutes for a runner of the second site. The site is busy, not down, but this is longer than the time limit of the shard, so this run is stopped."
+    reason="${waiting_now} unit shard(s) waited $(( limit_minutes + busy_minutes )) minutes for a runner of the ${site_name} site. The site is busy, not down, but this is longer than the time limit of the shard, so this run is stopped."
     return 0
   fi
   if (( now < busy_until )); then
-    echo "${waiting_now} unit shard(s) still wait; the second site is busy, so waiting more"
+    echo "${waiting_now} unit shard(s) still wait; the ${site_name} site is busy, so waiting more"
     return 1
   fi
   site_down=1
   if ! newest="$(site_last_start)"; then
-    reason="${waiting_now} unit shard(s) waited ${limit_minutes} minutes for a runner of the second site, and the jobs of the other runs could not be read, so this run is stopped."
+    reason="${waiting_now} unit shard(s) waited ${limit_minutes} minutes for a runner of the ${site_name} site, and the jobs of the other runs could not be read, so this run is stopped."
     return 0
   fi
   if [[ -z "${newest}" ]]; then
-    reason="${waiting_now} unit shard(s) waited ${limit_minutes} minutes for a runner of the second site, and the site started no job in that time, so it looks down and this run is stopped."
+    reason="${waiting_now} unit shard(s) waited ${limit_minutes} minutes for a runner of the ${site_name} site, and the site started no job in that time, so it looks down and this run is stopped."
     return 0
   fi
   busy_until=$(( newest + limit_minutes * 60 ))
-  echo "::notice title=Second runner site::${waiting_now} unit shard(s) waited ${limit_minutes} minutes or more for a runner of the second site, but the site started a job $(( (now - newest) / 60 )) minutes ago. It is busy, not down, so the watchdog keeps waiting, at most ${busy_minutes} minutes more."
+  echo "::notice title=${site_title}::${waiting_now} unit shard(s) waited ${limit_minutes} minutes or more for a runner of the ${site_name} site, but the site started a job $(( (now - newest) / 60 )) minutes ago. It is busy, not down, so the watchdog keeps waiting, at most ${busy_minutes} minutes more."
   return 1
 }
 
@@ -213,7 +262,7 @@ cancel_run() {
   cancel_failures=$(( cancel_failures + 1 ))
   echo "the cancel request failed"
   if (( cancel_failures >= last_tries )); then
-    echo "::error title=Second runner site::Could not cancel this run. It may wait on the second site until GitHub ends it after 24 hours, so cancel it by hand."
+    echo "::error title=${site_title}::Could not cancel this run. It may wait on the ${site_name} site until GitHub ends it after 24 hours, so cancel it by hand."
     exit 1
   fi
 }
@@ -240,7 +289,7 @@ while (( failed_reads < last_tries )); do
     if [[ "${waiting_now}" -gt 0 ]]; then
       failed_reads=0
       if [[ -n "${stop_reason}" && "${site_down}" -eq 1 && "${started}" -gt 0 ]]; then
-        echo "::notice title=Second runner site::${started} unit shard(s) of this run started on the second site, so the site is up, not down. The watchdog keeps waiting for the other ${waiting_now} shard(s)."
+        echo "::notice title=${site_title}::${started} unit shard(s) of this run started on the ${site_name} site, so the site is up, not down. The watchdog keeps waiting for the other ${waiting_now} shard(s)."
         stop_reason=""
         busy_until=$(( $(date +%s) + limit_minutes * 60 ))
       fi
@@ -253,10 +302,10 @@ while (( failed_reads < last_tries )); do
         stop_reason="${reason}"
         continue
       fi
-      echo "::error title=Second runner site::${stop_reason} Re-run it: a re-run uses today's runners. If this repeats, set the repository variable MEHO_CI_SECOND_SITE to off."
+      echo "::error title=${site_title}::${stop_reason} Re-run it: a re-run uses today's runners. If this repeats, set the repository variable ${site_switch} to off."
       cancel_run
     elif [[ "${found}" -eq "${expected}" && "${started}" -eq "${expected}" ]]; then
-      echo "Every unit shard on the second site has a runner now. Nothing to stop."
+      echo "Every unit shard on the ${site_name} site has a runner now. Nothing to stop."
       exit 0
     else
       echo "shards found: ${found}/${expected}, started: ${started}, none known to wait; reading again"
@@ -273,7 +322,7 @@ done
 # time limit counts only after it started. So it cancels the run anyway,
 # unless every cancel so far failed.
 if (( cancel_failures < last_tries )); then
-  echo "::error title=Second runner site::Could not read this run's jobs in full, so the watchdog cannot tell if unit shards still wait for a runner of the second site. It stops this run, so that the run does not wait on the site. Re-run it: a re-run uses today's runners."
+  echo "::error title=${site_title}::Could not read this run's jobs in full, so the watchdog cannot tell if unit shards still wait for a runner of the ${site_name} site. It stops this run, so that the run does not wait on the site. Re-run it: a re-run uses today's runners."
   while (( cancel_failures < last_tries )); do
     cancel_run
     if (( cancel_failures < last_tries )); then
@@ -281,5 +330,5 @@ if (( cancel_failures < last_tries )); then
     fi
   done
 fi
-echo "::error title=Second runner site::Could not cancel this run. It may wait on the second site until GitHub ends it after 24 hours, so cancel it by hand."
+echo "::error title=${site_title}::Could not cancel this run. It may wait on the ${site_name} site until GitHub ends it after 24 hours, so cancel it by hand."
 exit 1

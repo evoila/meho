@@ -1,5 +1,16 @@
 {
-  "images_in_tests": [],
+  "images_in_tests": [
+    {
+      "file": "test_container_start.py",
+      "image": ".registry.example/library/mongo:7",
+      "reason": "a made-up name in a unit test that never pulls an image"
+    },
+    {
+      "file": "test_container_start.py",
+      "image": "_IMAGE",
+      "reason": "a made-up name in a unit test that never pulls an image"
+    }
+  ],
   "variables_not_set": [
     {
       "variable": "MEHO_TEST_POSTGRES_IMAGE",
@@ -32,6 +43,11 @@
       "workflow": "ci.yml",
       "job": "python-unit-shard-second-site",
       "reason": "The job names no secret, so it reads no proxy name. Its step \"Use the public test images\" sets the same image lines as python-unit-shard, with the public docker.io/ names, and test_image_step_uses_the_same_image_lines_with_no_secret keeps the lines equal."
+    },
+    {
+      "workflow": "ci.yml",
+      "job": "python-unit-shard-third-site",
+      "reason": "Unit shard 4 of a pull request on the third runner site. The job names no secret, so it reads no proxy name. It takes its step \"Use the public test images\" by alias from python-unit-shard-second-site, so it sets the same public docker.io/ names."
     },
     {
       "workflow": "ci.yml",

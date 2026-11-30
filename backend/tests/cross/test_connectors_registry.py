@@ -342,6 +342,8 @@ def test_lifespan_calls_eager_import_connectors() -> None:
             patch(
                 "meho_backplane.main.get_settings",
                 return_value=MagicMock(
+                    # The start checks the install's Vault login mount.
+                    vault_oidc_mount_path="jwt",
                     memory_expiry_enabled=False,
                     # Weekly knowledge upkeep (lessons/upkeep.py), default on:
                     # a bare MagicMock attribute is truthy, so pin it off.
@@ -564,6 +566,8 @@ def test_lifespan_runs_broadcast_dispose_even_when_engine_dispose_fails() -> Non
             patch(
                 "meho_backplane.main.get_settings",
                 return_value=MagicMock(
+                    # The start checks the install's Vault login mount.
+                    vault_oidc_mount_path="jwt",
                     memory_expiry_enabled=False,
                     # Weekly knowledge upkeep (lessons/upkeep.py), default on:
                     # a bare MagicMock attribute is truthy, so pin it off.

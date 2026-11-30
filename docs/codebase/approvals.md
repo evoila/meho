@@ -6623,7 +6623,9 @@ repository, no operation made from an API file at run time.
   caller column (`person`, `personal_agent`, `service_agent`) with `run`,
   `wait` or `refuse`, and `rule`: each caller column with the id of the rule
   that gave the answer. A caller column whose answer goes from `wait` or
-  `refuse` to `run` fails. A base row with no `answer` key does not count. The
+  `refuse` to `run` fails, and so does a caller column that is new in the
+  head with `run`. A new caller column with `wait` or `refuse` passes, like
+  a new row. A base row with no `answer` key does not count. The
   snapshot has no `answer` key yet, so today nothing is found.
 - **A caller that loses its answer (`lost_answer`).** A caller column that
   has an answer in the base row and none in the head row fails: the head row
@@ -6640,7 +6642,9 @@ repository, no operation made from an API file at run time.
   stale. Only entries
   that the pull request adds count. An entry that matches no change is
   stale and fails the job. An entry already on the base branch approves
-  nothing and never fails. Write each value on one line: plain text, or
+  nothing and never fails; when it is the only entry that would approve a
+  change, the judge says so under that change, and a new entry with a
+  different reason is needed. Write each value on one line: plain text, or
   text in quotes. The judge stops on an empty reason and on any other YAML
   form (for example a block that starts with `|` or `>`). A `#` after a
   space or a tab starts a comment, which is not part of the value.

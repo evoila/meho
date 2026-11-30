@@ -19,7 +19,9 @@ A row is one operation of one connector. A change is one of:
                  credential_mint or credential_use, and is now another class
   removed        the base has the row, the head does not
   runs_more      a caller column of ``answer`` went from "wait" or "refuse"
-                 to "run" (a base row with no ``answer`` key does not count)
+                 to "run", or is new in the head with "run" (a base row with
+                 no ``answer`` key does not count; a new column with "wait"
+                 or "refuse" passes, like a new row)
   lost_answer    a caller column of the base ``answer`` has no answer in the
                  head (the head row has no ``answer``, or not that column)
 A new row passes, and so does a change toward more approval or a higher level.
@@ -108,7 +110,10 @@ class Change(NamedTuple):
 
 
 def runs_more(old: dict, new: dict) -> list[tuple[str, str | None]]:
-    """The caller columns that run now and did not before, with the rule of each."""
+    """The caller columns that run now and did not before, with the rule of each.
+
+    A caller column that the base ``answer`` does not have did not run before.
+    """
     if "answer" not in old:
         return []
     old_answer, new_answer = answers(old), answers(new)
@@ -116,7 +121,7 @@ def runs_more(old: dict, new: dict) -> list[tuple[str, str | None]]:
     return [
         (caller, rules.get(caller))
         for caller in sorted(new_answer)
-        if new_answer[caller] == "run" and old_answer.get(caller) in NOT_RUN
+        if new_answer[caller] == "run" and old_answer.get(caller) != "run"
     ]
 
 
@@ -253,6 +258,11 @@ def judge(
         match = next((i for i, e in enumerate(approved) if approves(e, change)), None)
         if match is None:
             print(change)
+            if any(approves(e, change) for e in old):
+                print(
+                    "  an entry with the same text is already on the base branch and"
+                    " approves nothing; add one with a different reason"
+                )
             not_approved += 1
         else:
             used.add(match)

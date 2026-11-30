@@ -65,6 +65,10 @@ class ContainerNotReadyError(RuntimeError):
     """A test container did not answer inside its time limit."""
 
 
+class ContainerExitedError(RuntimeError):
+    """A test container stopped before it was ready; waiting longer does not help."""
+
+
 class ContainerStartRetryWarning(UserWarning):
     """A test container gave no answer in time and was started a second time."""
 
@@ -101,6 +105,8 @@ def wait_until_ready(
         try:
             probe()
             return
+        except ContainerExitedError:
+            raise
         except Exception as exc:  # any probe error means "not ready yet"
             last_error = exc
         if clock() >= deadline:

@@ -33,6 +33,8 @@ from typing import TYPE_CHECKING
 
 from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 
+from tests._container_ready import ContainerExitedError
+
 if TYPE_CHECKING:
     from testcontainers.core.waiting_utils import WaitStrategyTarget
 
@@ -55,7 +57,13 @@ def wait_for_log_message(
 
     Raises:
         TimeoutError: the message did not appear within ``timeout``.
-        RuntimeError: the container exited before the message appeared.
+        ContainerExitedError: the container exited before the message appeared.
     """
     strategy = LogMessageWaitStrategy(message).with_startup_timeout(timeout)
-    strategy.wait_until_ready(container)
+    try:
+        strategy.wait_until_ready(container)
+    except RuntimeError as exc:
+        if not str(exc).startswith("Container exited"):
+            raise
+        # The container state text stays out of the error.
+        raise ContainerExitedError() from None

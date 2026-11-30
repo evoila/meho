@@ -16,10 +16,15 @@ import sys
 import warnings
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
 from tests._container_ready import ContainerStartRetryWarning, start_test_container
+from tests._strategies import wait_for_log_message
+
+if TYPE_CHECKING:
+    from testcontainers.core.waiting_utils import WaitStrategyTarget
 
 # A made-up text in the daemon's errors and in the registry part of the image.
 _MARKER = "zz-daemon-marker-41c9"
@@ -68,6 +73,25 @@ class _StandInContainer:
 
     def stop(self) -> None:
         self.stopped = True
+
+
+class _ExitedDockerObject:
+    def __init__(self) -> None:
+        self.status = "exited"
+        self.attrs = {"State": {"ExitCode": 1, "Error": _MARKER}}
+
+    def reload(self) -> None:
+        pass
+
+
+class _ExitedContainer:
+    """Stands in for a started container that stopped before its log line."""
+
+    def get_wrapped_container(self) -> _ExitedDockerObject:
+        return _ExitedDockerObject()
+
+    def get_logs(self) -> tuple[bytes, bytes]:
+        return _MARKER.encode(), b""
 
 
 def _maker(
@@ -204,6 +228,39 @@ def test_a_429_inside_a_word_is_no_rate_limit_on_the_second_try(on_a_laptop: Non
         "  try 2: start failed (APIError)"
     )
     assert all(container.stopped for container in made)
+
+
+def test_a_container_that_stopped_ends_the_wait_at_once(on_a_laptop: None) -> None:
+    made, make = _maker(True)
+    fake = _FakeClock()
+    calls: list[int] = []
+
+    def probe(container: _StandInContainer) -> None:
+        calls.append(1)
+        exited = cast("WaitStrategyTarget", _ExitedContainer())
+        wait_for_log_message(exited, "Listening on:", timeout=240)
+
+    with pytest.raises(pytest.skip.Exception) as excinfo:
+        start_test_container(
+            make,
+            image=_IMAGE,
+            what="keycloak",
+            probe=probe,
+            timeout=240,
+            second_timeout=240,
+            clock=fake.clock,
+            sleep=fake.sleep,
+        )
+
+    assert str(excinfo.value) == (
+        "container did not start: keycloak (image mongo:7): start failed (ContainerExitedError)"
+    )
+    assert excinfo.value.__context__ is None
+    assert _MARKER not in str(excinfo.value)
+    assert calls == [1]
+    assert fake.now == 0
+    assert len(made) == 1
+    assert made[0].stopped
 
 
 def test_under_ci_the_test_fails_without_a_traceback(under_ci: None) -> None:

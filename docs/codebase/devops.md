@@ -3777,6 +3777,13 @@ A job must not fail because a download failed once. The rules:
   last.
 - `scripts/ci/retry.sh` runs any download command (the language model
   warm-up) with the same three tries.
+- A `curl` call in a workflow file uses one form:
+  `--retry 3 --retry-all-errors --max-time 120`. That is three more tries,
+  also after an error answer, and at most two minutes for each try. The
+  `sha256sum -c` check after the download stays. A call that writes to
+  `/dev/null` is left out: it only checks that an address answers, in a
+  loop that already tries again. `backend/tests/test_ci_curl_retry.py`
+  reads the workflow files and names each call without the form.
 - `scripts/ci/apt_install.sh <package>...` installs Ubuntu packages. Every
   workflow step that runs `apt-get` uses it. The Ubuntu package mirror
   sometimes answers with an error (520 or 522) for a minute, and apt's

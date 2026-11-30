@@ -2893,6 +2893,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="4. Write the connector">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-client-your-package-builds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A client your package builds
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3314,6 +3331,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="4. Write the connector">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-client-your-package-builds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A client your package builds
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3456,7 +3490,7 @@ tests and its <code>pyproject.toml</code>.</p>
 <p>Your package imports MEHO only through one module:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">meho_connector_kit</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">kit</span>
 </code></pre></div>
-<p>The kit version this page describes: <strong>1.11</strong>.</p>
+<p>The kit version this page describes: <strong>1.12</strong>.</p>
 <p>The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
 part that starts with an underscore is private by its name too.</p>
@@ -3676,8 +3710,13 @@ part that starts with an underscore is private by its name too.</p>
 </tr>
 <tr>
 <td>Requests</td>
+<td><code>build_http_client</code></td>
+<td>Build an <code>httpx.AsyncClient</code> that checks the caller's block before each request. The one way your package builds an <code>httpx</code> client. See "A client your package builds" below. Needs kit 1.12 or higher.</td>
+</tr>
+<tr>
+<td>Requests</td>
 <td><code>check_before_send</code></td>
-<td>The check of a caller's block right before a request goes out. Use it in every client your package builds itself. See "A client your package builds" below. Needs kit 1.8 or higher.</td>
+<td>The check of a caller's block right before a request goes out. Call it right before each call of a client that is not <code>httpx</code>. See "A client your package builds" below. Needs kit 1.8 or higher.</td>
 </tr>
 <tr>
 <td>Requests</td>
@@ -3761,26 +3800,8 @@ operations you register, not <code>execute</code>.</p>
 <li><strong>Caches.</strong> Key a cache you keep across calls, for example a login
   token, with <code>kit.target_cache_key(target)</code>.</li>
 <li><strong>Clients your package builds.</strong> Every client your package builds itself
-  carries the check of the caller's block. An <code>httpx.AsyncClient</code> gets it as
-  a request hook:
-  <code>httpx.AsyncClient(..., event_hooks={"request": [kit.check_before_send]})</code>.
-  <code>httpx</code> runs the hook before every request, also before each redirect hop
-  and each retry that your package sends again through the client. The kit
-  supports this way for <code>httpx</code>. The template's test
-  <code>tests/test_httpx_clients_have_the_check.py</code> reports every other <code>httpx</code>
-  client it finds, also a synchronous <code>httpx.Client</code>. A file that uses another
-  client goes into <code>EXCEPTIONS</code> in that test file, with one line that says
-  where the file calls <code>kit.check_before_send()</code>. Such a client (a vendor
-  library, a database driver, an SSH connection, an <code>httpx.Client</code>) calls
-  <code>await kit.check_before_send()</code> right before each call that sends something:
-  each statement, each command, each request. A blocking library that runs in
-  a thread (<code>asyncio.to_thread</code>) is checked in the event loop, right before the
-  thread starts, not inside the thread. A check before the thread starts does
-  not cover the redirects that the library follows by itself: turn them off
-  and check before each request, or use <code>httpx.AsyncClient</code> with the hook.
-  A client that MEHO builds (the one of <code>HttpConnector</code>) needs nothing. Outside
-  a running call the check does nothing. The template's test cannot see
-  clients that are not <code>httpx</code>: cover those with a test that runs them.</li>
+  checks the caller's block before each request. See
+  <a href="#a-client-your-package-builds">A client your package builds</a>.</li>
 </ul>
 <p>The steps, with code, are in
 <a href="https://github.com/evoila/meho/blob/main/docs/codebase/connector-packages.md#writing-the-connector">connector-packages.md, "Writing the connector"</a>.
@@ -3791,6 +3812,43 @@ More to read:</p>
 <li>error texts:
   <a href="https://github.com/evoila/meho/blob/main/docs/codebase/error-message-shape.md">error-message-shape.md</a>.</li>
 </ul>
+<h3 id="a-client-your-package-builds">A client your package builds<a class="headerlink" href="#a-client-your-package-builds" title="Permanent link">&para;</a></h3>
+<p>MEHO checks the caller's block right before each request that a client
+sends. A client that MEHO builds (the one of <code>HttpConnector</code>) needs nothing.
+For a client your package builds itself:</p>
+<ul>
+<li><strong><code>httpx</code>: use <code>kit.build_http_client(...)</code>.</strong> It returns an
+  <code>httpx.AsyncClient</code> with <code>kit.check_before_send</code> as its last request hook.
+  It takes the options of <code>httpx.AsyncClient</code>, for example <code>base_url</code>,
+  <code>timeout</code>, <code>verify</code>, <code>auth</code>, <code>event_hooks</code> and <code>follow_redirects</code>. It
+  follows no redirects unless you ask; when it does, the check runs before
+  each redirect hop too. As a transport it takes only
+  <code>httpx.AsyncHTTPTransport(retries=0)</code> and <code>httpx.MockTransport</code>. It
+  refuses every other transport as one that retries by itself
+  (<code>httpx.AsyncHTTPTransport(retries=3)</code>, or a transport of another class),
+  because such a retry goes out without the check. A transport class with
+  its own send method (<code>handle_async_request</code>) is refused too. To retry, send the
+  request again through the client.
+  Needs kit 1.12 or higher: <code>meho-connector-kit&gt;=1.12,&lt;2</code>.</li>
+<li><strong>The template's test</strong> <code>tests/test_httpx_clients_have_the_check.py</code>
+  reports every other way to build an <code>httpx</code> client: <code>httpx.AsyncClient</code>
+  or <code>httpx.Client</code> under any import name, a class that inherits from one of
+  them, the request functions such as <code>httpx.get</code>, and a transport that
+  retries by itself.</li>
+<li><strong>A blocking library.</strong> A file that must use the blocking <code>httpx.Client</code>
+  goes into <code>EXCEPTIONS</code> in that test, with one line that says where it calls
+  <code>await kit.check_before_send()</code>. The test prints the list. An entry leaves
+  out only the <code>httpx.Client</code> of that file: every other client in it is still
+  reported.</li>
+<li><strong>A client that is not <code>httpx</code></strong> (a vendor library, a database driver, an
+  SSH connection) calls <code>await kit.check_before_send()</code> right before each
+  call that sends something. A library that runs in a thread
+  (<code>asyncio.to_thread</code>) is checked in the event loop, right before the
+  thread starts. Turn off the redirects that such a library follows by
+  itself. The template's test cannot see these clients: cover them with a
+  test that runs them.</li>
+</ul>
+<p>Outside a running call the check does nothing.</p>
 <h2 id="5-add-operations">5. Add operations<a class="headerlink" href="#5-add-operations" title="Permanent link">&para;</a></h2>
 <p>Your folder's <code>__init__.py</code> calls <code>kit.register_typed_op_registrar</code> with
 one function. MEHO runs that function when it starts. The function calls

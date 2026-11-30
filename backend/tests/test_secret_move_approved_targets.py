@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterator
 from typing import Any
 from uuid import UUID
 
@@ -31,6 +32,7 @@ import structlog
 from sqlalchemy import delete, select, update
 
 import meho_backplane.broadcast.client as broadcast_client
+import meho_backplane.connectors.result_handle_store as result_handle_store
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.connectors.secret.move_preview import build_secret_move_preview
@@ -471,6 +473,22 @@ class _BroadcastRecorder:
         return json.dumps({"entries": entries, "calls": self.calls}, default=str)
 
 
+@pytest.fixture
+def _trace_state_put_back(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Put the process-wide trace state back when the test ends, also when it fails.
+
+    The test turns capture on for its tenant and points the broadcast client
+    at a stand-in. During the run, the result store is built from that
+    stand-in and the capture setting of the tenant is cached. Both live for
+    the whole test process, so a later test in the same worker would see
+    them: an extra trace link on its result, or capture still on.
+    """
+    monkeypatch.setattr(result_handle_store, "_STORE", None)
+    reset_flight_recorder_config_cache_for_testing()
+    yield
+    reset_flight_recorder_config_cache_for_testing()
+
+
 async def _all_stored_rows() -> str:
     """Every row of every table, as one text."""
     parts: list[str] = []
@@ -482,7 +500,7 @@ async def _all_stored_rows() -> str:
 
 
 @pytest.mark.parametrize("write_refused", [False, True], ids=["moved", "write-refused"])
-@pytest.mark.usefixtures("_alias")
+@pytest.mark.usefixtures("_alias", "_trace_state_put_back")
 async def test_a_planted_value_is_in_no_answer_log_or_stored_row(
     write_refused: bool,
     monkeypatch: pytest.MonkeyPatch,
@@ -500,7 +518,6 @@ async def test_a_planted_value_is_in_no_answer_log_or_stored_row(
             )
         )
         await session.commit()
-    reset_flight_recorder_config_cache_for_testing()
     fake = install_fake_client(monkeypatch, secret={"password": _MARKER, "note": _MARKER})
     if write_refused:
         fake.secrets.kv.v2.put_exc = hvac.exceptions.Forbidden("permission denied")

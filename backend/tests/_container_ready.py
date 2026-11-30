@@ -38,11 +38,8 @@ once. When the second start fails too, for any reason, the error names
 both tries with the wait time and the kind of error only. It holds no container log line and no
 error message: the CI logs of this repository are public.
 
-The ``testcontainers`` package writes the full image name (with its
-registry) and the Docker host as INFO lines, and the ``docker`` package
-writes the registry as DEBUG lines. This module sets both loggers to
-WARNING, so these lines stay out of a test's log also when a run or a
-test asks for more log lines. Every container start imports this module.
+This module sets the testcontainers, docker and urllib3 loggers to WARNING.
+Every container start imports this module.
 
 Usage::
 
@@ -67,7 +64,7 @@ from typing import NoReturn, Protocol
 
 import pytest
 
-for _name in ("testcontainers", "docker"):
+for _name in ("testcontainers", "docker", "urllib3"):
     logging.getLogger(_name).setLevel(logging.WARNING)
 
 

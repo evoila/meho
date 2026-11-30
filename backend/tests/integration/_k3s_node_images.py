@@ -77,8 +77,7 @@ def load_into_node(container: Any, images: list[str]) -> None:
             warnings.warn(f"k3s node image copy failed ({type(exc).__name__})", stacklevel=2)
             continue
         if result.exit_code != 0:
-            # The import output can name the registry, so the warning holds
-            # only the image without its registry part and the exit code.
+            # The warning holds the image without its registry part and the exit code.
             warnings.warn(
                 f"k3s node image import failed: {image_without_registry(image)} "
                 f"(exit code {result.exit_code})",

@@ -4,10 +4,8 @@
 """A stand-in Docker daemon on a loopback port, for tests of a failed container start.
 
 The daemon answers the Docker API calls that a testcontainers start makes
-before the image pull. It knows no image, and every pull fails with the text
-a real daemon gives for a registry it cannot reach. The text names the
-image's registry, so a test can check that this name stays out of the test's
-message and out of the log.
+before the image pull. It knows no image, and every pull fails. The tests of
+a failed start use it.
 
 Usage::
 

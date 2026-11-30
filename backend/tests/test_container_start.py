@@ -358,18 +358,21 @@ def _package_log_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [
         record.getMessage()
         for record in caplog.records
-        if record.name.split(".")[0] in {"testcontainers", "docker"}
+        if record.name.split(".")[0] in {"testcontainers", "docker", "urllib3"}
     ]
 
 
 @pytest.mark.usefixtures("stand_in_docker_daemon")
-def test_a_failed_pull_gives_the_fixed_message_and_no_registry_in_the_log(
+def test_a_failed_pull_gives_the_fixed_message_with_the_package_logger_setting(
     under_ci: None,
     caplog: pytest.LogCaptureFixture,
     capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from testcontainers.core.container import DockerContainer
 
+    # The alembic log setup of other tests turns this logger off; the check needs it on.
+    monkeypatch.setattr(logging.getLogger("urllib3.connectionpool"), "disabled", False)
     caplog.set_level(logging.DEBUG)
 
     with pytest.raises(pytest.fail.Exception) as excinfo:
@@ -384,11 +387,11 @@ def test_a_failed_pull_gives_the_fixed_message_and_no_registry_in_the_log(
 
 
 @pytest.mark.usefixtures("stand_in_docker_daemon")
-def test_the_package_writes_the_registry_when_its_logger_lets_it(
+def test_the_check_above_needs_the_package_logger_setting(
     under_ci: None,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Shows why the helper sets the package loggers: at INFO the image's registry is in the log."""
+    """Shows that the check above depends on the package logger setting."""
     from testcontainers.core.container import DockerContainer
 
     caplog.set_level(logging.INFO, logger="testcontainers")

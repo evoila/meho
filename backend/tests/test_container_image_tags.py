@@ -81,7 +81,7 @@ class _K3sNode:
         return _Node()
 
 
-def test_the_k3s_import_warning_names_no_registry() -> None:
+def test_the_k3s_import_warning_gives_the_short_image_name_and_the_exit_code() -> None:
     from tests.integration._k3s_node_images import load_into_node
 
     with pytest.warns(UserWarning) as record:

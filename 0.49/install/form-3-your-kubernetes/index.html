@@ -3729,7 +3729,15 @@ addresses. To allow them, list their networks in
 <span class="w">  </span><span class="c1"># List only the networks of the systems MEHO manages. Never 0.0.0.0/0.</span>
 <span class="w">  </span><span class="c1"># Never the pod and service networks of your cluster.</span>
 <span class="w">  </span><span class="nt">targetSsrfAllowlist</span><span class="p">:</span><span class="w"> </span><span class="s">"192.0.2.0/24"</span>
+<span class="w">  </span><span class="c1"># The pod and service networks of your cluster (here the k3s defaults).</span>
+<span class="w">  </span><span class="nt">targetSsrfProtectedRanges</span><span class="p">:</span><span class="w"> </span><span class="s">"10.42.0.0/16,10.43.0.0/16"</span>
 </code></pre></div>
+<p>The list can also hold host names. MEHO looks up a listed name and
+refuses it when it points into <code>config.targetSsrfProtectedRanges</code>, or to
+a loopback or link-local address. Inside the MEHO pod a short name is
+looked up in the cluster's own DNS first, so set the pod and service
+networks of your cluster there. Then a listed name cannot lead MEHO to
+its own database or password safe.</p>
 <p>This is a second rule, next to <code>networkPolicy.extraEgress</code> above. The
 network rule decides what the pod may reach. This list decides which
 addresses MEHO accepts as a target. A target needs both. The default

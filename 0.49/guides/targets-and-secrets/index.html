@@ -4423,6 +4423,11 @@ MEHO passes that error on and changes nothing.</p>
 <td>Add your internal ranges or hostnames to the chart's <code>config.targetSsrfAllowlist</code> (env <code>MEHO_TARGET_SSRF_ALLOWLIST</code>) and upgrade the release. An entry can end in a port (<code>host.name:8443</code>); it then admits that host on that port only. On a Linux server (install form 2), run <code>sudo meho-host target-networks &lt;list&gt;</code> instead (<a href="../../install/form-2-linux-server/#the-target-networks">The target networks</a>).</td>
 </tr>
 <tr>
+<td>422 at registration: <em>"target host name is on MEHO_TARGET_SSRF_ALLOWLIST, but it points to the protected range…"</em> or <em>"…to a protected address…"</em></td>
+<td>The name is on the allowlist, but its DNS record points to one of MEHO's own address ranges: loopback, link-local (for example a cloud metadata service), or a range in <code>config.targetSsrfProtectedRanges</code> (the pod and service ranges of the cluster). Inside the MEHO pod a short name is looked up in the cluster's own DNS first, so a name such as <code>vc</code> can point to a MEHO service. MEHO never connects there through a listed name.</td>
+<td>Check the name and its DNS record. Use the full DNS name of the system (for example <code>vc.example.com</code>), not a short name.</td>
+</tr>
+<tr>
 <td>422 <code>unknown_product</code>, listing <code>valid_products</code></td>
 <td>The <code>product</code> token isn't one a registered connector advertises. Product tokens are exact — <code>k8s</code>, not <code>kubernetes</code>.</td>
 <td>Pick a token from the error's <code>valid_products</code> list.</td>

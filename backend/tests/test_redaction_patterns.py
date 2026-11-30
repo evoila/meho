@@ -1277,6 +1277,98 @@ def test_shadow_mode_reports_a_key_tail_after_a_closed_block() -> None:
     assert "pem_private_key_tail" in {entry.pattern for entry in result.manifest}
 
 
+def test_default_policy_hides_the_body_of_a_third_key_mixed_into_two_keys() -> None:
+    """Keys whose lines are mixed in one text are hidden as one group, up to its last END line."""
+    rows = [
+        "madeuprsabody",
+        _key_line("BEGIN", "EC "),
+        _key_line("END", "RSA "),
+        _key_line("BEGIN", "OPENSSH "),
+        _key_line("END", "EC "),
+        "madeupopensshbody",
+        _key_line("END", "OPENSSH "),
+        "after",
+    ]
+    result = redact("\n".join(rows), get_default_policy())
+    assert isinstance(result.redacted, str)
+    assert "madeupopensshbody" not in result.redacted
+    assert result.redacted.endswith("\nafter")
+
+
+def test_shadow_mode_reports_a_key_tail_when_another_key_starts_the_text() -> None:
+    """A tail inside an open block of another label is still reported as a tail."""
+    rules = tuple(rule for rule in get_default_policy().rules if rule.pattern.startswith("pem_"))
+    policy = RedactionPolicy(id="shadow-keys", version=1, mode="shadow", rules=rules)
+    rows = [
+        _key_line("BEGIN", "EC "),
+        _key_line("BEGIN", "RSA "),
+        "madeuprsabody",
+        _key_line("END", "RSA "),
+        "madeuptailbody",
+        _key_line("END", "RSA "),
+        _key_line("END", "EC "),
+    ]
+    text = "\n".join(rows)
+    result = redact(text, policy)
+    assert result.redacted == text
+    reported = {entry.pattern for entry in result.manifest}
+    assert {"pem_private_key_tail", "pem_private_key"} <= reported
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        pytest.param(
+            [
+                "before",
+                _key_line("BEGIN", "EC "),
+                "madeupecbody",
+                _key_line("BEGIN", "DSA "),
+                "madeupdsabody",
+                _key_line("END", "EC "),
+                "madeupdsabody2",
+                _key_line("END", "DSA "),
+                "after",
+            ],
+            "before\n" + _KEY_HIDDEN + "\nafter",
+            id="two-full-blocks-mixed",
+        ),
+        pytest.param(
+            [
+                "before",
+                _key_line("BEGIN", "EC "),
+                "madeupecbody",
+                _key_line("BEGIN", "X "),
+                _key_line("END", "EC "),
+                "log1",
+                "log2",
+            ],
+            "before\n" + _KEY_HIDDEN,
+            id="unclosed-begin-line-inside-a-closed-block",
+        ),
+    ],
+)
+def test_default_policy_hides_full_blocks_whose_lines_are_mixed(
+    rows: list[str], expected: str
+) -> None:
+    """From the first BEGIN line of a group to the END line of its last open key, all is hidden."""
+    result = redact("\n".join(rows), get_default_policy())
+    assert result.redacted == expected
+
+
+def test_pem_private_key_rules_stay_fast_with_many_open_labels() -> None:
+    """About 1 MB of keys of many labels left open, then END lines of another label: one pass."""
+    count = 16_000
+    text = "".join(_key_line("BEGIN", f"L{index} ") + "\n" for index in range(count))
+    text += (_key_line("END", "Z ") + "\n") * count
+    policy = load_policy_yaml(DEFAULT_POLICY_PACKAGE, DEFAULT_POLICY_RESOURCE)
+    started = time.perf_counter()
+    result = redact(text, policy)
+    elapsed = time.perf_counter() - started
+    assert result.redacted == _KEY_TAIL_HIDDEN
+    assert elapsed < wallclock_limit(1.0), f"redaction took {elapsed:.2f}s"
+
+
 @pytest.mark.parametrize("resource", [DEFAULT_POLICY_RESOURCE, "example.yaml"])
 def test_packaged_policies_hide_a_labelled_private_key_whole(resource: str) -> None:
     """``private_key: -----BEGIN ...`` loses the whole block, and the label stays."""

@@ -566,12 +566,12 @@ def _waits_for_step_detail(extras: object) -> str:
         if request_id
         else "Find that request in the list of all requests."
     )
-    return f"Approved. A step of this operation asked for its own approval. {where}"
+    return f"A step of this operation asked for its own approval. {where}"
 
 
 def _stop_on_run_status(step: _Step, status: object, error: object, extras: object = None) -> None:
     if status == AWAITING_APPROVAL:
-        step.outcome, step.detail = "stopped", _waits_for_step_detail(extras)
+        step.outcome, step.detail = "stopped", f"Approved. {_waits_for_step_detail(extras)}"
         return
     ended = f"Approved, but the run ended with '{status}'"
     if error:

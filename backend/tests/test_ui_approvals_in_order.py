@@ -599,6 +599,11 @@ def test_a_step_whose_run_waits_for_its_own_approval_names_the_new_request() -> 
         assert f"Its request is {step_request}." in response.text
         assert "waits for its own approval" not in response.text
         assert "The steps after it wait until then" not in response.text
+        stopped = response.text.split('data-approval-in-order-stopped="1"', 1)[1]
+        stopped_detail = stopped.split("</p>", 2)[1]
+        assert stopped_detail.count("Approved") == 1, stopped_detail
+        assert "Approved. Approved" not in response.text
+        assert "earlier. Approved." not in response.text
         assert "run ended with" not in response.text
         assert "send it again" not in response.text
     assert "Approved earlier." in again.text

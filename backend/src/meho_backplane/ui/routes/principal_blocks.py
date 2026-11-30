@@ -4,7 +4,11 @@
 """Console page of the admin block list: ``/ui/blocked-people``.
 
 An admin sees the blocked logins, blocks a login with a reason, and
-unblocks a login. The page calls the same functions as the REST routes
+unblocks a login. The form offers the agents in the admin's reach to
+pick (``agent``); the typed field (``sub``) takes a login id. A typed
+text that starts with ``agent:`` follows the same rule as the REST route.
+The list names the agent of a block of an agent name. The page calls
+the same functions as the REST routes
 (:mod:`meho_backplane.auth.principal_block`), so the rules are the same:
 a platform admin blocks and unblocks in every tenant, a tenant admin in
 their own tenant, and nobody blocks their own login. Only a person with
@@ -54,11 +58,13 @@ from meho_backplane.auth.principal_block import (
     CannotBlockSelfError,
     PrincipalBlockUnavailableError,
     PrincipalNotBlockedError,
+    UnknownLoginError,
     block_principal,
     block_set_digest,
     list_blocked,
     unblock_principal,
 )
+from meho_backplane.auth.principal_block_agents import agents_in_reach, is_agent_name
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.routes.agents.operator import resolve_human_admin_or_403
@@ -95,9 +101,11 @@ _OWN_LOGIN_UNBLOCK = (
 _CONFIRMED = "yes"
 _SET_CHANGED = "The blocks of this login changed. Check the blocks below and confirm again."
 _FIELD_MESSAGES = {
-    "sub": "Enter the login id of the person.",
+    "sub": "Pick an agent, or type a login id.",
     "reason": "Enter a reason (at most 500 characters).",
 }
+_BOTH_GIVEN = "Pick an agent or type a login id, not both."
+_NOT_AN_AGENT = "Pick an agent from the list."
 
 
 def _set_csrf_cookie(response: HTMLResponse, token: str) -> None:
@@ -132,6 +140,7 @@ async def _page(
         "page_title": "Blocked people",
         "active_surface": "blocked-people",
         "blocked": await _readable_blocks(operator),
+        "agents": await _readable_agents(operator),
         "scope_all": BLOCK_SCOPE_ALL,
         "platform_admin": operator.platform_admin,
         "own_sub": operator.sub,
@@ -157,6 +166,23 @@ async def _readable_blocks(operator: Operator) -> list[BlockedPerson]:
         raise _unavailable() from exc
 
 
+async def _readable_agents(operator: Operator) -> list[str]:
+    """The agents the admin may pick; ``503`` when MEHO cannot read them."""
+    try:
+        return await agents_in_reach(operator)
+    except PrincipalBlockUnavailableError as exc:
+        raise _unavailable() from exc
+
+
+def _picked_or_typed(agent: str, sub: str) -> tuple[str, dict[str, str]]:
+    """The block text and the form errors: the picked agent, or the typed login id."""
+    if agent and sub:
+        return "", {"agent": _BOTH_GIVEN}
+    if agent and not is_agent_name(agent):
+        return "", {"agent": _NOT_AN_AGENT}
+    return agent or sub, {}
+
+
 def _back_to_page() -> RedirectResponse:
     return RedirectResponse(_PAGE, status_code=status.HTTP_303_SEE_OTHER)
 
@@ -172,25 +198,31 @@ async def blocked_people_page(
 async def block_person(
     request: Request,
     sub: str = Form(default=""),
+    agent: str = Form(default=""),
     reason: str = Form(default=""),
     session: UISessionContext = _session,
     operator: Operator = _admin,
 ) -> HTMLResponse | RedirectResponse:
-    sub, reason = sub.strip(), reason.strip()
-    try:
-        body = BlockCreate(sub=sub, reason=reason)
-        await block_principal(operator, body.sub, body.reason, route=("POST", _PAGE))
-    except ValidationError as exc:
-        errors = _errors_of(exc)
-    except CannotBlockSelfError:
-        errors = {"sub": _SELF_BLOCK_MESSAGE}
-    except PrincipalBlockUnavailableError as exc:
-        raise _unavailable() from exc
-    else:
-        return _back_to_page()
-    return await _page(
-        request, session, operator, errors=errors, values={"sub": sub, "reason": reason}
-    )
+    # The typed login id is kept as typed, the same as on the REST route.
+    agent, reason = agent.strip(), reason.strip()
+    text, errors = _picked_or_typed(agent, sub)
+    field = "agent" if agent else "sub"
+    if not errors:
+        try:
+            body = BlockCreate(sub=text, reason=reason)
+            await block_principal(operator, body.sub, body.reason, route=("POST", _PAGE))
+        except ValidationError as exc:
+            errors = _errors_of(exc)
+        except CannotBlockSelfError:
+            errors = {field: _SELF_BLOCK_MESSAGE}
+        except UnknownLoginError as exc:
+            errors = {field: str(exc)}
+        except PrincipalBlockUnavailableError as exc:
+            raise _unavailable() from exc
+        else:
+            return _back_to_page()
+    values = {"sub": sub, "agent": agent, "reason": reason}
+    return await _page(request, session, operator, errors=errors, values=values)
 
 
 async def _confirm_page(

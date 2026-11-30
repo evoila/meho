@@ -11151,7 +11151,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/BlockRead"
+                  "$ref": "#/components/schemas/BlockCreated"
                 }
               }
             }
@@ -30497,7 +30497,8 @@
             "type": "string",
             "maxLength": 255,
             "minLength": 1,
-            "title": "Sub"
+            "title": "Sub",
+            "description": "The login id (sub), or the agent name agent:<name> from the agent list."
           },
           "reason": {
             "type": "string",
@@ -30514,6 +30515,53 @@
         ],
         "title": "BlockCreate",
         "description": "Body of ``POST /api/v1/principals/blocked``."
+      },
+      "BlockCreated": {
+        "properties": {
+          "sub": {
+            "type": "string",
+            "title": "Sub"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "blocked_by_sub": {
+            "type": "string",
+            "title": "Blocked By Sub"
+          },
+          "blocked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Blocked At"
+          },
+          "agent": {
+            "type": "string",
+            "nullable": true,
+            "title": "Agent",
+            "description": "The agent name (agent:<name>) the block names, or null for a login id."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "One sentence that says the block is stored."
+          }
+        },
+        "type": "object",
+        "required": [
+          "sub",
+          "scope",
+          "reason",
+          "blocked_by_sub",
+          "blocked_at",
+          "message"
+        ],
+        "title": "BlockCreated",
+        "description": "Response of ``POST /api/v1/principals/blocked``."
       },
       "BlockListResponse": {
         "properties": {
@@ -30554,6 +30602,12 @@
             "type": "string",
             "format": "date-time",
             "title": "Blocked At"
+          },
+          "agent": {
+            "type": "string",
+            "nullable": true,
+            "title": "Agent",
+            "description": "The agent name (agent:<name>) the block names, or null for a login id."
           }
         },
         "type": "object",
@@ -30851,6 +30905,11 @@
           "sub": {
             "type": "string",
             "title": "Sub",
+            "default": ""
+          },
+          "agent": {
+            "type": "string",
+            "title": "Agent",
             "default": ""
           },
           "reason": {

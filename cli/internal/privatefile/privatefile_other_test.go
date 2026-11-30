@@ -58,7 +58,7 @@ func TestWriteRefusesAPathThatIsNotARegularFile(t *testing.T) {
 	onlyEntry(t, dir, "export.json")
 
 	const device = "/dev/null"
-	before, err := os.Lstat(device)
+	first, err := os.Lstat(device)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestWriteRefusesAPathThatIsNotARegularFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.Mode()&fs.ModeDevice == 0 || !os.SameFile(before, after) {
+	if after.Mode()&fs.ModeDevice == 0 || !os.SameFile(first, after) {
 		t.Fatalf("%s is %v after the write, want the same device", device, after.Mode())
 	}
 }

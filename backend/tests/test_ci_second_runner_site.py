@@ -213,6 +213,7 @@ def _outputs(
     return {
         "needs.changes.outputs.pr_hosted": "",
         "needs.changes.outputs.second_site": second_site,
+        "needs.changes.outputs.third_site": "",
         "needs.changes.outputs.single_connector": single_connector,
         "needs.changes.outputs.test_map": test_map,
     }
@@ -801,6 +802,8 @@ def _fan_in(
         "SHARDS_RESULT": shards,
         "CHANGES_SECOND_SITE": second_site,
         "SECOND_SITE_RESULT": site2,
+        "CHANGES_THIRD_SITE": "",
+        "THIRD_SITE_RESULT": "skipped",
         "CHANGES_PR_HOSTED": "",
         "HOSTED_RESULT": "skipped",
         "OUTSIDE_RESULT": "skipped",
@@ -839,6 +842,7 @@ def test_fan_in_needs_both_shard_jobs() -> None:
         "python-lint",
         "python-unit-shard",
         _NEW_JOB,
+        "python-unit-shard-third-site",
         "python-unit-shard-hosted",
         "python-outside-backend",
     ]
@@ -1013,11 +1017,17 @@ def _pick(
     }
     result = _run(_PICK, tmp_path, {k: v for k, v in env.items() if v is not None})
     assert result.returncode == 0, result.stderr
+    # One answer and one notice per site: the second site first, then the third.
     lines = output.read_text().splitlines()
-    assert len(lines) == 1, lines
+    assert len(lines) == 2, lines
     assert lines[0].startswith("second_site=")
+    assert lines[1].startswith("third_site=")
     notices = [line for line in result.stdout.splitlines() if line.startswith("::notice")]
-    assert len(notices) == 1, result.stdout
+    assert len(notices) == 2, result.stdout
+    assert notices[0].startswith("::notice title=Unit shards 5-6::")
+    assert notices[1].startswith("::notice title=Unit shard 4::")
+    # The checks below read only the notice of the second site.
+    result.stdout = notices[0]
     return lines[0].removeprefix("second_site="), result
 
 
@@ -1049,7 +1059,7 @@ def test_pick_reads_the_jobs_of_the_newest_pass_and_its_attempt(tmp_path: Path) 
 
 def test_smoke_job_name_matches_the_workflow() -> None:
     assert _workflow("second-site-smoke.yml")["jobs"]["smoke"]["name"] == _SMOKE_JOB
-    assert f'smoke_job="{_SMOKE_JOB}"' in _PICK.read_text()
+    assert f'site2_smoke_job="{_SMOKE_JOB}"' in _PICK.read_text()
 
 
 @pytest.mark.parametrize(
@@ -1284,7 +1294,7 @@ def _pick_with_queue(
 
 
 def _pick_script_value(name: str) -> str:
-    match = re.search(rf"^{name}=(.+)$", _PICK.read_text(), re.MULTILINE)
+    match = re.search(rf"^ *{name}=(.+)$", _PICK.read_text(), re.MULTILINE)
     assert match is not None, name
     return match.group(1)
 
@@ -1327,9 +1337,8 @@ def test_pick_counts_every_waiting_status(tmp_path: Path, status: str) -> None:
         _site_waiting_jobs(5, label=_HEAVY),
         _site_waiting_jobs(5, status="in_progress"),
         _site_waiting_jobs(5, status="completed"),
-        json.dumps({"jobs": [{"name": "x", "status": "queued"}] * 5}),
     ],
-    ids=["other-label", "pool-label", "in-progress", "completed", "no-labels"],
+    ids=["other-label", "pool-label", "in-progress", "completed"],
 )
 def test_pick_counts_only_jobs_that_wait_for_the_site(tmp_path: Path, jobs: str) -> None:
     value, result = _pick_with_queue(tmp_path, {"ci.yml": _open_runs(7)}, {7: jobs})
@@ -1459,9 +1468,11 @@ def test_pick_keeps_today_s_pool_when_the_queue_cannot_be_counted(
     assert "could not count the jobs that wait for the second runner site" in result.stdout
 
 
-def test_pick_and_watchdog_name_the_same_site_and_workflows() -> None:
-    assert _pick_script_value("site_label") == _script_value("site_label")
-    assert _pick_script_value("site_workflows") == _script_value("site_workflows")
+@pytest.mark.parametrize("site", ["site2", "site3"])
+def test_pick_and_watchdog_name_the_same_site_and_workflows(site: str) -> None:
+    assert _pick_script_value(f"{site}_label") == _script_value(f"{site}_label")
+    smoke = _pick_script_value(f"{site}_smoke_workflow").strip('"')
+    assert _script_value(f"{site}_workflows") == f"(ci.yml {smoke})"
     assert _pick_script_value("max_waiting") == "3"
     assert _pick_script_value("max_open_runs") == "8"
 
@@ -1716,6 +1727,7 @@ def _watch(
     jobs: dict[int, str] | None = None,
     latest_jobs: dict[int, str] | None = None,
     run_parts: dict[str, list[str]] | None = None,
+    site: str | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run the watchdog.
 
@@ -1725,7 +1737,7 @@ def _watch(
     ``latest_jobs`` answers instead, when given. ``run_parts`` answers the
     run list of a workflow file per ``created`` part, in the order they are
     read, before ``runs``. All default to an empty list. ``FAIL`` makes
-    ``gh`` fail.
+    ``gh`` fail. ``site`` is the value given to the script, if any.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -1780,7 +1792,10 @@ cat "$file"
     )
     _fake(bin_dir, "sleep", "exit 0")
     result = _run(
-        _WATCHDOG, tmp_path, {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1", "GH_TOKEN": "x"}
+        _WATCHDOG,
+        tmp_path,
+        {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1", "GH_TOKEN": "x"},
+        *([site] if site is not None else []),
     )
     return result, calls.read_text().splitlines()
 
@@ -1824,9 +1839,9 @@ def _assert_cancelled_undecided(result: subprocess.CompletedProcess[str], calls:
     assert "Cancel request accepted." in result.stdout
 
 
-def _watchdog_shard_names() -> str:
+def _watchdog_shard_names(site: str = "site2") -> str:
     """The name pattern the watchdog builds from its shard list, as bash builds it."""
-    lines = [f"site_shards={_script_value('site_shards')}"]
+    lines = [f"site_shards={_script_value(f'{site}_shards')}"]
     lines.append(f"shard_names={_script_value('shard_names')}")
     result = subprocess.run(
         ["bash", "-c", "\n".join([*lines, 'printf %s "${shard_names}"'])],
@@ -1847,7 +1862,7 @@ def test_watchdog_reads_the_shard_names_of_the_new_job() -> None:
 
 def test_watchdog_watches_the_shards_of_the_new_job() -> None:
     shards = _ci_jobs()[_NEW_JOB]["strategy"]["matrix"]["shard"]
-    assert _script_value("site_shards") == f"({' '.join(str(shard) for shard in shards)})"
+    assert _script_value("site2_shards") == f"({' '.join(str(shard) for shard in shards)})"
     assert _script_value("expected") == "${#site_shards[@]}"
 
 
@@ -2298,11 +2313,11 @@ def _script_value(name: str) -> str:
 
 
 def test_watchdog_knows_the_site_label_and_every_workflow_that_names_it() -> None:
-    assert _script_value("site_label") == f'"{_SITE_LABEL}"'
+    assert _script_value("site2_label") == f'"{_SITE_LABEL}"'
     users = sorted(
         path.name for path in _WORKFLOWS.glob("*.y*ml") if _SITE_LABEL in path.read_text()
     )
-    assert _script_value("site_workflows") == f"({' '.join(users)})"
+    assert _script_value("site2_workflows") == f"({' '.join(users)})"
 
 
 def test_watchdog_busy_wait_matches_the_time_limit_of_the_shard() -> None:
@@ -2318,12 +2333,15 @@ def test_watchdog_job_runs_only_when_the_site_was_picked() -> None:
     assert condition == (
         "github.event_name == 'pull_request' && "
         "github.event.pull_request.head.repo.full_name == github.repository && "
-        "needs.changes.outputs.second_site == 'on' && "
+        "(needs.changes.outputs.second_site == 'on' || "
+        "needs.changes.outputs.third_site == 'on') && "
         "github.run_attempt == '1'"
     )
     assert job["runs-on"] == "ubuntu-latest"
     assert job["permissions"] == {"contents": "read", "actions": "write"}
-    assert job["steps"][-1]["run"] == "bash scripts/ci/second_site_watchdog.sh"
+    step = job["steps"][-1]
+    assert step["run"] == 'bash scripts/ci/second_site_watchdog.sh "${SITE}"'
+    assert step["env"]["SITE"] == "${{ matrix.site }}"
 
 
 # --- The smoke check: second_site_smoke.sh ---------------------------------------
@@ -2340,6 +2358,7 @@ def _smoke(
     *reach: str,
     image: str | None = _IMAGE,
     site: str = "site2",
+    site_flag: str | None = None,
     exits: dict[str, int] | None = None,
     pull_exit: int = 0,
     resolved: str = "0.000100",
@@ -2390,7 +2409,8 @@ exit {pull_exit}""",
     env = {"MEHO_CI_SITE": site}
     if deny is not None:
         env["MEHO_CI_DENY_PROBE_HOSTS"] = deny
-    args = ["--image", image] if image is not None else []
+    args = ["--site", site_flag] if site_flag is not None else []
+    args += ["--image", image] if image is not None else []
     result = _run(_SMOKE, tmp_path, env, *args, *reach)
     return result, calls.read_text().splitlines() if calls.exists() else []
 

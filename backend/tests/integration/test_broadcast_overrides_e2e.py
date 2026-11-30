@@ -113,6 +113,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog
 from meho_backplane.main import app
 from meho_backplane.settings import get_settings
+from tests._container_ready import start_test_container
 from tests._oidc_jwt_helpers import (
     make_rsa_keypair,
     mint_token,
@@ -173,10 +174,13 @@ def valkey_url() -> Iterator[str]:
     from testcontainers.redis import RedisContainer
 
     image = os.environ.get("MEHO_TEST_VALKEY_IMAGE", "valkey/valkey:8")
-    with RedisContainer(image) as container:
+    container = start_test_container(lambda: RedisContainer(image), image=image, what="valkey")
+    try:
         host = container.get_container_host_ip()
         port = container.get_exposed_port(6379)
         yield f"redis://{host}:{port}"
+    finally:
+        container.stop()
 
 
 @pytest.fixture

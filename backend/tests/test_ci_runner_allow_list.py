@@ -36,6 +36,7 @@ ALLOWED_RUNS_ON = frozenset(
         "runs-on: meho-runners-ci-heavy",
         "runs-on: meho-runners-ci-heavy-site2",
         "runs-on: ${{ github.event_name == 'merge_group' && 'meho-runners-ci' || 'ubuntu-latest' }}",
+        "runs-on: ${{ github.event_name == 'merge_group' && vars.MEHO_CI_QUEUE_LIGHT_HOSTED != 'on' && 'meho-runners-ci' || 'ubuntu-latest' }}",
         "runs-on: ${{ github.event_name == 'merge_group' && 'meho-runners-ci-heavy-queue' || 'meho-runners-ci-heavy' }}",
         "runs-on: ${{ github.event_name == 'merge_group' && 'meho-runners-ci-heavy-queue' || 'ubuntu-latest' }}",
         "runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'meho-runners-ci' }}",

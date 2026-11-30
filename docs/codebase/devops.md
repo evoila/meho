@@ -3069,6 +3069,55 @@ needed.
 
 **Tests.** `tests/test_ci_pr_hosted_unit_shards.py`.
 
+### Light merge-queue jobs on GitHub-hosted runners
+
+**What it does.** With the repository variable `MEHO_CI_QUEUE_LIGHT_HOSTED`
+set to `on`, these light jobs of a merge-queue run use GitHub-hosted
+`ubuntu-latest` runners instead of our small pool `meho-runners-ci`:
+
+| Workflow | Job | Why it needs nothing inside |
+| --- | --- | --- |
+| `ci.yml` | `python-lint` (Python lint + typecheck) | uv, ruff and mypy from public sources; no secret, no image. |
+| `ci.yml` | `connector-package-template` | Runs the sample connector's tests and builds its wheel with public Python packages; no secret, no image. |
+| `ci.yml` | `go-lint-test` (Go (golangci-lint + go test)) | Go and golangci-lint from public sources; no secret. |
+| `ci.yml` | `cli-api-snapshot-freshness` | Makes the API snapshot again with uv, Go and make from public sources; no secret. |
+| `chart.yml` | `validate` (Lint + template + kubeconform) | helm and kubeconform from public sources; no cluster, no secret. |
+
+Each of these jobs already runs on `ubuntu-latest` in every pull request
+run. With the switch off or not set, they use `meho-runners-ci` in the
+merge queue, as before. Pull request runs, pushes to `main` and the
+nightly run do not change in any switch state.
+
+**Not on the list.**
+
+- `redaction-compare` (Secret hiding compared with the base branch): in
+  the merge queue it pulls its Python image through the image proxy cache
+  (the secret `CI_IMAGE_PROXY`), which only our own runners reach. It
+  stays on `meho-runners-ci`.
+- `gitleaks` (secret-scan.yml) and `python-deps` (security-scan.yml): they
+  do not run in the merge queue at all, so there is nothing to move.
+
+**Required checks.** The switch changes only `runs-on`. No `if:`, secret,
+permission or `needs:` changes. The fan-in checks (`Python (ruff + mypy +
+pytest)`, the chart gate) read the result of each job as before, so a
+skipped or cancelled job still fails them.
+
+**Waits.** GitHub-hosted jobs of the organisation share one limit of 20
+jobs at the same time (see "GitHub-hosted unit shards"). The switch adds
+about five jobs per merge-queue run to that limit.
+
+**Switch on.** Set the repository variable `MEHO_CI_QUEUE_LIGHT_HOSTED` to
+`on`. GitHub compares text without looking at upper and lower case, so
+the switch is on for `on` in any case of letters (`on`, `ON`, `On`,
+`oN`). Any other value means off.
+
+**Switch off (the way back).** Set it to any other value, or delete it.
+Do this when merge-queue jobs wait for GitHub-hosted runners (for example
+during a GitHub outage, or when the 20-job limit is full). The next run
+puts the jobs back on `meho-runners-ci`. No code change is needed.
+
+**Tests.** `tests/test_ci_queue_light_hosted.py`.
+
 ### Runner-CPU rule
 
 **`pytest-xdist -n` must stay below the runner container's usable
@@ -3713,8 +3762,19 @@ their isolation posture:
 
   Pull requests, pushes and schedules get `ubuntu-latest`. A merge-queue
   run gets the own pool. Jobs that need Docker or testcontainers name
-  `meho-runners-ci-heavy-queue` instead. Only this exact expression with
-  a known pool label passes `test_ci_fork_runner_isolation.py`.
+  `meho-runners-ci-heavy-queue` instead.
+
+  The five light jobs of "Light merge-queue jobs on GitHub-hosted
+  runners" use the same route with the switch:
+
+  ```yaml
+  runs-on: ${{ github.event_name == 'merge_group' && vars.MEHO_CI_QUEUE_LIGHT_HOSTED != 'on' && 'meho-runners-ci' || 'ubuntu-latest' }}
+  ```
+
+  The switch only adds a condition before the own pool, so the own pool
+  is still used only in a merge-queue run. `test_ci_fork_runner_isolation.py`
+  accepts these two expressions, each with a known pool label, and no
+  other form of the route.
 
 ### The rule for the merge queue
 
@@ -3749,10 +3809,18 @@ for a pool that is full. Three rules:
    hosted limit. The two kind installs of `chart.yml` (`helm-test` and
    `helm-test-byo`) are hosted too, for a different reason: they need
    more CPU than the heavy queue pool has today (#6347).
+   With the switch `MEHO_CI_QUEUE_LIGHT_HOSTED` on, five more jobs use a
+   hosted runner in the queue: `ci.yml` `python-lint`,
+   `connector-package-template`, `go-lint-test` and
+   `cli-api-snapshot-freshness`, and `chart.yml` `validate`. They are on
+   `_SWITCHED_HOSTED_ON_MERGE_GROUP_ALLOWED` in the same file, with their
+   reasons, and pass only with the switched route. See "Light merge-queue
+   jobs on GitHub-hosted runners".
 
 `test_no_merge_group_job_uses_a_hosted_label` fails when a job that can
 run on `merge_group` resolves to a hosted label and is not on the
-allowlist. It reads only the `runs-on` routes it knows. Any other
+allowlist (or, for a switched route, not on the list of the five light
+jobs). It reads only the `runs-on` routes it knows. Any other
 expression fails the test, also when it names an own pool.
 
 A pull request from a fork never runs on an own runner. It runs on the

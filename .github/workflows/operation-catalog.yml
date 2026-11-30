@@ -98,14 +98,14 @@ jobs:
           DIR="${RUNNER_TEMP}/previous"
           mkdir -p "${DIR}"
           BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${PREV}"
-          CODE=$(curl -fsSL --retry 3 --retry-all-errors --max-time 120 -o "${DIR}/operation-catalog.json" -w '%{http_code}' "${BASE}/operation-catalog.json") || true
+          rc=0; CODE=$(curl -fsSL --retry 3 --retry-all-errors --max-time 120 -o "${DIR}/operation-catalog.json" -w '%{http_code}' "${BASE}/operation-catalog.json") || rc=$?
           if [[ "${CODE}" == "404" ]]; then
             echo "Release ${PREV} has no operation catalog."
             rm -f "${DIR}/operation-catalog.json"
             exit 0
           fi
-          if [[ "${CODE}" != "200" ]]; then
-            echo "::error::Downloading the catalog of ${PREV} failed with HTTP ${CODE}."
+          if [[ "${rc}" != "0" || "${CODE}" != "200" ]]; then
+            echo "::error::Downloading the catalog of ${PREV} failed with HTTP ${CODE}, curl exit status ${rc}."
             exit 1
           fi
           curl -fsSL --retry 3 --retry-all-errors --max-time 120 -o "${DIR}/operation-catalog.json.cosign.bundle" "${BASE}/operation-catalog.json.cosign.bundle"

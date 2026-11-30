@@ -17,8 +17,11 @@ checks that an address answers, inside a loop that already tries again.
 from __future__ import annotations
 
 import re
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
+
+import pytest
 
 _REPO = Path(__file__).resolve().parents[2]
 _WORKFLOWS = _REPO / ".github" / "workflows"
@@ -159,3 +162,43 @@ def test_the_form_split_over_lines_counts() -> None:
         ]
     )
     assert _missing_retry(text) == []
+
+
+def _catalog_download_lines() -> str:
+    """The lines of the catalog step from the catalog download up to the bundle download."""
+    lines = (_WORKFLOWS / "operation-catalog.yml").read_text(encoding="utf-8").splitlines()
+    start = next(i for i, line in enumerate(lines) if "CODE=$(curl" in line)
+    end = next(i for i in range(start, len(lines)) if "cosign.bundle" in lines[i])
+    return "\n".join(line.strip() for line in lines[start:end])
+
+
+@pytest.mark.parametrize(
+    ("curl_status", "http_code", "step_status", "message"),
+    [
+        # A 618 answer and then a 200 answer: curl ends with status 0 and code 200.
+        (0, "200", 0, "catalog downloaded"),
+        # The file is missing: curl -f ends with status 22 and code 404.
+        (22, "404", 0, "has no operation catalog"),
+        # A 200 answer cut off in the middle after the last try: curl ends with status 18.
+        (18, "200", 1, "curl exit status 18"),
+        # An error answer after the last try.
+        (22, "618", 1, "HTTP 618"),
+    ],
+)
+def test_the_catalog_download_stops_on_a_failed_transfer(
+    tmp_path: Path, curl_status: int, http_code: str, step_status: int, message: str
+) -> None:
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            f'curl() {{ printf %s "{http_code}"; return {curl_status}; }}',
+            f'DIR="{tmp_path}"; BASE=https://example.invalid; PREV=v0.0.1',
+            _catalog_download_lines(),
+            'echo "catalog downloaded"',
+        ]
+    )
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, timeout=30, check=False
+    )
+    assert result.returncode == step_status, result.stdout + result.stderr
+    assert message in result.stdout

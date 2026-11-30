@@ -26,6 +26,9 @@ from pydantic import BaseModel, ConfigDict, ValidationError, WithJsonSchema, mod
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
 from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
+from meho_backplane.operations.ingest.error_envelopes import (
+    build_connector_legacy_tenant_copy_detail,
+)
 from meho_backplane.operations.ingest.exceptions import (
     BuiltinConnectorWriteForbiddenError,
     ConnectorNotFoundError,
@@ -182,7 +185,10 @@ async def confirm_group_attributes_endpoint(
     except BuiltinConnectorWriteForbiddenError as exc:
         raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=exc.detail) from exc
     except LegacyTenantConnectorCopyError as exc:
-        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail=build_connector_legacy_tenant_copy_detail(exc),
+        ) from exc
     except ConnectorNotFoundError as exc:
         raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return ConfirmGroupAttributesResponse(

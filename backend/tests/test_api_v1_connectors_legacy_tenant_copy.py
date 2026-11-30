@@ -26,6 +26,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from meho_backplane.api.v1.connectors_group_attributes import (
+    router as group_attributes_router,
+)
 from meho_backplane.api.v1.connectors_ingest import router as connectors_ingest_router
 from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.jwt import clear_jwks_cache
@@ -75,6 +78,7 @@ def client() -> Iterator[TestClient]:
     app.add_middleware(AuditMiddleware)
     app.add_middleware(RequestContextMiddleware)
     app.include_router(connectors_ingest_router)
+    app.include_router(group_attributes_router)
     yield TestClient(app)
 
 
@@ -315,6 +319,11 @@ _WRITE_CALLS: list[tuple[str, str, dict[str, Any] | None]] = [
     ("POST", f"/api/v1/connectors/{_CONNECTOR_ID}/disable", None),
     ("PATCH", f"/api/v1/connectors/{_CONNECTOR_ID}/groups/group-0", {"name": "Renamed"}),
     ("PATCH", f"/api/v1/connectors/{_CONNECTOR_ID}/operations/{_LEGACY_OP}", {"is_enabled": True}),
+    (
+        "POST",
+        f"/api/v1/connectors/{_CONNECTOR_ID}/groups/group-0/confirm-attributes",
+        {"as_suggested": True},
+    ),
 ]
 
 
@@ -322,7 +331,7 @@ _WRITE_CALLS: list[tuple[str, str, dict[str, Any] | None]] = [
 @pytest.mark.parametrize(
     ("method", "path", "body"),
     _WRITE_CALLS,
-    ids=["enable", "disable", "edit-group", "edit-op"],
+    ids=["enable", "disable", "edit-group", "edit-op", "confirm-group"],
 )
 async def test_writes_are_409_and_change_neither_copy(
     client: TestClient,

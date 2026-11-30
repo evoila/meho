@@ -1315,6 +1315,19 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
         return
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    """Record which files each test reads, in the nightly coverage shards only.
+
+    ``MEHO_TEST_MAP_READS_DIR`` turns it on (see ``tests/_test_map_reads.py``).
+    The test map then links templates, data files and files outside
+    ``backend/`` to the tests that read them. Other runs are unchanged.
+    """
+    if os.environ.get("MEHO_TEST_MAP_READS_DIR"):
+        from tests import _test_map_reads
+
+        _test_map_reads.register(config)
+
+
 def pytest_itemcollected(item: pytest.Item) -> None:
     """Name the xdist worker of each test in the junit file of the CI coverage job.
 

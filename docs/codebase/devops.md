@@ -2119,9 +2119,10 @@ Time limits in tests come in two kinds (`backend/tests/_time_limits.py`):
 - `wallclock_limit(seconds)`: the limit counts in every job, but it is
   multiplied by `MEHO_TIME_LIMIT_FACTOR`. The pytest steps of the unit
   shards and the integration shards set it to 3 on a pull request and in
-  the merge queue, and to 1 on the nightly run, so the real limits are
-  checked once a night (#7220). Unset means 1. A test that waits for a
-  condition with a timeout takes the timeout from it too.
+  the merge queue, and to 1 on the nightly run and on a run started by
+  hand, so the real limits are checked once a night and in each run by
+  hand (#7220). Unset means 1. A test that waits for a condition with a
+  timeout takes the timeout from it too.
   `test_time_limits.py` fails when a test file gets a new `assert` that
   compares a measured time (`elapsed`, `took`, `duration`, a name ending
   in `_ms`, `monotonic()`, `perf_counter()`, `loop.time()`) with a
@@ -2174,7 +2175,8 @@ legs and the 10 `python-coverage` shards. On 28 Nov 2026 it took every
 heavy runner, and between 02:00 and 04:00 UTC a pull request job waited a
 median of about 40 minutes for one. So:
 
-- On a `schedule` run, each of the two matrices runs at most 3 legs at a
+- On a `schedule` run and on a run started by hand (`workflow_dispatch`),
+  each of the two matrices runs at most 3 legs at a
   time (`strategy.max-parallel`), 6 heavy runners in total. The other
   legs wait for a free place in their own matrix. The run still runs
   every job; it takes longer.
@@ -2717,7 +2719,8 @@ run, not a broken `main`.
   `coverage.xml`. Each coverage shard also writes
   a pytest junit file with every test id. The combine job runs
   `tests/_unit_test_map.py build` and uploads the artifact `unit-test-map`
-  (kept 8 days). It does this only on the `schedule` run, and only when all
+  (kept 8 days). It does this only on the nightly run (`schedule`, or
+  `workflow_dispatch` when started by hand), and only when all
   ten shards delivered their data. A crashed worker leaves a junit file
   but no coverage data (the worker writes its data only at the end of its
   session), and the download of that shard still works. In the coverage
@@ -2797,9 +2800,17 @@ run, not a broken `main`.
   (only `python-outside-backend` runs), or an earlier failed step of the
   `changes` job (then every unit test job skips). An old map gives one
   more warning, `Old unit test map`.
+- **Start the nightly run by hand.** After a night with no map (the alarm
+  below is red), start the nightly run by hand on `main`: Actions -> CI ->
+  Run workflow, or `gh workflow run ci.yml --ref main`. It runs the same
+  jobs as the nightly run and has its own concurrency group, so it cancels
+  no pull request or merge queue run (#7236). A run started by hand on
+  another branch makes no map: pull requests take only a map of a run on
+  `main`. `quality-gate.yml` still analyzes only the nightly run on its
+  clock, and a run by hand never cancels that analysis.
 - **The alarm.** `.github/workflows/unit-test-map-check.yml` runs after
-  each nightly CI run. It is red when that run uploaded no `unit-test-map`
-  artifact, and its summary lists the coverage jobs that did not pass.
+  each nightly CI run, and after a run started by hand on `main`. It is
+  red when that run uploaded no `unit-test-map` artifact, and its summary lists the coverage jobs that did not pass.
   When it cannot read the artifacts of that run, it is red too, with the
   title `Could not check the unit test map`. It
   says only what it found in that run: pull requests may still use an

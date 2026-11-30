@@ -1379,8 +1379,8 @@ def scrub_secret_named_values(
 def holds_hidden_param_values(node: Any) -> bool:
     """True when a value in *node* is the marker :func:`scrub_secret_named_values` writes.
 
-    The approval queue uses it to tell stored params whose secret-named
-    values were already replaced from params it can still run with.
+    The approval queue uses it for one field of the log line it writes
+    when stored params do not match the approved hash.
     """
     if isinstance(node, str):
         return node == _REDACTED_PARAM

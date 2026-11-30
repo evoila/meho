@@ -13,6 +13,9 @@
   caller's card of ``targets.register`` (its builder switch is off) shows a
   ``params_echo`` with the target name, the product and the hidden mark,
   and no secret value.
+* **The copy on the card** gets both hide passes of the echo: secret
+  names and secret-shaped text. A credential write keeps no copy. No
+  reader gets the copy, also not a person in the console.
 * **The approved run** uses the params from the one-time store, not the
   hidden copy.
 * **Every spelling of a known secret name** hides a number the same way.
@@ -43,6 +46,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AgentPermission, ApprovalRequest, Tenant
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.mcp.tools.approvals import _get_handler
+from meho_backplane.op_classes import _DECLARED, declare_op_classes
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._preview import (
     HIDDEN_PARAMS_KEY,
@@ -51,6 +55,7 @@ from meho_backplane.operations._preview import (
 )
 from meho_backplane.operations.approval_queue import (
     approve_request,
+    create_pending_request,
     holds_secret_named_value,
     resume_dispatch_after_approval,
 )
@@ -282,6 +287,72 @@ async def test_the_approved_run_uses_the_params_from_the_one_time_store(
         target = await session.scalar(select(TargetORM).where(TargetORM.name == "store-only"))
     assert target is not None
     assert target.extras == {"password": _TEXT}
+
+
+# ---------------------------------------------------------------------------
+# The copy on the card
+# ---------------------------------------------------------------------------
+
+_SECRET_WRITE_OP = "fixture.secret.write"
+_PLAIN_OP = "fixture.notes.write"
+_SHAPED = "made-up-bearer-value-a1b2c3d4e5f6g7h8i9"
+
+
+@pytest.fixture
+def _secret_write_op() -> Iterator[None]:
+    declare_op_classes(credential_write=(_SECRET_WRITE_OP,))
+    try:
+        yield
+    finally:
+        _DECLARED.pop(_SECRET_WRITE_OP, None)
+
+
+async def _park(op_id: str, params: dict[str, Any]) -> ApprovalRequest:
+    async with get_sessionmaker()() as session:
+        request = await create_pending_request(
+            session,
+            operator=_AGENT,
+            connector_id="fixture-1.x",
+            op_id=op_id,
+            target=None,
+            params=params,
+            params_hash="0" * 64,
+            proposed_effect={"op_id": op_id, "safety_level": "caution"},
+        )
+        await session.commit()
+    return await _row(request.id)
+
+
+async def test_a_credential_write_keeps_no_copy_on_the_card(_secret_write_op: None) -> None:
+    row = await _park(_SECRET_WRITE_OP, {"password": "sample-a", "value": "sample-b"})
+
+    assert row.params is None
+    assert row.execution_handle is not None
+    assert HIDDEN_PARAMS_KEY not in row.proposed_effect
+    shown = project_request_to_view(row, reader=_PERSON)["proposed_effect"]
+    for value in ("sample-a", "sample-b"):
+        assert value not in json.dumps(row.proposed_effect)
+        assert value not in json.dumps(shown)
+
+
+async def test_the_copy_on_the_card_hides_secret_shaped_text_under_a_plain_name() -> None:
+    row = await _park(_PLAIN_OP, {"password": _TEXT, "note": f"Bearer {_SHAPED}", "vm": "vm-42"})
+
+    assert row.params is None
+    copy = row.proposed_effect[HIDDEN_PARAMS_KEY]
+    assert copy["vm"] == "vm-42"
+    assert _TEXT not in json.dumps(row.proposed_effect)
+    assert _SHAPED not in json.dumps(row.proposed_effect)
+
+
+async def test_the_console_card_has_no_hidden_params_key(_register_ops: None) -> None:
+    row = await _register({"password": _TEXT})
+    assert HIDDEN_PARAMS_KEY in row.proposed_effect
+
+    shown = project_request_to_view(row, reader=_PERSON)["proposed_effect"]
+
+    assert HIDDEN_PARAMS_KEY not in shown
+    assert _TEXT not in json.dumps(shown)
 
 
 # ---------------------------------------------------------------------------

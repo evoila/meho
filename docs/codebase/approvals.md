@@ -3897,16 +3897,19 @@ Three invariants make the hook safe to wire on the park path:
    shows the value hidden. The stored row is not changed.
 
    When a call's params go to the one-time store, the row keeps no
-   params. The park then keeps a copy of the params with each secret
-   value hidden (`params_with_secret_fields_hidden`) on the card, under
-   the internal key `hidden_params` (`HIDDEN_PARAMS_KEY`). The caller's
+   params. The park then keeps a copy of the params on the card, under
+   the internal key `hidden_params` (`HIDDEN_PARAMS_KEY`). The copy gets
+   both hide passes of the params echo: each secret-named value
+   (`params_with_secret_fields_hidden`), then each secret-shaped value
+   under any name (`_redact_echoed_params`). The caller's
    card (`proposed_effect_for_agent`) builds its `params_echo` from that
    copy when the row has no params, so an op with its builder switch
    off (`targets.register` with `PREVIEW_TYPED_WRITES` off) still shows
    the target name and the product. No reader gets the `hidden_params`
-   key, and the run never reads it: the run reads the one-time store.
-   When the params hold no secret-named value (only a credential class
-   sent them to the store), MEHO keeps no copy.
+   key, also not a person in the console (`card_for_reader` leaves it
+   out), and the run never reads it: the run reads the one-time store.
+   A credential write or use (`SECRET_REQUEST_OP_CLASSES`) keeps no copy,
+   and neither does a call whose params hold no secret-named value.
 
 The only builder wired in #1437 is **`k8s.apply`**: it re-invokes the
 `k8s_apply` handler with `dry_run="server"` forced on (the API's

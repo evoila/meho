@@ -2393,7 +2393,13 @@ async def create_pending_request(
     ):
         handoff_payload = {"params": params, "resume_parent": resume_parent}
         stored_params = None
-        proposed_effect = _with_hidden_params(proposed_effect, params, op_id=op_id)
+        proposed_effect = _with_hidden_params(
+            proposed_effect,
+            params,
+            op_id=op_id,
+            connector_id=connector_id,
+            tenant=str(operator.tenant_id),
+        )
         if resume_parent is not None:
             stored_resume_parent = {
                 key: resume_parent[key] for key in ("op_id", "request_sent") if key in resume_parent
@@ -3958,23 +3964,35 @@ def requester_of(request: ApprovalRequest) -> ResumeRequester:
 
 
 def _with_hidden_params(
-    proposed_effect: dict[str, Any], params: dict[str, Any] | None, *, op_id: str
+    proposed_effect: dict[str, Any],
+    params: dict[str, Any] | None,
+    *,
+    op_id: str,
+    connector_id: str,
+    tenant: str,
 ) -> dict[str, Any]:
     """*proposed_effect* with the params of a call whose row keeps none, hidden.
 
     The params are only in the one-time store, so the caller's card keeps
-    a copy with each secret value hidden
-    (:func:`params_with_secret_fields_hidden`) under
-    :data:`~meho_backplane.operations._preview.HIDDEN_PARAMS_KEY`. Its
-    ``params_echo`` then names what is asked. *proposed_effect* itself when
-    no secret-named value is found: MEHO keeps no copy it cannot hide.
+    a copy under
+    :data:`~meho_backplane.operations._preview.HIDDEN_PARAMS_KEY`. The copy
+    gets both hide passes of the params echo: each secret-named value
+    (:func:`params_with_secret_fields_hidden`), then each secret-shaped
+    value under any name
+    (:func:`~meho_backplane.operations._preview._redact_echoed_params`).
+    Its ``params_echo`` then names what is asked. *proposed_effect* itself
+    for a credential write or use (every value of such a call stays in the
+    one-time store), and when no secret-named value is found.
     """
-    from meho_backplane.operations._preview import HIDDEN_PARAMS_KEY
+    from meho_backplane.operations._preview import HIDDEN_PARAMS_KEY, _redact_echoed_params
 
+    if classify_op(op_id) in SECRET_REQUEST_OP_CLASSES:
+        return proposed_effect
     hidden = params_with_secret_fields_hidden(params, op_id=op_id)
     if hidden is None:
         return proposed_effect
-    return {**proposed_effect, HIDDEN_PARAMS_KEY: hidden}
+    shown = _redact_echoed_params(hidden, connector_id=connector_id, tenant=tenant, op_id=op_id)
+    return {**proposed_effect, HIDDEN_PARAMS_KEY: shown}
 
 
 def _with_caller_kind(

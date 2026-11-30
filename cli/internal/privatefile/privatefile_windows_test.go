@@ -139,3 +139,34 @@ func TestWriteGivesOnlyTheCurrentUserRightsOnWindows(t *testing.T) {
 		t.Fatalf("file holds %q, want %q", got, "secret 2")
 	}
 }
+
+func TestOwnerOnlyDescriptorHoldsNoPointers(t *testing.T) {
+	sd, err := ownerOnlyDescriptor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	control, _, err := sd.Control()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if control&windows.SE_SELF_RELATIVE == 0 {
+		t.Fatal("the descriptor is absolute, so it points to memory outside itself")
+	}
+	if control&windows.SE_DACL_PROTECTED == 0 {
+		t.Error("the access list is not protected")
+	}
+	if !sd.IsValid() {
+		t.Error("the descriptor is not valid")
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !owner.Equals(user.User.Sid) {
+		t.Errorf("owner is %s, want the current user %s", owner, user.User.Sid)
+	}
+}

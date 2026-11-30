@@ -73,6 +73,8 @@ func createOwnerOnlyFile(root *os.Root, name string) (*os.File, error) {
 }
 
 // ownerOnlyDescriptor builds the security descriptor for a private file.
+// It returns a self-relative descriptor: one block of memory that holds
+// the owner and the access list itself, with no pointer to other memory.
 func ownerOnlyDescriptor() (*windows.SECURITY_DESCRIPTOR, error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
@@ -105,5 +107,13 @@ func ownerOnlyDescriptor() (*windows.SECURITY_DESCRIPTOR, error) {
 	if err := sd.SetControl(windows.SE_DACL_PROTECTED, windows.SE_DACL_PROTECTED); err != nil {
 		return nil, err
 	}
-	return sd, nil
+	// The absolute descriptor points into user and dacl, so both stay
+	// alive until the copy into one block is made.
+	selfRelative, err := sd.ToSelfRelative()
+	runtime.KeepAlive(user)
+	runtime.KeepAlive(dacl)
+	if err != nil {
+		return nil, fmt.Errorf("copy the security descriptor: %w", err)
+	}
+	return selfRelative, nil
 }

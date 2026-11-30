@@ -20,9 +20,21 @@
 # two answers do not depend on each other: each site has its own switch,
 # smoke check and queue.
 #
+# A merge-queue run can use a site too, with its own switch per site
+# (MEHO_CI_QUEUE_SECOND_SITE, MEHO_CI_QUEUE_THIRD_SITE), and by the same
+# rules. It sends at most QUEUE_SITE_SHARDS shards to each site, in the
+# order of `queue_order` below. With 1, the second site runs shard 6
+# alone: then the script writes `second_site_one=on` after
+# `second_site=on`. The third site runs shard 4, its usual first shard.
+#
 # Inputs (environment):
 #   MEHO_CI_SECOND_SITE  the repository variable; only `on` switches it on
 #   MEHO_CI_THIRD_SITE   the same for the third site
+#   MEHO_CI_QUEUE_SECOND_SITE, MEHO_CI_QUEUE_THIRD_SITE
+#                        the switches of the sites for merge-queue runs;
+#                        only `on` switches one on
+#   QUEUE_SITE_SHARDS    how many unit shards a merge-queue run may send to
+#                        each site: a whole number from 1
 #   EVENT_NAME           github.event_name
 #   HEAD_REPO            github.event.pull_request.head.repo.full_name
 #   ACTOR                github.actor
@@ -51,7 +63,8 @@
 # than max_waiting jobs wait, this run stays on today's pool for that site.
 # GitHub does not hand out waiting jobs in the order they came in, so a long
 # queue can mean a much longer wait than its length suggests. Of ci.yml it
-# reads only the open pull request runs (no other ci.yml run uses a site).
+# reads only the open pull request runs, and also the open merge-queue runs
+# when a switch for merge-queue runs is on (no other ci.yml run uses a site).
 # When both sites are still in the running, one job list gives the count of
 # both, so each open run is read once.
 #
@@ -69,7 +82,9 @@
 # that is a doubt. So one pick makes at most
 # 2 + run_pages(ci.yml) + 1 + max_open_runs reads for the second site: 13
 # with the values below. The third site adds its smoke pass, the jobs of that
-# pass and its smoke runs: 16 in all when both sites are on.
+# pass and its smoke runs: 16 in all when both sites are on. A switch for
+# merge-queue runs that is on adds one page of the merge-queue runs of
+# ci.yml: 17 in all.
 set -uo pipefail
 
 # More waiting jobs at a site than this keep the run on today's pool.
@@ -93,6 +108,12 @@ run_pages=2
 {
   sites=(site2 site3)
   site2_switch="MEHO_CI_SECOND_SITE"
+  site2_queue_switch="MEHO_CI_QUEUE_SECOND_SITE"
+  # The shards of the site in the order a merge-queue run sends them: the
+  # first shards, then the extra shard. `one` is the output for one shard
+  # only, when the site has more than one first shard.
+  site2_queue_order="6 5 3"
+  site2_one="second_site_one"
   site2_output="second_site"
   site2_title="Unit shards 5-6"
   site2_shards="shards 5-6 use"
@@ -103,6 +124,9 @@ run_pages=2
   site2_smoke_workflow="second-site-smoke.yml"
   site2_smoke_job="Smoke check of the second runner site"
   site3_switch="MEHO_CI_THIRD_SITE"
+  site3_queue_switch="MEHO_CI_QUEUE_THIRD_SITE"
+  site3_queue_order="4 2"
+  site3_one=""
   site3_output="third_site"
   site3_title="Unit shard 4"
   site3_shards="shard 4 uses"
@@ -126,15 +150,41 @@ answer() {
   printf -v "${1}_answer" '%s' "${2}"
   printf -v "${1}_reason" '%s' "${3}"
   printf -v "${1}_more_answer" '%s' "${4:-}"
+  printf -v "${1}_one_answer" '%s' ""
+}
+
+# Cuts the answer `on` of site $1 down to QUEUE_SITE_SHARDS shards, for a
+# merge-queue run (check_site has checked the number). The shards go in the
+# order of `queue_order`. Fewer shards than its first shards means one shard
+# (the only smaller step there is): then its output `one` says `on`.
+queue_cut() {
+  local site="$1" first count shards=""
+  local -a order
+  read -ra order <<<"$(value "${site}" queue_order)"
+  first="$(value "${site}" first)"
+  count="${first}"
+  [[ "$(value "${site}" more_answer)" != "on" ]] || count=$(( first + 1 ))
+  if (( QUEUE_SITE_SHARDS < first )); then
+    printf -v "${site}_more_answer" '%s' ""
+    printf -v "${site}_one_answer" '%s' "on"
+    count=1
+  elif (( QUEUE_SITE_SHARDS < count )); then
+    printf -v "${site}_more_answer" '%s' ""
+    count="${first}"
+  fi
+  shards="${order[*]:0:count}"
+  printf -v "${site}_reason" '%s' "merge queue: shard(s) ${shards// /, } of this run use the $(value "${site}" name) runner site, at most ${QUEUE_SITE_SHARDS} per site: $(value "${site}" why)"
 }
 
 # Prints why a run may not use any site, or nothing when it may. $1 is the
 # name of the site, for the text.
 shared_rule() {
   local name="$1"
-  if [[ "${EVENT_NAME:-}" != "pull_request" ]]; then
-    echo "only a pull request run may use the ${name} site (this is ${EVENT_NAME:-an unknown event})"
-  elif [[ -z "${HEAD_REPO:-}" || "${HEAD_REPO}" != "${GITHUB_REPOSITORY:-}" ]]; then
+  if [[ "${EVENT_NAME:-}" != "pull_request" && "${EVENT_NAME:-}" != "merge_group" ]]; then
+    echo "only a pull request run or a merge-queue run may use the ${name} site (this is ${EVENT_NAME:-an unknown event})"
+  # A merge-queue run is always a run of this repository.
+  elif [[ "${EVENT_NAME}" == "pull_request" \
+    && ( -z "${HEAD_REPO:-}" || "${HEAD_REPO}" != "${GITHUB_REPOSITORY:-}" ) ]]; then
     echo "a pull request from a fork never uses the ${name} site"
   # The coverage job joins the coverage files of all shards and works in the
   # checked-out code, so with this label every shard stays on today's pool.
@@ -158,10 +208,22 @@ shared_rule() {
 check_site() {
   local site="$1" name switch rule workflow runs newest run_id run_attempt age jobs
   name="$(value "${site}" name)"
-  switch="$(value "${site}" switch)"
-  if [[ "${!switch:-}" != "on" ]]; then
-    answer "${site}" "" "today's pool: the ${name} runner site is not switched on"
-    return 1
+  if [[ "${EVENT_NAME:-}" == "merge_group" ]]; then
+    switch="$(value "${site}" queue_switch)"
+    if [[ "${!switch:-}" != "on" ]]; then
+      answer "${site}" "" "today's pool: the ${name} runner site is not switched on for merge-queue runs"
+      return 1
+    fi
+    if [[ ! "${QUEUE_SITE_SHARDS:-}" =~ ^[1-9][0-9]{0,2}$ ]]; then
+      answer "${site}" "" "today's pool: the number of unit shards a merge-queue run may send to a site is not a whole number from 1 ('${QUEUE_SITE_SHARDS:-}')"
+      return 1
+    fi
+  else
+    switch="$(value "${site}" switch)"
+    if [[ "${!switch:-}" != "on" ]]; then
+      answer "${site}" "" "today's pool: the ${name} runner site is not switched on"
+      return 1
+    fi
   fi
   rule="$(shared_rule "${name}")"
   if [[ -n "${rule}" ]]; then
@@ -317,6 +379,15 @@ site_waiting() {
     "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?per_page=100&event=pull_request&created=%3E%3D${since}" \
     "${run_pages}" workflow_runs)" || return $?
   ci_runs="$(open_runs "${runs}" pull_request)" || return 1
+  # Merge-queue runs use the sites too while a switch for them is on. There
+  # are only a few of them, so one page is enough; a full page is a doubt.
+  if [[ "${MEHO_CI_QUEUE_SECOND_SITE:-}" == "on" || "${MEHO_CI_QUEUE_THIRD_SITE:-}" == "on" ]]; then
+    runs="$(read_pages \
+      "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?per_page=100&event=merge_group&created=%3E%3D${since}" \
+      1 workflow_runs)" || return $?
+    runs="$(open_runs "${runs}" merge_group)" || return 1
+    ci_runs="$(jq -ec -s 'add' <<<"${ci_runs}"$'\n'"${runs}" 2>/dev/null)" || return 1
+  fi
   for site in "${counting[@]}"; do
     workflow="$(value "${site}" smoke_workflow)"
     code=0
@@ -442,6 +513,7 @@ counting=()
 for site in "${sites[@]}"; do
   printf -v "${site}_answer" '%s' ""
   printf -v "${site}_more_answer" '%s' ""
+  printf -v "${site}_one_answer" '%s' ""
   if check_site "${site}"; then
     counting+=("${site}")
   fi
@@ -477,16 +549,21 @@ if (( ${#counting[@]} > 0 )); then
       answer "${site}" "" "today's pool: could not count the jobs that wait for the ${name} runner site${why}"
       continue
     fi
+    kinds="pull request runs of ci.yml and smoke runs"
+    if [[ "${MEHO_CI_QUEUE_SECOND_SITE:-}" == "on" || "${MEHO_CI_QUEUE_THIRD_SITE:-}" == "on" ]]; then
+      kinds="pull request and merge-queue runs of ci.yml, and smoke runs"
+    fi
     if (( r < listed )); then
-      seen="${open} runs that can use the site are open (pull request runs of ci.yml and smoke runs); the count stopped early: read ${r} of ${open} open runs"
+      seen="${open} runs that can use the site are open (${kinds}); the count stopped early: read ${r} of ${open} open runs"
     else
-      seen="${open} runs that can use the site are open (pull request runs of ci.yml and smoke runs), the jobs of the newest ${r} were read"
+      seen="${open} runs that can use the site are open (${kinds}), the jobs of the newest ${r} were read"
     fi
     if (( w > max_waiting )); then
       answer "${site}" "" "today's pool: at least ${w} jobs already wait for a runner of the ${name} site (limit ${max_waiting}); ${seen}"
       continue
     fi
     age="$(value "${site}" age)"
+    printf -v "${site}_why" '%s' "a smoke check passed there ${age} s ago, and ${w} jobs wait there; ${seen}"
     first="$(value "${site}" first)"
     more="$(value "${site}" more)"
     # The first shards of the site wait in front of its extra shard.
@@ -494,6 +571,9 @@ if (( ${#counting[@]} > 0 )); then
       answer "${site}" "on" "$(value "${site}" shards) the ${name} runner site: a smoke check passed there ${age} s ago, and ${w} jobs wait there; ${seen}. ${more^} goes there too: ${w} waiting jobs and the first ${first} shard(s) leave room for it (limit ${max_waiting})" "on"
     else
       answer "${site}" "on" "$(value "${site}" shards) the ${name} runner site: a smoke check passed there ${age} s ago, and ${w} jobs wait there; ${seen}. ${more^} stays where it runs today: ${w} waiting jobs and the first ${first} shard(s) leave no room for it (limit ${max_waiting})"
+    fi
+    if [[ "${EVENT_NAME}" == "merge_group" ]]; then
+      queue_cut "${site}"
     fi
   done
 fi
@@ -503,6 +583,9 @@ for site in "${sites[@]}"; do
   # output never holds `_more=on` without `on` for the site.
   echo "$(value "${site}" output)=$(value "${site}" answer)" >> "${GITHUB_OUTPUT}"
   echo "$(value "${site}" output)_more=$(value "${site}" more_answer)" >> "${GITHUB_OUTPUT}"
+  if [[ -n "$(value "${site}" one)" ]]; then
+    echo "$(value "${site}" one)=$(value "${site}" one_answer)" >> "${GITHUB_OUTPUT}"
+  fi
   echo "::notice title=$(value "${site}" title)::$(value "${site}" reason)"
 done
 exit 0

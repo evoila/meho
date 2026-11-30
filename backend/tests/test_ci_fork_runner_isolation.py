@@ -379,6 +379,13 @@ _HOSTED_ON_MERGE_GROUP_ALLOWED: dict[tuple[str, str], str] = {
         "private-names-check.yml",
         "check",
     ): "a few seconds of git diff and one script; it has no heavy work and uses no own pool",
+    (
+        "ci.yml",
+        "second-site-watchdog",
+    ): (
+        "not a required check, so the queue never waits for it; it only reads the jobs "
+        "of the run with gh and jq, and must not need a runner site"
+    ),
     ("chart.yml", "helm-test"): (
         "kind installs need more CPU than the own heavy-queue pool has today; "
         "back to an own pool when the second runner pool exists (#6026)"
@@ -410,13 +417,25 @@ _MERGE_QUEUE_OWN_ROUTE = re.compile(
 )
 
 
+# The route of a unit shard job on a runner site: the first attempt goes to
+# the site (not GitHub-hosted, and not the heavy pool of pull requests), a
+# re-run of a merge-queue run to the merge-queue pool, any other re-run to
+# the heavy pool.
+_SITE_ROUTE = re.compile(
+    r"\$\{\{ github\.run_attempt == '1' && 'meho-runners-ci-heavy-site[0-9]+' \|\| "
+    r"github\.event_name == 'merge_group' && '(?P<pool>[^']+)' \|\| "
+    r"'meho-runners-ci-heavy' \}\}"
+)
+
+
 def _merge_group_label(runs_on: str) -> str:
     """The runner label a job gets when the event is merge_group.
 
     Only the routes listed here are read. Any other expression is returned
-    as it is, so the caller reports it instead of guessing.
+    as it is, so the caller reports it instead of guessing. For a runner
+    site job it is the label of a re-run.
     """
-    for route in (_MERGE_QUEUE_ROUTE, _MERGE_QUEUE_OWN_ROUTE, _FORK_ROUTE):
+    for route in (_MERGE_QUEUE_ROUTE, _MERGE_QUEUE_OWN_ROUTE, _FORK_ROUTE, _SITE_ROUTE):
         match = route.fullmatch(runs_on)
         if match is not None:
             return match.group("pool")
@@ -499,6 +518,25 @@ def test_no_merge_group_job_uses_the_shared_heavy_pool() -> None:
         "requests use. A merge-queue run then waits behind pull request runs. "
         "Use the merge-queue route with 'meho-runners-ci-heavy-queue': " + "; ".join(bad)
     )
+
+
+def test_a_site_job_re_run_in_the_merge_queue_must_use_the_merge_queue_pool() -> None:
+    site = "github.run_attempt == '1' && 'meho-runners-ci-heavy-site2'"
+    wf = {
+        "on": {"merge_group": {}, "pull_request": {}},
+        "jobs": {
+            "routed": {
+                "runs-on": "${{ " + site + " || github.event_name == 'merge_group'"
+                " && 'meho-runners-ci-heavy-queue' || 'meho-runners-ci-heavy' }}"
+            },
+            "shared": {
+                "runs-on": "${{ " + site + " || github.event_name == 'merge_group'"
+                " && 'meho-runners-ci-heavy' || 'meho-runners-ci-heavy' }}"
+            },
+        },
+    }
+    assert _merge_group_shared_heavy_jobs(Path("x.yml"), wf) == ["x.yml:shared"]
+    assert _merge_group_hosted_jobs(Path("x.yml"), wf) == []
 
 
 def test_merge_group_shared_heavy_check_flags_the_plain_label() -> None:

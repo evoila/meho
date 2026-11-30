@@ -80,13 +80,23 @@ def test_both_heavy_matrices_share_one_cap() -> None:
     assert len(caps) == 1, "the cap is one value, set in python-unit-shard"
 
 
+# A job `if:` that starts with one of these never runs on the nightly run:
+# only a pull request, or only a pull request and a merge-queue run.
+_NOT_AT_NIGHT = (
+    "github.event_name == 'pull_request' &&",
+    "(github.event_name == 'pull_request' && "
+    "github.event.pull_request.head.repo.full_name == github.repository || "
+    "github.event_name == 'merge_group') &&",
+)
+
+
 def test_every_heavy_job_that_runs_at_night_carries_the_cap() -> None:
     """A new heavy job on the nightly run must not skip the cap."""
     for name, job in _jobs().items():
         if "meho-runners-ci-heavy" not in str(job.get("runs-on", "")):
             continue
         condition = " ".join(str(job.get("if", "")).split())
-        if condition.startswith("github.event_name == 'pull_request' &&"):
+        if condition.startswith(_NOT_AT_NIGHT):
             continue  # never runs on the nightly run
         assert name in _HEAVY_MATRIX_JOBS, (
             f"{name} runs on a heavy runner on the nightly run; give it the nightly cap"

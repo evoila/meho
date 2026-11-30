@@ -146,7 +146,9 @@ def test_a_re_run_puts_every_shard_on_today_s_pool(state: tuple[str, str, str]) 
     assert placement == dict.fromkeys(range(1, 7), _HEAVY)
 
 
-@pytest.mark.parametrize("event", ["merge_group", "schedule", "push", "workflow_dispatch"])
+# A merge-queue run uses the sites by its own switches and rules, see
+# test_ci_merge_queue_runner_sites.py.
+@pytest.mark.parametrize("event", ["schedule", "push", "workflow_dispatch"])
 def test_other_events_never_use_an_extra_shard(event: str) -> None:
     context = _context(
         event=event,

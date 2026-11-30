@@ -353,6 +353,17 @@ def _job_can_run_in_the_queue(job: dict[str, Any]) -> bool:
     )
 
 
+# Queue jobs that may cancel their run, each with the reason why it does not
+# watch the whole run.
+_QUEUE_CANCEL_ALLOWED: dict[str, str] = {
+    "ci.yml:second-site-watchdog": (
+        "runs only when a runner site took unit shards of the run, on a GitHub-hosted "
+        "runner, and ends as soon as those shards have a runner; it cancels only while a "
+        "shard still waits, so the run cannot have passed"
+    ),
+}
+
+
 def test_no_merge_group_job_only_watches_the_run() -> None:
     """The sweep cancels a dropped group's runs from a hosted runner.
 
@@ -369,7 +380,10 @@ def test_no_merge_group_job_only_watches_the_run() -> None:
         if (job.get("permissions") or {}).get("actions") == "write"
         and _job_can_run_in_the_queue(job)
     ]
-    assert watchers == []
+    assert [watcher for watcher in watchers if watcher not in _QUEUE_CANCEL_ALLOWED] == []
+    for watcher in watchers:
+        job = workflows["ci.yml"]["jobs"][watcher.split(":", 1)[1]]
+        assert job["runs-on"] == "ubuntu-latest", watcher
     assert "merge-queue-watchdog" not in workflows["ci.yml"]["jobs"]
 
 

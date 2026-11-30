@@ -25,12 +25,18 @@
 # `runs-on` of python-unit-shard-second-site and python-unit-shard-third-site).
 # GitHub has no way to stop one job in a run, only the run.
 #
-# Usage: second_site_watchdog.sh [site2|site3] [on]
+# Usage: second_site_watchdog.sh [site2|site3] [on|one]
 #   The site to watch. No value means site2. Any other value is a mistake:
 #   then the watchdog cannot know the shards, and it stops the run after the
 #   limit, as when it cannot read the jobs of the other runs.
 #   `on` as the second value: the site runs its extra shard in this run too
 #   (the `changes` output second_site_more or third_site_more).
+#   `one` as the second value: the site runs one shard only, `one` below
+#   (the `changes` output second_site_one, on a merge-queue run).
+#
+# On a merge-queue run (GITHUB_EVENT_NAME, set by the runner) the switch it
+# names is the site's switch for merge-queue runs, and a stopped run takes
+# the pull request out of the queue.
 set -uo pipefail
 
 interval_seconds=60
@@ -47,20 +53,25 @@ busy_polls_left=$(( busy_minutes * 60 / interval_seconds ))
 # The values of each site. `shards`: the unit shards that run there, the
 # matrix of its job in ci.yml (the count and the job names come from it).
 # `more`: the extra shard it runs too when its queue was short.
+# `one`: the one shard it runs when a merge-queue run sends it one shard.
 # `label`: its runner label. `workflows`: the only workflows that name that
 # label. `switch`: the repository variable that switches it on.
 site2_shards=(5 6)
 site2_more=(3)
+site2_one=(6)
 site2_label="meho-runners-ci-heavy-site2"
 site2_workflows=(ci.yml second-site-smoke.yml)
 site2_switch="MEHO_CI_SECOND_SITE"
+site2_queue_switch="MEHO_CI_QUEUE_SECOND_SITE"
 site2_title="Second runner site"
 site2_name="second"
 site3_shards=(4)
 site3_more=(2)
+site3_one=(4)
 site3_label="meho-runners-ci-heavy-site3"
 site3_workflows=(ci.yml third-site-smoke.yml)
 site3_switch="MEHO_CI_THIRD_SITE"
+site3_queue_switch="MEHO_CI_QUEUE_THIRD_SITE"
 site3_title="Third runner site"
 site3_name="third"
 
@@ -70,18 +81,22 @@ case "${site}" in
   site2)
     site_shards=("${site2_shards[@]}")
     [[ "${more}" != "on" ]] || site_shards+=("${site2_more[@]}")
+    [[ "${more}" != "one" ]] || site_shards=("${site2_one[@]}")
     site_label="${site2_label}"
     site_workflows=("${site2_workflows[@]}")
     site_switch="${site2_switch}"
+    [[ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]] || site_switch="${site2_queue_switch}"
     site_title="${site2_title}"
     site_name="${site2_name}"
     ;;
   site3)
     site_shards=("${site3_shards[@]}")
     [[ "${more}" != "on" ]] || site_shards+=("${site3_more[@]}")
+    [[ "${more}" != "one" ]] || site_shards=("${site3_one[@]}")
     site_label="${site3_label}"
     site_workflows=("${site3_workflows[@]}")
     site_switch="${site3_switch}"
+    [[ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]] || site_switch="${site3_queue_switch}"
     site_title="${site3_title}"
     site_name="${site3_name}"
     ;;
@@ -98,6 +113,11 @@ case "${site}" in
     ;;
 esac
 expected=${#site_shards[@]}
+# What a person does after a stop.
+again="Re-run it: a re-run uses today's runners."
+if [[ "${GITHUB_EVENT_NAME:-}" == "merge_group" ]]; then
+  again="This takes the pull request out of the merge queue: put it in the queue again."
+fi
 shard_names="^Python unit shard ($(IFS='|'; printf '%s' "${site_shards[*]}"))/6$"
 # How long ago a run of a workflow can have been created and still hold a job
 # that a runner of the site started in the last limit minutes. GitHub lets a
@@ -310,7 +330,7 @@ while (( failed_reads < last_tries )); do
         stop_reason="${reason}"
         continue
       fi
-      echo "::error title=${site_title}::${stop_reason} Re-run it: a re-run uses today's runners. If this repeats, set the repository variable ${site_switch} to off."
+      echo "::error title=${site_title}::${stop_reason} ${again} If this repeats, set the repository variable ${site_switch} to off."
       cancel_run
     elif [[ "${found}" -eq "${expected}" && "${started}" -eq "${expected}" ]]; then
       echo "Every unit shard on the ${site_name} site has a runner now. Nothing to stop."
@@ -330,7 +350,7 @@ done
 # time limit counts only after it started. So it cancels the run anyway,
 # unless every cancel so far failed.
 if (( cancel_failures < last_tries )); then
-  echo "::error title=${site_title}::Could not read this run's jobs in full, so the watchdog cannot tell if unit shards still wait for a runner of the ${site_name} site. It stops this run, so that the run does not wait on the site. Re-run it: a re-run uses today's runners."
+  echo "::error title=${site_title}::Could not read this run's jobs in full, so the watchdog cannot tell if unit shards still wait for a runner of the ${site_name} site. It stops this run, so that the run does not wait on the site. ${again}"
   while (( cancel_failures < last_tries )); do
     cancel_run
     if (( cancel_failures < last_tries )); then

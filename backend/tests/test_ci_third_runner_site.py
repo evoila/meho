@@ -185,6 +185,7 @@ cat "$file"
         "BACKEND_PYTHON": "true",
         "SINGLE_CONNECTOR": "",
         "TEST_MAP": "false",
+        "QUEUE_SITE_SHARDS": "1",
         **overrides,
     }
     result = _run(_PICK, tmp_path, {k: v for k, v in env.items() if v is not None})
@@ -193,6 +194,7 @@ cat "$file"
     assert [line.split("=")[0] for line in lines] == [
         "second_site",
         "second_site_more",
+        "second_site_one",
         "third_site",
         "third_site_more",
     ], lines
@@ -201,7 +203,7 @@ cat "$file"
     assert notices[0].startswith("::notice title=Unit shards 5-6::")
     assert notices[1].startswith("::notice title=Unit shard 4::")
     found = calls.read_text().splitlines() if calls.exists() else []
-    return lines[0].split("=", 1)[1], lines[2].split("=", 1)[1], notices, found
+    return lines[0].split("=", 1)[1], lines[3].split("=", 1)[1], notices, found
 
 
 def _open_runs(*run_ids: int | str | None, event: str = "pull_request") -> str:
@@ -270,7 +272,10 @@ def test_third_switch_off_keeps_shard_4_and_the_second_site_as_today(
 @pytest.mark.parametrize(
     ("overrides", "reason"),
     [
-        ({"EVENT_NAME": "push"}, "only a pull request run may use the third site"),
+        (
+            {"EVENT_NAME": "push"},
+            "only a pull request run or a merge-queue run may use the third site",
+        ),
         ({"HEAD_REPO": "stranger/fork"}, "a pull request from a fork never uses the third site"),
         ({"COVERAGE_LABEL": "true"}, "ci-coverage-validate"),
         ({"ACTOR": "dependabot[bot]"}, "Dependabot"),
@@ -702,20 +707,31 @@ def test_a_re_run_puts_shard_4_on_today_s_pool() -> None:
 # --- The job shape ----------------------------------------------------------------
 
 
-def test_job_runs_only_for_a_pull_request_from_this_repository() -> None:
+def test_job_runs_only_for_a_pull_request_from_this_repository_or_the_queue() -> None:
     job = _ci_jobs()[_JOB]
     assert " ".join(job["if"].split()) == (
-        "github.event_name == 'pull_request' && "
-        "github.event.pull_request.head.repo.full_name == github.repository && "
+        "(github.event_name == 'pull_request' && "
+        "github.event.pull_request.head.repo.full_name == github.repository || "
+        "github.event_name == 'merge_group') && "
         "needs.changes.outputs.third_site == 'on'"
     )
     assert job["needs"] == "changes"
     assert job["name"] == "Python unit shard ${{ matrix.shard }}/6"
 
 
-@pytest.mark.parametrize(("attempt", "label"), [("1", _SITE3), ("2", _HEAVY), ("3", _HEAVY)])
-def test_job_uses_the_site_only_on_the_first_attempt(attempt: str, label: str) -> None:
-    assert _expression(_ci_jobs()[_JOB]["runs-on"], {"github.run_attempt": attempt}) == label
+@pytest.mark.parametrize(
+    ("event", "attempt", "label"),
+    [
+        ("pull_request", "1", _SITE3),
+        ("pull_request", "2", _HEAVY),
+        ("pull_request", "3", _HEAVY),
+        ("merge_group", "1", _SITE3),
+        ("merge_group", "2", "meho-runners-ci-heavy-queue"),
+    ],
+)
+def test_job_uses_the_site_only_on_the_first_attempt(event: str, attempt: str, label: str) -> None:
+    context = {"github.run_attempt": attempt, "github.event_name": event}
+    assert _expression(_ci_jobs()[_JOB]["runs-on"], context) == label
 
 
 def test_job_has_the_safety_shape_of_the_second_site_job() -> None:

@@ -75,6 +75,7 @@ def _context(
         "third_site": "",
         "second_site_more": "",
         "third_site_more": "",
+        "second_site_one": "",
         "pr_hosted": "",
         **outputs,
     }

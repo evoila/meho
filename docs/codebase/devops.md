@@ -2054,7 +2054,12 @@ these workflows:
     1,040 runner-minutes a day), and once it cancelled a run whose other
     jobs had passed, so the pull request fell out of the queue.
     `test_no_merge_group_job_only_watches_the_run` in
-    `backend/tests/test_ci_merge_queue_cleanup.py` keeps it so.
+    `backend/tests/test_ci_merge_queue_cleanup.py` keeps it so. The one
+    queue job that may cancel its run is the runner site watchdog
+    (`second-site-watchdog`). It runs only when a site took unit shards of
+    the run, on a GitHub-hosted runner, and ends as soon as those shards have
+    a runner. It cancels only while such a shard still waits, so the run
+    cannot have passed.
 - **Third-party actions that derive their own scan range must be told
   the `merge_group` range explicitly.** A `merge_group` trigger makes the
   workflow *run*, but an action that computes its diff from the event
@@ -2895,11 +2900,12 @@ machines. So a job there gets no secret of this repository, and a site that
 is down must not hold up CI.
 
 **Which jobs may use it.** Only the job `python-unit-shard-second-site` in
-`ci.yml` (shards 5-6 of a pull request) and the smoke check
-`second-site-smoke.yml`. Only these two name the label
+`ci.yml` (shards 5-6 of a pull request, and of a merge-queue run while its
+own switch is on, see "Merge-queue runs on the runner sites") and the smoke
+check `second-site-smoke.yml`. Only these two name the label
 `meho-runners-ci-heavy-site2`. No workflow other than the smoke check, and
 no job other than `python-unit-shard-second-site`, runs on the site. So the
-merge queue, the nightly run, coverage, integration, migrations, image
+other merge-queue jobs, the nightly run, coverage, integration, migrations, image
 build, signing and release workflows, `pr-smoke.yml`, and every job with a
 registry or release secret never run there. The smoke check runs there on
 its schedule, and when a person starts it by hand.
@@ -3147,8 +3153,9 @@ empty. A shard that a site takes does not run in `python-unit-shard` or in
 `python-unit-shard-hosted`. When both sites take theirs while the
 GitHub-hosted runners are on, no shard is left for the hosted job: it is
 skipped, and the required check expects it to be skipped. A re-run puts
-every shard back on our heavy pool, as before. The merge queue, pushes and
-the nightly run never use a site.
+every shard back on our heavy pool, as before. Pushes and the nightly run
+never use a site. A merge-queue run uses a site only with the site's own
+switch for the merge queue (next part).
 
 **Which shard runs where** (first = `python-unit-shard`, our heavy pool;
 "on + extra" = the site also takes its extra shard):
@@ -3191,6 +3198,100 @@ Shard 4 then runs where it ran before.
 
 **Tests.** `tests/test_ci_third_runner_site.py` and
 `tests/test_ci_runner_site_extra_shards.py`.
+
+### Merge-queue runs on the runner sites
+
+**What it is for.** A merge-queue run needs 6 heavy runners of our own pool,
+and the queue builds two runs at a time. So the queue alone can fill most
+of the pool, and pull requests wait. The second and the third site can take
+some unit shards of a merge-queue run too.
+
+**The switches.** Each site has its own switch for merge-queue runs, a
+repository variable that is off by default:
+
+- `MEHO_CI_QUEUE_SECOND_SITE` for the second site;
+- `MEHO_CI_QUEUE_THIRD_SITE` for the third site.
+
+Only the exact value `on` counts. With both off, a merge-queue run is as
+before: all six shards run on `meho-runners-ci-heavy-queue`. The switches
+for pull requests (`MEHO_CI_SECOND_SITE`, `MEHO_CI_THIRD_SITE`) do not count
+for the merge queue. The smoke check of a site runs only while the switch
+for pull requests is on, so a site serves the merge queue only when both of
+its switches are on.
+
+**How it decides.** The same step and script as for a pull request
+(`scripts/ci/pick_second_site.sh`), with the same rules: the site's smoke
+check passed in the last 45 minutes, at most 3 jobs wait there, the first
+attempt, all six shards run. Every doubt (a failed read, an odd answer, an
+old smoke check) keeps the shards on the merge-queue pool. A merge-queue
+run is always a run of this repository, so the fork rule does not apply.
+
+**How many shards.** At most `QUEUE_SITE_SHARDS` shards per site. The
+number is in one place: the env of the step `second-site` of the `changes`
+job in `ci.yml`. It is 1 today:
+
+- the second site runs shard 6 (the pick writes `second_site=on` and
+  `second_site_one=on`), and shard 5 stays on the merge-queue pool;
+- the third site runs shard 4.
+
+With 2, the second site runs shards 5-6 and the third site also takes shard
+2 when its queue has room for it (the rule of the extra shard). With 3, the
+second site also takes shard 3 by the same rule. Shard 1 always stays on
+the merge-queue pool. A value that is not a whole number from 1 is a doubt.
+
+**Which shard of a merge-queue run runs where** ("one shard" = only shard 6
+on the second site; "on + extra" = the site also takes its extra shard):
+
+| second site / third site | merge-queue pool | second site | third site |
+| --- | --- | --- | --- |
+| off / off | 1, 2, 3, 4, 5, 6 | - | - |
+| off / on | 1, 2, 3, 5, 6 | - | 4 |
+| off / on + extra | 1, 3, 5, 6 | - | 2, 4 |
+| one shard / off | 1, 2, 3, 4, 5 | 6 | - |
+| one shard / on | 1, 2, 3, 5 | 6 | 4 |
+| one shard / on + extra | 1, 3, 5 | 6 | 2, 4 |
+| on / off | 1, 2, 3, 4 | 5, 6 | - |
+| on / on | 1, 2, 3 | 5, 6 | 4 |
+| on / on + extra | 1, 3 | 5, 6 | 2, 4 |
+| on + extra / off | 1, 2, 4 | 3, 5, 6 | - |
+| on + extra / on | 1, 2 | 3, 5, 6 | 4 |
+| on + extra / on + extra | 1 | 3, 5, 6 | 2, 4 |
+
+With `QUEUE_SITE_SHARDS` at 1, only the rows with "off", "one shard" for
+the second site and "on" for the third site happen.
+`tests/test_ci_merge_queue_runner_sites.py` checks this table against the
+jobs in `ci.yml`. A re-run of a merge-queue run puts every shard on the
+merge-queue pool.
+
+**The queue counts for both.** While a switch for the merge queue is on,
+the pick also reads one page of the open merge-queue runs of `ci.yml` (one
+more read, 17 at most). Their jobs that wait for a site count for the pick
+of a pull request too, and the other way round.
+
+**The jobs.** The two site jobs and the watchdog run on a merge-queue run
+when `changes` picked their site. Nothing else changes: no secret, no new
+trigger and no new permission, and the check that the runner is on the
+right site stays as it is. The watchdog runs on a GitHub-hosted runner, as
+for a pull request: it needs `gh` and `jq`, and it is not a required check,
+so the queue never waits for it. With one shard it gets `one` as its
+second value and watches only shard 6 (`site2_one`). When the shard gets
+no runner in time, it stops the run with an error line that names the site
+and the switch for the merge queue. Stopping a merge-queue run takes the
+pull request out of the queue, so a site fault costs more here than on a
+pull request.
+
+The required check `Python (ruff + mypy + pytest)` keeps its rules: with
+`on` for a site, the site job must succeed; without it, the site job must
+be skipped. Any other result fails the check.
+
+**Switch on.** Only after the site has had a clean day with pull request
+shards. Set `MEHO_CI_QUEUE_SECOND_SITE` (or `MEHO_CI_QUEUE_THIRD_SITE`) to
+`on`, one site at a time.
+
+**Switch off.** Set the variable to any other value, or delete it. The next
+merge-queue run puts every shard on the merge-queue pool.
+
+**Tests.** `tests/test_ci_merge_queue_runner_sites.py`.
 
 ### GitHub-hosted unit shards
 

@@ -216,6 +216,7 @@ def _outputs(
         "needs.changes.outputs.third_site": "",
         "needs.changes.outputs.second_site_more": "",
         "needs.changes.outputs.third_site_more": "",
+        "needs.changes.outputs.second_site_one": "",
         "needs.changes.outputs.single_connector": single_connector,
         "needs.changes.outputs.test_map": test_map,
     }
@@ -230,13 +231,15 @@ def _shard_matrix(**outputs: str) -> list[int]:
 
 
 def _site_matrix(job: str, more: str = "") -> list[int]:
-    """The shards of a site job, without or with (``more="on"``) its extra shard."""
+    """The shards of a site job: its first shards, with (``more="on"``) its
+    extra shard, or (``more="one"``) one shard of a merge-queue run."""
     text = str(_ci_jobs()[job]["strategy"]["matrix"]["shard"])
     inner = re.fullmatch(r"\$\{\{ fromJSON\((?P<body>.*)\) \}\}", text)
     assert inner is not None, text
     context = {
-        "needs.changes.outputs.second_site_more": more,
-        "needs.changes.outputs.third_site_more": more,
+        "needs.changes.outputs.second_site_more": "on" if more == "on" else "",
+        "needs.changes.outputs.third_site_more": "on" if more == "on" else "",
+        "needs.changes.outputs.second_site_one": "on" if more == "one" else "",
     }
     return cast("list[int]", json.loads(_expression("${{ " + inner.group("body") + " }}", context)))
 
@@ -245,6 +248,7 @@ def test_matrix_split_when_the_site_is_on() -> None:
     assert _shard_matrix(second_site="on") == [1, 2, 3, 4]
     assert _site_matrix(_NEW_JOB) == [5, 6]
     assert _site_matrix(_NEW_JOB, more="on") == [3, 5, 6]
+    assert _site_matrix(_NEW_JOB, more="one") == [6]
 
 
 def test_matrix_keeps_six_shards_when_the_site_is_off() -> None:
@@ -267,18 +271,31 @@ def test_the_normal_shard_job_keeps_its_runner_line() -> None:
     )
 
 
-@pytest.mark.parametrize(("attempt", "label"), [("1", _SITE_LABEL), ("2", _HEAVY), ("3", _HEAVY)])
-def test_new_job_uses_the_site_only_on_the_first_attempt(attempt: str, label: str) -> None:
+@pytest.mark.parametrize(
+    ("event", "attempt", "label"),
+    [
+        ("pull_request", "1", _SITE_LABEL),
+        ("pull_request", "2", _HEAVY),
+        ("pull_request", "3", _HEAVY),
+        ("merge_group", "1", _SITE_LABEL),
+        ("merge_group", "2", "meho-runners-ci-heavy-queue"),
+    ],
+)
+def test_new_job_uses_the_site_only_on_the_first_attempt(
+    event: str, attempt: str, label: str
+) -> None:
     runs_on = _ci_jobs()[_NEW_JOB]["runs-on"]
-    assert _expression(runs_on, {"github.run_attempt": attempt}) == label
+    context = {"github.run_attempt": attempt, "github.event_name": event}
+    assert _expression(runs_on, context) == label
 
 
-def test_new_job_runs_only_for_a_pull_request_from_this_repository() -> None:
+def test_new_job_runs_only_for_a_pull_request_from_this_repository_or_the_queue() -> None:
     job = _ci_jobs()[_NEW_JOB]
     condition = " ".join(job["if"].split())
     assert condition == (
-        "github.event_name == 'pull_request' && "
-        "github.event.pull_request.head.repo.full_name == github.repository && "
+        "(github.event_name == 'pull_request' && "
+        "github.event.pull_request.head.repo.full_name == github.repository || "
+        "github.event_name == 'merge_group') && "
         "needs.changes.outputs.second_site == 'on'"
     )
     assert job["needs"] == "changes"
@@ -1033,11 +1050,13 @@ def _pick(
     result = _run(_PICK, tmp_path, {k: v for k, v in env.items() if v is not None})
     assert result.returncode == 0, result.stderr
     # One answer and one notice per site: the second site first, then the third.
-    # Each site's extra shard comes right after the answer of the site.
+    # Each site's extra shard comes right after the answer of the site, and
+    # the answer for one shard of the second site after that.
     lines = output.read_text().splitlines()
     assert [line.split("=")[0] for line in lines] == [
         "second_site",
         "second_site_more",
+        "second_site_one",
         "third_site",
         "third_site_more",
     ], lines
@@ -1138,12 +1157,14 @@ def test_pick_variable_off(tmp_path: Path, switch: str | None) -> None:
 
 
 @pytest.mark.parametrize(
-    "event", ["merge_group", "schedule", "push", "workflow_dispatch", "pull_request_target", ""]
+    "event", ["schedule", "push", "workflow_dispatch", "pull_request_target", ""]
 )
-def test_pick_only_a_pull_request(tmp_path: Path, event: str) -> None:
-    value, result = _pick(tmp_path, runs=[_smoke_run(60)], EVENT_NAME=event)
+def test_pick_only_a_pull_request_or_the_merge_queue(tmp_path: Path, event: str) -> None:
+    value, result = _pick(
+        tmp_path, runs=[_smoke_run(60)], EVENT_NAME=event, MEHO_CI_QUEUE_SECOND_SITE="on"
+    )
     assert value == ""
-    assert "today's pool: only a pull request run" in result.stdout
+    assert "today's pool: only a pull request run or a merge-queue run" in result.stdout
     assert _gh_calls(tmp_path) == []
 
 
@@ -1748,6 +1769,7 @@ def _watch(
     run_parts: dict[str, list[str]] | None = None,
     site: str | None = None,
     more: str | None = None,
+    event: str | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run the watchdog.
 
@@ -1758,7 +1780,7 @@ def _watch(
     run list of a workflow file per ``created`` part, in the order they are
     read, before ``runs``. All default to an empty list. ``FAIL`` makes
     ``gh`` fail. ``site`` is the value given to the script, if any, and
-    ``more`` the second value.
+    ``more`` the second value. ``event`` is GITHUB_EVENT_NAME, if any.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -1815,7 +1837,12 @@ cat "$file"
     result = _run(
         _WATCHDOG,
         tmp_path,
-        {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1", "GH_TOKEN": "x"},
+        {
+            "GITHUB_RUN_ID": "42",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GH_TOKEN": "x",
+            **({"GITHUB_EVENT_NAME": event} if event is not None else {}),
+        },
         *([site] if site is not None else []),
         *([more] if more is not None else []),
     )
@@ -1867,6 +1894,8 @@ def _watchdog_shard_names(site: str = "site2", more: str = "") -> str:
     if more == "on":
         lines.append(f"site_more={_script_value(f'{site}_more')}")
         lines.append('site_shards+=("${site_more[@]}")')
+    if more == "one":
+        lines.append(f"site_shards={_script_value(f'{site}_one')}")
     lines.append(f"shard_names={_script_value('shard_names')}")
     result = subprocess.run(
         ["bash", "-c", "\n".join([*lines, 'printf %s "${shard_names}"'])],
@@ -1877,7 +1906,9 @@ def _watchdog_shard_names(site: str = "site2", more: str = "") -> str:
     return result.stdout
 
 
-@pytest.mark.parametrize("more", ["", "on"], ids=["first-shards", "with-extra-shard"])
+@pytest.mark.parametrize(
+    "more", ["", "on", "one"], ids=["first-shards", "with-extra-shard", "one-shard"]
+)
 def test_watchdog_reads_the_shard_names_of_the_new_job(more: str) -> None:
     shards = _site_matrix(_NEW_JOB, more)
     pattern = _watchdog_shard_names(more=more)
@@ -1891,6 +1922,7 @@ def test_watchdog_watches_the_shards_of_the_new_job() -> None:
     assert _script_value("site2_shards") == f"({' '.join(str(shard) for shard in shards)})"
     extra = sorted(set(_site_matrix(_NEW_JOB, "on")) - set(shards))
     assert _script_value("site2_more") == f"({' '.join(str(shard) for shard in extra)})"
+    assert _script_value("site2_one") == f"({' '.join(map(str, _site_matrix(_NEW_JOB, 'one')))})"
     assert _script_value("expected") == "${#site_shards[@]}"
 
 
@@ -2293,7 +2325,9 @@ def test_a_re_run_of_ci_never_uses_the_site() -> None:
     """Why the watchdog reads ci.yml runs of the last 3 hours only."""
     runs_on = _ci_jobs()[_NEW_JOB]["runs-on"]
     assert runs_on == (
-        f"${{{{ github.run_attempt == '1' && '{_SITE_LABEL}' || 'meho-runners-ci-heavy' }}}}"
+        f"${{{{ github.run_attempt == '1' && '{_SITE_LABEL}' || "
+        "github.event_name == 'merge_group' && 'meho-runners-ci-heavy-queue' || "
+        "'meho-runners-ci-heavy' }}"
     )
 
 
@@ -2359,8 +2393,9 @@ def test_watchdog_job_runs_only_when_the_site_was_picked() -> None:
     job = _ci_jobs()["second-site-watchdog"]
     condition = " ".join(job["if"].split())
     assert condition == (
-        "github.event_name == 'pull_request' && "
-        "github.event.pull_request.head.repo.full_name == github.repository && "
+        "(github.event_name == 'pull_request' && "
+        "github.event.pull_request.head.repo.full_name == github.repository || "
+        "github.event_name == 'merge_group') && "
         "(needs.changes.outputs.second_site == 'on' || "
         "needs.changes.outputs.third_site == 'on') && "
         "github.run_attempt == '1'"
@@ -2370,17 +2405,21 @@ def test_watchdog_job_runs_only_when_the_site_was_picked() -> None:
     step = job["steps"][-1]
     assert step["run"] == 'bash scripts/ci/second_site_watchdog.sh "${SITE}" "${MORE}"'
     assert step["env"]["SITE"] == "${{ matrix.site }}"
-    for site, second_more, third_more, expected in [
-        ("site2", "on", "", "on"),
-        ("site2", "", "on", ""),
-        ("site3", "", "on", "on"),
-        ("site3", "on", "", ""),
-        ("site2", "", "", ""),
+    for site, second_more, third_more, one, expected in [
+        ("site2", "on", "", "", "on"),
+        ("site2", "", "on", "", ""),
+        ("site3", "", "on", "", "on"),
+        ("site3", "on", "", "", ""),
+        ("site2", "", "", "", ""),
+        ("site2", "", "", "on", "one"),
+        ("site3", "", "", "on", ""),
+        ("site3", "", "on", "on", "on"),
     ]:
         context = {
             "matrix.site": site,
             "needs.changes.outputs.second_site_more": second_more,
             "needs.changes.outputs.third_site_more": third_more,
+            "needs.changes.outputs.second_site_one": one,
         }
         assert _expression(step["env"]["MORE"], context) == expected
 

@@ -158,6 +158,13 @@ class Shape:
     others: frozenset[str] = frozenset()
 
     @property
+    def from_the_start(self) -> frozenset[str]:
+        """The places that hide this shape together with all text before it."""
+        if self.pattern != "pem_private_key_tail":
+            return frozenset()
+        return self.caught - _REFUSING
+
+    @property
     def caught(self) -> frozenset[str]:
         places = {"card", "stored"} if self.hidden else set()
         return frozenset(places | ({"free_text"} if self.refused else set()) | self.others)
@@ -297,6 +304,16 @@ SHAPES = (
         pattern="url_secret",
     ),
     # Hidden only: each needs a label or a key name to be a secret.
+    # The rest of a key whose BEGIN line is before the text: hidden from
+    # the start of the text, so the words before it go too. A body of 63
+    # characters does not decode to a key, so the free-text check passes it.
+    Shape(
+        "key body and end line",
+        lambda: f"{_word(63)}\n-----END RSA {_KEY_LINE}",
+        **_HIDDEN_ONLY,
+        others=frozenset({"knowledge"}),
+        pattern="pem_private_key_tail",
+    ),
     Shape(
         "key begin line alone",
         lambda: f"-----BEGIN RSA {_KEY_LINE}",
@@ -418,7 +435,7 @@ def test_a_shape_in_a_sentence(shape: Shape, place: Place) -> None:
     sentence = _sentence(value)
     left = place.run(sentence)
     assert (value in left) is (place.name not in shape.caught)
-    if place.name not in _REFUSING:
+    if place.name not in _REFUSING and place.name not in shape.from_the_start:
         assert left.startswith("the run on Monday used ")
 
 

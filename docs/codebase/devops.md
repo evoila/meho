@@ -3069,6 +3069,54 @@ needed.
 
 **Tests.** `tests/test_ci_pr_hosted_unit_shards.py`.
 
+### Light merge-queue jobs on GitHub-hosted runners
+
+**What it does.** With the repository variable `MEHO_CI_QUEUE_LIGHT_HOSTED`
+set to `on`, these light jobs of a merge-queue run use GitHub-hosted
+`ubuntu-latest` runners instead of our small pool `meho-runners-ci`:
+
+| Workflow | Job | Why it needs nothing inside |
+| --- | --- | --- |
+| `ci.yml` | `python-lint` (Python lint + typecheck) | uv, ruff and mypy from public sources; no secret, no image. |
+| `ci.yml` | `connector-package-template` | Runs the sample connector's tests and builds its wheel with public Python packages; no secret, no image. |
+| `ci.yml` | `go-lint-test` (Go (golangci-lint + go test)) | Go and golangci-lint from public sources; no secret. |
+| `ci.yml` | `cli-api-snapshot-freshness` | Makes the API snapshot again with uv, Go and make from public sources; no secret. |
+| `chart.yml` | `validate` (Lint + template + kubeconform) | helm and kubeconform from public sources; no cluster, no secret. |
+
+Each of these jobs already runs on `ubuntu-latest` in every pull request
+run. With the switch off or not set, they use `meho-runners-ci` in the
+merge queue, as before. Pull request runs, pushes to `main` and the
+nightly run do not change in any switch state.
+
+**Not on the list.**
+
+- `redaction-compare` (Secret hiding compared with the base branch): in
+  the merge queue it pulls its Python image through the image proxy cache
+  (the secret `CI_IMAGE_PROXY`), which only our own runners reach. It
+  stays on `meho-runners-ci`.
+- `gitleaks` (secret-scan.yml) and `python-deps` (security-scan.yml): they
+  do not run in the merge queue at all, so there is nothing to move.
+
+**Required checks.** The switch changes only `runs-on`. No `if:`, secret,
+permission or `needs:` changes. The fan-in checks (`Python (ruff + mypy +
+pytest)`, the chart gate) read the result of each job as before, so a
+skipped or cancelled job still fails them.
+
+**Waits.** GitHub-hosted jobs of the organisation share one limit of 20
+jobs at the same time (see "GitHub-hosted unit shards"). The switch adds
+about five jobs per merge-queue run to that limit.
+
+**Switch on.** Set the repository variable `MEHO_CI_QUEUE_LIGHT_HOSTED` to
+`on`. GitHub compares text without looking at upper and lower case, so
+`ON` works too. Any other value means off.
+
+**Switch off (the way back).** Set it to any other value, or delete it.
+Do this when merge-queue jobs wait for GitHub-hosted runners (for example
+during a GitHub outage, or when the 20-job limit is full). The next run
+puts the jobs back on `meho-runners-ci`. No code change is needed.
+
+**Tests.** `tests/test_ci_queue_light_hosted.py`.
+
 ### Runner-CPU rule
 
 **`pytest-xdist -n` must stay below the runner container's usable

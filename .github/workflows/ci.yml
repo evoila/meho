@@ -37,7 +37,12 @@
 # keeps its name, `if:` guard and triggers, so the required checks are
 # unchanged. Merge-queue runs are the exception (#6325, #6350): there
 # `python-lint`, `go-lint-test` and `cli-api-snapshot-freshness` use the
-# internal `meho-runners-ci` pool. The
+# internal `meho-runners-ci` pool. With the repository variable
+# `MEHO_CI_QUEUE_LIGHT_HOSTED` set to `on`, these jobs and
+# `connector-package-template` (and `validate` in chart.yml) run on
+# GitHub-hosted runners in the merge queue too. See
+# `docs/codebase/devops.md`, "Light merge-queue jobs on GitHub-hosted
+# runners". The
 # four short jobs `changes`, `python-unit-lane`, `python-integration` and
 # `helm-lint-template` stay hosted, to keep the main pool free.
 #
@@ -752,7 +757,7 @@ jobs:
       (needs.changes.outputs.docs_only != 'true' &&
        needs.changes.outputs.backend_python != 'false')
     # Merge-queue runs use our own pool, so the queue never waits for GitHub-hosted runners (#6325).
-    runs-on: ${{ github.event_name == 'merge_group' && 'meho-runners-ci' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && vars.MEHO_CI_QUEUE_LIGHT_HOSTED != 'on' && 'meho-runners-ci' || 'ubuntu-latest' }}
     # Twice the ~1-2 min observed cost, per the file's per-job cap convention.
     timeout-minutes: 10
     defaults:
@@ -2438,7 +2443,7 @@ jobs:
       (github.event.pull_request.head.repo.full_name == github.repository &&
        needs.changes.outputs.docs_only != 'true')
     # Merge-queue runs use our own pool, so the queue never waits for GitHub-hosted runners (#6325).
-    runs-on: ${{ github.event_name == 'merge_group' && 'meho-runners-ci' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && vars.MEHO_CI_QUEUE_LIGHT_HOSTED != 'on' && 'meho-runners-ci' || 'ubuntu-latest' }}
     # About 3 minutes; the cap is a hang backstop.
     timeout-minutes: 20
     defaults:
@@ -4154,7 +4159,7 @@ jobs:
     # (the internal pool in merge-queue runs, #6325) and needs only the Go
     # toolchain and public egress, so a fork pull request may run it.
     # Merge-queue runs use our own pool, so the queue never waits for GitHub-hosted runners (#6325).
-    runs-on: ${{ github.event_name == 'merge_group' && 'meho-runners-ci' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && vars.MEHO_CI_QUEUE_LIGHT_HOSTED != 'on' && 'meho-runners-ci' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -4336,7 +4341,7 @@ jobs:
     # internal pool in merge-queue runs, #6325) and needs only Go, uv and
     # public egress, so a fork pull request may run it.
     # Merge-queue runs use our own pool, so the queue never waits for GitHub-hosted runners (#6325).
-    runs-on: ${{ github.event_name == 'merge_group' && 'meho-runners-ci' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && vars.MEHO_CI_QUEUE_LIGHT_HOSTED != 'on' && 'meho-runners-ci' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - name: Checkout

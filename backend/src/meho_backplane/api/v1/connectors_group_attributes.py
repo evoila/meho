@@ -47,7 +47,8 @@ __all__ = [
 
 router = APIRouter(prefix="/api/v1/connectors", tags=["connectors"])
 
-_require_operator = Depends(require_role(TenantRole.OPERATOR))
+#: The role is checked against the resolved scope, in the service.
+_require_signed_in = Depends(require_role(TenantRole.READ_ONLY))
 
 #: The text of a refused machine login.
 PERSON_ONLY_CONFIRM = (
@@ -130,7 +131,7 @@ async def confirm_group_attributes_endpoint(
     connector_id: str,
     group_key: str,
     body: ConfirmGroupAttributesBody,
-    operator: Operator = _require_operator,
+    operator: Operator = _require_signed_in,
 ) -> ConfirmGroupAttributesResponse:
     """Confirm the nine attributes of every imported operation of one group.
 

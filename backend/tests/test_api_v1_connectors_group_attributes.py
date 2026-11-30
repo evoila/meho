@@ -395,6 +395,37 @@ async def test_platform_admin_with_another_role_may_confirm_an_install_import(
 
 
 @pytest.mark.asyncio
+async def test_platform_admin_with_the_reader_role_may_confirm_an_install_import(
+    client: TestClient,
+) -> None:
+    tenant = uuid.uuid4()
+    await _seed_rows(tenant_id=None)
+    key, token = _token(tenant_id=tenant, role="read_only", platform_admin=True)
+
+    response = _post(client, key, token, _CONFIRM, {"as_suggested": True})
+
+    assert response.status_code == 200, response.text
+    assert (await _group()).attributes_confirmed_by == "op-read_only"
+    assert (await _rows())["GET:/items"].effect == "read"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("install", [True, False], ids=["install-import", "tenant-import"])
+async def test_reader_without_platform_admin_may_not_confirm(
+    client: TestClient, install: bool
+) -> None:
+    tenant = uuid.uuid4()
+    await _seed_rows(tenant_id=None if install else tenant)
+    key, token = _token(tenant_id=tenant, role="read_only")
+
+    response = _post(client, key, token, _CONFIRM, {"as_suggested": True})
+
+    assert response.status_code == 403
+    assert all(row.effect is None for row in (await _rows()).values())
+    assert (await _group()).attributes_confirmed_by is None
+
+
+@pytest.mark.asyncio
 async def test_platform_admin_who_is_not_tenant_admin_may_not_confirm_a_tenant_import(
     client: TestClient,
 ) -> None:

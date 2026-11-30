@@ -1376,7 +1376,9 @@ def test_classify_page_dry_run_then_request(monkeypatch: pytest.MonkeyPatch) -> 
 # ---------------------------------------------------------------------------
 
 
-def _read_attributes() -> tuple[str | None, str | None]:
+def _read_attributes(
+    tenant_id: uuid.UUID | None = _TENANT_A,
+) -> tuple[str | None, str | None]:
     """Return ``(effect of _OP_ID, attributes_confirmed_by of its group)``."""
 
     async def _do() -> tuple[str | None, str | None]:
@@ -1384,7 +1386,9 @@ def _read_attributes() -> tuple[str | None, str | None]:
             row = (
                 await session.execute(
                     select(EndpointDescriptor).where(
-                        EndpointDescriptor.tenant_id == _TENANT_A,
+                        EndpointDescriptor.tenant_id.is_(None)
+                        if tenant_id is None
+                        else EndpointDescriptor.tenant_id == tenant_id,
                         EndpointDescriptor.op_id == _OP_ID,
                     )
                 )
@@ -1402,6 +1406,7 @@ def _confirm_click(
     fresh: bool,
     role: TenantRole = TenantRole.TENANT_ADMIN,
     group_key: str = "resources",
+    platform_admin: bool | None = None,
 ) -> Any:
     import meho_backplane.ui.routes.connectors.review_attributes as attrs_mod
 
@@ -1413,6 +1418,7 @@ def _confirm_click(
         tenant_id=_TENANT_A,
         operator_sub=_OP_ADMIN,
         role=role,
+        platform_admin=platform_admin,
     )
     try:
         return client.post(
@@ -1490,6 +1496,72 @@ def test_confirm_with_a_group_key_outside_latin_1_asks_to_sign_in_and_stores_not
     assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
     assert "Sign in again" in response.text
     assert _read_attributes() == (None, None)
+
+
+def test_platform_admin_with_the_reader_role_confirms_an_install_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=None)
+
+    response = _confirm_click(
+        monkeypatch, fresh=True, role=TenantRole.READ_ONLY, platform_admin=True
+    )
+
+    assert response.status_code == 200, response.text
+    assert "data-attributes-confirmed" in response.text
+    assert _read_attributes(None) == ("read", _OP_ADMIN)
+
+
+def _get_review(path: str, *, role: TenantRole, platform_admin: bool | None) -> Any:
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=role,
+        platform_admin=platform_admin,
+    )
+    try:
+        return client.get(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review{path}",
+            headers={"HX-Request": "true"},
+        )
+    finally:
+        mock.stop()
+
+
+def test_platform_admin_with_the_reader_role_opens_the_install_drawer_and_confirms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=None)
+
+    drawer = _get_review("", role=TenantRole.READ_ONLY, platform_admin=True)
+    body = _get_review("/groups/resources", role=TenantRole.READ_ONLY, platform_admin=True)
+    confirmed = _confirm_click(
+        monkeypatch, fresh=True, role=TenantRole.READ_ONLY, platform_admin=True
+    )
+
+    assert drawer.status_code == 200, drawer.text
+    assert body.status_code == 200, body.text
+    assert 'data-action="confirm-attributes"' in body.text
+    assert confirmed.status_code == 200, confirmed.text
+    assert _read_attributes(None) == ("read", _OP_ADMIN)
+
+
+@pytest.mark.parametrize(
+    ("install", "platform_admin"),
+    [(True, None), (False, True)],
+    ids=["install-import-reader", "tenant-import-platform-admin-reader"],
+)
+def test_review_drawer_refuses_a_reader_outside_an_install_import_platform_admin(
+    install: bool, platform_admin: bool | None
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=None if install else _TENANT_A)
+
+    drawer = _get_review("", role=TenantRole.READ_ONLY, platform_admin=platform_admin)
+
+    assert drawer.status_code == 403
 
 
 def test_confirm_click_by_an_operator_on_a_tenant_import_stores_nothing(

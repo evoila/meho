@@ -52,7 +52,11 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
+from meho_backplane.ui.auth.middleware import (
+    UISessionContext,
+    require_ui_operator,
+    require_ui_session,
+)
 from meho_backplane.ui.reason import MAX_REASON_CHARS
 from meho_backplane.ui.routes.connectors.operator import (
     OperatorRoleProbe,
@@ -78,6 +82,8 @@ _CUSTOM_DESCRIPTION_MAX = 4096
 
 #: Module-level :class:`fastapi.Depends` closures -- ruff B008 idiom.
 _require_operator_dep = Depends(require_ui_operator)
+#: The review routes check the role once the scope of the import is known.
+_require_session_dep = Depends(require_ui_session)
 _role_probe_dep = Depends(resolve_role_probe)
 _require_admin_dep = Depends(resolve_operator_or_403)
 
@@ -85,7 +91,7 @@ _require_admin_dep = Depends(resolve_operator_or_403)
 async def _drawer_handler(
     request: Request,
     connector_id: str,
-    session_ctx: UISessionContext = _require_operator_dep,
+    session_ctx: UISessionContext = _require_session_dep,
     role_probe: OperatorRoleProbe = _role_probe_dep,
 ) -> HTMLResponse:
     """``GET .../{connector_id}/review`` -- the drawer shell (lazy accordion)."""
@@ -103,7 +109,7 @@ async def _group_body_handler(
     request: Request,
     connector_id: str,
     group_key: str,
-    session_ctx: UISessionContext = _require_operator_dep,
+    session_ctx: UISessionContext = _require_session_dep,
     role_probe: OperatorRoleProbe = _role_probe_dep,
 ) -> HTMLResponse:
     """``GET .../{connector_id}/review/groups/{group_key}`` -- one group's ops."""
@@ -169,7 +175,7 @@ async def _confirm_handler(
     request: Request,
     connector_id: str,
     group_key: str,
-    session_ctx: UISessionContext = _require_operator_dep,
+    session_ctx: UISessionContext = _require_session_dep,
     role_probe: OperatorRoleProbe = _role_probe_dep,
 ) -> HTMLResponse:
     """``POST .../{connector_id}/review/groups/{group_key}/confirm-attributes``.

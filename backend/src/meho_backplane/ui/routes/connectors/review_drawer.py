@@ -72,7 +72,7 @@ from meho_backplane.api.v1.connectors_ingest import (
     apply_op_edit,
     get_review_endpoint,
 )
-from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.operations.ingest.api_schemas import EditOpBody
 from meho_backplane.operations.ingest.payload import (
     ConnectorReviewGroup,
@@ -269,6 +269,20 @@ def _panel_from_http_exception(
     raise exc
 
 
+def _require_review_role(operator: Operator, payload: ConnectorReviewPayload | None) -> None:
+    """Refuse a role below Operator, except a platform admin on an install import.
+
+    An install import (``tenant_id`` ``None``) belongs to the whole install,
+    so a platform admin opens its drawer whatever their role in the tenant.
+    With *payload* ``None`` (not read yet) only a platform admin may go on.
+    """
+    if operator.tenant_role in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN):
+        return
+    if operator.platform_admin and (payload is None or payload.tenant_id is None):
+        return
+    raise HTTPException(status_code=403, detail="operator_required")
+
+
 async def render_review_drawer(
     request: Request,
     *,
@@ -293,6 +307,7 @@ async def render_review_drawer(
     connector distinctly (#1980) -- display-only, no governance logic.
     """
     _validate_connector_id(connector_id)
+    _require_review_role(operator, None)
     try:
         payload: ConnectorReviewPayload = await get_review_endpoint(
             connector_id=connector_id,
@@ -301,6 +316,7 @@ async def render_review_drawer(
         )
     except HTTPException as exc:
         return _panel_from_http_exception(request, exc, connector_id=connector_id)
+    _require_review_role(operator, payload)
 
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, Any] = {
@@ -346,6 +362,7 @@ async def render_group_body(
     """
     _validate_connector_id(connector_id)
     _validate_group_key(group_key)
+    _require_review_role(operator, None)
     try:
         payload = await get_review_endpoint(
             connector_id=connector_id,
@@ -354,6 +371,7 @@ async def render_group_body(
         )
     except HTTPException as exc:
         return _panel_from_http_exception(request, exc, connector_id=connector_id)
+    _require_review_role(operator, payload)
 
     group = next((g for g in payload.groups if g.group_key == group_key), None)
     if group is None:

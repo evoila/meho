@@ -12,9 +12,8 @@ separate from the agent-surface meta-tools
 * ``meho_connector_edit_group`` — edit one group. **tenant_admin**.
 * ``meho_connector_edit_op`` — edit one op override. **tenant_admin**.
 * ``meho_connector_enable`` — flip the connector to enabled. **tenant_admin**.
-* ``meho_connector_enable_reads`` — bulk-enable every read-class
-  (GET/HEAD) ingested op; writes stay default-deny (G0.25-T7 #1749).
-  **tenant_admin**.
+* ``meho_connector_enable_reads`` — refused on every call: it switches
+  nothing on and writes one refused audit row. **tenant_admin**.
 * ``meho_connector_disable`` — flip the connector to disabled. **tenant_admin**.
 * ``meho_connector_delete`` — delete the connector's rows + auto-shim
   registration (G0.25-T2 #1700). **tenant_admin**.

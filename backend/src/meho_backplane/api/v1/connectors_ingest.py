@@ -61,7 +61,7 @@ the body or query string — cross-tenant probes are impossible by
 construction. The one nuance: the ``operator`` role sees only their
 own tenant's connectors **and** built-ins (``tenant_id IS NULL``);
 writing the built-in scope — ingesting into it, or mutating an existing
-built-in row (enable / disable / enable-reads / edit-group / edit-op /
+built-in row (enable / disable / edit-group / edit-op /
 delete) — is a platform action gated on ``platform_admin`` because the
 rows are shared by every tenant (a tenant_admin without it gets a 403:
 ``builtin_connector_write_forbidden`` on the row routes, the plain
@@ -85,7 +85,7 @@ The service-layer exceptions map to HTTP status codes uniformly:
 
 * :class:`ConnectorNotFoundError` → 404.
 * :class:`BuiltinConnectorWriteForbiddenError` → 403 Forbidden. A
-  mutating route (``POST /{id}/enable``, ``/enable-reads``,
+  mutating route (``POST /{id}/enable``,
   ``/disable``; ``PATCH /{id}/groups/{key}``, ``/operations/{op_id}``)
   resolved to a built-in (``tenant_id IS NULL``) row but the caller is a
   ``tenant_admin`` without ``platform_admin``. The ``detail`` body is the
@@ -98,15 +98,13 @@ The service-layer exceptions map to HTTP status codes uniformly:
 * :class:`InvalidStateTransitionError` → 409 Conflict.
 * :class:`AmbiguousConnectorScopeError` → 409 Conflict (G0.26-T1
   #1801). A ``connector_id`` that resolves to **both** a tenant-curated
-  row and a built-in row on ``GET /{id}/review`` or ``POST
-  /{id}/enable-reads``. The ``detail`` body is the structured envelope
-  from :func:`build_connector_scope_ambiguous_detail` (a stable
+  row and a built-in row on ``GET /{id}/review``. The ``detail`` body
+  is the structured envelope from
+  :func:`build_connector_scope_ambiguous_detail` (a stable
   ``connector_scope_ambiguous`` classifier + ``connector_id`` +
   ``candidates[]`` of ``{product, version, impl_id, tenant_id}`` + the
-  rendered ``message``). Both the read and write routes share
-  :meth:`ReviewService._resolve_existing_scope`, so they raise this on
-  the same input and surface the identical 409 instead of one silently
-  picking a row and the other 404'ing.
+  rendered ``message``), raised by
+  :meth:`ReviewService._resolve_existing_scope`.
 * :class:`UncoveredVersionLabel` (G0.9-T9 #741 ingest pre-flight:
   the ``version`` label is outside every registered class's
   ``supported_version_range``) → 422 Unprocessable Entity. Caught
@@ -331,8 +329,8 @@ _require_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
 #: Closed-set scope selector for the ambiguous tenant-vs-built-in case
 #: (G0.26-T? #2029). ``tenant`` resolves the operator's tenant-curated
 #: row; ``builtin`` the ``tenant_id IS NULL`` built-in row. Omitted →
-#: the #1801 fail-loud ambiguity 409. Shared by ``GET /{id}/review``
-#: and ``POST /{id}/enable-reads``; the resolver enforces the same
+#: the #1801 fail-loud ambiguity 409. Used by ``GET /{id}/review``;
+#: the resolver enforces the same
 #: ``tenant_admin`` gate on the built-in scope it always has.
 ConnectorScopePreference = Literal["tenant", "builtin", "legacy"]
 
@@ -1370,7 +1368,7 @@ async def catalog_endpoint(
 def _legacy_tenant_copy_409(exc: LegacyTenantConnectorCopyError) -> HTTPException:
     """``409 connector_legacy_tenant_copy`` for an old tenant copy (#4889).
 
-    Raised by the review / enable / enable-reads / disable / edit routes
+    Raised by the review / enable / disable / edit routes
     when the operator's tenant holds rows for the id only under a former
     product name. The copy can never be called, so the service refuses
     instead of falling back to the built-in row or answering the
@@ -1440,8 +1438,7 @@ async def get_review_endpoint(
     that resolves to a built-in-only row still returns 200 (the
     G0.13-T5 #1135 global fallback); a label that maps to **both** a
     tenant row and a built-in row → 409 ``connector_scope_ambiguous``
-    with the candidate list (G0.26-T1 #1801), identical to the write
-    sibling ``POST /{id}/enable-reads`` via the shared service resolver.
+    with the candidate list (G0.26-T1 #1801).
 
     The optional ``prefer=tenant|builtin`` query param (G0.26-T? #2029)
     makes that 409 actionable: it resolves directly to the named scope
@@ -1461,9 +1458,7 @@ async def get_review_endpoint(
     except AmbiguousConnectorScopeError as exc:
         # The label resolves to both a tenant row and a built-in row;
         # 409 (not 404) with a structured candidate list so the operator
-        # disambiguates rather than getting a silent global pick. The
-        # write sibling (/enable-reads) raises the same exception via the
-        # shared resolver, so read and write surface identically (#1801).
+        # disambiguates rather than getting a silent global pick (#1801).
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
             detail=build_connector_scope_ambiguous_detail(exc),

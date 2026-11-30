@@ -69,6 +69,14 @@ _NOT_PULL_REQUEST = re.compile(r"github\.event_name != 'pull_request'(?: &&[^|]*
 _MERGE_QUEUE_ROUTE = re.compile(
     r"\$\{\{ github\.event_name == 'merge_group' && '(?P<pool>[^']+)' \|\| 'ubuntu-latest' \}\}"
 )
+# The same route with the switch for light jobs: the job uses the internal
+# pool only on a merge_group event and only while the repository variable is
+# not "on". Every other case gets a GitHub-hosted runner, so a fork pull
+# request still never reaches the pool.
+_SWITCHED_MERGE_QUEUE_ROUTE = re.compile(
+    r"\$\{\{ github\.event_name == 'merge_group' && "
+    r"vars\.MEHO_CI_QUEUE_LIGHT_HOSTED != 'on' && '(?P<pool>[^']+)' \|\| 'ubuntu-latest' \}\}"
+)
 # The internal pool labels the merge-queue route may name.
 _KNOWN_POOLS = frozenset(
     {"meho-runners-ci", "meho-runners-ci-heavy", "meho-runners-ci-heavy-queue"}
@@ -124,10 +132,11 @@ def _job_is_safe(job: dict[str, Any], triggers: set[str]) -> bool:
     if _INTERNAL_POOL_MARKER not in runs_on:
         return True
 
-    # The merge-queue-only route (#6325). Safe only when the whole runs-on
-    # is the exact expression, it names a known pool, and the workflow has
-    # no pull_request_target trigger. No other rule can rescue such a job.
-    route = _MERGE_QUEUE_ROUTE.fullmatch(runs_on)
+    # The merge-queue-only route (#6325), plain or with the switch. Safe only
+    # when the whole runs-on is one of the two expressions, it names a known
+    # pool, and the workflow has no pull_request_target trigger. No other
+    # rule can rescue such a job.
+    route = _MERGE_QUEUE_ROUTE.fullmatch(runs_on) or _SWITCHED_MERGE_QUEUE_ROUTE.fullmatch(runs_on)
     if route is not None:
         return route.group("pool") in _KNOWN_POOLS and "pull_request_target" not in triggers
 
@@ -229,6 +238,44 @@ def test_merge_queue_only_route_is_safe() -> None:
     # start; every other event gets a GitHub-hosted runner. No fork guard.
     job = {"if": "github.event_name == 'merge_group'", "runs-on": _MQ_ROUTE}
     assert _job_is_safe(job, {"pull_request", "merge_group", "push"})
+
+
+_SWITCHED_MQ_ROUTE = (
+    "${{ github.event_name == 'merge_group' && vars.MEHO_CI_QUEUE_LIGHT_HOSTED != 'on'"
+    " && 'meho-runners-ci' || 'ubuntu-latest' }}"
+)
+
+
+def test_switched_merge_queue_route_is_safe() -> None:
+    # The switch only adds a condition before the own pool, so the pool is
+    # still used only on merge_group, which a fork cannot start.
+    job = {"runs-on": _SWITCHED_MQ_ROUTE}
+    assert _job_is_safe(job, {"pull_request", "merge_group", "push"})
+
+
+@pytest.mark.parametrize(
+    ("runs_on", "triggers"),
+    [
+        (
+            _SWITCHED_MQ_ROUTE.replace("'meho-runners-ci'", "'meho-runners-other'"),
+            {"pull_request", "merge_group"},
+        ),
+        (_SWITCHED_MQ_ROUTE, {"pull_request_target", "merge_group"}),
+        # The switch with an own pool as the fallback.
+        (
+            _SWITCHED_MQ_ROUTE.replace("'ubuntu-latest'", "'meho-runners-ci'"),
+            {"pull_request", "merge_group"},
+        ),
+        # The switch that sends a pull request to the own pool.
+        (
+            _SWITCHED_MQ_ROUTE.replace("'merge_group'", "'pull_request'"),
+            {"pull_request", "merge_group"},
+        ),
+    ],
+    ids=["unknown-pool", "pull-request-target", "own-pool-fallback", "pull-request-event"],
+)
+def test_switched_merge_queue_route_variants_fail(runs_on: str, triggers: set[str]) -> None:
+    assert not _job_is_safe({"runs-on": runs_on}, triggers)
 
 
 @pytest.mark.parametrize(
@@ -567,7 +614,11 @@ def test_ci_jobs_on_the_own_pool_skip_a_fork_pull_request() -> None:
         if name in _FORK_OPEN_JOBS:
             continue
         runs_on = _runs_on_str(job)
-        on_own_pool = _INTERNAL_POOL_MARKER in runs_on and not _MERGE_QUEUE_ROUTE.fullmatch(runs_on)
+        on_own_pool = (
+            _INTERNAL_POOL_MARKER in runs_on
+            and not _MERGE_QUEUE_ROUTE.fullmatch(runs_on)
+            and not _SWITCHED_MERGE_QUEUE_ROUTE.fullmatch(runs_on)
+        )
         job_if = " ".join(str(job.get("if", "")).split())
         if _NOT_PULL_REQUEST.fullmatch(job_if):
             continue

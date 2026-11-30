@@ -12697,6 +12697,15 @@ type TenantOperationSettingsResponse struct {
 	TenantId    openapi_types.UUID           `json:"tenant_id"`
 }
 
+// TenantPlatformAdmins “GET /api/v1/tenants/platform-admins“ answer.
+//
+// “platform_admins“ is the number of platform admins of the caller's
+// tenant (:func:`~meho_backplane.auth.tenant_admins.platform_admin_count`),
+// or “None“ when MEHO cannot count them.
+type TenantPlatformAdmins struct {
+	PlatformAdmins *int `json:"platform_admins"`
+}
+
 // TenantRole Per-tenant role granted to the operator by the JWT issuer.
 //
 // The set is intentionally small in v0.2: a closed three-value enum
@@ -13280,11 +13289,22 @@ type VaultStatus struct {
 
 // VersionResponse “GET /version“ response body.
 type VersionResponse struct {
-	AgentSwitches     *map[string]bool    `json:"agent_switches,omitempty"`
-	BuildDate         string              `json:"build_date"`
-	ChartVersion      *string             `json:"chart_version"`
-	ConnectorPackages *[]ConnectorPackage `json:"connector_packages,omitempty"`
-	GitSha            string              `json:"git_sha"`
+	AgentSwitches     *map[string]VersionResponse_AgentSwitches_AdditionalProperties `json:"agent_switches,omitempty"`
+	BuildDate         string                                                         `json:"build_date"`
+	ChartVersion      *string                                                        `json:"chart_version"`
+	ConnectorPackages *[]ConnectorPackage                                            `json:"connector_packages,omitempty"`
+	GitSha            string                                                         `json:"git_sha"`
+}
+
+// VersionResponseAgentSwitches0 defines model for .
+type VersionResponseAgentSwitches0 = bool
+
+// VersionResponseAgentSwitches1 defines model for .
+type VersionResponseAgentSwitches1 = int
+
+// VersionResponse_AgentSwitches_AdditionalProperties defines model for VersionResponse.agent_switches.AdditionalProperties.
+type VersionResponse_AgentSwitches_AdditionalProperties struct {
+	union json.RawMessage
 }
 
 // WithdrawRequestBody POST body for “…/withdraw“ (#4987).
@@ -14944,6 +14964,11 @@ type GetModelPricesApiV1TenantsModelPricesGetParams struct {
 
 // UpdateModelPriceApiV1TenantsModelPricesPatchParams defines parameters for UpdateModelPriceApiV1TenantsModelPricesPatch.
 type UpdateModelPriceApiV1TenantsModelPricesPatchParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// GetPlatformAdminsApiV1TenantsPlatformAdminsGetParams defines parameters for GetPlatformAdminsApiV1TenantsPlatformAdminsGet.
+type GetPlatformAdminsApiV1TenantsPlatformAdminsGetParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -18094,6 +18119,68 @@ func (t *ValidationError_Loc_Item) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsVersionResponseAgentSwitches0 returns the union data inside the VersionResponse_AgentSwitches_AdditionalProperties as a VersionResponseAgentSwitches0
+func (t VersionResponse_AgentSwitches_AdditionalProperties) AsVersionResponseAgentSwitches0() (VersionResponseAgentSwitches0, error) {
+	var body VersionResponseAgentSwitches0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromVersionResponseAgentSwitches0 overwrites any union data inside the VersionResponse_AgentSwitches_AdditionalProperties as the provided VersionResponseAgentSwitches0
+func (t *VersionResponse_AgentSwitches_AdditionalProperties) FromVersionResponseAgentSwitches0(v VersionResponseAgentSwitches0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeVersionResponseAgentSwitches0 performs a merge with any union data inside the VersionResponse_AgentSwitches_AdditionalProperties, using the provided VersionResponseAgentSwitches0
+func (t *VersionResponse_AgentSwitches_AdditionalProperties) MergeVersionResponseAgentSwitches0(v VersionResponseAgentSwitches0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsVersionResponseAgentSwitches1 returns the union data inside the VersionResponse_AgentSwitches_AdditionalProperties as a VersionResponseAgentSwitches1
+func (t VersionResponse_AgentSwitches_AdditionalProperties) AsVersionResponseAgentSwitches1() (VersionResponseAgentSwitches1, error) {
+	var body VersionResponseAgentSwitches1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromVersionResponseAgentSwitches1 overwrites any union data inside the VersionResponse_AgentSwitches_AdditionalProperties as the provided VersionResponseAgentSwitches1
+func (t *VersionResponse_AgentSwitches_AdditionalProperties) FromVersionResponseAgentSwitches1(v VersionResponseAgentSwitches1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeVersionResponseAgentSwitches1 performs a merge with any union data inside the VersionResponse_AgentSwitches_AdditionalProperties, using the provided VersionResponseAgentSwitches1
+func (t *VersionResponse_AgentSwitches_AdditionalProperties) MergeVersionResponseAgentSwitches1(v VersionResponseAgentSwitches1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t VersionResponse_AgentSwitches_AdditionalProperties) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *VersionResponse_AgentSwitches_AdditionalProperties) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // RequestEditorFn  is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
 
@@ -18993,6 +19080,9 @@ type ClientInterface interface {
 	UpdateModelPriceApiV1TenantsModelPricesPatchWithBody(ctx context.Context, params *UpdateModelPriceApiV1TenantsModelPricesPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	UpdateModelPriceApiV1TenantsModelPricesPatch(ctx context.Context, params *UpdateModelPriceApiV1TenantsModelPricesPatchParams, body UpdateModelPriceApiV1TenantsModelPricesPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetPlatformAdminsApiV1TenantsPlatformAdminsGet request
+	GetPlatformAdminsApiV1TenantsPlatformAdminsGet(ctx context.Context, params *GetPlatformAdminsApiV1TenantsPlatformAdminsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// DependenciesApiV1TopologyDependenciesNameGet request
 	DependenciesApiV1TopologyDependenciesNameGet(ctx context.Context, name string, params *DependenciesApiV1TopologyDependenciesNameGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -19966,6 +20056,9 @@ type ClientInterface interface {
 
 	// UiSettingsApplyUiSettingsApplyPostWithBody request with any body
 	UiSettingsApplyUiSettingsApplyPostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiSettingsExportUiSettingsExportGet request
+	UiSettingsExportUiSettingsExportGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiSettingsPreviewUiSettingsPreviewPostWithBody request with any body
 	UiSettingsPreviewUiSettingsPreviewPostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -23688,6 +23781,18 @@ func (c *Client) UpdateModelPriceApiV1TenantsModelPricesPatchWithBody(ctx contex
 
 func (c *Client) UpdateModelPriceApiV1TenantsModelPricesPatch(ctx context.Context, params *UpdateModelPriceApiV1TenantsModelPricesPatchParams, body UpdateModelPriceApiV1TenantsModelPricesPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateModelPriceApiV1TenantsModelPricesPatchRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetPlatformAdminsApiV1TenantsPlatformAdminsGet(ctx context.Context, params *GetPlatformAdminsApiV1TenantsPlatformAdminsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetPlatformAdminsApiV1TenantsPlatformAdminsGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -28116,6 +28221,18 @@ func (c *Client) UiSettingsUiSettingsGet(ctx context.Context, reqEditors ...Requ
 
 func (c *Client) UiSettingsApplyUiSettingsApplyPostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiSettingsApplyUiSettingsApplyPostRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiSettingsExportUiSettingsExportGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiSettingsExportUiSettingsExportGetRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -43109,6 +43226,48 @@ func NewUpdateModelPriceApiV1TenantsModelPricesPatchRequestWithBody(server strin
 	return req, nil
 }
 
+// NewGetPlatformAdminsApiV1TenantsPlatformAdminsGetRequest generates requests for GetPlatformAdminsApiV1TenantsPlatformAdminsGet
+func NewGetPlatformAdminsApiV1TenantsPlatformAdminsGetRequest(server string, params *GetPlatformAdminsApiV1TenantsPlatformAdminsGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/tenants/platform-admins")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewDependenciesApiV1TopologyDependenciesNameGetRequest generates requests for DependenciesApiV1TopologyDependenciesNameGet
 func NewDependenciesApiV1TopologyDependenciesNameGetRequest(server string, name string, params *DependenciesApiV1TopologyDependenciesNameGetParams) (*http.Request, error) {
 	var err error
@@ -54936,6 +55095,33 @@ func NewUiSettingsApplyUiSettingsApplyPostRequestWithBody(server string, content
 	return req, nil
 }
 
+// NewUiSettingsExportUiSettingsExportGetRequest generates requests for UiSettingsExportUiSettingsExportGet
+func NewUiSettingsExportUiSettingsExportGetRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/settings/export")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewUiSettingsPreviewUiSettingsPreviewPostRequestWithBody generates requests for UiSettingsPreviewUiSettingsPreviewPost with any type of body
 func NewUiSettingsPreviewUiSettingsPreviewPostRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
@@ -57321,6 +57507,9 @@ type ClientWithResponsesInterface interface {
 
 	UpdateModelPriceApiV1TenantsModelPricesPatchWithResponse(ctx context.Context, params *UpdateModelPriceApiV1TenantsModelPricesPatchParams, body UpdateModelPriceApiV1TenantsModelPricesPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateModelPriceApiV1TenantsModelPricesPatchResponse, error)
 
+	// GetPlatformAdminsApiV1TenantsPlatformAdminsGetWithResponse request
+	GetPlatformAdminsApiV1TenantsPlatformAdminsGetWithResponse(ctx context.Context, params *GetPlatformAdminsApiV1TenantsPlatformAdminsGetParams, reqEditors ...RequestEditorFn) (*GetPlatformAdminsApiV1TenantsPlatformAdminsGetResponse, error)
+
 	// DependenciesApiV1TopologyDependenciesNameGetWithResponse request
 	DependenciesApiV1TopologyDependenciesNameGetWithResponse(ctx context.Context, name string, params *DependenciesApiV1TopologyDependenciesNameGetParams, reqEditors ...RequestEditorFn) (*DependenciesApiV1TopologyDependenciesNameGetResponse, error)
 
@@ -58293,6 +58482,9 @@ type ClientWithResponsesInterface interface {
 
 	// UiSettingsApplyUiSettingsApplyPostWithBodyWithResponse request with any body
 	UiSettingsApplyUiSettingsApplyPostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiSettingsApplyUiSettingsApplyPostResponse, error)
+
+	// UiSettingsExportUiSettingsExportGetWithResponse request
+	UiSettingsExportUiSettingsExportGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiSettingsExportUiSettingsExportGetResponse, error)
 
 	// UiSettingsPreviewUiSettingsPreviewPostWithBodyWithResponse request with any body
 	UiSettingsPreviewUiSettingsPreviewPostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiSettingsPreviewUiSettingsPreviewPostResponse, error)
@@ -63474,6 +63666,29 @@ func (r UpdateModelPriceApiV1TenantsModelPricesPatchResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r UpdateModelPriceApiV1TenantsModelPricesPatchResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetPlatformAdminsApiV1TenantsPlatformAdminsGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TenantPlatformAdmins
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetPlatformAdminsApiV1TenantsPlatformAdminsGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetPlatformAdminsApiV1TenantsPlatformAdminsGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -68749,6 +68964,27 @@ func (r UiSettingsApplyUiSettingsApplyPostResponse) StatusCode() int {
 	return 0
 }
 
+type UiSettingsExportUiSettingsExportGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+}
+
+// Status returns HTTPResponse.Status
+func (r UiSettingsExportUiSettingsExportGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiSettingsExportUiSettingsExportGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiSettingsPreviewUiSettingsPreviewPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -72002,6 +72238,15 @@ func (c *ClientWithResponses) UpdateModelPriceApiV1TenantsModelPricesPatchWithRe
 	return ParseUpdateModelPriceApiV1TenantsModelPricesPatchResponse(rsp)
 }
 
+// GetPlatformAdminsApiV1TenantsPlatformAdminsGetWithResponse request returning *GetPlatformAdminsApiV1TenantsPlatformAdminsGetResponse
+func (c *ClientWithResponses) GetPlatformAdminsApiV1TenantsPlatformAdminsGetWithResponse(ctx context.Context, params *GetPlatformAdminsApiV1TenantsPlatformAdminsGetParams, reqEditors ...RequestEditorFn) (*GetPlatformAdminsApiV1TenantsPlatformAdminsGetResponse, error) {
+	rsp, err := c.GetPlatformAdminsApiV1TenantsPlatformAdminsGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetPlatformAdminsApiV1TenantsPlatformAdminsGetResponse(rsp)
+}
+
 // DependenciesApiV1TopologyDependenciesNameGetWithResponse request returning *DependenciesApiV1TopologyDependenciesNameGetResponse
 func (c *ClientWithResponses) DependenciesApiV1TopologyDependenciesNameGetWithResponse(ctx context.Context, name string, params *DependenciesApiV1TopologyDependenciesNameGetParams, reqEditors ...RequestEditorFn) (*DependenciesApiV1TopologyDependenciesNameGetResponse, error) {
 	rsp, err := c.DependenciesApiV1TopologyDependenciesNameGet(ctx, name, params, reqEditors...)
@@ -75187,6 +75432,15 @@ func (c *ClientWithResponses) UiSettingsApplyUiSettingsApplyPostWithBodyWithResp
 		return nil, err
 	}
 	return ParseUiSettingsApplyUiSettingsApplyPostResponse(rsp)
+}
+
+// UiSettingsExportUiSettingsExportGetWithResponse request returning *UiSettingsExportUiSettingsExportGetResponse
+func (c *ClientWithResponses) UiSettingsExportUiSettingsExportGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiSettingsExportUiSettingsExportGetResponse, error) {
+	rsp, err := c.UiSettingsExportUiSettingsExportGet(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiSettingsExportUiSettingsExportGetResponse(rsp)
 }
 
 // UiSettingsPreviewUiSettingsPreviewPostWithBodyWithResponse request with arbitrary body returning *UiSettingsPreviewUiSettingsPreviewPostResponse
@@ -82660,6 +82914,39 @@ func ParseUpdateModelPriceApiV1TenantsModelPricesPatchResponse(rsp *http.Respons
 	return response, nil
 }
 
+// ParseGetPlatformAdminsApiV1TenantsPlatformAdminsGetResponse parses an HTTP response from a GetPlatformAdminsApiV1TenantsPlatformAdminsGetWithResponse call
+func ParseGetPlatformAdminsApiV1TenantsPlatformAdminsGetResponse(rsp *http.Response) (*GetPlatformAdminsApiV1TenantsPlatformAdminsGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetPlatformAdminsApiV1TenantsPlatformAdminsGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TenantPlatformAdmins
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseDependenciesApiV1TopologyDependenciesNameGetResponse parses an HTTP response from a DependenciesApiV1TopologyDependenciesNameGetWithResponse call
 func ParseDependenciesApiV1TopologyDependenciesNameGetResponse(rsp *http.Response) (*DependenciesApiV1TopologyDependenciesNameGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -88855,6 +89142,22 @@ func ParseUiSettingsApplyUiSettingsApplyPostResponse(rsp *http.Response) (*UiSet
 	}
 
 	response := &UiSettingsApplyUiSettingsApplyPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	return response, nil
+}
+
+// ParseUiSettingsExportUiSettingsExportGetResponse parses an HTTP response from a UiSettingsExportUiSettingsExportGetWithResponse call
+func ParseUiSettingsExportUiSettingsExportGetResponse(rsp *http.Response) (*UiSettingsExportUiSettingsExportGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiSettingsExportUiSettingsExportGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

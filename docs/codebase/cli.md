@@ -1045,6 +1045,16 @@ lines (indented JSON, an error message) and keeps the line breaks.
   server string through them. So the request the approver reads right
   before "Type yes" is the request the server holds: a subject or
   summary cannot overwrite the risk level line.
+- `meho approvals approve <id>` with one id, for a request that runs a
+  script, reads the request first and shows a short block on stderr (size,
+  SHA-256, reviewed copy, check, where to read the script). It asks "Type
+  yes, or the script's SHA-256, to approve." From a terminal `yes`
+  approves; on a pipe only the matching SHA-256 approves. A wrapper script
+  can run `printf '%s\n' "$REVIEWED_SHA256" | meho approvals approve <id>`.
+  There is no `--yes` flag. With several ids and with `--in-order`, a
+  request that runs a script gets the same rule; there a refused answer
+  skips the request or stops the run. An id given twice is refused. A
+  request without a script and `reject` are unchanged (#6630).
 - The audit commands (`meho audit show`, `query`, `recent`, `my-recent`,
   `who-touched`, `replay`, `trace show`) pass every server string of the
   human output through `SafeText`. A stored request path with control
@@ -1389,6 +1399,37 @@ is `docs-site/guides/several-tenants.md`. The CLI side:
   `meho status` in a tenant with the read_only role, a read_only person
   in one tenant, and the login that keeps the choice. The fake backplane
   refuses the deep check for the read_only role, as the real one does.
+
+## Settings file (`meho settings`, `meho targets export`, #4048)
+
+`internal/cmd/settings/` holds `export`, `import` and `history`. The shape of the
+file and the exit codes are in [`settings.md`](settings.md#command-line). Two
+things are specific to the CLI:
+
+- `import` decodes `POST /api/v1/settings/import` by hand: a refused apply sends
+  the preview's body on 422, where the generated type expects FastAPI's
+  validation error. `--json` prints the raw bytes. The values of the diff are
+  decoded with `json.Number`, so a large integer prints exactly. The rows are
+  the rows of the console page (`render.go`, tested against the same files in
+  `testdata/` as the backend's `diff_rows`).
+- `--out` of both exports goes through `settings.WriteOwnerOnly`: a new file
+  with mode 0600 in the same folder, renamed over the old one.
+- `targets export` imports this package and cuts `targets:` out of the settings
+  export on YAML nodes, so key order and the quoting of `version: "8.0"` survive.
+  An exported `version: null` and `extras: {}` read back through `targets import`.
+
+`meho login --ca-file <pem>` calls `auth.TrustCAFile`, which swaps
+`http.DefaultTransport` for a clone with the file added to the system roots.
+Every request goes through that transport, also the Keycloak calls. The absolute
+path is kept as `ca_file` in `config.json` next to the backplane it belongs to.
+The root `PersistentPreRunE` first applies the profile (`--profile`,
+`MEHO_PROFILE`), then trusts the CA again, only when the command works against
+that backplane: a `--backplane` flag or a `meho login` naming another one does
+not get the CA, because it could vouch for a server that then receives
+credentials. `admin keycloak bootstrap-clients` takes its own server address and
+never gets it; it has `--keycloak-ca-bundle`. The dynamic-command fetch runs before flags are parsed, so it gets
+the CA on its own client (`discoveryClient`). A file that is gone only warns; the
+request then fails on the certificate.
 
 ## Audit receipt on writes with no body (#4976)
 

@@ -1261,7 +1261,7 @@ async def test_rest_edit_refuses_a_reason_that_looks_like_a_secret(
 
 @pytest.mark.asyncio
 async def test_rest_enable_only_edit_refuses_a_reason_that_looks_like_a_secret(
-    embedding: AsyncMock, capfd: pytest.CaptureFixture[str]
+    embedding: AsyncMock, meho_logs: MehoLogs
 ) -> None:
     key = made_up_key()
     await _register_typed(embedding)
@@ -1269,7 +1269,7 @@ async def test_rest_enable_only_edit_refuses_a_reason_that_looks_like_a_secret(
     assert response.status_code == 400, response.text
     assert REASON_HOLDS_SECRET in response.json()["detail"]
     assert (await _stored_row()).is_enabled is True
-    assert_no_trace(key, response.text, await _everything_stored(), capfd.readouterr().out)
+    assert_no_trace(key, response.text, await _everything_stored(), meho_logs.text())
 
 
 @pytest.mark.asyncio
@@ -1297,7 +1297,7 @@ async def test_rest_remove_override_refuses_a_reason_that_looks_like_a_secret(
 
 @pytest.mark.asyncio
 async def test_mcp_edit_tool_refuses_a_reason_that_looks_like_a_secret(
-    embedding: AsyncMock, capfd: pytest.CaptureFixture[str]
+    embedding: AsyncMock, meho_logs: MehoLogs
 ) -> None:
     import meho_backplane.mcp.tools.connector_admin as ca_mod
 
@@ -1315,7 +1315,7 @@ async def test_mcp_edit_tool_refuses_a_reason_that_looks_like_a_secret(
         await ca_mod._edit_op_handler(admin, args)
     assert REASON_HOLDS_SECRET in str(caught.value)
     assert await _effective(uuid.uuid4()) == ("caution", True)
-    assert_no_trace(key, str(caught.value), await _everything_stored(), capfd.readouterr().out)
+    assert_no_trace(key, str(caught.value), await _everything_stored(), meho_logs.text())
 
     # A permitted edit with a plain reason is stored in the audit row.
     plain = {**args, "requires_approval": None, "safety_level": "dangerous"}

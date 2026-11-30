@@ -98,6 +98,7 @@ from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_a
 from tests._oidc_jwt_helpers import public_jwks as _public_jwks
 from tests._route_tree_helpers import iter_routes
 from tests._secret_reason import assert_no_trace, made_up_key
+from tests.conftest import MehoLogs
 
 _BACKPLANE_URL = "https://meho.test"
 
@@ -702,9 +703,7 @@ def test_op_edit_platform_admin_turns_approval_off_with_reason() -> None:
     assert asyncio.run(_last_edit_reason()) == "read-only in practice"
 
 
-def test_op_edit_refuses_a_reason_that_looks_like_a_secret(
-    caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str]
-) -> None:
+def test_op_edit_refuses_a_reason_that_looks_like_a_secret(meho_logs: MehoLogs) -> None:
     """A reason that looks like a secret is refused and nothing is stored."""
     key = made_up_key()
     _seed_tenant(_TENANT_A, "tenant-a")
@@ -717,7 +716,7 @@ def test_op_edit_refuses_a_reason_that_looks_like_a_secret(
     )
     url = f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}"
     try:
-        with caplog.at_level("DEBUG"):
+        with meho_logs.caplog.at_level("DEBUG"):
             refused = client.patch(
                 url,
                 data={"requires_approval": "false", "reason": key},
@@ -735,7 +734,7 @@ def test_op_edit_refuses_a_reason_that_looks_like_a_secret(
             rows = (await session.execute(select(AuditLog))).scalars().all()
             return [r.payload for r in rows]
 
-    assert_no_trace(key, refused.text, asyncio.run(_stored()), caplog.text, capfd.readouterr().out)
+    assert_no_trace(key, refused.text, asyncio.run(_stored()), meho_logs.text())
 
 
 @pytest.mark.parametrize(

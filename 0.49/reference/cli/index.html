@@ -8700,6 +8700,56 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#meho-settings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho settings
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="meho settings">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#meho-settings-export" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho settings export
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-settings-history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho settings history
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-settings-import" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho settings import
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#meho-status" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -8760,6 +8810,17 @@
     <span class="md-ellipsis">
       
         meho targets discover
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-targets-export" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho targets export
       
     </span>
   </a>
@@ -16314,6 +16375,56 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#meho-settings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho settings
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="meho settings">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#meho-settings-export" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho settings export
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-settings-history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho settings history
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-settings-import" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho settings import
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#meho-status" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -16374,6 +16485,17 @@
     <span class="md-ellipsis">
       
         meho targets discover
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-targets-export" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho targets export
       
     </span>
   </a>
@@ -20896,6 +21018,7 @@
 <div class="highlight"><pre><span></span><code>meho login &lt;backplane-url&gt; [flags]
 </code></pre></div>
 <ul>
+<li><code>--ca-file</code> — PEM file with the CA to trust for this backplane, next to the system roots: ca.crt of the <release>-core-tls Secret on a fresh install, or the customer's CA. Later commands against this backplane keep using it</li>
 <li><code>--client-id</code> — OAuth client_id to use for the device-code flow (auto-discovered when blank)</li>
 <li><code>--insecure-allow-http</code> — permit a plaintext http:// backplane URL for a localhost backplane only (local-dev convenience; the bearer token is sent in the clear — never use against a remote host)</li>
 <li><code>--issuer</code> — Keycloak realm issuer URL (auto-discovered from the backplane when blank)</li>
@@ -22093,6 +22216,37 @@
 <li><code>--backplane</code> — backplane URL (defaults to the URL recorded by <code>meho login</code>)</li>
 <li><code>--json</code> — print the session as JSON</li>
 </ul>
+<h2 id="meho-settings"><code>meho settings</code><a class="headerlink" href="#meho-settings" title="Permanent link">&para;</a></h2>
+<p>Export, import and review the MEHO settings file (export / import / history)</p>
+<div class="highlight"><pre><span></span><code>meho settings
+</code></pre></div>
+<h3 id="meho-settings-export"><code>meho settings export</code><a class="headerlink" href="#meho-settings-export" title="Permanent link">&para;</a></h3>
+<p>Write the settings file from the live state</p>
+<div class="highlight"><pre><span></span><code>meho settings export [flags]
+</code></pre></div>
+<ul>
+<li><code>--backplane</code> — backplane URL (defaults to the URL recorded by 'meho login')</li>
+<li><code>--json</code> — print errors as JSON; the file itself stays YAML</li>
+<li><code>--out</code> — file to write (default: stdout)</li>
+</ul>
+<h3 id="meho-settings-history"><code>meho settings history</code><a class="headerlink" href="#meho-settings-history" title="Permanent link">&para;</a></h3>
+<p>List the applied settings imports, newest first</p>
+<div class="highlight"><pre><span></span><code>meho settings history [flags]
+</code></pre></div>
+<ul>
+<li><code>--backplane</code> — backplane URL (defaults to the URL recorded by 'meho login')</li>
+<li><code>--json</code> — print the endpoint's answer as JSON</li>
+</ul>
+<h3 id="meho-settings-import"><code>meho settings import</code><a class="headerlink" href="#meho-settings-import" title="Permanent link">&para;</a></h3>
+<p>Check a settings file, show what it changes, and apply it</p>
+<div class="highlight"><pre><span></span><code>meho settings import &lt;file&gt; [flags]
+</code></pre></div>
+<ul>
+<li><code>--backplane</code> — backplane URL (defaults to the URL recorded by 'meho login')</li>
+<li><code>--json</code> — print the endpoint's answer as JSON</li>
+<li><code>--preview</code> — show the mistakes and the diff; write nothing</li>
+<li><code>--yes</code> — apply without asking</li>
+</ul>
 <h2 id="meho-status"><code>meho status</code><a class="headerlink" href="#meho-status" title="Permanent link">&para;</a></h2>
 <p>Show operator identity + backplane health; --watch streams live activity</p>
 <div class="highlight"><pre><span></span><code>meho status [flags]
@@ -22107,7 +22261,7 @@
 <li><code>--watch</code>, <code>-w</code> — stream a live SSE feed of broadcast events (one line per event; Ctrl-C to exit)</li>
 </ul>
 <h2 id="meho-targets"><code>meho targets</code><a class="headerlink" href="#meho-targets" title="Permanent link">&para;</a></h2>
-<p>Operate the MEHO targets registry (add / update / delete / list / describe / probe / import / discover)</p>
+<p>Operate the MEHO targets registry (add / update / delete / list / describe / probe / import / export / discover)</p>
 <div class="highlight"><pre><span></span><code>meho targets
 </code></pre></div>
 <h3 id="meho-targets-add"><code>meho targets add</code><a class="headerlink" href="#meho-targets-add" title="Permanent link">&para;</a></h3>
@@ -22162,6 +22316,16 @@
 <li><code>--import-yaml</code> — print the candidates as a file for <code>meho targets import</code> instead of the tables</li>
 <li><code>--json</code> — emit machine-readable JSON to stdout instead of the human tables</li>
 <li><code>--seed-target</code> — scope discovery to one already-registered target's reach (resolved tenant-scoped)</li>
+</ul>
+<h3 id="meho-targets-export"><code>meho targets export</code><a class="headerlink" href="#meho-targets-export" title="Permanent link">&para;</a></h3>
+<p>Write the tenant's targets as a targets.yaml file</p>
+<div class="highlight"><pre><span></span><code>meho targets export [flags]
+</code></pre></div>
+<ul>
+<li><code>--backplane</code> — backplane URL to export from (defaults to the URL recorded by 'meho login')</li>
+<li><code>--json</code> — print errors as JSON; the file itself stays YAML</li>
+<li><code>--out</code> — file to write (default: stdout)</li>
+<li><code>--tenant</code> — tenant id (defaults to $MEHO_TENANT, then the one set with 'meho tenants use')</li>
 </ul>
 <h3 id="meho-targets-import"><code>meho targets import</code><a class="headerlink" href="#meho-targets-import" title="Permanent link">&para;</a></h3>
 <p>Bulk-import targets from a targets.yaml file</p>

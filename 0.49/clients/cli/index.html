@@ -3575,6 +3575,9 @@ curl<span class="w"> </span>-sf<span class="w"> </span>https://keycloak.example.
 <h2 id="log-in">Log in<a class="headerlink" href="#log-in" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>meho<span class="w"> </span>login<span class="w"> </span>https://meho.example.com
 </code></pre></div>
+<p>If the certificate comes from a private CA that is not in your OS trust
+store, add <code>--ca-file &lt;pem&gt;</code>. Later commands against this backplane keep
+trusting that CA; commands against another backplane do not.</p>
 <p>This runs the device-code flow: the CLI discovers the realm and the
 public <code>meho-cli</code> client id from the backplane's
 <code>/api/v1/auth-config</code> endpoint, and prints an address and a short code.

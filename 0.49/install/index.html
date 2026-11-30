@@ -4105,9 +4105,12 @@ If the install made the self-signed certificate (an empty
 Secret <code>meho-core-tls</code>:</p>
 <div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>meho-core-tls<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.ca\.crt}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="w"> </span>&gt;<span class="w"> </span>meho-ca.crt
 </code></pre></div>
-<p>Then log in:</p>
-<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>login<span class="w"> </span>https://meho.example.com
+<p>Then log in. With that self-signed certificate, name the CA with
+<code>--ca-file</code>; later commands against this backplane keep trusting it:</p>
+<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>login<span class="w"> </span>https://meho.example.com<span class="w"> </span>--ca-file<span class="w"> </span>meho-ca.crt
 </code></pre></div>
+<p>With a certificate your workstation already trusts, leave <code>--ca-file</code>
+out.</p>
 <p>This runs the OAuth device-code flow. The CLI prints an address and a
 short code. Open the address on any device with a browser, enter the
 code, and sign in. No browser opens on the machine where the CLI runs,

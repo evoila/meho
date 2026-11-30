@@ -3468,9 +3468,16 @@ publicly-trusted certificates.</p>
 <p>The <code>meho</code> CLI is a Go binary: it verifies TLS against your
 <strong>operating system's trust store</strong> — on macOS it reads the system
 keychain and <strong>ignores the <code>SSL_CERT_FILE</code> environment variable
-entirely</strong>. So an internal CA must be installed OS-level on every
-operator workstation:</p>
+entirely</strong>.</p>
+<p>You have two choices:</p>
 <ul>
+<li><strong>Name the CA at login.</strong> <code>meho login https://meho.example.com --ca-file &lt;ca&gt;.pem</code>
+  trusts that CA for this backplane. The CLI remembers the file, so later
+  commands against the same backplane trust it too. A command against
+  another backplane does not. This works on every system, with nothing
+  to install.</li>
+<li><strong>Install the CA in the trust store</strong> of every operator workstation.
+  Then every program on the workstation trusts it:<ul>
 <li><strong>Linux</strong> — drop the CA into <code>/usr/local/share/ca-certificates/</code>
   and run <code>update-ca-certificates</code>.</li>
 <li><strong>macOS</strong> — <code>security add-trusted-cert -d -r trustRoot -k
@@ -3478,6 +3485,10 @@ operator workstation:</p>
   Keychain Access).</li>
 <li><strong>Windows</strong> — <code>certutil -addstore -f Root &lt;ca&gt;.pem</code>.</li>
 </ul>
+</li>
+</ul>
+<p>When Keycloak has a certificate of another CA, put both CAs into the
+file you name with <code>--ca-file</code>.</p>
 <p>Verify from a fresh shell before attempting a login:</p>
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-sf<span class="w"> </span>https://meho.example.com/healthz
 </code></pre></div>

@@ -3814,14 +3814,15 @@ sha256sum<span class="w"> </span>-c<span class="w"> </span>SHA256SUMS<span class
 tar<span class="w"> </span>xzf<span class="w"> </span><span class="si">${</span><span class="nv">TARBALL</span><span class="si">}</span>
 sudo<span class="w"> </span>install<span class="w"> </span>-m<span class="w"> </span><span class="m">0755</span><span class="w"> </span>meho<span class="w"> </span>/usr/local/bin/meho
 </code></pre></div>
-<p>With the self-signed certificate, install its authority in your
-workstation's system trust store first. The CLI checks TLS against that
-store, and <code>meho login</code> has no option for a certificate file. Use the
-file <code>meho-ca.crt</code> from Step 5. How to add it to the store is in
-<a href="../tls-ingress/#your-workstation-os-trust-store">TLS and ingress</a>.</p>
-<p>Then log in:</p>
-<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>login<span class="w"> </span>https://meho.example.com
+<p>With the self-signed certificate, name its authority when you log in:
+the file <code>meho-ca.crt</code> from Step 5. Later commands against this
+backplane keep trusting it:</p>
+<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>login<span class="w"> </span>https://meho.example.com<span class="w"> </span>--ca-file<span class="w"> </span>meho-ca.crt
 </code></pre></div>
+<p>With a certificate your workstation already trusts, leave <code>--ca-file</code>
+out. To trust a private CA for every program on the workstation, add it
+to the system trust store instead; see
+<a href="../tls-ingress/#your-workstation-os-trust-store">TLS and ingress</a>.</p>
 <div class="admonition warning">
 <p class="admonition-title"><code>meho login</code> changes your default backplane</p>
 <p>The CLI saves the address you log in to. If you already use another

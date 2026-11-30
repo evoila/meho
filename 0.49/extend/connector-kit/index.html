@@ -3490,7 +3490,7 @@ tests and its <code>pyproject.toml</code>.</p>
 <p>Your package imports MEHO only through one module:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">meho_connector_kit</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">kit</span>
 </code></pre></div>
-<p>The kit version this page describes: <strong>1.12</strong>.</p>
+<p>The kit version this page describes: <strong>1.13</strong>.</p>
 <p>The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
 part that starts with an underscore is private by its name too.</p>
@@ -3724,6 +3724,16 @@ part that starts with an underscore is private by its name too.</p>
 <td>The refusal that <code>check_before_send</code> raises when the caller is blocked. Let it pass: do not retry it and do not turn it into a vendor error. Needs kit 1.8 or higher.</td>
 </tr>
 <tr>
+<td>Requests</td>
+<td><code>login_request</code></td>
+<td>Name the requests sent inside it as a login, so they follow a redirect on the same address. See "Logins and redirects" below. Needs kit 1.13 or higher.</td>
+</tr>
+<tr>
+<td>Requests</td>
+<td><code>send_login_request</code></td>
+<td>Send one login request for a target through the client of <code>HttpConnector</code>, named as a login. See "Logins and redirects" below. Needs kit 1.13 or higher.</td>
+</tr>
+<tr>
 <td>Audit</td>
 <td><code>compute_audit_digest_hash</code></td>
 <td>A hash made with a secret key of MEHO, for a value that lands in an audit or approval row.</td>
@@ -3803,6 +3813,41 @@ operations you register, not <code>execute</code>.</p>
   checks the caller's block before each request. See
   <a href="#a-client-your-package-builds">A client your package builds</a>.</li>
 </ul>
+<p><strong>Logins and redirects.</strong> MEHO's client (the one of <code>HttpConnector</code>)
+follows a redirect only on the same scheme, host and port. A read (GET,
+HEAD, OPTIONS) and a login follow such a redirect. A connector of MEHO
+itself gives every other request the change rule: MEHO sends it at most
+twice, and a second time only after a <code>307</code> or <code>308</code> to the same path with
+the same query. Every other redirect after a change ends the call.</p>
+<p>Your package gets the change rule when its connector class declares
+<code>names_its_logins = True</code>. Set it only when MEHO can tell each of your
+logins. A login that you send inside <code>auth_headers</code> is named already. Send
+every other login with <code>kit.send_login_request</code>, as in this example:</p>
+<div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">WidgetConnector</span><span class="p">(</span><span class="n">kit</span><span class="o">.</span><span class="n">HttpConnector</span><span class="p">):</span>
+    <span class="n">names_its_logins</span> <span class="o">=</span> <span class="kc">True</span>
+
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">_log_in</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">target</span><span class="p">:</span> <span class="n">kit</span><span class="o">.</span><span class="n">Target</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+        <span class="n">resp</span> <span class="o">=</span> <span class="k">await</span> <span class="n">kit</span><span class="o">.</span><span class="n">send_login_request</span><span class="p">(</span>
+            <span class="bp">self</span><span class="p">,</span> <span class="n">target</span><span class="p">,</span> <span class="s2">"POST"</span><span class="p">,</span> <span class="s2">"/api/session"</span><span class="p">,</span> <span class="n">json</span><span class="o">=</span><span class="p">{</span><span class="s2">"user"</span><span class="p">:</span> <span class="s2">"..."</span><span class="p">}</span>
+        <span class="p">)</span>
+        <span class="n">resp</span><span class="o">.</span><span class="n">raise_for_status</span><span class="p">()</span>
+        <span class="k">return</span> <span class="n">resp</span><span class="o">.</span><span class="n">json</span><span class="p">()[</span><span class="s2">"token"</span><span class="p">]</span>
+</code></pre></div>
+<p>Check the answer before you read it. A redirect that MEHO does not follow,
+for example a <code>307</code> to another host, comes back as the answer when the
+setting <code>REDIRECT_ON_CHANGE_RESULT</code> is off (the default); when it is on,
+MEHO ends the login itself with a login error.</p>
+<p><code>kit.send_login_request</code> sends the request on the client of
+<code>HttpConnector</code>, inside <code>kit.login_request</code>. A login that your package
+sends on a client it builds itself works as before: the rule above is the
+rule of MEHO's client. A request through <code>_get_json</code> or <code>_post_json</code> is
+part of an operation, never a login, also inside a
+<code>with kit.login_request():</code> block.</p>
+<p>Without <code>names_its_logins</code>, every request of your package keeps the rule
+of a read, so a login that is not named still follows a redirect on the
+same address. With it, such a login gets the change rule and can end on a
+redirect. A package that uses <code>kit.login_request</code> needs kit 1.13 or
+higher: <code>meho-connector-kit&gt;=1.13,&lt;2</code>.</p>
 <p>The steps, with code, are in
 <a href="https://github.com/evoila/meho/blob/main/docs/codebase/connector-packages.md#writing-the-connector">connector-packages.md, "Writing the connector"</a>.
 More to read:</p>

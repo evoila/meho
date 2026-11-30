@@ -276,6 +276,50 @@ def test_a_connector_folder_test_that_uses_another_connector_is_a_problem(repo: 
     ]
 
 
+def test_a_connector_folder_test_that_uses_another_connector_through_a_helper_is_a_problem(
+    repo: Path,
+) -> None:
+    backend = _with_folders(repo)
+    _write(repo, "backend/tests/connectors/alpha/__init__.py")
+    _write(
+        repo,
+        "backend/tests/connectors/alpha/test_read.py",
+        "import meho_backplane.connectors.alpha\nfrom tests._beta_fixtures import make\n",
+    )
+
+    assert picker.folder_problems(backend) == [
+        "tests/connectors/alpha/test_read.py uses other connectors: beta"
+    ]
+
+
+def test_a_helper_reached_through_another_helper_or_a_relative_import_is_followed(
+    repo: Path,
+) -> None:
+    backend = _with_folders(repo)
+    _write(repo, "backend/tests/_outer.py", "from . import _beta_fixtures\n")
+    _write(repo, "backend/tests/connectors/alpha/__init__.py")
+    _write(repo, "backend/tests/connectors/alpha/_local.py", "from tests import _outer\n")
+    _write(repo, "backend/tests/connectors/alpha/test_read.py", "from . import _local\n")
+
+    assert picker.folder_problems(backend) == [
+        "tests/connectors/alpha/_local.py uses other connectors: beta",
+        "tests/connectors/alpha/test_read.py uses other connectors: beta",
+    ]
+
+
+def test_a_helper_of_the_same_connector_is_no_problem(repo: Path) -> None:
+    backend = _with_folders(repo)
+    _write(repo, "backend/tests/_alpha_fixtures.py", "import meho_backplane.connectors.alpha\n")
+    _write(repo, "backend/tests/connectors/alpha/__init__.py")
+    _write(
+        repo,
+        "backend/tests/connectors/alpha/test_read.py",
+        "from tests._alpha_fixtures import make\n",
+    )
+
+    assert picker.folder_problems(backend) == []
+
+
 def test_a_folder_of_a_connector_that_core_code_uses_is_a_problem(repo: Path) -> None:
     backend = _with_folders(repo)
     _write(repo, "backend/tests/connectors/delta/__init__.py")

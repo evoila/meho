@@ -201,6 +201,10 @@ def referenced_connectors(text: str, module: str | None, names: frozenset[str]) 
         # A file Python cannot parse: treat it as using every connector, so
         # the caller falls back to the full run.
         return set(names)
+    return _connectors_in(used, names)
+
+
+def _connectors_in(used: Iterable[str], names: frozenset[str]) -> set[str]:
     found: set[str] = set()
     for target in used:
         parts = target.split(".")
@@ -373,6 +377,48 @@ def select(connector: str, candidates: Iterable[str], backend_root: Path) -> lis
     return sorted(selected)
 
 
+def _module_of(path: Path, backend_root: Path) -> str:
+    return ".".join(path.relative_to(backend_root).with_suffix("").parts)
+
+
+def helper_connectors(backend_root: Path, names: frozenset[str]) -> dict[str, set[str]]:
+    """Map each test helper module to the connectors it uses.
+
+    A helper is a Python file under ``tests/`` that is not a test file, not a
+    ``conftest.py`` and not in ``tests/integration/``. The key is its dotted
+    module name (``tests._beta_fixtures``; a package's ``__init__.py`` is
+    the package name). A helper that imports another helper uses that
+    helper's connectors too.
+    """
+    tests_root = backend_root / "tests"
+    used_by: dict[str, set[str] | None] = {}
+    for path in tests_root.rglob("*.py"):
+        rel = path.relative_to(tests_root)
+        if (
+            path.name.startswith("test_")
+            or path.name == "conftest.py"
+            or rel.parts[:1] == ("integration",)
+            or "__pycache__" in rel.parts
+        ):
+            continue
+        module = _module_of(path, backend_root)
+        key = module.removesuffix(".__init__")
+        used_by[key] = imported_names(path.read_text(encoding="utf-8"), module)
+    result = {
+        key: set(names) if used is None else _connectors_in(used, names)
+        for key, used in used_by.items()
+    }
+    changed = True
+    while changed:
+        changed = False
+        for key, used in used_by.items():
+            for other in (used or set()) & result.keys():
+                if not result[other] <= result[key]:
+                    result[key] |= result[other]
+                    changed = True
+    return result
+
+
 def folder_problems(backend_root: Path) -> list[str]:
     """Return what breaks the rules of the test folders, one text per problem.
 
@@ -387,7 +433,8 @@ def folder_problems(backend_root: Path) -> list[str]:
     * no code outside the connector folders uses a connector that has a
       test folder, directly or through another connector that uses it;
     * a Python file in ``tests/connectors/<a>/`` uses no other connector
-      than ``a``. A test that uses two or more connectors goes in
+      than ``a``, also not through a test helper it imports
+      (:func:`helper_connectors`). A test that uses two or more connectors goes in
       ``tests/cross/``, and so does a test that walks the source tree
       (``test_every_tree_walking_test_is_in_the_contract_set`` checks that).
     """
@@ -420,6 +467,7 @@ def folder_problems(backend_root: Path) -> list[str]:
     src_connectors = backend_root / "src" / "meho_backplane" / "connectors"
     names = connector_names(src_connectors)
     importers = importers_by_connector(backend_root / "src", names)
+    helpers = helper_connectors(backend_root, names)
     for folder in folders:
         rel = f"tests/connectors/{folder.name}/"
         if folder.name not in names:
@@ -430,9 +478,14 @@ def folder_problems(backend_root: Path) -> list[str]:
         if connector_closure(folder.name, importers) is None:
             problems.append(f"code outside the connector folders uses {folder.name!r}")
         for path in sorted(folder.rglob("*.py")):
-            text = path.read_text(encoding="utf-8")
+            used = imported_names(path.read_text(encoding="utf-8"), _module_of(path, backend_root))
             file = path.relative_to(backend_root).as_posix()
-            others = referenced_connectors(text, None, names) - {folder.name}
+            if used is None:
+                others = set(names) - {folder.name}
+            else:
+                others = _connectors_in(used, names).union(
+                    *(helpers[name] for name in used if name in helpers)
+                ) - {folder.name}
             if others:
                 problems.append(f"{file} uses other connectors: {', '.join(sorted(others))}")
     return problems

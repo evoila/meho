@@ -23,7 +23,7 @@ module never logs a value and never returns one in an error.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -67,10 +67,13 @@ class CredentialPlan:
 
     state: str
     ways: tuple[CredentialWay, ...] = ()
-    #: Vault mount and path of the credential (state ``form`` only).
+    #: The store of the credential: ``vault``, ``gsm``, another store kind,
+    #: or empty when the target has no secret path. Also set in state ``cli``.
+    store: str = ""
+    #: Vault mount and path of the credential (store ``vault`` only).
     mount: str = ""
     path: str = ""
-    #: The name of the secret to create by hand (state ``gsm``) or the store kind.
+    #: The name of the secret to create by hand (store ``gsm``) or the store kind.
     store_name: str = ""
 
 
@@ -128,30 +131,43 @@ def _declared_ways(
     return None
 
 
-async def plan_credential_card(operator: Operator, target: TargetORM) -> CredentialPlan:
-    """Decide the state of the credential card for *target*."""
-    classes = await _classes_for(operator, target.product.strip().lower())
-    ways = _declared_ways(classes, target.preferred_impl_id)
-    if ways is None:
-        return CredentialPlan(state="cli")
-    if not ways:
-        return CredentialPlan(state="no_credential")
+def _store_of(target: TargetORM) -> CredentialPlan:
+    """The store and path of *target*'s credential, as a plan without a state."""
     secret_ref = (target.secret_ref or "").strip()
     if not secret_ref:
-        return CredentialPlan(state="no_path", ways=ways)
+        return CredentialPlan(state="")
     kind, store_ref = split_credential_ref(
         secret_ref, default_backend=get_settings().credential_backend
     )
     if kind == "gsm":
-        return CredentialPlan(state="gsm", ways=ways, store_name=store_ref)
+        return CredentialPlan(state="", store="gsm", store_name=store_ref)
     if kind != "vault":
-        return CredentialPlan(state="other_store", ways=ways, store_name=kind)
+        return CredentialPlan(state="", store=kind, store_name=kind)
     return CredentialPlan(
-        state="form",
-        ways=ways,
-        mount=_DEFAULT_MOUNT,
-        path=store_ref.strip().strip("/"),
+        state="", store="vault", mount=_DEFAULT_MOUNT, path=store_ref.strip().strip("/")
     )
+
+
+async def plan_credential_card(operator: Operator, target: TargetORM) -> CredentialPlan:
+    """Decide the state of the credential card for *target*.
+
+    The store and the path come first, so a connector that declares no
+    fields (state ``cli``) still shows where its credential is.
+    """
+    classes = await _classes_for(operator, target.product.strip().lower())
+    ways = _declared_ways(classes, target.preferred_impl_id)
+    if ways is not None and not ways:
+        return CredentialPlan(state="no_credential")
+    store = _store_of(target)
+    if ways is None:
+        return replace(store, state="cli")
+    if not store.store:
+        return CredentialPlan(state="no_path", ways=ways)
+    if store.store == "gsm":
+        return replace(store, state="gsm", ways=ways)
+    if store.store != "vault":
+        return replace(store, state="other_store", ways=ways)
+    return replace(store, state="form", ways=ways)
 
 
 def _stored_from_versions(result: Mapping[str, Any]) -> StoredStatus:

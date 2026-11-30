@@ -487,6 +487,39 @@ def test_a_preferred_class_named_with_its_version_gives_its_fields(
     assert 'name="field__password__password"' not in card.text
 
 
+def test_no_declaration_still_shows_the_vault_path_and_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "old-1", product="cliprod")
+    _patch_ops(monkeypatch)
+    client, mock, _csrf = _client()
+    with mock:
+        card = client.get("/ui/connectors/old-1/credential")
+    assert 'data-credential-state="cli"' in card.text
+    assert f"secret/tenants/{_TENANT_A}/old-1" in card.text
+    assert 'data-credential-status="stored"' in card.text
+    assert "version 3" in card.text
+    assert "This connector is set up with the command line for now" in card.text
+    assert "<form" not in card.text
+
+
+def test_no_declaration_with_a_gsm_reference_shows_the_gsm_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "old-1", product="cliprod", secret_ref="gsm:proj-x/old-1-cred")
+    calls = _patch_ops(monkeypatch)
+    client, mock, _csrf = _client()
+    with mock:
+        card = client.get("/ui/connectors/old-1/credential")
+    assert 'data-credential-state="cli"' in card.text
+    assert "data-credential-gsm" in card.text
+    assert "old-1-cred" in card.text
+    assert "data-credential-path" not in card.text
+    assert calls == []
+
+
 def test_declared_no_credential_shows_no_form(monkeypatch: pytest.MonkeyPatch) -> None:
     _setup()
     _seed_target(_TENANT_A, "free-1", product="freeprod")

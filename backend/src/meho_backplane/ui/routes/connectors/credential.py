@@ -94,7 +94,7 @@ async def _render_card(
     """Render the card. It never gets a submitted value: the form comes back blank."""
     plan: CredentialPlan = await plan_credential_card(operator, target)
     stored = StoredStatus(state="none")
-    if plan.state == "form":
+    if plan.store == "vault":
         connector_id = await _vault_connector_id(operator)
         stored = await read_stored_status(operator, connector_id, plan.mount, plan.path)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))

@@ -112,6 +112,26 @@ knowledge_rules:
     secret_check: true
     text: "Memory writes and broadcast texts get the secret check only. They do not wait for approval."
 
+# High-risk targets (the owner's decisions of 30 November 2026). One mark on a
+# target: "high risk". MEHO's own components get it by default; an admin may set
+# it on any other target. MEHO itself counts too, but it is not a target. The
+# rule ids are the reasons that policy/level.py gives.
+high_risk:
+  rules:
+    - id: high_risk_target
+      applies_to: a call on a target with the mark "high risk"
+      moves: a change of rights, or a credential `write` or `mint`
+      raises_to: destructive
+      set_by: [Admin, Platform Admin]
+      removed_by: [Platform Admin]
+    - id: inside_meho
+      applies_to: an operation of MEHO itself (its own connectors), with or without a target
+      moves: a change of rights, or a credential `write` or `mint`
+      raises_to: destructive
+      set_by: [MEHO]
+      removed_by: []
+  text: "Every other operation keeps its level: a read, a credential `read` or `use`, a power-off. A change of rights that is not declared counts as yes. The raise never lowers a level. Taking the mark off a target waits for a person, and no agent can do it."
+
 # 4. The rule table: the attributes of an operation give its lowest risk
 # level. Every rule that fits counts, and the highest level wins. On a tie,
 # the first rule in this order names the result. An attribute that is not

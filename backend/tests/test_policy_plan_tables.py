@@ -19,6 +19,7 @@ from scripts import write_policy_plan_tables
 from scripts.write_policy_plan_tables import (
     COMMAND,
     DEFAULT_POLICY,
+    HIGH_RISK,
     WHO_APPROVES,
     PlanTablesError,
     load_plan,
@@ -67,8 +68,10 @@ _RULES = {
 }
 _ROLE_RULES = ["change_of_rights_in_meho", "keycloak_write_in_login_realm"]
 _KNOWLEDGE_RULES = ["knowledge_write", "memory_and_broadcast"]
+#: The high-risk rules: the reasons that policy/level.py gives.
+_HIGH_RISK_RULES = ["high_risk_target", "inside_meho"]
 #: The columns that name a row of each table.
-_KEY_COLUMNS = {DEFAULT_POLICY: 1, WHO_APPROVES: 2}
+_KEY_COLUMNS = {DEFAULT_POLICY: 1, WHO_APPROVES: 2, HIGH_RISK: 1}
 
 
 def _cells(line: str) -> list[str]:
@@ -306,6 +309,16 @@ def _check_shape(plan: dict[str, Any]) -> None:
         assert rule["answer"] in ("run", "wait"), rule["id"]
         assert set(rule.get("approved_by", [])) <= set(_ROLES), rule["id"]
 
+    high_risk = plan["high_risk"]["rules"]
+    _assert_once([r["id"] for r in high_risk], _HIGH_RISK_RULES, "high-risk rules")
+    for rule in high_risk:
+        assert rule["raises_to"] == "destructive", rule["id"]
+    (target,) = [r for r in high_risk if r["id"] == "high_risk_target"]
+    assert set(target["set_by"]) <= set(_ROLES)
+    assert target["removed_by"] == ["Platform Admin"]
+    (meho,) = [r for r in high_risk if r["id"] == "inside_meho"]
+    assert meho["removed_by"] == []
+
     missing = plan["missing_attribute"]
     assert missing["own_code"] == "refused"
     assert missing["package_or_import"] == "destructive"
@@ -406,3 +419,41 @@ def test_the_shape_check_fails_on_admin_may_change_on_destructive() -> None:
     plan["default_policy"][3]["service_agent"]["admin_may_change"] = True
     with pytest.raises(AssertionError):
         _check_shape(plan)
+
+
+@pytest.mark.parametrize("change", ["remove", "double"])
+def test_the_shape_check_fails_on_a_removed_or_doubled_high_risk_rule(change: str) -> None:
+    plan = load_plan()
+    rules = plan["high_risk"]["rules"]
+    plan["high_risk"]["rules"] = rules[1:] if change == "remove" else [*rules, rules[0]]
+    with pytest.raises(AssertionError):
+        _check_shape(plan)
+
+
+@pytest.mark.parametrize(
+    ("index", "key", "value"),
+    [
+        (0, "raises_to", "dangerous"),
+        (1, "raises_to", "dangerous"),
+        (0, "removed_by", ["Admin", "Platform Admin"]),
+        (0, "removed_by", []),
+        (1, "removed_by", ["Platform Admin"]),
+    ],
+)
+def test_the_shape_check_fails_on_a_wrong_high_risk_cell(index: int, key: str, value: Any) -> None:
+    plan = load_plan()
+    plan["high_risk"]["rules"][index][key] = value
+    with pytest.raises(AssertionError):
+        _check_shape(plan)
+
+
+def test_a_changed_high_risk_docs_cell_is_named() -> None:
+    docs = DOCS_FILE.read_text(encoding="utf-8")
+    cell = "| Admin, Platform Admin | Platform Admin |"
+    assert docs.count(cell) == 1
+    changed = docs.replace(cell, "| Admin, Platform Admin | Admin |")
+
+    assert _docs_differences(changed) == [
+        "table 'high-risk', row '`high_risk_target`', cell 'Who takes it off': "
+        "the docs say 'Admin', the plan file says 'Platform Admin'"
+    ]

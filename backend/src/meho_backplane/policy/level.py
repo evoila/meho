@@ -15,9 +15,20 @@ The order:
    empty ``changes_rights`` of such a row counts as not declared.
 2. Each raise of the install and of the tenant. A raise never lowers. An
    override that turns approval off changes nothing.
-3. For a multi-step operation, the level in force of each declared step.
+3. For a multi-step operation, the level in force of each declared step,
+   worked out with the same *high_risk*.
 4. The highest level wins. A level that is not one of the four counts as
    ``destructive``, and so does a declared step with no stored row.
+5. The high-risk raise. On a high-risk target (*high_risk*), and for every
+   operation of MEHO itself (its connector is in
+   :data:`~meho_backplane.policy.meho_itself.MEHO_OWN_CONNECTORS`), an
+   operation that changes rights, or that stores or makes a credential
+   (``credential`` is ``write`` or ``mint``), is ``destructive``. A
+   ``changes_rights`` that is not declared counts as yes. Every other
+   operation keeps its level, and the raise never lowers.
+
+The policy never reads ``changes_rights`` or ``credential`` itself: only
+this function does, to give the level.
 """
 
 from __future__ import annotations
@@ -28,6 +39,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from meho_backplane.operations.attribute_rules import LEVELS, facts_of, lowest_level
 from meho_backplane.operations.ingest.schemas import SafetyLevel
+from meho_backplane.policy.meho_itself import MEHO_OWN_CONNECTORS
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -82,17 +94,33 @@ def _code_level(row: EndpointDescriptor) -> tuple[SafetyLevel, str]:
     return level, "code_level"
 
 
+def _high_risk_reason(row: EndpointDescriptor, *, high_risk: bool) -> str | None:
+    """``inside_meho`` or ``high_risk_target`` when the high-risk raise reaches *row*."""
+    if f"{row.impl_id}-{row.version}" in MEHO_OWN_CONNECTORS:
+        reason = "inside_meho"
+    elif high_risk:
+        reason = "high_risk_target"
+    else:
+        return None
+    if row.changes_rights is not False or facts_of(row).credential in ("write", "mint"):
+        return reason
+    return None
+
+
 def level_in_force(
     row: EndpointDescriptor,
     *,
+    high_risk: bool,
     overrides: Sequence[Override] = (),
     steps: Mapping[str, Step | None] | None = None,
 ) -> LevelInForce:
     """The level in force of *row*, with its overrides and its declared steps.
 
-    *overrides* are the stored overrides that reach the row (``tenant_id``
-    ``None`` is the install's). *steps* maps each declared step's op id to
-    its row in the tenant, or to ``None`` when the tenant has no row for it.
+    *high_risk* is true when the call runs on a high-risk target. It has no
+    default: every caller must say it. *overrides* are the stored overrides
+    that reach the row (``tenant_id`` ``None`` is the install's). *steps*
+    maps each declared step's op id to its row in the tenant, or to ``None``
+    when the tenant has no row for it.
     """
     level, reason = _code_level(row)
     reasons = [reason]
@@ -113,11 +141,17 @@ def level_in_force(
         step_level = (
             "destructive"
             if step is None
-            else level_in_force(step.row, overrides=step.overrides, steps=step.steps).level
+            else level_in_force(
+                step.row, high_risk=high_risk, overrides=step.overrides, steps=step.steps
+            ).level
         )
         if LEVELS.index(step_level) > LEVELS.index(level):
             level = step_level
             reasons.append(f"highest_step:{op_id}")
             if step is None:
                 reasons.append("unknown_is_destructive")
+    raised_by = _high_risk_reason(row, high_risk=high_risk)
+    if raised_by is not None and level != "destructive":
+        level = "destructive"
+        reasons.append(raised_by)
     return LevelInForce(level, tuple(reasons))

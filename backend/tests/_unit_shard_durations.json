@@ -1077,6 +1077,7 @@
   "tests/test_policy_import_diff.py": 0.41,
   "tests/test_policy_install_risk_floor.py": 3.21,
   "tests/test_policy_install_wait_binding.py": 1.21,
+  "tests/test_policy_meho_itself.py": 4.5,
   "tests/test_policy_refusal_texts.py": 0.31,
   "tests/test_policy_routing.py": 3.09,
   "tests/test_policy_routing_classified.py": 3.83,

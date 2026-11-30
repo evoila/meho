@@ -304,9 +304,11 @@ by cell.
 
 ### The level in force
 
-`level_in_force(row, *, overrides, steps)` in `policy/level.py` gives the
-level of one operation in one tenant, and the short ids of the rules that
-set it (`reasons`):
+`level_in_force(row, *, high_risk, overrides, steps)` in `policy/level.py`
+gives the level of one operation in one tenant, and the short ids of the
+rules that set it (`reasons`). `high_risk` is true when the call runs on a
+high-risk target. It has no default, so every caller must say it. No caller
+passes a real mark yet.
 
 1. The code level of the row (`code_level`). For an operation imported
    from an API file (`source_kind == "ingested"`) it is the level of the
@@ -320,10 +322,27 @@ set it (`reasons`):
    (`raised_by_tenant`). A raise never lowers. An override that turns
    approval off changes nothing: there is no lowering.
 3. For a multi-step operation, the level in force of each declared step
-   (`highest_step:<op_id>`), worked out with the same function. A
-   declared step with no row in the tenant counts as `destructive`.
+   (`highest_step:<op_id>`), worked out with the same function and the
+   same `high_risk`. A declared step with no row in the tenant counts as
+   `destructive`.
 4. The highest level wins. A level that is not one of the four counts as
    `destructive` (`unknown_is_destructive`).
+5. The high-risk raise. When `high_risk` is true (`high_risk_target`), or
+   the row's connector is one of MEHO's own (`inside_meho`, the closed list
+   `MEHO_OWN_CONNECTORS` in `policy/meho_itself.py`), an operation that
+   changes rights, or whose `credential` is `write` or `mint`, is
+   `destructive`. A `changes_rights` that is not declared counts as yes.
+   Every other operation keeps its level, and the raise never lowers. The
+   reason is added only when the raise changes the level. Today six
+   built-in operations of MEHO itself move: `policy.apply`,
+   `policy.classify`, `secret.handoff.export`, `secret.handoff.import`,
+   `secret.move` and `tools.sign_out`.
+   `backend/tests/test_policy_meho_itself.py` fails when a built-in
+   connector whose handlers live in MEHO's own connector packages is
+   missing from the list.
+
+The policy itself never reads `changes_rights` or `credential`: only
+`level_in_force` does, to give the level. `decide()` does not change.
 
 ### The default policy
 
@@ -967,6 +986,26 @@ make the table stricter, never looser.
 | Platform Admin | `destructive` | yes | yes | yes | yes | yes |
 
 <!-- end policy-plan:who-approves -->
+
+**High-risk targets.** One mark on a target: "high risk". MEHO's own
+components get it by default, and an admin may set it on any other target.
+MEHO itself counts too, but it is not a target. On a high-risk target, and
+inside MEHO, a change of rights or a credential write is `destructive`: it
+always waits, and only an Admin approves it. So an agent cannot raise its own
+rights through MEHO's login system, its secret store or its own policy.
+`level_in_force` gives these levels already (see "The level in force"), but
+no decision reads it yet.
+
+<!-- policy-plan:high-risk -->
+
+| Rule | Applies to | What moves | Level | Who sets it | Who takes it off |
+| --- | --- | --- | --- | --- | --- |
+| `high_risk_target` | a call on a target with the mark "high risk" | a change of rights, or a credential `write` or `mint` | `destructive` | Admin, Platform Admin | Platform Admin |
+| `inside_meho` | an operation of MEHO itself (its own connectors), with or without a target | a change of rights, or a credential `write` or `mint` | `destructive` | MEHO | nobody |
+
+Every other operation keeps its level: a read, a credential `read` or `use`, a power-off. A change of rights that is not declared counts as yes. The raise never lowers a level. Taking the mark off a target waits for a person, and no agent can do it.
+
+<!-- end policy-plan:high-risk -->
 
 ## Endpoints and CLI
 

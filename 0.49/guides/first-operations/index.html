@@ -3779,7 +3779,7 @@ a one-VM drill becomes a cluster-wide incident.</p>
 <tr>
 <td><code>meho operation groups</code> returns an empty list</td>
 <td>The connector exists but nothing is enabled yet — operations ship default-deny until reviewed/enabled.</td>
-<td><code>meho connector review &lt;id&gt;</code>, then enable groups or single ops (<code>meho connector enable-reads &lt;id&gt;</code> bulk-enables the read class).</td>
+<td><code>meho connector review &lt;id&gt;</code>, confirm the attributes of each group (<code>meho connector confirm-group &lt;id&gt; &lt;group&gt; --as-suggested</code>), then enable the connector or single ops.</td>
 </tr>
 <tr>
 <td>Search cannot find an operation you know exists</td>

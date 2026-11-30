@@ -4432,6 +4432,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#meho-connector-confirm-group" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho connector confirm-group
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#meho-connector-delete" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -12107,6 +12118,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#meho-connector-confirm-group" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho connector confirm-group
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#meho-connector-delete" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -19339,7 +19361,7 @@
 <li><code>--target</code> — exact target filter</li>
 </ul>
 <h2 id="meho-connector"><code>meho connector</code><a class="headerlink" href="#meho-connector" title="Permanent link">&para;</a></h2>
-<p>Ingest vendor specs and review connectors (ingest / ingest-status / list / catalog / review / edit-group / edit-op / enable / enable-reads / disable / delete / overrides / remove-override / tenant-setting)</p>
+<p>Ingest vendor specs and review connectors (ingest / ingest-status / list / catalog / review / edit-group / edit-op / confirm-group / enable / enable-reads / disable / delete / overrides / remove-override / tenant-setting)</p>
 <div class="highlight"><pre><span></span><code>meho connector
 </code></pre></div>
 <h3 id="meho-connector-catalog"><code>meho connector catalog</code><a class="headerlink" href="#meho-connector-catalog" title="Permanent link">&para;</a></h3>
@@ -19369,6 +19391,16 @@
 <li><code>--label</code> — a key=value label (repeat for more); replaces the labels of this entry</li>
 <li><code>--no-always-wait</code> — back to the operation's own approval value (never below it); refused when the install's policy makes a matched operation always wait</li>
 <li><code>--op</code> — operation id pattern, for example 'k8s.deployment.*'</li>
+</ul>
+<h3 id="meho-connector-confirm-group"><code>meho connector confirm-group</code><a class="headerlink" href="#meho-connector-confirm-group" title="Permanent link">&para;</a></h3>
+<p>Confirm the attributes of every imported operation of a group</p>
+<div class="highlight"><pre><span></span><code>meho connector confirm-group &lt;connector_id&gt; &lt;group_key&gt; [flags]
+</code></pre></div>
+<ul>
+<li><code>--as-suggested</code> — confirm MEHO's suggestion for every imported operation of the group</li>
+<li><code>--backplane</code> — backplane URL to query (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
+<li><code>--file</code> — JSON file with one answer per imported operation of the group</li>
+<li><code>--json</code> — emit machine-readable JSON to stdout instead of the human summary</li>
 </ul>
 <h3 id="meho-connector-delete"><code>meho connector delete</code><a class="headerlink" href="#meho-connector-delete" title="Permanent link">&para;</a></h3>
 <p>Remove a connector from your tenant (its operations and groups; the built-in copy stays)</p>
@@ -19427,14 +19459,13 @@
 <li><code>--json</code> — emit machine-readable JSON to stdout instead of the human summary</li>
 </ul>
 <h3 id="meho-connector-enable-reads"><code>meho connector enable-reads</code><a class="headerlink" href="#meho-connector-enable-reads" title="Permanent link">&para;</a></h3>
-<p>Bulk-enable every read-class (GET/HEAD) op; writes stay default-deny</p>
+<p>Refused: MEHO no longer switches on reads by the HTTP verb</p>
 <div class="highlight"><pre><span></span><code>meho connector enable-reads &lt;connector_id&gt; [flags]
 </code></pre></div>
 <ul>
-<li><code>--backplane</code> — backplane URL to query (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
-<li><code>--confirm</code> — skip the interactive confirmation prompt</li>
-<li><code>--json</code> — emit machine-readable JSON to stdout instead of the human summary</li>
-<li><code>--prefer</code> — which connector to use when the id matches both a built-in connector and one in your tenant: tenant, builtin, or legacy (your tenant's old copy stored under a former product name; the copy delete removes first) (default: stop with an error that asks you to pick one)</li>
+<li><code>--backplane</code> — accepted and not used</li>
+<li><code>--confirm</code> — accepted and not used</li>
+<li><code>--json</code> — emit machine-readable JSON to stderr instead of the human text</li>
 </ul>
 <h3 id="meho-connector-ingest"><code>meho connector ingest</code><a class="headerlink" href="#meho-connector-ingest" title="Permanent link">&para;</a></h3>
 <p>Ingest one or more vendor specs into a new connector (staged state)</p>

@@ -37,6 +37,7 @@ from meho_backplane.redaction.policy import RedactionPolicy
 from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.settings import get_settings
 from tests._ssh_vault_stub import stub_ssh_vault_secrets
+from tests._time_limits import wallclock_limit
 from tests.test_redaction_command_secret import (
     HIDDEN,
     ORDINARY,
@@ -193,10 +194,13 @@ _LONG_LINE: Final = 200_000
 )
 def test_a_200000_character_line_is_read_in_under_a_second(unit: str) -> None:
     text = unit * (_LONG_LINE // len(unit))
+    double = unit * (2 * _LONG_LINE // len(unit))
     for read in (lambda t: redact(t, get_default_policy()), scrub_content):
-        started = time.perf_counter()
-        read(text)
-        assert time.perf_counter() - started < 1.0
+        t200 = _seconds(read, text)
+        assert t200 < wallclock_limit(1.0)
+        # Twice the text takes about twice the time; 0.05 seconds cover timer noise.
+        t400 = _seconds(read, double)
+        assert t400 <= 3 * t200 + 0.05
 
 
 _BS: Final = chr(92)
@@ -236,7 +240,7 @@ def test_a_long_run_after_a_password_value_is_read_in_linear_time(case: int, pol
     full_text = _long_texts(200_000)[case]
     assert len(full_text) >= 200_000
     full = _seconds(read, full_text)
-    assert full < 1.0
+    assert full < wallclock_limit(1.0)
     # Twice the text takes about twice the time; 0.05 seconds cover timer noise.
     assert full <= 3 * half + 0.05
 

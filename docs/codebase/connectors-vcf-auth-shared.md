@@ -61,7 +61,14 @@ The test is `backend/tests/test_connectors_vcf_shared_auth.py`.
   it into `connector_auth_failed`. A connector that does not use HTTP (a
   database login, for example) passes `over_http=False`. Then the error
   text says that the system refused the login and names the `cause`,
-  not "HTTP <status>" (default `True`).
+  not "HTTP <status>" (default `True`). At sign-in (stage `establish`) a
+  connector passes `reason=AUTH_REASON_MISSING_RIGHT` when the product
+  accepted the credential but the account lacks a right. The error text
+  then starts with "the account lacks a right it needs" and tells the
+  reader to give the account that right; it does not say the credential
+  was refused. The default reason `credential_refused` keeps the text as
+  it was. Any other value raises `ValueError`. `AUTH_REASON_MISSING_RIGHT`
+  is a kit name (kit 1.11).
 - **`SessionLoginError`** — typed `RuntimeError` subclass raised by
   `vcf_session_login` on a non-2xx response, a transport error, or a
   structurally invalid 2xx (empty token).

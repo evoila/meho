@@ -1933,6 +1933,50 @@
         }
       }
     },
+    "/api/v1/tenants/platform-admins": {
+      "get": {
+        "tags": [
+          "tenants"
+        ],
+        "summary": "Get Platform Admins",
+        "description": "How many platform admins the caller's tenant has.\n\nIn MEHO's own login realm, in ``master`` and in the target's admin realm,\nonly a platform admin approves a change of rights. ``meho doctor`` reads\nthis number for its line \"second admin\". Only an Admin of the tenant or a\nplatform admin may call the route.",
+        "operationId": "get_platform_admins_api_v1_tenants_platform_admins_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantPlatformAdmins"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/settings/export": {
       "get": {
         "tags": [
@@ -15927,7 +15971,7 @@
           "ui"
         ],
         "summary": "Ui Dashboard",
-        "description": "Render ``GET /ui/`` for the authenticated operator.\n\nPer acceptance criterion 1 on #866: returns 200 with\n``<title>MEHO Operator Console`` plus the 3x2 grid + sidebar\nlinks to all five surfaces (the sidebar is inherited from\n``base.html``).\n\nThe handler also mints + sets the CSRF cookie so any subsequent\nHTMX ``hx-post`` / ``hx-delete`` from this page passes the\ndouble-submit check.",
+        "description": "Render ``GET /ui/`` for the authenticated operator.\n\nPer acceptance criterion 1 on #866: returns 200 with\n``<title>MEHO Operator Console`` plus the 3x2 grid + sidebar\nlinks to all five surfaces (the sidebar is inherited from\n``base.html``).\n\nThe handler also mints + sets the CSRF cookie so any subsequent\nHTMX ``hx-post`` / ``hx-delete`` from this page passes the\ndouble-submit check.\n\nOn a fresh install this is where every login ends up, so an admin is sent\nto the settings page instead (#4048); see\n:func:`~meho_backplane.ui.routes.settings.lands_on_settings`.",
         "operationId": "ui_dashboard_ui__get",
         "responses": {
           "200": {
@@ -27506,7 +27550,7 @@
           "ui-settings"
         ],
         "summary": "Ui Settings",
-        "description": "``GET /ui/settings``: the upload form.\n\nA person without the admin role gets a console page that says so (403),\nnot JSON. The preview and the apply answer such a person with JSON, as\nthey are not pages.",
+        "description": "``GET /ui/settings``: the export button, the upload form and the history.\n\nA person without the admin role gets a console page that says so (403),\nnot JSON. The preview and the apply answer such a person with JSON, as\nthey are not pages.",
         "operationId": "ui_settings_ui_settings_get",
         "responses": {
           "200": {
@@ -27517,6 +27561,24 @@
                   "type": "string"
                 }
               }
+            }
+          }
+        }
+      }
+    },
+    "/ui/settings/export": {
+      "get": {
+        "tags": [
+          "ui-settings"
+        ],
+        "summary": "Ui Settings Export",
+        "description": "``GET /ui/settings/export``: the file, or the page with the reasons it was refused.\n\nThe same code as ``GET /api/v1/settings/export``: a tenant admin gets\ntheir own tenant, a platform admin every tenant. Stored data that holds a\nsecret refuses the export (409); the page then names each place.",
+        "operationId": "ui_settings_export_ui_settings_export_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/yaml": {}
             }
           }
         }
@@ -48097,6 +48159,21 @@
         "title": "TenantOperationSettingsResponse",
         "description": "The tenant settings of one connector, for one tenant."
       },
+      "TenantPlatformAdmins": {
+        "properties": {
+          "platform_admins": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Platform Admins"
+          }
+        },
+        "type": "object",
+        "required": [
+          "platform_admins"
+        ],
+        "title": "TenantPlatformAdmins",
+        "description": "``GET /api/v1/tenants/platform-admins`` answer.\n\n``platform_admins`` is the number of platform admins of the caller's\ntenant (:func:`~meho_backplane.auth.tenant_admins.platform_admin_count`),\nor ``None`` when MEHO cannot count them."
+      },
       "TenantRole": {
         "type": "string",
         "enum": [
@@ -48976,7 +49053,14 @@
           },
           "agent_switches": {
             "additionalProperties": {
-              "type": "boolean"
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
             },
             "type": "object",
             "title": "Agent Switches",

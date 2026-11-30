@@ -199,6 +199,11 @@ on:
   # `nightly-heavy-max-parallel` in python-unit-shard.
   schedule:
     - cron: '17 2 * * *'
+  # A maintainer can start the nightly run by hand (#7236), for example after
+  # a night that made no unit test map: Actions -> CI -> Run workflow on
+  # `main`, or `gh workflow run ci.yml --ref main`. It runs the same jobs as
+  # the nightly run. Pull requests take a map only from a run on `main`.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -215,7 +220,9 @@ concurrency:
   # runs only. Queued (not-yet-started) merge_group runs can
   # still be displaced by newer queue entries; that is expected behaviour.
   # The nightly `schedule` run has its own group (`ci-<ref>-schedule`), so
-  # a merge during the run does not cancel it.
+  # a merge during the run does not cancel it. A run started by hand has its
+  # own group too (`ci-<ref>-workflow_dispatch`): it cancels only an older
+  # run started by hand on the same branch.
   group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
@@ -297,8 +304,10 @@ jobs:
     #                from this repository that runs all six shards, on the
     #                first attempt, when the site is switched on, its smoke
     #                check passed in the last 45 minutes, and at most 3 jobs
-    #                already wait for a runner there. Every doubt gives
-    #                empty (today's pool). The step `second-site` decides.
+    #                already wait for a runner there, in the job lists of the
+    #                8 newest open runs that can use the site (at most 13
+    #                API reads per pick). Every doubt gives empty (today's
+    #                pool). The step `second-site` decides.
     #
     #   pr_hosted — `on` when unit test shards 1-3 run on GitHub-hosted
     #                runners, else empty. Only on a pull request from this
@@ -876,13 +885,14 @@ jobs:
       # runs shards 2-3 and the second site runs shards 5-6.
       fail-fast: false
       # The nightly run's limit on heavy runners (#7304). On a `schedule`
-      # run, each of the two heavy matrices (this one and python-coverage,
+      # run and on a run started by hand (`workflow_dispatch`), each of the
+      # two heavy matrices (this one and python-coverage,
       # which reuses this anchor) runs at most 3 legs at a time: 2 x 3 = 6
       # heavy runners for the whole nightly run. Change the 3 here only.
       # Every other event gets 256, the largest matrix GitHub allows, so
       # pull request and merge queue runs keep running all their legs at
       # once. tests/test_ci_nightly_heavy_cap.py checks this.
-      max-parallel: &nightly-heavy-max-parallel ${{ github.event_name == 'schedule' && 3 || 256 }}
+      max-parallel: &nightly-heavy-max-parallel ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 3 || 256 }}
       matrix:
         shard: ${{ fromJSON((needs.changes.outputs.single_connector != '' || needs.changes.outputs.test_map == 'true') && '[1]' || (needs.changes.outputs.second_site == 'on' && needs.changes.outputs.pr_hosted == 'on') && '[1, 4]' || needs.changes.outputs.second_site == 'on' && '[1, 2, 3, 4]' || needs.changes.outputs.pr_hosted == 'on' && '[4, 5, 6]' || '[1, 2, 3, 4, 5, 6]') }}
     # 35-min cap: hang backstop only. Expected job wall is ~17-21 min (setup
@@ -1500,9 +1510,10 @@ jobs:
           MEHO_SKIP_TIME_LIMITS: "1"
           # Time limits taken from wallclock_limit() are 3 times longer on
           # a pull request and in the merge queue, so a busy runner does not
-          # fail them. The nightly run checks the real limits (factor 1)
+          # fail them. The nightly run and a run started by hand
+          # (`workflow_dispatch`) check the real limits (factor 1)
           # (#7220, tests/_time_limits.py).
-          MEHO_TIME_LIMIT_FACTOR: ${{ github.event_name == 'schedule' && '1' || '3' }}
+          MEHO_TIME_LIMIT_FACTOR: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '3' }}
           # The chart render tests FAIL (not skip) when helm is missing,
           # so losing the Install Helm step above cannot hide them again.
           MEHO_REQUIRE_HELM: "1"
@@ -1817,7 +1828,8 @@ jobs:
     # `changes` job says `second_site=on`: a person switched the site on
     # (repository variable MEHO_CI_SECOND_SITE), its smoke check
     # (second-site-smoke.yml) passed in the last 45 minutes, and at most 3
-    # jobs already waited for a runner there. Then python-unit-shard runs
+    # jobs already waited for a runner there (counted in the 8 newest open
+    # runs that can use the site). Then python-unit-shard runs
     # only shards 1-4. In every other case this job
     # is skipped and python-unit-shard runs all six shards, with its own
     # runner, secrets and steps.
@@ -2852,13 +2864,14 @@ jobs:
     # tests/conftest.py session-finish hook saves the worker's data before
     # that report, so a slow worker clean-up no longer loses a whole
     # shard's test coverage with every check green.
-    # Runs on the nightly `schedule` run of `main`, OR on a PR explicitly
+    # Runs on the nightly `schedule` run of `main` (or the same run started
+    # by hand, `workflow_dispatch`), OR on a PR explicitly
     # opted in via the `ci-coverage-validate` label (the on-runner validation
     # escape hatch described above). Never on `push` or `merge_group`. The
     # fork-PR guard still applies on the PR path so fork code never executes
     # on the self-hosted pool.
     if: >-
-      github.event_name == 'schedule' ||
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        contains(github.event.pull_request.labels.*.name, 'ci-coverage-validate'))
@@ -3265,8 +3278,9 @@ jobs:
     # single `python-coverage` artifact (backend/coverage.xml) — the
     # quality-gate.yml contract is byte-identical to the old monolithic
     # producer; only the producer topology changed. Same trigger + absorption
-    # posture as the shard job: the nightly `schedule` run (or the
-    # `ci-coverage-validate` PR label), never `push` or `merge_group`,
+    # posture as the shard job: the nightly `schedule` run (also when started
+    # by hand) or the
+    # `ci-coverage-validate` PR label, never `push` or `merge_group`,
     # non-required, whole-job continue-on-error. `always()` keeps
     # the fan-in merging partial data when a shard failed its tests or died —
     # per-download continue-on-error tolerates a shard that never produced an
@@ -3276,7 +3290,7 @@ jobs:
     needs: python-coverage
     if: >-
       always() &&
-      (github.event_name == 'schedule' ||
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
         contains(github.event.pull_request.labels.*.name, 'ci-coverage-validate')))
@@ -3466,9 +3480,12 @@ jobs:
       - name: Make the unit test map
         # #5642. The map says which tests run each source file. Pull
         # requests use it to run only the tests their change can break (the
-        # `changes` job, step `map`). Only the nightly run on `main` makes
-        # it, and only when all 10 shards delivered their data: a map from
-        # partial data would pick too few tests. The download steps and the
+        # `changes` job, step `map`). Only the nightly run makes it (also
+        # when started by hand), and only on `main`: pull requests take only
+        # a map of a run on `main`, and the list they read holds only the
+        # newest maps. The branch is checked in the shell, where `!=` is
+        # exact (an `if:` compares names without regard to case). It is made only when all 10 shards delivered their
+        # data: a map from partial data would pick too few tests. The download steps and the
         # junit count below are not proof of that: a crashed worker leaves
         # a junit file but no coverage data, and the download still works.
         # So the tool refuses a junit file that reports a crashed worker,
@@ -3477,7 +3494,8 @@ jobs:
         # and makes no map.
         id: test-map
         if: >-
-          always() && github.event_name == 'schedule' &&
+          always() &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
           hashFiles('backend/.coverage') != '' &&
           steps.shard-1.outcome == 'success' && steps.shard-2.outcome == 'success' &&
           steps.shard-3.outcome == 'success' && steps.shard-4.outcome == 'success' &&
@@ -3488,6 +3506,10 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::notice::not a run on main (${GITHUB_REF}); no test map"
+            exit 0
+          fi
           mapfile -t junit < <(ls pytest-coverage-junit-*.xml 2>/dev/null)
           if [ "${#junit[@]}" -ne 10 ]; then
             echo "::warning::found ${#junit[@]} of 10 junit files; no test map tonight"
@@ -3770,9 +3792,10 @@ jobs:
           MEHO_SKIP_TIME_LIMITS: "1"
           # Time limits taken from wallclock_limit() are 3 times longer on
           # a pull request and in the merge queue, so a busy runner does not
-          # fail them. The nightly run checks the real limits (factor 1)
+          # fail them. The nightly run and a run started by hand
+          # (`workflow_dispatch`) check the real limits (factor 1)
           # (#7220, tests/_time_limits.py).
-          MEHO_TIME_LIMIT_FACTOR: ${{ github.event_name == 'schedule' && '1' || '3' }}
+          MEHO_TIME_LIMIT_FACTOR: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '3' }}
         run: |
           # Show the memory lines of the sampler in this log (see
           # scripts/ci/memory_sampler.sh). The running test comes from

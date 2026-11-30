@@ -952,7 +952,8 @@ def _pick(
     ``runs`` and ``jobs`` answer the reads of the smoke pass. ``site_runs``
     answers the run list of a workflow file that uses the site, and
     ``site_jobs`` the jobs of a run by its id. Both are raw ``gh`` answers,
-    ``FAIL`` makes ``gh`` fail, and by default a list is empty.
+    ``FAIL`` makes ``gh`` fail, and by default a list is empty. A key
+    ``"<workflow>.p<page>"`` in ``site_runs`` answers only that page.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -985,6 +986,9 @@ def _pick(
             "  *) exit 1 ;;\n"
             "esac\n"
             'if [ -n "${file:-}" ]; then\n'
+            '  case "$*" in *"&page="*) page="${args##*&page=}"; page="${page%%&*}" ;; '
+            "*) page=1 ;; esac\n"
+            '  if [ -f "$file.p$page" ]; then file="$file.p$page"; fi\n'
             '  if [ ! -f "$file" ]; then echo "$empty"; exit 0; fi\n'
             '  if [ "$(cat "$file")" = FAIL ]; then exit 1; fi\n'
             '  cat "$file"\n'
@@ -1348,19 +1352,45 @@ def test_pick_reads_only_the_runs_that_are_not_completed(tmp_path: Path) -> None
     assert value == "on"
     job_reads = [call for call in _gh_calls(tmp_path) if "/runs/" in call and "/jobs" in call]
     assert [call for call in job_reads if "/attempts/" not in call] == [
-        f"api --paginate repos/{_REPO}/actions/runs/8/jobs?per_page=100&filter=all"
+        f"api repos/{_REPO}/actions/runs/8/jobs?per_page=100&filter=all&page=1"
     ]
 
 
-def test_pick_counts_the_jobs_on_every_page(tmp_path: Path) -> None:
-    """``gh api --paginate`` prints one answer per page; each page counts."""
-    runs = _open_runs(7) + "\n" + _open_runs(8)
-    jobs = _site_waiting_jobs(2) + "\n" + _site_waiting_jobs(2)
+def test_pick_reads_a_second_page_of_ci_runs(tmp_path: Path) -> None:
+    """A full first page of 100 runs means the list may go on: page 2 is read."""
+    first = json.dumps(
+        {"workflow_runs": [{"id": i, "status": "completed"} for i in range(100, 200)]}
+    )
     value, result = _pick_with_queue(
-        tmp_path, {"ci.yml": runs}, {7: _site_waiting_jobs(0), 8: jobs}
+        tmp_path,
+        {"ci.yml.p1": first, "ci.yml.p2": _open_runs(7)},
+        {7: _site_waiting_jobs(4)},
     )
     assert value == ""
     assert "at least 4 jobs already wait" in result.stdout
+
+
+_FULL_PAGE = json.dumps({"workflow_runs": [{"id": 1, "status": "completed"}] * 100})
+
+
+@pytest.mark.parametrize(
+    ("site_runs", "site_jobs"),
+    [
+        ({"ci.yml": _FULL_PAGE}, {}),
+        ({_SMOKE_WORKFLOW: _FULL_PAGE}, {}),
+        ({"ci.yml": _open_runs(7)}, {7: _site_waiting_jobs(99)}),
+    ],
+    ids=["ci-runs-go-on-after-page-2", "smoke-runs-go-on-after-page-1", "jobs-go-on-after-page-1"],
+)
+def test_pick_keeps_today_s_pool_when_a_list_goes_on_after_its_last_page(
+    tmp_path: Path, site_runs: dict[str, str], site_jobs: dict[int, str]
+) -> None:
+    value, result = _pick_with_queue(tmp_path, site_runs, site_jobs)
+    assert value == ""
+    assert "could not count the jobs that wait for the second runner site" in result.stdout
+    run_reads = [call for call in _gh_calls(tmp_path) if "created=" in call]
+    assert len([call for call in run_reads if "/ci.yml/" in call]) <= 2
+    assert len([call for call in run_reads if f"/{_SMOKE_WORKFLOW}/" in call]) <= 1
 
 
 def test_pick_reads_the_runs_of_every_site_workflow_of_the_last_three_hours(
@@ -1373,8 +1403,10 @@ def test_pick_reads_the_runs_of_every_site_workflow_of_the_last_three_hours(
         _SMOKE_WORKFLOW,
     ]
     for call in reads:
-        assert call.startswith("api --paginate "), call
-        created = call.split("created=%3E%3D")[1]
+        assert call.startswith(f"api repos/{_REPO}/"), call
+        assert call.endswith("&page=1"), call
+        assert ("&event=pull_request&" in call) == ("/ci.yml/" in call), call
+        created = call.split("created=%3E%3D")[1].split("&")[0]
         since = dt.datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.UTC)
         hours = (dt.datetime.now(dt.UTC) - since).total_seconds() / 3600
         assert 2.9 < hours < 3.1, call
@@ -1434,18 +1466,124 @@ def test_pick_and_watchdog_name_the_same_site_and_workflows() -> None:
     assert _pick_script_value("max_open_runs") == "8"
 
 
-def test_pick_stays_on_our_own_runners_when_too_many_runs_are_open(tmp_path: Path) -> None:
-    run_ids = range(11, 20)
+def _dated_runs(runs: dict[int, int]) -> str:
+    """Open pull request runs of ci.yml: run id -> minutes since it was created."""
+    return json.dumps(
+        {
+            "workflow_runs": [
+                {
+                    "id": run_id,
+                    "status": "queued",
+                    "event": "pull_request",
+                    "created_at": _iso(minutes * 60),
+                }
+                for run_id, minutes in runs.items()
+            ]
+        }
+    )
+
+
+def _job_reads(tmp_path: Path) -> list[int]:
+    return [
+        int(call.split("/actions/runs/")[1].split("/")[0])
+        for call in _gh_calls(tmp_path)
+        if "/jobs?per_page=100&filter=all" in call
+    ]
+
+
+# 16 open runs, the newest first in id order: 11 is 1 minute old, 26 is 16.
+_SIXTEEN = {run_id: run_id - 10 for run_id in range(11, 27)}
+_NEWEST_EIGHT = set(range(11, 19))
+
+
+@pytest.mark.parametrize("order", ["newest-first", "oldest-first"])
+def test_pick_with_many_open_runs_reads_the_newest_eight(tmp_path: Path, order: str) -> None:
+    runs = dict(sorted(_SIXTEEN.items(), reverse=order == "oldest-first"))
+    # Jobs wait only in the older runs, which are not read.
+    value, result = _pick_with_queue(
+        tmp_path,
+        {"ci.yml": _dated_runs(runs)},
+        {run_id: _site_waiting_jobs(0 if run_id in _NEWEST_EIGHT else 4) for run_id in runs},
+    )
+    assert value == "on"
+    assert (
+        "and 0 jobs wait there; 16 runs that can use the site are open (pull request runs"
+        " of ci.yml and smoke runs), the jobs of the newest 8 were read"
+    ) in result.stdout
+    assert set(_job_reads(tmp_path)) == _NEWEST_EIGHT
+    assert len(_job_reads(tmp_path)) == 8
+
+
+def test_pick_with_many_open_runs_keeps_today_s_pool_when_jobs_wait_in_the_newest(
+    tmp_path: Path,
+) -> None:
+    waiting_runs = {12, 14, 16, 18}
+    value, result = _pick_with_queue(
+        tmp_path,
+        {"ci.yml": _dated_runs(_SIXTEEN)},
+        {run_id: _site_waiting_jobs(int(run_id in waiting_runs)) for run_id in _SIXTEEN},
+    )
+    assert value == ""
+    assert "at least 4 jobs already wait for a runner of the second site (limit 3)" in (
+        result.stdout
+    )
+    assert len(_job_reads(tmp_path)) <= 8
+    assert set(_job_reads(tmp_path)) <= _NEWEST_EIGHT
+
+
+def test_pick_reads_at_most_thirteen_times(tmp_path: Path) -> None:
+    """The fixed upper limit of one pick.
+
+    1 list of smoke passes, 1 job list of the newest pass, 2 pages of ci.yml
+    runs, 1 page of smoke runs, and 8 job lists.
+    """
+    first = json.dumps(
+        {"workflow_runs": [{"id": i, "status": "completed"} for i in range(100, 200)]}
+    )
+    smoke = json.dumps(
+        {"workflow_runs": [{"id": 9, "status": "in_progress", "created_at": _iso(30)}]}
+    )
+    value, _ = _pick_with_queue(
+        tmp_path,
+        {"ci.yml.p1": first, "ci.yml.p2": _dated_runs(_SIXTEEN), _SMOKE_WORKFLOW: smoke},
+        {},
+    )
+    assert value == "on"
+    assert len(_gh_calls(tmp_path)) == 13
+    # The smoke run is one of the 8 newest open runs, so it takes one of the 8 reads.
+    assert set(_job_reads(tmp_path)) == {9} | set(range(11, 18))
+
+
+@pytest.mark.parametrize("created", [None, "not a time", 7], ids=["missing", "odd", "not-text"])
+def test_pick_with_many_open_runs_needs_the_time_of_every_run(
+    tmp_path: Path, created: object
+) -> None:
+    runs = json.loads(_dated_runs(_SIXTEEN))
+    if created is None:
+        del runs["workflow_runs"][3]["created_at"]
+    else:
+        runs["workflow_runs"][3]["created_at"] = created
+    value, result = _pick_with_queue(tmp_path, {"ci.yml": json.dumps(runs)}, {})
+    assert value == ""
+    assert "could not count the jobs that wait for the second runner site" in result.stdout
+    assert _job_reads(tmp_path) == []
+
+
+@pytest.mark.parametrize(("waiting", "expected"), [(0, "on"), (3, "on"), (4, "")])
+def test_pick_with_five_open_runs_reads_them_all_as_before(
+    tmp_path: Path, waiting: int, expected: str
+) -> None:
+    # At or below the limit no created_at is needed, as before.
+    run_ids = range(11, 16)
     value, result = _pick_with_queue(
         tmp_path,
         {"ci.yml": _open_runs(*run_ids)},
-        {run_id: _site_waiting_jobs(0) for run_id in run_ids},
+        {run_id: _site_waiting_jobs(waiting if run_id == 15 else 0) for run_id in run_ids},
     )
-    assert value == ""
-    assert "the second site is not used because 9 pull request runs of ci.yml are open" in (
-        result.stdout
-    )
-    assert not [call for call in _gh_calls(tmp_path) if "/jobs?per_page=100&filter=all" in call]
+    assert value == expected
+    assert _job_reads(tmp_path) == list(run_ids)
+    assert "5 runs that can use the site are open" in result.stdout
+    assert "the jobs of the newest 5 were read" in result.stdout
 
 
 def test_pick_counts_only_the_pull_request_runs_of_ci(tmp_path: Path) -> None:

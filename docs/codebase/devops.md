@@ -2119,9 +2119,10 @@ Time limits in tests come in two kinds (`backend/tests/_time_limits.py`):
 - `wallclock_limit(seconds)`: the limit counts in every job, but it is
   multiplied by `MEHO_TIME_LIMIT_FACTOR`. The pytest steps of the unit
   shards and the integration shards set it to 3 on a pull request and in
-  the merge queue, and to 1 on the nightly run, so the real limits are
-  checked once a night (#7220). Unset means 1. A test that waits for a
-  condition with a timeout takes the timeout from it too.
+  the merge queue, and to 1 on the nightly run and on a run started by
+  hand, so the real limits are checked once a night and in each run by
+  hand (#7220). Unset means 1. A test that waits for a condition with a
+  timeout takes the timeout from it too.
   `test_time_limits.py` fails when a test file gets a new `assert` that
   compares a measured time (`elapsed`, `took`, `duration`, a name ending
   in `_ms`, `monotonic()`, `perf_counter()`, `loop.time()`) with a
@@ -2174,7 +2175,8 @@ legs and the 10 `python-coverage` shards. On 28 Nov 2026 it took every
 heavy runner, and between 02:00 and 04:00 UTC a pull request job waited a
 median of about 40 minutes for one. So:
 
-- On a `schedule` run, each of the two matrices runs at most 3 legs at a
+- On a `schedule` run and on a run started by hand (`workflow_dispatch`),
+  each of the two matrices runs at most 3 legs at a
   time (`strategy.max-parallel`), 6 heavy runners in total. The other
   legs wait for a free place in their own matrix. The run still runs
   every job; it takes longer.
@@ -2717,7 +2719,8 @@ run, not a broken `main`.
   `coverage.xml`. Each coverage shard also writes
   a pytest junit file with every test id. The combine job runs
   `tests/_unit_test_map.py build` and uploads the artifact `unit-test-map`
-  (kept 8 days). It does this only on the `schedule` run, and only when all
+  (kept 8 days). It does this only on the nightly run (`schedule`, or
+  `workflow_dispatch` when started by hand), and only when all
   ten shards delivered their data. A crashed worker leaves a junit file
   but no coverage data (the worker writes its data only at the end of its
   session), and the download of that shard still works. In the coverage
@@ -2797,9 +2800,17 @@ run, not a broken `main`.
   (only `python-outside-backend` runs), or an earlier failed step of the
   `changes` job (then every unit test job skips). An old map gives one
   more warning, `Old unit test map`.
+- **Start the nightly run by hand.** After a night with no map (the alarm
+  below is red), start the nightly run by hand on `main`: Actions -> CI ->
+  Run workflow, or `gh workflow run ci.yml --ref main`. It runs the same
+  jobs as the nightly run and has its own concurrency group, so it cancels
+  no pull request or merge queue run (#7236). A run started by hand on
+  another branch makes no map: pull requests take only a map of a run on
+  `main`. `quality-gate.yml` still analyzes only the nightly run on its
+  clock, and a run by hand never cancels that analysis.
 - **The alarm.** `.github/workflows/unit-test-map-check.yml` runs after
-  each nightly CI run. It is red when that run uploaded no `unit-test-map`
-  artifact, and its summary lists the coverage jobs that did not pass.
+  each nightly CI run, and after a run started by hand on `main`. It is
+  red when that run uploaded no `unit-test-map` artifact, and its summary lists the coverage jobs that did not pass.
   When it cannot read the artifacts of that run, it is red too, with the
   title `Could not check the unit test map`. It
   says only what it found in that run: pull requests may still use an
@@ -2873,12 +2884,21 @@ shards 5-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
   the top of the script). A job counts when its labels hold the site label
   and its status is queued, waiting, requested or pending. The script reads
   the runs that are not completed of `ci.yml` and `second-site-smoke.yml`,
-  created in the last 3 hours, and their jobs: the same reads as the
-  watchdog. The job token cannot list the runners of the site (GitHub
-  answers 403), so the jobs are the only way to see the queue. Of `ci.yml`
-  it counts only the open pull request runs, and when more than 8 of them
-  are open (`max_open_runs`) it reads no job list and the run stays on
-  today's pool.
+  created in the last 3 hours, and their jobs. The job token cannot list
+  the runners of the site (GitHub answers 403), so the jobs are the only way
+  to see the queue. Of `ci.yml` it counts only the open pull request runs.
+  When more than 8 runs that can use the site are open (`max_open_runs`),
+  it reads the jobs of only the 8 newest (by `created_at`) and decides from
+  those. The notice says how many runs are open and how many were read.
+
+**How many reads one pick makes.** The job token may make 1,000 API reads
+per hour in this repository. So one pick has a fixed upper limit of 13
+reads: the list of smoke passes, the jobs of the newest pass, at most 2
+pages of 100 pull request runs of `ci.yml`, open and finished
+(`run_pages`), 1 page of smoke runs, and at most 8 job lists of 1 page each.
+A list that goes on after its last allowed page is a doubt. At 30 pull
+request runs per hour that is at most 390 reads per hour, under half of the
+limit.
 
 Every doubt (an API error, an odd answer, no smoke run, a queue that
 cannot be counted) gives empty, which
@@ -3202,6 +3222,12 @@ The rule:
 - A Dockerfile that a test builds takes its base image from a build argument
   (`ARG DEBIAN_IMAGE=...` and `FROM ${DEBIAN_IMAGE}`). The test passes the
   variable as the build argument.
+- A test builds its image with `build_test_image` in
+  `backend/tests/_test_image_build.py`. The step "Pull the test images"
+  pulls the base image before pytest, and the build asks for no pull, so
+  Docker uses the copy on the runner. A failed build names only the image
+  tag, not Docker's output. `backend/tests/test_ci_test_image_build.py`
+  checks that each job pulls the base images of the builds it runs.
 - CI sets each variable with `PROXY/<image>` (or `PROXY_ONLY/<image>` for a
   large image) in the image block of the step "Read the CI repository
   secrets", in every job that runs the test. Official Docker Hub images

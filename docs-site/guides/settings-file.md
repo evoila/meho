@@ -15,12 +15,16 @@ store.
 The categories and classifications of operations are in a separate file:
 see [The policy file](policy-file.md).
 
-!!! note "REST and the web console"
+!!! note "Command line, web console and REST"
 
-    The command line does not have it yet. You export the file and read
-    the history through the REST API, as shown on this page. You import a
-    file through the REST API or on the **Settings file** page of the web
-    console (see [Apply a file in the web console](#apply-a-file-in-the-web-console)).
+    You can use the file in three ways. They give the same results:
+
+    - the command line: `meho settings export`, `meho settings import`
+      and `meho settings history` (see the
+      [CLI reference](../reference/cli.md)),
+    - the **Settings file** page of the web console (see
+      [Apply a file in the web console](#apply-a-file-in-the-web-console)),
+    - the REST API, as shown on this page.
 
 ## Who may use it
 
@@ -162,6 +166,14 @@ Kubernetes Secrets the install made.
 ## Export
 
 ```bash
+meho settings export --out meho-settings.yaml
+```
+
+The file at `--out` can be read only by you. Without `--out`, the
+command prints the file. In the web console, click **Export** on the
+**Settings file** page. With the REST API:
+
+```bash
 curl -H "Authorization: Bearer $TOKEN" \
   -o meho-settings.yaml \
   https://meho.example.com/api/v1/settings/export
@@ -184,6 +196,16 @@ into your secret store, then export again.
 
 Always run the preview first. It checks the file and shows every
 change. It saves nothing.
+
+```bash
+meho settings import meho-settings.yaml --preview
+```
+
+Without `--preview`, the command shows the preview, asks for a yes, and
+then applies the file. `--yes` skips the question. `--json` prints the
+answer of the API as it is. The CLI calls with a token, so the rules of
+[Targets are changed in the web console](#targets-are-changed-in-the-web-console)
+hold for it. With the REST API:
 
 ```bash
 curl -X POST -H "Authorization: Bearer $TOKEN" \
@@ -366,6 +388,13 @@ curl -sf -X POST -H "Authorization: Bearer $TOKEN" \
 ```
 
 ## History
+
+```bash
+meho settings history
+```
+
+The **Settings file** page of the web console lists the newest 50
+imports too. With the REST API:
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \

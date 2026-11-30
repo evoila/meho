@@ -244,13 +244,18 @@ with the free-form values of every Application source masked
 Why a mask and not the `no-trace-body` tag: the hook sees the answer of
 every call through the shared JSON reader, so one rule covers the curated
 reads, the reads inside the write operations and ingested operations. The
-rule goes by the source block wherever it is (`spec.source`,
-`spec.sources`, the sources in `status` and `operation`, an ApplicationSet
-template). A string that holds JSON, such as the `liveState` and
-`targetState` of `argocd.app.diff`, is masked the same way. Names, the
+mask hides these fields wherever they appear in the answer: in
+`spec.source`, `spec.sources`, the sources in `status` and `operation`, an
+ApplicationSet template, and in any other object of the answer that has a
+`helm`, `plugin`, `kustomize` or `jsonnet` block. A string that holds JSON,
+such as the `liveState` and `targetState` of `argocd.app.diff`, is masked
+the same way; such a string that does not parse is left out. Names, the
 chart, the repo, the paths, the sync state and the health stay, so the
 trace is still useful. The caller's answer is parsed on its own and does
-not change. An answer the mask cannot walk is left out of the trace.
+not change. An answer the mask cannot walk is left out of the trace. An
+answer that the recorder keeps for operators only (its content type is not
+JSON, or it is larger than the body limit of the trace) goes to the
+recorder as it is, so the recorder still decides on the bytes Argo CD sent.
 
 ### Approval-gated write ops (G3.12-T4)
 

@@ -2387,10 +2387,7 @@ async def create_pending_request(
     # never holds them, also not when the request is approved and never runs.
     parent_op_id = resume_parent.get("op_id") if resume_parent is not None else None
     if (
-        classify_op(op_id) in SECRET_REQUEST_OP_CLASSES
-        or (
-            isinstance(parent_op_id, str) and classify_op(parent_op_id) in SECRET_REQUEST_OP_CLASSES
-        )
+        _is_secret_request_class(op_id, parent_op_id)
         or (params is not None and hidden_stored_param(op_id, params) is not None)
         or holds_secret_named_value(params)
         or (resume_parent is not None and holds_secret_named_value(resume_parent.get("params")))
@@ -2401,6 +2398,7 @@ async def create_pending_request(
             proposed_effect,
             params,
             op_id=op_id,
+            parent_op_id=parent_op_id,
             connector_id=connector_id,
             tenant=str(operator.tenant_id),
         )
@@ -4057,11 +4055,19 @@ def requester_of(request: ApprovalRequest) -> ResumeRequester:
     )
 
 
+def _is_secret_request_class(op_id: str, parent_op_id: object) -> bool:
+    """True when the call or its parent is a credential write or use."""
+    return classify_op(op_id) in SECRET_REQUEST_OP_CLASSES or (
+        isinstance(parent_op_id, str) and classify_op(parent_op_id) in SECRET_REQUEST_OP_CLASSES
+    )
+
+
 def _with_hidden_params(
     proposed_effect: dict[str, Any],
     params: dict[str, Any] | None,
     *,
     op_id: str,
+    parent_op_id: object,
     connector_id: str,
     tenant: str,
 ) -> dict[str, Any]:
@@ -4075,12 +4081,13 @@ def _with_hidden_params(
     value under any name
     (:func:`~meho_backplane.operations._preview._redact_echoed_params`).
     Its ``params_echo`` then names what is asked. *proposed_effect* itself
-    for a credential write or use (every value of such a call stays in the
-    one-time store), and when no secret-named value is found.
+    when the call or its parent (*parent_op_id*) is a credential write or
+    use (every value of such a call stays in the one-time store), and when
+    no value is hidden.
     """
     from meho_backplane.operations._preview import HIDDEN_PARAMS_KEY, _redact_echoed_params
 
-    if classify_op(op_id) in SECRET_REQUEST_OP_CLASSES:
+    if _is_secret_request_class(op_id, parent_op_id):
         return proposed_effect
     hidden = params_with_secret_fields_hidden(params, op_id=op_id)
     if hidden is None:

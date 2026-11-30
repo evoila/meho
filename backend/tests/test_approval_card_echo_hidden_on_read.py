@@ -307,7 +307,9 @@ def _secret_write_op() -> Iterator[None]:
         _DECLARED.pop(_SECRET_WRITE_OP, None)
 
 
-async def _park(op_id: str, params: dict[str, Any]) -> ApprovalRequest:
+async def _park(
+    op_id: str, params: dict[str, Any], *, resume_parent: dict[str, Any] | None = None
+) -> ApprovalRequest:
     async with get_sessionmaker()() as session:
         request = await create_pending_request(
             session,
@@ -318,6 +320,7 @@ async def _park(op_id: str, params: dict[str, Any]) -> ApprovalRequest:
             params=params,
             params_hash="0" * 64,
             proposed_effect={"op_id": op_id, "safety_level": "caution"},
+            resume_parent=resume_parent,
         )
         await session.commit()
     return await _row(request.id)
@@ -333,6 +336,18 @@ async def test_a_credential_write_keeps_no_copy_on_the_card(_secret_write_op: No
     for value in ("sample-a", "sample-b"):
         assert value not in json.dumps(row.proposed_effect)
         assert value not in json.dumps(shown)
+
+
+async def test_a_step_of_a_credential_write_keeps_no_copy_on_the_card(
+    _secret_write_op: None,
+) -> None:
+    parent = {"op_id": _SECRET_WRITE_OP, "params": {"name": "svc"}, "request_sent": False}
+    row = await _park(_PLAIN_OP, {"password": "sample-a", "vm": "vm-42"}, resume_parent=parent)
+
+    assert row.params is None
+    assert row.execution_handle is not None
+    assert HIDDEN_PARAMS_KEY not in row.proposed_effect
+    assert "sample-a" not in json.dumps(row.proposed_effect)
 
 
 async def test_the_copy_on_the_card_hides_secret_shaped_text_under_a_plain_name() -> None:

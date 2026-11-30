@@ -3948,8 +3948,14 @@ Three invariants make the hook safe to wire on the park path:
    the target name and the product. No reader gets the `hidden_params`
    key, also not a person in the console (`card_for_reader` leaves it
    out), and the run never reads it: the run reads the one-time store.
-   A credential write or use (`SECRET_REQUEST_OP_CLASSES`) keeps no copy,
-   and neither does a call whose params hold no secret-named value.
+   The park keeps the copy only when it hides a value of the call's own
+   params: a secret-named value, the param a connector hides by its own
+   rule (the manifest of a `k8s.apply` that holds a Secret, with the fixed
+   mark in its place), or a value of a map param whose values the
+   connector hides (the `extras_changes` of `targets.update`). It keeps no
+   copy when the call or its parent is a credential write or use
+   (`SECRET_REQUEST_OP_CLASSES`, the same check as the one-time store),
+   and no copy when it hides no value of the call's own params.
 
 The only builder wired in #1437 is **`k8s.apply`**: it re-invokes the
 `k8s_apply` handler with `dry_run="server"` forced on (the API's

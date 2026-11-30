@@ -116,6 +116,7 @@ OUTSIDE_BACKEND_TESTS: tuple[str, ...] = (
     "tests/test_ci_second_runner_site.py",
     "tests/test_ci_security_weekly_issue.py",
     "tests/test_ci_spec_shelf_lists.py",
+    "tests/test_ci_test_image_build.py",
     "tests/test_ci_test_images.py",
     "tests/test_ci_upgrade_release_lookup.py",
     "tests/test_connector_kit.py",

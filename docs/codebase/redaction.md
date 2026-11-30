@@ -58,19 +58,19 @@ once, however many rules the policy has. The engine returns:
   row gives the same result as matching that row alone. Rows and
   matches are walked together once by index, so a long list with many
   secrets in every row costs about the same as its rows one by one.
-  A list of two or more objects is walked object by object: each
-  field is checked by itself with every rule. Before that, the two
-  private key rules (`pem_private_key_tail`, then `pem_private_key`)
-  run once more per field over the text values of that field in every
-  object, joined in list order. A value that is not a text (missing,
-  `None`, a number) adds nothing to the join and stays as it is. So a
-  key that a service prints one journal entry per line
-  (`linux.journal.tail`, field `message`) is hidden in every entry it
-  covers, and the other fields of each entry (time, unit) stay. No
-  other rule sees the joined values. A value that a key block touches
-  is checked by itself without the two key rules, so the manifest names
-  it once, also in shadow mode. The manifest keeps its paths
-  (`rows.3.message`) and its walk order.
+  A list of two or more objects is walked object by object, with the
+  rules in policy order, each at its own place. Each of the two
+  private key rules (`pem_private_key_tail`, `pem_private_key`) runs
+  as one scan per field over the text values of that field in every
+  object, joined in list order. Every other rule checks each field by
+  itself. A later rule sees the output of the earlier ones, as in one
+  text. A value that is not a text (missing, `None`, a number) adds
+  nothing to the join and stays as it is. So a key that a service
+  prints one journal entry per line (`linux.journal.tail`, field
+  `message`) is hidden in every entry it covers, and the other fields
+  of each entry (time, unit) stay. No other rule sees the joined
+  values. The manifest keeps its paths (`rows.3.message`) and its walk
+  order.
 - `manifest` — a tuple of `RedactionManifestEntry` records, one per
   rule firing per leaf, carrying `rule`, `pattern`, `action`,
   `count`, `span`, `reason`, and `path`. The entries of the first
@@ -868,8 +868,12 @@ Implementation contract (load-bearing):
 - **Detection identical to enforce.** A `shadow` policy and the
   same-rules `enforce` policy produce **identical manifests**
   (`rule`, `pattern`, `action`, `count`, `path`); only
-  `redacted` differs. The C1-d round-trip fixture suite uses this
-  invariant to prove the mode flag is wired correctly.
+  `redacted` differs. The rules run on a working copy as in enforce
+  mode, each on the output of the earlier ones, and the engine then
+  returns the input. So the manifest names the same rows as enforce
+  mode, also when an earlier rule changes the text a later rule reads.
+  The C1-d round-trip fixture suite uses this invariant to prove the
+  mode flag is wired correctly.
 - **No middleware re-plumbing.** `apply_connector_boundary_redaction`
   reads the policy's mode via the engine; the dispatcher,
   audit-write path, and broadcast path are unchanged.

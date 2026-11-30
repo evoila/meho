@@ -5,9 +5,10 @@
 
 ``linux.journal.tail`` returns one object per journal entry, with the text
 in ``message``. A service that prints a PEM key gives one entry per line.
-Each field is checked by itself, and the two key rules also run over the
-values of each field in every entry, joined in order, so they see the
-whole key. Every key text here is made up.
+The rules run in policy order. Each of the two key rules runs over the
+values of each field in every entry, joined in order, so it sees the
+whole key; every other rule checks each field by itself. Report-only mode
+names the same rows as enforce mode. Every key text here is made up.
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ from __future__ import annotations
 import json
 import time
 from typing import Any, Final
+
+import pytest
 
 from meho_backplane.connectors.linux.ops_inspect import parse_journal_output
 from meho_backplane.redaction import (
@@ -366,3 +369,110 @@ def test_large_journal_answer_is_scanned_in_time() -> None:
     assert rows[1]["message"] == _BLOCK
     assert rows[3]["message"] == "line 0"
     assert elapsed < wallclock_limit(2.0), f"scan took {elapsed:.2f}s"
+
+
+_BASE64: Final = "bWFkZXVw" + "dmFsdWVvbmx5Zm9y"
+
+
+def _manifest_rows(payload: object, policy: RedactionPolicy) -> list[tuple[str, str]]:
+    return [(entry.rule, entry.path) for entry in redact(payload, policy).manifest]
+
+
+def _assert_report_only_names_the_enforce_rows(payload: object, policy: RedactionPolicy) -> None:
+    shadow = policy.model_copy(update={"mode": "shadow"})
+    assert redact(payload, shadow).redacted == payload
+    assert _manifest_rows(payload, shadow) == _manifest_rows(payload, policy)
+
+
+def _entries(messages: list[str]) -> list[dict[str, Any]]:
+    return [{"ts": f"t{i}", "message": message} for i, message in enumerate(messages)]
+
+
+def _earlier_rule_case() -> list[dict[str, Any]]:
+    return _entries([f'secret # {_key_line("END")}\n"{_BASE64}";', "plain"])
+
+
+def test_an_earlier_rule_of_the_policy_runs_before_the_key_rules_in_a_list() -> None:
+    payload = _earlier_rule_case()
+    redacted = redact(payload, get_default_policy()).redacted
+    scrubbed, fired = scrub_content(payload)
+    assert fired
+    for result in (redacted, scrubbed):
+        assert _BASE64 not in json.dumps(result)
+        assert result[1] == {"ts": "t1", "message": "plain"}
+
+
+def test_report_only_names_the_enforce_rows_when_an_earlier_rule_runs_first() -> None:
+    _assert_report_only_names_the_enforce_rows(_earlier_rule_case(), get_default_policy())
+
+
+def _with_second_entry(second: str) -> list[dict[str, Any]]:
+    return _entries(["plain", second, "madeupbodyone", "madeupbodytwo", _key_line("END"), "plain"])
+
+
+_BEGIN: Final = _key_line("BEGIN")
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        f'key "k" {{ algorithm hmac-sha256; secret /* {_BEGIN} */ "{_BASE64}"; }};',
+        f'secret # {_BEGIN}\n"{_BASE64}";',
+        f'key "k" {{ secret "{_BASE64}"; }}; {_BEGIN}',
+    ],
+    ids=["comment-around-begin", "begin-in-line-comment", "begin-after-the-key"],
+)
+def test_a_bind_secret_near_a_key_begin_line_and_the_key_body_are_hidden(second: str) -> None:
+    payload = _with_second_entry(second)
+    redacted = redact(payload, get_default_policy()).redacted
+    text = json.dumps(redacted)
+    assert _BASE64 not in text
+    assert "madeupbody" not in text
+    assert [row["message"] for row in redacted][::5] == ["plain", "plain"]  # type: ignore[index]
+    _assert_report_only_names_the_enforce_rows(payload, get_default_policy())
+
+
+def _password_inside_a_key() -> list[dict[str, Any]]:
+    return _entries([_key_line("BEGIN"), "password=madeupvalue", _key_line("END")])
+
+
+def _password_first_policy() -> RedactionPolicy:
+    return RedactionPolicy.model_validate(
+        {
+            "id": "tenant-order",
+            "version": 1,
+            "rules": [
+                {"name": "pw-first", "pattern": "api_key", "action": "redact", "reason": "made-up"},
+                {
+                    "name": "key-mask",
+                    "pattern": "pem_private_key",
+                    "action": "mask",
+                    "reason": "made-up",
+                },
+            ],
+        }
+    )
+
+
+def test_a_policy_with_a_password_rule_first_hides_every_letter_of_the_value() -> None:
+    middle = redact(_password_inside_a_key(), _password_first_policy()).redacted[1]["message"]  # type: ignore[index]
+    mark = "[REDACTED:api_key]"
+    assert middle == "*" * (len(mark) - 4) + mark[-4:]
+
+
+def test_report_only_names_the_enforce_rows_with_a_password_rule_first() -> None:
+    _assert_report_only_names_the_enforce_rows(_password_inside_a_key(), _password_first_policy())
+
+
+def test_a_password_inside_a_key_is_hidden() -> None:
+    redacted = redact(_password_inside_a_key(), get_default_policy()).redacted
+    assert [row["message"] for row in redacted] == [_BLOCK, _BLOCK, _BLOCK]  # type: ignore[index]
+
+
+def test_report_only_names_the_enforce_rows_for_a_password_inside_a_key() -> None:
+    _assert_report_only_names_the_enforce_rows(_password_inside_a_key(), get_default_policy())
+
+
+def test_report_only_mode_names_the_same_rows_for_one_text() -> None:
+    text = "\n".join([_key_line("BEGIN"), "password=madeupvalue", _key_line("END")])
+    _assert_report_only_names_the_enforce_rows(text, get_default_policy())

@@ -1,6 +1,10 @@
 {
-  "kit_version": "1.10",
+  "kit_version": "1.11",
   "names": {
+    "AUTH_REASON_MISSING_RIGHT": {
+      "kind": "value",
+      "type": "str"
+    },
     "AuthModel": {
       "kind": "class"
     },

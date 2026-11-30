@@ -284,6 +284,7 @@ def _fan_in(
         "CHANGES_PR_HOSTED": pr_hosted,
         "HOSTED_RESULT": hosted,
         "OUTSIDE_RESULT": "skipped",
+        "LIGHT_RESULT": "success",
     }
     return _bash_step(script, tmp_path, values)
 

@@ -2103,7 +2103,8 @@ changed by a maintainer, never by a pull request.
 | `python-lint` (`Python lint + typecheck (ruff + mypy)`) | `backend/src/` + `backend/tests/` | `uv sync --locked --all-groups` -> `ruff check` -> `ruff format --check` -> `mypy --strict`. Non-required; whole-tree, unshardable-by-file, runs once on a GitHub-hosted runner (#3251, #4626). |
 | `python-unit-shard` (`Python unit shard N/6`) | `backend/` unit + acceptance subtree, split 6 ways | `pytest -n 3 --dist loadscope --maxfail=1 --timeout=180 --timeout-method=signal` over a deterministic file set split by measured time (excludes `tests/integration/` and `tests/migrations/`; `-n 3` per shard for CPU/memory headroom — see [runner-CPU rule](#runner-cpu-rule)). Non-required matrix (#3251). A pull request that changes one connector runs one leg instead (`Python unit tests for connector <name>`, see [One-connector unit run](#one-connector-unit-run-5297)). Another pull request may run one leg with the tests the test map picked (`Python unit tests picked by the test map`, see [Test map run](#test-map-run-5642)). |
 | `python-outside-backend` (`Python tests that read files outside backend`) | the backend tests that read files outside `backend/` | Runs only on a PR with no `backend/` change (`backend_python=false`) that is not docs-only. `pytest -n 3` over the fixed list in `backend/tests/_outside_backend_tests.py`, on a GitHub-hosted runner. Non-required; the fan-in requires it on that path (#5296). See [No-backend path (#5296)](#no-backend-path-5296). |
-| `python-unit-lane` (`Python (ruff + mypy + pytest)`) | fan-in | `needs: [changes, python-lint, python-unit-shard, python-outside-backend]`; **required check** — fails iff lint or any shard failed (or the detector is not green). Carries the exact branch-protection required context so the ruleset is untouched (#3251); reports success-by-skip on a docs-only diff (#3252); on a no-backend diff it requires `python-outside-backend` to pass (#5296). |
+| `python-light-tests` (`Python light tests (CI files, chart, docs)`) | the unit test files that read only CI files, the chart or the docs | Runs whenever the unit shards run (backend change, merge queue, nightly run). `pytest -n 3` over the fixed list in `backend/tests/_light_tests.py`, then the skip check. The six shards leave these files out on a full run. GitHub-hosted runner, `meho-runners-ci` in the merge queue. Non-required; the fan-in requires it on a backend change. See [Light tests](#light-tests). |
+| `python-unit-lane` (`Python (ruff + mypy + pytest)`) | fan-in | `needs: [changes, python-lint, python-unit-shard, python-unit-shard-second-site, python-unit-shard-hosted, python-outside-backend, python-light-tests]`; **required check** — fails iff lint, any shard or the light tests failed (or the detector is not green). Carries the exact branch-protection required context so the ruleset is untouched; reports success-by-skip on a docs-only diff; on a no-backend diff it requires `python-outside-backend` to pass. |
 | `python-integration-shard` (`Python integration shard N/4`) | `backend/tests/integration/`, split 4 ways | `uv sync --locked --all-groups` -> `pytest -x -rs` over a file set split by measured time, against pgvector / valkey / k3d / vcsim / vault testcontainers via DinD. No xdist inside a shard. Non-required matrix (#5384). Runs only in the merge queue and in the nightly run, never on a pull request. |
 | `python-integration` (`Python (integration testcontainers)`) | fan-in | `needs: [changes, python-integration-shard]`; **required check (#698)** so the lane that exercises real connector dispatch can no longer ship red. Runs on every event, also on a fork PR. On a pull request it passes with the summary line "The integration tests run in the merge queue." In the merge queue and at night it fails when any shard failed, was cancelled or skipped, or the detector is not green. |
 | `python-timing-tests` (`Python timing tests (non-blocking)`) | test files with a `slow_runner_tolerant` test | Runs only the tests that compare real elapsed time with a wide fixed limit (`tests/_time_limits.py`). The required unit and integration shards set `MEHO_SKIP_TIME_LIMITS=1`: those tests still run there, but their time limit does not fail the job. Not a required check, and `continue-on-error`, so a busy runner cannot block a merge with a time limit (#6270). |
@@ -2393,7 +2394,8 @@ shape (deterministic file-level matrix + fan-in):
   (one connector, test map).
 - **`python-unit-lane`** — the **fan-in** carrying the exact
   branch-protection required context `Python (ruff + mypy + pytest)`. It
-  `needs: [changes, python-lint, python-unit-shard, python-outside-backend]`
+  `needs: [changes, python-lint, python-unit-shard, python-unit-shard-second-site,
+  python-unit-shard-hosted, python-outside-backend, python-light-tests]`
   and, via `if: always()`, runs regardless of upstream results, then inspects
   `needs.*.result`. `always()` is load-bearing: a plain `needs:` gate would
   be *skipped* when a shard fails, and a skipped required check counts as
@@ -2415,8 +2417,9 @@ shape (deterministic file-level matrix + fan-in):
   the skipped lint/shards and passes only if `python-outside-backend` passes
   (see [No-backend path (#5296)](#no-backend-path-5296)). On a **full run**
   it requires strict `success` from lint and shards (a `skipped` lint/shard
-  there is anomalous and fails the gate), and `python-outside-backend` must
-  be skipped or passed. See [Docs-only fast path
+  there is anomalous and fails the gate), `python-outside-backend` must
+  be skipped or passed, and `python-light-tests` must pass (see
+  [Light tests](#light-tests)). See [Docs-only fast path
   (#3252)](#docs-only-fast-path-3252).
 
 Because the required context string is unchanged and stays on a job, the
@@ -2650,6 +2653,44 @@ runs one short job instead.
   no-backend PR only the merge queue runs them.
 - **Tests.** `backend/tests/test_ci_backend_python_skip.py` runs the real
   detect script and the real fan-in script from `ci.yml` for each case.
+
+### Light tests
+
+Many unit test files only read CI workflow files, the Helm chart or the
+docs. They do not need the heavy runners. The job `python-light-tests`
+runs them on a light runner, and the six unit shards leave them out.
+
+- **Which files.** A file is light when it is in
+  `backend/tests/_outside_backend_tests.py` and imports no `meho_backplane`
+  module and no container library (`testcontainers`, `docker`). Imports
+  through a module in `backend/tests/` or `backend/scripts/` count too,
+  also through several modules. So the job needs no test image. The rule is
+  a fixed scan of the source, not the test map: the map changes from night
+  to night. The list lives in `backend/tests/_light_tests.py`;
+  `uv run python tests/_light_tests.py` prints it.
+- **The shards.** On a full run the step "Pytest (unit shard N/6)" gives
+  the file list to `tests/_light_tests.py --exclude` before the shard split.
+  The test map run and the one-connector run pick their own files and do
+  not change. The same step is used by `python-unit-shard`,
+  `python-unit-shard-second-site` and `python-unit-shard-hosted`.
+- **When it runs.** Whenever the unit shards run: a pull request from this
+  repository that changes backend Python, the merge queue and the nightly
+  run. It runs on a GitHub-hosted runner, and on `meho-runners-ci` in the
+  merge queue. It installs Helm and Node, and jq and git when they are
+  missing (`scripts/ci/apt_install.sh`). It sets `MEHO_REQUIRE_HELM=1` and
+  `MEHO_REQUIRE_NODE=1`, and runs the skip check with the numbers of a run
+  with the secrets.
+- **Fail closed.** The job fails when the list command fails or prints
+  nothing. The shard step fails when the filter fails. On a backend change
+  the fan-in `python-unit-lane` fails unless the light job reports
+  `success`: a failed, cancelled or skipped light job fails the required
+  check.
+- **Tests.** `backend/tests/test_light_tests.py` checks that the list and
+  the scan agree, that the six shards plus the light set hold every unit
+  test file exactly once, and that the list step and the shard filter fail
+  closed. `backend/tests/test_ci_backend_python_skip.py` runs the fan-in
+  with each result of the light job. Add a new light file to both lists in
+  the same pull request that adds it.
 
 ### One-connector unit run (#5297)
 

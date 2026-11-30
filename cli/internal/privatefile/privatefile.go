@@ -42,6 +42,11 @@ func Write(path string, data []byte) error {
 	if name == "" || name == "." || name == ".." {
 		return fmt.Errorf("write %q: the path must name a file", path)
 	}
+	// A link is followed here, so a link to a device or a named pipe
+	// gives the same error as the device or the pipe itself.
+	if fi, serr := os.Stat(path); serr == nil && !fi.Mode().IsRegular() {
+		return fmt.Errorf("write %s: %w", path, ErrNotRegularFile)
+	}
 	if dir == "" {
 		dir = "."
 	}

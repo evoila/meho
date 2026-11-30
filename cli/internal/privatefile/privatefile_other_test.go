@@ -78,3 +78,20 @@ func TestWriteRefusesAPathThatIsNotARegularFile(t *testing.T) {
 		t.Fatalf("%s is %v after the write, want the same device", device, after.Mode())
 	}
 }
+
+func TestWriteRefusesALinkToADevice(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "export.json")
+	if err := os.Symlink("/dev/null", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(link, []byte("secret")); !errors.Is(err, ErrNotRegularFile) {
+		t.Fatalf("Write to a link to a device returned %v, want ErrNotRegularFile", err)
+	}
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&fs.ModeSymlink == 0 {
+		t.Fatalf("the path is %v after the write, want a link", info.Mode())
+	}
+}

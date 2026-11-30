@@ -3,8 +3,8 @@
 
 """Add ``high_risk`` and ``high_risk_source`` to ``targets``, and mark MEHO's own.
 
-Revision ID: 0197
-Revises: 0196
+Revision ID: 0199
+Revises: 0198
 Create Date: 2026-11-30
 
 Two columns:
@@ -44,8 +44,8 @@ from urllib.parse import urlsplit
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0197"
-down_revision: str | None = "0196"
+revision: str = "0199"
+down_revision: str | None = "0198"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

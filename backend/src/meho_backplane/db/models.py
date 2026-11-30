@@ -1566,7 +1566,7 @@ class Target(Base):
     # The "high risk" mark and who set it: ``meho`` (MEHO found its own
     # component) or ``admin``. A target change never sets or clears it; the
     # register and change paths only add it
-    # (:mod:`meho_backplane.targets.high_risk`). Added by migration ``0197``.
+    # (:mod:`meho_backplane.targets.high_risk`). Added by migration ``0199``.
     high_risk: Mapped[bool] = mapped_column(
         sa.Boolean(),
         nullable=False,

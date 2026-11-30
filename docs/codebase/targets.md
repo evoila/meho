@@ -300,7 +300,7 @@ the operation answers with an invalid-parameters error that names the
 ## The high risk mark
 
 Every target stores `high_risk` (yes or no) and `high_risk_source`:
-who set the mark, `meho` or `admin`. Migration `0197` adds both
+who set the mark, `meho` or `admin`. Migration `0199` adds both
 columns; a CHECK allows only `meho`, `admin` or `NULL` as the source.
 The code is in `targets/high_risk.py`. No decision reads the mark yet.
 
@@ -355,7 +355,7 @@ the switch `AGENT_TARGET_HIGH_RISK` is on (off by default,
 `Settings.agent_target_high_risk`, `agent_sees_mark`). With the switch
 off, these answers are as before.
 
-**Existing rows.** The data step of migration `0197` marks every live
+**Existing rows.** The data step of migration `0199` marks every live
 `vault` row, a `postgres` row at the host of the database it runs on,
 and a `keycloak` row at the host of the Keycloak addresses in its
 environment.

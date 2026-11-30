@@ -53,6 +53,7 @@ from meho_backplane.api.v1.targets import (
     _canonicalise_and_validate_product,
     _enforce_tls_trust_exclusion,
     _require_keycloak_managed_realm,
+    _require_plain_vault_login_mount,
     _resolve_create_secret_ref,
     _to_full,
     _validate_preferred_impl_id,
@@ -591,6 +592,7 @@ def _plan_new_target(
     try:
         product = _canonicalise_and_validate_product(body.product)
         _require_keycloak_managed_realm(product, body.extras, body.name)
+        _require_plain_vault_login_mount(product, body.extras)
         _validate_preferred_impl_id(body.preferred_impl_id, product)
         secret_ref = _resolve_create_secret_ref(body, operator)
     except HTTPException as exc:

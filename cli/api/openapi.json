@@ -40394,7 +40394,6 @@
               "read",
               "change"
             ],
-            "nullable": true,
             "title": "Effect"
           },
           "credential": {
@@ -40410,44 +40409,46 @@
           },
           "changes_rights": {
             "type": "boolean",
-            "nullable": true,
             "title": "Changes Rights"
           },
           "caller_address": {
             "type": "boolean",
-            "nullable": true,
             "title": "Caller Address"
           },
           "cannot_be_undone": {
             "type": "boolean",
-            "nullable": true,
             "title": "Cannot Be Undone"
           },
           "runs_caller_code": {
             "type": "boolean",
-            "nullable": true,
             "title": "Runs Caller Code"
           },
           "turns_off_safeguard": {
             "type": "boolean",
-            "nullable": true,
             "title": "Turns Off Safeguard"
           },
           "interrupts_service": {
             "type": "boolean",
-            "nullable": true,
             "title": "Interrupts Service"
           },
           "deletes": {
             "type": "boolean",
-            "nullable": true,
             "title": "Deletes"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "op_id"
+          "op_id",
+          "effect",
+          "credential",
+          "changes_rights",
+          "caller_address",
+          "cannot_be_undone",
+          "runs_caller_code",
+          "turns_off_safeguard",
+          "interrupts_service",
+          "deletes"
         ],
         "title": "OperationAttributesAnswer",
         "description": "A person's answer for one imported operation of the group: its op id and its attributes.\n\nAll nine attributes are needed. The route checks them\n(:func:`_declared_answer`), so a missing one is refused with the op id."

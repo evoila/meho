@@ -313,6 +313,14 @@ async def test_confirm_with_a_missing_attribute_is_refused(client: TestClient) -
     assert await _audit_rows("meho_connector_confirm_group_attributes") == []
 
 
+def test_published_answer_schema_requires_all_nine_attributes() -> None:
+    schema = _build_app().openapi()["components"]["schemas"]["OperationAttributesAnswer"]
+
+    assert set(schema["required"]) == {"op_id", "credential", *_ATTRIBUTES, "caller_address"}
+    assert schema["properties"]["deletes"] == {"type": "boolean", "title": "Deletes"}
+    assert {"type": "null"} in schema["properties"]["credential"]["anyOf"]
+
+
 @pytest.mark.asyncio
 async def test_confirm_with_another_credential_class_is_refused(client: TestClient) -> None:
     tenant = uuid.uuid4()

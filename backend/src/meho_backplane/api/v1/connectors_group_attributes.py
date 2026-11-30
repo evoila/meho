@@ -17,11 +17,11 @@ for an install import, and only a person (a machine login is refused). See
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi import status as http_status
-from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, WithJsonSchema, model_validator
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
@@ -57,6 +57,23 @@ PERSON_ONLY_CONFIRM = (
 )
 
 
+#: The published schema of an attribute that a person must send. The runtime
+#: type keeps ``None`` so a missing attribute reaches :func:`_declared_answer`,
+#: whose ``400`` names the op id and the attribute.
+_Flag = Annotated[bool | None, WithJsonSchema({"type": "boolean"})]
+_ATTRIBUTE_NAMES = (
+    "effect",
+    "credential",
+    "changes_rights",
+    "caller_address",
+    "cannot_be_undone",
+    "runs_caller_code",
+    "turns_off_safeguard",
+    "interrupts_service",
+    "deletes",
+)
+
+
 class OperationAttributesAnswer(BaseModel):
     """A person's answer for one imported operation of the group: its op id and its attributes.
 
@@ -64,18 +81,23 @@ class OperationAttributesAnswer(BaseModel):
     (:func:`_declared_answer`), so a missing one is refused with the op id.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid", json_schema_extra={"required": ["op_id", *_ATTRIBUTE_NAMES]}
+    )
 
     op_id: str
-    effect: Literal["read", "change"] | None = None
+    effect: Annotated[
+        Literal["read", "change"] | None,
+        WithJsonSchema({"type": "string", "enum": ["read", "change"]}),
+    ] = None
     credential: Literal["read", "mint", "write", "use"] | None = None
-    changes_rights: bool | None = None
-    caller_address: bool | None = None
-    cannot_be_undone: bool | None = None
-    runs_caller_code: bool | None = None
-    turns_off_safeguard: bool | None = None
-    interrupts_service: bool | None = None
-    deletes: bool | None = None
+    changes_rights: _Flag = None
+    caller_address: _Flag = None
+    cannot_be_undone: _Flag = None
+    runs_caller_code: _Flag = None
+    turns_off_safeguard: _Flag = None
+    interrupts_service: _Flag = None
+    deletes: _Flag = None
 
 
 def _declared_answer(answer: OperationAttributesAnswer) -> DeclaredAttributes:

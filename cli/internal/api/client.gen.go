@@ -8703,16 +8703,16 @@ type OpAllowlistEntry struct {
 // All nine attributes are needed. The route checks them
 // (:func:`_declared_answer`), so a missing one is refused with the op id.
 type OperationAttributesAnswer struct {
-	CallerAddress     *bool                                `json:"caller_address"`
-	CannotBeUndone    *bool                                `json:"cannot_be_undone"`
-	ChangesRights     *bool                                `json:"changes_rights"`
+	CallerAddress     bool                                 `json:"caller_address"`
+	CannotBeUndone    bool                                 `json:"cannot_be_undone"`
+	ChangesRights     bool                                 `json:"changes_rights"`
 	Credential        *OperationAttributesAnswerCredential `json:"credential"`
-	Deletes           *bool                                `json:"deletes"`
-	Effect            *OperationAttributesAnswerEffect     `json:"effect"`
-	InterruptsService *bool                                `json:"interrupts_service"`
+	Deletes           bool                                 `json:"deletes"`
+	Effect            OperationAttributesAnswerEffect      `json:"effect"`
+	InterruptsService bool                                 `json:"interrupts_service"`
 	OpId              string                               `json:"op_id"`
-	RunsCallerCode    *bool                                `json:"runs_caller_code"`
-	TurnsOffSafeguard *bool                                `json:"turns_off_safeguard"`
+	RunsCallerCode    bool                                 `json:"runs_caller_code"`
+	TurnsOffSafeguard bool                                 `json:"turns_off_safeguard"`
 }
 
 // OperationAttributesAnswerCredential defines model for OperationAttributesAnswer.Credential.

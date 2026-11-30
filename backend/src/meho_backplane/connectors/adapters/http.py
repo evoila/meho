@@ -52,6 +52,12 @@ natively. The per-target TLS trust has three states, in precedence order:
    ``create_ssl_context(verify=True, trust_env=True)`` reads it, exactly
    as an unconfigured client would).
 
+The per-target TLS trust holds only for the target's own host and port
+(those of :meth:`HttpConnector._base_url`). A request on the same client
+to any other host, or to the target's host on another port, gets the
+default trust of state 3, whatever the target's ``verify_tls`` or CA pin
+says.
+
 Each resolved TLS context is carried by the per-target pinning
 **transport** (:func:`build_port_pinned_async_transport`), not passed as a
 client ``verify=`` argument, because the client is handed an explicit
@@ -1409,8 +1415,15 @@ class HttpConnector(Connector):
         # blocked answer surfaces as ``SsrfBlockedError`` via
         # ``_pin_target_addresses``, reaching the dispatcher's
         # ``ConnectError`` arm and staying out of the retry policy.
-        # The screen gets the port the socket dials.
-        transport = build_port_pinned_async_transport(_pin_target_addresses, verify=verify_arg)
+        # The screen gets the port the socket dials. The target's TLS
+        # setting holds only for the target's own host and port; a request
+        # to any other host (a login on a sign-in host, for example) gets
+        # the normal certificate check of the system trust store.
+        transport = build_port_pinned_async_transport(
+            _pin_target_addresses,
+            verify=verify_arg,
+            own_origin=self._own_origin(target),
+        )
         client_class = self._client_class or _SameOriginRedirectClient
         client = client_class(
             base_url=self._base_url(target),
@@ -1481,6 +1494,18 @@ class HttpConnector(Connector):
             return _effective_port(httpx.URL(self._base_url(target)))
         except (KeyError, ValueError, httpx.InvalidURL):
             return None
+
+    def _own_origin(self, target: Target) -> tuple[str, int] | None:
+        """The ``(host, port)`` the target's TLS setting is for: those of :meth:`_base_url`.
+
+        The host is in lower case, as httpx dials it. A sub-domain or another
+        port is another host.
+        """
+        url = httpx.URL(self._base_url(target))
+        port = _effective_port(url)
+        if port is None:
+            return None
+        return url.raw_host.decode("ascii").lower(), port
 
     def _base_url(self, target: Target) -> str:
         scheme = _effective_scheme(target)

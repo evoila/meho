@@ -161,15 +161,82 @@ def _port_required(host: str) -> Sequence[str] | None:
     raise RuntimeError("the port-pinned transport must check the host with its port")
 
 
-class _PortPinnedAsyncBackend(_PinnedAsyncBackend):
-    """:class:`_PinnedAsyncBackend` whose resolver also gets the dialed port."""
+class _OtherHostTlsStream(httpcore.AsyncNetworkStream):
+    """A stream to a host that is not the target's own host.
 
-    def __init__(self, resolver: PortPinnedResolver, inner: httpcore.AsyncNetworkBackend) -> None:
+    Its TLS handshake uses the context given here, not the context of the
+    pool, which holds the TLS setting of the target.
+    """
+
+    def __init__(self, inner: httpcore.AsyncNetworkStream, ssl_context: ssl.SSLContext) -> None:
+        self._inner = inner
+        self._ssl_context = ssl_context
+
+    async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return await self._inner.read(max_bytes, timeout=timeout)
+
+    async def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        await self._inner.write(buffer, timeout=timeout)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+    async def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        del ssl_context
+        return await self._inner.start_tls(
+            self._ssl_context, server_hostname=server_hostname, timeout=timeout
+        )
+
+    def get_extra_info(self, info: str) -> object:
+        return self._inner.get_extra_info(info)
+
+
+class _PortPinnedAsyncBackend(_PinnedAsyncBackend):
+    """:class:`_PinnedAsyncBackend` whose resolver also gets the dialed port.
+
+    With *own_origin* and *other_host_tls*, a connection to any other host
+    and port than *own_origin* does its TLS handshake with *other_host_tls*.
+    """
+
+    def __init__(
+        self,
+        resolver: PortPinnedResolver,
+        inner: httpcore.AsyncNetworkBackend,
+        *,
+        own_origin: tuple[str, int] | None = None,
+        other_host_tls: ssl.SSLContext | None = None,
+    ) -> None:
         super().__init__(_port_required, inner)
         self._port_resolver = resolver
+        self._own_origin = own_origin
+        self._other_host_tls = other_host_tls
 
     def _screen(self, host: str, port: int) -> Sequence[str] | None:
         return self._port_resolver(host, port)
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        stream = await super().connect_tcp(
+            host,
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+        if self._other_host_tls is None or (host.lower(), port) == self._own_origin:
+            return stream
+        return _OtherHostTlsStream(stream, self._other_host_tls)
 
 
 class _PinnedSyncBackend(httpcore.NetworkBackend):
@@ -249,19 +316,45 @@ def build_pinned_async_transport(
     return transport
 
 
+def _system_trust_context() -> ssl.SSLContext:
+    """A TLS context with the normal certificate check of the system trust store.
+
+    The same context a client with ``verify=True`` gets: it also reads
+    ``SSL_CERT_FILE`` and ``SSL_CERT_DIR``. Only HTTP/1.1 is offered, as on
+    the transports of this module.
+    """
+    ctx = httpx.create_ssl_context(verify=True, trust_env=True)
+    ctx.set_alpn_protocols(["http/1.1"])
+    return ctx
+
+
 def build_port_pinned_async_transport(
     resolver: PortPinnedResolver,
     *,
     verify: ssl.SSLContext | str | bool = True,
+    own_origin: tuple[str, int] | None = None,
 ) -> httpx.AsyncHTTPTransport:
     """Like :func:`build_pinned_async_transport`, for a resolver that gets the port.
 
     The resolver gets the port the socket really dials, so a check that
     depends on the port uses the same port as the connection.
+
+    *own_origin* is the ``(host, port)`` that *verify* is for, with the host
+    in lower case as httpx dials it. When it is set, a connection to any
+    other host, or to the same host on another port, gets the normal
+    certificate check of the system trust store, whatever *verify* says.
     """
     transport = httpx.AsyncHTTPTransport(verify=verify)
     pool = transport._pool
-    pool._network_backend = _PortPinnedAsyncBackend(resolver, pool._network_backend)
+    other_host_tls = None
+    if own_origin is not None and verify is not True:
+        other_host_tls = _system_trust_context()
+    pool._network_backend = _PortPinnedAsyncBackend(
+        resolver,
+        pool._network_backend,
+        own_origin=own_origin,
+        other_host_tls=other_host_tls,
+    )
     return transport
 
 

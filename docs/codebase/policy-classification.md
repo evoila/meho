@@ -429,6 +429,10 @@ target system: a login, a group or role, an access list, or a firewall
 rule. This holds at every risk level above `safe`, also `destructive`. A
 create of a group or role counts, also when the new group is still empty.
 A create, enable or disable of a login counts too.
+Inside MEHO, a change and a removal of a target count too
+(`targets.update`, `targets.remove`): a target's address and sign-in
+settings decide where MEHO sends its logins. Creating a target does not
+count.
 
 - MEHO leaves an operation out at registration when a mark in its code is
   not allowed: a mark that does not fit its risk level, or a delete with no

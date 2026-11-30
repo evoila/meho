@@ -119,6 +119,33 @@ async def _render_card(
     return response
 
 
+def _stored_data(
+    target: TargetORM, submitted: dict[str, str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Put each submitted field under its stored name; refuse two fields on one name.
+
+    Each field goes under the name the target's field map points to, the name
+    the loader reads it from at the next sign-in. When two fields get the same
+    stored name, one value would overwrite the other, so the answer is an
+    error that names the fields and the stored name, never a value.
+    """
+    field_map = secret_field_map_of(target)
+    by_stored: dict[str, list[str]] = {}
+    for name in submitted:
+        by_stored.setdefault(field_map.get(name, name), []).append(name)
+    clashes = {stored: names for stored, names in by_stored.items() if len(names) > 1}
+    if clashes:
+        stored, names = next(iter(clashes.items()))
+        return {}, {
+            "_form": (
+                f"The fields {', '.join(sorted(names))} go to one stored name, {stored}, so "
+                "one value would overwrite the other. Fix the field map of the target, then "
+                "try again."
+            )
+        }
+    return {field_map.get(name, name): value for name, value in submitted.items()}, {}
+
+
 async def _store_credential(
     request: Request,
     session_ctx: UISessionContext,
@@ -144,6 +171,17 @@ async def _store_credential(
             chosen_way=form.way.key if form.way else None,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
+    data, clash = _stored_data(target, form.data)
+    if clash:
+        return await _render_card(
+            request,
+            session_ctx,
+            target,
+            operator,
+            errors=clash,
+            chosen_way=form.way.key,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
     connector_id = await _vault_connector_id(operator)
     if connector_id is None:
         result: dict[str, Any] = {"status": "no_vault_connector"}
@@ -156,10 +194,6 @@ async def _store_credential(
         if audit_id is not None:
             result["audit_id"] = str(audit_id)
     else:
-        # Each field goes under the name the target's field map points to,
-        # the name the loader reads it from at the next sign-in.
-        field_map = secret_field_map_of(target)
-        data = {field_map.get(name, name): value for name, value in form.data.items()}
         params = {"mount": plan.mount, "path": plan.path, "data": data}
         result = await _dispatch_write(operator, connector_id, _OP_PUT, "", params)
     _log.info(

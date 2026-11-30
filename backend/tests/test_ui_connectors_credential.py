@@ -377,6 +377,32 @@ def test_a_mapped_field_is_written_where_the_loader_reads_it(
     assert loaded == {"username": "svc", "password": "new-secret"}
 
 
+def test_two_fields_mapped_to_one_stored_name_are_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "reg-2", secret_field_map={"password": "username"})
+    calls = _patch_ops(monkeypatch)
+    client, mock, csrf = _client()
+    with mock:
+        response = client.post(
+            "/ui/connectors/reg-2/credential",
+            headers=_csrf_headers(csrf),
+            data={
+                "way": "password",
+                "field__password__username": "svc-typed-name-7c1e",
+                "field__password__password": _SECRET_VALUE,
+            },
+        )
+    assert response.status_code == 422, response.text
+    assert 'data-error-for="_form"' in response.text
+    assert "password, username go to one stored name, username" in response.text
+    assert "svc-typed-name-7c1e" not in response.text
+    assert _SECRET_VALUE not in response.text
+    assert _puts(calls) == []
+    assert _approval_rows() == []
+
+
 def test_the_answer_never_holds_the_value(monkeypatch: pytest.MonkeyPatch) -> None:
     _setup()
     _seed_target(_TENANT_A, "web-1")

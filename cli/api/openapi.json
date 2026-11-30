@@ -43695,7 +43695,7 @@
           "reason"
         ],
         "title": "RunNowModel",
-        "description": "Whether the caller can run the test read now, with no wait.\n\n``code`` and ``reason`` are ``None`` when ``can_run`` is true. Otherwise\n``code`` is one of ``not_enabled``, ``fails_input_check``,\n``waits_for_approval``, ``needs_preview``, ``not_allowed``, ``no_target``\nand ``ambiguous_target``, and ``reason`` is the one fixed sentence of that\ncode."
+        "description": "Whether the caller can run the test read now, with no wait.\n\n``code`` and ``reason`` are ``None`` when ``can_run`` is true. Otherwise\n``code`` is one of ``not_enabled``, ``fails_input_check``,\n``waits_for_approval``, ``needs_preview``, ``not_allowed``, ``no_target``,\n``ambiguous_target``, ``target_required``, ``connector_not_allowed``,\n``target_connector_mismatch``, ``version_not_served`` and ``cannot_run``,\nand ``reason`` is the one fixed sentence of that code."
       },
       "RunSummary": {
         "properties": {
@@ -47387,7 +47387,7 @@
           "test_operation_run"
         ],
         "title": "TargetFormClass",
-        "description": "What one connector class declares. ``None`` means \"not declared\".\n\n``test_operation`` names the test read the class declares.\n``test_operation_run`` is ``None`` when the class declares none, or when\nMEHO left that read out at registration (then ``test_operation`` is\n``None`` too). Otherwise it says whether the caller can run that read now,\nwith the code and the fixed sentence of the reason when not. The code is\none of ``not_enabled``, ``fails_input_check``, ``waits_for_approval``,\n``needs_preview``, ``not_allowed``, ``no_target`` and\n``ambiguous_target``."
+        "description": "What one connector class declares. ``None`` means \"not declared\".\n\n``test_operation`` names the test read the class declares.\n``test_operation_run`` is ``None`` when the class declares none, or when\nMEHO left that read out at registration (then ``test_operation`` is\n``None`` too). Otherwise it says whether the caller can run that read now,\nwith the code and the fixed sentence of the reason when not. The code is\none of ``not_enabled``, ``fails_input_check``, ``waits_for_approval``,\n``needs_preview``, ``not_allowed``, ``no_target``, ``ambiguous_target``,\n``target_required``, ``connector_not_allowed``,\n``target_connector_mismatch``, ``version_not_served`` and ``cannot_run``."
       },
       "TargetFormResponse": {
         "properties": {

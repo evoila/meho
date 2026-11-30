@@ -10316,9 +10316,10 @@ type RunCompletedResponse struct {
 //
 // “code“ and “reason“ are “None“ when “can_run“ is true. Otherwise
 // “code“ is one of “not_enabled“, “fails_input_check“,
-// “waits_for_approval“, “needs_preview“, “not_allowed“, “no_target“
-// and “ambiguous_target“, and “reason“ is the one fixed sentence of that
-// code.
+// “waits_for_approval“, “needs_preview“, “not_allowed“, “no_target“,
+// “ambiguous_target“, “target_required“, “connector_not_allowed“,
+// “target_connector_mismatch“, “version_not_served“ and “cannot_run“,
+// and “reason“ is the one fixed sentence of that code.
 type RunNowModel struct {
 	CanRun bool    `json:"can_run"`
 	Code   *string `json:"code"`
@@ -12331,8 +12332,9 @@ type TargetFieldModel_Default struct {
 // “None“ too). Otherwise it says whether the caller can run that read now,
 // with the code and the fixed sentence of the reason when not. The code is
 // one of “not_enabled“, “fails_input_check“, “waits_for_approval“,
-// “needs_preview“, “not_allowed“, “no_target“ and
-// “ambiguous_target“.
+// “needs_preview“, “not_allowed“, “no_target“, “ambiguous_target“,
+// “target_required“, “connector_not_allowed“,
+// “target_connector_mismatch“, “version_not_served“ and “cannot_run“.
 type TargetFormClass struct {
 	CredentialWays        *[]CredentialWayModel `json:"credential_ways"`
 	DefaultPort           *int                  `json:"default_port"`

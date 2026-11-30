@@ -45,7 +45,7 @@ credential-capture + SSRF path). Two controls close it here:
   (:func:`~meho_backplane.connectors._shared.pinned_transport.build_pinned_async_transport`),
   so a name that changes its answer between the check and the connect
   cannot steer the socket elsewhere. A name that does not resolve at
-  connect time is refused, not dialed by name, unless it is listed
+  connect time is refused, not dialed by name, also when it is listed
   verbatim on the target allowlist named above
   (:func:`~meho_backplane.connectors._shared.dial_guard.screen_dial_addresses`).
 
@@ -334,8 +334,7 @@ class CorpusDialBlockedError(httpx.ConnectError):
 def _pin_corpus_addresses(host: str) -> list[str] | None:
     """Connect-time check for the pinned corpus transport.
 
-    Returns the checked addresses the socket may dial, or ``None`` to dial
-    a name listed verbatim on the allowlist unchanged. A blocked answer,
+    Returns the checked addresses the socket may dial. A blocked answer,
     and a name that does not resolve (so no address could be checked),
     both become :class:`CorpusDialBlockedError`; its message never names
     an address. The pre-dial screen lets an unresolved name through, so

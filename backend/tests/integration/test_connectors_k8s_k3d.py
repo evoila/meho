@@ -1530,8 +1530,8 @@ def test_load_into_node_copies_and_imports_each_image() -> None:
 
 def test_load_into_node_warns_when_the_node_refuses_the_import() -> None:
     node = _FakeNode(import_exit_code=1)
-    # The last whole line, never cut: a cut could split the proxy name.
-    with pytest.warns(UserWarning, match=r"import failed: ctr: import refused x{400}$"):
+    # The warning holds the image name and the exit code.
+    with pytest.warns(UserWarning, match=r"import failed: image-a \(exit code 1\)$"):
         load_into_node(_FakeK3s(node), ["image-a"])
 
 

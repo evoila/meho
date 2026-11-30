@@ -23,6 +23,8 @@ from typing import Any
 
 import docker
 
+from ._image_tags import image_without_registry
+
 _DEFAULT_PAUSE_IMAGE = "rancher/mirrored-pause:3.6"
 
 # The rancher/k3s image has ``ctr`` as its own command (``k3s ctr`` is not
@@ -75,8 +77,9 @@ def load_into_node(container: Any, images: list[str]) -> None:
             warnings.warn(f"k3s node image copy failed ({type(exc).__name__})", stacklevel=2)
             continue
         if result.exit_code != 0:
-            # The last whole line: a cut inside a line could split the proxy
-            # name, which the CI report step then no longer hides.
-            lines = result.output.decode(errors="replace").strip().splitlines()
-            last = lines[-1] if lines else ""
-            warnings.warn(f"k3s node image import failed: {last}", stacklevel=2)
+            # The warning holds the image without its registry part and the exit code.
+            warnings.warn(
+                f"k3s node image import failed: {image_without_registry(image)} "
+                f"(exit code {result.exit_code})",
+                stacklevel=2,
+            )

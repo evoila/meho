@@ -69,6 +69,7 @@ sets ``MEHO_TEST_VAULT_IMAGE`` the same way it does for
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -96,12 +97,14 @@ from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.reducer import PassThroughReducer
 from meho_backplane.settings import get_settings
+from tests._container_ready import start_test_container
 from tests._oidc_jwt_helpers import (
     make_rsa_keypair,
     mint_token,
     mock_discovery_and_jwks,
     public_jwks,
 )
+from tests._stand_in_docker_daemon import stand_in_docker_daemon  # noqa: F401 -- pytest fixture
 from tests.integration.conftest import build_integration_app
 
 from .conftest import DOCKER_AVAILABLE, SKIP_REASON
@@ -170,24 +173,27 @@ def vault_dev_addr() -> Iterator[str]:
     from tests._strategies import wait_for_log_message
 
     image = os.environ.get("MEHO_TEST_VAULT_IMAGE", "hashicorp/vault:1.18")
-    container = (
-        DockerContainer(image)
-        .with_env("VAULT_DEV_ROOT_TOKEN_ID", _DEV_ROOT_TOKEN)
-        .with_env("VAULT_DEV_LISTEN_ADDRESS", "0.0.0.0:8200")
-        .with_exposed_ports(8200)
-        .with_kwargs(cap_add=["IPC_LOCK"])
-    )
-    # No broad ``except`` around ``start()``. The no-Docker condition is
-    # already a clean skip via the ``DOCKER_AVAILABLE`` gate above; any
-    # *other* failure here (image-pull error, Vault boot regression,
-    # daemon refusal) must fail this test, not silently skip it — this
-    # acceptance test is the merge gate for tagging v0.2.1, and a
-    # green-but-skipped gate is exactly the green-but-hollow failure
-    # mode Initiative #634 exists to close.
-    container.start()
 
+    def make() -> DockerContainer:
+        return (
+            DockerContainer(image)
+            .with_env("VAULT_DEV_ROOT_TOKEN_ID", _DEV_ROOT_TOKEN)
+            .with_env("VAULT_DEV_LISTEN_ADDRESS", "0.0.0.0:8200")
+            .with_exposed_ports(8200)
+            .with_kwargs(cap_add=["IPC_LOCK"])
+        )
+
+    # The no-Docker condition is a clean skip via the ``DOCKER_AVAILABLE``
+    # gate above. Any other start failure (image pull, Vault boot, daemon
+    # refusal) fails this test under CI with the helper's fixed message:
+    # this acceptance test is a merge gate, so it must not pass as skipped.
+    container = start_test_container(
+        make,
+        image=image,
+        what="vault",
+        probe=lambda c: wait_for_log_message(c, "Vault server started!", timeout=60),
+    )
     try:
-        wait_for_log_message(container, "Vault server started!", timeout=60)
         host = container.get_container_host_ip()
         port = container.get_exposed_port(8200)
         addr = f"http://{host}:{port}"
@@ -425,3 +431,18 @@ async def test_operations_call_vault_kv_read_through_verify_jwt_and_bind(
     assert audit.status_code == 200
     assert audit.operator_sub == _OPERATOR_SUB
     assert audit.tenant_id == fresh_uuid
+
+
+@pytest.mark.usefixtures("stand_in_docker_daemon")
+def test_a_failed_vault_start_gives_the_helper_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Vault fixture ends with the helper's fixed message when its container fails."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("MEHO_TEST_VAULT_IMAGE", "registry.example.invalid/hashicorp/vault:1.18")
+    monkeypatch.setattr(sys.modules[__name__], "DOCKER_AVAILABLE", True)
+
+    with pytest.raises(pytest.fail.Exception) as excinfo:
+        next(vault_dev_addr.__wrapped__())
+
+    assert str(excinfo.value) == (
+        "container did not start: vault (image vault:1.18): start failed (APIError)"
+    )

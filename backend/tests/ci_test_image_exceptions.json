@@ -26,6 +26,11 @@
       "variable": "MEHO_TEST_KEYCLOAK_IMAGE",
       "jobs": ["python-unit-shard", "python-coverage"],
       "reason": "The acceptance tests import build_integration_app from tests/integration/conftest.py, which also holds the live Keycloak fixture. No test of these jobs uses that fixture, so they never start Keycloak."
+    },
+    {
+      "variable": "MEHO_TEST_K3S_PAUSE_IMAGE",
+      "jobs": ["python-unit-shard", "python-coverage"],
+      "reason": "tests/test_container_image_tags.py imports tests/integration/_k3s_node_images.py to check its warning with stand-in objects. It never calls pause_image, so it pulls no image."
     }
   ],
   "workflow_jobs": [

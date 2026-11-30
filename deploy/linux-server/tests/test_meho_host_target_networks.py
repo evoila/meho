@@ -3,7 +3,8 @@
 # Copyright (c) 2026 evoila Group
 """Tests of meho-host target-networks (#6828): it checks the list with the
 rule of lib/targets.sh, writes it to the install record and to
-values-place.yaml, sets MEHO_TARGET_SSRF_ALLOWLIST in the ConfigMap
+values-place.yaml (with the two ranges of the install that the target
+guard protects, #6869), sets MEHO_TARGET_SSRF_ALLOWLIST in the ConfigMap
 meho-config, and restarts the meho Deployment. The install side is in
 test_target_networks.py."""
 
@@ -25,7 +26,7 @@ from harness import (
     TENANT_ID,
     held_lock,
 )
-from test_core_install import place_values
+from test_core_install import place_values, target_values
 from test_target_networks import LIST, target_block
 
 RECORD_PATH = "/etc/meho/install.json"
@@ -106,7 +107,7 @@ class TargetNetworksTests(TargetNetworksTestCase):
         self.assertEqual(with_list(LIST), self.text(RECORD_PATH))
         record = json.loads(self.host.host_path(RECORD_PATH).read_text())
         self.assertEqual(LIST, record["options"]["target_networks"])
-        self.assertEqual(place_values() + target_block(), self.text(VALUES_PATH))
+        self.assertEqual(place_values(target_list=LIST), self.text(VALUES_PATH))
         for path in (RECORD_PATH, VALUES_PATH):
             with self.subTest(path=path):
                 mode = stat.S_IMODE(self.host.host_path(path).stat().st_mode)
@@ -134,7 +135,7 @@ class TargetNetworksTests(TargetNetworksTestCase):
 
         self.assertEqual(0, result.returncode, self.output(result))
         self.assertEqual(with_list("10.50.0.0/16"), self.text(RECORD_PATH))
-        self.assertEqual(place_values() + target_block("10.50.0.0/16"), self.text(VALUES_PATH))
+        self.assertEqual(place_values(target_list="10.50.0.0/16"), self.text(VALUES_PATH))
         self.assertEqual({KEY: "10.50.0.0/16", "LOG_LEVEL": "INFO"}, self.host.configmap(CONFIGMAP))
         self.assertEqual(2, self.host.deployment_restarts())
 
@@ -153,6 +154,30 @@ class TargetNetworksTests(TargetNetworksTestCase):
             "is away for about a minute.\n",
             result.stdout,
         )
+
+    def test_the_values_hold_the_two_ranges_of_the_record(self) -> None:
+        # The target guard never lets a listed host name point into them.
+        record = install_record().replace("10.42.0.0/16", "172.30.0.0/16")
+        self.host.host_file(RECORD_PATH, record.replace("10.43.0.0/16", "172.31.0.0/20"))
+
+        for value, target_list in ((LIST, LIST), ("none", "")):
+            with self.subTest(value=value):
+                result = self.run_command(value)
+
+                self.assertEqual(0, result.returncode, self.output(result))
+                expected = place_values(target_list=None) + target_values(
+                    target_list, pod_range="172.30.0.0/16", service_range="172.31.0.0/20"
+                )
+                self.assertEqual(expected, self.text(VALUES_PATH))
+
+    def test_a_values_file_of_an_older_install_sh_gets_the_two_ranges(self) -> None:
+        old_block = f'config:\n  targetSsrfAllowlist: "{LIST}"\n'
+        self.host.host_file(VALUES_PATH, place_values(target_list=None) + old_block)
+
+        result = self.run_command("none")
+
+        self.assertEqual(0, result.returncode, self.output(result))
+        self.assertEqual(place_values(), self.text(VALUES_PATH))
 
     def test_a_record_of_an_older_install_sh_gets_the_key(self) -> None:
         self.host.host_file(RECORD_PATH, install_record(target_line=None))
@@ -285,9 +310,11 @@ class TargetNetworksFailureTests(TargetNetworksTestCase):
             "a space before the colon": f'config :\n  targetSsrfAllowlist: "{LIST}"\n',
             "a flow mapping": f'{{config: {{targetSsrfAllowlist: "{LIST}"}}}}\n',
             "a top-level key with a value": 'logLevel: "DEBUG"\n',
+            "the ranges in single quotes": "config:\n  targetSsrfProtectedRanges: '10.42.0.0/16'\n",
+            "another key after the ranges": target_block() + '  logLevel: "DEBUG"\n',
         }
-        files = {name: place_values() + block for name, block in blocks.items()}
-        lines = (place_values() + target_block()).splitlines(keepends=True)
+        files = {name: place_values(target_list=None) + block for name, block in blocks.items()}
+        lines = place_values(target_list=LIST).splitlines(keepends=True)
         # Valid YAML too: the top-level mapping is indented.
         files["indented top-level keys"] = "".join(
             line if line.startswith("#") else f"  {line}" for line in lines

@@ -106,7 +106,7 @@ the operating system against the CIS Linux benchmark, is not built yet
 | `meho-host` | One bash script: the output helpers, the checks with the rule for the console certificate (`certificate_state`), the bundle and its scrub, the SSH rule rewrite, the log server (rsyslog's file and its firewall rule), the uninstall, the certificate install, the target networks, and the keyholder switch and the unseal of OpenBao. It sources `lib/firewall.sh`, `lib/cis.sh` and `lib/targets.sh` (see [How meho-host finds its lib files](#how-meho-host-finds-its-lib-files)). It carries its own copies of the IPv4 helpers of `lib/net.sh`, and of the paths and of `take_host_lock` of `lib/common.sh` that it needs. |
 | `lib/firewall.sh` | `firewall_state` (the firewall line) and the firewall paths `MEHO_FIREWALL_FILE`, `MEHO_FIREWALL_UNIT` and the others. |
 | `lib/cis.sh` | `cis_state` (the CIS profile line), and for the uninstall the paths of the CIS host changes and the `etcd` look-ups (`etcd_user_exists`, `etcd_group_exists`, `etcd_account_recorded`). It reads `RKE2_CONFIG_FILE`, which `meho-host` defines as `lib/common.sh` does. |
-| `lib/targets.sh` | `parse_target_networks`, the rule of the target networks that `install.sh --target-networks` uses too. It calls `is_ipv4`, `is_ipv4_network`, `cidrs_overlap` and `PREFIX_RE`, which `meho-host` defines as `lib/net.sh` does. |
+| `lib/targets.sh` | `parse_target_networks`, the rule of the target networks that `install.sh --target-networks` uses too, and `render_target_values`, the last block of `values-place.yaml`. It calls `is_ipv4`, `is_ipv4_network`, `cidrs_overlap` and `PREFIX_RE`, which `meho-host` defines as `lib/net.sh` does. |
 | `lib/prepare.sh` | `install_meho_host`: the copy to `/usr/local/sbin`, mode 0755, and of the three lib files to `/usr/local/lib/meho-host`, mode 0644. |
 | `lib/common.sh` | `MEHO_HOST_FILE`, `MEHO_HOST_PATH`, `MEHO_HOST_LIB_DIR`, `MEHO_HOST_LIB_FILES`, and `meho-host` in `DOWNLOAD_FILES`. `MEHO_HOST_LOCK` and `take_host_lock`, which `meho-host` copies. |
 | `packaging/parts.sh`, `packaging/common.sh` | The download ships `meho-host` next to `install.sh`, executable. |
@@ -114,7 +114,7 @@ the operating system against the CIS Linux benchmark, is not built yet
 | `tests/test_meho_host.py` | The tests of `check`, `support-bundle`, `admin-network`, `log-server` and `uninstall`, of each check line, of the install by `install.sh`, and of the `etcd` record from the install through an update to `uninstall`. |
 | `tests/fake_cluster.py`, `tests/cluster_harness.py` | A fake `kubectl` that keeps state: the Secrets and ConfigMaps of namespace `meho`, the restarts of `deployment/meho`, and the one OpenBao pod, with its seal state, its uid and the chart's unseal helper. `ClusterHost` is the fake machine with it. |
 | `tests/test_meho_host_certificate.py` | The tests of `certificate`. |
-| `tests/test_meho_host_target_networks.py` | The tests of `target-networks`: the two files, the ConfigMap key and the restart, `none`, a record of an older `install.sh`, and each refusal and failure. |
+| `tests/test_meho_host_target_networks.py` | The tests of `target-networks`: the two files, the ConfigMap key and the restart, `none`, the two ranges of the record in the values file, a record or a values file of an older `install.sh`, and each refusal and failure. |
 | `tests/test_meho_host_second_factor.py` | The tests of `reset-second-factor`: root only (exit code 2 otherwise), the call into the core pod, and the exit codes it passes on. The reset module itself is tested in `backend/tests/test_core_reset_second_factor.py`, with saved Keycloak answers. |
 | `tests/test_meho_host_unseal.py` | The tests of `keyholder on`, `keyholder off` and `unseal`, and of the unseal key, which never appears in a command line, the output or a file. |
 | `tests/test_meho_host_lock.py` | The tests of the lock of `install.sh`: each command that changes the machine stops while the lock is held and changes nothing; `unseal`, `check`, `support-bundle` and `--help` run; a lock folder of another user, and a file at `/run/meho`. |
@@ -375,15 +375,18 @@ too. Output that is not this JSON gives one red doctor line. See
    ones with `mktemp`. `record_with_target_networks` changes the line of
    `target_networks`, or adds it in front of `from_disk` in a record of an
    older `install.sh`. `values_with_target_networks` replaces the last
-   block, `config` with `targetSsrfAllowlist`, as `render_target_values` of
-   `lib/core.sh` writes it, or removes it for `none`. The block runs from
+   block, `config`, as `render_target_values` of `lib/targets.sh` writes
+   it: `targetSsrfAllowlist` with the new list (no such line for `none`),
+   and `targetSsrfProtectedRanges` with the pod range and the service
+   range of `install.json` (#6869). The block runs from
    its heading to the next top-level line. A record without the new line
    afterwards is not in the form `install.sh` writes, and neither is a
    values file with an indented line before its first heading (an
    indented top-level mapping), a top-level line other than a comment or
    a plain heading such as `ingress:` (for example a quoted `"config":`),
-   or a `config` block with any other line than the list (another key, an
-   empty line, a comment, or a value on the heading). Then the new files
+   or a `config` block with any other line than the list and the ranges
+   (another key, an empty line, a comment, or a value on the heading).
+   Then the new files
    are removed and the command stops with a `[FAIL]` line. Otherwise both files move into
    place, mode 0600.
 5. Patch `MEHO_TARGET_SSRF_ALLOWLIST` in the ConfigMap `meho-config` with

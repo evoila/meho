@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import time
 import warnings
 from collections.abc import Callable
@@ -284,7 +285,11 @@ def _pull_refused_for_too_many_requests(error: BaseException) -> bool:
     if getattr(error, "status_code", None) == 429:
         return True
     text = str(error).lower()
-    return "too many requests" in text or "rate limit" in text
+    return (
+        "too many requests" in text
+        or "rate limit" in text
+        or re.search(r"(?<!\d)429(?!\d)", text) is not None
+    )
 
 
 def _image_without_registry(image: str) -> str:

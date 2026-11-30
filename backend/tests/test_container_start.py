@@ -40,16 +40,17 @@ class _FakeClock:
 class APIError(Exception):
     """Stands in for ``docker.errors.APIError``: a status code and the daemon's text."""
 
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, detail: str = "") -> None:
         super().__init__(
-            f"{status} Client Error for http+docker://{_MARKER}/v1.47/images/create: {_MARKER}"
+            f"{status} Client Error for http+docker://{_MARKER}/v1.47/images/create: "
+            f"{_MARKER}{detail}"
         )
         self.status_code = status
 
 
-def _api_error(status: int) -> APIError:
+def _api_error(status: int, detail: str = "") -> APIError:
     """A Docker client error with the marker in its text."""
-    return APIError(status)
+    return APIError(status, detail)
 
 
 class _StandInContainer:
@@ -147,6 +148,15 @@ def test_makes_a_fresh_container_for_the_second_try(on_a_laptop: None) -> None:
             (TimeoutError(_MARKER), _api_error(429)),
             "the registry refused the pull, too many requests (APIError)",
         ),
+        (
+            (_api_error(500, " (unexpected HTTP status: 429)"),),
+            "the registry refused the pull, too many requests (APIError)",
+        ),
+        (
+            (TimeoutError(_MARKER), _api_error(500, " (unexpected HTTP status: 429)")),
+            "the registry refused the pull, too many requests (APIError)",
+        ),
+        ((_api_error(500, " (layer 14290)"),), "start failed (APIError)"),
     ],
 )
 def test_a_start_error_gives_the_fixed_message(

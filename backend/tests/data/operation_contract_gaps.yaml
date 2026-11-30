@@ -1,7 +1,7 @@
 # Known gaps in the contracts of the hand-written (typed and multi-step)
 # operations of every connector.
 #
-# Read by tests/test_operation_contracts.py. Shape: connector id, then
+# Read by tests/cross/test_operation_contracts.py. Shape: connector id, then
 # operation id, then the rules that operation does not meet yet.
 #
 # This list may only get shorter:

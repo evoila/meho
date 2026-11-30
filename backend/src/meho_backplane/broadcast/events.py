@@ -951,7 +951,7 @@ def redact_payload(
 # :func:`scrub_broadcast_params` before building the payload, and
 # collapses the broadcast to aggregate-only whenever secret material
 # is detected. The static classifier-coverage test
-# (``tests/test_broadcast_classifier_coverage.py``) is the companion
+# (``tests/cross/test_broadcast_classifier_coverage.py``) is the companion
 # CI layer that forces registered secret-bearing write ops to get
 # pinned; this runtime layer covers everything the static sweep cannot
 # see.

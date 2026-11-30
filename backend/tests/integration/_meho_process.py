@@ -41,7 +41,7 @@ async def _post_all(bodies: list[dict[str, Any]], barrier: Barrier | None) -> Pr
     import meho_backplane.checks.investigate as inv
     from meho_backplane.db.engine import dispose_engine
     from tests._oidc_jwt_helpers import mock_discovery_and_jwks, public_jwks
-    from tests.test_gateway_assignment_api import _RUNNER_A_ID, _build_app, _runner_token
+    from tests.cross.test_gateway_assignment_api import _RUNNER_A_ID, _build_app, _runner_token
     from tests.test_runner_checks_count import _KEY, _outcome
 
     mails: list[object] = []

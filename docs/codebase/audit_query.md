@@ -341,7 +341,7 @@ the tree when the count is above zero.
 
 The column default stays `legacy_request`, so a row from an older MEHO
 version during a rolling upgrade is also `legacy_request`. New code never
-relies on the default: `tests/test_audit_event_class.py` scans the source
+relies on the default: `tests/cross/test_audit_event_class.py` scans the source
 and fails on any `AuditLog(...)` call without `event_class=`. The shared
 helpers (`operations._audit.write_audit_row`,
 `memory.audit.write_internal_audit_row`, `approval_queue._write_audit_row`)

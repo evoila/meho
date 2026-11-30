@@ -763,7 +763,7 @@ Tests: `tests/test_connectors_dns_topology.py`.
   reason values, the register_operations upsert + idempotency loop,
   and the execute() dispatcher shim's unknown / valid / invalid
   branches.
-- `backend/tests/test_connectors_sudo_argv_gate.py` -- scans every
+- `backend/tests/cross/test_connectors_sudo_argv_gate.py` -- scans every
   connector folder for `sudo` command lines outside the safe-sudo
   primitives. Kept out of the bind9 suite so the one-connector unit run
   can run it for any connector.

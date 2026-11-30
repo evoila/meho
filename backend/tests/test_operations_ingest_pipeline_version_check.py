@@ -23,7 +23,7 @@ the issue body names:
 
 The pipeline is exercised through ``_validate_spec_versions`` directly
 — the DB / LLM / parse-operations machinery is out of scope here and
-covered by ``tests/test_api_v1_connectors_ingest.py``.
+covered by ``tests/cross/test_api_v1_connectors_ingest.py``.
 """
 
 from __future__ import annotations
@@ -189,7 +189,7 @@ def test_validate_spec_versions_inexact_compatible_warns_but_passes(
     service = IngestionPipelineService(operator=_operator())
     # No raise. (Structlog event observation is brittle across logger
     # configurations; the unit gate is "does it raise?" — the
-    # integration gate in tests/test_api_v1_connectors_ingest.py
+    # integration gate in tests/cross/test_api_v1_connectors_ingest.py
     # covers the structured-logging contract end-to-end.)
     service._validate_spec_versions(
         specs=[spec],

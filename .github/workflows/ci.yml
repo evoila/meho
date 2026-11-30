@@ -2483,7 +2483,7 @@ jobs:
         run: >-
           uv run pytest -o tmp_path_retention_policy=failed
           --timeout=300 --timeout-method=signal
-          tests/example_widget tests/test_operation_contracts.py
+          tests/example_widget tests/cross/test_operation_contracts.py
 
       - name: Build the sample's wheel and run the overlay wheel checks
         run: |

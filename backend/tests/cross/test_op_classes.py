@@ -35,8 +35,7 @@ from meho_backplane.op_classes import (
     declared_op_ids,
 )
 from meho_backplane.ui.routes.audit.op_class_badges import OP_CLASS_BADGE_CLASSES
-
-from ._op_class_state import kept_op_class_state
+from tests._op_class_state import kept_op_class_state
 
 #: The connectors the backplane itself imports, or MEHO's own planes. Only
 #: their op ids may stay in ``broadcast/events.py``

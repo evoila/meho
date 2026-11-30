@@ -18,8 +18,8 @@ from meho_backplane import __version__
 from meho_backplane.main import app
 
 # Resolve the backend project root from the test file location:
-#   backend/tests/test_app_starts.py → parents[1] == backend/
-_PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
+#   backend/tests/cross/test_app_starts.py → parents[2] == backend/
+_PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
 
 
 def test_root_returns_identity_payload() -> None:

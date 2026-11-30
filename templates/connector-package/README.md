@@ -100,7 +100,7 @@ cd backend
 uv sync --locked --all-groups
 cp -r <your-repo>/meho_backplane/connectors/example_widget src/meho_backplane/connectors/
 cp -r <your-repo>/tests tests/example_widget
-uv run pytest tests/example_widget tests/test_operation_contracts.py
+uv run pytest tests/example_widget tests/cross/test_operation_contracts.py
 ```
 
 - `tests/test_example_widget.py` runs both operations through MEHO. It may
@@ -111,7 +111,7 @@ uv run pytest tests/example_widget tests/test_operation_contracts.py
 - `tests/test_version_range.py` fails when a connector class of the package
   has no `supported_version_range` and no `version_range_reason`. Without a
   range, MEHO picks the connector for every version of the product.
-- `tests/test_operation_contracts.py` is MEHO's check of the operation
+- `tests/cross/test_operation_contracts.py` is MEHO's check of the operation
   texts and schemas. Run it with the package's folder in the checkout.
 
 Then build the wheel and run the wheel checks of the overlay build:

@@ -111,7 +111,7 @@ RUN cd /src/cli \
 RUN cd /src/backend \
  && (timeout 1200 python -m pytest -q -n 4 --dist loadscope --timeout=300 \
        tests/test_auth_*.py tests/test_approval_*.py tests/test_audit_*.py \
-       tests/test_mcp_human_only_surface.py tests/test_mcp_surface_conformance.py \
+       tests/test_mcp_human_only_surface.py tests/cross/test_mcp_surface_conformance.py \
        tests/test_targets_ssrf_guard.py tests/test_untrusted_text_envelope.py \
        tests/test_redaction_*.py tests/test_secret_leak_checks.py \
        tests/test_result_handle_*.py tests/test_destructive_*.py \

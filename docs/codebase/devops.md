@@ -2681,7 +2681,8 @@ the six shards, so every test still runs before a change lands on `main`.
   <name>`. That picks: the test files that use the connector, or any
   connector that uses it (found by scanning imports and
   `meho_backplane.connectors.<name>` names, also through test helper
-  modules); and the fixed list `CONTRACT_TESTS` in the same file
+  modules); and the fixed list `CONTRACT_TESTS` in the same file, whose
+  files are in `backend/tests/cross/`
   (registry, catalog, operation contract, flight recorder, reference docs,
   MCP tool list and app start tests, plus the tests that scan the source of
   every connector or all docs: read-back hints, broadcast and audit calls,
@@ -2697,7 +2698,9 @@ the six shards, so every test still runs before a change lands on `main`.
   unit test walks a folder tree (`rglob`, `os.walk`) and is neither in
   `CONTRACT_TESTS` nor in its short list of tests that walk something else.
   So a new test that scans every connector cannot be left out of the
-  short run by mistake.
+  short run by mistake. It also checks the test folders with
+  `folder_problems` (see "Where tests go" in
+  [how-code-is-organised.md](how-code-is-organised.md)).
 
 ### Test map run (#5642)
 
@@ -2778,8 +2781,11 @@ run, not a broken `main`.
   the shards run. On 2026-11-02 the count was certain for 1,078 of the
   1,235 unit test files: right for 1,074, and higher than pytest collects
   for 4 files whose parametrized fixture only some tests use.
-- **Old test ids.** The map can be a few days old. A test id whose file is
-  gone is dropped. A test id that its file no longer defines picks the
+- **Old test ids.** The map can be a few days old. A test file can have
+  moved to another folder: when its old path is gone and exactly one unit
+  test file has the same name, its test ids use the new path. Each unit
+  test file name is used once (`tests/test_unit_test_map.py` checks that).
+  Otherwise a test id whose file is gone is dropped. A test id that its file no longer defines picks the
   whole file, so pytest never gets an id it cannot find.
 - **Old map.** A map older than 2 days (`STALE_DAYS`) means all the
   shards too: the nightly run made no new map since then (#7103). The tool

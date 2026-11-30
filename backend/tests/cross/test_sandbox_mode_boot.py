@@ -45,7 +45,7 @@ from meho_backplane.sandbox_mode import (
 from meho_backplane.settings import get_settings
 from tests._sandbox_mode_helpers import SANDBOX_HOST, turn_sandbox_mode_off, turn_sandbox_mode_on
 
-_SRC = Path(__file__).resolve().parents[1] / "src" / "meho_backplane"
+_SRC = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
 
 
 @pytest.fixture(autouse=True)

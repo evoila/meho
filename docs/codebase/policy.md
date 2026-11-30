@@ -42,7 +42,7 @@ settings are loaded. `GET /ready`
 shows `features.policy.custom_policy`, and for each part whether it is
 on, by its own switch or by `CUSTOM_POLICY`. `GET /version` lists
 `CUSTOM_POLICY` with the other switches that change what an agent sees.
-`backend/tests/test_custom_policy_switch.py` checks all of this.
+`backend/tests/cross/test_custom_policy_switch.py` checks all of this.
 
 ## The file
 

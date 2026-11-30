@@ -130,7 +130,7 @@ def test_connector_used_through_another_connector_by_core_gives_the_full_run(
 def test_select_picks_the_connector_tests_and_the_contract_set(repo: Path) -> None:
     backend = repo / "backend"
     candidates = sorted(
-        str(path.relative_to(backend)) for path in (backend / "tests").glob("test_*.py")
+        str(path.relative_to(backend)) for path in (backend / "tests").rglob("test_*.py")
     )
 
     selected = picker.select("beta", candidates, backend)
@@ -234,3 +234,78 @@ def test_ci_wires_the_short_run_into_the_unit_shards() -> None:
     assert pytest_step["env"]["SINGLE_CONNECTOR"] == (
         "${{ needs.changes.outputs.single_connector }}"
     )
+
+
+# --- test folders -------------------------------------------------------------
+
+
+def test_the_real_test_folders_keep_their_rules() -> None:
+    assert picker.folder_problems(BACKEND_DIR) == []
+
+
+def _with_folders(repo: Path) -> Path:
+    """Add ``tests/cross/`` and ``tests/connectors/`` to the small repository."""
+    _write(repo, "backend/tests/cross/__init__.py")
+    _write(repo, "backend/tests/connectors/__init__.py")
+    return repo / "backend"
+
+
+def test_a_clean_connector_folder_has_no_problem(repo: Path) -> None:
+    backend = _with_folders(repo)
+    _write(repo, "backend/tests/connectors/alpha/__init__.py")
+    _write(
+        repo,
+        "backend/tests/connectors/alpha/test_connectors_alpha_more.py",
+        "from meho_backplane.connectors.alpha import run\n",
+    )
+
+    assert picker.folder_problems(backend) == []
+
+
+def test_a_connector_folder_test_that_uses_another_connector_is_a_problem(repo: Path) -> None:
+    backend = _with_folders(repo)
+    _write(repo, "backend/tests/connectors/alpha/__init__.py")
+    _write(
+        repo,
+        "backend/tests/connectors/alpha/test_two.py",
+        "import meho_backplane.connectors.alpha\nimport meho_backplane.connectors.beta\n",
+    )
+
+    assert picker.folder_problems(backend) == [
+        "tests/connectors/alpha/test_two.py uses other connectors: beta"
+    ]
+
+
+def test_a_folder_of_a_connector_that_core_code_uses_is_a_problem(repo: Path) -> None:
+    backend = _with_folders(repo)
+    _write(repo, "backend/tests/connectors/delta/__init__.py")
+
+    assert picker.folder_problems(backend) == ["code outside the connector folders uses 'delta'"]
+
+
+def test_a_folder_without_init_or_connector_is_a_problem(repo: Path) -> None:
+    backend = _with_folders(repo)
+    _write(repo, "backend/tests/connectors/alpha/test_x.py")
+    _write(repo, "backend/tests/connectors/nothing/__init__.py")
+
+    assert picker.folder_problems(backend) == [
+        "tests/connectors/alpha/ has no __init__.py",
+        "tests/connectors/nothing/ is not named after a connector",
+    ]
+
+
+def test_the_cross_folder_holds_exactly_the_contract_tests(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = _with_folders(repo)
+    (backend / "tests" / "cross" / "__init__.py").unlink()
+    _write(repo, "backend/tests/cross/test_extra.py")
+    monkeypatch.setattr(
+        picker, "CONTRACT_TESTS", (*picker.CONTRACT_TESTS, "tests/test_flat_contract.py")
+    )
+
+    assert picker.folder_problems(backend) == [
+        "tests/test_flat_contract.py is not in tests/cross/",
+        "tests/cross/test_extra.py is not in CONTRACT_TESTS",
+        "tests/cross/ has no __init__.py",
+    ]

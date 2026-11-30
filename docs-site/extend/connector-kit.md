@@ -461,7 +461,7 @@ Test against the MEHO release you build for:
    contract check:
 
    ```bash
-   uv run pytest tests/test_operation_contracts.py
+   uv run pytest tests/cross/test_operation_contracts.py
    ```
 
    The contract check reads every operation MEHO registers at start and

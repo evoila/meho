@@ -14,7 +14,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-_SRC = Path(__file__).resolve().parents[1] / "src" / "meho_backplane"
+_SRC = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
 _MINT = "mint_gateway_command"
 _DEFINING_MODULE = _SRC / "operations" / "gateway_commands.py"
 

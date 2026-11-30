@@ -256,7 +256,7 @@ templates/connector-package/
   The proof Task #5040 needs a long list, a denied call and a waiting approval. The made-up
   package of that proof becomes this sample connector (#5564).
 - `tests/test_kit_imports.py` reads the package's files without running them, the same way
-  `backend/tests/test_split_ready_imports.py` does. It fails when a file imports a MEHO module
+  `backend/tests/cross/test_split_ready_imports.py` does. It fails when a file imports a MEHO module
   other than the kit or the package's own folder.
 
 **CI:** one small job in this repository's CI tests the sample against this repository's own code.
@@ -265,7 +265,7 @@ There is no pinned MEHO tag, and nothing to move after a release. The job:
 1. copies the sample's folder and its tests into the CI checkout, and checks that MEHO's connector
    list has `example-widget-1.x`;
 2. runs the sample's tests (with `tests/test_kit_imports.py`) and MEHO's operation contract check
-   (`backend/tests/test_operation_contracts.py`);
+   (`backend/tests/cross/test_operation_contracts.py`);
 3. builds the sample's wheel and runs the wheel checks of `deploy/connector-overlay/overlay_check.py`.
 
 So a kit change that breaks the sample fails in the same pull request. The folder is not part of the

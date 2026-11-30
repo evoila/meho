@@ -367,7 +367,7 @@ text from the error result, in one shared place.
   vendor's words. When a handler returns an error result itself, the
   dispatcher drops `message_source` before the rule runs. A test lists
   every marked error type in the core (`_MARKED_TYPES` in
-  `tests/test_operations_own_message_of_secret_op.py`), so each new one
+  `tests/cross/test_operations_own_message_of_secret_op.py`), so each new one
   is seen in review. `LinuxWriteOwnMessageError` (no sudo credential in
   the target's secret) is the first use. The RKE2 connector marks the
   same case with `Rke2WriteOwnMessageError` (write operations) and

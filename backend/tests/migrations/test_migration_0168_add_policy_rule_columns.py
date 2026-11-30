@@ -36,6 +36,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from meho_backplane.db.engine import reset_engine_for_testing
 from meho_backplane.db.migrations import alembic_config
 from meho_backplane.settings import get_settings
+from tests._container_ready import start_test_container
 from tests._pgvector_image import pgvector_test_image
 
 _REVISION = "0168"
@@ -195,7 +196,9 @@ def pg_url() -> Iterator[str]:
     """One PostgreSQL for the module, at ``0167`` with one audit row and the trigger."""
     from testcontainers.postgres import PostgresContainer
 
-    with PostgresContainer(pgvector_test_image()) as container:
+    image = pgvector_test_image()
+    container = start_test_container(lambda: PostgresContainer(image), image=image, what="pgvector")
+    try:
         async_url = _async_url_from(container.get_connection_url())
         _alembic(async_url, "upgrade", _DOWN_REVISION)
         _pg(
@@ -204,6 +207,8 @@ def pg_url() -> Iterator[str]:
             "payload) VALUES (gen_random_uuid(), now(), 'fixture', 'DISPATCH', 'x.y', 200, '{}')",
         )
         yield async_url
+    finally:
+        container.stop()
 
 
 @_needs_docker

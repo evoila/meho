@@ -46,17 +46,23 @@ async def record_scope_refusal(
     *error_extras* is the ``extras`` of the scope message the page shows, so
     the row and the page name the same reason. Returns the row id, or
     ``None`` when no row was written: the operation is not known for the
-    tenant, or the insert failed (:func:`audit_safe` logs that and does not
-    raise). The page shows the scope message either way.
+    tenant, the operation lookup failed, or the insert failed (both are
+    logged and neither raises). The page shows the scope message either way.
     """
     product, version, impl_id = parse_connector_id(connector_id)
-    descriptor = await lookup_descriptor(
-        tenant_id=operator.tenant_id,
-        product=product,
-        version=version,
-        impl_id=impl_id,
-        op_id=op_id,
-    )
+    try:
+        descriptor = await lookup_descriptor(
+            tenant_id=operator.tenant_id,
+            product=product,
+            version=version,
+            impl_id=impl_id,
+            op_id=op_id,
+        )
+    except Exception:
+        # The refusal stands without the row: the log line below still runs
+        # and the page still shows the scope message.
+        log.exception("ui_vault_write_scope_refused_lookup_failed", op_id=op_id)
+        descriptor = None
     audit_id: uuid.UUID | None = None
     if descriptor is not None:
         audit_id = await audit_safe(

@@ -75,6 +75,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations import reset_dispatcher_caches
+from meho_backplane.operations._validate import compute_audit_params_hash
 from meho_backplane.operations.role_floors import READER_CHANGE_SENTENCE
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
@@ -1217,6 +1218,35 @@ def test_vault_put_blank_mount_inside_tenant_folder_is_dispatched(
     assert "mount" not in received[0]["params"]
 
 
+def test_vault_write_outside_tenant_folder_lookup_error_still_shows_scope_message() -> None:
+    """When the operation lookup fails, the page still refuses and the log line still runs."""
+    from meho_backplane.ui.routes.vault import scope_refusal
+
+    async def _boom(**_: Any) -> None:
+        raise TimeoutError("database timeout")
+
+    with pytest.MonkeyPatch.context() as mp:
+        client, mock, csrf = _real_dispatch_client(mp)
+        mp.setattr(scope_refusal, "lookup_descriptor", _boom)
+        with mock, capture_logs() as logs:
+            response = client.post(
+                "/ui/vault/put",
+                headers=_csrf_headers(csrf),
+                data={
+                    "mount": "secret",
+                    "path": f"tenants/{_OTHER_TENANT}/app/db",
+                    "data": f'{{"password": "{_SECRET_VALUE}"}}',
+                },
+            )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="tenant_scope"' in response.text
+    lines = [entry for entry in logs if entry["event"] == "ui_vault_write_scope_refused"]
+    assert len(lines) == 1, logs
+    assert lines[0]["op_id"] == "vault.kv.put"
+    assert lines[0]["audit_id"] is None
+    assert _refusal_rows(_TENANT_A) == []
+
+
 @pytest.mark.parametrize(
     ("from_ref", "to_ref"),
     [(_OTHER_REF, _TO_REF), (_FROM_REF, _OTHER_REF)],
@@ -1317,6 +1347,7 @@ def _assert_one_valueless_refusal(
     assert row["occurred_at"] is not None
     assert row["payload"]["result_status"] == "denied"
     assert row["payload"]["error"]["exception_class"] == "VaultTenantScopeError"
+    assert row["payload"]["params_hash"] == compute_audit_params_hash({})
     lines = [entry for entry in logs if entry["event"] == "ui_vault_write_scope_refused"]
     assert len(lines) == 1, logs
     assert lines[0]["op_id"] == op_id

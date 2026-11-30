@@ -3992,8 +3992,11 @@ routers are included ahead of the stubs aggregate in
   the operation and the time. Neither holds a path, a reference, the reason
   text or a secret value: the row's `params_hash` is the hash of empty
   params. The audit row is the record, like every other refused call; the
-  log line carries the row id. When the audit insert fails, the page still
-  shows the scope message and the log line still runs.
+  log line carries the row id. The row is written only when the operation
+  is known and turned on for the tenant. When the operation is off for the
+  tenant, when the lookup of the operation fails, or when the audit insert
+  fails, there is no row: the page still shows the scope message and the log
+  line still runs, with `audit_id` empty.
 
 ### Two connector ids (load-bearing)
 

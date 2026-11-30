@@ -107,7 +107,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.operations.approval_context import resolve_reviewer_context
-from meho_backplane.operations.approval_outcome import AWAITING_APPROVAL
+from meho_backplane.operations.approval_outcome import AWAITING_APPROVAL, _uuid_or_none
 from meho_backplane.operations.approval_queue import (
     MAX_REASON_LENGTH,
     ApprovalResultState,
@@ -560,10 +560,11 @@ def _waits_for_step_detail(extras: object) -> str:
     ``extras`` of the run's result; its ``approval_request_id`` names the
     new request, when MEHO knows it.
     """
-    request_id = extras.get("approval_request_id") if isinstance(extras, dict) else None
+    raw = extras.get("approval_request_id") if isinstance(extras, dict) else None
+    request_id = _uuid_or_none(raw)
     where = (
         f"Its request is {request_id}."
-        if request_id
+        if request_id is not None
         else "Find that request in the list of all requests."
     )
     return f"A step of this operation asked for its own approval. {where}"

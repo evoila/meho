@@ -179,6 +179,11 @@ def test_outcome_names_the_request_a_waiting_step_made() -> None:
     assert resume_outcome_from_envelope(waiting).waiting_request_id == step_request
     no_id = {"status": "awaiting_approval", "extras": {"error_code": "awaiting_approval"}}
     assert resume_outcome_from_envelope(no_id).waiting_request_id is None
+    bad_id = {
+        "status": "awaiting_approval",
+        "extras": {"error_code": "awaiting_approval", "approval_request_id": "not-a-uuid"},
+    }
+    assert resume_outcome_from_envelope(bad_id).waiting_request_id is None
     other = {"status": "error", "extras": {"approval_request_id": str(step_request)}}
     assert resume_outcome_from_envelope(other).waiting_request_id is None
 

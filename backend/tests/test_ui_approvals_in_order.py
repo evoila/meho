@@ -563,16 +563,9 @@ def test_other_caller_claims_the_run_and_it_ends_ok_goes_on() -> None:
     ]
 
 
-def test_a_step_whose_run_waits_for_its_own_approval_names_the_new_request() -> None:
-    """A step that made an approval request of its own did not fail: say what waits."""
-    session_id = _session()
-    s1 = _seed(1, "caution")
-    s2 = _seed(2, "caution")
-    step_request = str(uuid.uuid4())
-    waiting = {
-        "status": "awaiting_approval",
-        "extras": {"error_code": "awaiting_approval", "approval_request_id": step_request},
-    }
+def _resume_that_asks_for_approval(extras: dict[str, Any]) -> AsyncMock:
+    """A run whose step makes an approval request of its own; *extras* of its result."""
+    waiting = {"status": "awaiting_approval", "extras": extras}
 
     async def _run(*, operator: Any, request: ApprovalRequest, params: Any) -> SimpleNamespace:
         async with get_sessionmaker()() as session, session.begin():
@@ -586,10 +579,21 @@ def test_a_step_whose_run_waits_for_its_own_approval_names_the_new_request() -> 
             op_id=request.op_id,
             result={},
             error="awaiting_approval: 'op.step1' requires approval before execution",
-            extras=waiting["extras"],
+            extras=extras,
         )
 
-    resume = AsyncMock(side_effect=_run)
+    return AsyncMock(side_effect=_run)
+
+
+def test_a_step_whose_run_waits_for_its_own_approval_names_the_new_request() -> None:
+    """A step that made an approval request of its own did not fail: say what happened."""
+    session_id = _session()
+    s1 = _seed(1, "caution")
+    s2 = _seed(2, "caution")
+    step_request = str(uuid.uuid4())
+    resume = _resume_that_asks_for_approval(
+        {"error_code": "awaiting_approval", "approval_request_id": step_request}
+    )
     first = _post(session_id, resume)
     again = _post(session_id, resume)
 
@@ -610,6 +614,24 @@ def test_a_step_whose_run_waits_for_its_own_approval_names_the_new_request() -> 
     assert _request_status(s1) == "approved"
     assert _request_status(s2) == "pending"
     assert resume.await_count == 1
+
+
+def test_a_step_request_id_that_is_not_a_uuid_is_not_shown() -> None:
+    """An id that is not a UUID gives the sentence for an unknown request."""
+    session_id = _session()
+    _seed(1, "caution")
+    _seed(2, "caution")
+    resume = _resume_that_asks_for_approval(
+        {"error_code": "awaiting_approval", "approval_request_id": "not-a-uuid"}
+    )
+    first = _post(session_id, resume)
+    again = _post(session_id, resume)
+
+    for response in (first, again):
+        assert 'data-approval-in-order-stopped="1"' in response.text
+        assert "A step of this operation asked for its own approval." in response.text
+        assert "Find that request in the list of all requests." in response.text
+        assert "not-a-uuid" not in response.text
 
 
 def test_no_stored_result_in_time_stops_the_run_and_the_rerun() -> None:

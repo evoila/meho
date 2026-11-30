@@ -33,6 +33,7 @@ from uuid import UUID
 
 from meho_backplane.broadcast.events import resolve_op_class, resolve_operation_op_class
 from meho_backplane.broadcast.history import WRITE_OP_CLASSES
+from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
 
 if TYPE_CHECKING:
     from meho_backplane.db.models import EndpointDescriptor
@@ -50,10 +51,9 @@ __all__ = [
     "write_note_op_class",
 ]
 
-#: The classes whose parameters or answer can hold a secret value.
-SECRET_CLASSES: Final[frozenset[str]] = frozenset(
-    {"credential_read", "credential_mint", "credential_write"}
-)
+#: The classes whose parameters or answer can hold a secret value: the
+#: credential classes of :mod:`meho_backplane.op_classes`.
+SECRET_CLASSES: Final[frozenset[str]] = CREDENTIAL_OP_CLASSES
 
 
 @dataclass

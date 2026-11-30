@@ -62,9 +62,10 @@ _FLOORS: dict[tuple[str, str], IngestSafetyFloor] = {}
 #: an operation reads the class stored on the row first
 #: (:mod:`meho_backplane.operations.op_class_of`), so MEHO has a rule for each
 #: of them on every call.
-FLOOR_OP_CLASSES: Final[frozenset[str]] = frozenset(
-    {"credential_read", "credential_write", "credential_mint", "write"}
-)
+FLOOR_OP_CLASSES: Final[frozenset[str]] = CREDENTIAL_CHANGE_OP_CLASSES | {
+    "credential_read",
+    "write",
+}
 
 _SAFETY_RANK: dict[SafetyLevel, int] = {"safe": 0, "caution": 1, "dangerous": 2, "destructive": 3}
 

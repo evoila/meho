@@ -3323,6 +3323,7 @@ set to `on`, these light jobs of a merge-queue run use GitHub-hosted
 | `ci.yml` | `connector-package-template` | Runs the sample connector's tests and builds its wheel with public Python packages; no secret, no image. |
 | `ci.yml` | `go-lint-test` (Go (golangci-lint + go test)) | Go and golangci-lint from public sources; no secret. |
 | `ci.yml` | `cli-api-snapshot-freshness` | Makes the API snapshot again with uv, Go and make from public sources; no secret. |
+| `ci.yml` | `python-light-tests` (Python light tests) | uv, Helm, Node, jq and git from public sources; no secret, no image. |
 | `chart.yml` | `validate` (Lint + template + kubeconform) | helm and kubeconform from public sources; no cluster, no secret. |
 
 Each of these jobs already runs on `ubuntu-latest` in every pull request
@@ -3346,7 +3347,7 @@ skipped or cancelled job still fails them.
 
 **Waits.** GitHub-hosted jobs of the organisation share one limit of 20
 jobs at the same time (see "GitHub-hosted unit shards"). The switch adds
-about five jobs per merge-queue run to that limit.
+about six jobs per merge-queue run to that limit.
 
 **Switch on.** Set the repository variable `MEHO_CI_QUEUE_LIGHT_HOSTED` to
 `on`. GitHub compares text without looking at upper and lower case, so
@@ -4067,17 +4068,18 @@ for a pool that is full. Three rules:
    hosted limit. The two kind installs of `chart.yml` (`helm-test` and
    `helm-test-byo`) are hosted too, for a different reason: they need
    more CPU than the heavy queue pool has today (#6347).
-   With the switch `MEHO_CI_QUEUE_LIGHT_HOSTED` on, five more jobs use a
+   With the switch `MEHO_CI_QUEUE_LIGHT_HOSTED` on, six more jobs use a
    hosted runner in the queue: `ci.yml` `python-lint`,
-   `connector-package-template`, `go-lint-test` and
-   `cli-api-snapshot-freshness`, and `chart.yml` `validate`. They are on
+   `connector-package-template`, `go-lint-test`,
+   `cli-api-snapshot-freshness` and `python-light-tests`, and `chart.yml`
+   `validate`. They are on
    `_SWITCHED_HOSTED_ON_MERGE_GROUP_ALLOWED` in the same file, with their
    reasons, and pass only with the switched route. See "Light merge-queue
    jobs on GitHub-hosted runners".
 
 `test_no_merge_group_job_uses_a_hosted_label` fails when a job that can
 run on `merge_group` resolves to a hosted label and is not on the
-allowlist (or, for a switched route, not on the list of the five light
+allowlist (or, for a switched route, not on the list of the six light
 jobs). It reads only the `runs-on` routes it knows. Any other
 expression fails the test, also when it names an own pool.
 

@@ -2359,7 +2359,9 @@ jobs:
     # context when this job does not succeed on a backend change.
     #
     # A light runner: a GitHub-hosted runner, and in the merge queue our own
-    # small pool, so the queue never waits for a hosted runner. These
+    # small pool, so the queue never waits for a hosted runner. With the
+    # switch MEHO_CI_QUEUE_LIGHT_HOSTED on, the merge queue uses a
+    # GitHub-hosted runner too, as for python-lint. These
     # tests need public tools only (uv, Helm, Node, jq, git). No test image,
     # no spec shelf, no secret.
     needs: changes

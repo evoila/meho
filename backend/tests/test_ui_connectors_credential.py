@@ -118,6 +118,12 @@ class _NoCredentialConnector(_Base):
     credential_ways = ()
 
 
+class _FieldlessWayConnector(_Base):
+    product = "noneway"
+    impl_id = "noneway"
+    credential_ways = (CredentialWay(key="none", label="No sign-in", fields=()),)
+
+
 class _PrefCliConnector(_Base):
     product = "pref"
     impl_id = "pref-cli"
@@ -146,6 +152,7 @@ def _register_connectors() -> None:
         _WaysConnector,
         _CliConnector,
         _NoCredentialConnector,
+        _FieldlessWayConnector,
         _PrefCliConnector,
         _PrefPasswordConnector,
         _PairPasswordConnector,
@@ -529,6 +536,20 @@ def test_declared_no_credential_shows_no_form(monkeypatch: pytest.MonkeyPatch) -
         card = client.get("/ui/connectors/free-1/credential")
     assert "This connector needs no credential" in card.text
     assert "<form" not in card.text
+
+
+def test_a_way_with_no_fields_says_no_credential_and_has_no_submit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "none-1", product="noneway")
+    _patch_ops(monkeypatch)
+    client, mock, _csrf = _client()
+    with mock:
+        card = client.get("/ui/connectors/none-1/credential")
+    assert card.status_code == 200, card.text
+    assert "This connector needs no credential." in card.text
+    assert 'type="submit"' not in card.text
 
 
 def test_admin_gets_approve_now_and_operator_gets_the_text(

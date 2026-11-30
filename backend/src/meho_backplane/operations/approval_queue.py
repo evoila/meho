@@ -76,6 +76,7 @@ where a malicious approver swaps the params between the "request" and the
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -168,6 +169,7 @@ from meho_backplane.operations._target_connector_limit import (
 from meho_backplane.operations._validate import (
     TOKEN_CALL_WAIT,
     compute_audit_params_hash,
+    compute_params_hash,
     params_hash_candidates,
     params_hash_matches,
 )
@@ -290,6 +292,7 @@ __all__ = [
     "read_approval_result",
     "record_approval_step_event",
     "refuse_resume_if_asker_blocked",
+    "refuse_resume_if_parent_params_changed",
     "refuse_resume_if_preview_changed",
     "refuse_resume_if_release_changed",
     "refuse_resume_if_target_changed",
@@ -2427,6 +2430,7 @@ async def create_pending_request(
         session_from_client=session_is_from_client(),
         request_audit_id=request_audit_id,
         resume_parent=stored_resume_parent,
+        resume_parent_params_hash=_parent_params_hash(resume_parent),
         idempotency_key=idempotency_key,
         release_id=running_release_id(),
         target_hash=await park_time_target_hash(
@@ -3503,6 +3507,14 @@ async def resume_dispatch_after_approval(
             # attached request could autoflush them back into approval_request.
             resume_parent_override = cast(dict[str, Any], handoff["resume_parent"])
 
+    parent_refusal = await refuse_resume_if_parent_params_changed(
+        operator,
+        request,
+        resume_parent_override if resume_parent_override is not None else request.resume_parent,
+    )
+    if parent_refusal is not None:
+        return parent_refusal
+
     preview_refusal = await refuse_resume_if_preview_changed(
         operator, request, resolved_target, cast(dict[str, Any], effective_params)
     )
@@ -3517,6 +3529,80 @@ async def resume_dispatch_after_approval(
         resume_parent_override=resume_parent_override,
         reveal_secret=reveal_secret,
     )
+
+
+def _parent_params_hash(resume_parent: dict[str, Any] | None) -> str | None:
+    """The keyed hash of the parent's params of a step, or ``None`` for no step."""
+    parent_params = resume_parent.get("params") if resume_parent is not None else None
+    if not isinstance(parent_params, dict):
+        return None
+    return compute_params_hash(parent_params)
+
+
+def _parent_params_can_run(request: ApprovalRequest, resume_parent: dict[str, Any] | None) -> bool:
+    """True when the parent's params of a step are the ones stored with its request.
+
+    *resume_parent* is the parent the run is about to re-enter: the one on
+    the row, or the one read from the one-time store. Its params must match
+    ``resume_parent_params_hash``, which was made when the request was
+    stored. Only the keyed hash (:func:`compute_params_hash`) counts: the
+    column never held a plain hash. A request with no such hash, a missing
+    parent, or a parent with no params cannot run. A mismatch is logged
+    without values.
+    """
+    parent_params = resume_parent.get("params") if resume_parent is not None else None
+    stored_hash = request.resume_parent_params_hash
+    if (
+        isinstance(parent_params, dict)
+        and stored_hash
+        and hmac.compare_digest(
+            stored_hash.encode("utf-8"), compute_params_hash(parent_params).encode("utf-8")
+        )
+    ):
+        return True
+    _log().warning(
+        "approval_parent_params_do_not_match",
+        approval_request_id=str(request.id),
+        op_id=request.op_id,
+        parent_op_id=resume_parent.get("op_id") if resume_parent is not None else None,
+        has_parent=resume_parent is not None,
+        has_parent_params_hash=bool(stored_hash),
+    )
+    return False
+
+
+async def refuse_resume_if_parent_params_changed(
+    operator: Operator,
+    request: ApprovalRequest,
+    resume_parent: dict[str, Any] | None,
+) -> OperationResult | None:
+    """Refuse the run of a step whose parent's params are not the stored ones.
+
+    Shared by both resume paths: the operator surfaces
+    (:func:`resume_dispatch_after_approval`) and the in-process agent waiter
+    (:mod:`meho_backplane.agent.approval_wait`). Called after the
+    one-resumer claim, when the parent the run re-enters is known.
+    ``None`` for a request that is not a step (no *resume_parent* and no
+    stored ``resume_parent_params_hash``) and for a step whose parent's
+    params match
+    (:func:`_parent_params_can_run`). Else the step does not run: the answer
+    is the one for stored params that cannot run
+    (``approval_resume_params_unavailable``), one audit row records the
+    refusal, and the refusal is stored as the run result.
+    """
+    if resume_parent is None and not request.resume_parent_params_hash:
+        return None
+    if _parent_params_can_run(request, resume_parent):
+        return None
+    refusal = result_resume_params_unavailable(request.op_id, approval_request_id=request.id)
+    error_code = str((refusal.extras or {}).get("error_code"))
+    audit_id = await _audit_resume_refusal(
+        operator, request, extra_payload={"result_status": error_code}
+    )
+    if audit_id is not None:
+        refusal = refusal.model_copy(update={"audit_id": audit_id})
+    await persist_resume_result(request.id, refusal, parked_op_id=request.op_id)
+    return refusal
 
 
 def _stored_call(

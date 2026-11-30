@@ -1933,6 +1933,50 @@
         }
       }
     },
+    "/api/v1/tenants/platform-admins": {
+      "get": {
+        "tags": [
+          "tenants"
+        ],
+        "summary": "Get Platform Admins",
+        "description": "How many platform admins the caller's tenant has.\n\nIn MEHO's own login realm, in ``master`` and in the target's admin realm,\nonly a platform admin approves a change of rights. ``meho doctor`` reads\nthis number for its line \"second admin\". Only an Admin of the tenant or a\nplatform admin may call the route.",
+        "operationId": "get_platform_admins_api_v1_tenants_platform_admins_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantPlatformAdmins"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/settings/export": {
       "get": {
         "tags": [
@@ -48114,6 +48158,21 @@
         ],
         "title": "TenantOperationSettingsResponse",
         "description": "The tenant settings of one connector, for one tenant."
+      },
+      "TenantPlatformAdmins": {
+        "properties": {
+          "platform_admins": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Platform Admins"
+          }
+        },
+        "type": "object",
+        "required": [
+          "platform_admins"
+        ],
+        "title": "TenantPlatformAdmins",
+        "description": "``GET /api/v1/tenants/platform-admins`` answer.\n\n``platform_admins`` is the number of platform admins of the caller's\ntenant (:func:`~meho_backplane.auth.tenant_admins.platform_admin_count`),\nor ``None`` when MEHO cannot count them."
       },
       "TenantRole": {
         "type": "string",

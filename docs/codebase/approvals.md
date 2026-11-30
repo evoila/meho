@@ -1923,13 +1923,34 @@ there.
   the parked hint. The web console shows it in the waiting answer of the
   Keycloak pages, the operation run window, and the classify page.
 - `/api/v1/health` and `meho_status` report the number of tenant admins and
-  platform admins together in `approvals.rights_change_admins`. `meho doctor`
-  shows the line "second admin". For one admin it warns "This tenant has only
-  one admin. Some changes of rights in MEHO's own login realm need a platform
-  admin other than the person who asked." Its fix says "add a second platform
-  admin in Keycloak (in MEHO-Platform-Admins)" with the guide link. Two or
-  more admins give an ok line. When the count is not known or the backplane
-  is older, there is no line.
+  platform admins together in `approvals.rights_change_admins`. The number
+  of platform admins on their own is not in them.
+- `GET /api/v1/tenants/platform-admins` gives the number of platform admins
+  of the caller's tenant (`platform_admin_count`), or `null` when MEHO
+  cannot count them. Only an Admin of the tenant or a platform admin (also
+  one with a lower role group in the tenant) may call it; anyone else gets
+  403 `insufficient_role`.
+- `meho doctor` reads that route for its line "second admin"
+  (`cli/internal/cmd/doctor_approval.go`). With zero or one platform admin it
+  warns "Some changes of rights in MEHO's own login realm need a platform
+  admin other than the person who asked." Its fix says "add a platform admin
+  other than the person who asks". Two or more platform admins give an ok
+  line. A caller who may not call the route (403) gets a skipped line "not
+  checked: needs an admin login", and the doctor does not fail. A count that
+  is not known, and a backplane without the route (404), give no line.
+- For a change that can change the approval sign-in, the approve refuses the
+  people behind the agent, service or runner login that asked, like the
+  person who asked. So the note counts them like the asker too
+  (`also_refused` of `only_admin_note`): when they are the only platform
+  admins, the note shows.
+- The count skips a group member with no id, an empty id or an id of only
+  spaces. The platform admins are then not known.
+- A member of a group that gives `platform_admin` counts as a platform
+  admin, unless their own `platform_admin` value is not `true`. Such a
+  member still counts in `approvals.rights_change_admins`, but not as a
+  platform admin. A person who has the rights only from their own value is
+  not counted, in line with the guard for the last platform admin, which
+  also counts only the people who have the rights from a group.
 - The fix of the `meho doctor` line "approval sign-in" says who runs
   `keycloak.authflow.ensure_approval_flow`: a platform admin in the web
   console runs it at once; asked with a token, it waits and a second

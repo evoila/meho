@@ -132,6 +132,7 @@
   "tests/test_api_v1_targets_person_only_writes.py": 2.05,
   "tests/test_api_v1_tenants_flight_recorder.py": 3.58,
   "tests/test_api_v1_tenants_mail_recipient.py": 1.91,
+  "tests/test_api_v1_tenants_platform_admins.py": 6.0,
   "tests/test_api_v1_tenants_model_prices.py": 2.36,
   "tests/test_api_v1_topology.py": 13.85,
   "tests/test_api_v1_topology_person_only_writes.py": 3.08,

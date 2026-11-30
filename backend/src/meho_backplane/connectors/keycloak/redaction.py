@@ -107,6 +107,7 @@ _SECRET_FIELDS: frozenset[str] = frozenset(
         "pwd",
         "client_secret",
         "secret_id",
+        "secretid",
         "token",
         "api_key",
         "apikey",

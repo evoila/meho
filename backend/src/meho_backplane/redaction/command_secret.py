@@ -33,7 +33,8 @@ command, after a command that runs the next one (``sudo -u root``,
 words of a log line or a process list. It does not count as a file or a
 name of another command (``find mysql -print``), as the value of an option
 (``docker run --name mysql``) or as a container name (``docker exec
-mysql``).
+mysql``). ``curl`` and ``smbclient`` run no other program, so no later
+word of their command is a program (``curl https://h/login -u ...``).
 
 These stay: a port or a folder after ``-p`` (``ssh -p 22``, ``mkdir -p``),
 ``-pthread``, paging tokens (``--next-token``, ``NEXT_TOKEN``), option
@@ -155,6 +156,9 @@ _WRAPPER_WORDS: Final[dict[str, int]] = {"timeout": 1, "chroot": 1}
 _CONTAINER_TOOLS: Final = frozenset({"docker", "podman", "nerdctl", "kubectl", "oc", "crictl"})
 #: Commands whose plain words are files, folders or names, not a program
 #: to run (``find mysql -print``).
+#: Tools that never run another program: a later word of their command is
+#: never a program (``curl https://h/login -u ...``).
+_RUNS_NO_PROGRAM: Final = frozenset({"curl", "smbclient"})
 _ARGUMENT_COMMANDS: Final = frozenset(
     {"find", "ls", "cat", "cd", "rm", "cp", "mv", "ln", "du", "df", "stat", "file"}
     | {"tail", "head", "less", "more", "grep", "egrep", "fgrep", "echo", "printf"}
@@ -309,7 +313,11 @@ class _Command:
 
     def _argument_word(self, start: int, word: str) -> None:
         name = _program_name(word)
-        if (_is_tool(name) or name in _WRAPPERS or name == _SSHPASS) and self._runs_here(name):
+        if (
+            self.last_program not in _RUNS_NO_PROGRAM
+            and (_is_tool(name) or name in _WRAPPERS or name == _SSHPASS)
+            and self._runs_here(name)
+        ):
             self._start(name)
             return
         if self.tool:

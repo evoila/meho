@@ -308,6 +308,25 @@ def test_the_trace_scrub_hides_what_the_answer_hides() -> None:
     assert trace == answer
 
 
+#: (line, the text before the value): a URL or a share path that ends in a
+#: program name. ``curl`` and ``smbclient`` stay the program.
+_PATH_ENDS_IN_A_PROGRAM: Final[list[tuple[str, str]]] = [
+    (
+        f"curl https://example.test/login -u reader:{PW}",
+        "curl https://example.test/login -u reader:",
+    ),
+    (f"curl example.test/mysql -u reader:{PW}", "curl example.test/mysql -u reader:"),
+    (f"smbclient //files/login -U bob%{PW}", "smbclient //files/login -U bob%"),
+]
+
+
+@pytest.mark.parametrize(("line", "kept"), _PATH_ENDS_IN_A_PROGRAM)
+def test_curl_and_smbclient_stay_the_program_after_a_path_that_ends_in_a_program(
+    line: str, kept: str
+) -> None:
+    assert _answers(line) == [kept + _MARK, kept + _MARK]
+
+
 #: (line, its secret value): a tool that is the program that runs, after a
 #: command that runs it, after a variable or ``--``, or from any folder.
 TOOLS_THAT_RUN: Final[list[tuple[str, str]]] = [

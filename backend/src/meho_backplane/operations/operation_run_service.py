@@ -240,7 +240,7 @@ class OperationRunService:
         promptly with the handle instead of blocking for the resumed op's
         full duration. The resumed dispatch runs through the shared
         :func:`~meho_backplane.operations.approval_queue.resume_dispatch_after_approval`
-        (same policy bypass, same exactly-one-resumer claim, same audit) so
+        (same approved-run checks, same exactly-one-resumer claim, same audit) so
         the async path preserves every guarantee the inline path has.
 
         *request* is a (detached) row; ``expire_on_commit=False`` on the
@@ -566,9 +566,12 @@ class OperationRunService:
         :func:`~meho_backplane.operations.operation_run.cancel_run` service
         path. Tenant isolation is enforced here first (a cross-tenant /
         unknown handle raises ``OperationRunNotFoundError`` -> 404), matching
-        :meth:`poll`. The in-flight task is not torn down synchronously: it
-        loses its lease on the next heartbeat and its result is discarded
-        when it finalises against the now-terminal row (best-effort cancel).
+        :meth:`poll`. Only the run's owner, or a person with the
+        ``tenant_admin`` role or a platform admin in the tenant, may stop it
+        (``OperationRunNotOwnedCancellationError`` -> 403); the run goes on.
+        The in-flight task is not torn down synchronously: it loses its
+        lease on the next heartbeat and its result is discarded when it
+        finalises against the now-terminal row (best-effort cancel).
         """
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:

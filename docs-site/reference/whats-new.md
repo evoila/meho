@@ -9,6 +9,59 @@ for each breaking one.
 MEHO is under active development. Each release below links to its full
 notes.
 
+## [v0.49.0](https://github.com/evoila/meho/releases/tag/v0.49.0) — 2026-11-29
+
+- **An interim release.** It holds the changes since 0.48.0 (18
+  November): many fixes, new features behind switches that are off by
+  default, and the new fields with which an operation says what it does,
+  for example "deletes"
+  or "cannot be undone". The new policy model is not in this release: it
+  comes in release 0.50. Its first parts are here, behind the switch
+  `CUSTOM_POLICY`, off by default.
+- **Some changes need no switch.** More calls wait for a person, a Reader
+  is refused in more places, the four default roles arrive, and in sandbox
+  mode a service login's change of rights waits also with a standing
+  grant. Five changes need a step at the upgrade.
+- **More calls wait for a person on every call.** For example a credential
+  write, every `k8s.apply` and `k8s.exec`, Kubernetes labels, and a new
+  target made with a token or by an agent. No standing grant or run
+  approval covers them. Some cases still run at once, for example
+  `vault.kv.list`, a target that a person makes in the web console, and
+  `k8s.delete` under a delete grant in sandbox mode.
+- **Four default roles.** Reader, Operator, Admin and Platform Admin. MEHO
+  reads the old groups as the new roles. An admin can make a change of
+  rights alone in the web console, after a fresh sign-in, with limits that
+  the release notes name.
+- **Block a person.** A tenant admin blocks a person in their own tenant; a
+  platform admin can block a person in every tenant. Within about 5
+  seconds, MEHO refuses the person's requests in the tenant of the block.
+- **More to use.** An Azure Migrate import, a certificate sign-in for
+  Entra ID, `meho sensor run` to run a check once, a Settings file page in
+  the web console, and a key-pair login for runners.
+- **Before the upgrade.** Add the SSH login that MEHO uses for a BIND9
+  target to the group `bind`. Read the upgrade steps in the release notes:
+  20 database migrations, new head `0194`.
+
+## [v0.48.0](https://github.com/evoila/meho/releases/tag/v0.48.0) — 2026-11-18
+
+- **MEHO says when a change of rights needs a second admin.** When the
+  only admin of a tenant asks for such a change, the answer says so.
+  `meho doctor` shows a new line "second admin".
+- **An approved change starts with a fresh login.** Before MEHO sends a
+  change that a person approved, it signs in to the target again. A change
+  whose login was refused after MEHO sent it is stored as "outcome
+  unknown": check the target first, then make a new request.
+- **New help for agents, behind switches.** Typed operations first in
+  search, required parameters in search hits, operations in the group
+  list, a short guide to the call flow, and clearer `result_query`
+  answers. All are off by default.
+- **More operations.** A Vault operation that makes a password that meets
+  given rules, and reads of Keycloak login and admin events.
+- **Reset a lost second factor.** A host command on the appliance and on
+  the Linux server install resets the code app of a local account.
+- **No database migration.** After the upgrade, probe every OpenBao
+  target again.
+
 ## [v0.47.0](https://github.com/evoila/meho/releases/tag/v0.47.0) — 2026-11-17
 
 - **Keycloak writes that change rights need another admin.** Giving a

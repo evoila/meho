@@ -33,6 +33,13 @@ The pipeline is broken into work items per Initiative #389:
   embed pass runs inside that transaction, and the process-local
   auto-shim (not part of the DB transaction) survives the rollback as
   an idempotent zero-op stub.
+  An import never writes over a row that no import made. When an
+  imported operation has the same key as a typed or composite row (for
+  example a typed operation with an id of the form `GET:/path`), the
+  import writes nothing for that operation. Its answer lists it in
+  `refused_ops`, with a sentence that names the id. The other
+  operations of the spec are imported as usual
+  (`ingest/_upsert.py`, `upsert_one_operation`).
 * **T3 — LLM-summarised grouping** (`ingest/llm_groups.py` +
   `ingest/_llm_grouping_internals.py` + `ingest/prompts/`). Two-pass
   LLM run: (1) propose 8–15 groups from the full op list, (2) assign
@@ -251,7 +258,7 @@ not ship in the wheel, and a fresh start registers no connector for it.
 1. **Pass 1 (group derivation)** — when the connector triple has no
    `operation_group` row that can take ingested ops (none at all, or
    only typed groups). Sends every unassigned
-   op's `(op_id, summary, tags)` to the LLM and asks for an array of
+   imported op's `(op_id, summary, tags)` to the LLM and asks for an array of
    `{group_key, name, when_to_use}` proposals. Output is validated
    against `GroupProposal` (snake_case key, non-empty fields, bounded
    lengths, no duplicate keys) and persisted as
@@ -292,6 +299,10 @@ full count. Partial failure
 `LlmOutputInvalid`, rolls back the transaction, and leaves the
 connector in whatever state preceded the call — operator retries via
 the CLI verb T5 will ship.
+
+The "unassigned ops" are the rows of the connector with no group that
+an import made (`source_kind='ingested'`, `load_unassigned_ops`). The
+grouping step never sets the group of a typed or composite row.
 
 Idempotency:
 
@@ -486,7 +497,7 @@ Frozen Pydantic v2 model. One per operation. Maps 1:1 to a subset of
 | `response_schema` | `response_schema` | Success-response schema or `None`. The shared schemas it uses are bundled under `components.schemas`, like in `parameter_schema` |
 | `op_class` | `op_class` | `None` from the parser; set only by a connector floor, to `credential_read` or `write` (see "A floor sees the answer and sets the op class") |
 | `safety_level` | `safety_level` | HTTP-verb heuristic, narrow VIM destructive-action hint, then any connector-owned minimum safety floor, then the catalog `safety_overlay`, then the op class floor (a `credential_read` is at least `caution`), then the caller-address floor (an op with a parameter marked `x-meho-caller-address: true` is at least `caution`) |
-| `requires_approval` | `requires_approval` | `False` for ordinary operations; `True` for every `DELETE`, destructive-action hints, a connector-owned minimum safety floor, a catalog `safety_overlay` rule, a `credential_read` op class, or a parameter marked `x-meho-caller-address: true` |
+| `requires_approval` | `requires_approval` | `False` for ordinary operations; `True` for every `DELETE`, destructive-action hints, a connector-owned minimum safety floor, a catalog `safety_overlay` rule, a `credential_read`, `credential_write` or `credential_mint` op class, or a parameter marked `x-meho-caller-address: true` |
 | `llm_instructions` | `llm_instructions` | `None` from the parser; set only by a connector-owned spec correction |
 
 Every `DELETE` lands `dangerous` with `requires_approval=True` (#3827). A
@@ -531,7 +542,11 @@ meho-automation floor (`connectors/meho_automation/ingest_safety.py`)
 pins its four write POSTs at `caution`. Connector packages register
 their own floors the same way. Floors
 are monotonic: they only raise the parsed tier and set approval; re-ingest keeps
-an already stricter safety tier and an existing approval requirement. Existing
+an already stricter safety tier and an existing approval requirement.
+An ingested operation declared as a credential write or mint (class
+`credential_write` or `credential_mint`) counts as governed by a floor
+(`has_safety_floor`), so a re-ingest only raises its stored risk level and
+approval flag and never lowers them. Existing
 enablement, review state, and other operator metadata are unchanged by this
 promotion. The dry-run path applies the same floor before reporting its result.
 
@@ -1256,6 +1271,13 @@ upgrade and a new ingest of the API description.
   `requires_approval=false` (see below). A destructive operation always
   requires approval.
 
+A write step of a multi-step operation uses the override rows of its
+operation the same way, at the step gate and in the step preview
+(`apply_step_policy`, see
+[policy-classification.md](policy-classification.md)). There an override
+only makes the step stricter: one with `requires_approval=false` leaves
+the step's own approval flag as it is.
+
 With the `POLICY_CLASSIFICATION` switch on, a classification entry for the
 connector, group or operation can raise the level further or add a wait,
 after the overrides and before the floors; see
@@ -1275,6 +1297,15 @@ review payload also carries `classified_safety_level` /
 
 **Edit rules** (`apply_policy_edit`, called by `ReviewService.edit_op`):
 
+A reason never holds a secret. Before anything else, `apply_policy_edit` and
+`remove_override` check the reason with `reason_refusal`
+(`operations/change_reason.py`, which uses `contains_secret` from the
+settings schema). A reason that looks like a secret raises
+`OpPolicyEditError` with code `reason_looks_like_secret`: REST answers 400,
+MCP answers invalid params, and the console shows the refusal. MEHO writes
+nothing, and no audit row, answer or log line holds the reason. The check
+is in the service, so every way in gets it.
+
 | Edit | Who | Scope | Result |
 |---|---|---|---|
 | raise the risk level (any of the four levels) | tenant admin | own tenant | override; `destructive` also requires approval |
@@ -1287,6 +1318,18 @@ review payload also carries `classified_safety_level` /
 | `requires_approval=false` on a destructive operation | anyone | - | always refused, `approval_off_destructive` |
 | `requires_approval=false` on an operation with a caller-address parameter | anyone | - | always refused, `approval_off_caller_address` |
 | `requires_approval=false` on an operation registered as a change of rights (`register_rights_change_op`, `register_grant_op`) | anyone | - | always refused, `approval_off_rights_change`; an older override row with approval off does not count either |
+
+For an operation that a connector marked with `declare_per_call_approval`,
+the edit "approval off" also ends the per-call wait. After it, a person in the
+web console runs a `caution` operation at once, and a `dangerous` operation
+still waits because of its risk level. A standing grant or a run approval still
+does not cover the operation. The edit is refused for a destructive operation
+(`approval_off_destructive`), for an operation with a caller-address parameter
+(`approval_off_caller_address`), and for a change of rights
+(`approval_off_rights_change`).
+An operation that writes or makes a credential, for example `harbor.robot.create`
+or `pfsense.openvpn.user.create`, keeps its approval: the edit does not end its
+wait.
 
 **Every edit that ends approval passes the same checks.** The rule looks
 at the result, not at the field in the request. When the effective
@@ -1889,7 +1932,9 @@ per-class `except` arms. The nine siblings and their builders:
   explicit MCP path). Names the upstream URL and the detected
   `content_type` that wasn't a spec (e.g. an HTML login page).
 * `build_unsupported_spec_detail(exc)` — `UnsupportedSpecError`
-  (wrong OpenAPI flavour / unsupported dialect).
+  (wrong OpenAPI flavour / unsupported dialect, or a file whose paths
+  look like Kubernetes paths without the usual start; see
+  "Short Kubernetes paths" under `parse_openapi`).
 * `build_invalid_spec_detail(exc)` — `InvalidSpecError`
   (structurally invalid root document).
 * `build_invalid_schema_detail(exc)` — `InvalidSchemaError`
@@ -2632,6 +2677,48 @@ startup), so every shipped package-data spec and catalog `spec_resource`
 must be metaschema-valid or the backplane crashes on start — the guard
 that keeps a malformed shipped artifact from 500-ing the first ingest
 that touches it (Initiative #1966 boot-validation precedent).
+
+**Short Kubernetes paths.** Right after the server base is worked out,
+`_project_spec_bytes_to_protos` runs every check registered with
+`register_spec_path_refusal(check)`. A check gets each `paths` key that
+has at least one operation, with the relative server base in front. On
+the first refusal text the parser raises `UnsupportedSpecError` with that
+text, so the whole file is refused and nothing is stored. The dry run,
+the ingest and `validate_shipped_artifacts` all use this parser, so all
+three refuse the same file. The hook is modelled on
+`declare_credential_capable_match`.
+
+Today the Kubernetes connector registers one check
+(`connectors/kubernetes/short_paths.py`). It refuses a file when one of
+its paths looks like a Kubernetes path without `/api/v1` or
+`/apis/<group>/<version>`. MEHO reads a Kubernetes call by that start
+([connectors-kubernetes.md](connectors-kubernetes.md)), so it could not
+check these calls. A path with the start in front of the Kubernetes
+part is fine. A start after that part, for example in the rest of a
+pod's `proxy` path, does not count. The shapes, where `{x}` is one segment:
+
+* From any `/` of the path: `/namespaces/{x}/secrets` (with or without
+  `/{x}` after it, also with `/watch` in front), a pod's `exec`,
+  `attach`, `portforward` or `proxy`, and a ServiceAccount `token`.
+* Only at the start of the path, or after one leading `/v1`:
+  `/namespaces/{x}/<core plural>` (pods, services, configmaps, secrets,
+  serviceaccounts, persistentvolumeclaims, endpoints, events,
+  limitranges, resourcequotas, replicationcontrollers, podtemplates,
+  bindings), and `/<group>/<version>/namespaces/{x}/{x}` where the group
+  is `apps`, `batch`, `autoscaling`, `policy` or a name that ends in
+  `.k8s.io`.
+
+Not matched on purpose, so the API file of another product loads:
+cluster-wide paths such as `/nodes/{x}` (other APIs use them too), other
+plurals under `/namespaces/{x}/`, custom API groups, and the second shape
+when it does not start the path (for example
+`/api/namespaces/{x}/services` after a relative server base `/api`). The
+check reads only the path keys. The refusal text names up to three of the
+matched paths and says what to do: use the standard API file that the
+cluster serves, or write the start as a relative server address. There
+is no setting that turns it off.
+`tests/test_ingest_refuses_short_kubernetes_paths.py` also runs the check
+over every API file this repo ships.
 
 `read_spec_info_version(spec_path_or_uri)` is the companion helper
 the G0.9-T8 cross-check uses. It runs the same load / decode /

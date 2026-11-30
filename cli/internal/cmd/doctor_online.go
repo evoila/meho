@@ -209,6 +209,7 @@ func (s *mcpSession) post(ctx context.Context, body map[string]any) (*http.Respo
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("Authorization", "Bearer "+s.bearer())
 	api.SetWorkRefHeader(req)
+	api.SetCommandHeader(req)
 	api.SetTenantHeader(req)
 	if s.protocol != "" {
 		req.Header.Set("MCP-Protocol-Version", s.protocol)
@@ -359,6 +360,7 @@ func runMCPHandshake(ctx context.Context, r *doctorReport, mcpURL string, client
 	addSurfaceCheck(r, health, listed)
 	addApprovalSignInCheck(r, health)
 	addApprovalLevelCheck(r, health)
+	addSecondAdminCheck(r, health)
 }
 
 func callMehoStatus(ctx context.Context, s *mcpSession) (*api.HealthResponse, error) {

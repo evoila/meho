@@ -11,6 +11,11 @@
   caller can see (no operation rows, no registered class). Same test the
   ``list_operation_groups`` / ``search_operations`` meta-tools use. The
   error names up to 5 close ids (``extras.did_you_mean``, #4136).
+* ``operation_left_out`` -- registration left the op out at this start,
+  because a mark in its code is not allowed (a mark that does not fit its
+  risk level, or a delete with no ``cannot_be_undone`` answer), and the
+  caller can see no row of other code under the same key
+  (:mod:`meho_backplane.operations._left_out`). Also when no row is stored.
 * ``connector_package_not_installed`` -- the enabled op exists, but the
   connector package that wrote it is not installed (#5037).
 * ``connector_code_not_installed`` -- the code of the connector is not in
@@ -28,6 +33,10 @@
   when there are none. When the call has a target, a connector whose
   catalog check refuses that target is not named (#5069), so the error
   never sends the caller to a connector that would refuse the call.
+
+For a hosted agent with a connector list, both lists of names keep only
+connectors in its list
+(:data:`~meho_backplane.operations._target_connector_limit.allowed_connectors_var`).
 
 The extra lookups run only on this error path; a successful dispatch
 never pays for them.
@@ -50,9 +59,11 @@ from meho_backplane.operations._code_presence import (
 from meho_backplane.operations._errors import (
     result_connector_package_not_installed,
     result_license_read_off,
+    result_operation_left_out,
     result_unknown_connector,
     result_unknown_op,
 )
+from meho_backplane.operations._left_out import left_out_op
 from meho_backplane.operations._lookup import (
     close_connector_ids,
     connector_class_registered,
@@ -62,6 +73,7 @@ from meho_backplane.operations._lookup import (
     find_connectors_with_op,
     find_uninstalled_package_owner,
 )
+from meho_backplane.operations._target_connector_limit import allowed_connectors_var
 from meho_backplane.operations.license_reads import is_license_read_op_id
 
 __all__ = ["op_miss_result"]
@@ -84,6 +96,13 @@ async def op_miss_result(
     ``None``; with a target, connectors that refuse it are not named.
     """
     product, version, impl_id = triple
+    left_out = left_out_op(product=product, version=version, impl_id=impl_id, op_id=op_id)
+    if left_out is not None and not await descriptor_exists_any_state(
+        tenant_id=tenant_id, product=product, version=version, impl_id=impl_id, op_id=op_id
+    ):
+        return result_operation_left_out(
+            op_id, connector_id, left_out.owner_package, _elapsed_ms(started)
+        )
     package = await find_uninstalled_package_owner(
         tenant_id=tenant_id, product=product, version=version, impl_id=impl_id, op_id=op_id
     )
@@ -118,7 +137,7 @@ async def op_miss_result(
     ):
         did_you_mean = await close_connector_ids(tenant_id=tenant_id, connector_id=connector_id)
         return result_unknown_connector(
-            connector_id, op_id, _elapsed_ms(started), did_you_mean=did_you_mean
+            connector_id, op_id, _elapsed_ms(started), did_you_mean=_within_limit(did_you_mean)
         )
 
     def refuses_target(row: EndpointDescriptor) -> bool:
@@ -141,8 +160,16 @@ async def op_miss_result(
         known_op_count,
         _elapsed_ms(started),
         connector_id=connector_id,
-        connectors_with_op=others,
+        connectors_with_op=_within_limit(others),
     )
+
+
+def _within_limit(connector_ids: list[str]) -> list[str]:
+    """*connector_ids* without the ones outside a bound connector list."""
+    allowed = allowed_connectors_var.get()
+    if allowed is None:
+        return connector_ids
+    return [cid for cid in connector_ids if cid in allowed]
 
 
 def _elapsed_ms(started: float) -> float:

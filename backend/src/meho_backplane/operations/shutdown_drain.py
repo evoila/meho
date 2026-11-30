@@ -52,9 +52,11 @@ from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog
 from meho_backplane.operations._audit import (
+    SESSION_FROM_CLIENT_KEY,
     parent_audit_id_var,
-    resolve_agent_session_id,
+    resolve_audit_session_id,
     run_id_var,
+    session_is_from_client,
     step_id_var,
     work_ref_var,
 )
@@ -102,6 +104,9 @@ class RunningOperation:
     (agent session, parent row, runbook run and step, change ticket), so
     the row of an unfinished call is found by the same queries: the
     session replay and the audit filters by session, run or ticket.
+    ``session_from_client`` says that ``agent_session_id`` is the CLI login
+    session. The row is written after the request ended, so it is saved
+    here and not read from the request context.
     """
 
     op_id: str
@@ -112,11 +117,18 @@ class RunningOperation:
     started_at: datetime
     approved_run: bool
     agent_session_id: uuid.UUID | None = None
+    session_from_client: bool = False
     parent_audit_id: uuid.UUID | None = None
     run_id: uuid.UUID | None = None
     step_id: str | None = None
     work_ref: str | None = None
     recorded: bool = False
+    #: The ``caller_kind`` column of the call's login (``CUSTOM_POLICY``),
+    #: from :func:`~meho_backplane.auth.caller_record.caller_columns`.
+    caller: dict[str, Any] = field(default_factory=dict)
+    #: The payload block ``caller`` of a ``personal_agent`` call, saved when
+    #: the call starts (:func:`~meho_backplane.auth.caller_record.apply_caller_block`).
+    caller_payload: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -198,6 +210,8 @@ async def track_operation(
     operator_sub: str,
     tenant_id: uuid.UUID | None,
     approved_run: bool,
+    caller: dict[str, Any] | None = None,
+    caller_payload: dict[str, Any] | None = None,
 ) -> AsyncIterator[None]:
     """Keep one top-level operation call in the list of running calls.
 
@@ -214,11 +228,14 @@ async def track_operation(
         request_id=current_request_id(),
         started_at=datetime.now(UTC),
         approved_run=approved_run,
-        agent_session_id=resolve_agent_session_id(),
+        agent_session_id=resolve_audit_session_id(),
+        session_from_client=session_is_from_client(),
         parent_audit_id=parent_audit_id_var.get(),
         run_id=run_id_var.get(),
         step_id=step_id_var.get(),
         work_ref=work_ref_var.get(),
+        caller=dict(caller or {}),
+        caller_payload=dict(caller_payload or {}),
     )
     state = _state
     state.running[key] = entry
@@ -296,12 +313,15 @@ def _audit_row(entry: RunningOperation, stopped_at: datetime) -> AuditLog:
             "MEHO stopped before this operation finished. It may have reached "
             "the target. Check the target before you run it again."
         ),
+        **entry.caller_payload,
     }
     # The same mirrors a finished call's row carries in its payload.
     if entry.parent_audit_id is not None:
         payload["parent_audit_id"] = str(entry.parent_audit_id)
     if entry.agent_session_id is not None:
         payload["agent_session_id"] = str(entry.agent_session_id)
+        if entry.session_from_client:
+            payload[SESSION_FROM_CLIENT_KEY] = True
     duration_ms = (stopped_at - entry.started_at).total_seconds() * 1000
     return AuditLog(
         id=uuid.uuid4(),
@@ -320,6 +340,7 @@ def _audit_row(entry: RunningOperation, stopped_at: datetime) -> AuditLog:
         request_id=entry.request_id,
         duration_ms=Decimal(str(round(duration_ms, 2))),
         payload=payload,
+        **entry.caller,
     )
 
 

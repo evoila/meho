@@ -84,13 +84,14 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fnmatch import fnmatchcase
 from glob import escape as glob_escape
-from typing import Any, Literal, cast
+from typing import Any, Final, Literal, cast
 
 import structlog
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.auth.caller_record import caller_columns
 from meho_backplane.auth.current_tenant import tenant_role_source_payload
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.broadcast.events import resolve_op_class
@@ -104,14 +105,26 @@ from meho_backplane.db.models import (
     Target,
 )
 from meho_backplane.delete_names import destructive_action_name_in_op_id
-from meho_backplane.op_classes import needs_per_call_approval
+from meho_backplane.op_classes import (
+    CREDENTIAL_OP_CLASSES,
+    is_credential_capable,
+    needs_per_call_approval,
+    params_make_credential_call,
+    sandbox_delete_grant_allowed,
+)
+from meho_backplane.operations._target_connector_limit import target_picks_other_connector
 from meho_backplane.operations.caller_address import has_caller_address
+from meho_backplane.operations.credential_read import has_credential_read_floor
 from meho_backplane.operations.role_floors import role_floor_denial
 from meho_backplane.operations.service_grant_schemas import ServiceGrantCreate, ServiceGrantRead
 from meho_backplane.policy.explain_asker import WHAT_IF_SUB, WHAT_IF_SUB_REFUSAL
+from meho_backplane.policy.switches import custom_policy_on
 from meho_backplane.sandbox_mode import SANDBOX_DELETE_GRANT_MAX_DAYS, sandbox_mode_active
 
 __all__ = [
+    "CREDENTIAL_CARD_LINE",
+    "CREDENTIAL_CLASSES",
+    "CREDENTIAL_USE_CARD_LINE",
     "DeleteGrantConsoleOnlyError",
     "DeleteGrantNeedsTenantAdminError",
     "GrantModel",
@@ -122,12 +135,18 @@ __all__ = [
     "classify_orphaned_grants",
     "consult_and_record_grant",
     "count_live_grants_for_principal",
-    "credential_read_grant_reason",
+    "credential_call_waits",
+    "credential_grant_reason",
+    "credential_refusal",
     "delete_grant_reason",
     "delete_shaped_refusal_reason",
+    "descriptor_credential_card_line",
+    "descriptor_credential_reason",
+    "descriptor_credential_waits",
     "find_live_grant",
     "never_covered_reason",
     "null_target_only_park_hint",
+    "only_uses_credential",
     "per_call_approval_grant_reason",
 ]
 
@@ -310,10 +329,10 @@ def delete_grant_reason(
 
     One rule for every reader: a configured name pattern, a vendor delete
     action name (#4632), and, when a descriptor is given, the ``destructive``
-    safety level, the HTTP verb ``DELETE`` or the ``destructive`` tag.
-    ``None`` when the op has no delete sign. In sandbox mode (#4622) an op
-    with a delete sign needs a delete grant; elsewhere it can never be
-    granted.
+    safety level, the HTTP verb ``DELETE``, the ``destructive`` tag or, with
+    the switch ``CUSTOM_POLICY`` on, ``hard_to_undo``. ``None`` when the
+    op has no delete sign. In sandbox mode (#4622) an op with a delete sign
+    needs a delete grant; elsewhere it can never be granted.
     """
     reason = delete_shaped_refusal_reason(op_id, patterns)
     if reason is None and descriptor is not None:
@@ -321,20 +340,118 @@ def delete_grant_reason(
     return reason
 
 
-def credential_read_grant_reason(op_id: str, stored_op_class: str | None = None) -> str | None:
-    """Return why a grant cannot cover *op_id*, or ``None`` when it can.
+#: The op classes of an operation that reads, writes, makes or uses a credential.
+CREDENTIAL_CLASSES: Final[frozenset[str]] = CREDENTIAL_OP_CLASSES
 
-    An operation that shows a secret (``credential_read``) always waits for
-    a person. Grant create refuses it and :func:`consult_and_record_grant`
-    never lets a grant row clear it. The class comes from the op id, or from
-    *stored_op_class*: the class a connector's safety floor stored on the
-    row of an ingested operation.
+
+def credential_grant_reason(op_id: str, stored_op_class: str | None = None) -> str | None:
+    """Return why no grant and no run approval covers *op_id*, or ``None`` when one can.
+
+    An operation that reads, writes, makes or uses a credential (the classes
+    in :data:`CREDENTIAL_CLASSES`) waits for a person on each call. No standing
+    grant, no agent grant and no run approval covers it. The class comes
+    from *stored_op_class* (the class a connector's safety floor stored on
+    the row of an ingested operation) and from the op id
+    (:func:`resolve_op_class`). A step of a multi-step operation has only
+    its op id. An operation a connector marked with
+    :func:`~meho_backplane.op_classes.declare_credential_capable` counts too,
+    whatever its class.
     """
-    if resolve_op_class(op_id, stored_op_class) != "credential_read":
+    if (
+        not is_credential_capable(op_id)
+        and resolve_op_class(op_id, stored_op_class) not in CREDENTIAL_CLASSES
+    ):
         return None
+    return _credential_reason_text(op_id, only_uses=only_uses_credential(op_id, stored_op_class))
+
+
+def only_uses_credential(op_id: str, stored_op_class: str | None = None) -> bool:
+    """True for a ``credential_use`` operation that no connector marked credential capable."""
     return (
-        f"A standing grant cannot cover {op_id}: it shows a secret, so a person always approves it."
+        not is_credential_capable(op_id)
+        and resolve_op_class(op_id, stored_op_class) == "credential_use"
     )
+
+
+def _credential_reason_text(op_id: str, *, only_uses: bool) -> str:
+    action = "uses a credential" if only_uses else "reads, writes or makes a credential"
+    return (
+        f"A standing grant, an agent grant or a run approval never covers {op_id!r}: "
+        f"it {action}, so a person approves each call."
+    )
+
+
+def credential_refusal(op_id: str, stored_op_class: str | None = None) -> str | None:
+    """The answer when someone makes a grant or a run approval for *op_id*, or ``None``.
+
+    The reason of :func:`credential_grant_reason`, and what to do.
+    """
+    reason = credential_grant_reason(op_id, stored_op_class)
+    if reason is None:
+        return None
+    return f"{reason} Leave it out."
+
+
+def credential_call_waits(op_id: str, stored_op_class: str | None = None) -> bool:
+    """Return whether a call of *op_id* waits for a person because of its credential class.
+
+    True for every ``credential_mint``, ``credential_write`` and
+    ``credential_use`` operation.
+    A ``credential_read`` operation waits when its floor applies
+    (:func:`~meho_backplane.operations.credential_read.has_credential_read_floor`):
+    a read that is marked in code as one that returns no secret value runs
+    at once. ``vault.kv.read`` waits only for a call with ``reveal_secret``;
+    that call has a raised risk level and the approval flag on its row.
+    An operation a connector marked with
+    :func:`~meho_backplane.op_classes.declare_credential_capable` always waits.
+    """
+    if is_credential_capable(op_id):
+        return True
+    op_class = resolve_op_class(op_id, stored_op_class)
+    if op_class == "credential_read":
+        return has_credential_read_floor(op_id, stored_op_class=stored_op_class)
+    return op_class in CREDENTIAL_CLASSES
+
+
+#: The line on the approval card of a call that reads, writes or makes a credential.
+CREDENTIAL_CARD_LINE: Final[str] = (
+    "This call waits for a person every time: it can read, write or make a credential, "
+    "so no standing grant, agent grant or run approval covers it."
+)
+
+#: The line on the approval card of a ``credential_use`` call.
+CREDENTIAL_USE_CARD_LINE: Final[str] = (
+    "This call waits for a person every time: it uses a credential, "
+    "so no standing grant, agent grant or run approval covers it."
+)
+
+
+def descriptor_credential_reason(descriptor: EndpointDescriptor) -> str | None:
+    """:func:`credential_grant_reason` for the row of one call.
+
+    Also not ``None`` when the params of this call make it a credential
+    call (``credential_call`` on the row, set by
+    :func:`~meho_backplane.operations.wait_when_set.raise_descriptor_for_params`).
+    """
+    if getattr(descriptor, "credential_call", False):
+        return _credential_reason_text(descriptor.op_id, only_uses=False)
+    return credential_grant_reason(descriptor.op_id, getattr(descriptor, "op_class", None))
+
+
+def descriptor_credential_card_line(descriptor: EndpointDescriptor) -> str:
+    """The approval card line of a credential call: :data:`CREDENTIAL_USE_CARD_LINE` for a use."""
+    if not getattr(descriptor, "credential_call", False) and only_uses_credential(
+        descriptor.op_id, getattr(descriptor, "op_class", None)
+    ):
+        return CREDENTIAL_USE_CARD_LINE
+    return CREDENTIAL_CARD_LINE
+
+
+def descriptor_credential_waits(descriptor: EndpointDescriptor) -> bool:
+    """:func:`credential_call_waits` for the row of one call, with its params' mark."""
+    if getattr(descriptor, "credential_call", False):
+        return True
+    return credential_call_waits(descriptor.op_id, getattr(descriptor, "op_class", None))
 
 
 def per_call_approval_grant_reason(op_id: str) -> str | None:
@@ -387,7 +504,7 @@ def always_wait_grant_reason(descriptor: EndpointDescriptor | None) -> str | Non
 #: The kinds of operation that no standing grant and no run approval covers,
 #: in the order :func:`never_covered_reason` checks them.
 NeverCoveredKind = Literal[
-    "credential_read", "per_call_approval", "caller_address", "always_wait", "delete_shaped"
+    "credential", "per_call_approval", "caller_address", "always_wait", "delete_shaped"
 ]
 
 
@@ -397,7 +514,8 @@ def never_covered_reason(descriptor: EndpointDescriptor) -> tuple[NeverCoveredKi
     One rule for both call-time checks: :func:`consult_and_record_grant` and
     the run approval gate
     (:func:`meho_backplane.operations.run_approval_gate.consult_and_record_run_approval`).
-    The answer is the first of: a credential read (by op id or stored class),
+    The answer is the first of: a call that reads, writes or makes a
+    credential (:func:`credential_grant_reason`, by stored class or op id),
     per-call approval, a caller-address field, always wait, and a delete
     sign. ``None`` when none holds. In sandbox mode a delete grant can still
     cover a ``delete_shaped`` op; nothing covers the other kinds.
@@ -407,10 +525,7 @@ def never_covered_reason(descriptor: EndpointDescriptor) -> tuple[NeverCoveredKi
     op_id = descriptor.op_id
     patterns = get_settings().service_grant_delete_shaped_patterns
     checks: tuple[tuple[NeverCoveredKind, str | None], ...] = (
-        (
-            "credential_read",
-            credential_read_grant_reason(op_id, getattr(descriptor, "op_class", None)),
-        ),
+        ("credential", descriptor_credential_reason(descriptor)),
         ("per_call_approval", per_call_approval_grant_reason(op_id)),
         ("caller_address", caller_address_grant_reason(descriptor)),
         ("always_wait", always_wait_grant_reason(descriptor)),
@@ -420,6 +535,46 @@ def never_covered_reason(descriptor: EndpointDescriptor) -> tuple[NeverCoveredKi
         if reason is not None:
             return kind, reason
     return None
+
+
+def _sandbox_delete_exception(
+    op_id: str,
+    stored_op_class: str | None,
+    descriptor: EndpointDescriptor | None,
+    params: dict[str, Any] | None = None,
+) -> bool:
+    """True when a sandbox delete grant may cover *op_id*, although it always waits.
+
+    All of these must hold: the instance is in sandbox mode; the connector
+    marked the op with
+    :func:`~meho_backplane.op_classes.declare_sandbox_delete_grant`; the op
+    has no credential class; the params (when known) do not make the call a
+    credential call; no other rule of :func:`never_covered_reason`
+    holds; and the op has a delete sign other than ``hard_to_undo``: a
+    configured name pattern, a vendor delete action name, the
+    ``destructive`` level, the HTTP verb ``DELETE`` or the ``destructive``
+    tag. ``hard_to_undo`` never opens the exception, with the switch
+    ``CUSTOM_POLICY`` on or off. Only a delete grant may then cover the
+    call: no standing grant, no agent grant and no run approval does.
+    """
+    from meho_backplane.settings import get_settings
+
+    if not sandbox_mode_active() or not sandbox_delete_grant_allowed(op_id):
+        return False
+    if resolve_op_class(op_id, stored_op_class) in CREDENTIAL_CLASSES:
+        return False
+    if params is not None and params_make_credential_call(op_id, params):
+        return False
+    if (
+        per_call_approval_grant_reason(op_id)
+        or caller_address_grant_reason(descriptor)
+        or always_wait_grant_reason(descriptor)
+    ):
+        return False
+    patterns = get_settings().service_grant_delete_shaped_patterns
+    if delete_shaped_refusal_reason(op_id, patterns) is not None:
+        return True
+    return descriptor is not None and _delete_reason_by_descriptor_fields(descriptor) is not None
 
 
 def delete_shaped_refusal_reason(op_id: str, patterns: tuple[str, ...]) -> str | None:
@@ -481,14 +636,51 @@ def _delete_shaped_reason_by_descriptor(descriptor: EndpointDescriptor) -> str |
     """Return a refusal reason if the resolved descriptor marks destruction.
 
     Best-effort second check (only when a descriptor resolves): the
-    ``destructive`` safety tier (#3183), the HTTP ``DELETE`` verb, or a
-    hand-authored ``destructive`` tag on a typed op. The three inputs
+    ``destructive`` safety tier (#3183) on the row or in the code
+    (``code_safety_level``, so a lowered level is still a delete), the HTTP
+    ``DELETE`` verb, or a hand-authored ``destructive`` tag on a typed op. The three inputs
     single-source the delete-shaped classification — ``DELETE:`` verbs and
     ``destructive``-tagged typed ops are the shapes an operator resolves
     into the ``destructive`` tier, so once the tier is set it is itself the
     authoritative signal.
+
+    With the switch ``CUSTOM_POLICY`` on, a fourth sign counts: the
+    operation's own definition says a call is hard to undo
+    (:attr:`~meho_backplane.db.models.EndpointDescriptor.hard_to_undo`).
+    With the switch off, the field changes no answer.
+
+    With the switch on, the row of one call can also carry the sign of the
+    call itself: its params delete something
+    (:attr:`~meho_backplane.db.models.EndpointDescriptor.delete_call_reason`,
+    set by
+    :func:`~meho_backplane.operations.wait_when_set.raise_descriptor_for_params`).
     """
-    if descriptor.safety_level == "destructive":
+    reason = _delete_reason_by_descriptor_fields(descriptor)
+    if reason is None:
+        reason = _hard_to_undo_reason(descriptor)
+    if reason is None:
+        reason = _delete_call_reason(descriptor)
+    return reason
+
+
+def _delete_call_reason(descriptor: EndpointDescriptor) -> str | None:
+    """Return a refusal reason when the params of this call delete something."""
+    sentence = getattr(descriptor, "delete_call_reason", None)
+    if sentence is None:
+        return None
+    return (
+        f"this call of op {descriptor.op_id!r} deletes something ({sentence}); "
+        "a standing grant and a run approval never cover such a call, a person approves it"
+    )
+
+
+def _delete_reason_by_descriptor_fields(descriptor: EndpointDescriptor) -> str | None:
+    """Return a refusal reason for the level, the HTTP verb or the tag, without ``hard_to_undo``.
+
+    The level counts on the row and in the code: an admin's edit that lowers
+    the row's level keeps the delete sign of a ``destructive`` operation.
+    """
+    if "destructive" in (descriptor.safety_level, getattr(descriptor, "code_safety_level", None)):
         return (
             f"op {descriptor.op_id!r} is safety_level=destructive; delete-shaped "
             "operations are never grantable — a standing grant is the floor of "
@@ -507,6 +699,19 @@ def _delete_shaped_reason_by_descriptor(descriptor: EndpointDescriptor) -> str |
             "delete-shaped operations are never grantable"
         )
     return None
+
+
+def _hard_to_undo_reason(descriptor: EndpointDescriptor) -> str | None:
+    """Return a refusal reason when the switch is on and the op is hard to undo."""
+    from meho_backplane.settings import get_settings
+
+    kind = getattr(descriptor, "hard_to_undo", None)
+    if kind is None or not custom_policy_on(get_settings()):
+        return None
+    return (
+        f"op {descriptor.op_id!r} is hard to undo (hard_to_undo={kind!r}); "
+        "it counts as a delete, so no standing grant and no run approval covers it"
+    )
 
 
 async def _resolve_descriptor_for_classification(
@@ -747,9 +952,11 @@ class ServicePrincipalGrantService:
         if payload.principal_sub == WHAT_IF_SUB:
             raise GrantValidationError(WHAT_IF_SUB_REFUSAL)
         _reject_wildcards(payload)
-        secret_reason = credential_read_grant_reason(payload.op_id)
-        if secret_reason is not None:
-            raise GrantValidationError(secret_reason)
+        credential_reason = credential_refusal(payload.op_id)
+        if credential_reason is not None and not _sandbox_delete_exception(
+            payload.op_id, None, None
+        ):
+            raise GrantValidationError(credential_reason)
         per_call_reason = per_call_approval_grant_reason(payload.op_id)
         if per_call_reason is not None:
             raise GrantValidationError(per_call_reason)
@@ -765,8 +972,10 @@ class ServicePrincipalGrantService:
         descriptor = await _resolve_descriptor_for_classification(
             tenant_id, payload.connector_id, payload.op_id
         )
+        stored_op_class = getattr(descriptor, "op_class", None)
+        sandbox_delete = _sandbox_delete_exception(payload.op_id, stored_op_class, descriptor)
         address_reason = (
-            credential_read_grant_reason(payload.op_id, getattr(descriptor, "op_class", None))
+            (None if sandbox_delete else credential_refusal(payload.op_id, stored_op_class))
             or caller_address_grant_reason(descriptor)
             or always_wait_grant_reason(descriptor)
         )
@@ -776,6 +985,13 @@ class ServicePrincipalGrantService:
             payload.op_id, get_settings().service_grant_delete_shaped_patterns, descriptor
         )
         if delete_reason is None:
+            if sandbox_delete:
+                # Not reached: the exception holds only for an op with a
+                # delete sign. Refuse rather than make an ordinary grant.
+                raise GrantValidationError(
+                    f"op {payload.op_id!r} waits for a person on every call; "
+                    "only a delete grant in sandbox mode can cover it"
+                )
             return ServicePrincipalGrant
         if not sandbox_mode_active():
             raise GrantValidationError(delete_reason)
@@ -1436,11 +1652,20 @@ async def consult_and_record_grant(
     declared level only — no method, no tags — so for it the op id is the
     only sign, and both id signs are checked.
 
+    A grant names one connector. When the target picks another connector
+    (:func:`~meho_backplane.operations._target_connector_limit.target_picks_other_connector`),
+    no grant is looked up and the call waits for a person.
+
     The refusals before any lookup come from :func:`never_covered_reason`,
     the same rule the run approval gate uses.
 
-    An op that shows a secret (``credential_read``) is refused first, before
-    any lookup: a grant row never clears it, so a person always approves it.
+    An op that reads, writes or makes a credential is refused first, before
+    any lookup (:func:`credential_grant_reason`): a grant row never clears
+    it, so a person approves each call. The one exception is in sandbox
+    mode, for an op a connector marked with
+    :func:`~meho_backplane.op_classes.declare_sandbox_delete_grant`: only a
+    live delete grant is looked up for it, never an ordinary grant
+    (:func:`_sandbox_delete_exception`).
 
     An op a connector marked with
     :func:`~meho_backplane.op_classes.declare_per_call_approval` is refused
@@ -1456,7 +1681,9 @@ async def consult_and_record_grant(
     **Sandbox mode (#4622).** When the instance runs in sandbox mode and
     the op has any delete sign, a live **delete grant** from
     :class:`~meho_backplane.db.models.SandboxDeleteGrant` is consulted
-    first. For a ``destructive`` op the caller's ``preview_hash`` and
+    first. A delete grant covers a call that always waits only for an op
+    marked with :func:`~meho_backplane.op_classes.declare_sandbox_delete_grant`.
+    For a ``destructive`` op the caller's ``preview_hash`` and
     ``params`` are needed: the preview hash is re-computed and compared and
     the blast radius is built and checked (the same checks the park path
     runs) **before** the grant-use row is written, so a refused call leaves
@@ -1476,7 +1703,48 @@ async def consult_and_record_grant(
     real call sends, and the real call checks the hash and the blast
     radius before it uses the grant.
     """
+    other_connector = await target_picks_other_connector(descriptor, target, connector_id)
+    if other_connector is not None:
+        _log.info(
+            "service_grant_refused_other_connector",
+            op_id=descriptor.op_id,
+            connector_id=connector_id,
+            target_connector_id=other_connector,
+            principal_sub=operator.sub,
+            tenant_id=str(operator.tenant_id),
+        )
+        return None
+
     never = never_covered_reason(descriptor)
+    if (
+        never is not None
+        and never[0] == "credential"
+        and _sandbox_delete_exception(
+            descriptor.op_id, getattr(descriptor, "op_class", None), descriptor, params
+        )
+    ):
+        # Only a delete grant may cover this call; the ordinary grant
+        # table is never read for it.
+        grant_id = await _consult_delete_grant(
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            connector_id=connector_id,
+            preview_hash=preview_hash,
+            params=params,
+            record=record,
+        )
+        if grant_id is None:
+            _log.info(
+                "service_grant_refused_credential",
+                op_id=descriptor.op_id,
+                connector_id=connector_id,
+                safety_level=descriptor.safety_level,
+                principal_sub=operator.sub,
+                tenant_id=str(operator.tenant_id),
+                reason=never[1],
+            )
+        return grant_id
     if never is not None and never[0] != "delete_shaped":
         kind, reason = never
         _log.info(
@@ -1738,7 +2006,7 @@ async def _record_grant_use(
     """
     from meho_backplane.operations._audit import (
         parent_audit_id_var,
-        resolve_agent_session_id,
+        resolve_audit_session_id,
         work_ref_var,
     )
     from meho_backplane.request_usage.collector import current_request_id
@@ -1775,7 +2043,7 @@ async def _record_grant_use(
             tenant_id=operator.tenant_id,
             target_id=target_id,
             parent_audit_id=parent_audit_id_var.get(),
-            agent_session_id=resolve_agent_session_id(),
+            agent_session_id=resolve_audit_session_id(),
             method=_GRANT_USE_METHOD,
             path=_GRANT_USE_PATH,
             status_code=_GRANT_USE_STATUS_CODE,
@@ -1783,6 +2051,7 @@ async def _record_grant_use(
             duration_ms=Decimal("0.00"),
             payload=payload,
             work_ref=work_ref_var.get(),
+            **caller_columns(operator),
         )
         session.add(row)
         await session.commit()

@@ -14,11 +14,20 @@ at once, so the runner checks it on its next tick.
 
 The function returns the before and after values of each changed field.
 The route writes them into the audit row of the request.
+
+A Sensor runs under its ``identity_sub``. When an edit changes what the
+Sensor runs (its connector, operation, params or check) and that identity
+is another person, not the editor and not the Sensor's own identity
+``__sensor__``, MEHO sets it to ``__sensor__``. The before and after
+values show this change too. So a Sensor never runs under a person who did
+not choose its operation. The Dashboard file import follows the same rule
+(:func:`identity_after_change`).
 """
 
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -28,6 +37,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from meho_backplane.checks.assertions import AssertionSpec
+from meho_backplane.checks.runner_binding import require_runner_can_run
 from meho_backplane.checks.schemas import (
     _CONNECTOR_ID_MAX_LENGTH,
     _CRON_EXPR_MAX_LENGTH,
@@ -42,6 +52,7 @@ from meho_backplane.checks.schemas import (
 )
 from meho_backplane.checks.sensor_pause import set_sensor_status
 from meho_backplane.checks.service import (
+    SENSOR_IDENTITY_SENTINEL,
     SensorNameConflictError,
     SensorOperationNotFoundError,
     _is_unique_violation,
@@ -51,9 +62,16 @@ from meho_backplane.checks.service import (
 from meho_backplane.db.connector_usage_lock import lock_connector_usage_shared
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Sensor, SensorCadenceKind, SensorSeverity, SensorStatus
+from meho_backplane.input_refusal import FixedMessageError, refusal_lines
 from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 
-__all__ = ["SensorEditInvalidError", "SensorEditResult", "SensorUpdate", "edit_sensor"]
+__all__ = [
+    "SensorEditInvalidError",
+    "SensorEditResult",
+    "SensorUpdate",
+    "edit_sensor",
+    "identity_after_change",
+]
 
 #: The Sensor fields an edit can change, in a stable order for the audit row.
 _EDITABLE_FIELDS: tuple[str, ...] = (
@@ -68,6 +86,10 @@ _EDITABLE_FIELDS: tuple[str, ...] = (
     "timezone",
     "severity",
 )
+
+#: The fields that decide what a Sensor runs. Changing one of them resets an
+#: identity that belongs to another person (:func:`identity_after_change`).
+_RUN_FIELDS: frozenset[str] = frozenset({"connector_id", "op_id", "target", "params", "assertion"})
 
 
 class SensorUpdate(BaseModel):
@@ -107,7 +129,7 @@ class SensorUpdate(BaseModel):
     def _require_a_change(self) -> SensorUpdate:
         changes = self.model_dump(exclude_none=True)
         if not changes:
-            raise ValueError("set at least one field to change")
+            raise FixedMessageError("set at least one field to change")
         if "status" in changes and len(changes) > 1:
             raise ValueError("status cannot be changed together with other fields")
         return self
@@ -184,7 +206,7 @@ def _merge(row: Sensor, patch: SensorUpdate) -> SensorCreate:
     try:
         return SensorCreate.model_validate(merged)
     except ValidationError as exc:
-        raise SensorEditInvalidError([str(err["msg"]) for err in exc.errors()]) from exc
+        raise SensorEditInvalidError(refusal_lines(exc)) from exc
 
 
 def _changed_fields(row: Sensor, merged: SensorCreate) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -200,8 +222,31 @@ def _changed_fields(row: Sensor, merged: SensorCreate) -> tuple[dict[str, Any], 
     return before, after
 
 
-async def _require_safe_read(tenant_id: uuid.UUID, merged: SensorCreate) -> None:
-    """Refuse an operation that is unknown, not safe, or a write."""
+def identity_after_change(identity_sub: str, editor_sub: str, changed: Iterable[str]) -> str:
+    """The ``identity_sub`` a Sensor runs as after a change of the fields *changed*.
+
+    ``__sensor__`` when the change touches a field of :data:`_RUN_FIELDS`
+    (connector, operation, target, params or check) and *identity_sub* is
+    neither ``__sensor__`` nor *editor_sub*. Else *identity_sub* stays.
+    Every route that changes these fields of a Sensor uses this rule: the
+    edit (:func:`edit_sensor`) and the Dashboard file import.
+    """
+    if _RUN_FIELDS.isdisjoint(changed) or identity_sub in (
+        SENSOR_IDENTITY_SENTINEL,
+        editor_sub,
+    ):
+        return identity_sub
+    return SENSOR_IDENTITY_SENTINEL
+
+
+async def _require_safe_read(
+    tenant_id: uuid.UUID, merged: SensorCreate, runner_name: str | None
+) -> None:
+    """Refuse an operation that is unknown, not safe, or a write.
+
+    For a Sensor bound to a runner, also refuse an operation the runner
+    cannot run unattended (:func:`require_runner_can_run`).
+    """
     product, version, impl_id = parse_connector_id(merged.connector_id)
     descriptor = await lookup_descriptor(
         tenant_id=tenant_id,
@@ -213,6 +258,8 @@ async def _require_safe_read(tenant_id: uuid.UUID, merged: SensorCreate) -> None
     if descriptor is None:
         raise SensorOperationNotFoundError(merged.connector_id, merged.op_id)
     _require_read(merged, descriptor)
+    if runner_name is not None:
+        require_runner_can_run(descriptor, merged.op_id, merged.params)
 
 
 def _apply(row: Sensor, merged: SensorCreate, now: datetime) -> None:
@@ -247,9 +294,15 @@ async def edit_sensor(
     sensor_id: uuid.UUID,
     patch: SensorUpdate,
     *,
+    editor_sub: str,
     now: datetime | None = None,
 ) -> SensorEditResult | None:
     """Change the fields in *patch* on one Sensor of *tenant_id*.
+
+    *editor_sub* is the ``sub`` of the person who sends the edit. When the
+    edit changes what the Sensor runs and the Sensor's ``identity_sub`` is
+    another person, the identity becomes ``__sensor__``
+    (:func:`identity_after_change`).
 
     Returns ``None`` when the Sensor does not exist in the tenant (the
     boundary answers 404). When nothing changes, the row is not written and
@@ -281,9 +334,14 @@ async def edit_sensor(
         before, after = _changed_fields(row, merged)
         if not after:
             return SensorEditResult(SensorRead.model_validate(row, from_attributes=True), {}, {})
-        await _require_safe_read(tenant_id, merged)
+        await _require_safe_read(tenant_id, merged, row.runner_name)
         await _lock_and_require_operation(session, tenant_id, merged)
+        identity_sub = identity_after_change(row.identity_sub, editor_sub, after)
+        if identity_sub != row.identity_sub:
+            before["identity_sub"] = row.identity_sub
+            after["identity_sub"] = identity_sub
         _apply(row, merged, now)
+        row.identity_sub = identity_sub
         try:
             await session.commit()
         except IntegrityError as exc:

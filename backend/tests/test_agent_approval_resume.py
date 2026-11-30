@@ -35,6 +35,7 @@ What the tests deliberately do NOT do
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -60,6 +61,7 @@ from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus, Aud
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations.approval_handoff import ApprovalExecutionPayload
 from meho_backplane.settings import get_settings
+from tests._people_behind_helpers import give_agent_a_known_person
 from tests._time_limits import check_time_limit
 
 pytestmark = pytest.mark.asyncio
@@ -255,6 +257,7 @@ async def test_resume_re_dispatches_on_approval_via_decide_path(
     )
 
     operator = _make_operator(sub="agent-resume-acceptance")
+    await give_agent_a_known_person(_TENANT_ID, "agent-resume-acceptance")
     call_arguments: dict[str, Any] = {
         "connector_id": "apprestest-1.x",
         "op_id": "apprestest.op",
@@ -407,6 +410,7 @@ async def test_resume_stamps_parent_audit_id_so_chain_replays_as_one_subtree(
     )
 
     operator = _make_operator(sub="agent-lineage-requester")
+    await give_agent_a_known_person(_TENANT_ID, "agent-lineage-requester")
     call_arguments: dict[str, Any] = {
         "connector_id": "appres2test-1.x",
         "op_id": "appres2test.op",
@@ -896,6 +900,7 @@ async def test_decision_landing_mid_wait_is_returned() -> None:
     assert decision == "approved"
 
 
+@pytest.mark.slow_runner_tolerant
 async def test_poll_interval_bounds_the_gap_between_stored_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -906,18 +911,58 @@ async def test_poll_interval_bounds_the_gap_between_stored_reads(
     monkeypatch.setattr(approval_wait_module, "_POLL_SECONDS", poll_s)
     request = await _park_request(requester=_make_operator())
     read_times = _record_stored_read_times(monkeypatch)
-    flip = asyncio.create_task(_set_status_later(request.id, ApprovalRequestStatus.EXPIRED, 0.3))
+    requested_sleeps: list[float] = []
 
-    decision = await wait_for_approval_decision(
-        tenant_id=_TENANT_ID, approval_request_id=request.id, timeout_seconds=5.0
+    async def _recording_sleep(seconds: float) -> None:
+        requested_sleeps.append(seconds)
+        await asyncio.sleep(seconds)
+
+    # The module only uses asyncio.sleep and asyncio.CancelledError.
+    monkeypatch.setattr(
+        approval_wait_module,
+        "asyncio",
+        SimpleNamespace(sleep=_recording_sleep, CancelledError=asyncio.CancelledError),
     )
-    await flip
+
+    async def _expire_after_three_reads() -> None:
+        # Three reads start before the change, also when each read is slow,
+        # so there are always at least two gaps to measure.
+        await asyncio.sleep(0.3)
+        while len(read_times) < 3:
+            await asyncio.sleep(0.01)
+        await _set_status(request.id, ApprovalRequestStatus.EXPIRED)
+
+    flip = asyncio.create_task(_expire_after_three_reads())
+
+    try:
+        decision = await wait_for_approval_decision(
+            tenant_id=_TENANT_ID, approval_request_id=request.id, timeout_seconds=5.0
+        )
+    except BaseException:
+        flip.cancel()
+        raise
+    if decision != "expired":
+        # The wait ended without the change: stop the helper, so the test
+        # fails on the assert below and does not wait for a time limit.
+        flip.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await flip
+    else:
+        await flip
 
     assert decision == "expired"
+    # A plain check of the requested sleeps: it needs no real time, so it
+    # also holds when the time limits are off.
+    assert requested_sleeps, "the wait never slept between reads"
+    assert max(requested_sleeps) <= poll_s, requested_sleeps
     gaps = [later - earlier for earlier, later in itertools.pairwise(read_times)]
     assert len(gaps) >= 2
     # Each read takes a few milliseconds itself; allow for that and jitter.
-    assert max(gaps) < poll_s + 0.1
+    check_time_limit(
+        max(gaps),
+        poll_s + 0.1,
+        f"the longest gap between two stored reads was {max(gaps):.3f} s",
+    )
 
 
 @pytest.mark.slow_runner_tolerant

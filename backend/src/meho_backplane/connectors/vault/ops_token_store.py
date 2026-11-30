@@ -88,6 +88,7 @@ from meho_backplane.connectors.vault.ops_token_store_schemas import (
     VAULT_TOKEN_CREATE_AND_STORE_PARAMETER_SCHEMA,
     VAULT_TOKEN_CREATE_AND_STORE_RESPONSE_SCHEMA,
 )
+from meho_backplane.connectors.vault.path_params import NAME, path_param
 from meho_backplane.connectors.vault.target_auth import vault_client_for_target
 from meho_backplane.connectors.vault.tenant_scope import (
     VaultTenantScopeError,
@@ -191,7 +192,10 @@ async def resolve_k8s_target(operator: Operator, name: str) -> tuple[Any, Any]:
     from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
     from meho_backplane.connectors.resolver import resolve_connector_or_label
     from meho_backplane.db.engine import get_sessionmaker
-    from meho_backplane.operations._handler_resolve import get_or_create_connector_instance
+    from meho_backplane.operations._handler_resolve import (
+        forget_target_if_changed,
+        get_or_create_connector_instance,
+    )
     from meho_backplane.targets.resolver import (
         AmbiguousTargetError,
         TargetNotFoundError,
@@ -222,7 +226,9 @@ async def resolve_k8s_target(operator: Operator, name: str) -> tuple[Any, Any]:
             f"store.k8s_secret.target {name!r} is a {getattr(target, 'product', None)!r} "
             "target, not a Kubernetes target. No token was made."
         )
-    return target, get_or_create_connector_instance(cls)
+    connector = get_or_create_connector_instance(cls)
+    await forget_target_if_changed(target)
+    return target, connector
 
 
 async def _check_k8s_destination(operator: Operator, store: Mapping[str, Any]) -> _K8sDestination:
@@ -362,7 +368,7 @@ async def _mint(operator: Operator, target: Any, params: Mapping[str, Any]) -> _
     (shielded from cancellation), because the caller's clean-up only starts
     after this function returns.
     """
-    role_name = params.get("role_name")
+    role_name = path_param(params, "role_name", NAME) if params.get("role_name") else None
     kwargs = _create_kwargs(params)
     minted: _Minted | None = None
     try:
@@ -520,6 +526,8 @@ TOKEN_STORE_OP_SPECS: tuple[dict[str, Any], ...] = (
         ),
         "parameter_schema": VAULT_TOKEN_CREATE_AND_STORE_PARAMETER_SCHEMA,
         "response_schema": VAULT_TOKEN_CREATE_AND_STORE_RESPONSE_SCHEMA,
+        "hard_to_undo": "overwrites",
+        "changes_rights": True,
         "tags": ["write", "credential-mint", "token", "identity"],
         "safety_level": "dangerous",
         "requires_approval": True,

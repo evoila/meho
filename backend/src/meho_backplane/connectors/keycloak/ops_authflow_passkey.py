@@ -64,6 +64,7 @@ from meho_backplane.connectors.keycloak.ops_authflow_rights import (
     names_missing_rights,
     register_rights_check,
 )
+from meho_backplane.connectors.keycloak.ops_write_current_state import with_current_binding
 from meho_backplane.connectors.keycloak.ops_write_delete_lookup import (
     KeycloakUnexpectedResponseError,
 )
@@ -72,6 +73,7 @@ from meho_backplane.connectors.keycloak.ops_write_merge import (
     unrequested_changes,
 )
 from meho_backplane.connectors.keycloak.ops_write_preview import _managed_realm
+from meho_backplane.connectors.keycloak.realm_params import check_answered_realm
 from meho_backplane.connectors.keycloak.session import resolve_realm_config
 from meho_backplane.operations._preview import PreviewContext
 
@@ -501,7 +503,17 @@ async def _bind(
     must not be written back to its old value. The op stops when the realm's
     browser flow is no longer *expected_flow*.
     """
+    managed = resolve_realm_config(target).managed_realm
     before = await connector._get_admin_json(target, realm_path, operator=operator)
+    try:
+        check_answered_realm(ENSURE_PASSKEY_CODE_SKIP_OP_ID, before, target)
+    except ValueError:
+        raise KeycloakPasskeyFlowError(
+            "realm_changed",
+            f"Keycloak did not answer with the realm {managed!r} right before the bind. "
+            f"MEHO has written flow {PASSKEY_FLOW_ALIAS!r} with the step, and did not bind "
+            "the realm's browser flow to it. Check the managed realm of the target.",
+        ) from None
     if before.get("browserFlow") != expected_flow:
         raise KeycloakPasskeyFlowError(
             "realm_changed",
@@ -519,6 +531,17 @@ async def _bind(
         idempotent_conflict=False,
     )
     after = await connector._get_admin_json(target, realm_path, operator=operator)
+    try:
+        check_answered_realm(ENSURE_PASSKEY_CODE_SKIP_OP_ID, after, target)
+    except ValueError:
+        raise KeycloakPasskeyFlowError(
+            "check_failed",
+            f"Keycloak did not answer with the realm {managed!r} when MEHO read it back "
+            f"after the bind. MEHO has written flow {PASSKEY_FLOW_ALIAS!r} with the step, and "
+            f"has sent the bind of the realm's browser flow to {PASSKEY_FLOW_ALIAS!r}. MEHO "
+            "could not check which realm the bind reached. Check the managed realm of the "
+            "target and its browser flow.",
+        ) from None
     if after.get("browserFlow") != PASSKEY_FLOW_ALIAS:
         raise KeycloakPasskeyFlowError(
             "check_failed",
@@ -540,6 +563,7 @@ async def keycloak_authflow_ensure_passkey_code_skip(
     realm = resolve_realm_config(target).managed_realm
     realm_path = fill_path(_ADMIN_REALM_PATH, {"realm": realm})
     before = await self._get_admin_json(target, realm_path, operator=operator)
+    check_answered_realm(ENSURE_PASSKEY_CODE_SKIP_OP_ID, before, target)
     bound = before.get("browserFlow")
     if not isinstance(bound, str) or not bound:
         raise KeycloakUnexpectedResponseError("the realm has no browserFlow")
@@ -626,4 +650,6 @@ async def _passkey_code_skip_preview(ctx: PreviewContext) -> dict[str, Any] | No
     }
 
 
-register_rights_check(ENSURE_PASSKEY_CODE_SKIP_OP_ID, _ROLES, _passkey_code_skip_preview)
+register_rights_check(
+    ENSURE_PASSKEY_CODE_SKIP_OP_ID, _ROLES, with_current_binding()(_passkey_code_skip_preview)
+)

@@ -15,10 +15,12 @@ store.
 The categories and classifications of operations are in a separate file:
 see [The policy file](policy-file.md).
 
-!!! note "REST only"
+!!! note "REST and the web console"
 
-    The command line and the web console do not have it yet. Today you
-    use the settings file through the REST API, as shown on this page.
+    The command line does not have it yet. You export the file and read
+    the history through the REST API, as shown on this page. You import a
+    file through the REST API or on the **Settings file** page of the web
+    console (see [Apply a file in the web console](#apply-a-file-in-the-web-console)).
 
 ## Who may use it
 
@@ -33,6 +35,30 @@ Every call needs a login. Without a token MEHO answers `401`.
 Only a person can preview or import a file. An agent, a service or a
 runner gets `403` with `human_principal_required`. So every change in
 the history names a real person.
+
+### Targets are changed in the web console
+
+A file that adds or changes a target is applied only by a person in the
+web console. This is the same rule as for the target API, where a call
+with a token waits for approval. When you send such a file with a token
+(the CLI, a script or an AI tool), MEHO saves nothing and answers `403`:
+
+```json
+{"detail": "A settings file that adds or changes targets is applied on the settings file page of the web console (/ui/settings). A call with a token cannot write targets at once."}
+```
+
+- The preview still works with a token. It shows the target changes.
+- A file that changes no target still applies with a token. A target in
+  the file that is the same as the stored one is no change.
+- Two policies change only in the web console:
+  `run_approval_target_kinds` turned on and `announce_gate_enabled`
+  turned off. See
+  [Approval policies change only in the web console](#approval-policies-change-only-in-the-web-console).
+  The other policies and the conventions apply with a token.
+
+Apply such a file on the **Settings file** page of the web console
+(`/ui/settings`). See
+[Apply a file in the web console](#apply-a-file-in-the-web-console).
 
 To call the API from a shell, get a token with the CLI. The value is a
 live login: do not log it or share it.
@@ -94,6 +120,29 @@ spec:
   preview shows a warning. The import still runs.
 - When a `tenant_admin` imports a file with only their own tenant, the
   tenant `id` may be left out.
+
+### Approval policies change only in the web console
+
+Two policies decide how far an approval reaches or whether a gate runs:
+
+- `run_approval_target_kinds: true` lets one run approval cover a whole
+  target kind, not only one target.
+- `announce_gate_enabled: false` turns the announce gate off.
+
+These two changes apply only for a person in the web console: apply the
+file on the **Settings file** page (`/ui/settings`) and give a reason.
+When you send such a
+file with a token (the CLI, a script or an AI tool), MEHO answers `403`,
+names each policy, and saves
+nothing from the file, also not its other parts. This includes
+`policies: null` when the gate is on, because it turns the gate off.
+
+- The preview works with a token. It shows the change in `diff` and
+  names it in `warnings`.
+- The other direction (`run_approval_target_kinds: false`,
+  `announce_gate_enabled: true`) applies with a token. It needs no reason.
+- A value that is the same as the stored one is no change.
+- The other policies apply with a token.
 
 ### What is never in the file
 
@@ -188,6 +237,9 @@ What the import does:
   keeps that whole part as it is.
 - It runs the same checks as the preview. With any mistake it answers
   `422` with the preview's answer and saves nothing.
+- With a token, a file that adds or changes a target is refused with
+  `403` and nothing is saved (see
+  [Targets are changed in the web console](#targets-are-changed-in-the-web-console)).
 - It saves each item through the same rules as the normal API for
   targets and conventions. When one item fails, MEHO saves the others.
   The failed items are in `failed`, and `ok` is then `false`.
@@ -196,6 +248,45 @@ What the import does:
 - A file that changes nothing gives an empty `diff` and no new history
   entry.
 - One audit row covers the whole import.
+
+### Apply a file in the web console
+
+The **Settings file** page of the web console (`/ui/settings`) runs the
+same preview and import as the REST API. A person in the web console may
+make every change of the file, also the ones that MEHO refuses with a
+token: targets, `run_approval_target_kinds: true` and
+`announce_gate_enabled: false`.
+
+1. Open **Settings file** in the side menu.
+2. Choose your `meho-settings.yaml` and click **Show preview**. MEHO
+   shows every change of the file. When the file has mistakes, MEHO
+   lists each one with its reason and offers no **Apply** button.
+3. Read the preview. A change that MEHO accepts only from a person in
+   the web console has its own note: the two policies, and each target
+   that the file adds or changes. Warnings show also next to mistakes.
+4. When the file turns the announce gate off (also with `policies: null`)
+   or turns `run_approval_target_kinds` on, fill in the **Reason** field
+   (at most 1024 characters). MEHO keeps the reason in the audit row.
+   Without a reason, or with only blanks, MEHO refuses the file and saves
+   nothing from it. Other changes need no reason.
+5. Click **Apply**. MEHO checks the file again and saves it. The answer
+   shows what really changed, and the id of the new entry in the
+   history.
+
+Who may use the page:
+
+- A person with `tenant_admin`, for a file with only their own tenant.
+- A [platform admin](several-tenants.md#the-platform-admin-role) who
+  is a person, for any file.
+- Everyone else gets `403`. An agent, a service or a runner login gets
+  `human_principal_required`, and any other role gets
+  `insufficient_role`.
+
+MEHO saves the changes of an apply and its audit row together. When any
+step of the apply fails, MEHO saves nothing, and the page shows an error,
+not the result. The audit log then names only the attempt. When MEHO refuses the file (for example a file
+for another tenant), the page shows the reason, and the audit log keeps
+the refusal.
 
 ### What the checks refuse
 

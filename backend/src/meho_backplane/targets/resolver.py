@@ -20,6 +20,16 @@ a ``--target`` / ``target`` parameter. The algorithm (from consumer-needs.md
 4. If step 1 or 2 returns more than one row (defensive — the unique index
    prevents it under normal conditions), raise :exc:`AmbiguousTargetError`.
 
+A hosted agent with a ``connectors`` list sees only the targets of those
+connectors (:func:`_rows_the_caller_may_see`):
+
+* when the hits of step 1 or step 2 are all outside the list, the answer is
+  :exc:`TargetNotFoundError` with no close names;
+* the hits of :exc:`AmbiguousTargetError` and the near-misses of
+  :exc:`TargetNotFoundError` name only targets inside the list.
+
+Without a list every answer is the one described above.
+
 Every clause filters ``deleted_at IS NULL`` so soft-deleted targets
 (G0.14-T4 #1145) are invisible to the resolver. The DELETE handler
 stamps ``deleted_at`` and lets the row stay queryable from the
@@ -50,7 +60,7 @@ from uuid import UUID
 
 import structlog
 from fastapi import HTTPException
-from sqlalchemy import or_, select, text
+from sqlalchemy import Select, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import Target as TargetORM
@@ -61,6 +71,7 @@ __all__ = [
     "TargetNotFoundError",
     "resolve_target",
     "resolve_target_by_id",
+    "target_by_id_stmt",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -115,10 +126,64 @@ class AmbiguousTargetError(HTTPException):
         )
 
 
-# code-quality-allow: function-size — linear three-phase resolver
-# (exact → alias → near-miss) where each phase consumes the prior's None
-# result and the trailing bind requires the resolved row; decomposition
-# forces sentinel returns or raise-mid-helper.
+async def _rows_the_caller_may_see(rows: list[TargetORM]) -> list[TargetORM]:
+    """The *rows* the caller may see, in their order.
+
+    A hosted agent with a ``connectors`` list may see only the targets of
+    those connectors. Outside such a run every row is kept.
+    """
+    # Imported here: the operations package imports this module.
+    from meho_backplane.operations._target_connector_limit import targets_within_limit
+
+    return await targets_within_limit(rows)
+
+
+async def _not_found(session: AsyncSession, tenant_id: UUID, query: str) -> TargetNotFoundError:
+    """The ``no_target`` error for *query*, with the near-misses the caller may see."""
+    near = await _near_misses(session, tenant_id, query)
+    summaries = [project_target_to_summary(t) for t in await _rows_the_caller_may_see(near)]
+    _log.info(
+        "target_not_found",
+        tenant_id=str(tenant_id),
+        query=query,
+        near_misses=[s.name for s in summaries],
+    )
+    return TargetNotFoundError(query, summaries)
+
+
+async def _pick_one(
+    tenant_id: UUID,
+    query: str,
+    hits: list[TargetORM],
+    *,
+    event: str,
+) -> TargetORM | None:
+    """The one row of *hits*, or ``None`` when *hits* is empty.
+
+    More than one hit is :exc:`AmbiguousTargetError`, which names only the
+    hits the caller may see. A hosted agent with a ``connectors`` list sees
+    only the targets of those connectors: when it may see none of the hits,
+    the answer is :exc:`TargetNotFoundError` with no close names. Without a
+    list every hit counts.
+    """
+    if not hits:
+        return None
+    visible = await _rows_the_caller_may_see(hits)
+    if not visible:
+        _log.info("target_not_found", tenant_id=str(tenant_id), query=query, near_misses=[])
+        raise TargetNotFoundError(query, [])
+    if len(hits) == 1:
+        return hits[0]
+    summaries = [project_target_to_summary(t) for t in visible]
+    _log.warning(
+        event,
+        tenant_id=str(tenant_id),
+        query=query,
+        matches=[s.name for s in summaries],
+    )
+    raise AmbiguousTargetError(query, summaries)
+
+
 async def resolve_target(
     session: AsyncSession,
     tenant_id: UUID,
@@ -148,11 +213,11 @@ async def resolve_target(
         The matching :class:`~meho_backplane.db.models.Target` ORM row.
 
     Raises:
-        TargetNotFoundError: No target matches *query* in *tenant_id*.
+        TargetNotFoundError: No target matches *query* in *tenant_id*, or
+            a hosted agent's ``connectors`` list leaves out every hit of
+            the step that found hits.
         AmbiguousTargetError: Multiple targets match *query* (alias collision).
     """
-    target: TargetORM | None = None
-
     # Step 1: exact name match.
     # Use limit(2) instead of scalar_one_or_none() so data-drift duplicates
     # (unique index violation repaired mid-flight, or a restored backup with
@@ -169,46 +234,16 @@ async def resolve_target(
     )
     result = await session.execute(stmt.limit(2))
     exact_hits = list(result.scalars().all())
-    if len(exact_hits) == 1:
-        target = exact_hits[0]
-    elif len(exact_hits) > 1:
-        summaries = [project_target_to_summary(t) for t in exact_hits]
-        _log.warning(
-            "ambiguous_exact_name",
-            tenant_id=str(tenant_id),
-            query=query,
-            matches=[s.name for s in summaries],
-        )
-        raise AmbiguousTargetError(query, summaries)
-    else:
-        target = None
+    target = await _pick_one(tenant_id, query, exact_hits, event="ambiguous_exact_name")
 
     if target is None:
         # Step 2: alias match — dialect-aware.
         alias_hits = await _alias_match(session, tenant_id, query)
-        if len(alias_hits) == 1:
-            target = alias_hits[0]
-        elif len(alias_hits) > 1:
-            summaries = [project_target_to_summary(t) for t in alias_hits]
-            _log.warning(
-                "ambiguous_target",
-                tenant_id=str(tenant_id),
-                query=query,
-                matches=[s.name for s in summaries],
-            )
-            raise AmbiguousTargetError(query, summaries)
+        target = await _pick_one(tenant_id, query, alias_hits, event="ambiguous_target")
 
     if target is None:
         # Step 3: near-miss for 404 detail.
-        near = await _near_misses(session, tenant_id, query)
-        summaries = [project_target_to_summary(t) for t in near]
-        _log.info(
-            "target_not_found",
-            tenant_id=str(tenant_id),
-            query=query,
-            near_misses=[s.name for s in summaries],
-        )
-        raise TargetNotFoundError(query, summaries)
+        raise await _not_found(session, tenant_id, query)
 
     # Single exit point — bind target_id for AuditMiddleware (G0.3-T4) and
     # target_name for the MCP outer-wrapper row's payload (G0.15-T3 #1212).
@@ -256,9 +291,23 @@ async def resolve_target_by_id(
     invisible by the WHERE clause.
 
     ``for_update=True`` locks the row until the transaction ends
-    (``SELECT ... FOR UPDATE``), so a delete in another transaction waits
-    for the caller's change. A delete that commits first makes the
-    lookup return ``None``.
+    (``SELECT ... FOR UPDATE``), so a delete or a change in another
+    transaction waits for the caller's change. A delete that commits first
+    makes the lookup return ``None``. The locked read also loads the row
+    again when the session holds it already, so the caller works on the
+    values stored when the lock was taken.
+    """
+    result = await session.execute(target_by_id_stmt(tenant_id, target_id, for_update=for_update))
+    return result.scalar_one_or_none()
+
+
+def target_by_id_stmt(
+    tenant_id: UUID, target_id: UUID, *, for_update: bool = False
+) -> Select[tuple[TargetORM]]:
+    """The ``SELECT`` of :func:`resolve_target_by_id`.
+
+    With *for_update* it locks the row (``FOR UPDATE``) and loads it again
+    when the session holds it already (``populate_existing``).
     """
     stmt = select(TargetORM).where(
         TargetORM.id == target_id,
@@ -266,9 +315,8 @@ async def resolve_target_by_id(
         TargetORM.deleted_at.is_(None),
     )
     if for_update:
-        stmt = stmt.with_for_update()
-    result = await session.execute(stmt)
-    return result.scalar_one_or_none()
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    return stmt
 
 
 async def _alias_match(

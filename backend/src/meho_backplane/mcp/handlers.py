@@ -100,6 +100,7 @@ from meho_backplane.connectors.result_handle_store import (
     result_profile_var,
 )
 from meho_backplane.db.models import AuditEventClass
+from meho_backplane.input_refusal import refusal_text
 from meho_backplane.mcp.audit import write_mcp_audit_row
 from meho_backplane.mcp.human_only import human_only_remediation
 from meho_backplane.mcp.profiles import (
@@ -118,11 +119,13 @@ from meho_backplane.mcp.registry import (
     get_resource_for_uri,
     get_tool,
     has_addon_gated_tools,
+    plain_role_refusal,
     redacted_audit_uri,
     role_at_least,
     surface_visible,
     tool_for_settings,
     tool_role_gate_met,
+    tool_role_refusal,
     tool_surface,
 )
 from meho_backplane.mcp.server import (
@@ -220,22 +223,6 @@ def _drop_empty_optional_text(arguments: dict[str, Any], schema: dict[str, Any])
         for key, value in arguments.items()
         if key in required or not (isinstance(value, str) and not value.strip())
     }
-
-
-def _schema_error_text(exc: jsonschema.ValidationError) -> str:
-    """Return the human-readable part of a schema-violation message.
-
-    ``jsonschema``'s own ``maxLength`` message repeats the whole offending
-    value (``'xxxx…' is too long``) and never names the limit. A too-long
-    free-text argument is the one case where that is both useless and
-    costly — the value can be tens of kilobytes — so it is rendered as
-    ``<field>: at most <n> characters`` instead. Every other violation keeps
-    the library's message.
-    """
-    if exc.validator != "maxLength":
-        return exc.message
-    field = ".".join(str(part) for part in exc.path) or "value"
-    return f"{field}: at most {exc.validator_value} characters"
 
 
 #: MCP-defined error code for "Resource not found" per spec
@@ -489,7 +476,7 @@ async def handle_tools_call(
             )
             status_code = 403
             raise McpInvalidParamsError(
-                f"forbidden: {name!r} requires a higher role",
+                await _role_refusal_message(name, defn, operator, arguments)
             )
 
         # Capability gate (G4.5-T1): the tool's required_capability gates
@@ -611,7 +598,8 @@ async def handle_tools_call(
         # dependency — jsonschema registers that checker only when the
         # package is importable (a guard test pins the registration).
         # ``jsonschema.validate`` raises ``ValidationError`` on the
-        # first failure; we surface it as INVALID_PARAMS.
+        # first failure; we surface it as INVALID_PARAMS, worded by
+        # :func:`refusal_text` (the field path and the kind, never the value).
         try:
             jsonschema.validate(
                 instance=arguments,
@@ -622,7 +610,7 @@ async def handle_tools_call(
         except jsonschema.ValidationError as exc:
             status_code = 400
             raise McpInvalidParamsError(
-                f"tools/call {name!r}: arguments failed inputSchema: {_schema_error_text(exc)}",
+                f"tools/call {name!r}: arguments failed inputSchema: {refusal_text(exc)}",
             ) from exc
 
         # #6099: a stored result keeps the session's profile when it has a
@@ -642,12 +630,21 @@ async def handle_tools_call(
         # Schema; #2774) — Claude's frontend enforces this client-side, so
         # omitting it hard-fails every declaring tool in Claude Desktop
         # while the server logs 200. The text block is kept alongside per
-        # the spec's backwards-compatibility recommendation.
+        # the spec's backwards-compatibility recommendation. A session that
+        # asked for ``?results=structured`` (#4716) gets one short line as
+        # the text of a successful structured result, so the result is sent
+        # once. An error result keeps its text: some clients show the model
+        # only the text of an error.
+        is_error = _tool_result_is_error(name, result)
+        structured = defn.outputSchema is not None
+        structured_only = structured and operator.mcp_structured_results and not is_error
         response: dict[str, Any] = {
-            "content": [{"type": "text", "text": tool_result_text(result)}],
-            "isError": _tool_result_is_error(name, result),
+            "content": [
+                {"type": "text", "text": tool_result_text(result, structured_only=structured_only)}
+            ],
+            "isError": is_error,
         }
-        if defn.outputSchema is not None:
+        if structured:
             response["structuredContent"] = result
         return response
     except McpInvalidParamsError as exc:
@@ -912,6 +909,29 @@ def _decision_status(status_code: int, *, handler_rejected: bool) -> int:
     row.
     """
     return 400 if handler_rejected else status_code
+
+
+async def _role_refusal_message(
+    name: str, defn: ToolDefinition, operator: Operator, arguments: dict[str, Any]
+) -> str:
+    """The error text when *operator*'s role is below the tool's role.
+
+    A Reader who calls a write tool gets the code and the plain sentence
+    (:func:`~meho_backplane.mcp.registry.tool_role_refusal`). For
+    ``call_operation`` the answer depends on the operation, so it is looked
+    up first (:func:`~meho_backplane.operations.reader_call.reader_call_refusal`):
+    a change gets the sentence; a plain read or an operation that cannot be
+    found gets ``forbidden: 'call_operation' requires a higher role``.
+    """
+    if name != "call_operation":
+        return tool_role_refusal(name, defn, operator)
+    from meho_backplane.operations.reader_call import reader_call_refusal
+    from meho_backplane.operations.role_floors import READER_CHANGE_CODE
+
+    sentence = await reader_call_refusal(operator, arguments)
+    if sentence is not None:
+        return f"{READER_CHANGE_CODE}: {sentence}"
+    return plain_role_refusal(name)
 
 
 def _operator_meets_required_role(

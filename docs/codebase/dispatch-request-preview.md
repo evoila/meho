@@ -76,7 +76,12 @@ sees, so it stays off until a before-and-after measurement shows it helps.
     builder's plan as `proposed_effect`. `redacted_body` is `null`: the
     params are never copied. `params_digest` (a keyed digest of every param
     value) keeps `preview_hash` bound to the params.
-  - A credential-class op with no builder of its own stays `unavailable`.
+  - A credential-class op with no builder of its own stays `unavailable`,
+    unless it is destructive. A destructive credential write without a
+    safe preview of its own previews too. It shows the redacted params and
+    a `preview_hash`.
+  - The plan (`proposed_effect`) shows only when the safe preview builds
+    one.
   - Destructive and approval-gated ops give the same answer and the same
     hash as with the switch off.
   - The `preview_operation` tool text says the new rule (full and short
@@ -163,6 +168,8 @@ preview_dispatch(operator, connector_id, op_id, target, params)
         │       (InvalidOpSchemaError ? → status=error error_code=invalid_op_schema, #3095)
         ├─ params_check_errors → a problem ? → status=error error_code=invalid_params
         │       (the op's own check from register_params_check; validator=params_check)
+        │       (params_errors: when only maxLength failed, the check runs too and
+        │       its problem replaces the length error on the same field)
         ├─ resolve_connector_or_label → label ? → status=error (no_connector /
         │       ambiguous_connector)
         ├─ source_kind != 'ingested' (governed tier) ? → build_composite_preview:
@@ -208,7 +215,27 @@ so a pure builder (e.g. `vault.kv.delete`) populates while a live-read
 blast-radius builder declines rather than dialling out. A declined plan is
 not silent (#4028): the envelope carries `plan_shown=false` and a plain
 `plan_note` that says the plan is built at send time and shown on the
-approval request. The policy gate (dispatch Step 4) runs in **decide-only**
+approval request. Only `k8s.apply` reads its target in a preview, with
+`K8S_APPLY_PREVIEW_DRY_RUN` on (`register_preview_target_read` in
+`_preview.py`; see [connectors-kubernetes.md](connectors-kubernetes.md)).
+Its builder sends a dry run: every request that can change something
+carries `dryRun=All`, and the only other requests are `GET` reads of the
+cluster's API list (`/version`, `/api`, `/apis` and the group paths). With
+the switch off, no preview contacts its target. The builder gets the
+target's connector only for a caller with the role Operator or higher whom
+the policy gate does not refuse. The build has
+`TARGET_READ_TIMEOUT_SECONDS` (10 seconds); after that the envelope carries
+`plan_shown=false` and the time-out note. Such a preview writes one audit
+row of the class read (`operations/_preview_audit.py`): `event_class`
+`operation_execution`, `method` `PREVIEW`, `path` the op id,
+`payload.op_class` `read`, with the caller, the tenant, the target and the
+number of documents. It writes this row also on a time-out or a failed
+login, and in both audit modes; with the wrapper rows retired the wrapper
+then adds no row, and with them kept it adds its request row as before.
+When the builder says that it could not check every part
+(`preview.not_checked`), `plan_shown` is false next to the
+`proposed_effect`, and the console and `meho operation preview` show the
+plan with the `plan_note`. The policy gate (dispatch Step 4) runs in **decide-only**
 mode (#4923): it returns the verdict and writes nothing — no audit row, no
 approval request, and no standing-grant use. A service principal whose
 standing grant would clear the call sees `auto-execute`, but the grant is
@@ -228,7 +255,9 @@ connector lists for the operation (`governed_subops_for`, the list behind
 `GET /api/v1/operations/governed-subops`), in `_preview_steps.py`. It
 skips plain `GET` / `HEAD` reads and runs the same decide-only gate on
 each other step, with the step gate's facts (`dangerous`, no
-`requires_approval`). A denied step makes the verdict `deny`; a step that
+`requires_approval`). A `GET` / `HEAD` step whose declared class writes
+or makes a credential is checked too (`writes_a_credential`), because
+the step gate makes it wait (`apply_step_policy`). A denied step makes the verdict `deny`; a step that
 would wait makes it `needs-approval`, and the reason names those steps.
 A step that is itself a multi-step operation with its own list is
 checked the same way, at every level, and each operation only once, so
@@ -247,7 +276,7 @@ surfaces stay `OPERATOR`-gated at the route / tool layer.
 |---|---|---|
 | `ok` | request (or synthetic preview) resolved | `method`, `resolved_path`, `query` (object/null), `redacted_body` (object/null), `source_kind`, `preview_hash` (#3197 — SHA-256 over the resolved-request projection; the caller presents it on a `destructive`-tier `call_operation` and the dispatcher recomputes + matches it before parking the approval), and — on a governed-tier synthetic preview whose builder populated — `proposed_effect` (#3312, the reused park-time effect block; unhashed, so it never perturbs the `preview_hash` binding). Every synthetic preview also carries `plan_shown` (#4028): `true` with `proposed_effect`, or `false` with a plain `plan_note` when the builder needs the target and declined (both unhashed). Plus the four governance fields below |
 | `error` | structured failure | `error` (`"<code>: …"`), `extras.error_code` (`unknown_op` / `unknown_connector` / `target_required` / `unqualified_target_version` / `target_connector_mismatch` / `invalid_params` / `invalid_op_schema` / `no_connector` / `ambiguous_connector` / `refused_before_approval` / `dispatch_error`) + per-code detail (`invalid_op_schema` carries `extras.missing_ref`, #3095; `unknown_op` carries `extras.connectors_with_op`, #4031). Every code except `unknown_op` / `unknown_connector` / `target_required` / `target_connector_mismatch` / `unqualified_target_version` also carries the four governance fields below |
-| `unavailable` | not an HTTP-ingested op **and** not previewable in a governed tier (destructive, or non-credential-class requires_approval — a credential-class op like `vault.kv.put` stays here so its secret params never surface) | `source_kind`, `extras.error_code=preview_unavailable`, `extras.reason=not_ingested`, plus the four governance fields below |
+| `unavailable` | not an HTTP-ingested op **and** not previewable in a governed tier (destructive, or non-credential-class requires_approval — a credential-class op like `vault.kv.put` stays here so its secret params never surface). With `PREVIEW_TYPED_WRITES` on, a destructive credential write previews with the redacted params and a `preview_hash`, and the plan shows only when the safe preview builds one | `source_kind`, `extras.error_code=preview_unavailable`, `extras.reason=not_ingested`, plus the four governance fields below |
 
 An ingested operation whose path names licences, with any HTTP method,
 answers `error` with `extras.error_code=license_read_off` and no
@@ -351,6 +380,23 @@ policy unless its *value* matches a named pattern; a `{"upstream_auth":
 "Bearer eyJ…"}` value is. See `docs/codebase/redaction.md` for the
 named-pattern catalogue and policy resolution.
 
+**Credential write.** The preview of a call that `classify_op` names
+`credential_write` shows each secret input as the fixed mark
+`***REDACTED***`, in `redacted_body` and in `query`. It uses the same name
+rule and the same mark as the echo of a waiting call
+(`_scrub_secret_param_keys`, then the engine above). Each value under a
+name that the shared secret-name rule marks is the fixed mark. This also
+covers a text setting whose name holds a secret word, and the whole value
+of an object or a list under such a name. The method, the path and every
+other input stay as they are. `preview_hash` also covers a keyed
+digest (made with the server key) of the literal query and body. The digest
+is not in the answer. A changed hidden value gives a new hash, and the hash
+check refuses the old one. The dispatcher and the approval resume check
+compare with the `preview_hash` of a preview they build again. A preview
+sends no request, so the trace has no span of it. It writes no audit row
+and no broadcast event, and its log line holds no input value. A hosted
+agent run stores the answer it got, so it stores the mark too.
+
 **Synthetic preview.** The `redacted_body` of a governed-tier typed /
 composite op is the safe view `safe_params_view` builds
 (`_composite_preview.py`), the same view the generic plan (`params_echo`)
@@ -369,6 +415,17 @@ shows, plus one schema rule:
    `api_key`, ...) is masked (`_scrub_secret_param_keys`, the broadcast
    name check).
 3. The connector-boundary value-shape engine runs on the result.
+4. A parameter with a registered **card echo** (`register_card_param_echo`
+   in `_preview.py`) is shown by its echo, in place of the value of
+   steps 1-3. The `manifest` of `k8s.apply` is a list with one entry per
+   document, and each entry holds only the document's identity:
+   `{"kind": ..., "metadata": {"namespace": ..., "name": ...}}`
+   (`_k8s_apply_manifest_identities`). The identity is read from the top
+   of each parsed document, so the rest of the document is not walked; a
+   field that is not a text is left out. The identity texts pass the
+   shared hiding of the approval card, so a name that looks like a secret
+   is the marker. When the echo cannot be built, the value is
+   `***REDACTED***`.
 
 The `preview_hash` still binds every value: the envelope carries
 `params_digest`, the keyed params hash of the approval queue
@@ -406,7 +463,8 @@ hash by building the preview again, so they stay in step.
   `count_known_ops`.
 - `operations._validate` — `validate_params`, `params_check_errors` (the
   op's own params check, registered with `register_params_check`; the
-  dispatcher runs the same check before its policy gate), `policy_gate`
+  dispatcher runs the same check before its policy gate), `params_errors`
+  (puts the two together), `policy_gate`
   (decide-only).
 - `operations._handler_resolve` — `get_or_create_connector_instance`.
 - `connectors.resolve_connector_or_label` — the same yes/no/ambiguous

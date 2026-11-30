@@ -236,11 +236,17 @@
             "type": "string"
           },
           "delivery": {
-            "enum": [
-              "complete",
-              "partial",
-              "unavailable",
-              null
+            "anyOf": [
+              {
+                "enum": [
+                  "complete",
+                  "partial",
+                  "unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ],
             "type": [
               "string",
@@ -611,6 +617,17 @@
               "null"
             ]
           },
+          "group": {
+            "maxLength": 256,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "include_raw": {
+            "default": false,
+            "type": "boolean"
+          },
           "limit": {
             "default": 100,
             "maximum": 500,
@@ -646,6 +663,45 @@
                   "minimum": 0,
                   "type": "integer"
                 },
+                "operations": {
+                  "items": {
+                    "properties": {
+                      "op_id": {
+                        "type": "string"
+                      },
+                      "requires_approval": {
+                        "type": "boolean"
+                      },
+                      "safety_level": {
+                        "enum": [
+                          "safe",
+                          "caution",
+                          "dangerous",
+                          "destructive"
+                        ],
+                        "type": "string"
+                      },
+                      "summary": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "op_id",
+                      "summary",
+                      "safety_level",
+                      "requires_approval"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "operations_more": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
                 "partial": {
                   "type": "boolean"
                 },
@@ -670,6 +726,32 @@
               "string",
               "null"
             ]
+          },
+          "note": {
+            "type": "string"
+          },
+          "raw_operations": {
+            "properties": {
+              "hidden_groups": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "included": {
+                "type": "boolean"
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "included",
+              "hidden_groups",
+              "note"
+            ],
+            "type": "object"
           }
         },
         "required": [
@@ -1434,6 +1516,7 @@
               "credential_read",
               "credential_write",
               "credential_mint",
+              "credential_use",
               "audit_query",
               "approval",
               "other"
@@ -1535,8 +1618,7 @@
           "scope_field": {
             "enum": [
               "namespace",
-              "target_name",
-              null
+              "target_name"
             ],
             "type": [
               "string",
@@ -1589,6 +1671,7 @@
                   "credential_read",
                   "credential_write",
                   "credential_mint",
+                  "credential_use",
                   "audit_query",
                   "approval",
                   "checks",
@@ -1660,6 +1743,7 @@
                   "credential_read",
                   "credential_write",
                   "credential_mint",
+                  "credential_use",
                   "audit_query",
                   "approval",
                   "checks",
@@ -1864,8 +1948,7 @@
               "safe",
               "caution",
               "dangerous",
-              "destructive",
-              null
+              "destructive"
             ],
             "type": [
               "string",
@@ -1927,8 +2010,7 @@
             "enum": [
               "tenant",
               "builtin",
-              "legacy",
-              null
+              "legacy"
             ],
             "type": [
               "string",
@@ -1967,8 +2049,7 @@
               "session_login",
               "session_login_basic",
               "session_login_token",
-              "static_header",
-              null
+              "static_header"
             ],
             "type": [
               "string",
@@ -2125,8 +2206,7 @@
             "enum": [
               "tenant",
               "builtin",
-              "legacy",
-              null
+              "legacy"
             ],
             "type": [
               "string",
@@ -2386,8 +2466,7 @@
             "enum": [
               "in_progress",
               "completed",
-              "abandoned",
-              null
+              "abandoned"
             ],
             "type": [
               "string",
@@ -2428,8 +2507,7 @@
             "enum": [
               "draft",
               "published",
-              "deprecated",
-              null
+              "deprecated"
             ],
             "type": [
               "string",
@@ -3030,12 +3108,14 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "x-meho-caller-address": true
           },
           "host": {
             "maxLength": 512,
             "minLength": 1,
-            "type": "string"
+            "type": "string",
+            "x-meho-caller-address": true
           },
           "name": {
             "maxLength": 200,
@@ -3217,6 +3297,10 @@
           "extras": {
             "type": "object"
           },
+          "extras_changes": {
+            "minProperties": 1,
+            "type": "object"
+          },
           "flight_recorder_capture": {
             "type": [
               "boolean",
@@ -3321,6 +3405,18 @@
         "oneOf": [
           {
             "properties": {
+              "extras_keys_removed": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "extras_keys_set": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "host": {
                 "type": "string"
               },
@@ -4208,8 +4304,7 @@
               "approval_decision",
               "security_event",
               "config_change",
-              "legacy_request",
-              null
+              "legacy_request"
             ],
             "maxLength": 32,
             "type": [
@@ -4230,11 +4325,11 @@
               "credential_read",
               "credential_write",
               "credential_mint",
+              "credential_use",
               "audit_query",
               "approval",
               "checks",
-              "other",
-              null
+              "other"
             ],
             "maxLength": 64,
             "type": [
@@ -4273,8 +4368,7 @@
           "shape": {
             "enum": [
               "flat",
-              "tree",
-              null
+              "tree"
             ],
             "type": [
               "string",
@@ -4463,7 +4557,6 @@
           },
           "relation_class": {
             "enum": [
-              null,
               "containment",
               "placement",
               "dependency",
@@ -4483,7 +4576,6 @@
           },
           "source": {
             "enum": [
-              null,
               "auto",
               "curated"
             ],
@@ -5159,8 +5251,7 @@
             "enum": [
               "all",
               "tenant",
-              "shared",
-              null
+              "shared"
             ],
             "type": [
               "string",
@@ -5177,8 +5268,7 @@
               "confirmed",
               "disputed",
               "replaced",
-              "retired",
-              null
+              "retired"
             ],
             "type": [
               "string",
@@ -5266,8 +5356,7 @@
               "user-tenant",
               "user-target",
               "tenant",
-              "target",
-              null
+              "target"
             ],
             "type": [
               "string",
@@ -5280,8 +5369,7 @@
               "confirmed",
               "disputed",
               "replaced",
-              "retired",
-              null
+              "retired"
             ],
             "type": [
               "string",
@@ -5466,6 +5554,10 @@
               "null"
             ]
           },
+          "include_raw": {
+            "default": false,
+            "type": "boolean"
+          },
           "include_scores": {
             "default": false,
             "type": "boolean"
@@ -5549,6 +5641,12 @@
                     "op_id": {
                       "type": "string"
                     },
+                    "required_params": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "requires_approval": {
                       "type": "boolean"
                     },
@@ -5566,6 +5664,9 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "target_required": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -5598,6 +5699,29 @@
               },
               "query_duration_ms": {
                 "type": "number"
+              },
+              "raw_operations": {
+                "properties": {
+                  "hidden_matches": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "included": {
+                    "type": "boolean"
+                  },
+                  "note": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "included",
+                  "hidden_matches",
+                  "note"
+                ],
+                "type": "object"
               }
             },
             "required": [

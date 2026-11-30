@@ -51,6 +51,12 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         tags=("read-only", "backup", "history", "mssql"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read a database's recent backup history (when was the "
@@ -91,10 +97,19 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         tags=("write", "backup", "mssql"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        # WITH INIT writes over an older backup at the same path; that backup is lost.
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Back up a database to a disk device the SQL Server service "
-                "account can write. Recoverable; safety_level=caution. " + TDS_TRANSPORT_NOTE
+                "account can write. It overwrites an older backup at the same "
+                "path: that older backup is gone. "
+                "Recoverable; safety_level=caution. " + TDS_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "database": "Required. The database to back up.",
@@ -133,6 +148,15 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         tags=("write", "restore", "mssql"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        # The strictest case of 'replace': the existing database is overwritten.
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+        hard_to_undo="overwrites",
+        changes_rights=True,
         llm_instructions={
             "when_to_use": (
                 "Restore a database from a backup device — OVERWRITES data. "

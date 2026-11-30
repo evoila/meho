@@ -44,6 +44,7 @@ import (
 	"github.com/evoila/meho/cli/internal/cmd/operation"
 	"github.com/evoila/meho/cli/internal/cmd/pfsense"
 	"github.com/evoila/meho/cli/internal/cmd/policy"
+	"github.com/evoila/meho/cli/internal/cmd/principal"
 	"github.com/evoila/meho/cli/internal/cmd/retrieval"
 	"github.com/evoila/meho/cli/internal/cmd/runbook"
 	runnerprincipal "github.com/evoila/meho/cli/internal/cmd/runner-principal"
@@ -113,7 +114,14 @@ func newRootCmdFor(args []string) *cobra.Command {
 		// SilenceErrors = true on itself to take over both the JSON
 		// and human error rendering paths.
 		SilenceErrors: false,
+		// `meho --version` prints the same CLI line as `meho version`,
+		// without contacting a backplane.
+		Version: cliVersionLine(),
 	}
+	root.SetVersionTemplate("{{.Version}}\n")
+	// Defined here, with no short form: cobra's own default flag would
+	// take -v, which belongs to --verbose.
+	root.Flags().Bool("version", false, "print the CLI version line and exit")
 
 	// Global flags. Bound to no destination yet — later tasks read
 	// them via cmd.Flags().GetString / GetBool inside their RunE
@@ -313,6 +321,10 @@ func newRootCmdFor(args []string) *cobra.Command {
 	// built-in `runner-principal` parent.
 	root.AddCommand(runnerprincipal.NewRootCmd())
 
+	// The admin block list (`meho principal block / unblock / blocked`).
+	// Wraps /api/v1/principals/blocked. tenant_admin, people only.
+	root.AddCommand(principal.NewRootCmd())
+
 	// #3533 — standing service-principal grant management. The generated
 	// client owns the REST schema; this command tree adds the operator UX.
 	root.AddCommand(serviceprincipal.NewRootCmd())
@@ -359,7 +371,7 @@ func newRootCmdFor(args []string) *cobra.Command {
 
 	// The policy file (policy: v1): validate / diff / import / export /
 	// history on /api/v1/policy. tenant_admin or platform_admin; an import
-	// waits until a second admin approves it.
+	// waits until an admin approves it in the web console.
 	root.AddCommand(policy.NewRootCmd())
 
 	// G3.1-T7 (#511) -- vmware-rest-9.0 operator alias verbs for
@@ -627,7 +639,7 @@ func newRootCmdFor(args []string) *cobra.Command {
 	// MEHO deployer onramp. The first verb (`admin keycloak
 	// bootstrap-clients`) idempotently creates the public CLI
 	// device-code + MCP browser-flow clients, their 6 protocol
-	// mappers + 4 default client scopes, the five MEHO role groups, and
+	// mappers + 4 default client scopes, the three MEHO role groups, and
 	// an admin user against a Keycloak realm — encoding the 5-step
 	// recipe documented in deploy/values-examples/README.md.
 	// Confidential-client provisioning is explicitly refused; this
@@ -652,8 +664,10 @@ func newRootCmdFor(args []string) *cobra.Command {
 	// discovery fetch entirely.
 	//
 	// `meho doctor` is left out: it must make exactly the network calls
-	// it reports, and none at all with --no-network.
-	if !invokesDoctor(root, args) {
+	// it reports, and none at all with --no-network. `meho --version` is
+	// left out too: it prints only the CLI line, so an unreachable
+	// backplane must not delay it.
+	if !invokesDoctor(root, args) && !invokesRootVersionFlag(root, args) {
 		registerDynamicSubcommands(root)
 	}
 
@@ -746,6 +760,28 @@ func sendsNoBackplaneRequest(cmd *cobra.Command) bool {
 func invokesDoctor(root *cobra.Command, args []string) bool {
 	c, _, err := root.Find(args)
 	return err == nil && c != nil && c.Parent() == root && c.Name() == "doctor"
+}
+
+// invokesRootVersionFlag reports whether args make cobra print the
+// root version line: the root command, its --version flag true after
+// cobra's own flag parsing (so `--version=0` is false), and no --help
+// (cobra prints help first). `meho version` is a subcommand and is not
+// matched.
+func invokesRootVersionFlag(root *cobra.Command, args []string) bool {
+	c, rest, err := root.Find(args)
+	if err != nil || c != root {
+		return false
+	}
+	// Cobra adds --help only when it runs; add it now so that `--help`
+	// and `-h` parse. Execute parses the same args again later; the
+	// root flags are plain strings and bools, so it sets the same values.
+	root.InitDefaultHelpFlag()
+	if err := root.ParseFlags(rest); err != nil {
+		return false
+	}
+	help, _ := root.Flags().GetBool("help")
+	version, _ := root.Flags().GetBool("version")
+	return version && !help
 }
 
 // registerDynamicSubcommands runs the discovery fetch and grafts

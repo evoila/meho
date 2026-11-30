@@ -128,6 +128,11 @@ from meho_backplane.connectors.keycloak._paths import (
     _USERS_PATH,
     fill_path,
 )
+from meho_backplane.connectors.keycloak.managed_realm_check import read_managed_realm
+from meho_backplane.connectors.keycloak.ops_meho_own_login_guard import (
+    refuse_login_realm_write,
+    refuse_own_client_write,
+)
 from meho_backplane.connectors.keycloak.ops_write_merge import read_merge_write
 from meho_backplane.connectors.keycloak.ops_write_realm_smtp import (
     SMTP_PASSWORD_PREFIX,
@@ -137,7 +142,12 @@ from meho_backplane.connectors.keycloak.ops_write_realm_smtp import (
     with_smtp_password,
 )
 from meho_backplane.connectors.keycloak.ops_write_user_identity import read_user_for_write
-from meho_backplane.connectors.keycloak.realm_params import realm_param
+from meho_backplane.connectors.keycloak.realm_params import (
+    REALM_PARAM_OPS,
+    check_answered_realm,
+    new_realm_problem,
+    realm_param,
+)
 from meho_backplane.connectors.keycloak.session import resolve_realm_config
 
 if TYPE_CHECKING:
@@ -305,18 +315,21 @@ async def keycloak_realm_create(
     """Create a realm (``POST /admin/realms``).
 
     Op-id: ``keycloak.realm.create``. ``representation`` is the
-    RealmRepresentation body; its ``realm`` field is the realm name. A
+    RealmRepresentation body. The new realm is the target's managed realm:
+    the body sent to Keycloak always names it. ``realm`` and
+    ``representation.realm`` are each checked on their own, and one that
+    names another realm is refused before anything is sent. A
     409 (realm already exists) is treated as an idempotent success.
     Returns a value-free confirmation: the realm name + created/conflict
     flags.
     """
-    representation = dict(params["representation"])
-    realm_name = (
-        realm_param(params, "representation.realm", "keycloak.realm.create")
-        or realm_param(params, "realm", "keycloak.realm.create")
-        or ""
-    )
-    representation.setdefault("realm", realm_name)
+    for path in REALM_PARAM_OPS["keycloak.realm.create"]:
+        realm_param(params, path, "keycloak.realm.create", target)
+    problem = new_realm_problem(target)
+    if problem is not None:
+        raise ValueError(problem)
+    realm_name = resolve_realm_config(target).managed_realm
+    representation = {**params["representation"], "realm": realm_name}
     result = await self._write_admin(
         target, "POST", _ADMIN_REALMS_PATH, operator=operator, json=representation
     )
@@ -336,13 +349,16 @@ async def keycloak_realm_update(
     """Update a realm's top-level config (``PUT /admin/realms/{realm}``).
 
     Op-id: ``keycloak.realm.update``. Defaults to the target's managed
-    realm; ``realm`` overrides it. ``representation`` is the partial
-    RealmRepresentation. The handler reads the realm, puts the given fields
-    on top, and PUTs the full realm back, so fields the caller did not send
-    stay as they are (#3941, see :mod:`.ops_write_merge`). Returns a
+    realm. ``realm`` must be the managed realm; another realm is refused.
+    ``representation`` is the partial RealmRepresentation. The handler reads
+    the realm, puts the given fields on top, and PUTs the full realm back, so
+    fields the caller did not send stay as they are (#3941, see :mod:`.ops_write_merge`). Returns a
     value-free confirmation plus the read-back check. Both realm names must
     be plain names (:mod:`.realm_params`) and are percent-encoded as one
-    path segment.
+    path segment. A read that answers with another realm than the managed
+    realm is refused before anything is sent (:func:`.check_answered_realm`).
+    A 403 on that read is refused before anything is sent too, with the
+    fixed explanation of :func:`.read_managed_realm`.
 
     The realm's SMTP password comes only from ``smtp_password_secret_ref``
     (see :mod:`.ops_write_realm_smtp`): it is read here and set as
@@ -352,8 +368,17 @@ async def keycloak_realm_update(
     if has_inline_smtp_password(params):
         raise ValueError(f"keycloak.realm.update: {inline_smtp_password_reason()}")
     realms = resolve_realm_config(target)
-    realm_name = realm_param(params, "realm", "keycloak.realm.update") or realms.managed_realm
+    realm_name = (
+        realm_param(params, "realm", "keycloak.realm.update", target) or realms.managed_realm
+    )
+    new_name = (
+        realm_param(params, "representation.realm", "keycloak.realm.update", target) or realm_name
+    )
     representation = dict(params["representation"])
+    path = fill_path(_ADMIN_REALM_PATH, {"realm": realm_name})
+    current = await read_managed_realm(self, target, operator, path)
+    refuse_login_realm_write(realm_name, current, representation)
+    check_answered_realm("keycloak.realm.update", current, target)
     if params.get(SMTP_PASSWORD_REF_PARAM):
         password = await _read_password_from_vault(
             operator, target, params, prefix=SMTP_PASSWORD_PREFIX
@@ -361,14 +386,14 @@ async def keycloak_realm_update(
         representation["smtpServer"] = with_smtp_password(
             representation.get("smtpServer"), password
         )
-    new_name = realm_param(params, "representation.realm", "keycloak.realm.update") or realm_name
     check = await read_merge_write(
         self,
         operator,
         target,
-        path=fill_path(_ADMIN_REALM_PATH, {"realm": realm_name}),
+        path=path,
         requested=representation,
         read_back_path=fill_path(_ADMIN_REALM_PATH, {"realm": new_name}),
+        before=current,
     )
     return {"realm": realm_name, "updated": True, **check}
 
@@ -451,15 +476,21 @@ async def keycloak_client_update(
                 f"keycloak.client.update: no client with clientId={client_id!r} in realm "
                 f"{realms.managed_realm!r}"
             )
-    check = await read_merge_write(
+    path = fill_path(_CLIENT_PATH, {"realm": realms.managed_realm, "client-uuid": uuid})
+    requested = dict(params["representation"])
+    current = await self._get_admin_json(target, path, operator=operator)
+    await refuse_own_client_write(
         self,
         operator,
         target,
-        path=fill_path(
-            _CLIENT_PATH,
-            {"realm": realms.managed_realm, "client-uuid": uuid},
-        ),
-        requested=dict(params["representation"]),
+        "keycloak.client.update",
+        realms.managed_realm,
+        current,
+        named=client_id,
+        requested=requested,
+    )
+    check = await read_merge_write(
+        self, operator, target, path=path, requested=requested, before=current
     )
     return {"id": uuid, "client_id": client_id, "updated": True, **check}
 
@@ -529,6 +560,16 @@ async def keycloak_protocol_mapper_create(
             )
     representation = dict(params["representation"])
     mapper_name = _opt_str(representation.get("name"))
+    client_path = fill_path(_CLIENT_PATH, {"realm": realms.managed_realm, "client-uuid": uuid})
+    await refuse_own_client_write(
+        self,
+        operator,
+        target,
+        "keycloak.protocol_mapper.create",
+        realms.managed_realm,
+        await self._get_admin_json(target, client_path, operator=operator),
+        named=client_id,
+    )
     result = await self._write_admin(
         target,
         "POST",

@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""The level in force of one operation in one tenant.
+
+:func:`level_in_force` is pure: it reads only what it gets. No database, no
+setting. No decision of MEHO calls it in this version.
+
+The order:
+
+1. The code level of the row. For an operation imported from an API file
+   (``source_kind == "ingested"``) it is the level of the rule table on the
+   stored facts (:func:`~meho_backplane.operations.attribute_rules.lowest_level`);
+   the stored level, which comes from the HTTP verb, is never read. An
+   empty ``changes_rights`` of such a row counts as not declared.
+2. Each raise of the install and of the tenant. A raise never lowers. An
+   override that turns approval off changes nothing.
+3. For a multi-step operation, the level in force of each declared step.
+4. The highest level wins. A level that is not one of the four counts as
+   ``destructive``, and so does a declared step with no stored row.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Protocol
+
+from meho_backplane.operations.attribute_rules import LEVELS, facts_of, lowest_level
+from meho_backplane.operations.ingest.schemas import SafetyLevel
+
+if TYPE_CHECKING:
+    from uuid import UUID
+
+    from meho_backplane.db.models import EndpointDescriptor
+
+__all__ = ["LevelInForce", "Override", "Step", "level_in_force"]
+
+
+class Override(Protocol):
+    """What the level reads of a stored override: its scope and its level."""
+
+    @property
+    def tenant_id(self) -> UUID | None: ...
+
+    @property
+    def safety_level(self) -> str | None: ...
+
+
+@dataclass(frozen=True)
+class Step:
+    """One declared step of a multi-step operation.
+
+    Its row, its overrides, and its own declared steps, in the same form as
+    the *steps* argument of :func:`level_in_force`.
+    """
+
+    row: EndpointDescriptor
+    overrides: Sequence[Override] = ()
+    steps: Mapping[str, Step | None] | None = None
+
+
+@dataclass(frozen=True)
+class LevelInForce:
+    """The level in force, and the short ids of the rules that set it."""
+
+    level: SafetyLevel
+    reasons: tuple[str, ...]
+
+
+def _known(level: str | None) -> SafetyLevel | None:
+    return level if level in LEVELS else None
+
+
+def _code_level(row: EndpointDescriptor) -> tuple[SafetyLevel, str]:
+    if row.source_kind == "ingested":
+        facts = replace(facts_of(row), changes_rights=row.changes_rights)
+        return lowest_level(facts).level, "imported_by_table"
+    level = _known(row.safety_level)
+    if level is None:
+        return "destructive", "unknown_is_destructive"
+    return level, "code_level"
+
+
+def level_in_force(
+    row: EndpointDescriptor,
+    *,
+    overrides: Sequence[Override] = (),
+    steps: Mapping[str, Step | None] | None = None,
+) -> LevelInForce:
+    """The level in force of *row*, with its overrides and its declared steps.
+
+    *overrides* are the stored overrides that reach the row (``tenant_id``
+    ``None`` is the install's). *steps* maps each declared step's op id to
+    its row in the tenant, or to ``None`` when the tenant has no row for it.
+    """
+    level, reason = _code_level(row)
+    reasons = [reason]
+    for override in overrides:
+        raised = override.safety_level
+        if raised is None:
+            continue
+        known = _known(raised)
+        if known is None:
+            raised_to: SafetyLevel = "destructive"
+            name = "unknown_is_destructive"
+        else:
+            raised_to = known
+            name = "raised_by_install" if override.tenant_id is None else "raised_by_tenant"
+        if LEVELS.index(raised_to) > LEVELS.index(level):
+            level, reasons = raised_to, [*reasons, name]
+    for op_id, step in sorted((steps or {}).items()):
+        step_level = (
+            "destructive"
+            if step is None
+            else level_in_force(step.row, overrides=step.overrides, steps=step.steps).level
+        )
+        if LEVELS.index(step_level) > LEVELS.index(level):
+            level = step_level
+            reasons.append(f"highest_step:{op_id}")
+            if step is None:
+                reasons.append("unknown_is_destructive")
+    return LevelInForce(level, tuple(reasons))

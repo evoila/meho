@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from meho_backplane.connectors.gcloud.connector import GcloudConnector
 
 __all__ = [
+    "LOCATION_PATTERN",
     "MEMBER_PATTERN",
     "POOL_ID_PATTERN",
     "ROLE_PATTERN",
@@ -54,9 +55,13 @@ __all__ = [
 #: A pool ID: 4 to 32 characters of a-z, 0-9 and '-'; Google keeps 'gcp-' for itself.
 POOL_ID_PATTERN: Final[str] = r"^(?!gcp-)[a-z0-9-]{4,32}$"
 
+#: A zone or region name as Google writes it, for example europe-west3-a or europe-west3.
+#: The "(?!\n)$" end means the same in Python and in a JSON schema reader: the text ends there.
+LOCATION_PATTERN: Final[str] = r"^[a-z][a-z0-9-]{0,62}(?!\n)$"
+
 #: A service account e-mail or its numeric unique ID.
 SERVICE_ACCOUNT_PATTERN: Final[str] = (
-    r"^([a-z0-9][a-z0-9._-]{0,99}@[a-z0-9][a-z0-9.-]{0,99}\.gserviceaccount\.com|[0-9]{1,32})$"
+    r"^([a-z0-9][a-z0-9._-]{0,99}@[a-z0-9][a-z0-9.-]{0,99}\.gserviceaccount\.com|[0-9]{1,32})(?!\n)$"
 )
 
 #: A predefined role (roles/...) or a custom role of a project or organization.
@@ -170,18 +175,12 @@ async def _send_json_abs(
 ) -> dict[str, Any]:
     """Send *method* (DELETE, PATCH) to an absolute GCP API URL.
 
-    On a 401 the token is refreshed once and the request sent again.
+    On a 401 the token is refreshed once and the request sent again
+    (:meth:`GcloudConnector._send_change_abs`).
     """
-    token = await connector._ensure_token(target, operator)
-    client = await connector._http_client(target)
-    resp = await client.request(
-        method, abs_url, json=json_body, headers={"Authorization": f"Bearer {token}"}
+    resp = await connector._send_change_abs(
+        target, method, abs_url, operator=operator, json_body=json_body
     )
-    if resp.status_code == 401:
-        token = await connector.refresh_token(target)
-        resp = await client.request(
-            method, abs_url, json=json_body, headers={"Authorization": f"Bearer {token}"}
-        )
     resp.raise_for_status()
     return resp.json() if resp.content else {}
 

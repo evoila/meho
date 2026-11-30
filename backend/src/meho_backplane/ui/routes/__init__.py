@@ -114,12 +114,15 @@ from meho_backplane.ui.routes.keycloak import build_keycloak_router
 from meho_backplane.ui.routes.memory import build_memory_router
 from meho_backplane.ui.routes.operations import build_operations_router
 from meho_backplane.ui.routes.pairing import build_pairing_router
+from meho_backplane.ui.routes.policy import build_policy_router
+from meho_backplane.ui.routes.principal_blocks import build_principal_blocks_router
 from meho_backplane.ui.routes.retrieval import build_retrieval_router
 from meho_backplane.ui.routes.run_notices import build_run_notices_router
 from meho_backplane.ui.routes.runbooks import build_runbooks_router
 from meho_backplane.ui.routes.runners import build_runners_router
 from meho_backplane.ui.routes.scheduler import build_scheduler_router
 from meho_backplane.ui.routes.sensors import build_sensors_router
+from meho_backplane.ui.routes.settings import build_settings_router
 from meho_backplane.ui.routes.stubs import build_stubs_router
 from meho_backplane.ui.routes.tenant import build_tenant_router
 from meho_backplane.ui.routes.topology import build_router as build_topology_router
@@ -155,6 +158,7 @@ __all__ = [
     "build_runs_router",
     "build_scheduler_router",
     "build_sensors_router",
+    "build_settings_router",
     "build_stubs_router",
     "build_tenant_router",
     "build_topology_router",
@@ -228,6 +232,8 @@ def build_router() -> APIRouter:
     # ``{grant_id}`` detail route for the same reason (G10.8-T5 #1832).
     router.include_router(build_agent_grants_router())
     router.include_router(build_grants_router())
+    # Admin block list: ``/ui/blocked-people`` + its block / unblock forms.
+    router.include_router(build_principal_blocks_router())
     # Agent-runs read surface (G10.8-T3 #1830) before the agents-definition
     # router: ``/ui/agents/runs`` + ``/ui/agents/runs/{handle}`` are literal-
     # prefixed under ``/ui/agents`` and MUST win the first-match-wins lookup
@@ -338,8 +344,9 @@ def build_router() -> APIRouter:
     # ``{slug}`` route, so no shadowing concern against the stubs aggregate,
     # but registered before it for consistency with the other surfaces.
     router.include_router(build_account_router())
-    # First-start checks page: ``/ui/first-start``, the same list as the public
-    # ``GET /first-start`` endpoint. Literal path, registered before the stubs.
+    # First-start checks page: ``/ui/first-start``, the same list as the
+    # signed-in ``GET /api/v1/first-start`` endpoint. Literal path, registered
+    # before the stubs.
     router.include_router(build_first_start_router())
     # Vault / secrets console KV browser (G10.18-T1 #1956): ``/ui/vault`` +
     # ``/ui/vault/list`` + ``/ui/vault/read`` + ``/ui/vault/versions``. The
@@ -367,5 +374,10 @@ def build_router() -> APIRouter:
     # lookup is unambiguous. Registered alongside its sibling vault routers
     # and before the stubs aggregate.
     router.include_router(build_vault_status_router())
+    # The settings file page: upload, preview, apply (``/ui/settings``).
+    router.include_router(build_settings_router())
+    # The policy page (``/ui/policy``), read only; with CUSTOM_POLICY off the route
+    # does not match, as an address that does not exist.
+    router.include_router(build_policy_router())
     router.include_router(build_stubs_router())
     return router

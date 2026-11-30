@@ -62,6 +62,7 @@ from meho_backplane.operations.run_approvals import (
 )
 from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
 from meho_backplane.settings import get_settings
+from tests._people_behind_helpers import give_service_a_known_person
 
 _TENANT_A = uuid.UUID("00000000-0000-0000-0000-00000000412a")
 _TENANT_B = uuid.UUID("00000000-0000-0000-0000-00000000412b")
@@ -121,6 +122,13 @@ async def _descriptors(_settings_env: None) -> None:
     await _seed_descriptor(_OTHER_OP)
     await _seed_descriptor(_DANGEROUS_OP, safety_level="dangerous")
     await _seed_descriptor("targets.register", product="meho", version="", impl_id="")
+
+
+@pytest.fixture(autouse=True)
+async def _known_person_behind(_settings_env: None) -> None:
+    """The service login has a known person behind it, who approves nothing here."""
+    for tenant_id in (_TENANT_A, _TENANT_B):
+        await give_service_a_known_person(tenant_id, _PRINCIPAL)
 
 
 @pytest.fixture
@@ -266,6 +274,24 @@ async def test_listed_call_runs_and_audit_row_names_the_approval(run_ref: str) -
     assert row.work_ref == run_ref
     bound = structlog.contextvars.get_contextvars()
     assert bound["audit_run_approval_id"] == str(approval_id)
+
+
+@pytest.mark.asyncio
+async def test_with_custom_policy_on_the_approval_row_names_the_kind_of_caller(
+    run_ref: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CUSTOM_POLICY", "true")
+    get_settings.cache_clear()
+    target = await _target("vc-a")
+    approval_id = await _approved(
+        RunApprovalEntry(connector_id=_CONNECTOR, op_id=_WRITE_OP, target_id=target.id)
+    )
+
+    verdict, _ = await _verdict(target)
+
+    assert verdict is PermissionVerdict.AUTO_EXECUTE
+    (row,) = await _use_rows(approval_id)
+    assert row.caller_kind == "service_agent"
 
 
 @pytest.mark.asyncio
@@ -612,11 +638,11 @@ def snapshot_op() -> Iterator[str]:
 async def test_safe_root_command_waits_even_when_it_is_on_the_list(
     run_ref: str, snapshot_op: str
 ) -> None:
-    # The snapshot save is "safe" and needs no approval flag, so only the
-    # mark makes it wait for a service login.
+    # A "safe" marked operation with no approval flag: only the mark makes
+    # it wait for a service login.
     descriptor = _snapshot_descriptor()
-    assert descriptor.safety_level == "safe"
-    assert descriptor.requires_approval is False
+    descriptor.safety_level = "safe"
+    descriptor.requires_approval = False
     approval_id = uuid.uuid4()
     now = datetime.now(UTC)
     async with get_sessionmaker()() as s:
@@ -677,6 +703,27 @@ async def test_standing_grant_still_covers_a_safe_root_command(snapshot_op: str)
 
     assert verdict is PermissionVerdict.AUTO_EXECUTE
     assert reason == f"auto-granted by standing grant {grant_id}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", [PrincipalKind.AGENT, PrincipalKind.USER], ids=["agent", "person"])
+async def test_snapshot_save_waits_for_an_agent_login_and_a_person_token(
+    kind: PrincipalKind,
+) -> None:
+    """``rke2.etcd-snapshot.save`` writes all cluster data as root: each call waits."""
+    descriptor = _snapshot_descriptor()
+    assert descriptor.safety_level == "caution"
+    assert descriptor.requires_approval is True
+
+    verdict, reason = await policy_gate(
+        operator=_operator(sub=f"caller-{kind.value}", kind=kind),
+        descriptor=descriptor,
+        target=None,
+        connector_id=_RKE2_CONNECTOR,
+        decide_only=True,
+    )
+
+    assert verdict is PermissionVerdict.NEEDS_APPROVAL, reason
 
 
 # ---------------------------------------------------------------------------
@@ -960,40 +1007,24 @@ async def _request_rights_change_list(monkeypatch: pytest.MonkeyPatch) -> uuid.U
         _approver(role=TenantRole.READ_ONLY, approver=True),
         _approver(role=TenantRole.OPERATOR),
         _approver(role=TenantRole.OPERATOR, sa=True),
+        _approver(role=TenantRole.TENANT_ADMIN),
+        _operator(sub=_PRINCIPAL, kind=PrincipalKind.USER, role=TenantRole.TENANT_ADMIN),
     ],
-    ids=["approver-flag", "operator", "sa-operator"],
+    ids=["approver-flag", "operator", "sa-operator", "another-admin", "the-requester-admin"],
 )
 @pytest.mark.asyncio
-async def test_a_list_with_a_rights_change_needs_an_admin(
+async def test_nobody_approves_a_list_with_a_rights_change(
     person: Operator, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A run approval list never covers a change of rights: a person approves each call."""
     approval_id = await _request_rights_change_list(monkeypatch)
 
-    with pytest.raises(RunApprovalGroupError, match="rights_change_required: entries\\[0\\]"):
+    with pytest.raises(
+        RunApprovalGroupError, match="rights_change_required: entries\\[0\\]"
+    ) as exc:
         await RunApprovalService().approve(person, approval_id)
+    assert "A run approval list never covers it" in str(exc.value)
     assert (await RunApprovalService().get(_TENANT_A, approval_id)).status == "pending"
-
-
-@pytest.mark.asyncio
-async def test_the_requester_of_a_rights_change_list_cannot_approve_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    approval_id = await _request_rights_change_list(monkeypatch)
-    person = _operator(sub=_PRINCIPAL, kind=PrincipalKind.USER, role=TenantRole.TENANT_ADMIN)
-
-    with pytest.raises(RunApprovalGroupError, match="Another admin must approve it"):
-        await RunApprovalService().approve(person, approval_id)
-    assert (await RunApprovalService().get(_TENANT_A, approval_id)).status == "pending"
-
-
-@pytest.mark.asyncio
-async def test_another_admin_approves_a_list_with_a_rights_change(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    approval_id = await _request_rights_change_list(monkeypatch)
-    admin = _approver(role=TenantRole.TENANT_ADMIN)
-
-    assert (await RunApprovalService().approve(admin, approval_id)).status == "approved"
 
 
 @pytest.mark.asyncio

@@ -18,9 +18,13 @@ behind a single dispatch — one level below the audit row — see the
 
     - A running backplane and a connected client
       ([Connect clients](../clients/index.md)).
-    - Querying needs the **operator** role — and returns your whole
-      tenant's rows, not just your own. Replaying **another** operator's
-      or agent's session end to end needs **tenant_admin**.
+    - Querying needs the **operator** role. A person gets the rows of
+      the whole tenant, not just their own. Replaying **another**
+      operator's or agent's session end to end needs **tenant_admin**.
+    - An agent or service login (an add-on, any client-credentials
+      login) reads only the rows of its own calls, whatever role it has:
+      in lists, filters, counts, single rows and session trees. A row or
+      session of another login answers like one that does not exist.
     - Audit is **GA** — the 1.0 stability promise applies (see the
       [feature-maturity index](../reference/maturity.md#ga-features)).
 
@@ -37,12 +41,14 @@ Each `AuditEntry` carries the forensic fields you filter and pivot on:
 | `op_id` / `op_class` | the operation and its sensitivity class |
 | `result_status` | `ok` / `error` / `denied`; `pending` when the run stopped to wait for approval (the row stays `pending` after the decision); or `withdrawn` when the sender took its approval request back (the operation never ran) |
 | `policy_decision` | the gate verdict: `auto-execute`, `needs-approval`, or `deny` |
+| `policy_rule` | the rule behind the verdict, as `<source>:<rule id>`, for example `floor:destructive_waits`. With `CUSTOM_POLICY` on, it names the rule that decided. When the policy evaluator gave another answer, it is `gate:<verdict>` (`run`, `wait` or `deny`), and `payload.policy_rule_shadow` holds the evaluator's rule. With `CUSTOM_POLICY` off, it is filled only while `POLICY_ENGINE_SHADOW` is on, and then ends with `(shadow)`: the evaluator matched the rule, but it did not decide. All rule ids: [`docs/codebase/policy-evaluator.md`](https://github.com/evoila/meho/blob/main/docs/codebase/policy-evaluator.md#the-rule-ids-on-the-audit-row) |
 | `agent_session_id` | the originating agent's MCP session id — the key for session tracing |
 | `parent_audit_id` | the id of the row that caused this one. An approval's decision row and run row point at the approval request row. |
 | `work_ref` | an external change-ticket reference, when one was stamped |
 | `event_class` | what kind of record it is: `operation_execution`, `policy_decision`, `approval_decision`, `security_event`, `config_change` (an operator changed the settings of an operation or group, for example turned it on or off for one tenant; it did not run), or `legacy_request` (every row from before this field existed) |
 | `sandbox_mode` | `true` when MEHO ran in sandbox mode when it wrote the row, else `false` |
 | `actor_sub` / `actor_name` | the agent that acted for the person in `principal_sub`, in an agent run the person started (`agent:<name>`, and the name alone); empty when nobody acted for another login |
+| `caller_kind` | the kind of caller, written only while `CUSTOM_POLICY` is on: `person` (the web console), `personal_agent` (a person's token: the command line, REST or MCP), `service_agent` (an agent or service login, and every hosted or scheduled agent run), `runner`, or `system` (MEHO's own work). A `personal_agent` row also has `payload.caller`: the login client (`azp`) and the `tool` name that an MCP client reports about itself (empty outside MCP). The row of a call that runs after an approval names the kind of who runs it, the same login as `principal_sub`. The answer has no `caller_kind` field for a row without a kind (an older row, or the switch was off) |
 | `method` / `path` / `status_code` / `duration_ms` / `payload` | the request particulars. A refused call keeps why under `payload.error`: a `reason_code` (for example `agent_grant_denied` or `role_insufficient`) and a short `reason` text |
 
 ## The filter surface
@@ -64,7 +70,7 @@ substrate.
 (part of the user id or of the name; case does not matter), `op_id`
 (glob, e.g. `vault.*`), `op_class` (`read` / `write` /
 `credential_read` / `credential_write` / `credential_mint` /
-`audit_query` / `approval` / `checks` / `other`), `result_status`,
+`credential_use` / `audit_query` / `approval` / `checks` / `other`), `result_status`,
 `since` / `until` (ISO-8601 **or** shorthand: `30m`, `24h`, `7d`, `2w`),
 `audit_id`, `parent_audit_id`, `agent_session_id`, `work_ref`, `limit` (default 100, max
 1000), and `cursor`. Calling it with **no** filters returns the most
@@ -139,7 +145,9 @@ meho audit query --session-id <agent_session_id> --since 24h
 ```
 
 …or reconstruct the whole session as a parent/child tree. Over MCP an
-operator replays **their own** session:
+operator replays **their own** session: the tree holds only the audit
+rows of your own calls. The `Mcp-Session-Id` header does not change
+which rows you get.
 
 ```json
 // query_audit {"shape": "tree", "agent_session_id": "<your own session id>"}
@@ -174,7 +182,7 @@ themselves broadcast the credential's path.
 |---|---|---|
 | `broadcast_event_id` is `null` on every row | Working as designed — the field is always `null`. The broadcast feed carries only agent notes, which do not link to audit rows. | Filter the audit log by `target`, `principal`, `op_id` and time instead. |
 | `parent_audit_id` returns fewer rows than the full tree | The filter returns direct children only, not grandchildren. | Run it again with a child's `id`, or use `meho audit replay` for a whole session. |
-| `shape="tree"` rejected with `-32602` naming your session | The tree path is **self-session only** for operators — the `agent_session_id` must equal your own MCP session id. | To replay another session, use the tenant_admin `meho audit replay <session-id>`. |
+| `shape="tree"` returns an empty `root` | The tree path is **self-session only** — it holds only the rows of your own calls, and this session has none, so it answers like a session that does not exist. | To replay another session, a person with tenant_admin uses `meho audit replay <session-id>`. |
 | A replay is refused with `session_too_large` | The session exceeds the 10,000-row replay cap. | Narrow with `--since` / `--until` and page the flat `meho audit query --session-id …` shape. |
 | `meho audit query --since Tuesday` errors | `since` / `until` want ISO-8601 or the duration shorthand, not prose. | Use `--since 3d` or `--since 2026-07-28T00:00:00Z`. |
 | An empty result when you expected rows | The tenant boundary is on your JWT — a target/session in another tenant returns zero rows, not another tenant's data. | Confirm you are authenticated to the right tenant. |

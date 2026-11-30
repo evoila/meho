@@ -608,7 +608,9 @@ spec:
           # (Issue #2393). First boot runs the full typed-op catalog
           # registration plus the fastembed model preload before the app binds
           # :8000. On an empty database every operation also gets its
-          # embedding: about 5 min at the 1-CPU limit (#4102), and since #5019
+          # embedding: at the 1-CPU limit about 1 min for the plain image and
+          # about 5 min with the VMware connector packages (an estimate from
+          # v0.43.0, which had about as many operations; #4102). Since #5019
           # a stopped start keeps none of it. Without this probe the kubelet
           # starts liveness-checking mid-registration and CrashLoopBackOffs a
           # slow-but-healthy pod. The default budget is
@@ -759,7 +761,7 @@ data:
   # in the Deployment template.
   KEYCLOAK_ISSUER_URL: "https://keycloak.example.test/realms/meho"
   KEYCLOAK_AUDIENCE: "meho-backplane"
-  # G0.9.1-T9 (#789, RDC Signal #16). Public OAuth client_id surfaced
+  # Public OAuth client_id surfaced
   # to `meho login` via `GET /api/v1/auth-config` as `cli_client_id`.
   # Unconditionally emitted so the env-var contract stays stable
   # across deploys; when the operator hasn't wired the value the
@@ -840,8 +842,7 @@ data:
   # under it via `extraVolumes`, or repoint `config.kbIngestRoot` to
   # wherever the content lives.
   KB_INGEST_ROOT: "/opt/meho/kb-ingest"
-  # Issue #730 (Signal #3, RDC dogfood 2026-05-20). Restricts the
-  # connecting peers uvicorn trusts as upstream proxies when parsing
+  # Restricts the connecting peers uvicorn trusts as upstream proxies when parsing
   # `X-Forwarded-Proto` / `X-Forwarded-For`. uvicorn reads
   # `FORWARDED_ALLOW_IPS` natively — equivalent to the
   # `--forwarded-allow-ips` CLI flag (omitted from the Dockerfile CMD
@@ -933,6 +934,10 @@ data:
   # texts for the biggest tools on the MCP tool list.
   TEAM_KNOWLEDGE_RECALL: "false"
   KB_SIMILAR_CHECK: "false"
+  KB_SEARCH_WORD_HINT: "false"
+  KB_WIKI_FILTERED_SEARCH: "false"
+  KB_WIKI_INTERLEAVE: "false"
+  FILE_REF_PARAMS: "false"
   MCP_SHORT_TOOL_TEXTS: "false"
   # Tool profiles with a connector list. Off by default.
   MCP_PROFILE_CONNECTOR_LISTS: "false"
@@ -950,6 +955,9 @@ data:
   # routing section, and the policy file's bindings give login groups a
   # group kind and categories. Off by default.
   POLICY_APPROVER_ROUTING: "false"
+  # The one switch of the custom policy model. With it on, the three
+  # switches above count as on. Off by default.
+  CUSTOM_POLICY: "false"
   # The shared knowledge scope and the weekly knowledge upkeep. Rendered
   # always; the defaults match the backplane's own defaults (nothing
   # shared, upkeep off, once a week when on).

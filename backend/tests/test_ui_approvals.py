@@ -44,9 +44,12 @@ is mocked (its behaviour is covered by the service + REST suites).
 from __future__ import annotations
 
 import asyncio
+import html
+import re
 import time
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -57,6 +60,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -68,10 +72,12 @@ from meho_backplane.db.models import (
     Target,
     Tenant,
 )
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations._errors import (
     result_already_resumed,
     result_target_gone_since_approval,
 )
+from meho_backplane.operations.approval_context import ReviewerContext, resolve_reviewer_context
 from meho_backplane.operations.approval_queue import claim_resume, persist_resume_result
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import (
@@ -95,6 +101,7 @@ from meho_backplane.ui.csrf import (
 )
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
+from meho_backplane.ui.routes.approvals import routes as approvals_routes
 from meho_backplane.ui.routes.work_ref_form import WORK_REF_REFUSED_HEADER
 from meho_backplane.ui.templating import reset_templating_for_testing
 from tests.conftest import DEFAULT_AUDIENCE, DEFAULT_ISSUER
@@ -171,6 +178,7 @@ def _build_app() -> FastAPI:
     stubs), ``UISessionMiddleware`` outermost + ``CSRFMiddleware`` next.
     """
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(
@@ -219,7 +227,11 @@ def _seed_request(
 ) -> uuid.UUID:
     """Insert one ``approval_request`` row; return its id."""
     rid = request_id or uuid.uuid4()
-    effect = proposed_effect or {"op_id": op_id, "connector_id": connector_id}
+    effect = proposed_effect or {
+        "op_id": op_id,
+        "connector_id": connector_id,
+        "safety_level": "caution",
+    }
     # A live pending request carries a future deadline. The decision-time
     # deadline gate (F12 / #274) refuses an overdue row on the approve path,
     # so a decision-flow test must seed a non-expired deadline; ``None`` (the
@@ -519,7 +531,7 @@ def test_detail_modal_renders_request_fields() -> None:
         tenant_id=_TENANT_A,
         op_id="vsphere.vm.create",
         connector_id="vsphere-1.x",
-        proposed_effect={"op_id": "vsphere.vm.create", "host": "esx-3"},
+        proposed_effect={"op_id": "vsphere.vm.create", "host": "esx-3", "safety_level": "caution"},
     )
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     operator = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB)
@@ -542,6 +554,73 @@ def test_detail_modal_renders_request_fields() -> None:
     assert "X-CSRF-Token" in body
     # CSRF cookie re-set on the modal render so the pair lines up.
     assert CSRF_COOKIE_NAME in response.cookies
+
+
+@pytest.mark.parametrize("with_summary", [True, False], ids=["summary", "no-summary"])
+def test_detail_modal_shows_the_realm_in_the_opening_summary(with_summary: bool) -> None:
+    """The realm of a Keycloak target stands in the first block, before the detail rows (#6418)."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    rid = _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="keycloak.realm.update",
+        connector_id="keycloak-admin-26.x",
+        proposed_effect={
+            "op_id": "keycloak.realm.update",
+            "safety_level": "dangerous",
+            "target_realm": "example-realm",
+        },
+    )
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    operator = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB)
+
+    async def _context(session: AsyncSession, row: ApprovalRequest) -> ReviewerContext:
+        found = await resolve_reviewer_context(session, row)
+        return replace(found, summary="Update a realm." if with_summary else None)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        with (
+            patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator),
+            patch(f"{approvals_routes.__name__}.resolve_reviewer_context", _context),
+        ):
+            response = client.get(f"/ui/approvals/{rid}")
+
+    assert response.status_code == 200, response.text
+    body = response.text
+    assert body.count('data-testid="approval-target-realm"') == 1
+    box = body.index('aria-label="What this request does"')
+    realm = body.index('data-testid="approval-target-realm"')
+    assert box < realm < body.index(">Operation</dt>") < body.index(">Proposed effect</p>")
+    assert "example-realm" in body[realm : body.index(">Operation</dt>")]
+    assert ("Update a realm." in body[box:realm]) is with_summary
+
+
+def test_detail_modal_shows_the_realm_of_a_write_that_takes_no_realm_value() -> None:
+    """``keycloak.user.create`` has no ``realm`` value; its card still shows the managed realm."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    rid = _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="keycloak.user.create",
+        connector_id="keycloak-admin-26.x",
+        proposed_effect={
+            "op_id": "keycloak.user.create",
+            "safety_level": "dangerous",
+            "target_realm": "example-realm",
+        },
+    )
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    operator = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        with patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator):
+            response = client.get(f"/ui/approvals/{rid}")
+
+    assert response.status_code == 200, response.text
+    body = response.text
+    assert body.count('data-testid="approval-target-realm"') == 1
+    realm = body.index('data-testid="approval-target-realm"')
+    assert "example-realm" in body[realm : body.index(">Operation</dt>")]
 
 
 def _seed_target_sync(
@@ -702,11 +781,27 @@ def test_detail_modal_approve_enabled_for_other_operator() -> None:
     assert "disabled" not in approve_button
 
 
+#: Words an own-change refusal never holds: it names who may approve and
+#: where to ask, and no setting or other way to approve the change.
+_OWN_CHANGE_REFUSAL_FORBIDDEN_WORDS = (
+    "APPROVAL_ALLOW_SELF_APPROVAL",
+    "agent-requester",
+    "break-glass",
+    "re-park",
+)
+
+
+def _assert_names_only_who_may_approve(text: str) -> None:
+    """Assert *text* holds none of :data:`_OWN_CHANGE_REFUSAL_FORBIDDEN_WORDS`."""
+    for word in _OWN_CHANGE_REFUSAL_FORBIDDEN_WORDS:
+        assert word.lower() not in text.lower(), word
+
+
 def test_detail_modal_self_approval_disables_approve_but_not_deny() -> None:
     """When the reviewer IS the requester, Approve is disabled (Deny stays enabled).
 
-    The disabled button's aria-label names the ``APPROVAL_ALLOW_SELF_APPROVAL``
-    break-glass flag (#1401).
+    The disabled button's aria-label says who may approve and where to ask.
+    The page names no setting and no other way to approve the change.
     """
     _seed_tenant(_TENANT_A, "tenant-a")
     # Requester == reviewer.
@@ -724,13 +819,11 @@ def test_detail_modal_self_approval_disables_approve_but_not_deny() -> None:
     approve_button = body.split('data-action="approve"')[1].split("</button>")[0]
     deny_button = body.split('data-action="reject"')[1].split("</button>")[0]
     assert "disabled" in approve_button
-    assert "APPROVAL_ALLOW_SELF_APPROVAL" in approve_button
+    assert "Ask another person in MEHO-Operators" in approve_button
+    assert "Approvals page" in approve_button
     assert "disabled" not in deny_button
-    # #2669: the disabled button carries actionable single-operator guidance,
-    # not just a greyed-out control -- both patterns named + a docs deep link
-    # so a solo operator reaches an informed choice without reading source.
-    assert "agent-requester" in body
-    assert "guides/approvals-and-break-glass" in body
+    assert "You requested this" in body
+    _assert_names_only_who_may_approve(body)
 
 
 def test_detail_modal_unknown_id_is_404() -> None:
@@ -1142,10 +1235,9 @@ def test_forced_self_approve_is_rejected_server_side() -> None:
     """A forged self-approve (bypassing the disabled button) 403s; the row stays pending.
 
     The disabled Approve button is UX only; the BFF re-checks the
-    requester != approver invariant (#1401) via ``approve_request``. Rather
-    than a bare 403, the re-render carries the actionable single-operator
-    guidance -- both patterns named + a docs deep link (#2669) -- so the
-    solo operator reaches an informed choice in place.
+    requester != approver invariant via ``approve_request``. The
+    re-render says who may approve and where to ask, and names no setting
+    and no other way to approve the change.
     """
     _seed_tenant(_TENANT_A, "tenant-a")
     # Requester == reviewer, break-glass OFF (default).
@@ -1170,12 +1262,9 @@ def test_forced_self_approve_is_rejected_server_side() -> None:
     assert response.status_code == 200, response.text
     body = response.text
     assert "cannot approve your own request" in body.lower()
-    # #2669: the rejected self-approval renders the guidance, not the bare
-    # error -- both single-operator patterns + the docs link, and the
-    # break-glass flag named as the emergency lever.
-    assert "agent-requester" in body
-    assert "APPROVAL_ALLOW_SELF_APPROVAL" in body
-    assert "guides/approvals-and-break-glass" in body
+    assert "Ask another person in MEHO-Operators" in body
+    assert "Approvals page" in body
+    _assert_names_only_who_may_approve(body)
     # The row is NOT approved, and nothing was re-dispatched.
     assert _request_status(rid) == ApprovalRequestStatus.PENDING.value
     resume_mock.assert_not_awaited()
@@ -2252,6 +2341,116 @@ def test_detail_modal_expired_row_shows_expiry_timestamp() -> None:
     assert f'hx-post="/ui/approvals/{rid}/reject"' not in body
 
 
+@pytest.mark.parametrize("reviewed_by", [_REVIEWER_SUB, None])
+def test_expired_request_names_its_reviewer_as_the_approver(reviewed_by: str | None) -> None:
+    """An expired request names its reviewer as the approver, not as the one who ended it.
+
+    An approved request that nobody started in time ends as ``expired`` and
+    keeps ``reviewed_by``. The detail page and the list row say "approved
+    by" that person. An expired request without a reviewer names nobody.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    rid = _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="expired.op",
+        status_value=ApprovalRequestStatus.EXPIRED.value,
+        reviewed_by=reviewed_by,
+        decided_at=datetime(2026, 6, 17, 8, 30, tzinfo=UTC),
+        expires_at=datetime(2026, 6, 17, 8, 30, tzinfo=UTC),
+    )
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    operator = _operator(tenant_id=_TENANT_A, sub="op-99")
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        with patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator):
+            modal = client.get(f"/ui/approvals/{rid}")
+            row = client.get(f"/ui/approvals/{rid}/row", headers=_HX_HEADERS)
+
+    assert modal.status_code == 200, modal.text
+    assert row.status_code == 200, row.text
+    banner = re.search(r'<h4 class="font-semibold">(.*?)</h4>', modal.text, re.S)
+    assert banner is not None
+    banner_text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", banner.group(1))).split())
+    row_text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", row.text)).split())
+    if reviewed_by is None:
+        assert banner_text == "Expired"
+        assert " by " not in banner_text
+        assert "approved by" not in row_text
+    else:
+        assert banner_text == f"Expired \u00b7 approved by {reviewed_by}"
+        assert "Expired by" not in banner_text
+        assert f"approved by {reviewed_by}" in row_text
+        assert f"\u00b7 by {reviewed_by}" not in row_text
+
+
+def _shown_text(markup: str) -> str:
+    """Return the text as a browser shows it: tags go, white space folds to one space."""
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", "", markup)).split())
+
+
+@pytest.mark.parametrize(
+    ("status_value", "reviewed_by", "banner_phrase", "row_phrase"),
+    [
+        (
+            ApprovalRequestStatus.APPROVED.value,
+            _REVIEWER_SUB,
+            f"Approved by {_REVIEWER_SUB}",
+            f"\u00b7 by {_REVIEWER_SUB}",
+        ),
+        (
+            ApprovalRequestStatus.REJECTED.value,
+            _REVIEWER_SUB,
+            f"Rejected by {_REVIEWER_SUB}",
+            f"\u00b7 by {_REVIEWER_SUB}",
+        ),
+        (
+            ApprovalRequestStatus.EXPIRED.value,
+            _REVIEWER_SUB,
+            f"Expired \u00b7 approved by {_REVIEWER_SUB}",
+            f"\u00b7 approved by {_REVIEWER_SUB}",
+        ),
+        (ApprovalRequestStatus.EXPIRED.value, None, "Expired", None),
+    ],
+)
+def test_closed_request_words_keep_their_spaces(
+    status_value: str,
+    reviewed_by: str | None,
+    banner_phrase: str,
+    row_phrase: str | None,
+) -> None:
+    """The banner and the list row of a closed request read as full phrases in a browser."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    rid = _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="closed.op",
+        status_value=status_value,
+        reviewed_by=reviewed_by,
+        decided_at=datetime(2026, 6, 17, 8, 30, tzinfo=UTC),
+        expires_at=datetime(2026, 6, 17, 8, 30, tzinfo=UTC),
+    )
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    operator = _operator(tenant_id=_TENANT_A, sub="op-99")
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        with patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator):
+            modal = client.get(f"/ui/approvals/{rid}")
+            row = client.get(f"/ui/approvals/{rid}/row", headers=_HX_HEADERS)
+
+    assert modal.status_code == 200, modal.text
+    assert row.status_code == 200, row.text
+    banner = re.search(r'<h4 class="font-semibold">(.*?)</h4>', modal.text, re.S)
+    assert banner is not None
+    assert _shown_text(banner.group(1)) == banner_phrase
+    row_text = _shown_text(row.text)
+    if row_phrase is None:
+        assert "approved by" not in row_text
+        assert "· by" not in row_text
+    else:
+        assert row_phrase in row_text
+
+
 def _seed_withdrawn(op_id: str = "withdrawn.op") -> uuid.UUID:
     return _seed_request(
         tenant_id=_TENANT_A,
@@ -2564,6 +2763,218 @@ def test_modal_names_a_classification_conflict() -> None:
     assert "tenant:classifications[0]" in conflict
 
 
+def test_modal_says_in_one_line_why_a_credential_call_waits() -> None:
+    from meho_backplane.operations.service_grants import CREDENTIAL_CARD_LINE
+
+    body = _render_modal(
+        {
+            "op_id": "k8s.exec",
+            "connector_id": "kubernetes-1.x",
+            "safety_level": "dangerous",
+            "credential_wait": CREDENTIAL_CARD_LINE,
+        }
+    )
+    line = body.split('data-testid="approval-credential-wait">')[1].split("</p>")[0]
+    assert line == CREDENTIAL_CARD_LINE
+    plain = _render_modal_of(
+        _seed_request(
+            tenant_id=_TENANT_A,
+            proposed_effect={
+                "op_id": "k8s.delete",
+                "connector_id": "kubernetes-1.x",
+                "safety_level": "dangerous",
+            },
+        )
+    )
+    assert 'data-testid="approval-credential-wait"' not in plain
+
+
+def test_modal_says_in_one_line_why_a_call_that_deletes_waits() -> None:
+    from meho_backplane.connectors.argocd.op_classes import SYNC_PRUNE_LINE
+
+    body = _render_modal(
+        {
+            "op_id": "argocd.app.sync",
+            "connector_id": "argocd-api-3.x",
+            "safety_level": "dangerous",
+            "delete_wait": SYNC_PRUNE_LINE,
+        }
+    )
+    line = body.split('data-testid="approval-delete-wait">')[1].split("</p>")[0]
+    assert line == SYNC_PRUNE_LINE
+    plain = _render_modal_of(
+        _seed_request(
+            tenant_id=_TENANT_A,
+            proposed_effect={
+                "op_id": "argocd.app.sync",
+                "connector_id": "argocd-api-3.x",
+                "safety_level": "dangerous",
+            },
+        )
+    )
+    assert 'data-testid="approval-delete-wait"' not in plain
+
+
+def test_modal_names_what_each_container_runs_after_a_failed_dry_run() -> None:
+    """The card lists the commands next to the warning that the preview failed."""
+    body = _render_modal(
+        {
+            "op_id": "k8s.apply",
+            "connector_id": "kubernetes-1.x",
+            "safety_level": "dangerous",
+            "op_class": "kubernetes_write",
+            "preview_unavailable": True,
+            "preview_error": "dry run refused",
+            "run_commands": [
+                {
+                    "object": "Pod/apps/a",
+                    "container": "web",
+                    "image": "registry.example.test/web:1",
+                    "command": ["sh", "-c", "serve"],
+                    "args": ["--token", "***REDACTED***"],
+                    "exec_commands": {"livenessProbe": ["check", "--alive"]},
+                },
+                {"omitted_containers": 2, "echo_omitted": "2 more container(s) not shown"},
+            ],
+        }
+    )
+    assert "Blast radius unknown" in body
+    block = body.split('data-testid="approval-run-commands"')[1].split("</ul>")[0]
+    assert "Pod/apps/a" in block
+    assert "registry.example.test/web:1" in block
+    assert "serve" in block
+    assert "livenessProbe" in block
+    assert "--alive" in block
+    assert "REDACTED" in block
+    assert "2 more container(s) not shown" in block
+
+    plain = _render_modal_of(
+        _seed_request(
+            tenant_id=_TENANT_A,
+            proposed_effect={
+                "op_id": "k8s.delete",
+                "connector_id": "kubernetes-1.x",
+                "safety_level": "dangerous",
+            },
+        )
+    )
+    assert 'data-testid="approval-run-commands"' not in plain
+
+
+def test_modal_summarises_each_object_of_an_apply() -> None:
+    """The card says for each object: new or exists, other writers, risky fields."""
+    summary = [
+        {
+            "api_group": "apps",
+            "kind": "Deployment",
+            "namespace": "prod",
+            "name": "web",
+            "state": "exists",
+            "built_in": True,
+            "cluster_wide": False,
+            "other_writers": [{"manager": "helm", "operation": "Update"}],
+            "risky_fields": [
+                "uses Secret web-creds",
+                "runs as service account web-runner",
+                "a container asks for full access to its host",
+            ],
+        },
+        {
+            "api_group": "core",
+            "kind": "ConfigMap",
+            "namespace": "prod",
+            "name": "settings",
+            "state": "not_read",
+            "state_note": (
+                "The live object was not read: the login that asked has a role below Operator."
+            ),
+            "built_in": True,
+            "cluster_wide": False,
+            "other_writers": None,
+            "risky_fields": [],
+        },
+        {
+            "api_group": "example.test",
+            "kind": "Widget",
+            "namespace": None,
+            "name": "w1",
+            "state": "new",
+            "built_in": False,
+            "cluster_wide": True,
+            "other_writers": [],
+            "risky_fields": [],
+        },
+    ]
+    body = _render_modal(
+        {
+            "op_id": "k8s.apply",
+            "connector_id": "kubernetes-1.x",
+            "safety_level": "dangerous",
+            "op_class": "kubernetes_write",
+            "preview": {"dry_run": True, "object_summary": summary},
+            "preview_populated": True,
+        }
+    )
+    block = body.split('data-testid="approval-object-summary"')[1].split("</ul>\n        </div>")[0]
+    assert "apps / Deployment prod/web" in block
+    assert "exists already" in block
+    assert "helm (Update)" in block
+    assert "uses Secret web-creds" in block
+    assert "runs as service account web-runner" in block
+    assert "not a built-in kind" in block
+    assert "cluster-wide" in block
+    assert "a container asks for full access to its host" in block
+    assert "It does not change who must approve." in block
+    assert (
+        "This is what the cluster held when the request was made. The run does not check it again."
+        in block
+    )
+    assert "not read" in block
+    assert "has a role below Operator." in block
+    # The list is shown by its own block, not again as raw JSON in the field table.
+    table = body.split('aria-label="Proposed effect fields"')[1].split("</table>")[0]
+    assert "object_summary" not in table
+
+
+def test_modal_keeps_the_manifest_and_says_the_summary_could_not_be_made() -> None:
+    """A failed dry run of an apply shows the manifest, the stop and the summary sentence."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    rid = _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="k8s.apply",
+        proposed_effect={
+            "op_id": "k8s.apply",
+            "connector_id": "kubernetes-1.x",
+            "safety_level": "dangerous",
+            "op_class": "kubernetes_write",
+            "preview_unavailable": True,
+            "preview_error": "dry run refused",
+            "subject": "Namespace/web, Deployment/web/api",
+            "dry_run_stop": "The dry run stopped at document 2 of 2 (Deployment/web/api).",
+            "manifest": [{"kind": "Namespace"}, {"kind": "Deployment", "spec": {"replicas": 7}}],
+        },
+    )
+    body = _render_modal_of(rid)
+    sends = body.split('data-testid="approval-failed-apply-manifest"')[1].split("</div>")[0]
+    assert "Namespace/web, Deployment/web/api" in sends
+    assert "The dry run stopped at document 2 of 2 (Deployment/web/api)." in sends
+    assert "&#34;replicas&#34;: 7" in sends or '"replicas": 7' in sends
+    block = body.split('data-testid="approval-object-summary"')[1].split("</div>")[0]
+    assert "The summary of the objects could not be made, because the dry run failed." in block
+
+
+def test_modal_of_another_failed_preview_has_no_apply_summary_line() -> None:
+    body = _render_modal(
+        {
+            "op_id": "vsphere.vm.create",
+            "safety_level": "dangerous",
+            "preview_unavailable": True,
+            "preview_error": "builder failed",
+        }
+    )
+    assert 'data-testid="approval-object-summary"' not in body
+
+
 def test_modal_shows_no_classification_without_one() -> None:
     """A request made with the switch off has no classification block."""
     plain = _render_modal(
@@ -2571,6 +2982,37 @@ def test_modal_shows_no_classification_without_one() -> None:
     )
     assert 'data-testid="approval-classification"' not in plain
     assert 'title="Category"' not in plain
+
+
+def test_modal_says_meho_could_not_build_the_preview() -> None:
+    """A request whose preview build failed says so plainly on its card."""
+    body = _render_modal(
+        {
+            "op_id": "argocd.app.sync",
+            "connector_id": "argocd-1.x",
+            "op_class": "config_write",
+            "safety_level": "dangerous",
+            "preview_populated": False,
+            "preview_failed": True,
+        }
+    )
+    assert "MEHO could not build the preview of this change." in body
+    assert "data-preview-failed" in body
+    assert "No preview was populated" not in body
+
+
+def test_modal_with_a_preview_has_no_preview_failed_notice() -> None:
+    """A request with a built preview shows no preview-failed notice."""
+    body = _render_modal(
+        {
+            "op_id": "argocd.app.sync",
+            "connector_id": "argocd-1.x",
+            "safety_level": "caution",
+            "preview": {"would_change": ["app/web"]},
+            "preview_populated": True,
+        }
+    )
+    assert "MEHO could not build the preview" not in body
 
 
 def test_modal_preview_unavailable_renders_blast_radius_unknown() -> None:
@@ -2689,6 +3131,20 @@ def test_modal_pending_shows_consequence_banner_naming_safety_level() -> None:
     assert "re-file" in banner
 
 
+def test_modal_pending_says_a_second_person_is_a_second_login() -> None:
+    """A pending card tells the reader that a second person means a second login."""
+    body, _ = _render_pending_modal(effect={"op_id": "some.op", "connector_id": "generic-1.x"})
+    assert 'data-testid="approval-second-login"' in body
+    assert "A second person means a second login." in body
+
+
+def test_modal_decided_row_has_no_second_login_line() -> None:
+    """A decided card offers no decision, so it does not carry the line."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    body = _render_modal_of(_seed_withdrawn())
+    assert "approval-second-login" not in body
+
+
 def test_modal_consequence_banner_is_generic_warning_when_safety_absent() -> None:
     """AC1 (absent case): with no ``safety_level`` the banner is generic warning."""
     body, _ = _render_pending_modal(effect={"op_id": "some.op", "connector_id": "generic-1.x"})
@@ -2729,7 +3185,7 @@ def test_modal_decisions_are_two_phase_armers_not_direct_posts() -> None:
 
 def test_modal_confirm_posts_to_existing_routes_no_new_endpoints() -> None:
     """AC3: the armed confirm buttons post to the existing approve/reject routes;
-    the ``/ui/approvals`` route inventory gains no new endpoint."""
+    the ``/ui/approvals`` route inventory gains no new endpoint for the confirm."""
     body, rid = _render_pending_modal()
     assert f'hx-post="/ui/approvals/{rid}/approve"' in body
     assert f'hx-post="/ui/approvals/{rid}/reject"' in body
@@ -2749,6 +3205,8 @@ def test_modal_confirm_posts_to_existing_routes_no_new_endpoints() -> None:
         ("/ui/approvals/list", frozenset({"GET"})),
         ("/ui/approvals", frozenset({"GET"})),
         ("/ui/approvals/{request_id}", frozenset({"GET"})),
+        # The script block's page links of a long ``linux.script.run`` script.
+        ("/ui/approvals/{request_id}/script", frozenset({"GET"})),
         ("/ui/approvals/{request_id}/approve", frozenset({"POST"})),
         ("/ui/approvals/{request_id}/reject", frozenset({"POST"})),
     }
@@ -2761,7 +3219,8 @@ def test_modal_self_approval_blocks_approve_armer_and_confirm_state() -> None:
 
     approve_armer = _opening_tag(body, 'data-action="approve"')
     assert "disabled" in approve_armer
-    assert "APPROVAL_ALLOW_SELF_APPROVAL" in approve_armer
+    assert "Approvals page" in approve_armer
+    _assert_names_only_who_may_approve(body)
     # A blocked Approve never arms: no click-to-arm handler on it, and the
     # approve confirm state is not rendered at all.
     assert "armed = 'approve'" not in body
@@ -3784,3 +4243,89 @@ def test_approve_whose_outcome_is_unknown_shows_an_uncertain_card() -> None:
     assert "Approved, but the run failed" not in body
     assert "did not succeed" not in body
     assert "Request approved" not in body
+
+
+# ---------------------------------------------------------------------------
+# New requests appear without a reload (#6932)
+# ---------------------------------------------------------------------------
+
+
+def _new_notice_baseline(body: str) -> int | None:
+    """The ``data-baseline`` of the list's new-requests line, or None without one."""
+    match = re.search(r"<div hidden data-approvals-new-notice[^>]*>", body)
+    assert match is not None, "the list has no new-requests line"
+    baseline = re.search(r'data-baseline="(\d+)"', match.group(0))
+    return int(baseline.group(1)) if baseline else None
+
+
+def _badge_count_of(body: str) -> int:
+    match = re.search(r'data-pending-count="(\d+)"', body)
+    assert match is not None
+    return int(match.group(1))
+
+
+@pytest.mark.parametrize(
+    ("routing", "tabs"),
+    [(False, ("pending",)), (True, ("pending", "for_you"))],
+    ids=["routing-off", "routing-on"],
+)
+def test_list_baseline_is_the_bell_count_for_the_same_session(
+    monkeypatch: pytest.MonkeyPatch, routing: bool, tabs: tuple[str, ...]
+) -> None:
+    """The Pending and For you lists carry the bell's count as ``data-baseline``.
+
+    With routing on, the bell counts only what this person may approve, so
+    the own request below is left out of both numbers.
+    """
+    monkeypatch.setenv("POLICY_APPROVER_ROUTING", "true" if routing else "false")
+    get_settings.cache_clear()
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_request(tenant_id=_TENANT_A, op_id="pending.one")
+    _seed_request(tenant_id=_TENANT_A, op_id="pending.two")
+    _seed_request(tenant_id=_TENANT_A, op_id="own.request", principal_sub=_REVIEWER_SUB)
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    operator = _operator(tenant_id=_TENANT_A)
+
+    with (
+        respx.mock(assert_all_called=False),
+        patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator),
+    ):
+        client = _authenticated_client(session_id)
+        badge = _badge_count_of(client.get("/ui/approvals/badge", headers=_HX_HEADERS).text)
+        bodies = [
+            client.get(f"/ui/approvals/list?tab={tab}", headers=_HX_HEADERS).text for tab in tabs
+        ]
+        bodies.append(client.get(f"/ui/approvals?tab={tabs[-1]}").text)
+
+    assert badge == (2 if routing else 3)
+    for body in bodies:
+        assert _new_notice_baseline(body) == badge
+        # "Show" fetches the same list a tab does; nothing is polled for it.
+        assert body.count('hx-trigger="meho:approval-bump from:body, meho:approval-decided') == 1
+
+
+def test_other_views_have_no_new_requests_line() -> None:
+    """Decided tabs, and the "Load more" rows get no new-requests line."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_request(tenant_id=_TENANT_A, op_id="pending.op")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        approved = client.get("/ui/approvals/list?tab=approved", headers=_HX_HEADERS)
+        rows = client.get("/ui/approvals/list?tab=pending&partial=rows", headers=_HX_HEADERS)
+
+    assert "data-approvals-new-notice" not in approved.text
+    assert "data-approvals-new-notice" not in rows.text
+
+
+def test_bell_script_shows_the_line_from_the_polled_count_only() -> None:
+    """The script reads the badge swap; it adds no timer, no request and no count."""
+    script = (static_root_dir() / "src" / "app" / "approvals-bell.js").read_text(encoding="utf-8")
+    assert script.count("setInterval(") == 1
+    assert "htmx:afterSwap" in script
+    assert "data-approvals-new-notice" in script
+    # The starting count comes from the server; the script never sets one.
+    assert re.search(r"dataset\.baseline\s*=[^=]", script) is None
+    for request_marker in ("fetch(", "XMLHttpRequest", "htmx.ajax", "hx-get"):
+        assert request_marker not in script.split("// Show the new-requests line", 1)[1]

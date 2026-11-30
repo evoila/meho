@@ -37,6 +37,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
+import jsonschema
 import pytest
 import respx
 
@@ -971,6 +972,80 @@ async def test_gcloud_compute_subnetworks_list_follows_pagination() -> None:
 
     assert call_count == 2
     assert result["total"] == 2
+    await connector.aclose()
+
+
+# ---------------------------------------------------------------------------
+# Zone, region and service account values that go into the Google path
+# ---------------------------------------------------------------------------
+
+_PATH_VALUE_CASES = [
+    ("gcloud_compute_instances_list", "zone", "a/b"),
+    ("gcloud_compute_instances_list", "zone", ".."),
+    ("gcloud_compute_instances_list", "zone", "Europe-west3-a"),
+    ("gcloud_compute_subnetworks_list", "region", "a/b"),
+    ("gcloud_compute_subnetworks_list", "region", ".."),
+    ("gcloud_compute_subnetworks_list", "region", "x" * 64),
+    ("gcloud_iam_service_account_keys_list", "service_account_email", "a/b"),
+    ("gcloud_iam_service_account_keys_list", "service_account_email", "a@b?x="),
+    ("gcloud_iam_service_account_keys_list", "service_account_email", ""),
+    ("gcloud_compute_instances_list", "zone", "europe-west3-a\n"),
+    ("gcloud_compute_subnetworks_list", "region", "europe-west3\n"),
+    (
+        "gcloud_iam_service_account_keys_list",
+        "service_account_email",
+        "svc@my-proj.iam.gserviceaccount.com\n",
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("handler", "key", "value"), _PATH_VALUE_CASES)
+async def test_gcloud_read_handler_refuses_a_value_that_is_not_a_plain_name(
+    handler: str, key: str, value: str
+) -> None:
+    """The handler raises before any request when the value is not a plain name."""
+    connector = _make_connector()
+    _adc_loader, patch_fn, _mc = _make_adc_loader()
+    with (
+        patch("google.auth.impersonated_credentials.Credentials", side_effect=patch_fn),
+        respx.mock(assert_all_called=False) as mock,
+    ):
+        route = mock.route().respond(200, json={})
+        with pytest.raises(ValueError, match=key):
+            await getattr(connector, handler)(_OPERATOR, _TARGET, params={key: value})
+    assert route.call_count == 0
+    await connector.aclose()
+
+
+@pytest.mark.parametrize(("handler", "key", "value"), _PATH_VALUE_CASES)
+def test_gcloud_read_schema_refuses_a_value_that_is_not_a_plain_name(
+    handler: str, key: str, value: str
+) -> None:
+    """The parameter schema of the operation refuses the same values."""
+    op = next(o for o in GCLOUD_OPS if o.handler_attr == handler)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({key: value}, op.parameter_schema)
+
+
+@pytest.mark.asyncio
+async def test_gcloud_iam_service_account_keys_list_calls_the_account_path() -> None:
+    """A normal service account e-mail reaches Google in the keys path."""
+    connector = _make_connector()
+    _adc_loader, patch_fn, _mc = _make_adc_loader()
+    email = "svc@my-project-123.iam.gserviceaccount.com"
+    with (
+        patch("google.auth.impersonated_credentials.Credentials", side_effect=patch_fn),
+        respx.mock() as mock,
+    ):
+        route = mock.get(
+            f"https://iam.googleapis.com/v1/projects/my-project-123/serviceAccounts/{email}/keys"
+        ).respond(200, json={"keys": []})
+        result = await connector.gcloud_iam_service_account_keys_list(
+            _OPERATOR, _TARGET, params={"service_account_email": email}
+        )
+    assert route.call_count == 1
+    assert result["total"] == 0
     await connector.aclose()
 
 

@@ -65,9 +65,10 @@ from pydantic import ValidationError
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import authorize_tenant_scope
+from meho_backplane.input_refusal import refusal_text
 from meho_backplane.mcp.registry import ToolDefinition, ToolSurface, register_mcp_tool
 from meho_backplane.mcp.server import McpInvalidParamsError, McpPermissionDeniedError
-from meho_backplane.mcp.tools._work_ref_argument import validation_error_text, work_ref_argument
+from meho_backplane.mcp.tools._work_ref_argument import work_ref_argument
 from meho_backplane.scheduler.schemas import (
     ScheduledTriggerCreate,
     ScheduledTriggerRead,
@@ -236,7 +237,7 @@ async def _create_handler(
     try:
         payload = ScheduledTriggerCreate.model_validate(arguments)
     except ValidationError as exc:
-        raise McpInvalidParamsError(f"invalid arguments: {validation_error_text(exc)}") from exc
+        raise McpInvalidParamsError(f"invalid arguments: {refusal_text(exc)}") from exc
     # Cross-tenant admin: a payload.tenant_id naming a *different* tenant
     # crosses the tenant boundary, which is a platform-level capability --
     # not something tenant-admin *rank* confers. Reuse the REST route's
@@ -336,7 +337,10 @@ register_mcp_tool(
             "kind=one_off), or event_filter (object for kind=event). A "
             "kind=event trigger fires whenever a MEHO event's payload "
             "contains its event_filter (payload @> event_filter); it is "
-            "dispatched by the event drain, not the clock. For "
+            "dispatched by the event drain, not the clock. "
+            "A webhook (external) event fires only a trigger whose "
+            "event_filter names its event source: "
+            "{source: {slug: '<source-slug>'}} or {source: {id: ...}}. For "
             "kind=cron/one_off, inputs (JSON object) is REQUIRED and must "
             "render a non-empty prompt (a 'prompt' string, or any non-empty "
             "object; inputs: {} is rejected); it is optional for kind=event "
@@ -378,7 +382,11 @@ register_mcp_tool(
                 },
                 "event_filter": {
                     "type": ["object", "null"],
-                    "description": "Event-match filter (required when kind=event).",
+                    "description": (
+                        "Event-match filter (required when kind=event). To "
+                        "start on webhook events it must name the event "
+                        "source: source.slug or source.id."
+                    ),
                 },
                 "timezone": {
                     "type": "string",

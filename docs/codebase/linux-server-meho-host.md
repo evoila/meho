@@ -1,17 +1,17 @@
-# Form-2 host command: `deploy/linux-server/meho-host` (#4737, #4638, #4738, #4746)
+# Form-2 host command: `deploy/linux-server/meho-host` (#4737, #4638, #4738, #4746, #6828)
 
 ## Overview
 
 `meho-host` is the customer's tool for the work on a form-2 machine after
 the install. `install.sh` copies it to `/usr/local/sbin/meho-host` in
-step 2, with the two files of `lib/` it sources in
+step 2, with the three files of `lib/` it sources in
 `/usr/local/lib/meho-host/`, and every later run installs the version of
 its download. The
 customer never needs kubectl: that is ADR 0007 decision 2 (the support rule)
 and the form-2 design, section 5, the `meho-host` table (the internal
 form-2 design note).
 
-This version has nine commands:
+This version has ten commands:
 
 - **`meho-host check [--json]`** prints a red/green list of the built-in
   Kubernetes (RKE2): the node, the pods, the disk and RKE2's certificates.
@@ -28,6 +28,13 @@ This version has nine commands:
   or one address. `none` closes SSH from every address, so only the console
   works. Only the SSH rule changes. Over SSH, the command asks first when
   the new range does not hold the admin's own address.
+- **`meho-host target-networks <list>`** and **`meho-host target-networks none`**
+  (#6828) set the networks of the systems that MEHO manages. MEHO's target
+  guard accepts a target on a private address only inside them. The
+  command checks the list with the rule of `lib/targets.sh`, writes it to
+  `install.json` and `values-place.yaml`, puts it into the ConfigMap
+  `meho-config` and restarts the `meho` Deployment. A wrong entry changes
+  nothing.
 - **`meho-host log-server <host>[:<port>] [--tls <ca.pem>]`** and
   **`meho-host log-server none`** (#5752) work only on the MEHO appliance
   (install form 1). They send the logs of the machine to the customer's log
@@ -50,7 +57,9 @@ This version has nine commands:
   puts the customer's certificate into the console's TLS Secret
   `meho-core-tls`, after it checks the chain, the key, the host name and
   the dates. When a check fails, it changes nothing and prints one
-  `[FAIL]` line. At the end it prints the certificate line of `check`.
+  `[FAIL]` line. It gives the customer's CA to the `meho` pod and restarts
+  it, so the first-start list trusts the CA (#6698). At the end it prints
+  the certificate line of `check`.
 - **`meho-host keyholder on`** and **`meho-host keyholder off`** (#4738)
   switch OpenBao between "a keyholder unseals it after every restart" and
   "it unseals itself". `on` deletes the unseal Secret
@@ -84,16 +93,18 @@ the operating system against the CIS Linux benchmark, is not built yet
 
 | File | What it holds |
 | --- | --- |
-| `meho-host` | One bash script: the output helpers, the checks with the rule for the console certificate (`certificate_state`), the bundle and its scrub, the SSH rule rewrite, the log server (rsyslog's file and its firewall rule), the uninstall, the certificate install, and the keyholder switch and the unseal of OpenBao. It sources `lib/firewall.sh` and `lib/cis.sh` (see [How meho-host finds its lib files](#how-meho-host-finds-its-lib-files)). It carries its own copies of the IPv4 helpers of `lib/net.sh` and of the paths of `lib/common.sh` that it needs. |
+| `meho-host` | One bash script: the output helpers, the checks with the rule for the console certificate (`certificate_state`), the bundle and its scrub, the SSH rule rewrite, the log server (rsyslog's file and its firewall rule), the uninstall, the certificate install, the target networks, and the keyholder switch and the unseal of OpenBao. It sources `lib/firewall.sh`, `lib/cis.sh` and `lib/targets.sh` (see [How meho-host finds its lib files](#how-meho-host-finds-its-lib-files)). It carries its own copies of the IPv4 helpers of `lib/net.sh`, and of the paths and of `take_host_lock` of `lib/common.sh` that it needs. |
 | `lib/firewall.sh` | `firewall_state` (the firewall line) and the firewall paths `MEHO_FIREWALL_FILE`, `MEHO_FIREWALL_UNIT` and the others. |
 | `lib/cis.sh` | `cis_state` (the CIS profile line), and for the uninstall the paths of the CIS host changes and the `etcd` look-ups (`etcd_user_exists`, `etcd_group_exists`, `etcd_account_recorded`). It reads `RKE2_CONFIG_FILE`, which `meho-host` defines as `lib/common.sh` does. |
-| `lib/prepare.sh` | `install_meho_host`: the copy to `/usr/local/sbin`, mode 0755, and of the two lib files to `/usr/local/lib/meho-host`, mode 0644. |
-| `lib/common.sh` | `MEHO_HOST_FILE`, `MEHO_HOST_PATH`, `MEHO_HOST_LIB_DIR`, `MEHO_HOST_LIB_FILES`, and `meho-host` in `DOWNLOAD_FILES`. |
+| `lib/targets.sh` | `parse_target_networks`, the rule of the target networks that `install.sh --target-networks` uses too. It calls `is_ipv4`, `is_ipv4_network`, `cidrs_overlap` and `PREFIX_RE`, which `meho-host` defines as `lib/net.sh` does. |
+| `lib/prepare.sh` | `install_meho_host`: the copy to `/usr/local/sbin`, mode 0755, and of the three lib files to `/usr/local/lib/meho-host`, mode 0644. |
+| `lib/common.sh` | `MEHO_HOST_FILE`, `MEHO_HOST_PATH`, `MEHO_HOST_LIB_DIR`, `MEHO_HOST_LIB_FILES`, and `meho-host` in `DOWNLOAD_FILES`. `MEHO_HOST_LOCK` and `take_host_lock`, which `meho-host` copies. |
 | `packaging/parts.sh`, `packaging/common.sh` | The download ships `meho-host` next to `install.sh`, executable. |
 | `tests/host_harness.py` | A fake installed machine: stub `kubectl`, `rke2`, `journalctl`, `df`, `free`, `ip`, `date`, `nft`, `systemctl`, `getent`, `rsyslogd`, `userdel`, `groupdel` and friends, the files of RKE2's CIS profile, and the real `openssl`. `console_certificate()` makes test certificates with fixed dates, and `certificate_with_key()` also gives the key of the server certificate. `make_appliance()` turns the form-2 machine into the appliance. `environment()` is the environment meho-host runs with, and `run()` takes the answers to the questions (`stdin`) and an SSH session (`ssh_client`). |
 | `tests/test_meho_host.py` | The tests of `check`, `support-bundle`, `admin-network`, `log-server` and `uninstall`, of each check line, of the install by `install.sh`, and of the `etcd` record from the install through an update to `uninstall`. |
-| `tests/fake_cluster.py`, `tests/cluster_harness.py` | A fake `kubectl` that keeps state: the Secrets of namespace `meho` and the one OpenBao pod, with its seal state, its uid and the chart's unseal helper. `ClusterHost` is the fake machine with it. |
+| `tests/fake_cluster.py`, `tests/cluster_harness.py` | A fake `kubectl` that keeps state: the Secrets and ConfigMaps of namespace `meho`, the restarts of `deployment/meho`, and the one OpenBao pod, with its seal state, its uid and the chart's unseal helper. `ClusterHost` is the fake machine with it. |
 | `tests/test_meho_host_certificate.py` | The tests of `certificate`. |
+| `tests/test_meho_host_target_networks.py` | The tests of `target-networks`: the two files, the ConfigMap key and the restart, `none`, a record of an older `install.sh`, and each refusal and failure. |
 | `tests/test_meho_host_second_factor.py` | The tests of `reset-second-factor`: root only (exit code 2 otherwise), the call into the core pod, and the exit codes it passes on. The reset module itself is tested in `backend/tests/test_core_reset_second_factor.py`, with saved Keycloak answers. |
 | `tests/test_meho_host_unseal.py` | The tests of `keyholder on`, `keyholder off` and `unseal`, and of the unseal key, which never appears in a command line, the output or a file. |
 | `tests/fixtures/firewall-admin-network.nft` | The firewall file `install.sh` writes with `--admin-network 10.0.50.0/24`; the `admin-network`, `log-server` and `uninstall` tests start from it. |
@@ -329,6 +340,53 @@ too. Output that is not this JSON gives one red doctor line. See
    Packets of connections that are already open always pass the rules, so
    the SSH session that runs the command stays open.
 
+### `target-networks`
+
+1. Take one value: a comma-separated list, or `none`. No value or more
+   than one is a usage error. Check root. Take the lock of `install.sh`
+   (`take_host_lock`, a copy of the one in `lib/common.sh`), before the
+   record is read: while `install.sh` runs, for example an update that
+   waits for its backup answer, the command stops with a `[FAIL]` line and
+   changes nothing. Otherwise the update would write its old list back.
+2. Read the pod range and the service range from `install.json`
+   (`install_option`). Without them, stop with a `[FAIL]` line: the rule
+   needs them.
+3. Check the list with `parse_target_networks` of `lib/targets.sh`, the
+   rule of `install.sh --target-networks` (see
+   [linux-server-install.md](linux-server-install.md#the-target-networks)):
+   IPv4 ranges that start at their first address and addresses, a port
+   only on an address, no host name, nothing that overlaps the two
+   ranges, `0.0.0.0/8`, `127.0.0.0/8` or `169.254.0.0/16`, and no line
+   break in the list. A wrong entry is a usage error that names it, and
+   nothing changes.
+4. Write the new install record and the new values file next to the old
+   ones with `mktemp`. `record_with_target_networks` changes the line of
+   `target_networks`, or adds it in front of `from_disk` in a record of an
+   older `install.sh`. `values_with_target_networks` replaces the last
+   block, `config` with `targetSsrfAllowlist`, as `render_target_values` of
+   `lib/core.sh` writes it, or removes it for `none`. The block runs from
+   its heading to the next top-level line. A record without the new line
+   afterwards is not in the form `install.sh` writes, and neither is a
+   values file with an indented line before its first heading (an
+   indented top-level mapping), a top-level line other than a comment or
+   a plain heading such as `ingress:` (for example a quoted `"config":`),
+   or a `config` block with any other line than the list (another key, an
+   empty line, a comment, or a value on the heading). Then the new files
+   are removed and the command stops with a `[FAIL]` line. Otherwise both files move into
+   place, mode 0600.
+5. Patch `MEHO_TARGET_SSRF_ALLOWLIST` in the ConfigMap `meho-config` with
+   a JSON merge patch on standard input, so every other key stays. Helm
+   owns the ConfigMap; the next update renders the same list from
+   `install.json`, so the value stays.
+6. Restart the `meho` Deployment with `rollout restart`, as `certificate`
+   does (`restart_meho`): a pod reads its environment from a ConfigMap
+   only when it starts. A failed patch or restart is a `[WARN]` line that
+   says MEHO still uses the old list, or uses the new one only after its
+   next restart, and to run the command again. The exit code stays 0:
+   the files hold the new list, and the next update puts it in force too.
+7. Print the list in force, and that the console is away for about a
+   minute.
+
 ### `log-server`
 
 The design is ADR 0009's Work list (amended 2026-10-21 to 2026-10-23) and
@@ -516,7 +574,26 @@ and `Nothing was changed.` when it fails:
    moved, so nobody reads half a file. The Secret holds the new
    certificate already, so a file that cannot be written gives only a
    `[WARN]` line.
-7. Print the certificate line of `check`, which reads the Secret again
+7. Let MEHO trust the CA (`trust_console_ca`, #6698). The CA goes to the
+   ConfigMap `meho-console-trust`, key `ca.crt`, with `kubectl apply -f -`
+   on standard input: in `binaryData`, base64, so the JSON needs no
+   escaping. `apply` makes the ConfigMap or replaces its data. Then
+   `kubectl rollout restart deployment/meho`. The `meho` pod mounts the
+   ConfigMap (`values-single-node.yaml`: an optional volume, no `subPath`)
+   and reads the CA through `CONSOLE_CA_FILE`, so the `certificate` line
+   of the first-start list turns green ([first-start.md](first-start.md)).
+   - The restart is needed: Kubernetes promises a running pod a changed
+     ConfigMap only "eventually", and nothing for one made after the pod
+     started. The Deployment uses `Recreate`, so the console is away for
+     about a minute, and the `[ok]` line says so.
+   - A failed `apply` or a failed restart gives one `[WARN]` line that
+     asks to run the command again. The Secret holds the new certificate
+     already. kubectl's messages are not shown.
+   - Helm does not own the ConfigMap, so an update keeps it, and the new
+     download's `values-single-node.yaml` keeps the mount. `install.sh`
+     writes no ConfigMap: with the install's own CA the line stays red,
+     as the form-2 chapter says. `uninstall` removes it with RKE2.
+8. Print the certificate line of `check`, which reads the Secret again
    with the same rule. A certificate with 30 days or less left is
    installed, and the line is a `[WARN]`.
 
@@ -695,9 +772,10 @@ timeout is 2 minutes for this call, not RKE2's usual 10 seconds.
 
 ### How meho-host finds its lib files
 
-`meho-host` sources `lib/firewall.sh` and `lib/cis.sh`, the files that
-`install.sh` uses too, so the firewall line and the CIS line have one
-source of truth with the install. Both files only define constants and
+`meho-host` sources `lib/firewall.sh`, `lib/cis.sh` and `lib/targets.sh`,
+the files that `install.sh` uses too, so the firewall line, the CIS line
+and the rule of the target networks have one source of truth with the
+install. The files only define constants, variables and
 functions when they are sourced. `meho-host` looks for them in two places,
 both relative to its own folder (`cd -P` and `pwd -P` of
 `dirname "${BASH_SOURCE[0]}"`):
@@ -709,9 +787,9 @@ both relative to its own folder (`cd -P` and `pwd -P` of
 Step 2 of `install.sh` (`install_meho_host`) copies the files of
 `MEHO_HOST_LIB_FILES` there, so every install and every later run of
 `install.sh` brings the versions of its download. It takes the first
-place that holds both files. When neither does, `meho-host` stops at once
-with a `[FAIL]` line that names both places and the folder to copy the
-files to. Because `lib/firewall.sh` defines the
+place that holds all three files. When neither does, `meho-host` stops at
+once with a `[FAIL]` line that names both places and the folder to copy
+the files to. Because `lib/firewall.sh` defines the
 firewall paths as `readonly`, `meho-host` takes them from there and keeps
 no copy of its own. A function that `meho-host` defines after the
 `source` lines would replace a function of the same name from `lib/`;
@@ -801,8 +879,10 @@ nothing.
 The tests of `certificate`, `keyholder` and `unseal` use `ClusterHost`
 (`tests/cluster_harness.py`). Its `kubectl` is `tests/fake_cluster.py`,
 which keeps state in one JSON file: the Secrets `meho-core-tls` and
-`meho-core-vault-unseal`, and the OpenBao pod with its uid, its seal state
-and the key that opens it. A restart gives the pod a new uid and seals it.
+`meho-core-vault-unseal`, the ConfigMaps that `kubectl apply -f -` makes
+(decoded), the number of restarts of `deployment/meho`, and the OpenBao pod
+with its uid, its seal state and the key that opens it. A restart gives the
+pod a new uid and seals it.
 The old pod still answers for two calls, as a pod that shuts down does, and
 the new pod's first `bao status` fails, as a server that starts does. The
 fake's unseal helper unseals a sealed pod when the Secret holds the right
@@ -825,8 +905,12 @@ be read, no install record, no `openssl` and a failed write. The CA file
 of the install is replaced by the new CA (mode 0644), is written when it
 was missing, stays as it was when a check refuses the certificate, and a
 folder that cannot be written gives only a `[WARN]` (skipped as root). The
-check line has the client-only case too, alone and with an expired
-certificate.
+CA goes to the ConfigMap `meho-console-trust` after the Secret patch, and
+`deployment/meho` restarts after that; a second certificate replaces the
+CA and restarts again; a failed `apply` and a failed restart each give one
+`[WARN]`; a refused certificate and a failed Secret patch write no
+ConfigMap and restart nothing. The check line has the client-only case
+too, alone and with an expired certificate.
 The unseal tests cover each step of the three commands and each way it
 fails: in `keyholder on` RKE2 down, a Secret without a key, a wrong key, a
 failed delete, a failed restart, no answer and a pod that someone already
@@ -887,8 +971,8 @@ packages later.
   certificate` (#4738) writes the same Secret. A change of
   `ingress.tls.secretName` needs a change of `CONSOLE_TLS_SECRET`.
 - **`certificate` prints the check line, not the first-start list.** The
-  first-start list (`meho status --first-start`, which `install.sh` shows
-  at its end) fetches the certificate through the console address. Traefik
+  first-start list (`meho status --first-start`, read after a login)
+  fetches the certificate through the console address. Traefik
   shows the new Secret only within a minute, so right after the patch the
   list could still see the old certificate. The check line applies the
   same rule to the Secret that `certificate` just wrote.

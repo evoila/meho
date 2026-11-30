@@ -58,7 +58,7 @@
           "health"
         ],
         "summary": "First Start",
-        "description": "The first-start list. No login: it shows the verdict lines only.",
+        "description": "No login: one fixed line that says how to sign in. Runs no check.",
         "operationId": "first_start_first_start_get",
         "responses": {
           "200": {
@@ -67,6 +67,50 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/FirstStartResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/first-start": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "First Start Signed In",
+        "description": "The first-start list for a person who is a tenant admin or a platform admin.",
+        "operationId": "first_start_signed_in_api_v1_first_start_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstStartResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1108,6 +1152,61 @@
         }
       }
     },
+    "/api/v1/targets/checks/outside-tenant-folder": {
+      "get": {
+        "tags": [
+          "targets"
+        ],
+        "summary": "Outside Tenant Folder",
+        "description": "List the live targets whose own secret path is outside the tenant's folder.",
+        "operationId": "outside_tenant_folder_api_v1_targets_checks_outside_tenant_folder_get",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true,
+              "title": "Tenant Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutsideTenantFolderList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/targets": {
       "get": {
         "tags": [
@@ -1891,7 +1990,7 @@
           "settings"
         ],
         "summary": "Import Settings",
-        "description": "Check the file and either show what it would change or apply it.\n\n``?preview=true`` changes nothing. Without it the import adds or updates\n(never deletes) in one transaction, or answers 422 with the mistakes and\nwrites nothing.",
+        "description": "Check the file and either show what it would change or apply it.\n\n``?preview=true`` changes nothing. Without it the import adds or updates\n(never deletes) in one transaction, or answers 422 with the mistakes and\nwrites nothing. A file that adds or changes a target applies only for a\nperson in the web console; a call with a token gets 403 and nothing is\nwritten, the same rule as the target routes. The same holds for a file\nthat turns on ``run_approval_target_kinds`` or turns off\n``announce_gate_enabled``.",
         "operationId": "import_settings_api_v1_settings_import_post",
         "parameters": [
           {
@@ -2140,7 +2239,7 @@
           "policy"
         ],
         "summary": "Import Policy",
-        "description": "Show what the file would change (``?preview=true``), or ask to import it.\n\nThe import replaces the whole policy of *scope*: an entry that is not in\nthe file is removed. It waits until a second admin approves it.",
+        "description": "Show what the file would change (``?preview=true``), or ask to import it.\n\nThe import replaces the whole policy of *scope*: an entry that is not in\nthe file is removed. It waits until an admin approves it in the web console.",
         "operationId": "import_policy_api_v1_policy_import_post",
         "parameters": [
           {
@@ -2229,7 +2328,7 @@
           "policy"
         ],
         "summary": "Export",
-        "description": "The stored policy of *scope* as a ``policy: v1`` file.",
+        "description": "The stored policy of *scope* as a ``policy: v1`` file.\n\n409 when the file would be too large for the import to read again.",
         "operationId": "export_api_v1_policy_export_get",
         "parameters": [
           {
@@ -2283,7 +2382,7 @@
           "policy"
         ],
         "summary": "History",
-        "description": "The imported policy files of *scope*, newest first (MEHO keeps the last 20).",
+        "description": "The imported policy files of *scope*, newest first (MEHO keeps the last 20).\n\nEach entry's ``diff`` reads as an approval card's plan\n(:func:`~meho_backplane.connectors.policy.apply_card.diff_as_read`): a\nperson gets each role's whole list, every other caller the short form.",
         "operationId": "history_api_v1_policy_history_get",
         "parameters": [
           {
@@ -2351,13 +2450,71 @@
         }
       }
     },
+    "/api/v1/policy/carry-over/dry-run": {
+      "get": {
+        "tags": [
+          "policy"
+        ],
+        "summary": "Carry Over",
+        "description": "Every saved \"always wait\" of *scope*, and what changes if MEHO reads it as ``destructive``.\n\nAn agent login gets 403, also one with the platform admin mark. Every\nother caller gets the export's answer. Writes only its audit row and\nreads no switch.",
+        "operationId": "carry_over_api_v1_policy_carry_over_dry_run_get",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "install"
+              ],
+              "type": "string",
+              "default": "tenant",
+              "title": "Scope"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CarryOverDryRun"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/policy/explain": {
       "post": {
         "tags": [
           "policy"
         ],
         "summary": "Explain",
-        "description": "Why a call runs, waits or is denied, and who may approve it. Runs nothing.\n\nThe answer is today's answer (the policy gate, decide-only), the policy\nevaluator's answer with every rule it matched (with\n``POLICY_ENGINE_SHADOW`` on), the classification entries that match, and\nthe groups that may approve. No audit row for a call, no approval\nrequest, no call to an outside system. A caller who is not a tenant\nadmin or a platform admin gets the answer without the policy's entries\n(:func:`~meho_backplane.policy.explain.without_policy`).",
+        "description": "Why a call runs, waits or is denied, and who may approve it. Runs nothing.\n\nThe answer is today's answer (the policy gate, decide-only), the policy\nevaluator's answer with every rule it matched (with ``CUSTOM_POLICY``\nor ``POLICY_ENGINE_SHADOW`` on), the classification entries that match, and\nthe groups that may approve. No audit row for a call, no approval\nrequest, no call to an outside system. A caller who is not a tenant\nadmin or a platform admin gets the answer without the policy's entries\n(:func:`~meho_backplane.policy.explain.without_policy`).",
         "operationId": "explain_api_v1_policy_explain_post",
         "parameters": [
           {
@@ -4588,7 +4745,7 @@
           "operations"
         ],
         "summary": "Cancel Operation Run",
-        "description": "Cancel a non-terminal async operation run by handle (the run id).\n\nRecords the durable cancel intent through the shared\n:func:`~meho_backplane.operations.operation_run.cancel_run` service path.\nThe in-flight task is not torn down synchronously: it loses its lease and\nits result is discarded when it finalises against the now-terminal row\n(best-effort cancel \u2014 a governed op already dispatched to the vendor may\ncomplete, but its own synchronous audit row is the durable record).\n\nAn unknown / cross-tenant handle is 404 (existence is not leaked across\ntenants). An already-terminal run is 409, not a 500. A ``read_only``\noperator is rejected by the route's role gate; the service's own role\ncheck is a defence-in-depth backstop mapped to 403.",
+        "description": "Cancel a non-terminal async operation run by handle (the run id).\n\nRecords the durable cancel intent through the shared\n:func:`~meho_backplane.operations.operation_run.cancel_run` service path.\nThe in-flight task is not torn down synchronously: it loses its lease and\nits result is discarded when it finalises against the now-terminal row\n(best-effort cancel \u2014 a governed op already dispatched to the vendor may\ncomplete, but its own synchronous audit row is the durable record).\n\nAn unknown / cross-tenant handle is 404 (existence is not leaked across\ntenants). An already-terminal run is 409, not a 500. A ``read_only``\noperator is rejected by the route's role gate; the service's own role\ncheck is a defence-in-depth backstop mapped to 403.\n\nA run that another login started is 403\n``operation_run_cancel_forbidden: <rule>``, and the run goes on. The\nrule says who may stop it: the login that started the run, or a person\nwith the ``tenant_admin`` role or a platform admin in the tenant. An\nagent or service login stops only its own runs.",
         "operationId": "cancel_operation_run_api_v1_operations_runs__handle__cancel_post",
         "parameters": [
           {
@@ -4697,6 +4854,31 @@
               "title": "Cursor"
             },
             "description": "Keyset-pagination cursor: pass the last `group_key` from the previous page to fetch the next. Results are ordered by `group_key` ascending. A `null` `next_cursor` in the response means this page is the end of the listing (G0.18-T5 #1358)."
+          },
+          {
+            "name": "include_raw",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`.",
+              "default": false,
+              "title": "Include Raw"
+            },
+            "description": "Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`."
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "nullable": true,
+              "description": "A `group_key`: list only this group. Used only while the backplane switch `GROUP_LISTING_OPERATIONS` is on; then each group also lists its typed and multi-step `operations`, and an answer ends early (with `next_cursor`) to stay under 12 KB.",
+              "title": "Group"
+            },
+            "description": "A `group_key`: list only this group. Used only while the backplane switch `GROUP_LISTING_OPERATIONS` is on; then each group also lists its typed and multi-step `operations`, and an answer ends early (with `next_cursor`) to stay under 12 KB."
           },
           {
             "name": "authorization",
@@ -4844,6 +5026,18 @@
               "title": "Include Scores"
             },
             "description": "Add the ranking scores (`fused_score`, `bm25_score`, `cosine_score`) to each ranked hit. Only honoured for a tenant_admin caller; ignored for everyone else."
+          },
+          {
+            "name": "include_raw",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`.",
+              "default": false,
+              "title": "Include Raw"
+            },
+            "description": "Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`."
           },
           {
             "name": "authorization",
@@ -5153,6 +5347,61 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OperationDescriptor"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connectors/target-form": {
+      "get": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "What a target of a product needs",
+        "description": "Return the target form declarations of every connector class of *product*.",
+        "operationId": "get_target_form_api_v1_connectors_target_form_get",
+        "parameters": [
+          {
+            "name": "product",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The product slug, for example `harbor` or `linux`.",
+              "title": "Product"
+            },
+            "description": "The product slug, for example `harbor` or `linux`."
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetFormResponse"
                 }
               }
             }
@@ -5486,7 +5735,7 @@
           "connectors"
         ],
         "summary": "Edit Group Endpoint",
-        "description": "Edit a group's ``when_to_use`` / ``name`` overrides.\n\nAt least one of the two body fields must be set; an empty body\nyields 400. Writes one ``meho_connector_edit_group`` audit row\nvia the service layer. Returns 204 on success.\n\n``category`` / ``labels`` (#6038) are a change of rights: sent alone,\nthey ask for the change and answer ``202`` with the approval request\nid; another tenant admin must approve it. Sent with other fields: 400.",
+        "description": "Edit a group's ``when_to_use`` / ``name`` overrides.\n\nAt least one of the two body fields must be set; an empty body\nyields 400. Writes one ``meho_connector_edit_group`` audit row\nvia the service layer. Returns 204 on success.\n\n``category`` / ``labels`` (#6038) are a change of rights: sent alone,\nthey ask for the change and answer ``202`` with the approval request\nid; a tenant admin must approve it in the web console. Sent with other fields: 400.",
         "operationId": "edit_group_endpoint_api_v1_connectors__connector_id__groups__group_key__patch",
         "parameters": [
           {
@@ -5533,7 +5782,7 @@
             "description": "Successful Response"
           },
           "202": {
-            "description": "category / labels were sent: the change waits until another tenant admin approves it.",
+            "description": "category / labels were sent: the change waits until a tenant admin approves it in the web console.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5562,7 +5811,7 @@
           "connectors"
         ],
         "summary": "Edit Op Endpoint",
-        "description": "Edit a per-op operator override.\n\nAt least one of ``custom_description`` / ``safety_level`` /\n``requires_approval`` / ``is_enabled`` must be set; an empty\nbody yields 400. Writes one ``meho_connector_edit_op`` audit\nrow. Returns 200 with an :class:`EditOpResponse` on success.\n\nG0.23-T4 (#1630) promoted the route from 204 No Content to 200\nso enable-time advisories have a structured wire home:\n``is_enabled=true`` on an op whose resolved connector is the\nunconfigured ingest auto-shim returns\n``warnings=[{code='unreplaced_auto_shim', ...}]`` \u2014 the edit\nstill lands (warnings never block the write), but the operator\nlearns about the guaranteed dispatch dead end here instead of\none ``call_operation`` later. The sibling ``edit_group`` route\nstays at 204 \u2014 it has no advisory to carry.\n\nThe ``op_id`` path parameter uses the ``:path`` converter so\noperations whose natural key contains slashes\n(``\"GET:/repos/{owner}/{repo}/issues\"``) round-trip without\nURL-encoding the colon-prefixed path segment.\n\n``safety_level`` / ``requires_approval`` are stored as an operator\noverride (#4711). Turning approval off needs a person with a fresh\nsign-in (:func:`~meho_backplane.auth.fresh_sign_in.has_fresh_sign_in`):\nan API token with an old sign-in, a service principal or an agent gets\n``401`` with ``WWW-Authenticate: Bearer\nerror=\"insufficient_user_authentication\"``. A tenant admin asking for it\ngets ``403``; a level below the classification, a missing reason or a\ndestructive operation gets ``400``.\n\n``category`` / ``labels`` (#6038) are a change of rights: sent alone,\nthey ask for the change and answer ``202`` with the approval request\nid; another tenant admin must approve it. Sent with other fields: 400.",
+        "description": "Edit a per-op operator override.\n\nAt least one of ``custom_description`` / ``safety_level`` /\n``requires_approval`` / ``is_enabled`` must be set; an empty\nbody yields 400. Writes one ``meho_connector_edit_op`` audit\nrow. Returns 200 with an :class:`EditOpResponse` on success.\n\nG0.23-T4 (#1630) promoted the route from 204 No Content to 200\nso enable-time advisories have a structured wire home:\n``is_enabled=true`` on an op whose resolved connector is the\nunconfigured ingest auto-shim returns\n``warnings=[{code='unreplaced_auto_shim', ...}]`` \u2014 the edit\nstill lands (warnings never block the write), but the operator\nlearns about the guaranteed dispatch dead end here instead of\none ``call_operation`` later. The sibling ``edit_group`` route\nstays at 204 \u2014 it has no advisory to carry.\n\nThe ``op_id`` path parameter uses the ``:path`` converter so\noperations whose natural key contains slashes\n(``\"GET:/repos/{owner}/{repo}/issues\"``) round-trip without\nURL-encoding the colon-prefixed path segment.\n\n``safety_level`` / ``requires_approval`` are stored as an operator\noverride (#4711). Turning approval off needs a person with a fresh\nsign-in (:func:`~meho_backplane.auth.fresh_sign_in.has_fresh_sign_in`):\nan API token with an old sign-in, a service principal or an agent gets\n``401`` with ``WWW-Authenticate: Bearer\nerror=\"insufficient_user_authentication\"``. A tenant admin asking for it\ngets ``403``; a level below the classification, a missing reason or a\ndestructive operation gets ``400``.\n\n``category`` / ``labels`` (#6038) are a change of rights: sent alone,\nthey ask for the change and answer ``202`` with the approval request\nid; a tenant admin must approve it in the web console. Sent with other fields: 400.\n\nWith ``CUSTOM_POLICY`` on, a PATCH that sets ``safety_level`` or\n``requires_approval`` waits as a whole, also its ``custom_description``\nand ``is_enabled``: ``202`` with the approval request id, after the same\nchecks as above (the fresh sign-in is the approve click). A caller who\nis not a person gets ``403``.",
         "operationId": "edit_op_endpoint_api_v1_connectors__connector_id__operations__op_id__patch",
         "parameters": [
           {
@@ -5616,7 +5865,7 @@
             }
           },
           "202": {
-            "description": "category / labels were sent: the change waits until another tenant admin approves it.",
+            "description": "category / labels were sent: the change waits until a tenant admin approves it in the web console. With CUSTOM_POLICY on, safety_level / requires_approval were sent: the change waits until an admin approves it in the web console.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5645,7 +5894,7 @@
           "connectors"
         ],
         "summary": "Remove Op Override Endpoint",
-        "description": "Remove one operator override of a risk level or approval flag.\n\nThe override is the one ``GET /api/v1/connectors/operation-overrides``\nlists for ``connector_id``, ``op_id`` and ``tenant_id`` (none for the\ninstall-wide one). A platform admin can remove any tenant's override;\na tenant admin only their own tenant's (``403`` for the install-wide\none, ``404`` for another tenant's). When the removal ends approval in\nthat scope it needs ``platform_admin`` (``403``), a ``reason``\n(``400``) and a fresh sign-in (``401``), like turning approval off.\n``404`` when there is no such override. Writes one\n``meho_connector_edit_op`` audit row. Returns 204 on success.",
+        "description": "Remove one operator override of a risk level or approval flag.\n\nThe override is the one ``GET /api/v1/connectors/operation-overrides``\nlists for ``connector_id``, ``op_id`` and ``tenant_id`` (none for the\ninstall-wide one). A platform admin can remove any tenant's override;\na tenant admin only their own tenant's (``403`` for the install-wide\none, ``404`` for another tenant's). When the removal ends approval in\nthat scope it needs ``platform_admin`` (``403``), a ``reason``\n(``400``) and a fresh sign-in (``401``), like turning approval off.\n``404`` when there is no such override. Writes one\n``meho_connector_edit_op`` audit row. Returns 204 on success.\n\nWith ``CUSTOM_POLICY`` on, the removal waits: ``202`` with the approval\nrequest id, after the same checks. An admin approves it in the web\nconsole; only a platform admin approves one that ends approval or\nremoves the install-wide override.",
         "operationId": "remove_op_override_endpoint_api_v1_connectors__connector_id__operation_overrides__op_id__delete",
         "parameters": [
           {
@@ -5707,6 +5956,16 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "202": {
+            "description": "With CUSTOM_POLICY on: the change waits until an admin approves it in the web console.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassificationRequestResponse"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -5936,7 +6195,7 @@
           "connectors"
         ],
         "summary": "List Operation Overrides",
-        "description": "List the operator overrides of risk levels and approval flags.\n\n``reduced_approval=true`` keeps only the operations whose approval a\nplatform admin turned off and where approval is still off. Each row\nnames the connector, the operation, the risk level and approval that\napply in the row's scope, the scope, who set it, when, and the reason.\nWith the ``POLICY_CLASSIFICATION`` switch on, the values include the\nclassification, and ``rule_ref`` names the entry that decided it.",
+        "description": "List the operator overrides of risk levels and approval flags.\n\n``reduced_approval=true`` keeps only the operations whose approval a\nplatform admin turned off and where approval is still off. Each row\nnames the connector, the operation, the risk level and approval that\napply in the row's scope, the scope, who set it, when, and the reason.\nWith the ``CUSTOM_POLICY`` or ``POLICY_CLASSIFICATION`` switch on, the\nvalues include the classification, and ``rule_ref`` names the entry that decided it.",
         "operationId": "list_operation_overrides_api_v1_connectors_operation_overrides_get",
         "parameters": [
           {
@@ -6035,7 +6294,7 @@
           "policy"
         ],
         "summary": "Request Classification",
-        "description": "Ask for one edit. It waits until another tenant admin approves it.\n\nRefused with ``400`` (nothing asked) when the edit is not valid, matches\nno operation, or would give an operation a conflict: run the preview\nfirst to see why.",
+        "description": "Ask for one edit. It waits until a tenant admin approves it in the web console.\n\nRefused with ``400`` (nothing asked) when the edit is not valid, matches\nno operation, or would give an operation a conflict: run the preview\nfirst to see why.",
         "operationId": "request_classification_api_v1_policy_classification_post",
         "parameters": [
           {
@@ -6061,7 +6320,7 @@
         },
         "responses": {
           "202": {
-            "description": "The change waits until another tenant admin approves it.",
+            "description": "The change waits until a tenant admin approves it in the web console.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6143,7 +6402,7 @@
           "connectors"
         ],
         "summary": "Classify Connector",
-        "description": "Ask to set the category, labels or \"always wait\" of one whole connector.\n\nIts groups and operations take these values unless they have their own.\nWaits until another tenant admin approves it. A connector id with\n``*``, ``?`` or ``[`` is refused with ``400``: this route edits one\nconnector, never a pattern.",
+        "description": "Ask to set the category, labels or \"always wait\" of one whole connector.\n\nIts groups and operations take these values unless they have their own.\nWaits until a tenant admin approves it in the web console. A connector id with\n``*``, ``?`` or ``[`` is refused with ``400``: this route edits one\nconnector, never a pattern.",
         "operationId": "classify_connector_api_v1_connectors__connector_id__classification_patch",
         "parameters": [
           {
@@ -6178,7 +6437,7 @@
         },
         "responses": {
           "202": {
-            "description": "The change waits until another tenant admin approves it.",
+            "description": "The change waits until a tenant admin approves it in the web console.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8475,7 +8734,7 @@
           "audit"
         ],
         "summary": "Show",
-        "description": "Fetch a single audit row by id, scoped to the operator's tenant.\n\nCross-tenant probe semantics: the substrate's first WHERE clause\nis always ``tenant_id = operator.tenant_id``, so a request for an\n``audit_id`` that exists but belongs to another tenant returns\nzero rows. The route then surfaces 404 \u2014 never 403 \u2014 so a probing\noperator cannot distinguish \"row doesn't exist\" from \"row belongs\nto another tenant\".",
+        "description": "Fetch a single audit row by id, scoped to the operator's tenant.\n\nCross-tenant probe semantics: the substrate's first WHERE clause\nis always ``tenant_id = operator.tenant_id``, so a request for an\n``audit_id`` that exists but belongs to another tenant returns\nzero rows. The route then surfaces 404 \u2014 never 403 \u2014 so a probing\noperator cannot distinguish \"row doesn't exist\" from \"row belongs\nto another tenant\".\n\n``stored_session_id`` names the stored agent session of the row (#4904).\nIt is sent only with the switch ``AUDIT_SESSION_LINKS`` on, to a person\nwho may read sessions\n(:func:`~meho_backplane.session_store.audit_links.may_read_sessions`).\nFor anyone else, and for a row with no stored session, the answer has\nno such field: it is the same as before the switch existed.",
         "operationId": "show_api_v1_audit_show__audit_id__get",
         "parameters": [
           {
@@ -8505,7 +8764,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AuditEntry"
+                  "$ref": "#/components/schemas/AuditEntryDetail"
                 }
               }
             }
@@ -8529,7 +8788,7 @@
           "audit"
         ],
         "summary": "Search Traces",
-        "description": "Find stored flight-recorder traces without their audit row (#6452).\n\nFilters: ``request_id`` (the id of the request that made the call),\n``caller`` (the exact login subject of the caller) and the window\n``since`` / ``until`` (duration shorthand or ISO-8601; ``since`` defaults\nto 24 hours). The newest traces come first. Use it when the audit row of\na call was never stored, so ``GET /{audit_id}/trace`` cannot be used.\n\nThe trace tables hold the request id and the caller since migration\n``0169``; an older trace is found by the time window only. The access\nrules are those of the single trace read: a person reads every trace of\nthe tenant; an agent login reads none unless the tenant lets agents read\ntraces, and never a trace marked ``redaction_uncertain``.",
+        "description": "Find stored flight-recorder traces without their audit row (#6452).\n\nFilters: ``request_id`` (the id of the request that made the call),\n``caller`` (the exact login subject of the caller) and the window\n``since`` / ``until`` (duration shorthand or ISO-8601; ``since`` defaults\nto 24 hours). The newest traces come first. Use it when the audit row of\na call was never stored, so ``GET /{audit_id}/trace`` cannot be used.\n\nThe trace tables hold the request id and the caller since migration\n``0169``; an older trace is found by the time window only. The access\nrules are those of the single trace read: a person reads every trace of\nthe tenant; an agent or service login reads only the traces of its own\ncalls (its ``caller`` value is ignored); an agent login reads none\nunless the tenant lets agents read traces, and never a trace marked\n``redaction_uncertain``.",
         "operationId": "search_traces_api_v1_audit_traces_get",
         "parameters": [
           {
@@ -8629,7 +8888,7 @@
           "audit"
         ],
         "summary": "Trace",
-        "description": "Fetch the flight-recorder trace for one dispatch, scoped to the tenant.\n\nThe **operator read surface** of the dispatch flight recorder\n(``docs/decisions/dispatch-flight-recorder.md``): the ordered, already\nredacted+capped spans a governed dispatch produced. Read-only \u2014 it renders\nwhat the capture/redaction seams stored and never\nre-processes, un-redacts, or writes.\n\nA person keeps **full** access, independent of the agent gate: this serves\nredaction-uncertain traces too, surfacing ``trace.redaction_uncertain`` so\nan operator sees when a trace was withheld from agents. Paired add-ons\nconsume this same route with their operator principal \u2014 no separate add-on\nsurface.\n\nAn **agent** login gets the same rules as the agent read\n(:mod:`meho_backplane.flight_recorder.agent_read`): no trace unless the\ntenant lets agents read traces\n(:func:`~meho_backplane.flight_recorder.should_expose_to_agent`), and\nnever a trace marked ``redaction_uncertain``. Both answer\n``trace_present=False``, like a dispatch with no trace.\n\nAbsence has two levels. A missing / cross-tenant **audit row** is a 404\n(never 403), matching :func:`show`: the existence check runs through the\ntenant-scoped substrate, so a foreign ``audit_id`` yields zero rows and the\nanswer is the same as for an id that does not exist. An audit row that\nexists but carries **no trace** is a 200 with ``trace_present=False`` \u2014\ncapture is a best-effort opt-in\n(F1/F7), so \"no trace\" is a normal observable state, not an error.\n\nTenant isolation is enforced twice: the existence check is tenant-scoped,\nand :func:`~meho_backplane.flight_recorder.load_trace` additionally filters\nthe trace header on ``tenant_id`` as defence in depth.\n\nOnly an ``operation_execution`` row resolves to the flight recorder; any\nother class answers ``trace_present=False``.",
+        "description": "Fetch the flight-recorder trace for one dispatch, scoped to the tenant.\n\nThe **operator read surface** of the dispatch flight recorder\n(``docs/decisions/dispatch-flight-recorder.md``): the ordered, already\nredacted+capped spans a governed dispatch produced. Read-only \u2014 it renders\nwhat the capture/redaction seams stored and never\nre-processes, un-redacts, or writes.\n\nA person keeps **full** access, independent of the agent gate: this serves\nredaction-uncertain traces too, surfacing ``trace.redaction_uncertain`` so\nan operator sees when a trace was withheld from agents. Paired add-ons\nuse this same route \u2014 no separate add-on surface. A paired add-on logs in\nas a service login, so it gets the traces of its own calls.\n\nAn **agent** login gets the same rules as the agent read\n(:mod:`meho_backplane.flight_recorder.agent_read`): no trace unless the\ntenant lets agents read traces\n(:func:`~meho_backplane.flight_recorder.should_expose_to_agent`), only\nthe trace of a call the agent made itself, and never a trace marked\n``redaction_uncertain``. A **service** login gets only the trace of a\ncall it made itself. Each answers ``trace_present=False``, like a\ndispatch with no trace. A call that ran after a person approved it\nbelongs to the login that asked for it.\n\nAbsence has two levels. A missing / cross-tenant **audit row** is a 404\n(never 403), matching :func:`show`: the existence check runs through the\ntenant-scoped substrate, so a foreign ``audit_id`` yields zero rows and the\nanswer is the same as for an id that does not exist. An audit row that\nexists but carries **no trace** is a 200 with ``trace_present=False`` \u2014\ncapture is a best-effort opt-in\n(F1/F7), so \"no trace\" is a normal observable state, not an error.\n\nA service login reads only the rows of its own calls, so for a row of\nanother login it gets the same 404. One case differs: a call that ran\nafter a person approved it. Its audit row names the person who\napproved, but its trace names the login that asked for the call. That\nlogin gets the trace (:func:`_trace_asked_by`); the answer holds no\nfield of the approver's audit row.\n\nTenant isolation is enforced twice: the existence check is tenant-scoped,\nand :func:`~meho_backplane.flight_recorder.load_trace` additionally filters\nthe trace header on ``tenant_id`` as defence in depth.\n\nOnly an ``operation_execution`` row resolves to the flight recorder; any\nother class answers ``trace_present=False``.",
         "operationId": "trace_api_v1_audit__audit_id__trace_get",
         "parameters": [
           {
@@ -9215,7 +9474,7 @@
           "agent-grants"
         ],
         "summary": "Revoke Grant",
-        "description": "Revoke (delete) a permission grant.\n\nReturns 204 on success; 404 when the grant is absent or belongs to\nanother tenant. The revocation is audited via the audit middleware.",
+        "description": "Revoke (delete) a permission grant.\n\nReturns 204 on success; 404 when the grant is absent or belongs to\nanother tenant. A machine login (agent / service / runner) removes\nonly an ``auto-execute`` grant; a ``deny`` or ``needs-approval``\ngrant gets 403 ``human_principal_required`` and stays. The\nrevocation is audited via the audit middleware.",
         "operationId": "revoke_grant_api_v1_agents_grants__grant_id__delete",
         "parameters": [
           {
@@ -9729,7 +9988,7 @@
           "agents"
         ],
         "summary": "Cancel Run",
-        "description": "Cancel a non-terminal run by handle (the run id).\n\nTransitions a ``pending`` / ``running`` / ``awaiting_approval`` run to\n``cancelled`` through the shared\n:func:`~meho_backplane.operations.agent_run.cancel_run` service path --\nthe same terminal-transition the reaper writes, so the durable state\nand the ``agent_run.completed`` lifecycle event are produced by one\ncode path (no second status-write). The async loop is not torn down\nsynchronously: the durable cancel intent is recorded and the loop\nobserves it on its next turn boundary.\n\nAn unknown / cross-tenant handle is 404 (existence is not leaked across\ntenants, matching the poll route). An already-terminal run -- including\none that *raced* to ``succeeded`` / ``failed`` between the operator's\nrequest and the write -- is 409, not a 500. A ``read_only`` operator is\nrejected by the route's role gate; the service's own role check is a\ndefence-in-depth backstop mapped to 403 should it ever fire.",
+        "description": "Cancel a non-terminal run by handle (the run id).\n\nTransitions a ``pending`` / ``running`` / ``awaiting_approval`` run to\n``cancelled`` through the shared\n:func:`~meho_backplane.operations.agent_run.cancel_run` service path --\nthe same terminal-transition the reaper writes, so the durable state\nand the ``agent_run.completed`` lifecycle event are produced by one\ncode path (no second status-write). The async loop is not torn down\nsynchronously: the durable cancel intent is recorded and the loop\nobserves it on its next turn boundary.\n\nAn unknown / cross-tenant handle is 404 (existence is not leaked across\ntenants, matching the poll route). An already-terminal run -- including\none that *raced* to ``succeeded`` / ``failed`` between the operator's\nrequest and the write -- is 409, not a 500. A ``read_only`` operator is\nrejected by the route's role gate; the service's own role check is a\ndefence-in-depth backstop mapped to 403 should it ever fire.\n\nA run that another login started is 403\n``agent_run_cancel_forbidden: <rule>``, and the run goes on. The rule\nsays who may stop it: the login that started the run, or a person with\nthe ``tenant_admin`` role or a platform admin in the tenant. An agent or\nservice login stops only its own runs.",
         "operationId": "cancel_run_api_v1_agents_runs__handle__cancel_post",
         "parameters": [
           {
@@ -10366,6 +10625,57 @@
         }
       }
     },
+    "/api/v1/runner-principals/enroll": {
+      "post": {
+        "tags": [
+          "runner-principals"
+        ],
+        "summary": "Enroll Runner",
+        "description": "Register a runner's public key with its one-time code.\n\nNo login is needed: the code is the proof. A wrong, empty, used, expired or\nrevoked code all get 403 ``enrollment_code_invalid``, whatever the name and\nthe key are. A used code with another key gets the same 403. A good code of\na runner with another name gets 409 ``enrollment_code_for_another_runner``,\nand the code stays usable for its own runner. A good, unused code with a\nbad key gets 422. A repeat of a used code with the key it enrolled gives\nthe same answer again. A source address that sends more requests per minute\nthan ``RUNNER_ENROLL_RATE_PER_MINUTE`` gets 429 ``enrollment_rate_limited``.\nWhen the counter cannot be reached the route answers 503\n``enrollment_limit_unavailable``; the runner's next start tries again.\nWhen the Keycloak admin client is not configured it answers 503\n``keycloak_admin_not_configured``. When Keycloak cannot be reached or\nanswers with an error it answers 502 ``keycloak_admin_error``.\nA body that fails the body check gets 422 without any value the sender sent.",
+        "operationId": "enroll_runner_api_v1_runner_principals_enroll_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerEnrollRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerEnrollResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this source address."
+          },
+          "502": {
+            "description": "Keycloak cannot be reached or answers with an error."
+          },
+          "503": {
+            "description": "The request counter cannot be reached, or the Keycloak admin client is not configured."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/runner-principals": {
       "get": {
         "tags": [
@@ -10447,7 +10757,7 @@
           "runner-principals"
         ],
         "summary": "Register Runner Principal",
-        "description": "Register a new runner principal (creates Keycloak client + DB row).\n\n``tenant_admin`` only. The minted Keycloak client's token carries a\nhardcoded ``principal_kind=runner`` mapper and a read-only\n``tenant_role``, so the resulting principal is caged to the gateway\npath prefixes and rejected everywhere else (see the module docstring).\nReturns 409 on duplicate ``(tenant, name)``; 503 when Keycloak admin is\nnot configured.",
+        "description": "Register a new runner principal (creates Keycloak client + DB row).\n\nThe answer carries a one-time enrollment code, shown only here. The runner\nsends it with its own public key to ``POST /api/v1/runner-principals/enroll``.\n\nOnly a person with ``tenant_admin`` may call it. A service login or an\nagent login gets 403 ``human_principal_required``, and a runner login gets\n403 ``runner_scope_violation``, before anything is made. The minted\nKeycloak client's token carries a\nhardcoded ``principal_kind=runner`` mapper and a read-only\n``tenant_role``, so the resulting principal is caged to the gateway\npath prefixes and rejected everywhere else (see the module docstring).\nReturns 409 when a runner with the same Keycloak client id exists, also a\nrevoked one or one of another tenant; 503 when Keycloak admin is not\nconfigured.",
         "operationId": "register_runner_principal_api_v1_runner_principals_post",
         "parameters": [
           {
@@ -10477,7 +10787,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RunnerPrincipalRead"
+                  "$ref": "#/components/schemas/RunnerPrincipalRegistered"
                 }
               }
             }
@@ -10555,7 +10865,7 @@
           "runner-principals"
         ],
         "summary": "Revoke Runner Principal",
-        "description": "Revoke a runner principal (kill switch).\n\nDisables the Keycloak client (blocks new token grants) and marks the DB\nrow ``revoked=true``. Returns the updated row. ``tenant_admin`` only.\nReturns 404 when absent or already revoked.",
+        "description": "Revoke a runner principal (kill switch).\n\nTurns the runner's Keycloak client off (blocks new token grants) and\ndeletes it, and marks the DB row ``revoked=true``. Returns the updated row.\n``tenant_admin`` only. Returns 404 when absent or already revoked.",
         "operationId": "revoke_runner_principal_api_v1_runner_principals__name__revoke_delete",
         "parameters": [
           {
@@ -10702,6 +11012,168 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RunnerWriteAllowlistEntryRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/principals/blocked": {
+      "get": {
+        "tags": [
+          "principals"
+        ],
+        "summary": "List Blocked Principals",
+        "description": "List the blocked logins the admin may see.",
+        "operationId": "list_blocked_principals_api_v1_principals_blocked_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "principals"
+        ],
+        "summary": "Block Principal Route",
+        "description": "Block a login. Blocking again in the same scope updates the reason.",
+        "operationId": "block_principal_route_api_v1_principals_blocked_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlockCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockCreated"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/principals/blocked/{sub}": {
+      "delete": {
+        "tags": [
+          "principals"
+        ],
+        "summary": "Unblock Principal Route",
+        "description": "Unblock a login. On their own login an admin removes this tenant's block only.",
+        "operationId": "unblock_principal_route_api_v1_principals_blocked__sub__delete",
+        "parameters": [
+          {
+            "name": "sub",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "title": "Sub"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnblockBody",
+                "nullable": true,
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnblockResponse"
                 }
               }
             }
@@ -11387,7 +11859,7 @@
           "checks"
         ],
         "summary": "Get Assignment",
-        "description": "Return runner *runner*'s versioned assignment (runner-authenticated).\n\nA runner may fetch only its own assignment\n(:func:`assert_runner_scope`). A runner on another wire version gets a\n409 that names both versions. Work for a connector package is left out\nwhen the runner's package set differs from central's (#5038).\n``known_version`` matching the current\ncontent digest yields ``304 Not Modified`` (empty body); the runner\nkeeps its cache.",
+        "description": "Return runner *runner*'s versioned assignment (runner-authenticated).\n\nA runner may fetch only its own assignment\n(:func:`assert_runner_scope`). A runner on another wire version gets a\n409 that names both versions. Work for a connector package is left out\nwhen the runner's package set differs from central's (#5038). The work\nof a counted check goes only to a runner that names\n``scheduled-checks`` in its ``X-MEHO-Runner-Features`` header.\n``known_version`` matching the current\ncontent digest yields ``304 Not Modified`` (empty body); the runner\nkeeps its cache.",
         "operationId": "get_assignment_api_v1_checks_assignment_get",
         "parameters": [
           {
@@ -11408,6 +11880,16 @@
               "type": "string",
               "nullable": true,
               "title": "Known Version"
+            }
+          },
+          {
+            "name": "X-MEHO-Runner-Features",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "X-Meho-Runner-Features"
             }
           },
           {
@@ -11471,7 +11953,7 @@
           "checks"
         ],
         "summary": "Post Results",
-        "description": "Ingest a runner's result batch idempotently (runner-authenticated).\n\nThe runner submits only its own results (``batch.runner_id`` is the\nrunner name; :func:`assert_runner_scope` binds it to the token's\n``runner_id``). ``received_at`` is central-stamped; re-posts from the\nrunner's retry spool are deduped by ``result_uid``.",
+        "description": "Ingest a runner's result batch idempotently (runner-authenticated).\n\nThe runner submits only its own results (``batch.runner_id`` is the\nrunner name; :func:`assert_runner_scope` binds it to the token's\n``runner_id``). ``received_at`` is central-stamped; re-posts from the\nrunner's retry spool are deduped by ``result_uid``. When MEHO cannot save\nthe set-aside notices of the batch, it answers 503 with the code\n``set_aside_not_saved``; the results of the batch are stored.",
         "operationId": "post_results_api_v1_checks_results_post",
         "parameters": [
           {
@@ -11990,7 +12472,7 @@
           "sensors"
         ],
         "summary": "Edit Sensor",
-        "description": "Change some fields of one sensor; keep its id, history and dashboards.\n\n``tenant_admin`` only. Only the fields in the body change. The changed\nsensor is checked like a new one: an invalid result is 422\n``sensor_edit_invalid``, an unknown or non-safe operation is 422, and a\nname that is taken is 409. A cross-tenant / absent id is 404\n``sensor_not_found``. After the change the sensor is due at once, so the\nrunner checks it on its next tick. The audit row of the request carries\n``before`` and ``after`` with the changed fields (secret-named values\nhidden).\n\n``status`` (``paused`` or ``active``), sent alone, pauses or resumes the\nsensor. A paused sensor is not run and keeps its id, history and\ndashboards. Pause and resume are safe to send twice.",
+        "description": "Change some fields of one sensor; keep its id, history and dashboards.\n\n``tenant_admin`` only. Only the fields in the body change. The changed\nsensor is checked like a new one: an invalid result is 422\n``sensor_edit_invalid``, an unknown or non-safe operation is 422, and a\nname that is taken is 409. A cross-tenant / absent id is 404\n``sensor_not_found``. After the change the sensor is due at once, so the\nrunner checks it on its next tick. The audit row of the request carries\n``before`` and ``after`` with the changed fields (secret-named values\nhidden).\n\nWhen the edit changes the connector, operation, params or check, and\nthe sensor runs as another person (not the editor, not ``__sensor__``),\nthe sensor's ``identity_sub`` becomes ``__sensor__``. ``before`` and\n``after`` show that change too.\n\n``status`` (``paused`` or ``active``), sent alone, pauses or resumes the\nsensor. A paused sensor is not run and keeps its id, history and\ndashboards. Pause and resume are safe to send twice.",
         "operationId": "edit_sensor_api_v1_sensors__sensor_id__patch",
         "parameters": [
           {
@@ -12157,6 +12639,71 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SensorResultListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sensors/{sensor_id}/run": {
+      "post": {
+        "tags": [
+          "sensors"
+        ],
+        "summary": "Run Sensor Now",
+        "description": "Run one sensor once now.\n\n``tenant_admin`` only. The call makes the sensor due at once. The\nrunner runs it at its next tick, with its normal login and rules, and\nthe result shows in the sensor's results. The call never runs the\noperation itself. A paused sensor is 409 ``sensor_paused``: resume it\nfirst. A cross-tenant / absent id is 404 ``sensor_not_found``. A sensor\nthat is already due is fine: the call answers 202 and changes nothing.",
+        "operationId": "run_sensor_now_api_v1_sensors__sensor_id__run_post",
+        "parameters": [
+          {
+            "name": "sensor_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Sensor Id"
+            }
+          },
+          {
+            "name": "tenant_filter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true,
+              "title": "Tenant Filter"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SensorRunAccepted"
                 }
               }
             }
@@ -12863,6 +13410,73 @@
         }
       }
     },
+    "/api/v1/approvals/{request_id}/script": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Get Approval Script Page",
+        "description": "Read one page of the script of a ``linux.script.run`` request that waits for approval.\n\nThe pages are 64 KiB each, cut after values that look like secrets are\nhidden over the whole script. Reading a page does not delete the stored\nscript. Same access as ``GET /{id}``. Only while the request waits for\napproval: after the decision MEHO no longer keeps the script (410).\nA request that has no script, and a page that does not exist, are 404.\nA stored script that MEHO cannot read back (it cannot be decrypted) is\n409 with a plain sentence.",
+        "operationId": "get_approval_script_page_api_v1_approvals__request_id__script_get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Page number, from 1.",
+              "default": 1,
+              "title": "Page"
+            },
+            "description": "Page number, from 1."
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalScriptPageView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/approvals/{request_id}/result": {
       "get": {
         "tags": [
@@ -12923,7 +13537,7 @@
           "approvals"
         ],
         "summary": "Approve Approval Request",
-        "description": "Approve a pending request and re-dispatch the original operation.\n\nThe ``params`` body must be the original params unchanged; the service\nre-hashes them and rejects with 422 on a mismatch. On a successful\napproval the original dispatch is re-executed and the result returned.\n\nAsync governed dispatch (#3079): with ``async: true`` the decision is\nstill recorded + audited synchronously, but the resumed op is dispatched\non a background task and the route returns HTTP 202 + a durable run\nhandle (``{\"run_id\", \"status\": \"pending\", \"async\": true}``) instead of\nblocking for the resumed op's full duration. The resume runs through the\nsame exactly-one-resumer claim + policy bypass + audit path the inline\nresume uses. Default (``async`` absent / false) is byte-identical to the\npre-#3079 inline resume below.\n\nHTTP status codes:\n\n* 200 \u2014 approved + re-dispatched successfully (sync).\n* 202 \u2014 approved; resume launched in the background (``async: true``).\n* 401 \u2014 the token is not a fresh approval sign-in (#3979, #5515): it\n  does not come from the approval client (``azp``), or its\n  ``auth_time`` is missing or older than\n  ``FRESH_SIGN_IN_MAX_AGE_SECONDS``. For a ``destructive`` request the\n  limit is ``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`` instead, and the\n  sign-in must not have approved anything else. The answer carries\n  ``WWW-Authenticate: Bearer error=\"insufficient_user_authentication\"``\n  with ``max_age`` (RFC 9470). Approve in the web interface, or sign in\n  again. The request stays pending.\n* 403 \u2014 caller lacks approvals-plane access (neither ``operator`` role\n  nor the ``approver`` capability, #3243), **or** the approver is the\n  requester and self-approval break-glass is disabled (G11.7-T1 #1401).\n* 404 \u2014 request not found (or belongs to another tenant).\n* 409 \u2014 request is already decided.\n* 422 \u2014 params hash mismatch, a reason over 2000 characters, or a\n  delegated reason (``Instructed-by:``) missing ``Instruction:`` /\n  ``Refs:`` (#3692).",
+        "description": "Approve a pending request and re-dispatch the original operation.\n\nThe ``params`` body must be the original params unchanged; the service\nre-hashes them and rejects with 422 on a mismatch. On a successful\napproval the original dispatch is re-executed and the result returned.\n\nAsync governed dispatch (#3079): with ``async: true`` the decision is\nstill recorded + audited synchronously, but the resumed op is dispatched\non a background task and the route returns HTTP 202 + a durable run\nhandle (``{\"run_id\", \"status\": \"pending\", \"async\": true}``) instead of\nblocking for the resumed op's full duration. The resume runs through the\nsame exactly-one-resumer claim + approved-run checks + audit path the inline\nresume uses. Default (``async`` absent / false) is byte-identical to the\npre-#3079 inline resume below.\n\nHTTP status codes:\n\n* 200 \u2014 approved + re-dispatched successfully (sync).\n* 202 \u2014 approved; resume launched in the background (``async: true``).\n* 401 \u2014 the token is not a fresh approval sign-in (#3979, #5515): it\n  does not come from the approval client (``azp``), or its\n  ``auth_time`` is missing or older than\n  ``FRESH_SIGN_IN_MAX_AGE_SECONDS``. For a ``destructive`` request the\n  limit is ``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`` instead, and the\n  sign-in must not have approved anything else. The answer carries\n  ``WWW-Authenticate: Bearer error=\"insufficient_user_authentication\"``\n  with ``max_age`` (RFC 9470). Approve in the web interface, or sign in\n  again. The request stays pending.\n* 403 \u2014 caller lacks approvals-plane access (neither ``operator`` role\n  nor the ``approver`` capability, #3243), **or** the approver is the\n  requester and self-approval break-glass is disabled (G11.7-T1 #1401).\n* 404 \u2014 request not found (or belongs to another tenant).\n* 409 \u2014 request is already decided.\n* 422 \u2014 params hash mismatch, a reason over 2000 characters, or a\n  delegated reason (``Instructed-by:``) missing ``Instruction:`` /\n  ``Refs:`` (#3692).",
         "operationId": "approve_approval_request_api_v1_approvals__request_id__approve_post",
         "parameters": [
           {
@@ -13179,7 +13793,7 @@
           "approvals"
         ],
         "summary": "Rerun Approval Request",
-        "description": "Run an approved request again after its run failed (#5417).\n\nNot a decision, so this route is not on the approvals-plane gate and not\nhuman-only: the requester (a person, an agent or a service principal)\nmay re-run **its own** request. No new approval is needed when nothing\nchanged: same params, same target, same preview, same work reference\n(the ``Meho-Work-Ref`` header), the ``expires_at`` deadline has not\npassed, and MEHO was not updated since the request was made. Otherwise\nthe re-run is refused and the requester asks again. Each re-run, and each\nrefused re-run, writes an ``approval.rerun`` audit row.\n\nHTTP status codes:\n\n* 200 \u2014 the request ran again. ``dispatch_status`` is the run's status.\n* 403 \u2014 the caller did not make the request.\n* 404 \u2014 request not found (or belongs to another tenant).\n* 409 \u2014 the last run did not fail, another re-run is running, or\n  something changed and a new approval is needed.\n* 422 \u2014 MEHO does not keep this request's params; send them again.",
+        "description": "Run an approved request again after its run failed (#5417).\n\nNot a decision, so this route is not on the approvals-plane gate and not\nhuman-only: the requester (a person, an agent or a service principal)\nmay re-run **its own** request. No new approval is needed when nothing\nchanged: same params, same target, same preview, same work reference\n(the ``Meho-Work-Ref`` header), the ``expires_at`` deadline has not\npassed, and MEHO was not updated since the request was made. Otherwise\nthe re-run is refused and the requester asks again. The re-run checks\nwhat the first run checks (the grants of an agent that asked, a revoked\nagent login, a blocked login and the risk level), and also the caller's\nrole and grants from the caller's token now, as for a new call: it\nneeds the ``operator`` role. A refused request stays approved and can\nrun again later. Each re-run, and each refused re-run, writes an\n``approval.rerun`` audit row.\n\nHTTP status codes:\n\n* 200 \u2014 the request ran again. ``dispatch_status`` is the run's status.\n* 403 \u2014 the caller did not make the request, the caller's role is too\n  low (``insufficient_role``; a Reader also gets the plain sentence in\n  ``message``), or a new call of the caller made now\n  would be refused (``approval_rerun_refused``).\n* 404 \u2014 request not found (or belongs to another tenant).\n* 409 \u2014 the last run did not fail, another re-run is running, or\n  something changed and a new approval is needed.\n* 422 \u2014 MEHO does not keep this request's params; send them again.",
         "operationId": "rerun_approval_request_api_v1_approvals__request_id__rerun_post",
         "parameters": [
           {
@@ -13466,7 +14080,7 @@
           "service-principal-grants"
         ],
         "summary": "Create Grant",
-        "description": "Create a standing grant (the operator's upfront review).\n\nOnly a person may create one: a machine principal gets 403\n``human_principal_required`` before this runs.\nReturns 422 when the op is delete-shaped, a scope field carries a\nwildcard, ``expires_at`` is in the past, or an active grant for the\nsame fully-scoped key already exists. On an instance in sandbox mode\n(#4622) a delete-shaped op is a delete grant. The web console creates\nit; this route refuses it with 403 ``delete_grant_console_only`` unless\n``MEHO_SANDBOX_DELETE_GRANTS_FROM_API`` is on (#5251). With the setting\non, a tenant admin may create it here, with the same checks as the\nconsole; an ``operator`` without ``tenant_admin`` gets 403\n``grants_require_tenant_admin``. A grant lets the service principal run\nthe op with no approval, so the caller needs the op's role floor\n(``targets.register`` and the ``topology.*`` writes need\n``tenant_admin``); below it the answer is 403 ``role_floor_required``.\nAudited via the audit middleware; the\npayload's ``created_via`` is ``api``.",
+        "description": "Create a standing grant (the operator's upfront review).\n\nOnly a person may create one: a machine principal gets 403\n``human_principal_required`` before this runs.\nReturns 422 when the op is delete-shaped, a scope field carries a\nwildcard, ``expires_at`` is in the past, or an active grant for the\nsame fully-scoped key already exists. On an instance in sandbox mode\n(#4622) a delete-shaped op is a delete grant. The web console creates\nit; this route refuses it with 403 ``delete_grant_console_only`` unless\n``MEHO_SANDBOX_DELETE_GRANTS_FROM_API`` is on (#5251). With the setting\non, a tenant admin may create it here, with the same checks as the\nconsole; an ``operator`` without ``tenant_admin`` gets 403\n``grants_require_tenant_admin``. A grant lets the service principal run\nthe op with no approval, so the caller needs the op's role floor\n(the ``topology.*`` writes need ``tenant_admin``); below it the answer\nis 403 ``role_floor_required``. A grant for ``targets.register`` or\n``targets.update`` is refused, because a person approves each call of\nthese ops: 422, or 403 ``role_floor_required`` below ``tenant_admin``.\nAudited via the audit middleware; the\npayload's ``created_via`` is ``api``.",
         "operationId": "create_grant_api_v1_service_principals_grants_post",
         "parameters": [
           {
@@ -15177,6 +15791,110 @@
         "responses": {
           "302": {
             "description": "Successful Response"
+          }
+        }
+      }
+    },
+    "/ui/auth/approval-sign-in": {
+      "get": {
+        "tags": [
+          "ui-auth"
+        ],
+        "summary": "Ui Auth Approval Sign In",
+        "description": "Send the browser to the approval sign-in of the console's approval client.",
+        "operationId": "ui_auth_approval_sign_in_ui_auth_approval_sign_in_get",
+        "parameters": [
+          {
+            "name": "return_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Return To"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/auth/approval-callback": {
+      "get": {
+        "tags": [
+          "ui-auth"
+        ],
+        "summary": "Ui Auth Approval Callback",
+        "description": "Keep the approval sign-in on the session and send the person back.",
+        "operationId": "ui_auth_approval_callback_ui_auth_approval_callback_get",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Code"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "State"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Error"
+            }
+          },
+          {
+            "name": "error_description",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Error Description"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         }
       }
@@ -17624,7 +18342,7 @@
           "ui-policy"
         ],
         "summary": "Ui Policy Classify Request",
-        "description": "Ask for the change. It waits until another tenant admin approves it.",
+        "description": "Make the change. A tenant admin's change of rights in the console runs at once.",
         "operationId": "ui_policy_classify_request_ui_policy_classify_request_post",
         "requestBody": {
           "content": {
@@ -19892,6 +20610,227 @@
               "text/html": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/blocked-people": {
+      "get": {
+        "tags": [
+          "ui-principal-blocks"
+        ],
+        "summary": "Blocked People Page",
+        "operationId": "blocked_people_page_ui_blocked_people_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MEHO cannot read the block list now. The page answers with JSON; the session check before the page answers with plain text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "ui-principal-blocks"
+        ],
+        "summary": "Block Person",
+        "operationId": "block_person_ui_blocked_people_post",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_block_person_ui_blocked_people_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "303": {
+            "description": "Done. The answer sends the browser back to the page."
+          },
+          "503": {
+            "description": "MEHO cannot read the block list now. The page answers with JSON; the session check before the page answers with plain text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The form comes from a page of another tenant. Reload the page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The page again, with the error next to its field.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/blocked-people/unblock": {
+      "post": {
+        "tags": [
+          "ui-principal-blocks"
+        ],
+        "summary": "Unblock Person",
+        "operationId": "unblock_person_ui_blocked_people_unblock_post",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_unblock_person_ui_blocked_people_unblock_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "303": {
+            "description": "Done. The answer sends the browser back to the page."
+          },
+          "200": {
+            "description": "The confirm page: the form has no confirm=yes, or the blocks of the login are not the blocks the confirm page showed.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The login is the admin's own login (JSON), or the admin's own login is blocked in this tenant (plain text, from the session check).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The login has no block you may remove.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MEHO cannot read the block list now. The page answers with JSON; the session check before the page answers with plain text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The form comes from a page of another tenant. Reload the page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
                 }
               }
             }
@@ -23256,6 +24195,61 @@
         }
       }
     },
+    "/ui/approvals/{request_id}/script": {
+      "get": {
+        "tags": [
+          "ui-approvals"
+        ],
+        "summary": "Approval Script Page",
+        "description": "Render one page of the script block of a waiting script run.",
+        "operationId": "approval_script_page_ui_approvals__request_id__script_get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/approvals/{request_id}/approve": {
       "post": {
         "tags": [
@@ -24304,7 +25298,7 @@
           "ui-operations"
         ],
         "summary": "Operations Call",
-        "description": "Dispatch the chosen op in-process; render the ``OperationResult`` inline.\n\nThe highest-blast-radius action the console gains -- it executes a\nreal connector op against a live target. CSRF-gated (a ``POST`` under\n``/ui/``) and ``require_ui_operator``-gated (``read_only`` gets 403\nbefore anything is dispatched or queued, like on REST); calls\n:func:`~meho_backplane.operations.meta_tools.call_operation`\nin-process (the same BFF pattern the approvals decision POSTs use).\nThe structured envelope is surfaced verbatim\n(``ok`` / ``error`` / ``denied`` / ``awaiting_approval``); the one\n``ValueError`` the meta-tool raises (a missing target name) is mapped\nto an inline ``400`` form error so the operator stays in the modal.\n\nBackground run (#5111): the call starts as a background run and the\nroute answers within about a second, however long the operation\ntakes. A quick run shows its result at once; a long one shows\n\"running\", and the dialog asks ``GET /ui/operations/runs/{run_id}``\nuntil it ends. A call with ``reveal_secret: true`` cannot run in\nthe background (its answer would be stored), so it runs inline.\n\n``preview_hash`` comes from the run window's preview step. A\n``destructive`` op needs it, or MEHO refuses to store the approval\nrequest (#5015).",
+        "description": "Dispatch the chosen op in-process; render the ``OperationResult`` inline.\n\nThe highest-blast-radius action the console gains -- it executes a\nreal connector op against a live target. CSRF-gated (a ``POST`` under\n``/ui/``) and ``require_ui_operator_for_call``-gated (``read_only``\ngets 403 before anything is dispatched or queued, like on REST; the\nanswer depends on the operation, see that check); calls\n:func:`~meho_backplane.operations.meta_tools.call_operation`\nin-process (the same BFF pattern the approvals decision POSTs use).\nThe structured envelope is surfaced verbatim\n(``ok`` / ``error`` / ``denied`` / ``awaiting_approval``); the one\n``ValueError`` the meta-tool raises (a missing target name) is mapped\nto an inline ``400`` form error so the operator stays in the modal.\n\nBackground run (#5111): the call starts as a background run and the\nroute answers within about a second, however long the operation\ntakes. A quick run shows its result at once; a long one shows\n\"running\", and the dialog asks ``GET /ui/operations/runs/{run_id}``\nuntil it ends. A call with ``reveal_secret: true`` cannot run in\nthe background (its answer would be stored), so it runs inline.\n\n``preview_hash`` comes from the run window's preview step. A\n``destructive`` op needs it, or MEHO refuses to store the approval\nrequest (#5015).",
         "operationId": "operations_call_ui_operations_call_post",
         "requestBody": {
           "content": {
@@ -26506,6 +27500,119 @@
         }
       }
     },
+    "/ui/settings": {
+      "get": {
+        "tags": [
+          "ui-settings"
+        ],
+        "summary": "Ui Settings",
+        "description": "``GET /ui/settings``: the upload form.\n\nA person without the admin role gets a console page that says so (403),\nnot JSON. The preview and the apply answer such a person with JSON, as\nthey are not pages.",
+        "operationId": "ui_settings_ui_settings_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/settings/preview": {
+      "post": {
+        "tags": [
+          "ui-settings"
+        ],
+        "summary": "Ui Settings Preview",
+        "description": "``POST /ui/settings/preview``: the mistakes and the diff. Writes nothing.",
+        "operationId": "ui_settings_preview_ui_settings_preview_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The meho-settings.yaml file (the upload form)."
+                  },
+                  "file_b64": {
+                    "type": "string",
+                    "description": "The same file bytes as base64 (the Apply form of the preview)."
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/settings/apply": {
+      "post": {
+        "tags": [
+          "ui-settings"
+        ],
+        "summary": "Ui Settings Apply",
+        "description": "``POST /ui/settings/apply``: checks the file again, then adds or updates.\n\nCommits the settings, the revision and the audit row together, or none.",
+        "operationId": "ui_settings_apply_ui_settings_apply_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The meho-settings.yaml file (the upload form)."
+                  },
+                  "file_b64": {
+                    "type": "string",
+                    "description": "The same file bytes as base64 (the Apply form of the preview)."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 1024,
+                    "description": "Why you make the change. Needed when the file turns announce_gate_enabled off or run_approval_target_kinds on."
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/": {
       "get": {
         "summary": "Root",
@@ -27705,6 +28812,19 @@
             "nullable": true,
             "title": "Principal Kind"
           },
+          "people_behind": {
+            "items": {
+              "$ref": "#/components/schemas/PersonBehindView"
+            },
+            "type": "array",
+            "nullable": true,
+            "title": "People Behind"
+          },
+          "people_behind_known": {
+            "type": "boolean",
+            "nullable": true,
+            "title": "People Behind Known"
+          },
           "op_id": {
             "type": "string",
             "title": "Op Id"
@@ -27819,6 +28939,12 @@
             "type": "string",
             "nullable": true,
             "title": "Work Ref"
+          },
+          "agent_session_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Agent Session Id"
           },
           "reviewer_context": {
             "$ref": "#/components/schemas/ReviewerContextView",
@@ -28024,6 +29150,56 @@
         "title": "ApprovalRevealResult",
         "description": "The run result of an approved reveal, for the person who asked."
       },
+      "ApprovalScriptPageView": {
+        "properties": {
+          "approval_request_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Approval Request Id"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "pages": {
+            "type": "integer",
+            "title": "Pages"
+          },
+          "script": {
+            "type": "string",
+            "nullable": true,
+            "title": "Script"
+          },
+          "script_bytes": {
+            "type": "integer",
+            "title": "Script Bytes"
+          },
+          "script_sha256": {
+            "type": "string",
+            "nullable": true,
+            "title": "Script Sha256"
+          },
+          "script_values_hidden": {
+            "type": "boolean",
+            "title": "Script Values Hidden",
+            "default": false
+          },
+          "script_unavailable": {
+            "type": "string",
+            "nullable": true,
+            "title": "Script Unavailable"
+          }
+        },
+        "type": "object",
+        "required": [
+          "approval_request_id",
+          "page",
+          "pages",
+          "script_bytes"
+        ],
+        "title": "ApprovalScriptPageView",
+        "description": "One page of the script of a waiting ``linux.script.run`` request."
+      },
       "ApprovalSignInStatus": {
         "properties": {
           "state": {
@@ -28088,10 +29264,24 @@
             "nullable": true,
             "title": "Sign In Level In Force"
           },
+          "web_sign_in": {
+            "$ref": "#/components/schemas/ApprovalSignInStatus",
+            "nullable": true
+          },
+          "web_sign_in_level_in_force": {
+            "type": "string",
+            "nullable": true,
+            "title": "Web Sign In Level In Force"
+          },
           "sign_in_level_warning": {
             "type": "string",
             "nullable": true,
             "title": "Sign In Level Warning"
+          },
+          "rights_change_admins": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Rights Change Admins"
           }
         },
         "type": "object",
@@ -28101,7 +29291,7 @@
           "delegated_decision_posture"
         ],
         "title": "ApprovalsStatus",
-        "description": "The approval settings in force (#4830).\n\n``custody`` is the state of the approval key: ``configured``,\n``missing`` or ``malformed``. ``effective_posture`` says whether a\nsecond person must approve (``four_eyes_enforced``) or one operator\nmay approve their own request (``single_operator_break_glass``).\n``delegated_decision_posture`` says whether a decision made on\nsomeone else's instruction is allowed. The three values come from\n:func:`meho_backplane.features.build_features_block`; they are state\nwords only, never a key value. ``sign_in`` is the state of the\napproval client's own login flow in Keycloak (#6280,\n:mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``\nis the value of ``APPROVAL_SIGN_IN_LEVEL`` (#6281): ``off``,\n``observe``, ``auto`` or ``required``. ``sign_in_level_in_force`` is\nwhat MEHO does now with an approval sign-in that lacks the approval\nlevel: ``off``, ``observe`` or ``required`` (``auto`` is ``observe``\nonly while ``sign_in`` shows for sure that the realm does not give the\nlevel, and ``required`` when it is ``ok`` or its read failed).\n``sign_in_level_warning`` is a short sentence whenever the level is not\nrequired in practice or the read failed, else ``None``."
+        "description": "The approval settings in force.\n\n``custody`` is the state of the approval key: ``configured``,\n``missing`` or ``malformed``. ``effective_posture`` says whether a\nsecond person must approve (``four_eyes_enforced``) or one operator\nmay approve their own request (``single_operator_break_glass``).\n``delegated_decision_posture`` says whether a decision made on\nsomeone else's instruction is allowed. The three values come from\n:func:`meho_backplane.features.build_features_block`; they are state\nwords only, never a key value. ``sign_in`` is the state of the\napproval client's own login flow in Keycloak\n(:mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``\nis the value of ``APPROVAL_SIGN_IN_LEVEL``: ``off``,\n``observe``, ``auto`` or ``required``. ``sign_in_level_in_force`` is\nwhat MEHO does now with an approval sign-in that lacks the approval\nlevel: ``off``, ``observe`` or ``required`` (``auto`` is ``observe``\nonly while ``sign_in`` shows for sure that the realm does not give the\nlevel, and ``required`` when it is ``ok`` or its read failed).\n``web_sign_in`` and ``web_sign_in_level_in_force`` are the same for the\nconsole's approval client: ``auto`` reads each client's\nbinding, so the two can differ. ``sign_in_level_warning`` is a short\nsentence whenever the level is not required in practice for either\nclient or a read failed, else ``None``.\n``rights_change_admins`` is the number of tenant admins and platform\nadmins of the caller's tenant together\n(:mod:`meho_backplane.auth.tenant_admins`), or ``None`` when MEHO cannot\ncount them."
       },
       "ApproveRequestBody": {
         "properties": {
@@ -28588,6 +29778,16 @@
             "nullable": true,
             "title": "Actor Name"
           },
+          "secret_read_as": {
+            "type": "string",
+            "nullable": true,
+            "title": "Secret Read As"
+          },
+          "caller_kind": {
+            "type": "string",
+            "nullable": true,
+            "title": "Caller Kind"
+          },
           "broadcast_event_id": {
             "type": "string",
             "format": "uuid",
@@ -28622,7 +29822,193 @@
           "broadcast_event_id"
         ],
         "title": "AuditEntry",
-        "description": "One row of the audit query result.\n\nField-to-column mapping (see module docstring for the substrate\nreconciliation):\n\n* ``id`` \u2190 ``audit_log.id``\n* ``ts`` \u2190 ``audit_log.occurred_at``\n* ``tenant_id`` \u2190 ``audit_log.tenant_id``\n* ``tenant_name`` \u2190 LEFT JOIN ``tenant.name`` ON ``audit_log.tenant_id``\n  (#5238). ``None`` when the tenant row is gone; show ``tenant_id`` then.\n* ``principal_sub`` \u2190 ``audit_log.operator_sub``\n* ``target_id`` \u2190 ``audit_log.target_id``\n* ``target_name`` \u2190 LEFT JOIN ``targets.name`` ON ``audit_log.target_id``\n* ``method`` / ``path`` / ``status_code`` / ``request_id`` / ``duration_ms``\n  / ``payload`` \u2190 columns of the same name\n* ``op_id`` / ``op_class`` / ``result_status`` \u2014 computed at query time\n* ``parent_audit_id`` \u2190 ``audit_log.parent_audit_id`` (lineage; #398)\n* ``agent_session_id`` \u2190 ``audit_log.agent_session_id`` (MCP session; #1009)\n* ``work_ref`` \u2190 ``audit_log.work_ref`` (external change-ticket reference;\n  work_ref I1-T1 #1655). NULL until a bind source lands (I1-T2); the flat\n  ``work_ref`` filter on :class:`AuditQueryFilters` takes the whole id (see its field).\n* ``principal_name`` \u2190 ``payload['principal_name']`` when set. The MCP\n  audit-write helper (``write_mcp_audit_row``) populates it from\n  ``Operator.name`` since G0.15-T3 #1212; HTTP-chassis rows remain\n  None pending a separate fix to bind ``name`` to contextvars in\n  ``verify_jwt_and_bind``.\n* ``sandbox_mode`` \u2190 ``audit_log.sandbox_mode`` (the sandbox mark; #4622)\n* ``actor_sub`` \u2190 ``audit_log.actor_sub`` (#5773): the agent that acted\n  for the person in ``principal_sub``, in a run the person started.\n  ``None`` when nobody acted for another login.\n* ``actor_name`` \u2014 the agent's name, read from ``actor_sub``\n  (``agent:<name>``). ``None`` when ``actor_sub`` is not of that form.\n* ``broadcast_event_id`` \u2014 v0.2 placeholder, always None (FK direction\n  is reversed: ``BroadcastEvent.audit_id`` points at the audit row)."
+        "description": "One row of the audit query result.\n\nField-to-column mapping (see module docstring for the substrate\nreconciliation):\n\n* ``id`` \u2190 ``audit_log.id``\n* ``ts`` \u2190 ``audit_log.occurred_at``\n* ``tenant_id`` \u2190 ``audit_log.tenant_id``\n* ``tenant_name`` \u2190 LEFT JOIN ``tenant.name`` ON ``audit_log.tenant_id``\n  (#5238). ``None`` when the tenant row is gone; show ``tenant_id`` then.\n* ``principal_sub`` \u2190 ``audit_log.operator_sub``\n* ``target_id`` \u2190 ``audit_log.target_id``\n* ``target_name`` \u2190 LEFT JOIN ``targets.name`` ON ``audit_log.target_id``\n* ``method`` / ``path`` / ``status_code`` / ``request_id`` / ``duration_ms``\n  / ``payload`` \u2190 columns of the same name\n* ``op_id`` / ``op_class`` / ``result_status`` \u2014 computed at query time\n* ``parent_audit_id`` \u2190 ``audit_log.parent_audit_id`` (lineage; #398)\n* ``agent_session_id`` \u2190 ``audit_log.agent_session_id`` (MCP session; #1009)\n* ``work_ref`` \u2190 ``audit_log.work_ref`` (external change-ticket reference;\n  work_ref I1-T1 #1655). NULL until a bind source lands (I1-T2); the flat\n  ``work_ref`` filter on :class:`AuditQueryFilters` takes the whole id (see its field).\n* ``principal_name`` \u2190 ``payload['principal_name']`` when set. The MCP\n  audit-write helper (``write_mcp_audit_row``) populates it from\n  ``Operator.name`` since G0.15-T3 #1212; HTTP-chassis rows remain\n  None pending a separate fix to bind ``name`` to contextvars in\n  ``verify_jwt_and_bind``.\n* ``sandbox_mode`` \u2190 ``audit_log.sandbox_mode`` (the sandbox mark; #4622)\n* ``actor_sub`` \u2190 ``audit_log.actor_sub`` (#5773): the agent that acted\n  for the person in ``principal_sub``, in a run the person started.\n  ``None`` when nobody acted for another login.\n* ``actor_name`` \u2014 the agent's name, read from ``actor_sub``\n  (``agent:<name>``). ``None`` when ``actor_sub`` is not of that form.\n* ``caller_kind`` \u2190 ``audit_log.caller_kind`` (the kind of caller,\n  ``CUSTOM_POLICY``). Left out of the answer when the row has none.\n* ``broadcast_event_id`` \u2014 v0.2 placeholder, always None (FK direction\n  is reversed: ``BroadcastEvent.audit_id`` points at the audit row)."
+      },
+      "AuditEntryDetail": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "ts": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Ts"
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Tenant Id"
+          },
+          "tenant_name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Tenant Name"
+          },
+          "principal_sub": {
+            "type": "string",
+            "title": "Principal Sub"
+          },
+          "principal_name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Principal Name"
+          },
+          "target_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Target Id"
+          },
+          "target_name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Target Name"
+          },
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "status_code": {
+            "type": "integer",
+            "title": "Status Code"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Request Id"
+          },
+          "duration_ms": {
+            "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "nullable": true,
+            "title": "Duration Ms"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Payload"
+          },
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "op_class": {
+            "type": "string",
+            "title": "Op Class"
+          },
+          "result_status": {
+            "type": "string",
+            "title": "Result Status"
+          },
+          "parent_audit_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Parent Audit Id"
+          },
+          "agent_session_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Agent Session Id"
+          },
+          "work_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Work Ref"
+          },
+          "policy_decision": {
+            "type": "string",
+            "nullable": true,
+            "title": "Policy Decision"
+          },
+          "policy_rule": {
+            "type": "string",
+            "nullable": true,
+            "title": "Policy Rule"
+          },
+          "policy_version": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Policy Version"
+          },
+          "event_class": {
+            "type": "string",
+            "title": "Event Class"
+          },
+          "sandbox_mode": {
+            "type": "boolean",
+            "title": "Sandbox Mode"
+          },
+          "actor_sub": {
+            "type": "string",
+            "nullable": true,
+            "title": "Actor Sub"
+          },
+          "actor_name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Actor Name"
+          },
+          "secret_read_as": {
+            "type": "string",
+            "nullable": true,
+            "title": "Secret Read As"
+          },
+          "caller_kind": {
+            "type": "string",
+            "nullable": true,
+            "title": "Caller Kind"
+          },
+          "broadcast_event_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Broadcast Event Id"
+          },
+          "stored_session_id": {
+            "type": "string",
+            "nullable": true,
+            "title": "Stored Session Id",
+            "description": "The stored agent session this row belongs to, for `meho sessions show <id>`. Sent only with the switch AUDIT_SESSION_LINKS on, to a person who may read sessions, for a row with a stored session."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "ts",
+          "tenant_id",
+          "principal_sub",
+          "principal_name",
+          "target_id",
+          "target_name",
+          "method",
+          "path",
+          "status_code",
+          "request_id",
+          "duration_ms",
+          "payload",
+          "op_id",
+          "op_class",
+          "result_status",
+          "parent_audit_id",
+          "agent_session_id",
+          "work_ref",
+          "policy_decision",
+          "event_class",
+          "sandbox_mode",
+          "broadcast_event_id"
+        ],
+        "title": "AuditEntryDetail",
+        "description": "The 200 body of ``GET /api/v1/audit/show/{audit_id}``: one row, and its stored session.\n\nOnly this route has ``stored_session_id`` (#4904). The list, query and\nreplay answers keep the plain :class:`AuditEntry`."
       },
       "AuditEventClass": {
         "type": "string",
@@ -29061,6 +30447,136 @@
         "title": "BackendReadiness",
         "description": "Typed result of a :meth:`SearchBackend.probe` call (T6 #1555).\n\nThe liveness snapshot a probe reads back from a collection's backend.\nThe collection-probe route persists ``doc_count`` / ``last_ingested_at``\n/ ``readiness`` onto the ``doc_collections`` row and transitions\n``status`` from this result **on success only** \u2014 modelled on\n:class:`~meho_backplane.connectors.schemas.FingerprintResult`, which\n``probe_target`` caches onto ``Target.fingerprint`` the same way.\n\n``index_built`` is the managed-RAG footgun this surface exists to\nhide: a managed-RAG ANN index answers searches only once it has been\nexplicitly (re)built, and rebuilds serialize per project. ``False``\nmeans the backend is reachable but the index is not yet answerable \u2014\nthe probe maps it to ``status='rebuilding'`` / ``'provisioning'`` so\nthe search path can fail typed rather than return a silent empty 200.\n\nFrozen so a persisted snapshot cannot be mutated after the probe\nreads it. ``detail`` is the free-form JSON the ``readiness`` column\nstores verbatim for operator diagnostics (never agent-facing)."
       },
+      "BlockCreate": {
+        "properties": {
+          "sub": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Sub",
+            "description": "The login id (sub), or the agent name agent:<name> from the agent list."
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sub",
+          "reason"
+        ],
+        "title": "BlockCreate",
+        "description": "Body of ``POST /api/v1/principals/blocked``."
+      },
+      "BlockCreated": {
+        "properties": {
+          "sub": {
+            "type": "string",
+            "title": "Sub"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "blocked_by_sub": {
+            "type": "string",
+            "title": "Blocked By Sub"
+          },
+          "blocked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Blocked At"
+          },
+          "agent": {
+            "type": "string",
+            "nullable": true,
+            "title": "Agent",
+            "description": "The agent name (agent:<name>) the block names, or null for a login id."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "One sentence that says the block is stored."
+          }
+        },
+        "type": "object",
+        "required": [
+          "sub",
+          "scope",
+          "reason",
+          "blocked_by_sub",
+          "blocked_at",
+          "message"
+        ],
+        "title": "BlockCreated",
+        "description": "Response of ``POST /api/v1/principals/blocked``."
+      },
+      "BlockListResponse": {
+        "properties": {
+          "blocked": {
+            "items": {
+              "$ref": "#/components/schemas/BlockRead"
+            },
+            "type": "array",
+            "title": "Blocked"
+          }
+        },
+        "type": "object",
+        "required": [
+          "blocked"
+        ],
+        "title": "BlockListResponse",
+        "description": "Response of ``GET /api/v1/principals/blocked``."
+      },
+      "BlockRead": {
+        "properties": {
+          "sub": {
+            "type": "string",
+            "title": "Sub"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "blocked_by_sub": {
+            "type": "string",
+            "title": "Blocked By Sub"
+          },
+          "blocked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Blocked At"
+          },
+          "agent": {
+            "type": "string",
+            "nullable": true,
+            "title": "Agent",
+            "description": "The agent name (agent:<name>) the block names, or null for a login id."
+          }
+        },
+        "type": "object",
+        "required": [
+          "sub",
+          "scope",
+          "reason",
+          "blocked_by_sub",
+          "blocked_at"
+        ],
+        "title": "BlockRead",
+        "description": "One block of the list."
+      },
       "Body__create_ui_event_sources_post": {
         "properties": {
           "name": {
@@ -29339,6 +30855,27 @@
           "work_ref"
         ],
         "title": "Body_approvals_in_order_run_ui_approvals_in_order_post"
+      },
+      "Body_block_person_ui_blocked_people_post": {
+        "properties": {
+          "sub": {
+            "type": "string",
+            "title": "Sub",
+            "default": ""
+          },
+          "agent": {
+            "type": "string",
+            "title": "Agent",
+            "default": ""
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "Body_block_person_ui_blocked_people_post"
       },
       "Body_bulk_import_ui_topology_edges_bulk_post": {
         "properties": {
@@ -31114,6 +32651,31 @@
         "type": "object",
         "title": "Body_ui_scheduler_validate_cron_ui_scheduler_validate_cron_post"
       },
+      "Body_unblock_person_ui_blocked_people_unblock_post": {
+        "properties": {
+          "sub": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Sub"
+          },
+          "confirm": {
+            "type": "string",
+            "title": "Confirm",
+            "default": ""
+          },
+          "shown": {
+            "type": "string",
+            "title": "Shown",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "sub"
+        ],
+        "title": "Body_unblock_person_ui_blocked_people_unblock_post"
+      },
       "Body_upload_agent_session_api_v1_sessions_post": {
         "properties": {
           "archive": {
@@ -31340,6 +32902,7 @@
               "credential_read",
               "credential_write",
               "credential_mint",
+              "credential_use",
               "audit_query",
               "approval",
               "other"
@@ -31882,6 +33445,125 @@
         "title": "CapabilityRead",
         "description": "One persisted capability row, built from the ORM via ``model_validate``."
       },
+      "CarryOverDryRun": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "install",
+              "tenant"
+            ],
+            "title": "Scope"
+          },
+          "sandbox_mode": {
+            "type": "boolean",
+            "title": "Sandbox Mode"
+          },
+          "settings": {
+            "items": {
+              "$ref": "#/components/schemas/CarryOverSetting"
+            },
+            "type": "array",
+            "title": "Settings"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Dry run: nothing was changed."
+          }
+        },
+        "type": "object",
+        "required": [
+          "scope",
+          "sandbox_mode",
+          "settings"
+        ],
+        "title": "CarryOverDryRun",
+        "description": "The answer of the dry run: every saved \"always wait\" of ``scope``. Nothing is changed."
+      },
+      "CarryOverOperation": {
+        "properties": {
+          "connector_id": {
+            "type": "string",
+            "title": "Connector Id"
+          },
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "step_of": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Step Of"
+          }
+        },
+        "type": "object",
+        "required": [
+          "connector_id",
+          "op_id",
+          "step_of"
+        ],
+        "title": "CarryOverOperation",
+        "description": "One operation a saved setting matches.\n\n``step_of`` lists every multi-step operation that runs it as a step,\nat every level, each once. It is empty when none does, or when the\nsetting makes only the direct call wait, not the step."
+      },
+      "CarryOverSetting": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "override",
+              "policy_file"
+            ],
+            "title": "Source"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "install",
+              "tenant"
+            ],
+            "title": "Scope"
+          },
+          "ref": {
+            "type": "string",
+            "title": "Ref"
+          },
+          "match": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Match"
+          },
+          "operations": {
+            "items": {
+              "$ref": "#/components/schemas/CarryOverOperation"
+            },
+            "type": "array",
+            "title": "Operations"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "scope",
+          "ref",
+          "match",
+          "operations",
+          "warnings"
+        ],
+        "title": "CarryOverSetting",
+        "description": "One saved \"always wait\" and what the carry-over to ``destructive`` means for it.\n\n``source`` is ``override`` (an admin's approval on one operation) or\n``policy_file`` (an entry with ``always_wait: true``). ``ref`` names\nthe place: ``<scope>:override`` or ``<scope>:classifications[<index>]``.\n``match`` is what the setting matches (``connector``, ``group``,\n``op``). ``warnings`` say what changes if MEHO reads it as ``destructive``."
+      },
       "CatalogListResponse": {
         "properties": {
           "catalog": {
@@ -32069,7 +33751,7 @@
           "entries"
         ],
         "title": "ClassificationListResponse",
-        "description": "The taxonomy and the stored entries of the caller's tenant and of the install.\n\n``enabled`` is ``false`` while the ``POLICY_CLASSIFICATION`` switch is\noff; then nothing is read and ``entries`` is empty."
+        "description": "The taxonomy and the stored entries of the caller's tenant and of the install.\n\n``enabled`` is ``false`` while the ``CUSTOM_POLICY`` and\n``POLICY_CLASSIFICATION`` switches are off; then nothing is read and ``entries`` is empty."
       },
       "ClassificationMatch": {
         "properties": {
@@ -32226,7 +33908,7 @@
           "changed_operations"
         ],
         "title": "ClassificationRequestResponse",
-        "description": "The answer to an edit request: it waits until a second tenant admin approves it."
+        "description": "The answer to an edit request: it waits until a tenant admin approves it in the console."
       },
       "ClassificationTaxonomyOut": {
         "properties": {
@@ -33348,6 +35030,72 @@
         "title": "ConventionsDriftResponse",
         "description": "The drift check's answer. ``in_sync`` is true only when nothing differs.\n\n``added``: ``{slug, value}``, a rule in the file that MEHO does not have.\n``changed``: ``{slug, before, after}``, only the fields an import would\nchange. ``only_in_meho``: ``{slug}``, an operational convention the file\ndoes not have. All three are empty when ``mistakes`` is not."
       },
+      "CredentialFieldModel": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "help": {
+            "type": "string",
+            "title": "Help"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required"
+          },
+          "hidden": {
+            "type": "boolean",
+            "title": "Hidden"
+          },
+          "multiline": {
+            "type": "boolean",
+            "title": "Multiline"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "help",
+          "required",
+          "hidden",
+          "multiline"
+        ],
+        "title": "CredentialFieldModel",
+        "description": "One field of the secret."
+      },
+      "CredentialWayModel": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/CredentialFieldModel"
+            },
+            "type": "array",
+            "title": "Fields"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "fields"
+        ],
+        "title": "CredentialWayModel",
+        "description": "One way to log in."
+      },
       "CurrentStepResponse": {
         "properties": {
           "kind": {
@@ -33923,6 +35671,10 @@
           "op_id": {
             "type": "string",
             "title": "Op Id"
+          },
+          "runner_name": {
+            "type": "string",
+            "title": "Runner Name"
           },
           "raw_state": {
             "type": "string",
@@ -35110,7 +36862,7 @@
             "pattern": "^[a-z][a-z0-9_-]{0,62}$",
             "nullable": true,
             "title": "Category",
-            "description": "A category of the taxonomy. A change of rights: send it without other fields; the answer is 202 and the change waits until another tenant admin approves it."
+            "description": "A category of the taxonomy. A change of rights: send it without other fields; the answer is 202 and the change waits until a tenant admin approves it in the web console."
           },
           "labels": {
             "additionalProperties": {
@@ -35120,7 +36872,7 @@
             "maxProperties": 32,
             "nullable": true,
             "title": "Labels",
-            "description": "Free key=value labels. Same rules as category: a request of its own that waits for another tenant admin."
+            "description": "Free key=value labels. Same rules as category: a request of its own that waits for a tenant admin's approval in the web console."
           }
         },
         "additionalProperties": false,
@@ -35170,7 +36922,7 @@
             "pattern": "^[a-z][a-z0-9_-]{0,62}$",
             "nullable": true,
             "title": "Category",
-            "description": "A category of the taxonomy. A change of rights: send it without other fields; the answer is 202 and the change waits until another tenant admin approves it."
+            "description": "A category of the taxonomy. A change of rights: send it without other fields; the answer is 202 and the change waits until a tenant admin approves it in the web console."
           },
           "labels": {
             "additionalProperties": {
@@ -35180,7 +36932,7 @@
             "maxProperties": 32,
             "nullable": true,
             "title": "Labels",
-            "description": "Free key=value labels. Same rules as category: a request of its own that waits for another tenant admin."
+            "description": "Free key=value labels. Same rules as category: a request of its own that waits for a tenant admin's approval in the web console."
           }
         },
         "additionalProperties": false,
@@ -35919,6 +37671,41 @@
         ],
         "title": "ExplainEvaluator",
         "description": "The answer of the policy evaluator. It decides nothing yet (shadow mode)."
+      },
+      "ExplainOwnApproval": {
+        "properties": {
+          "web": {
+            "type": "boolean",
+            "nullable": true,
+            "title": "Web",
+            "description": "True when a click in the web console approves it. False for an agent or service login. Null for a person when it depends on the values of the call."
+          },
+          "web_reason": {
+            "type": "string",
+            "title": "Web Reason",
+            "description": "Why, in the words of the approve step."
+          },
+          "token": {
+            "type": "boolean",
+            "nullable": true,
+            "title": "Token",
+            "description": "True when an approve on the command line or REST does. False for an agent or service login. Null for a person when it depends on the values of the call."
+          },
+          "token_reason": {
+            "type": "string",
+            "title": "Token Reason",
+            "description": "Why, in the words of the approve step."
+          }
+        },
+        "type": "object",
+        "required": [
+          "web",
+          "web_reason",
+          "token",
+          "token_reason"
+        ],
+        "title": "ExplainOwnApproval",
+        "description": "May the person who asked approve the request that the call makes?\n\nThe answer of the approve step for that request, once for each way to\napprove: a click in the web console (``web``), and the command line or\nREST (``token``). Each reason is the text the approve step shows.\n\nFor an agent login or a service login, ``web`` and ``token`` are\n``false`` for every operation, with the text of the approve sign: only\na person approves. For a person, ``web`` and ``token`` are ``null``\nwhen the approve step reads facts that only the call has (its values,\nor what MEHO reads from them or from the target). Then both reasons\nsay so."
       },
       "ExplainRule": {
         "properties": {
@@ -36718,6 +38505,16 @@
             },
             "type": "array",
             "title": "Changed Fields"
+          },
+          "identity_sub_before": {
+            "type": "string",
+            "nullable": true,
+            "title": "Identity Sub Before"
+          },
+          "identity_sub_after": {
+            "type": "string",
+            "nullable": true,
+            "title": "Identity Sub After"
           }
         },
         "type": "object",
@@ -37097,6 +38894,14 @@
             "nullable": true,
             "title": "Login Setup",
             "description": "What happened to the login setup of an ingest with a login type. registered: the scope's calls use it now. replaced: it replaced a different login setup of the same scope (audited with the old and the new login type). unchanged: the same login setup was already in place. served_by_connector_code / served_by_builtin_login_setup: hand-written connector code or a shipped or built-in login setup serves this connector for every tenant, so this login setup is saved but not used. A tenant's login setup applies only to that tenant's calls. Null for an ingest without a login type."
+          },
+          "refused_ops": {
+            "items": {
+              "$ref": "#/components/schemas/RefusedOpModel"
+            },
+            "type": "array",
+            "title": "Refused Ops",
+            "description": "Operations of the spec that were not written, because a typed operation of this connector already has the same id. The typed operation is left as it is. Empty in the common case."
           }
         },
         "type": "object",
@@ -39365,6 +41170,68 @@
         "title": "OutcomeUnknownView",
         "description": "Why an approved request is on the \"outcome unknown\" list (#5026)."
       },
+      "OutsideTenantFolderItem": {
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Tenant Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "secret_ref": {
+            "type": "string",
+            "title": "Secret Ref"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tenant_id",
+          "name",
+          "secret_ref",
+          "reason"
+        ],
+        "title": "OutsideTenantFolderItem",
+        "description": "One target whose secret path is outside the tenant's folder, and why."
+      },
+      "OutsideTenantFolderList": {
+        "properties": {
+          "all_tenants": {
+            "type": "boolean",
+            "title": "All Tenants"
+          },
+          "check_off": {
+            "type": "boolean",
+            "title": "Check Off"
+          },
+          "message": {
+            "type": "string",
+            "nullable": true,
+            "title": "Message"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OutsideTenantFolderItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "all_tenants",
+          "check_off",
+          "items"
+        ],
+        "title": "OutsideTenantFolderList",
+        "description": "The targets outside the folder; ``all_tenants`` says how far the list goes."
+      },
       "PairAddonRequest": {
         "properties": {
           "name": {
@@ -39569,6 +41436,35 @@
         "title": "PermissionVerdict",
         "description": "Three-state verdict returned by the permission resolver.\n\n:attr:`AUTO_EXECUTE` \u2014 the op proceeds without human review.\n:attr:`NEEDS_APPROVAL` \u2014 the op is parked pending an operator\ndecision; the approval queue (G11.2-T4) handles the resume path.\n:attr:`DENY` \u2014 the op is refused immediately with a structured,\nagent-reasonable error.\n\nThe vocabulary is intentionally closed: a fourth verdict would\nrequire a code + migration change, which is the cheapest way to\nprevent drift between the DB layer and the policy engine."
       },
+      "PersonBehindView": {
+        "properties": {
+          "sub": {
+            "type": "string",
+            "title": "Sub"
+          },
+          "name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Name"
+          },
+          "why": {
+            "type": "string",
+            "title": "Why"
+          },
+          "why_text": {
+            "type": "string",
+            "title": "Why Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sub",
+          "why",
+          "why_text"
+        ],
+        "title": "PersonBehindView",
+        "description": "One person behind the agent, service or runner login that asked."
+      },
       "PolicyExplainBody": {
         "properties": {
           "connector_id": {
@@ -39718,6 +41614,11 @@
             "nullable": true,
             "description": "Who may approve; only when the answer is wait."
           },
+          "own_approval": {
+            "$ref": "#/components/schemas/ExplainOwnApproval",
+            "nullable": true,
+            "description": "Only with CUSTOM_POLICY on, and only when the answer is wait: whether the person who asked may approve their own request. Left out otherwise."
+          },
           "today": {
             "$ref": "#/components/schemas/ExplainToday",
             "nullable": true
@@ -39725,7 +41626,7 @@
           "evaluator": {
             "$ref": "#/components/schemas/ExplainEvaluator",
             "nullable": true,
-            "description": "Null while POLICY_ENGINE_SHADOW is off."
+            "description": "Null while CUSTOM_POLICY and POLICY_ENGINE_SHADOW are off."
           },
           "classification": {
             "$ref": "#/components/schemas/ExplainClassification",
@@ -40104,7 +42005,7 @@
             "type": "object",
             "nullable": true,
             "title": "Policy Rule",
-            "description": "Only with POLICY_ENGINE_SHADOW on: the rule the policy evaluator matched ({source, rule_id, text, decided}). decided is false: today's checks decide. Null when the evaluator failed."
+            "description": "Only with CUSTOM_POLICY or POLICY_ENGINE_SHADOW on: the rule the policy evaluator matched ({source, rule_id, text, decided}). decided is false: today's checks decide. Null when the evaluator failed."
           },
           "approvers": {
             "items": {
@@ -40113,7 +42014,7 @@
             "type": "array",
             "nullable": true,
             "title": "Approvers",
-            "description": "Only with POLICY_ENGINE_SHADOW on: the login groups that may approve the call when policy_verdict is needs-approval; empty otherwise."
+            "description": "Only with CUSTOM_POLICY or POLICY_ENGINE_SHADOW on: the login groups that may approve the call when policy_verdict is needs-approval; empty otherwise."
           },
           "proposed_effect": {
             "additionalProperties": true,
@@ -40514,6 +42415,44 @@
         "title": "RefreshResult",
         "description": "Per-target reconcile outcome returned by :func:`refresh_target_topology`.\n\nCounts are disjoint per object class: a node is counted in exactly\none of added / updated / removed (or none, when unchanged). The same\nholds for edges. ``duration_ms`` is wall-clock for the whole\nresolve + discover + reconcile + commit cycle.\n\n``no_populator_for_product`` discriminates the two all-zero-count\nno-op classes (#2093): ``None`` means the resolved connector ships a\ntopology populator (a ``discover_topology`` override) and the counts\nreflect a real reconcile \u2014 all-zero is \"populator ran clean, nothing\nchanged\". A product slug means the connector inherits the base-class\nno-op default, so the refresh was a no-op **by coverage gap**, not by\ngraph convergence; ``populated_products`` then lists the registered\nproducts that DO ship a populator so a consumer can identify the gap\nwithout reading meho source."
       },
+      "RefusedOpModel": {
+        "properties": {
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "op_id",
+          "reason"
+        ],
+        "title": "RefusedOpModel",
+        "description": "Pydantic projection of\n:class:`~meho_backplane.operations.ingest.register_ingested.RefusedOp`.\n\nOne imported operation that was not written, because a typed operation\nof the connector already has its id."
+      },
+      "RefusedResult": {
+        "properties": {
+          "result_uid": {
+            "type": "string",
+            "title": "Result Uid"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "result_uid",
+          "reason"
+        ],
+        "title": "RefusedResult",
+        "description": "A result MEHO refused, named in the answer to a result batch.\n\n``reason`` is ``future_time``: the runner time of the result is later\nthan MEHO's clock. MEHO neither stores nor counts such a result."
+      },
       "RejectRequestBody": {
         "properties": {
           "reason": {
@@ -40757,6 +42696,16 @@
             "nullable": true,
             "title": "Actor Name"
           },
+          "secret_read_as": {
+            "type": "string",
+            "nullable": true,
+            "title": "Secret Read As"
+          },
+          "caller_kind": {
+            "type": "string",
+            "nullable": true,
+            "title": "Caller Kind"
+          },
           "broadcast_event_id": {
             "type": "string",
             "format": "uuid",
@@ -40999,6 +42948,13 @@
           "duplicates": {
             "type": "integer",
             "title": "Duplicates"
+          },
+          "refused": {
+            "items": {
+              "$ref": "#/components/schemas/RefusedResult"
+            },
+            "type": "array",
+            "title": "Refused"
           }
         },
         "type": "object",
@@ -41007,7 +42963,7 @@
           "duplicates"
         ],
         "title": "ResultIngestResponse",
-        "description": "``POST /checks/results`` response \u2014 idempotency accounting.\n\n``accepted`` counts rows newly persisted; ``duplicates`` counts rows\nwhose ``result_uid`` was already ingested for this runner (a re-posted\nspool batch). ``accepted + duplicates`` equals the batch length."
+        "description": "``POST /checks/results`` response \u2014 idempotency accounting.\n\n``accepted`` counts rows newly persisted; ``duplicates`` counts rows\nwhose ``result_uid`` was already ingested for this runner (a re-posted\nspool batch). ``refused`` names the results MEHO refused and did not\nstore (with ``RUNNER_CHECKS_ENABLED`` on: a runner time later than\nMEHO's clock). It is left out of the answer when there is none.\n``accepted + duplicates + len(refused)`` equals the batch length."
       },
       "ResultQueryBody": {
         "properties": {
@@ -41837,6 +43793,69 @@
         "title": "RunnerAssignment",
         "description": "The runner's current work assignment, fetched each tick.\n\n``assignment_version`` is an opaque digest the runner echoes back as\n``known_version`` so central can answer an unchanged assignment with a\n``304`` (see :meth:`RunnerClient.fetch_assignment`)."
       },
+      "RunnerEnrollRequest": {
+        "properties": {
+          "enrollment_code": {
+            "type": "string",
+            "title": "Enrollment Code"
+          },
+          "public_key": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Public Key"
+          },
+          "runner_name": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Runner Name",
+            "description": "The name the runner was registered under (its MEHO_RUNNER_ID). A code of a runner with another name is refused before anything changes."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "enrollment_code",
+          "public_key",
+          "runner_name"
+        ],
+        "title": "RunnerEnrollRequest",
+        "description": "A runner's one-time code, its public key (a JWK, EC P-256) and its name."
+      },
+      "RunnerEnrollResponse": {
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "title": "Client Id"
+          },
+          "issuer": {
+            "type": "string",
+            "title": "Issuer"
+          },
+          "token_endpoint": {
+            "type": "string",
+            "title": "Token Endpoint"
+          },
+          "signing_alg": {
+            "type": "string",
+            "title": "Signing Alg"
+          },
+          "key_id": {
+            "type": "string",
+            "title": "Key Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "client_id",
+          "issuer",
+          "token_endpoint",
+          "signing_alg",
+          "key_id"
+        ],
+        "title": "RunnerEnrollResponse",
+        "description": "What the runner needs to sign its login request."
+      },
       "RunnerPrincipal": {
         "properties": {
           "sub": {
@@ -41964,6 +43983,15 @@
             "type": "string",
             "nullable": true,
             "title": "Package Set Digest"
+          },
+          "set_aside_count": {
+            "type": "integer",
+            "title": "Set Aside Count"
+          },
+          "set_aside_last_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Set Aside Last At"
           }
         },
         "type": "object",
@@ -41982,6 +44010,106 @@
         ],
         "title": "RunnerPrincipalRead",
         "description": "Row representation returned by every accessor."
+      },
+      "RunnerPrincipalRegistered": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Tenant Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "keycloak_client_id": {
+            "type": "string",
+            "title": "Keycloak Client Id"
+          },
+          "keycloak_internal_id": {
+            "type": "string",
+            "title": "Keycloak Internal Id"
+          },
+          "owner_sub": {
+            "type": "string",
+            "title": "Owner Sub"
+          },
+          "revoked": {
+            "type": "boolean",
+            "title": "Revoked"
+          },
+          "created_by_sub": {
+            "type": "string",
+            "title": "Created By Sub"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "last_seen_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "title": "Last Seen At"
+          },
+          "wire_version": {
+            "type": "string",
+            "nullable": true,
+            "title": "Wire Version"
+          },
+          "package_set_digest": {
+            "type": "string",
+            "nullable": true,
+            "title": "Package Set Digest"
+          },
+          "set_aside_count": {
+            "type": "integer",
+            "title": "Set Aside Count"
+          },
+          "set_aside_last_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Set Aside Last At"
+          },
+          "enrollment_code": {
+            "type": "string",
+            "title": "Enrollment Code"
+          },
+          "enrollment_code_expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Enrollment Code Expires At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "tenant_id",
+          "name",
+          "keycloak_client_id",
+          "keycloak_internal_id",
+          "owner_sub",
+          "revoked",
+          "created_by_sub",
+          "created_at",
+          "updated_at",
+          "last_seen_at",
+          "enrollment_code",
+          "enrollment_code_expires_at"
+        ],
+        "title": "RunnerPrincipalRegistered",
+        "description": "The answer of ``register``: the principal and its one-time enrollment code.\n\nThe code is shown once and never stored. The runner sends it with its\npublic key to enroll; it works once and until ``enrollment_code_expires_at``."
       },
       "RunnerResult": {
         "properties": {
@@ -42002,8 +44130,16 @@
             "title": "Status"
           },
           "result": {
-            "additionalProperties": true,
-            "type": "object",
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "items": {},
+                "type": "array"
+              }
+            ],
             "nullable": true,
             "title": "Result"
           },
@@ -42011,6 +44147,17 @@
             "type": "string",
             "nullable": true,
             "title": "Error"
+          },
+          "produced_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "title": "Produced At"
+          },
+          "error_code": {
+            "type": "string",
+            "nullable": true,
+            "title": "Error Code"
           }
         },
         "type": "object",
@@ -42035,6 +44182,24 @@
             },
             "type": "array",
             "title": "Results"
+          },
+          "set_aside": {
+            "items": {
+              "$ref": "#/components/schemas/SetAsideNotice"
+            },
+            "type": "array",
+            "title": "Set Aside"
+          },
+          "set_aside_total": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Set Aside Total"
+          },
+          "set_aside_last_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "title": "Set Aside Last At"
           }
         },
         "type": "object",
@@ -42042,7 +44207,7 @@
           "runner_id"
         ],
         "title": "RunnerResultBatch",
-        "description": "A batch of results the runner reports (or spools) in one POST."
+        "description": "A batch of results the runner reports (or spools) in one POST.\n\n``set_aside`` names the results of batches the runner set aside since its\nlast notice. ``set_aside_total`` and ``set_aside_last_at`` say how many\nbatches are in the runner's set-aside folder and when the newest one was\nset aside. All three stay empty on a batch without a notice, with one\nexception: after a start, the runner's first notice post sets\n``set_aside_total`` and ``set_aside_last_at`` also when it carries no\nnotice, so MEHO has the count of the folder again. MEHO reads at\nmost the first 1,000 entries of ``set_aside`` and skips the rest before it\nchecks any entry. Then it checks the entries one by one and skips each\nentry that is not a valid notice; the other entries are kept. It keeps a\n``set_aside_total`` that is a whole number from 0 to 2147483647 and a\n``set_aside_last_at`` that is a date-time text with a time zone; it drops\nany other value of these two (also ``true`` or a number) and still takes\nthe batch."
       },
       "RunnerWorkItem": {
         "properties": {
@@ -42103,6 +44268,27 @@
             "type": "string",
             "nullable": true,
             "title": "Package Set"
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Interval Seconds"
+          },
+          "cron_expr": {
+            "type": "string",
+            "nullable": true,
+            "title": "Cron Expr"
+          },
+          "timezone": {
+            "type": "string",
+            "nullable": true,
+            "title": "Timezone"
+          },
+          "next_due_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "title": "Next Due At"
           }
         },
         "type": "object",
@@ -42873,6 +45059,12 @@
             "nullable": true,
             "title": "Tenant Id"
           },
+          "runner_name": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Runner Name"
+          },
           "force": {
             "type": "boolean",
             "title": "Force",
@@ -43054,6 +45246,10 @@
             "type": "string",
             "title": "Created By Sub"
           },
+          "runner_name": {
+            "type": "string",
+            "title": "Runner Name"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -43176,6 +45372,27 @@
         ],
         "title": "SensorResultRead",
         "description": "Response shape for one ``sensor_results`` evidence row (#2756).\n\nMirrors :class:`~meho_backplane.db.models.SensorResult`, projected to the\nwire types the JSON renderer serialises: the raw ``(evaluated_at, state,\nvalue, evidence, reason)`` the runner computed, plus the owning\n``sensor_id``. ``frozen=True`` so a route handler cannot mutate a row after\nreturning it."
+      },
+      "SensorRunAccepted": {
+        "properties": {
+          "sensor_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Sensor Id"
+          },
+          "next_fire_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Next Fire At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sensor_id",
+          "next_fire_at"
+        ],
+        "title": "SensorRunAccepted",
+        "description": "Answer of the run route: the Sensor and when it is due."
       },
       "SensorRunnerStatus": {
         "properties": {
@@ -43640,6 +45857,15 @@
             },
             "type": "array",
             "title": "Uploads"
+          },
+          "mcp_sessions": {
+            "items": {
+              "$ref": "#/components/schemas/SessionMcpLink"
+            },
+            "type": "array",
+            "nullable": true,
+            "title": "Mcp Sessions",
+            "description": "The MCP sessions of the session's calls: for an upload, the ones MEHO found at upload; for a hosted agent run, the run itself. Their audit rows link to this session. Sent only with the switch AUDIT_SESSION_LINKS on."
           }
         },
         "type": "object",
@@ -43703,6 +45929,29 @@
         ],
         "title": "SessionListResponse",
         "description": "A page of sessions, newest upload first."
+      },
+      "SessionMcpLink": {
+        "properties": {
+          "mcp_session_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Mcp Session Id",
+            "description": "The agent_session_id of the audit rows of these calls."
+          },
+          "work_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Work Ref",
+            "description": "The newest work reference (ticket id) on those audit rows, or null."
+          }
+        },
+        "type": "object",
+        "required": [
+          "mcp_session_id",
+          "work_ref"
+        ],
+        "title": "SessionMcpLink",
+        "description": "One MCP session whose calls are in this session."
       },
       "SessionRetention": {
         "properties": {
@@ -43964,6 +46213,41 @@
         ],
         "title": "SessionUploadResult",
         "description": "What one upload did."
+      },
+      "SetAsideNotice": {
+        "properties": {
+          "check_ref": {
+            "type": "string",
+            "title": "Check Ref"
+          },
+          "result_uid": {
+            "type": "string",
+            "title": "Result Uid"
+          },
+          "status": {
+            "type": "integer",
+            "title": "Status"
+          },
+          "code": {
+            "type": "string",
+            "nullable": true,
+            "title": "Code"
+          },
+          "produced_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "title": "Produced At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "check_ref",
+          "result_uid",
+          "status"
+        ],
+        "title": "SetAsideNotice",
+        "description": "A result of a batch that MEHO refused every time, so the runner set it aside.\n\nThe runner keeps the batch in its set-aside folder and sends only this\nnotice: which check, which result, the status and the code MEHO answered\nwith (never the free text of the answer), and the runner time of the result."
       },
       "SettingsImportResponse": {
         "properties": {
@@ -44882,6 +47166,141 @@
         "title": "TargetCreate",
         "description": "POST /api/v1/targets body.\n\n``name`` and ``product`` are immutable after creation; to rename a\ntarget, delete + re-create. ``auth_model`` defaults to\n``shared_service_account`` matching the DB column default.\n\n``fingerprint`` is **not** accepted \u2014 it is server-managed and only\nwritten by the probe handler from the connector's response. Sending\n``fingerprint`` in the create body raises 422 via ``extra='forbid'``\nso clients cannot seed the G0.6 resolver's tie-break input with\nfabricated values. ``preferred_impl_id`` is accepted as an optional\noperator override.\n\n``version`` is accepted as an optional operator-asserted product\nversion (G0.15-T6 #1215). Operators who know the version up-front\n(e.g. ``\"2.11.0\"`` for a Harbor target the consumer just\ndeployed) can pass it at create time so the very first probe\ndispatches against the versioned connector without round-tripping\nthrough PATCH. Fresh targets still default to ``None`` and resolve\nvia the sibling wildcard registration applied to every typed\nconnector in the same PR (K8s pattern fanned out)."
       },
+      "TargetFieldModel": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "help": {
+            "type": "string",
+            "title": "Help"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "choices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Choices"
+          },
+          "default": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              }
+            ],
+            "nullable": true,
+            "title": "Default"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "help",
+          "required",
+          "kind",
+          "choices",
+          "default"
+        ],
+        "title": "TargetFieldModel",
+        "description": "One extra setting of a target."
+      },
+      "TargetFormClass": {
+        "properties": {
+          "impl_id": {
+            "type": "string",
+            "title": "Impl Id"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "supported_version_range": {
+            "type": "string",
+            "nullable": true,
+            "title": "Supported Version Range"
+          },
+          "default_port": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Default Port"
+          },
+          "target_fields": {
+            "items": {
+              "$ref": "#/components/schemas/TargetFieldModel"
+            },
+            "type": "array",
+            "nullable": true,
+            "title": "Target Fields"
+          },
+          "credential_ways": {
+            "items": {
+              "$ref": "#/components/schemas/CredentialWayModel"
+            },
+            "type": "array",
+            "nullable": true,
+            "title": "Credential Ways"
+          },
+          "test_operation": {
+            "type": "string",
+            "nullable": true,
+            "title": "Test Operation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "impl_id",
+          "version",
+          "supported_version_range",
+          "default_port",
+          "target_fields",
+          "credential_ways",
+          "test_operation"
+        ],
+        "title": "TargetFormClass",
+        "description": "What one connector class declares. ``None`` means \"not declared\".\n\n``test_operation`` is also ``None`` while the stored row of the test read\nhas a risk level other than ``safe`` or is turned off, or while an\noverride of the install or of the caller's tenant raises its risk level\nor makes it wait for approval. Otherwise it names the test read the\nconnector declares; whether the caller may run it is decided when it is\ncalled."
+      },
+      "TargetFormResponse": {
+        "properties": {
+          "product": {
+            "type": "string",
+            "title": "Product"
+          },
+          "classes": {
+            "items": {
+              "$ref": "#/components/schemas/TargetFormClass"
+            },
+            "type": "array",
+            "title": "Classes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "product",
+          "classes"
+        ],
+        "title": "TargetFormResponse",
+        "description": "The declarations of every connector class of one product."
+      },
       "TargetListResponse": {
         "properties": {
           "items": {
@@ -45127,7 +47546,7 @@
               "minLength": 1
             },
             "type": "object",
-            "maxProperties": 50,
+            "maxProperties": 100,
             "nullable": true,
             "title": "Secret Field Map"
           },
@@ -45136,6 +47555,12 @@
             "type": "object",
             "nullable": true,
             "title": "Extras"
+          },
+          "extras_changes": {
+            "additionalProperties": true,
+            "type": "object",
+            "nullable": true,
+            "title": "Extras Changes"
           },
           "notes": {
             "type": "string",
@@ -46348,6 +48773,11 @@
             "type": "object",
             "nullable": true,
             "title": "Client"
+          },
+          "display_name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Display Name"
           }
         },
         "type": "object",
@@ -46358,6 +48788,38 @@
         ],
         "title": "UISessionContext",
         "description": "Per-request session identity exposed on ``request.state``.\n\nFrozen so a route handler that stashes the context on a logger\nor forwards it to a service layer cannot accidentally mutate\nfields downstream. The shape mirrors :class:`Operator` for the\nfields T5 (#866) needs to render an authenticated page header;\n``raw_jwt`` / ``tenant_role`` are intentionally absent because\nthe session-cookie path does not load them today (the encrypted\nrow carries only the access token, not the decoded claims).\n\n``tenant_slug`` / ``tenant_name`` are populated by the middleware\nfrom a same-request lookup against the ``tenant`` table (keyed on\n:attr:`tenant_id`). The fields are surfaced into every UI template\nby the chassis context processor so the page header's tenant chip\nrenders the operator-readable name without each route having to\nre-fetch the row (G0.15-T9 #1217). Both are ``None`` only when the\ntenant row was deleted between session-creation and the request\n(an ops anomaly; the operator still authenticates fine, the chip\njust falls back to the tenant UUID).\n\n``tenant_id`` is the session's current tenant (#5240).\n``tenant_chosen`` is ``False`` while a person with several tenants\nhas not picked one; the middleware then lets the request reach only\nthe tenant picker. ``can_switch_tenant`` makes the sidebar tenant box\na switch."
+      },
+      "UnblockBody": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "nullable": true,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "UnblockBody",
+        "description": "Body of ``DELETE /api/v1/principals/blocked/{sub}``.\n\nThe reason is needed when the login is the caller's own. On another\nperson's login it is optional and goes into the audit row."
+      },
+      "UnblockResponse": {
+        "properties": {
+          "sub": {
+            "type": "string",
+            "title": "Sub"
+          },
+          "removed": {
+            "type": "integer",
+            "title": "Removed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sub",
+          "removed"
+        ],
+        "title": "UnblockResponse",
+        "description": "Response of ``DELETE /api/v1/principals/blocked/{sub}``."
       },
       "UsageReport": {
         "properties": {
@@ -46986,6 +49448,10 @@
     {
       "name": "policy",
       "x-maturity": "beta"
+    },
+    {
+      "name": "principals",
+      "x-maturity": "ga"
     },
     {
       "name": "retrieval",

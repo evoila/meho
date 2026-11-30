@@ -43,10 +43,13 @@ import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
+from meho_backplane.flight_recorder.capture import FilledPath
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
 __all__ = [
+    "_ADMIN_EVENTS_PATH",
     "_AUTH_CONFIG_PATH",
     "_AUTH_EXECUTION_CONFIG_PATH",
     "_AUTH_EXECUTION_RAISE_PRIORITY_PATH",
@@ -61,12 +64,16 @@ __all__ = [
     "_CLIENT_SCOPE_PROTOCOL_MAPPERS_PATH",
     "_CLIENT_SCOPE_PROTOCOL_MAPPER_PATH",
     "_EVENTS_CONFIG_PATH",
+    "_EVENTS_PATH",
+    "_GROUP_REALM_COMPOSITE_PATH",
+    "_GROUP_ROLE_MAPPINGS_PATH",
     "_IDENTITY_PROVIDERS_PATH",
     "_REQUIRED_ACTIONS_PATH",
     "_ROLE_BY_ID_COMPOSITES_PATH",
     "_USER_BRUTE_FORCE_PATH",
     "_USER_CREDENTIALS_PATH",
     "_USER_CREDENTIAL_PATH",
+    "_USER_REALM_COMPOSITE_PATH",
     "_USER_ROLE_MAPPINGS_CLIENT_PATH",
     "_USER_SESSIONS_PATH",
     "fill_path",
@@ -120,7 +127,15 @@ _GROUPS_PATH = "/admin/realms/{realm}/groups"
 _GROUP_PATH = "/admin/realms/{realm}/groups/{group-id}"
 _GROUP_CHILDREN_PATH = "/admin/realms/{realm}/groups/{group-id}/children"
 _GROUP_MEMBERS_PATH = "/admin/realms/{realm}/groups/{group-id}/members"
+# The roles a group gives directly (the group member add approval card).
+_GROUP_ROLE_MAPPINGS_PATH = "/admin/realms/{realm}/groups/{group-id}/role-mappings"
+# Every realm role a group gives: its own, its parent groups' and the parts of composites.
+_GROUP_REALM_COMPOSITE_PATH = (
+    "/admin/realms/{realm}/groups/{group-id}/role-mappings/realm/composite"
+)
 _USER_GROUPS_PATH = "/admin/realms/{realm}/users/{user-id}/groups"
+# Every realm role a user has: direct, from groups and the parts of composites.
+_USER_REALM_COMPOSITE_PATH = "/admin/realms/{realm}/users/{user-id}/role-mappings/realm/composite"
 # NB: the user-group membership sub-resource uses the camelCase ``{groupId}``
 # path-parameter name (a Keycloak spec quirk — the groups resource itself uses
 # the hyphenated ``{group-id}``); the placeholder is byte-for-byte the pinned
@@ -149,6 +164,9 @@ _IDENTITY_PROVIDERS_PATH = "/admin/realms/{realm}/identity-provider/instances"
 # Safe reads of the login setup: required actions and the event settings.
 _REQUIRED_ACTIONS_PATH = "/admin/realms/{realm}/authentication/required-actions"
 _EVENTS_CONFIG_PATH = "/admin/realms/{realm}/events/config"
+# Safe reads of the saved login events and admin events.
+_EVENTS_PATH = "/admin/realms/{realm}/events"
+_ADMIN_EVENTS_PATH = "/admin/realms/{realm}/admin-events"
 
 # -- dispatched, but outside the Admin REST spec's scope (see docstring) ----
 
@@ -186,7 +204,9 @@ def fill_path(template: str, values: Mapping[str, Any]) -> str:
     site instead of dispatching a malformed URL. Every value is encoded
     with :func:`quote_segment`, so a ``/``, a ``?`` or a ``..`` in a realm
     name or an id stays inside its one path segment. Callers pass raw
-    values, never encoded ones.
+    values, never encoded ones. The result keeps *template*
+    (:class:`FilledPath`), so the trace masks the filled segments of an
+    operation that sends a secret.
     """
     placeholders = set(_PLACEHOLDER_RE.findall(template))
     provided = set(values)
@@ -195,4 +215,5 @@ def fill_path(template: str, values: Mapping[str, Any]) -> str:
             f"fill_path template {template!r} declares placeholders "
             f"{sorted(placeholders)} but got values for {sorted(provided)}"
         )
-    return _PLACEHOLDER_RE.sub(lambda match: quote_segment(values[match.group(1)]), template)
+    filled = _PLACEHOLDER_RE.sub(lambda match: quote_segment(values[match.group(1)]), template)
+    return FilledPath(filled, template)

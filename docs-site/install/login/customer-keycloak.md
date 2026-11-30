@@ -14,7 +14,7 @@ front of it. To use your Keycloak in place of the built-in one
 
 | On your side (your Keycloak) | On MEHO's side (realm `meho`) |
 |---|---|
-| Your people and your user directory | The five MEHO groups |
+| Your people and your user directory | The three MEHO role groups |
 | Passwords, MFA, login checks | Tenant and role, from the MEHO group |
 | Which of your groups may use MEHO | The tokens that MEHO accepts |
 
@@ -29,7 +29,7 @@ explains the same values in more detail.
 
 **Before you start:**
 
-- The realm is set up and the five MEHO groups exist. See
+- The realm is set up and the MEHO role groups exist. See
   [Company login](index.md).
 - You are an admin in your Keycloak.
 - You know the address of your MEHO, for example
@@ -85,9 +85,7 @@ for example:
 |---|---|
 | `meho-readers` | `MEHO-Readers` |
 | `meho-operators` | `MEHO-Operators` |
-| `meho-sa-operators` | `MEHO-SA-Operators` |
 | `meho-admins` | `MEHO-Admins` |
-| `meho-approvers` | `MEHO-Approvers` |
 
 Put each person who may use MEHO in **one** of them. People in none of
 them cannot use MEHO.
@@ -98,10 +96,16 @@ Put the secret from step 1 into a Kubernetes Secret in MEHO's
 namespace. The chart reads it by name and never prints it.
 
 ```bash
-read -rs CLIENT_SECRET     # paste the client secret; it is not shown
-kubectl create secret generic meho-company-login -n meho \
-  --from-literal=client_secret="$CLIENT_SECRET"
-unset CLIENT_SECRET
+{
+  printf 'Paste the client secret (not shown): '; IFS= read -rs CLIENT_SECRET; echo
+  if [ -n "$CLIENT_SECRET" ]; then
+    printf '%s' "$CLIENT_SECRET" \
+      | kubectl create secret generic meho-company-login -n meho --from-file=client_secret=/dev/stdin
+  else
+    echo 'No secret was typed. Nothing was made.'
+  fi
+  unset CLIENT_SECRET
+}
 ```
 
 If a private CA signs your Keycloak's certificate, also store the CA
@@ -129,9 +133,7 @@ coreKeycloak:
     groupMap:                         # your group -> MEHO group
       meho-readers: MEHO-Readers
       meho-operators: MEHO-Operators
-      meho-sa-operators: MEHO-SA-Operators
       meho-admins: MEHO-Admins
-      meho-approvers: MEHO-Approvers
     autoRedirect: false               # true later: go straight to your Keycloak
 ```
 

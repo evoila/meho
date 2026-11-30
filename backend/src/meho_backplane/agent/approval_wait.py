@@ -295,7 +295,7 @@ def _build_expired_envelope(
     original_envelope: dict[str, Any],
     approval_request_id: uuid.UUID,
 ) -> dict[str, Any]:
-    """Annotate the original envelope when the request expired undecided.
+    """Annotate the original envelope when the request expired without a run.
 
     Same shape as :func:`_build_rejected_envelope`: ``status`` stays
     ``"awaiting_approval"``, ``extras["error_code"] = "approval_expired"`` and
@@ -305,7 +305,7 @@ def _build_expired_envelope(
     annotated = dict(original_envelope)
     annotated["error"] = (
         f"awaiting_approval: approval request {approval_request_id} expired "
-        "before anyone decided. The operation was not run."
+        "and the operation was not run."
     )
     extras = dict(original_envelope.get("extras") or {})
     extras["error_code"] = "approval_expired"
@@ -390,7 +390,9 @@ async def _lost_claim_envelope(
     written by the claim winner) is returned as the outcome, in the same
     reduced envelope shape this waiter returns when it runs the op itself.
     No stored result yet gives the :func:`_build_already_resumed_envelope`
-    answer, which says the outcome is not known here.
+    answer, which says the outcome is not known here. A request that expired
+    before anyone started it (an approved request ends after
+    ``APPROVAL_DEFAULT_TTL``) gives the usual expired answer.
     """
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.operations.approval_queue import get_request
@@ -411,6 +413,11 @@ async def _lost_claim_envelope(
     )
     if stored is not None:
         return dict(stored)
+    if request.status == "expired":
+        return _build_expired_envelope(
+            original_envelope=original_envelope,
+            approval_request_id=approval_request_id,
+        )
     return _build_already_resumed_envelope(
         original_envelope=original_envelope,
         approval_request_id=approval_request_id,
@@ -463,8 +470,8 @@ async def _resume_approved_or_already_resumed(
     sub-op gate again and parked a new request, so nothing executed. The
     re-entry runs as the agent principal (the operator surface runs as the
     reviewer); any other governed sub-op is checked against the agent's own
-    grants, and one that would need a second approval fails closed
-    (``composite_resume_multi_gate_unsupported``). A direct park
+    grants, and one that would need a second approval waits for it, with the
+    steps already done stored on the new request. A direct park
     (``resume_parent IS NULL``) re-dispatches the agent's original
     *call_arguments*, with ``connector_id`` taken from the row (see
     :func:`_redispatch_approved`).
@@ -500,6 +507,7 @@ async def _resume_approved_or_already_resumed(
         claim_resume,
         get_request,
         persist_resume_result,
+        refuse_resume_if_asker_blocked,
         refuse_resume_if_preview_changed,
         refuse_resume_if_release_changed,
         refuse_resume_if_target_changed,
@@ -538,6 +546,17 @@ async def _resume_approved_or_already_resumed(
                 approval_request_id=approval_request_id,
             )
         return release_refusal.model_dump(mode="json")
+
+    # The login that asked must not be blocked when the approved call runs.
+    blocked_refusal = await refuse_resume_if_asker_blocked(operator, request)
+    if blocked_refusal is not None:
+        if blocked_refusal.status == "already_resumed":
+            return await _lost_claim_envelope(
+                operator=operator,
+                original_envelope=awaiting_envelope,
+                approval_request_id=approval_request_id,
+            )
+        return blocked_refusal.model_dump(mode="json")
 
     # The re-dispatch runs against the target the row saved by id, the same
     # check the operator surface runs, not the name the agent used when it
@@ -598,8 +617,8 @@ async def _resume_approved_or_already_resumed(
     if preview_refusal is not None:
         return preview_refusal.model_dump(mode="json")
 
-    # The re-dispatch threads ``_approved=True`` through the policy gate, so
-    # the durable approval-decision row is the authorization.
+    # The re-dispatch threads ``_approved=True``: the approval is not asked
+    # for again, and the agent's rights are checked again for the run.
     envelope = await _redispatch_approved(
         operator=operator,
         request=request,
@@ -638,19 +657,27 @@ async def _redispatch_approved(
     either runs on that catalog or is refused when the target's detected
     version no longer fits it.
     """
+    from meho_backplane.auth.principal_block import checking_logins_for_steps
     from meho_backplane.operations._audit import parent_audit_id_var
     from meho_backplane.operations.approval_queue import composite_resume_binding, requester_of
+    from meho_backplane.operations.approved_run_rights import bind_approved_run
     from meho_backplane.operations.meta_tools import call_operation_with_approval
 
     parent_token = parent_audit_id_var.set(request.request_audit_id)
     try:
-        with composite_resume_binding(
-            subop_op_id=request.op_id,
-            subop_params_hash=request.params_hash,
-            resume_parent=resume_parent,
-            requester=requester_of(request),
-            proposed_effect=request.proposed_effect,
-        ) as parent_call:
+        with (
+            # Each step of the run also checks the person who asked.
+            checking_logins_for_steps(request.principal_sub, request.tenant_id),
+            # The rights of who asked are checked again for the run.
+            bind_approved_run(request),
+            composite_resume_binding(
+                subop_op_id=request.op_id,
+                subop_params_hash=request.params_hash,
+                resume_parent=resume_parent,
+                requester=requester_of(request),
+                proposed_effect=request.proposed_effect,
+            ) as parent_call,
+        ):
             if parent_call is None:
                 # ``target`` is cleared so the name is never looked up again;
                 # the target the row saved by id (or ``None`` for a

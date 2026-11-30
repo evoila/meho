@@ -21,3 +21,5 @@ the recovery codes, see
 When the appliance is ready, the steps after the install are the same
 as for every form. Start with
 [the setup page and the settings file](setup-page.md).
+
+**Plan for a second platform admin.** An admin makes most changes of rights alone in the web console. A few changes in MEHO's own login realm need a platform admin other than you, and MEHO refuses some changes there completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin).

@@ -52,7 +52,7 @@ from meho_backplane.api.v1._freetext_filter import (
     resolve_free_text_filter,
 )
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.auth.rbac import require_role
+from meho_backplane.auth.rbac import require_operator_for_call, require_role
 from meho_backplane.no_store import answer_scope, set_no_store
 from meho_backplane.operation_picks.recorder import (
     recorded_background_call,
@@ -130,6 +130,10 @@ router = APIRouter(prefix="/api/v1/operations", tags=["operations"])
 #: :mod:`meho_backplane.api.v1.targets` and
 #: :mod:`meho_backplane.api.v1.retrieve`.
 _require_operator = Depends(require_role(TenantRole.OPERATOR))
+#: For the ``POST`` routes that only read (a preview, a result read).
+_require_operator_read = Depends(require_role(TenantRole.OPERATOR, reads_only=True))
+#: For the general call route: a Reader's answer depends on the operation.
+_require_operator_for_call = Depends(require_operator_for_call)
 _require_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
 
 
@@ -161,6 +165,14 @@ def connector_not_ingested_404(exc: ConnectorNotIngestedError) -> HTTPException:
     )
 
 
+#: The ``include_raw`` query parameter of ``/groups`` and ``/search`` (#4712).
+_INCLUDE_RAW_DESCRIPTION = (
+    "Also show raw operations made from the vendor API description. Used only "
+    "while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is "
+    "typed and multi-step operations only, and the answer has `raw_operations`."
+)
+
+
 @router.get("/groups")
 async def get_groups(
     connector_id: str = Query(
@@ -189,6 +201,17 @@ async def get_groups(
             "(G0.18-T5 #1358)."
         ),
     ),
+    include_raw: bool = Query(default=False, description=_INCLUDE_RAW_DESCRIPTION),
+    group: str | None = Query(
+        default=None,
+        max_length=256,
+        description=(
+            "A `group_key`: list only this group. Used only while the "
+            "backplane switch `GROUP_LISTING_OPERATIONS` is on; then each "
+            "group also lists its typed and multi-step `operations`, and an "
+            "answer ends early (with `next_cursor`) to stay under 12 KB."
+        ),
+    ),
     operator: Operator = _require_operator,
 ) -> dict[str, Any]:
     """List enabled operation groups for *connector_id*.
@@ -212,7 +235,13 @@ async def get_groups(
     try:
         return await list_operation_groups(
             operator,
-            {"connector_id": connector_id, "limit": limit, "cursor": cursor},
+            {
+                "connector_id": connector_id,
+                "limit": limit,
+                "cursor": cursor,
+                "include_raw": include_raw,
+                "group": group,
+            },
         )
     except ConnectorNotIngestedError as exc:
         raise connector_not_ingested_404(exc) from exc
@@ -259,6 +288,7 @@ async def get_search(
             "tenant_admin caller; ignored for everyone else."
         ),
     ),
+    include_raw: bool = Query(default=False, description=_INCLUDE_RAW_DESCRIPTION),
     operator: Operator = _require_operator,
 ) -> dict[str, Any]:
     """Hybrid BM25 + cosine RRF over ``endpoint_descriptor`` rows.
@@ -303,6 +333,7 @@ async def get_search(
         "group": group,
         "limit": limit,
         "include_scores": include_scores,
+        "include_raw": include_raw,
     }
     try:
         return await recorded_search(
@@ -343,7 +374,7 @@ async def post_call(
     body: CallOperationBody,
     request: Request,
     response: Response,
-    operator: Operator = _require_operator,
+    operator: Operator = _require_operator_for_call,
 ) -> dict[str, Any]:
     """Invoke :func:`~meho_backplane.operations.dispatch` for an op id.
 
@@ -496,7 +527,7 @@ class ResultQueryBody(BaseModel):
 @router.post("/result-query")
 async def post_result_query(
     body: ResultQueryBody,
-    operator: Operator = _require_operator,
+    operator: Operator = _require_operator_read,
 ) -> dict[str, Any]:
     """Read a ``[offset : offset+limit]`` window of a JSONFlux result handle.
 
@@ -629,7 +660,7 @@ async def _run_result_query_body(
 @router.post("/preview", response_model_exclude_unset=True)
 async def post_preview(
     body: PreviewOperationBody,
-    operator: Operator = _require_operator,
+    operator: Operator = _require_operator_read,
 ) -> PreviewOperationResponse:
     """Resolve an op + params to the literal would-be HTTP request, without sending.
 

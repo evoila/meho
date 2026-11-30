@@ -35,8 +35,8 @@ WHEN_TO_USE_ACCOUNT_WRITE = (
     "realm). ``keycloak.user.update`` changes the user name, email, first name "
     "and last name. ``keycloak.user.credential.delete`` removes one stored "
     "credential, for example a lost passkey or a one-time code app on a lost "
-    "phone; the other credentials stay. All four wait for approval; in MEHO's "
-    "own sign-in realm another admin must approve."
+    "phone; the other credentials stay. A call of any of the four with a token "
+    "waits until an admin approves it in the web console."
 )
 
 _USER_PROPS: dict[str, Any] = {
@@ -55,8 +55,8 @@ _USER_ANY: list[dict[str, Any]] = [{"required": ["id"]}, {"required": ["username
 
 _PRECONDITIONS = (
     "The user exists in the target's managed realm. A person with the right to "
-    "approve this risk level approves the call; in MEHO's own sign-in realm "
-    "another admin must approve."
+    "approve this risk level approves the call; it is a change of rights, so an "
+    "admin approves it in the web console."
 )
 
 _ROLE_PARAMS: dict[str, Any] = {
@@ -256,6 +256,7 @@ ACCOUNT_WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "role-mapping", "keycloak"),
         safety_level="dangerous",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions={
             "when_to_use": WHEN_TO_USE_ACCOUNT_WRITE,
             "when_to_call": "When a person needs a client role, such as the admin console role.",
@@ -283,6 +284,7 @@ ACCOUNT_WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "role-mapping", "keycloak"),
         safety_level="dangerous",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions={
             "when_to_use": WHEN_TO_USE_ACCOUNT_WRITE,
             "when_to_call": "When a person must lose a role of a client.",
@@ -311,6 +313,7 @@ ACCOUNT_WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "user", "keycloak"),
         safety_level="caution",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions={
             "when_to_use": WHEN_TO_USE_ACCOUNT_WRITE,
             "when_to_call": "When a person's user name, email or name is wrong or has changed.",
@@ -347,6 +350,8 @@ ACCOUNT_WRITE_OPS: tuple[KeycloakOp, ...] = (
         tags=("write", "user", "keycloak"),
         safety_level="dangerous",
         requires_approval=True,
+        hard_to_undo="deletes",
+        changes_rights=True,
         llm_instructions={
             "when_to_use": WHEN_TO_USE_ACCOUNT_WRITE,
             "when_to_call": "When a person lost a passkey or a phone with a one-time code app.",

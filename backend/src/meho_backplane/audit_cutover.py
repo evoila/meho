@@ -93,8 +93,13 @@ from meho_backplane.auth.current_tenant import tenant_role_source_from_context
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.db.models import AuditEventClass, AuditLog
 from meho_backplane.operations._audit import (
+    CLI_COMMAND_KEY,
+    SESSION_FROM_CLIENT_KEY,
+    client_command_var,
+    client_session_id_var,
     parent_audit_id_var,
-    resolve_agent_session_id,
+    resolve_audit_session_id,
+    session_is_from_client,
     work_ref_var,
 )
 from meho_backplane.request_usage.collector import current_request_id
@@ -109,6 +114,7 @@ __all__ = [
     "close_classified_record_scope",
     "mcp_tool_is_routine",
     "note_preview",
+    "note_request_record",
     "open_classified_record_scope",
     "request_is_preview",
     "rest_request_is_routine",
@@ -169,7 +175,7 @@ _DENIED_STATUSES: Final[frozenset[int]] = frozenset({401, 403})
 class _ClassifiedRecords:
     """Mutable marker for one request: which classified rows were built and committed?"""
 
-    __slots__ = ("built", "committed_ids", "committed_subs", "preview")
+    __slots__ = ("built", "committed_ids", "committed_subs", "preview", "request_record")
 
     def __init__(self) -> None:
         #: Rows built in this scope that have not committed yet, with the
@@ -182,6 +188,9 @@ class _ClassifiedRecords:
         self.committed_ids: dict[str, tuple[uuid.UUID, bool]] = {}
         #: The request ran a dry-run branch and changed nothing.
         self.preview = False
+        #: The id of the request's own row, committed by the route
+        #: (:func:`note_request_record`).
+        self.request_record: uuid.UUID | None = None
 
 
 _current_scope: ContextVar[_ClassifiedRecords | None] = ContextVar(
@@ -238,6 +247,8 @@ def classified_record_id(operator_sub: str) -> uuid.UUID | None:
     scope = _current_scope.get()
     if scope is None:
         return None
+    if scope.request_record is not None:
+        return scope.request_record
     receipt = scope.committed_ids.get(operator_sub)
     return None if receipt is None else receipt[0]
 
@@ -254,6 +265,19 @@ def note_preview() -> None:
         scope.preview = True
 
 
+def note_request_record(audit_id: uuid.UUID) -> None:
+    """Note that the route committed the request's own row with *audit_id*.
+
+    A route that commits its change and the request's row in one
+    transaction calls this after the commit. The wrapper then writes no
+    row, with the cutover on or off, and names *audit_id* as the receipt.
+    Outside a scope this does nothing.
+    """
+    scope = _current_scope.get()
+    if scope is not None:
+        scope.request_record = audit_id
+
+
 def request_is_preview() -> bool:
     """Return whether code in the open scope marked the request as a preview."""
     scope = _current_scope.get()
@@ -263,7 +287,7 @@ def request_is_preview() -> bool:
 def _request_lineage() -> dict[str, Any]:
     """Return the lineage columns the wrapper row would carry for this request."""
     return {
-        "agent_session_id": resolve_agent_session_id(),
+        "agent_session_id": resolve_audit_session_id(),
         "actor_sub": resolve_actor_sub(),
         "parent_audit_id": parent_audit_id_var.get(),
         "request_id": current_request_id(),
@@ -325,6 +349,35 @@ def _note_classified_record(_target: AuditLog, _args: Any, kwargs: dict[str, Any
         _fill_request_lineage(kwargs)
 
 
+@event.listens_for(AuditLog, "init")
+def _mark_client_session(_target: AuditLog, _args: Any, kwargs: dict[str, Any]) -> None:
+    """Mark a row whose ``agent_session_id`` is the CLI login session.
+
+    The row gets ``payload["session_from_client"] = True`` when no agent run
+    or MCP session is bound and its session id is the one the CLI sent in
+    ``Meho-Session-Id``. Registered after :func:`_note_classified_record`,
+    so it also sees a session id that listener filled in. It marks the rows
+    written in the request that sent the header. The decision rows of a
+    parked request are written later, so ``_write_audit_row`` in
+    :mod:`meho_backplane.operations.approval_queue` sets the key itself from
+    ``request.session_from_client``.
+    """
+    if not session_is_from_client():
+        return
+    if kwargs.get("agent_session_id") != client_session_id_var.get():
+        return
+    payload = kwargs.get("payload")
+    if payload is None:
+        payload = {}
+    if not isinstance(payload, dict):
+        return
+    marked = {**payload, SESSION_FROM_CLIENT_KEY: True}
+    command = client_command_var.get()
+    if command is not None and get_settings().audit_session_links:
+        marked[CLI_COMMAND_KEY] = command
+    kwargs["payload"] = marked
+
+
 @event.listens_for(Session, "after_commit")
 def _note_committed_records(session: Session) -> None:
     """Count the classified rows this session just committed as records.
@@ -376,8 +429,12 @@ def wrapper_row_class(
     the wrapper row would name; only a committed classified row in that
     name counts as the record. A request that ran a dry-run branch
     (:func:`note_preview`) counts as routine. With the cutover off this
-    is always ``legacy_request``.
+    is always ``legacy_request``. A route that committed the request's own
+    row (:func:`note_request_record`) gets no wrapper row in either mode.
     """
+    scope = _current_scope.get()
+    if scope is not None and scope.request_record is not None:
+        return None
     if not wrapper_rows_retired():
         return AuditEventClass.LEGACY_REQUEST
     if classified_record_seen(operator_sub):

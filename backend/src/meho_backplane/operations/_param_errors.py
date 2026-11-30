@@ -19,7 +19,9 @@ need to fix the call. A key name can still look like a secret, so every
 name runs through the credential redactor *raw*, before it is quoted or
 escaped: JSON or JSON-path escaping turns a quote inside the name into
 ``\\"`` or ``\\'`` and a newline into ``\\n``, and the redactor's
-patterns no longer match the escaped text. As defense in depth, every
+patterns do not match the escaped text. Each name is then cut to
+:data:`~meho_backplane.input_refusal.PATH_PART_CAP` characters
+(:func:`~meho_backplane.input_refusal.cut_key`). As defense in depth, every
 built string then runs through the same redactor and length cap the
 other error builders use.
 """
@@ -33,6 +35,7 @@ from typing import Any, Final
 
 from jsonschema.exceptions import ValidationError
 
+from meho_backplane.input_refusal import cut_key
 from meho_backplane.operations._errors import _sanitize_free_text
 
 __all__ = ["describe_violation"]
@@ -54,7 +57,7 @@ def _render(value: Any) -> str:
 
 def _name(name: str) -> str:
     """Render one property name: redact the raw name first, then quote it."""
-    return _render(_sanitize_free_text(name))
+    return _render(cut_key(_sanitize_free_text(name)))
 
 
 def _listing(rendered: list[str]) -> str:
@@ -88,7 +91,7 @@ def _json_path(err: ValidationError) -> str:
         if isinstance(step, int):
             path += f"[{step}]"
             continue
-        key = _sanitize_free_text(str(step))
+        key = cut_key(_sanitize_free_text(str(step)))
         if _PLAIN_KEY.match(key):
             path += f".{key}"
         else:
@@ -124,12 +127,14 @@ def _required(err: ValidationError) -> tuple[str, str]:
 
 def _additional(err: ValidationError) -> tuple[str, str]:
     schema = err.schema if isinstance(err.schema, Mapping) else {}
-    declared = [str(name) for name in schema.get("properties", {})]
+    properties = schema.get("properties", {})
+    # A property with the schema ``false`` takes no value, so it is not listed.
+    declared = [str(name) for name, prop in properties.items() if prop is not False]
     patterns = [str(p) for p in schema.get("patternProperties", {})]
     extra = [
         key
         for key in _instance_keys(err)
-        if key not in declared and not any(re.search(p, key) for p in patterns)
+        if key not in properties and not any(re.search(p, key) for p in patterns)
     ]
     hint = "remove the undeclared property"
     if declared:
@@ -214,6 +219,15 @@ _DESCRIBERS: Final[dict[str, Callable[[ValidationError], tuple[str, str]]]] = {
 }
 
 
+#: The entry for a value at a spot whose schema is ``false``: a property the
+#: op does not take. It reads like an undeclared property and names no name.
+_NOT_TAKEN: Final[tuple[str, str, str]] = (
+    "additionalProperties",
+    "undeclared property (not in the op's declared params)",
+    "remove the undeclared property",
+)
+
+
 def describe_violation(err: ValidationError) -> dict[str, Any]:
     """Return the safe ``validation_errors`` entry for one violation.
 
@@ -226,7 +240,9 @@ def describe_violation(err: ValidationError) -> dict[str, Any]:
     """
     validator = str(err.validator)
     describer = _DESCRIBERS.get(validator)
-    if describer is None:
+    if err.validator is None and err.schema is False:
+        validator, expected, remediation = _NOT_TAKEN
+    elif describer is None:
         expected = f"value that satisfies the schema keyword {validator!r}"
         remediation = _SEE_SCHEMA
     else:

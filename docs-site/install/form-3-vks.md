@@ -24,15 +24,21 @@ Two people take part. They can be the same person.
 | **The cluster admin** | Admin of the whole VKS cluster. `kubectl vsphere login` gives this. | [Step 1](#step-1-what-the-cluster-admin-does-first) and part of [Step 2](#step-2-with-no-internet-your-own-registry) |
 | **You, the installer** | Admin of one namespace only | Steps 2 to 8 |
 
-The page uses these example values. Use your own in their place.
+**Plan for a second platform admin.** An admin makes most changes of rights alone in the web console. A few changes in MEHO's own login realm need a platform admin other than you, and MEHO refuses some changes there completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin).
 
-| Example | What it is |
-|---|---|
-| `meho.example.com` | The DNS name of MEHO |
-| `meho` | The namespace, and the name of the Helm release |
-| `registry.example.com/meho` | Your own image registry, only with no internet |
-| `192.0.2.20` | The address of Traefik |
-| `192.0.2.10` | A vCenter that MEHO manages |
+The page uses these example values. They do not work on a real cluster.
+Collect your own values before you start, and use them in their place.
+
+| Example | What it is | Where you get it |
+|---|---|---|
+| `meho.example.com` | The DNS name of MEHO | You choose it, in your own domain. Your DNS team makes the record in [Step 1.6](#16-the-dns-name). |
+| `meho` | The namespace | Keep `meho`, or choose another name and use it in every command. |
+| `meho` | The name of the Helm release | Keep `meho`. `values-vks.yaml` (Step 3.1) and the names in Steps 5 to 8 expect it. |
+| `registry.example.com/meho` | Your own image registry, only with no internet | Your registry admin. |
+| `192.0.2.20` | The address of Traefik | A free address from the Supervisor's load balancer range. Ask your vSphere admin. Or leave it out, and the Supervisor picks one ([Step 1.4](#14-traefik-the-way-in)). |
+| `vsan-default-storage-policy` | A storage class of the cluster | The list from `kubectl get storageclass` ([Step 1.5](#15-a-default-storage-class)). |
+| `tls.crt`, `tls.key` | The certificate for the DNS name, and its key | Your certificate team. With cert-manager, you need no files ([Step 1.7](#17-the-certificate)). |
+| `192.0.2.10` | A vCenter that MEHO manages | Your vSphere admin. |
 
 **Tools on your laptop:**
 
@@ -87,20 +93,35 @@ that user or group (`--user` or `--group` in place of
 
 This makes a kubeconfig file (a login file for `kubectl` and Helm) with a
 token that lasts 8 hours. Give the file to the installer in a safe way.
+The step writes the token only into a new file that only you can read
+(mode 600). If it cannot remove an old file of that name or make the new
+file, it writes nothing and says so.
+
+Run these lines in a folder that is not a git repository, for example a
+new empty folder. The file holds a working login, and a file in a git
+repository is easy to commit by mistake.
 
 ```bash
-umask 077
-SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
-kubectl config view --minify --raw \
-  -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > cluster-ca.crt
-TOKEN=$(kubectl -n meho create token meho-installer --duration=8h)
-KC=meho-installer.kubeconfig
-kubectl config --kubeconfig=$KC set-cluster vks --server="$SERVER" \
-  --certificate-authority=cluster-ca.crt --embed-certs=true
-kubectl config --kubeconfig=$KC set-credentials meho-installer --token="$TOKEN"
-kubectl config --kubeconfig=$KC set-context meho --cluster=vks --user=meho-installer --namespace=meho
-kubectl config --kubeconfig=$KC use-context meho
-unset TOKEN; rm -f cluster-ca.crt
+{
+  umask 077
+  KC=meho-installer.kubeconfig
+  TOKEN=$(kubectl -n meho create token meho-installer --duration=8h)
+  if [ -z "$TOKEN" ]; then
+    echo 'No token came back. No login file was made.'
+  elif rm -f $KC && (set -C; printf 'apiVersion: v1\nkind: Config\nusers:\n- name: meho-installer\n  user:\n    token: %s\n' "$TOKEN" > $KC); then
+    SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+    kubectl config view --minify --raw \
+      -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > cluster-ca.crt
+    kubectl config --kubeconfig=$KC set-cluster vks --server="$SERVER" \
+      --certificate-authority=cluster-ca.crt --embed-certs=true
+    kubectl config --kubeconfig=$KC set-context meho --cluster=vks --user=meho-installer --namespace=meho
+    kubectl config --kubeconfig=$KC use-context meho
+    rm -f cluster-ca.crt
+  else
+    echo 'The login file could not be made new. Nothing was written.'
+  fi
+  unset TOKEN
+}
 ```
 
 Check the file:
@@ -120,17 +141,47 @@ this one. A token that never ends is possible with a Secret of type
 `kubernetes.io/service-account-token`, but Kubernetes calls that a
 legacy way.
 
+**When the token has ended**, commands fail with
+`the server has asked for the client to provide credentials`. Then:
+
+1. The installer asks the cluster admin for a new login file.
+2. The cluster admin checks that their own login points to this VKS
+   cluster: `kubectl config current-context` and `kubectl cluster-info`.
+   Not the installer's file: `KUBECONFIG` must not point to it.
+3. The cluster admin runs the commands of this step again. They make a
+   new file with a new token. The admin gives it to the installer.
+4. The installer puts the new file in place of the old one, selects it
+   with `export KUBECONFIG=$PWD/meho-installer.kubeconfig`, and runs
+   the two check commands above again.
+
 ### 1.4 Traefik, the way in
 
 VKS brings no ingress controller (the program that takes web traffic
 from outside and sends it to MEHO). Install Traefik from its Helm chart,
-in its own namespace. Write `traefik-values.yaml`:
+in its own namespace.
+
+**The address of Traefik.** The Supervisor gives load balancer addresses
+only from its own range. Your vSphere admin set that range when they
+turned on the Supervisor (in vCenter, under Workload Management, in the
+network settings of the Supervisor). You have two choices:
+
+- **A fixed address:** ask your vSphere admin for a free address in that
+  range, and put it in `loadBalancerIP` below. You can then make the DNS
+  record and the certificate before the install.
+- **No fixed address:** leave out `loadBalancerIP`. The Supervisor
+  picks a free address. You make the DNS record and the certificate
+  after this step. If the Service is ever deleted, the address can
+  change.
+
+Write `traefik-values.yaml`:
 
 ```yaml
 service:
   spec:
     type: LoadBalancer
-    # Optional: a fixed address from the Supervisor's load balancer.
+    # Optional: a fixed address. It must be a free address from the
+    # Supervisor's load balancer range, or the address never comes.
+    # Leave out this line to let the Supervisor pick a free address.
     loadBalancerIP: 192.0.2.20
 # Only with no internet: the Traefik image from your registry. Copy it
 # there first, as in Step 2.2. MEHO's image list does not include it.
@@ -169,37 +220,132 @@ address under `EXTERNAL-IP`. The Supervisor's load balancer gives that
 address. In the first seconds, one event `SyncLoadBalancerFailed` can
 show up. It goes away when the address comes.
 
+If `EXTERNAL-IP` stays `<pending>` for more than two minutes, look at
+the events:
+
+```bash
+kubectl -n traefik describe service traefik | tail -5
+```
+
+`VirtualMachineService IP not found` means the Supervisor cannot give
+the address. Most often, `loadBalancerIP` is not in the Supervisor's
+range, or another service already uses it. Fix the address in
+`traefik-values.yaml`, then delete the Service and install it again, so
+that the Supervisor gets a new request:
+
+```bash
+kubectl -n traefik delete service traefik
+sleep 60   # the load balancer can need up to 60 seconds to free the old address
+helm upgrade traefik traefik/traefik --version 42.3.1 -n traefik -f traefik-values.yaml --wait
+```
+
+Note the address under `EXTERNAL-IP`. You need it in Step 1.6.
+
 ### 1.5 A default storage class
 
 VKS makes one storage class for each vSphere storage policy of the
 Supervisor namespace, and marks none as the default. MEHO's disks need a
 default, or a class named in your values file.
 
+First list the classes of your cluster:
+
 ```bash
-kubectl get storageclass
-kubectl patch storageclass vsan-default-storage-policy \
-  -p '{"metadata": {"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
 kubectl get storageclass
 ```
 
-Use the name of your class in place of `vsan-default-storage-policy`.
-After the patch, the class shows `(default)` after its name.
+The names come from the storage policies of your vSphere. If you are
+not sure which class suits MEHO, ask your vSphere admin which policy is
+meant for this cluster. Then pick one of three cases:
+
+- **A class shows `(default)` after its name, and it suits MEHO:** use
+  it. Do nothing here.
+- **A class shows `(default)`, but MEHO needs another class:** do not
+  change the default. Other workloads of the cluster get their new
+  disks from it. Name MEHO's class in your own `values.yaml` of
+  Step 3.2:
+
+    ```yaml
+    corePostgres:
+      persistence:
+        storageClass: vsan-default-storage-policy
+    coreVault:
+      persistence:
+        storageClass: vsan-default-storage-policy
+    ```
+
+- **No class shows `(default)`:** mark the class you picked as the
+  default. Use its name in place of `vsan-default-storage-policy`:
+
+    ```bash
+    kubectl patch storageclass vsan-default-storage-policy \
+      -p '{"metadata": {"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
+    kubectl get storageclass
+    ```
+
+    After the patch, the class shows `(default)` after its name.
+    `Error from server (NotFound)` means the name is not in the list.
 
 ### 1.6 The DNS name
 
-Make a DNS record for `meho.example.com` that points to the
-`EXTERNAL-IP` of Traefik. Check it from your laptop:
+MEHO needs a DNS name that points to the `EXTERNAL-IP` of Traefik.
+Nobody makes this record for you. You do it, or your DNS team does:
+
+1. Choose the name, in your own domain, for example `meho.example.com`.
+2. Ask your DNS team for an A record (the DNS entry that points a name
+   to an address): your MEHO name → the `EXTERNAL-IP` from Step 1.4.
+3. Wait until the record exists, then check it from your laptop:
 
 ```bash
-getent hosts meho.example.com
+dig +short meho.example.com
 ```
 
-You should see `192.0.2.20       meho.example.com`.
+You should see `192.0.2.20`, the address of Traefik. An empty answer
+means the record is not there yet, or your laptop asks another DNS
+server. `dig` works on Linux and macOS. Do not use `getent hosts` on
+macOS: it prints nothing there, even when the name exists.
+
+If your cluster runs ExternalDNS (a tool that makes DNS records by
+itself), it can make this record for you. Ask your cluster admin. When
+ExternalDNS reads the names from Ingress objects, it sees MEHO's name
+only when Step 4 makes the Ingress. Then do not wait here: skip the
+`dig` check now, and run it right after Step 4.
 
 ### 1.7 The certificate
 
-Put the certificate for `meho.example.com` and its key into the
-namespace. The installer may do this too.
+MEHO needs a certificate for its DNS name, and the key of that
+certificate.
+
+**With cert-manager** (a tool in the cluster that gets and renews
+certificates): cert-manager keeps the certificate in a Secret in the
+namespace `meho` and renews it there. Ask your cluster admin for the
+name of that Secret. Put that name in `ingress.tls.secretName` in your
+`values.yaml` (Step 3.2). Make no files and no Secret: skip the file
+steps below. A copy of the Secret would not get the renewed certificate.
+If cert-manager gets the certificate from an internal certificate
+authority, every laptop must trust that authority: see
+[Tools for your laptop](laptop-tools.md#step-1-trust-the-sites-own-certificate-authority).
+
+If cert-manager has no certificate for your MEHO name, ask your cluster
+admin which issuer to use. Add its annotation to `ingress.annotations`
+in your `values.yaml`, for example
+`cert-manager.io/cluster-issuer: <the issuer>`, and keep the name in
+`ingress.tls.secretName`. When Step 4 makes the Ingress, cert-manager
+makes that Secret. See
+[The certificate on the ingress](tls-ingress.md#the-certificate-on-the-ingress).
+
+**Without cert-manager**, get them from your certificate team. Ask for:
+
+- the DNS name of Step 1.6 in the certificate;
+- the certificate in PEM format (text that starts with
+  `-----BEGIN CERTIFICATE-----`), with the certificates of the
+  authority that signed it after it, in one file;
+- the key in PEM format, without a password.
+
+Save the certificate as `tls.crt` and the key as `tls.key`, in the
+folder where you run the command below. Keep the key secret, and delete
+both files after the command.
+
+Put them into the namespace. The installer may do this too.
 
 ```bash
 kubectl -n meho create secret tls meho-tls --cert=tls.crt --key=tls.key
@@ -259,9 +405,20 @@ image has one layer of about 240 MB, and a slow or cut connection stops
 the upload.
 
 ```bash
-read -rsp "Password of the push login: " PUSH_PASSWORD; echo
-printf '%s' "$PUSH_PASSWORD" | crane auth login registry.example.com -u <push user> --password-stdin
-unset PUSH_PASSWORD
+{
+  printf 'Password of the push login: '; IFS= read -rs PUSH_PASSWORD; echo
+  if [ -n "$PUSH_PASSWORD" ]; then
+    printf '%s' "$PUSH_PASSWORD" | crane auth login registry.example.com -u <push user> --password-stdin
+  else
+    echo 'No password was typed. No login was made.'
+  fi
+  unset PUSH_PASSWORD
+}
+```
+
+Then copy the images:
+
+```bash
 while read -r source path; do
   crane copy "$source" "registry.example.com/meho/$path"
 done < meho-chart/images.txt
@@ -297,12 +454,18 @@ may only pull. `read -rs` keeps the password out of the screen and out
 of your shell history.
 
 ```bash
-read -rsp "Password of the pull login: " PULL_PASSWORD; echo
-kubectl -n meho create secret docker-registry registry-pull \
-  --docker-server=registry.example.com \
-  --docker-username=<pull user> \
-  --docker-password="$PULL_PASSWORD"
-unset PULL_PASSWORD
+{
+  printf 'Password of the pull login: '; IFS= read -rs PULL_PASSWORD; echo
+  if [ -n "$PULL_PASSWORD" ]; then
+    printf '{"auths":{"registry.example.com":{"auth":"%s"}}}' \
+      "$(printf '%s:%s' '<pull user>' "$PULL_PASSWORD" | base64 | tr -d '\n')" \
+      | kubectl -n meho create secret generic registry-pull \
+          --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/dev/stdin
+  else
+    echo 'No password was typed. Nothing was made.'
+  fi
+  unset PULL_PASSWORD
+}
 ```
 
 You should see `secret/registry-pull created`.
@@ -331,6 +494,10 @@ This file:
 
 It expects Traefik in the namespace `traefik`. If yours is in another
 namespace, change `traefik` in the file.
+
+You do not run anything with this file now. Step 4 installs MEHO once,
+with this file and your own file of Step 3.2 together. Where both set
+the same value, your own file wins.
 
 ### 3.2 `values.yaml`, your own
 
@@ -373,6 +540,19 @@ MEHO may reach only its own parts and DNS. List here every system MEHO
 must reach, for example the vCenter and NSX. Without a rule, MEHO cannot
 reach the vCenter it runs on.
 
+MEHO also refuses a target on a private address by default. The vCenter
+and NSX are usually on one. List their networks in
+`config.targetSsrfAllowlist`, separated by commas:
+
+```yaml
+config:
+  # List only the networks of the systems MEHO manages. Never 0.0.0.0/0.
+  targetSsrfAllowlist: "192.0.2.0/24"
+```
+
+The network rule above decides what the pod may reach. This list decides
+which addresses MEHO accepts as a target. A target needs both.
+
 ## Step 4: Install
 
 ```bash
@@ -400,7 +580,7 @@ What happens, with the times of our test:
 | 43 s | MEHO's database migrations end, and MEHO starts. |
 | 108 s | Keycloak has loaded the realm `meho` and is ready. |
 | 113 s | MEHO is ready. |
-| 123 s | A third Job makes the first two users in Keycloak. |
+| 123 s | A third Job makes the first user in Keycloak. |
 | 137 s | Helm ends. |
 
 When Helm ends, you should see:
@@ -443,7 +623,8 @@ meho-vault-init-<id>       0/1     Completed   0          2m23s
 `<id>` is a random part of the name, different in every install.
 
 Both disks, `data-meho-postgres-0` and `data-meho-vault-0`, are `Bound`
-with 10Gi on the default storage class. The Ingress `meho` has the
+with 10Gi on the storage class of Step 1.5: the default, or the class
+named in your `values.yaml`. The Ingress `meho` has the
 class `traefik` and the address of Traefik.
 
 ### 5.2 Health, through Traefik
@@ -475,6 +656,9 @@ COMMIT=$(helm show chart oci://ghcr.io/evoila/meho-chart --version 0.45.0 | sed 
 bash install-verify.sh --host meho.example.com --namespace meho --release meho --expected-git-sha "$COMMIT"
 ```
 
+If your laptop does not trust the authority of your certificate yet,
+add `--cacert <the authority's file>` to the last line.
+
 You should see six lines that start with `[ok]`, and at the end:
 
 ```text
@@ -482,11 +666,11 @@ install-verify.sh: 6 passed, 0 failed, 0 warned
 [ok]   MEHO is up
 ```
 
-## Step 6: The first two users, `meho login`, `meho status`
+## Step 6: The first user, `meho login`, `meho status`
 
-The install made two users with temporary passwords: the first admin
-(`admin`) and a second person who can approve the admin's changes
-(`approver`). Write them into a file that only you can read:
+The install made one Admin login with a temporary password (`admin`, in
+`MEHO-Admins` and `MEHO-Platform-Admins`).
+Write the login into a file that only you can read:
 
 ```bash
 umask 077
@@ -494,8 +678,7 @@ kubectl -n meho get secret meho-core-first-login \
   -o go-template='{{range $k,$v := .data}}{{$k}}: {{$v | base64decode}}{{"\n"}}{{end}}' > first-login.txt
 ```
 
-`first-login.txt` has four lines: `admin_password`, `admin_username`,
-`approver_password` and `approver_username`.
+`first-login.txt` has two lines: `admin_password` and `admin_username`.
 
 Log in with the command line:
 
@@ -503,10 +686,12 @@ Log in with the command line:
 meho login https://meho.example.com
 ```
 
-The command prints an address and a code. Open the address in a
-browser, enter the code and sign in as `admin` with its temporary
-password. Keycloak asks for a new password, a name and an email. Then
-you should see `Logged in to https://meho.example.com`.
+The command prints an address and a short code. Open the address on
+any device with a browser, enter the code and sign in as `admin` with
+its temporary password. Keycloak asks for a new password, a name and an
+email. No browser opens on the machine where the CLI runs, and nothing
+comes back to it from the browser: the CLI sees the login by itself.
+Then you should see `Logged in to https://meho.example.com`.
 
 !!! warning "`meho login` changes your default MEHO"
 
@@ -532,14 +717,12 @@ Logged in as <your email> (sub: ...)
   Vault: reachable, read OK (version=1)
   DB:    migrated, revision 0137
   Readiness: ready (keycloak, vault, db, broadcast, docs_backends ok)
-  Approvals: a second person must approve; decisions on someone else's instruction are refused; approval key configured
+  Approvals: you may approve your own changes (a change of rights only with a click in the web console; in MEHO's own login realm a change of rights needs a platform admin, one you sent with a token needs a second person who is a platform admin, and so does one that can change the approval sign-in, which never runs alone, also not for a platform admin); MEHO refuses a change that resets or sets the password of your own login; decisions on someone else's instruction are refused; approval key configured
   Features: all configured
   Connector packages: none
 ```
 
-Then open `https://meho.example.com/ui/` in a private browser window and
-log in once as `approver`. Keycloak asks for a new password there too.
-Keep both new passwords in your key store, and delete the file:
+Keep the new password in your key store, and delete the file:
 
 ```bash
 shred -u first-login.txt
@@ -595,10 +778,13 @@ install is left.
 
 | What you see | Why, and what to do |
 |---|---|
-| "unbound immediate PersistentVolumeClaims" for some seconds | Normal on vSAN. It goes away when vSphere has made the disk. If it stays, the cluster has no default storage class (Step 1.5). |
+| Traefik's `EXTERNAL-IP` stays `<pending>`, with `VirtualMachineService IP not found` | The Supervisor cannot give the address in `loadBalancerIP`. It is not in the Supervisor's range, or it is in use. See the end of Step 1.4. |
+| `error: Cannot read file tls.crt` | The certificate files are not in the folder where you ran the command (Step 1.7). |
+| "unbound immediate PersistentVolumeClaims" for some seconds | Normal on vSAN. It goes away when vSphere has made the disk. If it stays, check the storage class of Step 1.5: the cluster has no default, or the class named in your `values.yaml` is not in the list of `kubectl get storageclass`. |
 | A pod stays in `ImagePullBackOff` | With your own registry: check the digest copy (Step 2.2), the pull secret (Step 2.4) and the trust of the nodes (Step 2.3). |
 | `x509: certificate signed by unknown authority` in a pull | The nodes do not trust your registry (Step 2.3). |
 | `https://meho.example.com/ui/` shows an error 503 | Your `values-vks.yaml` is an old copy without the web console. Take it again (Step 3.1) and run `helm upgrade` with the same command as Step 4. |
 | `http://meho.example.com` answers with a page, not 404 | Your `values-vks.yaml` is an old copy without the HTTPS-only setting. Same fix. |
 | The worker nodes are rebuilt every few minutes | A firewall rule, for example in NSX, blocks the traffic from the workers to the control plane. Remove that rule. |
+| `the server has asked for the client to provide credentials` | The installer's token has ended after 8 hours. Ask the cluster admin for a new login file, as at the end of Step 1.3. |
 | Your login to another MEHO is gone | You ran `meho login` without its own folder. Log in to that MEHO again. |

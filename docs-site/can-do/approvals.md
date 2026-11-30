@@ -26,6 +26,9 @@ What waits depends on how the call arrives:
   There a tenant admin may give a service principal a standing grant
   that also covers deletes.
 
+Which kind of caller you are, and its name, is on
+[Who is calling](../guides/who-is-calling.md).
+
 More rules:
 
 - An agent never approves. Approve and reject have no MCP tool.
@@ -36,18 +39,20 @@ More rules:
   person approved. If either changed, MEHO sends nothing and the
   requester asks again.
 - As a rule, a second person must approve. For another person's
-  `dangerous` or `destructive` change, the approver must be a member of
-  the `MEHO-SA-Operators` group or an admin. A person may approve their
+  `dangerous` or `destructive` change, the approver must be an admin. A person may approve their
   own change in three cases only:
-    - A member of the `MEHO-SA-Operators` group or of the `MEHO-Admins`
-      group may approve their own change at every risk level. See
-      [Approvals and break-glass](../guides/approvals-and-break-glass.md).
+    - A member of the `MEHO-Admins` group may approve their own change at every risk level. A
+      change of rights is approved only with a click in the web console, by an admin, who may
+      be the person who asked. An admin's own change of rights in the web console runs at once.
+      See [Approvals and break-glass](../guides/approvals-and-break-glass.md#changes-of-rights).
     - An operator or an admin may approve their own `caution` change
       when it waited only because they sent it with a token. This works
-      only with a click in the web interface.
+      only with a click in the web interface. It never covers a change of
+      rights.
     - When an admin turns on the audited emergency switch for the whole
       deploy, a person may approve their own `safe` or `caution` change.
-      The switch never covers a `dangerous` or `destructive` change.
+      The switch never covers a `dangerous` or `destructive` change, and
+      never a change of rights.
 - The approver does not see the stored parameters of a request. The
   approver sees the preview, and the preview hides secret values.
 - A request that waits stores the parameters of the call, because MEHO

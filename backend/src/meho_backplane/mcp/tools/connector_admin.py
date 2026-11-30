@@ -118,6 +118,7 @@ from meho_backplane.mcp.registry import (
     register_mcp_tool,
 )
 from meho_backplane.mcp.server import McpInvalidParamsError
+from meho_backplane.mcp.short_texts import with_short_text
 from meho_backplane.mcp.tools._connector_classification import (
     CLASSIFICATION_PROPERTIES,
     CLASSIFICATION_TEXT,
@@ -125,6 +126,7 @@ from meho_backplane.mcp.tools._connector_classification import (
     drop_classification_fields,
     request_from_tool,
 )
+from meho_backplane.mcp.tools._connector_policy_edit import request_policy_edit_from_tool
 from meho_backplane.mcp.tools._connector_product_filter import (
     LISTED_PRODUCTS_KEY,
     PRODUCT_FILTER_KEY,
@@ -150,6 +152,7 @@ from meho_backplane.mcp.tools._connector_shared import (
     raise_invalid_params_for_edit_value_error,
     raise_invalid_params_for_legacy_tenant_copy,
 )
+from meho_backplane.mcp.tools._short_tool_texts import CONNECTOR_LIST_SHORT
 from meho_backplane.operations._catalog_guard import catalog_refuses_target
 from meho_backplane.operations.ingest import (
     AmbiguousConnectorScopeError,
@@ -694,6 +697,11 @@ async def _edit_op_handler(
     on the clean path; never blocks the write (``ok`` stays
     ``True``). Surfacing it here keeps MCP↔REST parity, the same
     discipline the ingest error envelopes follow (#1534 / #1610).
+
+    With ``CUSTOM_POLICY`` on, a call that sets ``safety_level`` or
+    ``requires_approval`` waits for an admin's click in the web console
+    (:func:`~meho_backplane.mcp.tools._connector_policy_edit.request_policy_edit_from_tool`);
+    it still refuses a looser edit before anything waits.
     """
     connector_id: str = arguments["connector_id"]
     op_id: str = arguments["op_id"]
@@ -706,6 +714,9 @@ async def _edit_op_handler(
     )
     if requested is not None:
         return requested
+    waiting = await request_policy_edit_from_tool(operator, arguments, _EDIT_OP_FIELDS)
+    if waiting is not None:
+        return waiting
     tenant_id = _coerce_tenant_id(arguments.get("tenant_id"))
     patch: dict[str, Any] = {key: arguments[key] for key in _EDIT_OP_FIELDS if key in arguments}
     service = ReviewService(operator)
@@ -980,6 +991,7 @@ register_mcp_tool(
         },
         required_role=TenantRole.OPERATOR,
         op_class=_OP_CLASS_READ,
+        for_settings=with_short_text(CONNECTOR_LIST_SHORT),
     ),
     handler=_list_handler,
 )

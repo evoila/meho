@@ -687,6 +687,7 @@ OPENVPN_RULE_OPS: tuple[PfSenseOp, ...] = (
         tags=("write", "vpn", "firewall", "pfsense"),
         safety_level="dangerous",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions={
             "when_to_call": _WHEN_TO_CALL,
             "when_to_use": _WHEN_TO_CALL,
@@ -715,5 +716,11 @@ OPENVPN_RULE_OPS: tuple[PfSenseOp, ...] = (
                 "``ridentifier``. Check the rules with ``pfsense.firewall.rules``."
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

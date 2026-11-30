@@ -39,6 +39,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
+import httpx
 import pytest
 from sqlalchemy import func, select
 
@@ -71,6 +72,7 @@ from meho_backplane.operations.service_grants import (
     ServicePrincipalGrantService,
 )
 from meho_backplane.settings import get_settings
+from tests._people_behind_helpers import give_known_person
 
 _CONNECTOR_ID = "harbor-rest-2.x"
 _TENANT_ID = UUID("00000000-0000-0000-0000-000000003288")
@@ -111,18 +113,13 @@ def _stub_embedding() -> AsyncMock:
     return service
 
 
-class _FakeResp:
-    def raise_for_status(self) -> None:
-        return None
-
-
 class _FakeClient:
     def __init__(self, recorder: _RecordingHarborConnector) -> None:
         self._recorder = recorder
 
-    async def request(self, method: str, path: str, headers: Any = None) -> _FakeResp:
+    async def request(self, method: str, path: str, **_: Any) -> httpx.Response:
         self._recorder.delete_calls.append((method, path))
-        return _FakeResp()
+        return httpx.Response(200, request=httpx.Request(method, f"https://harbor.test{path}"))
 
 
 class _RecordingHarborConnector(HarborConnector):
@@ -451,6 +448,7 @@ async def test_service_principal_proposes_destroy_and_adopts_result(
     await _seed_target()
 
     addon = _make_operator(sub="svc-addon", principal_kind=PrincipalKind.SERVICE)
+    await give_known_person(addon)
     args = _args()
 
     # 1) The add-on previews and gets the hash.

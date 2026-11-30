@@ -44,7 +44,7 @@ from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
 from meho_backplane.ui.auth import build_router as build_ui_auth_router
 from meho_backplane.ui.auth.flow import clear_discovery_cache, reset_verifier_store_for_testing
-from meho_backplane.ui.auth.middleware import require_ui_operator
+from meho_backplane.ui.auth.middleware import require_ui_operator, require_ui_operator_read
 from meho_backplane.ui.auth.session_store import create_session, reset_fernet_cache_for_testing
 from meho_backplane.ui.csrf import (
     CSRF_COOKIE_NAME,
@@ -71,7 +71,6 @@ _SUB = "op-floor-check"
 #: ``(console method, console path, REST method, REST path)``. The REST twin
 #: serves the same data and needs the ``operator`` role.
 _OPERATOR_FLOOR_PAGES: tuple[tuple[str, str, str, str], ...] = (
-    ("GET", "/ui/first-start", "POST", "/api/v1/targets/{name}/probe"),
     ("GET", "/ui/event-sources", "GET", "/api/v1/event-sources"),
     ("GET", "/ui/conventions", "GET", "/api/v1/conventions"),
     ("GET", "/ui/conventions/{slug}", "GET", "/api/v1/conventions/{slug}"),
@@ -134,6 +133,8 @@ _READ_ONLY_PAGES: dict[str, tuple[str, str] | None] = {
     "/ui/approvals/list": ("GET", "/api/v1/approvals"),
     "/ui/approvals/in-order": ("GET", "/api/v1/approvals"),
     "/ui/approvals/{request_id}": ("GET", "/api/v1/approvals/{request_id}"),
+    # The script page checks the approvals access itself, like its REST twin.
+    "/ui/approvals/{request_id}/script": ("GET", "/api/v1/approvals/{request_id}/script"),
     "/ui/approvals/{request_id}/run": ("GET", "/api/v1/approvals/{request_id}"),
     "/ui/approvals/{request_id}/row": ("GET", "/api/v1/approvals/{request_id}"),
     # The "the run has ended" notice: only runs the caller started (#5110).
@@ -219,7 +220,8 @@ def _calls(dependant: Dependant) -> Iterator[Any]:
 
 
 def _has_operator_gate(route: APIRoute) -> bool:
-    return any(call is require_ui_operator for call in _calls(route.dependant))
+    gates = (require_ui_operator, require_ui_operator_read)
+    return any(call in gates for call in _calls(route.dependant))
 
 
 def _rest_floors(route: APIRoute) -> list[TenantRole]:
@@ -328,7 +330,12 @@ def test_read_only_pages_share_the_floor_of_their_rest_twin() -> None:
         assert TenantRole.TENANT_ADMIN not in floors, ui_path
 
 
-def test_read_only_session_is_refused_on_every_other_console_page() -> None:
+def test_read_only_session_is_refused_on_every_other_console_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # With the switch on, the pages that exist only behind it are there to walk.
+    monkeypatch.setenv("CUSTOM_POLICY", "true")
+    get_settings.cache_clear()
     app = _build_app()
     walked = [
         ("GET", route)

@@ -31,34 +31,76 @@ Example::
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Final
 
 __all__ = [
+    "CREDENTIAL_CHANGE_OP_CLASSES",
+    "CREDENTIAL_OP_CLASSES",
     "DECLARABLE_OP_CLASSES",
+    "SECRET_REQUEST_OP_CLASSES",
+    "UNREADABLE_DELETE_REASON",
+    "call_always_waits",
+    "declare_credential_capable",
+    "declare_credential_capable_match",
+    "declare_credential_check",
+    "declare_delete_check",
+    "declare_hidden_stored_map_values",
+    "declare_hidden_stored_param",
     "declare_no_secret_value",
     "declare_op_classes",
     "declare_per_call_approval",
     "declare_root_shell",
     "declare_safe_writes",
+    "declare_sandbox_delete_grant",
     "declare_wait_when_set",
     "declared_op_class",
     "declared_op_ids",
+    "hidden_stored_map_values",
+    "hidden_stored_param",
+    "hidden_stored_param_refusal",
+    "is_credential_capable",
     "is_root_shell",
     "is_safe_write",
     "needs_per_call_approval",
+    "params_delete_reason",
+    "params_make_credential_call",
     "returns_no_secret_value",
+    "sandbox_delete_grant_allowed",
     "waits_when_set",
 ]
 
 #: The classes a connector may declare. ``credential_read``: the answer
-#: holds a secret. ``credential_mint``: the answer holds a new secret.
-#: ``credential_write``: the request holds a secret, or the operation sends
-#: one to the target. ``write``: the operation changes the target, but its
-#: op id does not end in a write word the pattern rules know.
+#: holds a secret. ``credential_mint``: the operation makes a new credential,
+#: and the answer holds it. ``credential_write``: the operation writes a
+#: credential: it sets, changes or stores a password, key, token or
+#: certificate, in MEHO or in the target. ``credential_use``: the request
+#: carries a secret, or MEHO sends a stored secret to the target, but the
+#: operation writes and makes no credential, for example a read inside a VM
+#: guest that logs in with the stored guest password. ``write``: the
+#: operation changes the target, but its op id does not end in a write word
+#: the pattern rules know.
 DECLARABLE_OP_CLASSES: Final[frozenset[str]] = frozenset(
-    {"credential_read", "credential_mint", "credential_write", "write"}
+    {"credential_read", "credential_mint", "credential_write", "credential_use", "write"}
 )
+
+#: The classes of an operation that reads, writes, makes or uses a
+#: credential. MEHO keeps the body of such a call out of the broadcast, the
+#: flight recorder and the approval preview, and no standing grant, agent
+#: grant or run approval covers the call.
+CREDENTIAL_OP_CLASSES: Final[frozenset[str]] = frozenset(
+    {"credential_read", "credential_mint", "credential_write", "credential_use"}
+)
+
+#: The classes of an operation that writes or makes a credential.
+CREDENTIAL_CHANGE_OP_CLASSES: Final[frozenset[str]] = frozenset(
+    {"credential_mint", "credential_write"}
+)
+
+#: The classes of an operation whose request carries a secret. A waiting
+#: call of such an operation keeps its params, and the params of a
+#: multi-step operation it is a step of, only in the one-time store.
+SECRET_REQUEST_OP_CLASSES: Final[frozenset[str]] = frozenset({"credential_write", "credential_use"})
 
 _DECLARED: dict[str, str] = {}
 _SAFE_WRITES: set[str] = set()
@@ -66,6 +108,14 @@ _ROOT_SHELL: set[str] = set()
 _PER_CALL_APPROVAL: set[str] = set()
 _NO_SECRET_VALUE: set[str] = set()
 _WAIT_WHEN_SET: dict[str, frozenset[str]] = {}
+_CREDENTIAL_CAPABLE: set[str] = set()
+_CREDENTIAL_CAPABLE_MATCHES: list[Callable[[str], bool]] = []
+_SANDBOX_DELETE_GRANT: set[str] = set()
+_CREDENTIAL_CHECKS: dict[str, Callable[[Mapping[str, Any]], bool]] = {}
+_DELETE_CHECKS: dict[str, Callable[[Mapping[str, Any]], str | None]] = {}
+#: ``op_id`` -> (param name, check, refusal text or ``None``).
+_HIDDEN_STORED_PARAMS: dict[str, tuple[str, Callable[[Mapping[str, Any]], bool], str | None]] = {}
+_HIDDEN_STORED_MAP_VALUES: dict[str, str] = {}
 
 
 def declare_op_classes(
@@ -73,6 +123,7 @@ def declare_op_classes(
     credential_read: Iterable[str] = (),
     credential_mint: Iterable[str] = (),
     credential_write: Iterable[str] = (),
+    credential_use: Iterable[str] = (),
     write: Iterable[str] = (),
 ) -> None:
     """Declare the class of the given op ids.
@@ -86,6 +137,7 @@ def declare_op_classes(
         ("credential_read", credential_read),
         ("credential_mint", credential_mint),
         ("credential_write", credential_write),
+        ("credential_use", credential_use),
         ("write", write),
     ):
         for op_id in op_ids:
@@ -144,6 +196,18 @@ def declare_per_call_approval(op_ids: Iterable[str]) -> None:
     each call waits for its own approval. A connector calls this for an
     operation whose call gives rights, for example adding a member to a
     directory group. Safe to call twice with the same ids.
+
+    A platform admin can turn approval off for such an operation, for the
+    whole install or for one tenant's own copy. Each path needs a written
+    reason; the REST API and the CLI also need a fresh sign-in. The edit is
+    written to the audit log. After it, a person in the web console runs a
+    ``caution`` operation at once, and a ``dangerous`` operation still waits
+    because of its risk level. A standing grant or a run approval still does
+    not cover the operation. MEHO refuses the edit for a destructive
+    operation and for a change of rights. An operation that writes or makes
+    a credential, for example ``harbor.robot.create`` or
+    ``pfsense.openvpn.user.create``, keeps its approval: the edit does not
+    end its wait.
     """
     _PER_CALL_APPROVAL.update(op_ids)
 
@@ -194,6 +258,240 @@ def waits_when_set(op_id: str, params: Mapping[str, Any]) -> bool:
     )
 
 
+def declare_credential_capable(op_ids: Iterable[str]) -> None:
+    """Mark *op_ids* as operations that can read, write or make a credential.
+
+    For an operation whose call can do anything the caller asks, for
+    example run a command in a container or send a raw write to a vendor
+    API. The op class stays as it is, so the approval card and the
+    broadcast still show the call. The credential rule holds for every
+    call: a person approves each one, and no standing grant, no agent
+    grant and no run approval covers it
+    (:func:`~meho_backplane.operations.service_grants.credential_grant_reason`).
+    Safe to call twice with the same ids.
+    """
+    _CREDENTIAL_CAPABLE.update(op_ids)
+
+
+def declare_sandbox_delete_grant(op_ids: Iterable[str]) -> None:
+    """Mark *op_ids* as ops a sandbox delete grant may cover, although they always wait.
+
+    An op marked here waits for a person on every call because its
+    connector marked it with :func:`declare_credential_capable`. In sandbox
+    mode a live delete grant may still cover it, and only a delete grant:
+    no standing grant, no agent grant and no run approval does. Mark only
+    an op that has a delete sign and no credential class. Raises
+    :exc:`ValueError` when an op id has a declared credential class
+    (:func:`declared_op_class`). Safe to call twice with the same ids.
+    """
+    op_ids = tuple(op_ids)
+    for op_id in op_ids:
+        op_class = declared_op_class(op_id)
+        if op_class is not None and op_class.startswith("credential_"):
+            raise ValueError(
+                f"op id {op_id!r} is declared as {op_class!r}; "
+                "a sandbox delete grant never covers a credential operation"
+            )
+    _SANDBOX_DELETE_GRANT.update(op_ids)
+
+
+def sandbox_delete_grant_allowed(op_id: str) -> bool:
+    """Return ``True`` when *op_id* is marked with :func:`declare_sandbox_delete_grant`.
+
+    ``False`` for an op id that has a declared credential class, also when
+    the class was declared after the mark.
+    """
+    op_class = declared_op_class(op_id)
+    if op_class is not None and op_class.startswith("credential_"):
+        return False
+    return op_id in _SANDBOX_DELETE_GRANT
+
+
+def declare_credential_capable_match(match: Callable[[str], bool]) -> None:
+    """Mark every op id for which *match* returns ``True`` as credential capable.
+
+    The same rule as :func:`declare_credential_capable`, for a family of op
+    ids that a connector cannot list one by one, for example the operations
+    an ingest makes from a vendor API file (``POST:/api/v1/...``). A match
+    that raises counts as ``True``. Safe to call twice with the same
+    function.
+    """
+    if match not in _CREDENTIAL_CAPABLE_MATCHES:
+        _CREDENTIAL_CAPABLE_MATCHES.append(match)
+
+
+def _matches_credential_capable(op_id: str) -> bool:
+    for match in _CREDENTIAL_CAPABLE_MATCHES:
+        try:
+            if match(op_id):
+                return True
+        except Exception:
+            return True
+    return False
+
+
+def is_credential_capable(op_id: str) -> bool:
+    """Return ``True`` when a connector marked *op_id* as credential capable.
+
+    By :func:`declare_credential_capable` or by a match of
+    :func:`declare_credential_capable_match`.
+    """
+    return op_id in _CREDENTIAL_CAPABLE or _matches_credential_capable(op_id)
+
+
+def declare_credential_check(op_id: str, check: Callable[[Mapping[str, Any]], bool]) -> None:
+    """Register *check* to tell from the params whether a call of *op_id* handles a credential.
+
+    *check* gets the params of one call and returns ``True`` when the call
+    writes or makes a credential, for example a manifest that holds a
+    Kubernetes Secret. Such a call waits for a person, and no standing
+    grant, no agent grant and no run approval covers it. A call for which
+    *check* returns ``False`` keeps the rules of the operation. A new
+    check for the same op id replaces the old one.
+    """
+    _CREDENTIAL_CHECKS[op_id] = check
+
+
+def params_make_credential_call(op_id: str, params: Mapping[str, Any]) -> bool:
+    """Return ``True`` when the check of :func:`declare_credential_check` flags *params*.
+
+    A check that raises counts as ``True``: a call MEHO cannot read waits.
+    """
+    check = _CREDENTIAL_CHECKS.get(op_id)
+    if check is None:
+        return False
+    try:
+        return bool(check(params))
+    except Exception:
+        return True
+
+
+#: The reason of a call whose delete check could not read its params.
+UNREADABLE_DELETE_REASON: Final[str] = (
+    "MEHO cannot tell from this call if it deletes something, so a person checks it."
+)
+
+
+def declare_delete_check(op_id: str, check: Callable[[Mapping[str, Any]], str | None]) -> None:
+    """Register *check* to tell from the params whether a call of *op_id* deletes something.
+
+    *check* gets the params of one call. It returns one plain sentence that
+    says what the call deletes, or ``None`` when the call deletes nothing.
+    The sentence goes on the approval card. Only with the switch
+    ``CUSTOM_POLICY`` on does MEHO ask the check
+    (:func:`~meho_backplane.operations.wait_when_set.raise_descriptor_for_params`):
+    then a call that deletes something has a delete sign, so it waits for a
+    person, and no standing grant and no run approval covers it. A call
+    for which *check* returns ``None`` keeps the rules of the operation. A
+    new check for the same op id replaces the old one.
+    """
+    _DELETE_CHECKS[op_id] = check
+
+
+def params_delete_reason(op_id: str, params: Mapping[str, Any]) -> str | None:
+    """Return the sentence of the check of :func:`declare_delete_check` for *params*, or ``None``.
+
+    A check that raises, or that returns something other than a text or
+    ``None``, counts as a call that deletes: a call MEHO cannot read waits.
+    """
+    check = _DELETE_CHECKS.get(op_id)
+    if check is None:
+        return None
+    try:
+        reason = check(params)
+    except Exception:
+        return UNREADABLE_DELETE_REASON
+    if reason is None or (isinstance(reason, str) and reason):
+        return reason
+    return UNREADABLE_DELETE_REASON
+
+
+def call_always_waits(op_id: str, params: Mapping[str, Any]) -> bool:
+    """Return ``True`` when a call of *op_id* with *params* waits for a person every time.
+
+    The call of an operation marked credential capable, a call whose params
+    a credential check flags (:func:`params_make_credential_call`), and a
+    call that sets a param of :func:`declare_wait_when_set`. A sensor never
+    runs such a call: it runs with no person.
+    """
+    return (
+        is_credential_capable(op_id)
+        or params_make_credential_call(op_id, params)
+        or waits_when_set(op_id, params)
+    )
+
+
+def declare_hidden_stored_param(
+    op_id: str,
+    name: str,
+    check: Callable[[Mapping[str, Any]], bool],
+    *,
+    refusal: str | None = None,
+) -> None:
+    """Hide the param *name* of a stored request of *op_id* when *check* flags its params.
+
+    A stored approval request keeps its params only until the run starts or
+    the request ends without a run. Then MEHO replaces the value of *name*
+    with a marker when *check* returns ``True`` for the params, the same way
+    it replaces a secret-named value. For example the manifest of a
+    ``k8s.apply`` that holds a Kubernetes Secret. A new entry for the same
+    op id replaces the old one.
+
+    *refusal* is the text of the answer when such a request cannot be kept
+    because the install has no key for the encrypted hand-off
+    (:func:`hidden_stored_param_refusal`).
+    """
+    _HIDDEN_STORED_PARAMS[op_id] = (name, check, refusal)
+
+
+def hidden_stored_param_refusal(op_id: str, params: Mapping[str, Any]) -> str | None:
+    """The refusal *op_id* declared for a request whose param is kept only in the hand-off.
+
+    ``None`` when *op_id* declared no refusal text, or when
+    :func:`hidden_stored_param` does not hide a param of *params*.
+    """
+    entry = _HIDDEN_STORED_PARAMS.get(op_id)
+    if entry is None or entry[2] is None or hidden_stored_param(op_id, params) is None:
+        return None
+    return entry[2]
+
+
+def hidden_stored_param(op_id: str, params: Mapping[str, Any]) -> str | None:
+    """The param of *params* that :func:`declare_hidden_stored_param` hides, or ``None``.
+
+    ``None`` when *op_id* has no entry, *params* has no such param, or the
+    check returns ``False``. A check that raises hides the param.
+    """
+    entry = _HIDDEN_STORED_PARAMS.get(op_id)
+    if entry is None or entry[0] not in params:
+        return None
+    name, check, _refusal = entry
+    try:
+        flagged = bool(check(params))
+    except Exception:
+        flagged = True
+    return name if flagged else None
+
+
+def declare_hidden_stored_map_values(op_id: str, name: str) -> None:
+    """Hide each value of the map param *name* of a stored request of *op_id*.
+
+    At the moments MEHO hides a secret-named value of a stored request (the
+    run starts, or the request ends without a run), each value of the map
+    *name* that is not ``null`` is replaced with the marker. The key names
+    stay, and so does a ``null`` value. So a run again without params needs
+    the params, as for a request with a hidden password. For example the
+    ``extras_changes`` of ``targets.update``. A new entry for the same op id
+    replaces the old one.
+    """
+    _HIDDEN_STORED_MAP_VALUES[op_id] = name
+
+
+def hidden_stored_map_values(op_id: str) -> str | None:
+    """The map param of *op_id* that :func:`declare_hidden_stored_map_values` names, or ``None``."""
+    return _HIDDEN_STORED_MAP_VALUES.get(op_id)
+
+
 def declared_op_ids(op_class: str) -> frozenset[str]:
     """Return every op id declared with *op_class*."""
     return frozenset(op_id for op_id, known in _DECLARED.items() if known == op_class)
@@ -207,3 +505,10 @@ def _reset_declared_op_classes_for_testing() -> None:
     _PER_CALL_APPROVAL.clear()
     _NO_SECRET_VALUE.clear()
     _WAIT_WHEN_SET.clear()
+    _CREDENTIAL_CAPABLE.clear()
+    _CREDENTIAL_CAPABLE_MATCHES.clear()
+    _SANDBOX_DELETE_GRANT.clear()
+    _CREDENTIAL_CHECKS.clear()
+    _DELETE_CHECKS.clear()
+    _HIDDEN_STORED_PARAMS.clear()
+    _HIDDEN_STORED_MAP_VALUES.clear()

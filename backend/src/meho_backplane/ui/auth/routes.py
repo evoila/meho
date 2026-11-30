@@ -104,6 +104,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
 
 from meho_backplane.auth.jwt import verify_jwt_for_audience
+from meho_backplane.auth.operator import TenantRole, is_human_principal
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.settings import Settings, get_settings
 from meho_backplane.tenancy import ensure_tenant
@@ -611,6 +612,8 @@ async def _persist_session_from_tokens(
         expected_audience=settings.keycloak_audience,
         allow_unchosen=True,
     )
+    # The person signs in at the web console in this moment.
+    operator = operator.model_copy(update={"in_code_kind": "person"})
     lifetime = timedelta(seconds=max(tokens.expires_in - SESSION_TTL_MARGIN_SECONDS, 60))
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session, session.begin():
@@ -626,6 +629,13 @@ async def _persist_session_from_tokens(
             lifetime=lifetime,
             tenant_chosen=operator.tenant_chosen,
             can_switch_tenant=can_switch_tenant(operator),
+            # The console's user menu shows this, never the sub.
+            display_name=operator.name,
+            # The menu's admin entries: a person with ``tenant_admin``, the
+            # same check as the pages (``revalidation.is_menu_admin``).
+            tenant_admin=(
+                operator.tenant_role is TenantRole.TENANT_ADMIN and is_human_principal(operator)
+            ),
         )
     # The push messages decide who may approve from these facts.
     await refresh_at_sign_in(operator)
@@ -795,4 +805,8 @@ def build_router() -> APIRouter:
         response_class=RedirectResponse,
         status_code=status.HTTP_302_FOUND,
     )
+    # Imported here: that module imports helpers from this one (#6282).
+    from meho_backplane.ui.auth.approval_sign_in_routes import add_approval_sign_in_routes
+
+    add_approval_sign_in_routes(router)
     return router

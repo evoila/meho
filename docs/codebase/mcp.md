@@ -251,7 +251,9 @@ this text must stay short.
 
 `tests/test_mcp_tool_text_budget.py` sets two limits. It measures a tool
 as its name plus description plus input schema as compact JSON, taken
-from `ToolDefinition.to_wire()`. Output schemas are not counted.
+from `ToolDefinition.to_wire()`. Output schemas are not counted here.
+The size check of the lean tool profiles counts them (see "Lean tool
+profiles under 6,000 tokens" below).
 
 - One tool: at most 6,000 characters.
 - The whole default list (26 tools, docs add-on on): at most 70,000
@@ -422,7 +424,8 @@ in Claude Desktop with a bare "Tool execution failed" while the server
 logged 200 and wrote its audit row (found by the #2666 Desktop smoke
 re-run; the third Anthropic-conformance class after #2644 and #2745).
 The text block stays alongside per the spec's backwards-compatibility
-recommendation, byte-identical to the structured object. Tools without
+recommendation. It holds the same JSON as the structured object, written
+compact (no space after `,` and `:`, #4716). Tools without
 an `outputSchema` get no `structuredContent` key — nothing to conform
 to, no wire bloat.
 
@@ -442,6 +445,76 @@ in prod**:
   that schema to a `oneOf` flat|replay union). It also covers the
   `list_targets` over-threshold page: a JSONFlux summary plus `handle`,
   with no inline `targets` (#3858, see [`targets.md`](targets.md)).
+
+### Each result once: `?results=structured` (#4716)
+
+A client that reads `structuredContent` can ask for each result once. It
+adds `?results=structured` to the MCP URL, for example
+`https://<meho-host>/mcp?results=structured`. It works with a profile:
+`?profile=operate&results=structured`. With `texts=short` no tool has an
+`outputSchema` (#4714), so every result keeps the full text and this
+option changes nothing.
+
+What that session gets:
+
+- A successful result of a tool with an `outputSchema`: `content` holds
+  one short line, `The result is in structuredContent.`
+  (`STRUCTURED_ONLY_TEXT` in `operations/delivery_budget.py`).
+  `structuredContent` holds the full result, as before.
+- A tool without an `outputSchema`: the full text, as before. It has no
+  `structuredContent`.
+- A result with `isError: true`: the full text and `structuredContent`,
+  as before. Claude Code shows the model only the text of an error
+  result.
+
+The default is off. Without the parameter, or with an empty `results=`,
+nothing changes. Any value other than `structured` (not case-sensitive)
+is refused with HTTP 400 before the body is read, like an unknown
+profile.
+
+How it is built:
+
+- The MCP route reads the parameter (`_apply_url_options` in
+  `mcp/server.py`, `parse_tool_results` in `mcp/structured_results.py`)
+  and sets `mcp_structured_results` on the request's `Operator`. Only
+  this route sets it.
+- `handle_tools_call` passes `structured_only` to `tool_result_text`.
+- There is no server-wide switch on purpose. One MEHO serves many
+  clients, and a client that reads only the text (for example Cursor)
+  would lose every result. Only the client knows which copy it reads.
+- It is a URL option, not a tool profile. A profile picks the tools and
+  connectors of a session. Which copy a client reads is a property of
+  the client, and it combines with any profile.
+
+**What each client gives the model.** Checked in November 2026, from the
+client source code or its public bug reports:
+
+| Client | Successful result with both copies | Result with `isError: true` | Source |
+|---|---|---|---|
+| Claude Code | `structuredContent` only | the text only | anthropics/claude-code issues 79944, 86032, 103396 |
+| Claude Desktop, Code tab and Cowork | `structuredContent` only | the text only | anthropics/claude-code issue 79944, anthropics/claude-ai-mcp issue 1132 |
+| Claude Desktop and claude.ai chat | not documented; the reports say chat reads the full result. `structuredContent` must be there for a tool with an `outputSchema` (#2774) | not documented | anthropics/claude-ai-mcp issue 1132 |
+| Codex | `structuredContent` only, as compact JSON text | `structuredContent` only | openai/codex, `codex-rs/protocol/src/models.rs`, `as_function_call_output_payload` |
+| pydantic-ai `MCPToolset` (the model scoring runner, #4253) | `structuredContent` only, when every `content` block is text | `structuredContent` | `pydantic_ai/mcp.py`, `_map_mcp_call_tool_result` (2.53) |
+| Cursor (through the `mcp-remote` shim) | the text only | the text only | Cursor forum, August 2026 |
+| `meho` CLI | not an MCP client: it uses REST, which sends the result once | | `cli/` |
+
+So the clients we checked already give the model one copy. The switch
+saves bytes on the wire and in the client. It saves model tokens only
+for a client that gives the model both copies. Do not use it with a
+client that reads only the text: that client then sees only the short
+line. The benchmark measures the saving before the switch is
+recommended to anyone.
+
+**Size check.** `sent_wire_bytes(result, structured_only=True)` counts
+the short line plus `structuredContent`, which is what such a session
+sends. The delivery ceilings do not use it. They use
+`measure_delivered_wire_bytes`, which counts both copies in every
+session, with the text as spaced JSON. So every session gets the same
+result, the ceilings decide as before the compact text, and a
+structured-only session only sends fewer bytes.
+
+Tests: `tests/test_mcp_structured_results.py`.
 
 A tool that cannot honestly declare its output shape should drop the
 declaration (spec-legal — proven by the ~60 non-declaring tools)
@@ -556,11 +629,15 @@ Tests: `tests/test_mcp_call_operation_audit_status.py`.
 
 A completed `call_operation` response is also checked against a wire ceiling,
 `RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES` (default 256 KiB). The size is measured
-on the real `tools/call` wire by `measure_delivered_wire_bytes`
+on the `tools/call` wire by `measure_delivered_wire_bytes`
 (`operations/delivery_budget.py`): the encoded text block plus the encoded
-`structuredContent` copy, escaping included. It is a byte count, not a token
-count. The MCP dispatcher builds the text block with the same
-`tool_result_text` function, so the measurement cannot drift from what is sent.
+`structuredContent` copy, escaping included. It measures
+both copies also for a `?results=structured` session, so every session gets
+the same result. It is a byte count, not a token
+count. The text block that is sent is compact JSON; the count uses the
+same JSON with a space after `,` and `:`. That count is never smaller than
+what is sent, and it keeps the decisions of the ceiling as they were before
+the text became compact.
 
 When an `ok` response is over the ceiling, `bound_complete_response` drops the
 inline `result` and the extras and keeps the status `ok`:
@@ -917,7 +994,7 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
   `tenant_admin` (the same role the full descriptor read needs);
   anyone else gets the slim hit.
 - **Category and labels, behind a switch (#6041).** While the switch
-  `POLICY_CLASSIFICATION` is on, a ranked hit and the exact-op contract
+  `CUSTOM_POLICY` or `POLICY_CLASSIFICATION` is on, a ranked hit and the exact-op contract
   also carry `category` (for example `network`) and `labels` (a map of
   free `key=value` text). They are the operation's classification for
   the caller's tenant, the same values dispatch uses
@@ -965,6 +1042,37 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
     live run on a test install: set a `custom_description`, search
     with words that appear only in it, check the hit shows the new
     text, set it to `null`, check the original is back.
+- **How to call a hit, behind a switch (#4331).** The backplane switch
+  `SEARCH_HIT_CALL_HINTS` (an env var, off by default) adds two small
+  fields to each ranked hit, so an agent can make a right first call
+  without a second lookup:
+  - `required_params`: the names in the top-level `required` list of the
+    operation's stored `parameter_schema`, in that order. `call_operation`
+    checks `params` against that same schema. Names only, no schemas: the
+    full schema stays in exact-op mode. An operation with no `required`
+    list gives `[]`.
+  - `target_required`: `true` when a call needs a `target`. It uses the
+    dispatcher's own rule, `descriptor_requires_target` in
+    `operations/dispatcher.py`, which the exact-op contract's
+    `target.required` also uses. So the two always agree. Every generic
+    (ingested) operation needs a target; a typed or multi-step operation
+    needs one when its handler reaches the connector through the target.
+  - **Off (default):** both keys are left out, and the handler of a hit is
+    not even imported, so every answer is the same as before. The
+    registered `outputSchema` names both fields; while the switch is off,
+    `call_hints_schema_for_settings`
+    (`mcp/tools/_search_call_hints_schema.py`) takes them out of the
+    schema that `tools/list` sends. The REST `GET /api/v1/operations/search`
+    answer follows the same switch; the CLI `meho operation search --json`
+    prints the fields when the backplane sends them.
+  - **Before turning it on** (measurement plan of the pull request): on
+    the benchmark lane, compare the job score with the switch off and on,
+    for a small model and for Claude, and the size of a search answer
+    (it must grow by less than 10%). Turn it on only if the small model's
+    score goes up and Claude's does not go down. Then one live run on a
+    test install through the agent surface. Code:
+    `operations/_search_call_hints.py`. Tests:
+    `backend/tests/test_search_hit_call_hints.py`.
 
 The `outputSchema` is a top-level `oneOf` of the ranked shape (hits plus
 the `outcome` fields described in the next section) and the exact-op
@@ -1060,6 +1168,100 @@ Every other result has an `outcome` field:
   - **Before turning it on:** compare the benchmark lane with the switch
     off and on, for a small model and for Claude, then one live run on a
     test install (see the pull request of #6014).
+- **Typed and multi-step operations first, behind a switch (#4712).** A
+  big connector holds many more raw operations (made from a vendor API
+  description, `source_kind='ingested'`) than typed and multi-step ones,
+  in the same groups. So a search often finds a raw call first, even
+  when a safer typed or multi-step operation exists. The backplane
+  switch `SEARCH_TYPED_FIRST` (an env var, off by default) changes what
+  `search_operations` and `list_operation_groups` show (MCP, REST and
+  CLI the same):
+  - Ranked search returns only `source_kind` `typed` and `composite`
+    rows. The filter is in the candidate queries, so raw rows cannot
+    push typed ones out of the top hits.
+  - `include_raw: true` (REST `include_raw=true`, CLI `--include-raw`)
+    adds raw operations back.
+  - A connector with no typed or multi-step operation the caller can use
+    (same tenant, enabled and package rules as the search) shows its raw
+    operations without the flag.
+  - Each answer has `raw_operations`: `included`, a count, and a `note`.
+    When a typed-only search is `no_match` or `ambiguous`, the search runs
+    once more with raw operations, and `hidden_matches` says how many
+    raw hits were left out; the note names `include_raw`.
+  - `list_operation_groups` counts typed and multi-step operations
+    (`operation_count`, `enabled_op_count`) and leaves out groups of raw
+    operations only (`hidden_groups`). The filter is in the query, so
+    paging stays correct.
+  - Not changed: exact-op mode (`op_id`) finds any operation; calling,
+    policy and approval are the same. The operator console search still
+    shows every operation.
+  - Off: no `include_raw` input, no `raw_operations` field and no
+    description line in `tools/list`
+    (`mcp/tools/_include_raw.py`); the REST and CLI flag change nothing.
+    Hosted agent runs follow the switch the same way, with the setting
+    `agent_operation_tools_from_mcp` on or off. On: their tools are built
+    for each run (`agent/toolset_operations.py`). Off: the hand-written
+    tools get the `include_raw` input and the line while the switch is on
+    (`with_include_raw_input`), so a hosted run can follow the note.
+  - Code: `operations/_search_typed_first.py`, `typed_only` in
+    `operations/_search.py`, `search_operations` and
+    `list_operation_groups` in `operations/meta_tools.py`. Tests:
+    `tests/test_search_typed_first.py`, and
+    `test_include_raw_follows_the_typed_first_switch` in
+    `tests/test_mcp_surface_conformance.py` and
+    `tests/test_agent_toolset_operations.py`.
+  - **Before turning it on:** compare the benchmark lane with the switch
+    off and on, for a small model and for Claude, then one live run on a
+    test install (see the pull request of #4712).
+- **Operations in the group listing, behind a switch (#4713).** A model
+  had to search to see any operation, and a search needs good words. The
+  backplane switch `GROUP_LISTING_OPERATIONS` (an env var, off by default)
+  lets a model walk down without a search query: connector, group,
+  operation, contract (`search_operations` with `op_id`), call. When on,
+  `list_operation_groups` changes like this (MCP, REST
+  `GET /api/v1/operations/groups` and CLI `meho operation groups` the
+  same):
+  - Each group has `operations`: its typed and multi-step operations
+    (`source_kind` `typed` and `composite`), by `op_id`. Each line has
+    `op_id`, `summary` (the first sentence of the summary, cut to 100
+    characters; `null` when there is none), `safety_level` and
+    `requires_approval`. The risk level and the approval flag are the
+    ones a call uses, operator overrides included. Only operations that
+    are on for the tenant, in its scope, with their package installed.
+  - Raw operations are never listed one by one (a big connector has
+    thousands). `operation_count` still counts them when the listing
+    shows them; search finds them.
+  - Size limits, as compact JSON: one group under 4 KB, one answer under
+    12 KB. A group with more operations than fit lists the first ones (by
+    `op_id`) and says how many are left out in `operations_more`. An
+    answer whose groups do not fit ends early, with `next_cursor` set to
+    the last group shown, like a full page. Every group of every
+    built-in connector fits whole. The text of a group (`name` and
+    `when_to_use`) stays under 3 KB, so a group always has room for
+    operation lines: a longer text is cut and ends with `…`. Every ASCII
+    text within the limits of a group fits whole; only a long text with
+    many non-ASCII characters is cut.
+  - `group` (REST `group=`, CLI `--group`) lists one group. A `group`
+    that matches no group gives an empty list and a `note`. The CLI also
+    has `--cursor`.
+  - Not changed: the operator console list and the hosted agent tools
+    that have no `cursor` input (the hand-written `list_operation_groups`
+    and the agent's default tool) keep the old listing
+    (`list_operations=False`). The hosted tool built from the MCP tool
+    (`agent_operation_tools_from_mcp` on) follows the switch.
+  - Off: no `group` input, no `operations`, `operations_more` or `note`
+    field and no description line in `tools/list`
+    (`mcp/tools/_group_operations.py`); the REST and CLI `group` change
+    nothing.
+  - Code: `operations/_group_listing_operations.py`, called from
+    `list_operation_groups` in `operations/meta_tools.py`. Tests:
+    `tests/test_group_listing_operations.py` (with the size check over
+    every connector MEHO registers at start-up), and
+    `test_group_operations_follow_their_switch` in
+    `tests/test_mcp_surface_conformance.py`.
+  - **Before turning it on:** compare the benchmark lane with the switch
+    off and on, for a small model and for Claude, then one live run on a
+    test install (see the pull request of #4713).
 - The enabled-operation check and the group list use the same tenant
   filter as dispatch, and count enabled rows only. So the text never
   names a disabled operation or another tenant's operation.
@@ -1444,7 +1646,7 @@ add-on-family gate.
 
 | Tool | Role | Extra gate | What it does |
 |---|---|---|---|
-| `add_to_knowledge` | operator, or a `read_only` person who can decide approvals (`approver_may_call`) | — | Write a distilled entry to the tenant knowledge base. With `KB_SIMILAR_CHECK` on (off by default), a new slug with similar entries is not written; the answer lists them (`create_anyway` writes anyway, `dry_run` writes nothing). With it off, the tool has no text about this and no `create_anyway` input. On a tenant that keeps its lessons in its own wiki, `wiki` says if the lesson also goes there. |
+| `add_to_knowledge` | operator | — | Write a distilled entry to the tenant knowledge base. With `KB_SIMILAR_CHECK` on (off by default), a new slug with similar entries is not written; the answer lists them (`create_anyway` writes anyway, `dry_run` writes nothing). With it off, the tool has no text about this and no `create_anyway` input. On a tenant that keeps its lessons in its own wiki, `wiki` says if the lesson also goes there. |
 | `add_to_memory` | operator | — | Save a scoped memory entry (user / tenant / target). |
 | `ask_docs` | operator | `meho-docs` | Synthesized, cited answer over a vendor-document collection. |
 | `call_operation` | operator | — | Invoke a resolved connector operation against a target. |
@@ -1516,8 +1718,8 @@ session (on top of the Role + Extra-gate columns).
 | `meho_broadcast_overrides_set` | tenant_admin | — | Create a broadcast-detail override rule. |
 | `meho_connector_delete` | tenant_admin | — | Delete a connector's ingested rows / auto-registered shim. |
 | `meho_connector_disable` | tenant_admin | — | Disable every group of a connector (regression roll-back). |
-| `meho_connector_edit_group` | tenant_admin | — | Edit an operation group's `when_to_use` prose or name; with `POLICY_CLASSIFICATION` on, ask for its category or labels. |
-| `meho_connector_edit_op` | tenant_admin | — | Edit one operation's per-op overrides; with `POLICY_CLASSIFICATION` on, ask for its category or labels. |
+| `meho_connector_edit_group` | tenant_admin | — | Edit an operation group's `when_to_use` prose or name; with `CUSTOM_POLICY` or `POLICY_CLASSIFICATION` on, ask for its category or labels. |
+| `meho_connector_edit_op` | tenant_admin | — | Edit one operation's per-op overrides; with `CUSTOM_POLICY` or `POLICY_CLASSIFICATION` on, ask for its category or labels. |
 | `meho_connector_enable` | tenant_admin | — | Enable every group of a connector. |
 | `meho_connector_enable_reads` | tenant_admin | — | Bulk-enable a connector's read-class operations. |
 | `meho_connector_ingest` | tenant_admin | — | Ingest one or more OpenAPI specs into a connector. |
@@ -1584,7 +1786,7 @@ registration at all.
 The map + remediation strings live in `mcp/human_only.py`; the
 registry-absence + wire-behaviour + static re-add guards are in
 `tests/test_mcp_human_only_surface.py`. The approval groups
-(MEHO-SA-Operators, MEHO-Admins, MEHO-Approvers, #3325) decide only
+(MEHO-Operators, MEHO-Admins and the old groups read as those roles) decide only
 *which people* may approve on REST, the command line and the web
 interface; they never open an MCP path.
 
@@ -1819,7 +2021,9 @@ with `tenant_admin` approves it. People who change a target at once use
 `tenant_admin`, so a person with the `operator` role is refused on every
 path, also through `call_operation`. The target is named by `target_id`,
 never by name, so an approved call changes the target the approver saw;
-the preview names that target and the fields the call sends. Only the
+the preview names that target and the fields the call sends. The input
+`extras_changes` sets or removes single keys of `extras` and keeps the
+others (see `docs/codebase/targets.md`). Only the
 sent fields change, and an explicit `null` clears a nullable field. Its
 `inputSchema` is the operation's `parameter_schema` (one object), and its
 `outputSchema` is the parked-shape union, like `meho_targets_register`.
@@ -1888,15 +2092,58 @@ the off state.
 * `get_tool` returns the registered tool. The hosted-run tools are built
   from it once, when the process starts, so they keep the full text.
 
+A parameter of an operation can wait behind a switch. Its schema carries
+`x-meho-switch: "<switch name>"` (`SWITCH_MARKER` in the connector kit;
+`operations/switch_params.py`). The keyword goes on a property schema,
+at any depth, or on a shared schema that a property links to with a
+local `$ref` (`$defs`, `definitions`, `components.schemas`). MEHO
+knows one switch name today: `file_ref_params`, the setting
+`FILE_REF_PARAMS` (off by default, listed by `GET /version`).
+
+| Switch (off by default) | Where | With the switch off |
+| --- | --- | --- |
+| `FILE_REF_PARAMS` | `search_operations` (`required_params`), the exact-op contract, `preview_operation`, the operation read of REST, the console and the CLI | The marked parameter is left out of the shown schema: out of every `required` and `dependentRequired` list of the same object (also in `allOf`, `anyOf`, `oneOf`, `then`, `else` and a branch it links to), out of `example`, `examples` and `default` values at any depth (also map values from `additionalProperties` or `patternProperties`, and list items), and a shared schema only it used is dropped. Examples in `llm_instructions` (`examples`, `example_call`) that name it, and its `parameter_hints` entry, are not shown. A call that gives it is refused as `invalid_params`, before it can wait for approval, so no approval request is stored. The answer is the one of an unknown parameter, and no error text names a hidden parameter: an object with `additionalProperties: false` leaves it out of the check schema, any other object gets the schema `false` for it (in the object and in each branch of it). No rule requires it. An `anyOf` or `oneOf` branch that requires it matches no object, but still matches other values such as `null`, so a call without it gets the same answer as without the keyword. The hash of a call that does not give it is the same. |
+
+* The stored schema is not changed. MEHO leaves the parameter out when it
+  reads the operation row for the caller (`apply_effective_policy` and
+  the operation read by id). The row keeps the schema for the call check
+  in `parameter_check_schema` (not a column).
+* A keyword that names another switch, or a keyword that is not on a
+  property (for example on `items`, `additionalProperties` or a
+  `patternProperties` schema), stops the operation from registering, for
+  typed, multi-step and ingested operations
+  (`operations/switch_registration.py`).
+* The keyword under `if`, `then`, `else` or `not` also stops the
+  operation from registering. So does a schema with the keyword that
+  links in a way MEHO does not follow: `$anchor`, `$dynamicRef`, an
+  `$id` below the root, or a `$ref` that is not a plain `#/` pointer
+  (for example one with `%` escapes).
+* These checks read every shared schema (`$defs`, `definitions`,
+  `components.schemas`, also below the root) and every
+  `patternProperties` or `dependentSchemas` schema, also when its name
+  is a keyword such as `default`, `examples`, `enum` or `const`.
+* With the switch on, the parameter shows and is accepted as usual.
+* No new MCP tool and no new field.
+
+Measurement before the switch goes on by default: run the benchmark job
+list on the same build with the switch off and on, with the same models.
+Record the pass rate of a small model and of Claude, and the size of an
+operation read. Turn it on only if the small model does not get worse,
+Claude does not get worse, and the answers grow by less than 10%. Then
+run once on the sandbox through the agent surface. A later pull request
+turns the switch on and links the numbers.
+
 Three switches take text away while they are off:
 
 | Switch (off by default) | Tool | With the switch off |
 | --- | --- | --- |
 | `KB_SIMILAR_CHECK` | `add_to_knowledge` | No text about the similar-entry check, no `create_anyway` input, and `dry_run` says nothing about similar entries (`mcp/tools/_kb_similar_text.py`). |
 | `TEAM_KNOWLEDGE_RECALL` | `call_operation`, `preview_operation` | No `team_knowledge` field in the `outputSchema` (`mcp/tools/_operation_recall.py`). |
-| `POLICY_ENGINE_SHADOW` | `preview_operation` | No `policy_rule` and no `approvers` field in the `outputSchema` (`mcp/tools/_preview_policy_fields.py`). |
+| `CUSTOM_POLICY` and `POLICY_ENGINE_SHADOW` | `preview_operation` | No `policy_rule` and no `approvers` field in the `outputSchema` (`mcp/tools/_preview_policy_fields.py`). |
 
-With `POLICY_ENGINE_SHADOW` on, a `preview_operation` answer whose op
+Each older switch (`POLICY_CLASSIFICATION`, `POLICY_ENGINE_SHADOW`, `POLICY_APPROVER_ROUTING`) still turns on its own part alone.
+
+With `CUSTOM_POLICY` or `POLICY_ENGINE_SHADOW` on, a `preview_operation` answer whose op
 resolved has two more fields (#6045):
 
 * `policy_rule`: the rule the policy evaluator matched for this call,
@@ -1905,7 +2152,7 @@ resolved has two more fields (#6045):
   `null` when the evaluator failed.
 * `approvers`: the login groups that may approve the call when
   `policy_verdict` is `needs-approval` (for example
-  `["MEHO-SA-Operators", "MEHO-Admins"]`), else `[]`. `null` when the
+  `["MEHO-Admins"]`), else `[]`. `null` when the
   stored routing is not valid: the preview still answers.
 
 No new MCP tool: the default working surface stays the same. The person
@@ -1918,7 +2165,8 @@ and check `policy_rule` and `approvers` against `meho policy explain`.
 
 `tests/test_mcp_surface_conformance.py` checks both states of each switch.
 `preview_operation` follows two switches, so its listing is the registered
-one only when `TEAM_KNOWLEDGE_RECALL` and `POLICY_ENGINE_SHADOW` are both on.
+one only when `TEAM_KNOWLEDGE_RECALL` is on and `CUSTOM_POLICY` or
+`POLICY_ENGINE_SHADOW` is on.
 
 A third switch works the other way: `MCP_SHORT_TOOL_TEXTS` (off by
 default) gives the biggest tools a short text while it is on. One session
@@ -1930,6 +2178,52 @@ default). With it on, `call_operation` has the input
 text, so both switches can be on. With it off, the tool is the registered
 one and a call that sends the input is refused with `-32602`. See "Getting
 an approved secret value on MCP" below.
+
+A fifth switch, `MCP_OWN_REQUEST_STATUS` (off by default), adds the same
+input for another use: reading the state of the caller's own approval
+request. When both switches are on, the input has one text that covers
+both. See "Reading the state of your own approval request" below.
+
+A sixth switch changes an answer: `APPROVAL_SAME_CALL_REUSE` (off by
+default). With it on, a call that must wait for approval gets the request
+that already waits, when the same login in the same tenant sent the same
+call. The answer has that request's `approval_request_id` and
+`approval_request_reused: true`, with no key or with a different key. The
+acting agent must be the same too, and the check of a step of a
+multi-step operation never uses the reuse. A retry key that was linked to a
+request while the switch was on keeps finding that request after it is
+turned off. No tool and no input changes. See
+[approvals.md](approvals.md#the-same-call-without-the-same-key-approval_same_call_reuse-off-by-default).
+
+A seventh switch changes the `audit_id` of an answer: `APPROVAL_RETRY_OWN_AUDIT_ROW`
+(off by default). With it on, a retry with the same `idempotency_key` that
+gets the waiting request writes its own audit row, and the answer's
+`audit_id` is that row, not the first call's. No tool and no input changes.
+See [approvals.md](approvals.md#1-send-an-idempotency_key-so-a-retry-gets-the-same-request).
+
+An eighth switch changes an answer: `REDIRECT_ON_CHANGE_RESULT` (off by
+default). It decides only the answer of a change (PUT, POST, PATCH,
+DELETE) that ends on a redirect MEHO does not follow, and the error of a
+login that ends on such a redirect. With it off, the answer is the generic
+`connector_error` answer for that status, and a login gives its own error.
+With it on, the `error` text says what the HTTP code means (307 / 308: the
+target asks for the call at another address; 303: the target directs
+MEHO to another resource, and the operator checks whether the change ran;
+301 / 302: MEHO could not find out), and after a 301, 302 or
+303 an operation that may change the target also gets `execution_outcome`,
+`retry` and `remediation`. A login that ends on such a redirect gets a
+fixed sentence: the login got a redirect, MEHO did not follow it, with the
+HTTP status. In both modes, the `error` text and `extras.exception_message`
+of a refused change redirect name each address only by its host name. A 307
+or 308 with no `Location` gives the plain refusal of a redirect that MEHO
+does not follow, in both modes, and asks for no approval, because there is
+no address to approve. Which redirects a request follows is the same in
+both modes.
+The audit row of a 301, 302 or 303 after a change has
+`execution_outcome: uncertain` in both modes. No tool and no input changes.
+The issue "measure the switch REDIRECT_ON_CHANGE_RESULT and decide its
+default" tracks the measurement. See the `HttpConnector` row in
+[backend.md](backend.md).
 
 ## Getting an approved secret value on MCP (`MCP_REVEAL_FETCH`, off by default)
 
@@ -1969,6 +2263,157 @@ call_operation(connector_id, op_id, approval_request_id)
   the console ("Show value") or with `POST /api/v1/approvals/{id}/reveal`.
 - Tests: `tests/test_mcp_reveal_fetch.py`.
 
+## Reading the state of your own approval request (`MCP_OWN_REQUEST_STATUS`, off by default)
+
+A call that waits for approval answers `awaiting_approval` with
+`extras.approval_request_id`. On the default tool list there is no other way
+to follow that request: `meho_approvals_get` needs the operator role and
+`mcp:admin`. With the switch on, the caller sends:
+
+```
+call_operation(connector_id, op_id, approval_request_id)
+```
+
+The caller needs the request id. It learns only the state of a request of its own login.
+"Own" means the same login. So an agent that acts for a person reads that person's requests.
+The read checks no agent grant.
+
+- The code is in `mcp/tools/_call_operation_status.py`. The handler hands
+  the call over when it has `approval_request_id`. The call runs nothing,
+  makes no new request and writes no call record.
+- With `MCP_REVEAL_FETCH` also on, an approved secret reveal of the caller
+  still goes to the value fetch above. Every other request goes here. To
+  pick the path, the handler first looks up the request
+  (`is_approved_reveal`). This lookup runs before the checks below, also
+  when the call has extra inputs. It writes no audit row and its result is
+  not sent. With `MCP_REVEAL_FETCH` off, there is no such lookup.
+- Only `connector_id`, `op_id` and `approval_request_id` may be sent
+  (`-32602`, `own_request_status_extra_inputs`). `connector_id` and `op_id`
+  must be the ones of the request (`request_wrong_operation`). For a request
+  made by a step of a multi-step operation, they are the step's, not the
+  operation's.
+- The checks of `_call_operation_status.py` run in this order, after that
+  lookup:
+  1. the switch;
+  2. extra inputs (`-32602`);
+  3. a bad id (`-32602`);
+  4. the request is the caller's own, in its tenant
+     (`approval_request_not_found`);
+  5. under an agent's connector list, the request's connector and stored
+     target are inside the list (`connector_not_allowed`);
+  6. `connector_id` and `op_id` are the ones of the request
+     (`request_wrong_operation`);
+  7. the read, the only step that writes the `approval.result` row;
+  8. the answer.
+- A request of another login, of another tenant and an unknown id all get
+  `approval_request_not_found`, word for word.
+- Each refusal in steps 4 to 6 writes one audit row with path
+  `approval.status` and an `outcome` that names the reason, and no
+  `approval.result` row. The row of `approval_request_not_found` is a row of
+  the caller in its own tenant. It is linked to no request, so a request of
+  another person or tenant gets nothing in its own history. The row of the
+  other two refusals is linked to the request: its parent is the request's
+  `approval.request` row. Its session is the session of the read, not the
+  session that made the request.
+- Each read that passes the checks writes one `approval.result` audit row, as
+  `GET /api/v1/approvals/{id}/result` does
+  (`approval_queue.read_approval_result`).
+- A stored result that is not an operation result (for example one without
+  `status` or `op_id`, or with an `extras` that is not an object) gives
+  `status: "error"` with `extras.error_code: "approval_result_unreadable"`,
+  `extras.approval_request_id`, `extras.approval_status: "approved"`,
+  `extras.result_state: "uncertain"` and `extras.retry: false`. Its `error`
+  text says that the request was approved and the operation may have run,
+  that MEHO cannot read its stored result, that the call must not be sent
+  again, and to ask a person to look at the request in the console. It
+  writes one more `approval.status` row with that outcome. An unknown `status` text in
+  an otherwise valid result is passed on as stored, as the REST read does.
+- The answer by state: waiting gives the same `awaiting_approval` answer as
+  the first call, with its `audit_id` and, when the request has the note of
+  `rights_change_note` (see
+  [approvals.md](approvals.md#the-rights-change-mark-an-admin-approves-it-in-the-web-console)),
+  its `extras.approval_note`; approved and not finished gives `status: "pending"` with
+  `extras.result_state` (`not_started` or `started`); approved and run gives
+  the stored result with `extras.result_state` added (`executed`, `failed`
+  or `uncertain`; with `uncertain` MEHO does not know if the change
+  happened, and it never runs it again, see
+  [approvals.md](approvals.md#uncertain-meho-does-not-know-if-the-change-happened-5025));
+  rejected, expired and
+  withdrawn give `status: "denied"` with `extras.error_code` of
+  `approval_request_rejected`, `approval_request_expired` or
+  `approval_request_withdrawn`, and a sentence that says to ask again.
+- The stored result goes through the response size limit, with the added
+  fields and the data notice counted (see "Response wire ceiling"). An `ok`
+  answer over the limit keeps its status and `audit_id`. `delivery` is
+  `partial` or `unavailable`, and the added `extras` fields are left out,
+  as for a check of a background call.
+- A hosted agent with a bound connector list gets `connector_not_allowed`
+  for a request outside the list. This check runs before the
+  `request_wrong_operation` check, so the answer names no connector
+  outside the list, also when `connector_id` or `op_id` is wrong.
+- With the switch off, the input and its text are not in the tool. The
+  measurement before it goes on by default is
+  [evoila/meho#6803](https://github.com/evoila/meho/issues/6803).
+- Tests: `tests/test_mcp_call_operation_own_request_status.py`.
+
+## Strict tool schemas (no `null` in an `enum`)
+
+A strict model gateway refuses a tool schema that holds `null` inside an
+`enum`, and then refuses the whole tool list. 16 fields in 11 tools are
+written as `{"type": ["string", "null"], "enum": [..., null]}`. There is no
+switch. For every registered tool, the copy of the input schema and of the
+output schema that `tools/list` sends has no `null` in an `enum`. The registry
+tests stop a tool whose sent copy would have one. One output field has the
+form: `delivery` of `call_operation`.
+
+- `_wire_safe_input_schema` in `mcp/registry.py` walks the whole schema
+  (`properties`, `items`, `$defs`, and so on) and drops `None` from each
+  `enum` outside the parts of an input schema that stay as they are (the next
+  bullet names them). Nothing else changes: a `type` list such as `["string", "null"]`
+  stays. Values under `default`, `const` and `examples` are data and stay as
+  they are. The members of an `enum` are data too: only a direct `null` member
+  goes, and an object among the members stays as it is. An `enum` of only
+  `null` becomes `const: null`, so the sent schema does not accept more than
+  the server does. When it sits next to a `const` that is not `null`, that
+  `const` stays and the `enum` becomes empty, so no value passes, the same as
+  in the full schema. An `enum` without `null`, also an empty one, stays. No
+  registered tool has these special forms.
+- In an input schema some parts stay as they are, because there a smaller
+  `enum` could make the sent schema accept a value that the server refuses:
+  the schema under `not`, `if` and `oneOf`, under `contains` next to
+  `maxContains`, and each schema these point to with `$ref` (also through
+  another `$ref`). The whole schema stays as it is in three cases: such a
+  `$ref` is not a plain local path; its path steps into a list with an index
+  not written the plain way (only ASCII digits with no leading zero, sign or
+  space count as an index); or a schema object below the top has an `$id`.
+  The rewrite never fails on the form of an index. A `$ref`
+  or `$id` key does not count in two places only: inside the value of
+  `default`, `const`, `enum`, `examples` or `example`, and as a key under
+  `properties`, `patternProperties`, `$defs`, `definitions`,
+  `dependentSchemas`, `dependentRequired`, `dependencies` or `$vocabulary`
+  (there a key is a name). Every other `$ref` or `$id` key counts. The
+  registry test shows any tool whose sent schema still has `null` in an
+  `enum`.
+- `_wire_safe_output_schema` does the same walk for `outputSchema`, with one
+  difference. MEHO answers `null` for `delivery`, and a client may check the
+  answer against the sent schema (the MCP Python SDK does). So `null` is not
+  just dropped. The rule `{"enum": [..., null]}` becomes
+  `{"anyOf": [{"enum": [...]}, {"type": "null"}]}`, and the other keywords stay.
+  An `anyOf` that the schema already has stays inside an `allOf`. This keeps
+  the meaning, so the walk also rewrites the `enum` under `not`, `if`,
+  `oneOf` and `contains`: the parts that stay as they are apply to the input
+  schema only. The full `outputSchema` on the tool does not change.
+- The server checks each call against `inputSchema`, not the wire copy. A
+  call that sends `null` for such a field still passes, and the handler
+  treats it like a missing field.
+- MEHO's own hosted agent reuses `to_wire()`, so it gets the same copy.
+- No tool is added, removed or renamed.
+- Tests: `tests/test_mcp_strict_output_schemas.py` checks every kind of
+  `call_operation` answer against the sent output schema.
+  `tests/test_mcp_strict_tool_schemas.py` runs the real handler of
+  each of the 11 tools with `null` and with the field left out. Only the call
+  below the handler (service or database) is a stand-in.
+
 ## Short tool texts (`MCP_SHORT_TOOL_TEXTS`, off by default)
 
 The biggest tools on the default list have a short text. A session sees it
@@ -1980,9 +2425,10 @@ not score worse.
 
 - **Off (default):** every tool shows its full text, byte for byte as
   before, unless the session asks for the short texts.
-- **On:** 14 tools show a short description and short input texts, in
-  every session. The whole default list goes from 67,865 to 46,067
-  characters (32% less). No other tool changes.
+- **On:** 17 tools show a short description and short input texts, in
+  every session. The whole default list goes from 68,280 to 43,176
+  characters (37% less). No tool sends an output schema (#4714, see
+  "Lean tool profiles under 6,000 tokens" below). Nothing else changes.
 
 ### One session asks for the short texts (#6293)
 
@@ -2024,7 +2470,11 @@ What stays the same in both states:
 - The inputs each tool accepts. Only `description` strings change. Every
   property, type, enum, default, limit and `required` list stays, so the
   `tools/call` input check accepts and refuses the same calls.
-- The output schema and annotations.
+- The annotations.
+- The result of each call. The text block holds the same JSON.
+
+What changes besides the texts: no tool sends an `outputSchema`, and so
+no `tools/call` result has `structuredContent` (#4714).
 
 What a short text keeps: what the tool is for, when to call it, its
 arguments, and the rules that stop wrong calls. What it leaves out:
@@ -2061,12 +2511,74 @@ How it works:
 | `list_targets` | 2,945 | 1,116 |
 | `search_docs` | 2,943 | 1,563 |
 | `meho_broadcast_watch` | 2,701 | 1,543 |
+| `search_memory` | 2,428 | 1,714 |
+| `list_operation_groups` | 2,300 | 840 |
+| `meho_connector_list` | 1,898 | 865 |
 
 Sizes are characters as `tests/test_mcp_tool_text_budget.py` counts them
 (name, description and input schema), with the similar-entry check off.
 The first ten are the ten biggest tools. The next four are needed to
-reach 30% less. `query_topology` and `result_query` stay larger because
-their input schemas are large.
+reach 30% less. The last three are in both tool profiles; they bring the
+profiles under 6,000 tokens. `query_topology` and `result_query` stay
+larger because their input schemas are large.
+
+### Lean tool profiles under 6,000 tokens (#4714)
+
+A session with a tool profile and the short texts
+(`?profile=investigate&texts=short`, or `?profile=operate&texts=short`)
+gets a lean tool list. Each lean profile is under 6,000 tokens, and
+`query_topology` is under 6,000 bytes.
+
+What the model sees depends on the client. A client turns each MCP tool
+into a tool for the model: name, description and input schema. The
+Claude API and the OpenAI-style tool format have no field for an output
+schema, so most clients do not show it to the model. A client may still
+put it in the context in another way. The size check therefore counts
+the whole `tools/list` entry, output schema included.
+
+So the short texts also leave out every `outputSchema`. The MCP spec
+makes the output schema optional. A tool that declares one must return
+`structuredContent`, or Claude Desktop fails the call (#2774). The
+`tools/call` handler uses the tool as the session lists it
+(`tool_for_settings` in `mcp/registry.py`), so a session without output
+schemas also gets no `structuredContent`. The text block still holds the
+whole JSON result. Claude Desktop and Claude Code read it as before.
+
+Sizes are UTF-8 bytes of the whole `tools/list` entry as compact JSON.
+"Before" is the full text, "after" the short text.
+
+| Tool | Before | After |
+| --- | ---: | ---: |
+| `query_topology` | 13,034 | 3,272 |
+| `search_operations` | 6,658 | 1,568 |
+| `preview_operation` | 5,933 | 1,425 |
+| `result_query` | 5,364 | 2,585 |
+| `call_operation` | 4,683 | 2,129 |
+| `list_targets` | 4,429 | 1,195 |
+| `search_memory` | 3,741 | 1,793 |
+| `list_operation_groups` | 3,560 | 919 |
+| `meho_broadcast_recent` | 3,255 | 1,886 |
+| `meho_broadcast_announce` | 3,216 | 1,955 |
+| `search_knowledge` | 3,092 | 2,221 |
+| `meho_broadcast_watch` | 2,722 | 1,637 |
+| `meho_connector_list` | 1,981 | 944 |
+| `meho_status` | 986 | 986 |
+
+| List | Bytes before | Bytes after | Tokens after (Qwen2.5 / o200k / cl100k) |
+| --- | ---: | ---: | ---: |
+| `investigate` (9 tools) | 34,494 | 14,340 | 3,503 / 3,511 / 3,449 |
+| `operate` (13 tools) | 49,620 | 21,243 | 5,199 / 5,177 / 5,093 |
+| Full default list (26 tools) | 92,106 | 45,132 | 10,961 / 10,916 / 10,753 |
+
+The tokens are counted on the list as one compact JSON text. The byte
+count divided by 4 is a little higher than every tokenizer count.
+`tests/test_mcp_tool_text_budget.py` fails when a lean profile is over
+6,000 tokens of the test model (Qwen2.5), over 24,000 bytes (6,000
+tokens at 4 bytes per token), or when `query_topology` is over 6,000
+bytes. The test downloads the Qwen2.5 tokenizer file from Hugging Face at
+a fixed revision and checks its SHA-256. In CI a failed download fails
+the test; without network on a local machine only the token test is
+skipped.
 
 Tests:
 
@@ -2074,7 +2586,11 @@ Tests:
   tool equals the tool as listed before; with it on, each changed tool is
   shorter and takes the same inputs, and no other tool changes.
 - `tests/test_mcp_tool_text_budget.py`: with the switch on, the whole
-  default list is at most 47,000 characters and at least 30% smaller.
+  default list is at most 47,000 characters and at least 30% smaller;
+  each tool profile is at most 6,000 tokens of the test model and at most
+  24,000 bytes; `query_topology` is at most 6,000 bytes.
+- `tests/test_mcp_structured_content.py`: with the switch on, `tools/list`
+  has no output schema and `tools/call` returns no `structuredContent`.
 - `tests/test_mcp_surface_conformance.py` runs every test in both states.
 - `tests/test_mcp_tool_profiles.py`: a profile shows the short texts only
   with the switch on.
@@ -2088,7 +2604,55 @@ Tests:
 How to measure it: run the same benchmark task set twice against one
 build, once with `MCP_SHORT_TOOL_TEXTS=false` and once with `true`, with a
 small model and with Claude. `/ready` tells which state a run used.
-Compare the task scores and the tokens used before the first answer.
+Compare the task scores and the tokens used before the first answer. Do
+it for the full list and for each tool profile (`?profile=investigate`,
+`?profile=operate`). Then one live run on the sandbox MEHO with
+`?profile=operate&texts=short` through Claude Desktop and Claude Code:
+call every tool of the profile once and check that no call fails.
+
+## A guide to the call flow in the session-start text (`MCP_CALL_FLOW_GUIDE`, off by default, #4715)
+
+With the `MCP_CALL_FLOW_GUIDE` switch on, the session-start text (the
+`instructions` of `initialize`) starts with a short guide. It explains
+once, in order, how to find and call an operation:
+
+1. connectors and targets (`meho_connector_list`, `list_targets`; a
+   target is named, not given by its id);
+2. operation groups (`list_operation_groups`);
+3. search, then the exact contract (`search_operations` with `query`,
+   then with `op_id`);
+4. preview before a change (`preview_operation`);
+5. the call (`call_operation`);
+6. large results come back as a handle, read with `result_query`;
+7. a call that waits for a person's approval: `status` is
+   `awaiting_approval`, nothing has run, do not call again. A call with
+   `reveal_secret: true` is different: the approval runs nothing. With
+   `MCP_REVEAL_FETCH` on, the guide says to call `call_operation` again
+   with `approval_request_id` to get the value. With it off, the guide
+   says the person who asked gets the value in the console or on the
+   command line.
+
+- **Off (default):** the session-start text does not change.
+- **On:** the guide comes first, before the other bands. The full guide
+  is about 235 words, 434 tokens by the same estimate the
+  `mcp_preamble_receipt` log uses (`estimate_tokens`), and 446 tokens with
+  `MCP_REVEAL_FETCH` on. A test keeps both at 450 or less.
+- The text is the same for every client. It names only tools the
+  session can see (`all_tools_for`, the filter `tools/list` uses). A step
+  whose tool is not on the list is left out, and the steps are numbered
+  again. For example, the `investigate` profile has no preview step. A
+  session without `call_operation` gets no guide.
+- A client may ignore `instructions`. So each tool description still
+  carries the rules a correct call needs. The guide adds the overview.
+- Code: `mcp/call_flow_guide.py`, used by `_session_call_flow_guide` in
+  `mcp/server.py`. Tests: `tests/test_mcp_call_flow_guide.py`.
+
+How to measure it: run the same benchmark task set twice against one
+build, once with `MCP_CALL_FLOW_GUIDE=false` and once with `true`, with a
+small model and with Claude. Compare the steps and the tokens to the
+first correct call. Then do one live run on the sandbox MEHO with the
+switch on. The switch goes on by default only in a later pull request
+that links this measurement.
 
 ## Empty optional text on read tools (#4110)
 
@@ -2109,6 +2673,60 @@ tools (`op_class == "read"`) just before the `inputSchema` check:
 * Write tools, the REST API, and the CLI are not changed.
 * The audit row's `params_hash` is still computed over the arguments
   the client sent.
+
+## Calls sent at the same moment at the start of a session (#6829)
+
+An agent client can send several `tools/call` requests at the same moment
+as the first calls of a new session. Each one is a plain HTTP request:
+MEHO keeps no state per session, so the calls do not wait for each other.
+Each call must get an answer or a JSON-RPC error. It must never end with a
+closed connection and no answer.
+
+Two tests keep this true. They start the app under uvicorn on `127.0.0.1`,
+with the test login override, so a closed connection can really show up:
+
+* `backend/tests/test_mcp_parallel_first_calls.py` sends 1, 2, 5 and 20
+  calls at once as the first calls of a session. It tries a new connection
+  for each call and a pool of kept-open connections, and three pauses before
+  the first calls (none, a short random one, and one just around the idle
+  limit of a kept-open connection). It counts answers, JSON-RPC errors, HTTP
+  errors and closed connections. Only a JSON-RPC response with the id of the
+  request counts as an answer or an error. CI runs a small size. The big run is
+  `MEHO_MCP_PARALLEL_FULL=1 uv run pytest -s tests/test_mcp_parallel_first_calls.py`.
+* `backend/tests/test_mcp_parallel_first_calls_cases.py` checks the odd
+  cases: a call refused by policy, a call that waits for approval, a call
+  that returns a result handle, and a client that closes during one call
+  while another call still runs.
+
+The test found one cause. uvicorn closes an idle kept-open connection
+after 5 seconds, and a client that keeps connections for 5 seconds idle
+(httpx does) can send a new call just as the server closes it. The client
+then sees "Connection closed". The image now starts uvicorn with
+`--timeout-keep-alive 75`, so the client closes first. The test reads that
+value from the start command (`CMD`) in `backend/Dockerfile`.
+
+When the server stops a call before it sent the answer, it writes one log
+line, `mcp_call_ended_without_answer`. It holds the session id cut to its
+first 8 characters (also in the `mcp_session_id` field, which holds the full
+id on other lines), the JSON-RPC method, the tool name (for `tools/call`),
+and the reason: `cancelled`, or `caller_gone` when the client had already
+left. A cancel is raised again after the line. The line is written by
+`_watch_call` in `mcp/server.py`. It watches from the moment the JSON-RPC
+request is parsed until the answer is sent. So it also covers the refusals
+before the handler (protocol version, session id, no tenant chosen) and the
+steps after it (for example the audit row of a new session). Right before the
+answer is sent, the route gives the event loop up to five turns
+(`let_watcher_see_disconnect` in `operations/caller_gone.py`). If the watcher
+has still not seen a disconnect, the route asks the server once more with
+`request.is_disconnected()`. So the line is written for a close that the
+server marked before the answer is sent, also when it was marked on the last
+turn. This matters because the server writes nothing to a client that has
+gone, and after the send it reports a disconnect for every answer. Two closes
+get no line: a close that the server has not marked yet when the answer is
+sent, and a close that lands while the send waits to write. The session id is read
+from the header before the watcher starts. So the older
+`caller_gone_during_request` line still carries the full `mcp_session_id`,
+as before; on `/mcp` it now covers the same time.
 
 ## Request-size bounds
 

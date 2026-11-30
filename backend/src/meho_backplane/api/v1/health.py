@@ -78,6 +78,7 @@ per-operator Vault tenant-scope exemption in
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -89,13 +90,17 @@ from pydantic import BaseModel, ConfigDict
 from meho_backplane.auth.approval_sign_in_flow import (
     ApprovalSignInStatus,
     read_approval_sign_in,
+    read_web_approval_sign_in,
     sign_in_level_for_status,
     sign_in_level_warning,
+    web_sign_in_level_warning,
 )
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.jwt import verify_jwt_allow_unchosen
 from meho_backplane.auth.operator import Operator, TenantMembership, TenantRole, group_grant
 from meho_backplane.auth.rbac import require_role
+from meho_backplane.auth.store_errors import log_without_store_text
+from meho_backplane.auth.tenant_admins import admin_count
 from meho_backplane.checks.watchdog import sensor_runner_liveness
 from meho_backplane.connector_packages import ConnectorPackage, installed_connector_packages
 from meho_backplane.connectors._shared.credential_backend import (
@@ -346,7 +351,7 @@ class ReadinessStatus(BaseModel):
 
 
 class ApprovalsStatus(BaseModel):
-    """The approval settings in force (#4830).
+    """The approval settings in force.
 
     ``custody`` is the state of the approval key: ``configured``,
     ``missing`` or ``malformed``. ``effective_posture`` says whether a
@@ -356,16 +361,23 @@ class ApprovalsStatus(BaseModel):
     someone else's instruction is allowed. The three values come from
     :func:`meho_backplane.features.build_features_block`; they are state
     words only, never a key value. ``sign_in`` is the state of the
-    approval client's own login flow in Keycloak (#6280,
-    :mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``
-    is the value of ``APPROVAL_SIGN_IN_LEVEL`` (#6281): ``off``,
+    approval client's own login flow in Keycloak
+    (:mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``
+    is the value of ``APPROVAL_SIGN_IN_LEVEL``: ``off``,
     ``observe``, ``auto`` or ``required``. ``sign_in_level_in_force`` is
     what MEHO does now with an approval sign-in that lacks the approval
     level: ``off``, ``observe`` or ``required`` (``auto`` is ``observe``
     only while ``sign_in`` shows for sure that the realm does not give the
     level, and ``required`` when it is ``ok`` or its read failed).
-    ``sign_in_level_warning`` is a short sentence whenever the level is not
-    required in practice or the read failed, else ``None``.
+    ``web_sign_in`` and ``web_sign_in_level_in_force`` are the same for the
+    console's approval client: ``auto`` reads each client's
+    binding, so the two can differ. ``sign_in_level_warning`` is a short
+    sentence whenever the level is not required in practice for either
+    client or a read failed, else ``None``.
+    ``rights_change_admins`` is the number of tenant admins and platform
+    admins of the caller's tenant together
+    (:mod:`meho_backplane.auth.tenant_admins`), or ``None`` when MEHO cannot
+    count them.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -376,7 +388,10 @@ class ApprovalsStatus(BaseModel):
     sign_in: ApprovalSignInStatus | None = None
     sign_in_level: str | None = None
     sign_in_level_in_force: str | None = None
+    web_sign_in: ApprovalSignInStatus | None = None
+    web_sign_in_level_in_force: str | None = None
     sign_in_level_warning: str | None = None
+    rights_change_admins: int | None = None
 
 
 class FeatureStatus(BaseModel):
@@ -743,13 +758,14 @@ async def _probe_vault_federation(
     # The vault.kv.read handler reads the operator JWT from the
     # request-scoped Operator (G0.8-T3 #629), not a target row; the
     # connector is resolved by connector_id, so target is None.
-    result = await dispatch(
-        operator=operator,
-        connector_id="vault-1.x",
-        op_id="vault.kv.read",
-        target=None,
-        params={"path": _FEDERATION_PROOF_PATH},
-    )
+    with log_without_store_text():
+        result = await dispatch(
+            operator=operator,
+            connector_id="vault-1.x",
+            op_id="vault.kv.read",
+            target=None,
+            params={"path": _FEDERATION_PROOF_PATH},
+        )
 
     if result.status == "ok":
         # The handler returns ``{"data": <secret>, "version": <int|None>}``;
@@ -1028,14 +1044,26 @@ def _approvals_and_features() -> tuple[ApprovalsStatus, list[FeatureStatus]]:
     return approvals, features
 
 
-def _with_sign_in(approvals: ApprovalsStatus, sign_in: ApprovalSignInStatus) -> ApprovalsStatus:
-    """Add the approval sign-in state and what it means for the approval level (#6281)."""
+def _with_sign_in(
+    approvals: ApprovalsStatus, sign_in: ApprovalSignInStatus, web_sign_in: ApprovalSignInStatus
+) -> ApprovalsStatus:
+    """Add the state of both approval clients and what it means for the level (#6281, #6282)."""
     mode = approvals.sign_in_level or "auto"
+    warnings = [
+        w
+        for w in (
+            sign_in_level_warning(mode, sign_in),
+            web_sign_in_level_warning(mode, web_sign_in),
+        )
+        if w
+    ]
     return approvals.model_copy(
         update={
             "sign_in": sign_in,
             "sign_in_level_in_force": sign_in_level_for_status(mode, sign_in),
-            "sign_in_level_warning": sign_in_level_warning(mode, sign_in),
+            "web_sign_in": web_sign_in,
+            "web_sign_in_level_in_force": sign_in_level_for_status(mode, web_sign_in),
+            "sign_in_level_warning": " ".join(warnings) or None,
         }
     )
 
@@ -1064,7 +1092,13 @@ async def build_health_response(operator: Operator) -> HealthResponse:
     vault_status = await _federation_status_for(operator, log)
     db_state = await db_migration_status()
     approvals, features = _approvals_and_features()
-    approvals = _with_sign_in(approvals, await read_approval_sign_in())
+    sign_in, web_sign_in = await asyncio.gather(
+        read_approval_sign_in(), read_web_approval_sign_in()
+    )
+    approvals = _with_sign_in(approvals, sign_in, web_sign_in)
+    approvals = approvals.model_copy(
+        update={"rights_change_admins": await admin_count(operator.tenant_id)}
+    )
     return HealthResponse(
         operator=_operator_identity(operator),
         vault=vault_status,

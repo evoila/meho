@@ -5,8 +5,8 @@
 
 MEHO's built-in Keycloak (the subchart's realm file plus the bootstrap
 Job's realm stage, as in ``test_keycloak_role_groups_e2e.py``) federates a
-real OpenLDAP. The five top-level MEHO role groups keep carrying the
-``tenant_id`` / ``tenant_role`` / ``approver`` attributes; the realm's User
+real OpenLDAP. The three top-level MEHO role groups keep carrying the
+``tenant_id`` / ``tenant_role`` attributes; the realm's User
 Attribute mappers (``aggregate.attrs=false``) find them through the
 person's groups and their parent groups
 (``docs/decisions/login-role-groups.md``).
@@ -16,7 +16,7 @@ users and groups subtree) in the same realm:
 
 A. **Same names.** The directory has groups named exactly like MEHO's
    (``MEHO-Operators`` ...). One ``group-ldap-mapper`` (READ_ONLY, Groups
-   Path ``/``, no mapped group attributes, no dropping, a filter on the five
+   Path ``/``, no mapped group attributes, no dropping, a filter on the three
    names) matches them to OUR groups by name: no duplicates after a group
    sync or a login, our attributes stay, and the unrelated ``staff`` group
    is not imported.
@@ -40,6 +40,7 @@ federation is set up with the master admin the customer-IdP test adds.
 
 from __future__ import annotations
 
+import os
 import secrets
 import time
 from collections.abc import Iterator
@@ -72,7 +73,7 @@ if TYPE_CHECKING:
     from testcontainers.core.container import DockerContainer
     from testcontainers.core.network import Network
 
-_LDAP_IMAGE = "osixia/openldap:1.5.0"
+_LDAP_IMAGE = os.environ.get("MEHO_TEST_LDAP_IMAGE", "osixia/openldap:1.5.0")
 _LDAP_HOST = "openldap"  # the directory's name on the shared Docker network
 _BASE_DN = "dc=example,dc=org"
 _ADMIN_DN = f"cn=admin,{_BASE_DN}"
@@ -89,9 +90,7 @@ _MEHO_GROUPS = list(_ROLE_GROUPS)
 _RENAMED = {
     "SG-MEHO-Read": "MEHO-Readers",
     "SG-MEHO-Ops": "MEHO-Operators",
-    "SG-MEHO-SAOps": "MEHO-SA-Operators",
     "SG-MEHO-Admin": "MEHO-Admins",
-    "SG-MEHO-Approve": "MEHO-Approvers",
 }
 _DIRECTORY_GROUP = {meho: sg for sg, meho in _RENAMED.items()}
 _TENANT_CLAIMS = ("tenant_id", "tenant_role", "approver")
@@ -180,7 +179,10 @@ def ldap(network: Network) -> Iterator[_Ldap]:  # noqa: F811 -- fixture
     try:
         container.start()
     except Exception as exc:
-        pytest.skip(f"OpenLDAP container failed to start ({type(exc).__name__}): {exc}")
+        reason = f"OpenLDAP container failed to start ({type(exc).__name__}): {exc}"
+        if os.environ.get("GITHUB_ACTIONS"):
+            pytest.fail(reason)
+        pytest.skip(reason)
     try:
         wait_for_log_message(container, "slapd starting", timeout=120)
         directory = _Ldap(container, admin_password)
@@ -489,7 +491,8 @@ async def test_a_directory_member_gets_the_groups_tenant_and_role(
     operator = await _verify(site, access_token, monkeypatch)
     assert str(operator.tenant_id) == _TENANT_ID
     assert operator.tenant_role is want_role
-    assert operator.approver is want_approver
+    # MEHO reads MEHO-Approvers as Readers: the claim does not set the flag.
+    assert operator.approver is False
     assert operator.platform_admin is False
 
 
@@ -645,7 +648,8 @@ async def test_b_directory_member_gets_the_parent_groups_tenant_and_role(
     operator = await _verify(site, access_token, monkeypatch)
     assert str(operator.tenant_id) == _TENANT_ID
     assert operator.tenant_role is want_role
-    assert operator.approver is want_approver
+    # MEHO reads MEHO-Approvers as Readers: the claim does not set the flag.
+    assert operator.approver is False
     assert operator.platform_admin is False
 
 

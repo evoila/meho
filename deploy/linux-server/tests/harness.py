@@ -37,6 +37,8 @@ it, with a new invocation id.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import os
 import re
 import shutil
@@ -44,6 +46,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 
 LINUX_SERVER = Path(__file__).resolve().parents[1]
@@ -57,9 +60,8 @@ FAIL_LINE = re.compile(r"^\[FAIL\] .*$", re.MULTILINE)
 TENANT_ID = "3f1c2a7e-9b4d-4e2a-8c1f-5d6e7f8a9b0c"
 INSTALL_DATE = "2026-10-23T12:00:00Z"
 ADMIN_LOGIN_VALUE = "fake-admin-login-7f3a"
-APPROVER_LOGIN_VALUE = "fake-approver-login-9c1d"
 UNSEAL_KEY = "fake-unseal-key-5e2b8a4c"
-SECRET_VALUES = (ADMIN_LOGIN_VALUE, APPROVER_LOGIN_VALUE, UNSEAL_KEY)
+SECRET_VALUES = (ADMIN_LOGIN_VALUE, UNSEAL_KEY)
 
 # RKE2's kernel settings file for the CIS profile, as RKE2 v1.37.1 ships it,
 # and the place where its tarball installer puts it.
@@ -72,6 +74,39 @@ KERNEL_DEFAULTS = {
     "kernel.panic": "0",
     "kernel.panic_on_oops": "0",
 }
+
+# The lock of install.sh and meho-host target-networks (lib/common.sh): the
+# folder itself, locked with flock.
+HOST_LOCK = "/run/meho"
+# The line of a run that finds the lock held, and of a run that finds a lock
+# folder that another account could open. meho-host says "the command" where
+# install.sh says "install.sh".
+LOCK_HELD_LINE = (
+    "[FAIL] another install.sh or meho-host command changes this machine now (lock "
+    "/run/meho). Nothing was changed. Fix: run {command} again after the other "
+    "command ends."
+)
+LOCK_UNSAFE_LINE = (
+    "[FAIL] the lock folder /run/meho is not a folder that only root may open, so another "
+    "account could hold the lock. Nothing was changed. Fix: remove it with 'sudo rm -r "
+    "/run/meho' (it holds only the lock), then run {command} again."
+)
+
+
+@contextlib.contextmanager
+def held_lock(lock: Path) -> Iterator[None]:
+    """Hold the lock folder, as another run of install.sh or meho-host does:
+    the folder with mode 0700, open, with flock on it. The lock ends when the
+    block ends."""
+    lock.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock.chmod(0o700)
+    descriptor = os.open(lock, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(descriptor)
+
 
 REAL_TOOLS = (
     "bash",
@@ -90,6 +125,8 @@ REAL_TOOLS = (
     "grep",
     "sort",
     "tar",
+    "flock",
+    "stat",
 )
 
 # What "nft list chain inet meho prerouting" prints for the file install.sh
@@ -214,27 +251,14 @@ KUBECTL_STUB = textwrap.dedent("""\
     esac
     """)
 
-# The download's meho command answers "meho status --first-start" as the test
-# says, and logs the CA file it was given in SSL_CERT_FILE.
+# The download's meho command. Its calls go to calls.log, like every stub.
 MEHO_CLI_STUB = textwrap.dedent("""\
     # fake meho CLI {version}
-    printf 'meho-env SSL_CERT_FILE=%s\\n' "${{SSL_CERT_FILE:-}}" >> "$MEHO_FAKE/calls.log"
-    cat "$MEHO_FAKE/meho_first_start_out"
-    cat "$MEHO_FAKE/meho_first_start_err" >&2
-    exit "$(cat "$MEHO_FAKE/meho_first_start_rc")"
+    exit 0
     """)
 
 # The CA of the console certificate, as kubectl prints it decoded. Made up.
 CONSOLE_CA = "-----BEGIN CERTIFICATE-----\nMIIBfakeConsoleCA\n-----END CERTIFICATE-----\n"
-
-# What "meho status --first-start" prints for a green list.
-FIRST_START_GREEN = (
-    "GREEN   dns           meho.example.com points at this MEHO.\n"
-    "GREEN   certificate   The certificate of meho.example.com is valid for 820 more days.\n"
-    "GREEN   network       meho.example.com points at a private address.\n"
-    "GREEN   clock         The clock is within 60 seconds of Keycloak and PostgreSQL.\n"
-    "GREEN   reachability  No systems are in the settings yet.\n"
-)
 
 # Like RKE2's installer, the stub puts RKE2's kernel settings file for the
 # CIS profile into the share folder of RKE2.
@@ -302,17 +326,12 @@ DEFAULT_ANSWERS = {
     "kube_secret_first_login": (
         f"admin_password={ADMIN_LOGIN_VALUE}\n"
         "admin_username=admin\n"
-        f"approver_password={APPROVER_LOGIN_VALUE}\n"
-        "approver_username=approver\n"
     ),
     "kube_secret_first_login_rc": "0",
     "kube_secret_unseal": f"{UNSEAL_KEY}\n",
     "kube_secret_unseal_rc": "0",
     "kube_secret_tls": CONSOLE_CA,
     "kube_secret_tls_rc": "0",
-    "meho_first_start_out": FIRST_START_GREEN,
-    "meho_first_start_err": "",
-    "meho_first_start_rc": "0",
     "rke2_installer_rc": "0",
     "rke2_share_dir": RKE2_SHARE_DIR,
     "rke2_cis_sysctl": RKE2_CIS_SYSCTL,
@@ -571,7 +590,8 @@ class InstallTestCase(unittest.TestCase):
         self.assertEqual([], FAIL_LINE.findall(self.output(result)))
 
     def written_files(self) -> list[str]:
-        """Files the script wrote below the fake root: everything but the inputs."""
+        """Files the script wrote below the fake root: everything but the inputs.
+        The lock that every run takes first is a folder, so it is no file."""
         inputs = {
             "etc/os-release",
             "etc/hosts",

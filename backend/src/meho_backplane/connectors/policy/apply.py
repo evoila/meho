@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The ``policy.apply`` operation: import a whole policy file, after a second admin approves.
+"""The ``policy.apply`` operation: import a whole policy file.
 
 ``meho policy import`` and ``POST /api/v1/policy/import`` plan the file
 and then call this operation. The call waits for approval with the plan
@@ -11,10 +11,14 @@ SHA-256 and the SHA-256 of the stored policy it was planned against
 
 An import is a change of rights:
 
-* the operation is ``dangerous`` and always waits; a person approves each
-  call, and no standing grant and no run approval covers it;
-* every request carries the rights-change mark, so the person who asked
-  can never approve it, and the approver is another admin of the tenant;
+* an admin's call in the web console runs at once
+  (:mod:`~meho_backplane.operations.rights_change_console`);
+* every other call waits: the operation is ``dangerous`` and always
+  waits, a person approves each call, and no standing grant and no run
+  approval covers it;
+* every request carries the rights-change mark, so only an admin approves
+  it, and only with a click in the web console; the admin may be the
+  person who asked;
 * a person needs the ``tenant_admin`` role to ask;
 * only a person asks (no agent, service login or hosted agent run), and
   only a platform admin asks for ``scope: install``
@@ -23,11 +27,16 @@ An import is a change of rights:
   the plan is built. The approval card records who asked
   (:func:`record_policy_apply_requester`), and the run checks it again.
 
-When it runs (after the approval) it plans again
+When it runs it plans again
 (:func:`~meho_backplane.policy.service.apply_policy`). When the stored
 policy changed after the plan, it writes nothing and says so. The
 install's policy (``scope: install``) is imported only when a platform
-admin approves it.
+admin approves it. With the ``CUSTOM_POLICY`` switch on, the install's
+file may hold the outer limit (``limits``,
+:mod:`~meho_backplane.policy.limits`), and a tenant's file the personal
+agent rules (``agents``, :mod:`~meho_backplane.policy.agent_rules`). The
+approval card records the switch; a run with the switch not the same as on
+the card writes nothing.
 
 The operation exists only while the ``POLICY_CLASSIFICATION`` switch is
 on, like ``policy.classify``.
@@ -35,12 +44,13 @@ on, like ``policy.classify``.
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING, Any, Final
 
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import PrincipalKind, is_human_principal
+from meho_backplane.connectors.policy.apply_card import PLANNED_WITH_INSTALL_KEY, with_short_lists
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.operations._preview import approved_preview
 from meho_backplane.operations.secondary_target_policy import (
     approved_requester_sub,
     approved_requester_subject,
@@ -50,16 +60,29 @@ from meho_backplane.operations.typed_register import (
     remove_built_in_connector_rows,
 )
 from meho_backplane.policy.document import MAX_POLICY_BYTES
-from meho_backplane.policy.service import apply_policy, build_plan
+from meho_backplane.policy.service import (
+    POLICY_CHANGED,
+    apply_policy,
+    build_plan,
+    install_limits_sha256,
+)
 from meho_backplane.policy.store import classification_enabled
-from meho_backplane.settings import parse_bool_env
+from meho_backplane.policy.switches import (
+    classification_on_in_environment,
+    custom_policy_on,
+)
+from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from meho_backplane.auth.operator import Operator
     from meho_backplane.operations._preview import PreviewContext
     from meho_backplane.retrieval.embedding import EmbeddingService
 
 __all__ = [
+    "IMPORT_NEEDS_APPROVAL",
+    "INSTALL_POLICY_CHANGED",
     "POLICY_APPLY_OP_ID",
     "SWITCH_OFF_IMPORT",
     "build_policy_apply_preview",
@@ -74,8 +97,10 @@ POLICY_APPLY_OP_ID: Final[str] = "policy.apply"
 
 #: What an import says while the switch is off.
 SWITCH_OFF_IMPORT: Final[str] = (
-    "The policy file import is off on this MEHO. An admin turns it on with the "
-    "POLICY_CLASSIFICATION setting."
+    "The policy file import is off on this MEHO, because classification is off. An "
+    "admin can turn it on in one of two ways. The POLICY_CLASSIFICATION setting turns "
+    "on classification only. The CUSTOM_POLICY setting turns on all three policy parts: "
+    "classification, the policy evaluator and approver routing."
 )
 
 #: Why an install-wide import did not run.
@@ -94,9 +119,16 @@ INSTALL_ASK_NEEDS_PLATFORM_ADMIN: Final[str] = (
     "Only a platform admin can ask to import the install's policy."
 )
 
-#: Why an import did not run: the login that asked for it ran it.
-IMPORT_NEEDS_SECOND_ADMIN: Final[str] = (
-    "A policy import runs only from a second admin's approval. Run the import again."
+#: Why an import did not run: it was not approved, and no admin ran it in the web console.
+IMPORT_NEEDS_APPROVAL: Final[str] = (
+    "A policy import runs at once only for an admin in the web console. Any other "
+    "import waits until an admin approves it in the web console. Run the import again."
+)
+
+#: Why an approved tenant import did not run: the install's limits or
+#: classifications changed while the request waited.
+INSTALL_POLICY_CHANGED: Final[str] = (
+    "The install's policy changed since this request was planned. Ask again."
 )
 
 _SHA256 = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
@@ -157,14 +189,15 @@ RESPONSE_SCHEMA: Final[dict[str, Any]] = {
 _GROUP_KEY = "policy-file"
 _GROUP_WHEN_TO_USE = (
     "Import a whole policy file (policy: v1): the categories and classifications of "
-    "your tenant, or of the whole install. An import is a change of rights and waits "
-    "until a second admin approves it. Use `meho policy import` to plan it first."
+    "your tenant, or of the whole install. An import is a change of rights: a call "
+    "with a token waits until an admin approves it in the web console. Use "
+    "`meho policy import` to plan it first."
 )
 
 _DESCRIPTION = (
     "Replace the whole policy of your tenant (or of the install) with a policy file. "
-    "A change of rights: it waits until another admin approves it, then checks that "
-    "the stored policy did not change since the plan."
+    "A change of rights: a call with a token waits until an admin approves it in the web "
+    "console, then checks that the stored policy did not change since the plan."
 )
 
 _LLM_INSTRUCTIONS: Final[dict[str, Any]] = {
@@ -173,11 +206,14 @@ _LLM_INSTRUCTIONS: Final[dict[str, Any]] = {
         "POST /api/v1/policy/import: they plan the file and fill file_sha256 and based_on."
     ),
     "preconditions": (
-        "Needs the tenant_admin role. The call always waits for approval, and the person "
-        "who asked can never approve it. scope install needs a platform admin to approve."
+        "Needs the tenant_admin role. A call with a token waits for approval; an admin "
+        "approves it in the web console, and may be the person who asked. scope install "
+        "needs a platform admin to approve."
     ),
     "output_shape": "{'scope', 'applied', 'message', 'revision_id', 'summary'}",
-    "next_step": "Ask another admin to approve the request; then `meho policy history`.",
+    "next_step": (
+        "Ask an admin to approve the request in the web console; then `meho policy history`."
+    ),
 }
 
 
@@ -207,6 +243,13 @@ async def record_policy_apply_requester(ctx: PreviewContext) -> dict[str, Any]:
     }
 
 
+def _console_run_refusal(operator: Operator, params: dict[str, Any]) -> str | None:
+    """Why a run without an approval writes nothing, or ``None`` for an admin in the console."""
+    if not (operator.web_session and operator.may_approve_rights_change()):
+        return IMPORT_NEEDS_APPROVAL
+    return policy_apply_requester_refusal(operator, params)
+
+
 def _requester_refusal_at_run(scope: str) -> str | None:
     """Check the card's record of who asked again; no record is a refusal."""
     requester = approved_requester_subject()
@@ -224,27 +267,36 @@ def _requester_refusal_at_run(scope: str) -> str | None:
 async def policy_apply(operator: Operator, target: Any, params: dict[str, Any]) -> dict[str, Any]:
     """Import the file in *params* for the operator's tenant, or for the install.
 
-    Op-id: ``policy.apply``. Targetless. Runs after the approval; the
-    tenant comes from *operator*, never from *params*.
+    Op-id: ``policy.apply``. Targetless. The tenant comes from *operator*,
+    never from *params*.
 
-    Only the admin who approved runs it. A run by the login that asked
-    (for example its re-run of a failed approved request) writes nothing,
-    so the history never names the importer as the approver. The person
-    who asked is checked again from the request: a person, and for
-    ``scope: install`` a platform admin.
+    It runs after an approval, or at once for an admin in the web console
+    (:func:`~meho_backplane.operations.rights_change_console.runs_at_once_in_console`).
+    A run by the person who asked (also a re-run of a failed approved
+    request) writes only for an admin in the web console. Any other run
+    writes nothing. After an approval, the person who asked is checked again
+    from the request: a person, and for ``scope: install`` a platform admin.
+    The admin who approves may be the person who asked.
     """
     if not classification_enabled():
         raise ValueError(SWITCH_OFF_IMPORT)
+    scope = params["scope"]
     importer = approved_requester_sub()
     if importer is None or importer == operator.sub:
-        raise ValueError(IMPORT_NEEDS_SECOND_ADMIN)
-    scope = params["scope"]
-    refusal = _requester_refusal_at_run(scope)
+        importer = operator.sub
+        refusal = _console_run_refusal(operator, params)
+    else:
+        refusal = _requester_refusal_at_run(scope)
     if refusal is not None:
         raise ValueError(refusal)
     if scope == "install" and not operator.platform_admin:
         raise ValueError(INSTALL_NEEDS_PLATFORM_ADMIN)
+    custom_policy = custom_policy_on(get_settings())
+    if _card_switch_differs(custom_policy):
+        raise ValueError(POLICY_CHANGED)
     async with get_sessionmaker()() as session, session.begin():
+        if custom_policy and await _install_changed_since_card(session):
+            raise ValueError(INSTALL_POLICY_CHANGED)
         return await apply_policy(
             session,
             scope=scope,
@@ -254,26 +306,72 @@ async def policy_apply(operator: Operator, target: Any, params: dict[str, Any]) 
             based_on=params["based_on"],
             imported_by=importer,
             approved_by=operator.sub,
+            custom_policy=custom_policy,
         )
+
+
+def _card_switch_differs(custom_policy: bool) -> bool:
+    """True when the approval card was planned with the other ``CUSTOM_POLICY`` value.
+
+    The switch decides whether the ``risk_levels`` part is read and what the
+    plan of the agent rules shows, so a run with the other value would store
+    a plan the approver did not see. A card without the record was planned
+    with the switch off (also a card made before MEHO wrote the record). A
+    run without an approval (an admin in the web console) has no card and
+    plans with the switch now.
+    """
+    card = approved_preview(POLICY_APPLY_OP_ID)
+    if card is None:
+        return False
+    return (card.get("planned_with_custom_policy") is True) is not custom_policy
+
+
+async def _install_changed_since_card(session: AsyncSession) -> bool:
+    """True when the install's limits or classifications differ from the approved card's record.
+
+    Only a tenant import planned with ``CUSTOM_POLICY`` on has the record. A
+    run without an approval has no card and plans with the install's policy
+    now.
+    """
+    card = approved_preview(POLICY_APPLY_OP_ID)
+    if card is None or PLANNED_WITH_INSTALL_KEY not in card:
+        return False
+    return bool(card[PLANNED_WITH_INSTALL_KEY] != await install_limits_sha256(session))
 
 
 async def build_policy_apply_preview(ctx: PreviewContext) -> dict[str, Any] | None:
     """The plan on the approval card: what the file adds, changes and removes.
 
-    Builds no plan for a caller who may not ask for the import.
+    An import planned with ``CUSTOM_POLICY`` on also holds
+    ``planned_with_custom_policy: true``. The stored card of a tenant import
+    also holds the hash of the install's limits and classifications it was
+    planned with
+    (:data:`~meho_backplane.connectors.policy.apply_card.PLANNED_WITH_INSTALL_KEY`);
+    the run compares it with the install's stored policy. ``preview_operation``
+    gives no such hash, and no view of the stored card shows it.
+    A card planned with the switch off has the keys it had before the
+    switch existed. ``preview_operation`` gives each role's list of
+    ``runs_at_once`` in the short form
+    (:func:`~meho_backplane.connectors.policy.apply_card.with_short_lists`),
+    also to a person. Builds no plan for a caller who may not ask for the
+    import.
     """
     params = ctx.params
     refusal = policy_apply_requester_refusal(ctx.operator, params)
     if refusal is not None:
         raise ValueError(refusal)
+    custom_policy = custom_policy_on(get_settings())
     async with get_sessionmaker()() as session:
         plan = await build_plan(
             session,
             scope=params["scope"],
             tenant_id=ctx.operator.tenant_id,
             content=str(params["file"]).encode("utf-8"),
+            custom_policy=custom_policy,
         )
-    return {
+        record_install = custom_policy and plan.scope == "tenant" and not ctx.agent_preview
+        install_sha = await install_limits_sha256(session) if record_install else None
+    card: dict[str, Any] = {
         "scope": plan.scope,
         "file_sha256": plan.file_sha256,
         "based_on": plan.based_on,
@@ -283,6 +381,11 @@ async def build_policy_apply_preview(ctx: PreviewContext) -> dict[str, Any] | No
         "no_change": plan.no_change,
         "diff": plan.diff,
     }
+    if custom_policy:
+        card["planned_with_custom_policy"] = True
+        if record_install:
+            card[PLANNED_WITH_INSTALL_KEY] = install_sha
+    return with_short_lists(card) if ctx.agent_preview else card
 
 
 async def register_policy_apply_operation(
@@ -290,7 +393,7 @@ async def register_policy_apply_operation(
     embedding_service: EmbeddingService | None = None,
 ) -> None:
     """Upsert the ``policy.apply`` typed op; delete it while the switch is off."""
-    if not parse_bool_env(os.environ.get("POLICY_CLASSIFICATION")):
+    if not classification_on_in_environment():
         await remove_built_in_connector_rows(
             product="policy", version="1.x", impl_id="policy-registry"
         )
@@ -303,13 +406,15 @@ async def register_policy_apply_operation(
         handler=policy_apply,
         group_key=_GROUP_KEY,
         when_to_use=_GROUP_WHEN_TO_USE,
-        summary="Import a whole policy file, after a second admin approves it.",
+        summary="Import a whole policy file.",
         description=_DESCRIPTION,
         parameter_schema=PARAMETER_SCHEMA,
         response_schema=RESPONSE_SCHEMA,
         tags=["policy", "write", "rights"],
         safety_level="dangerous",
         requires_approval=True,
+        hard_to_undo="overwrites",
+        changes_rights=True,
         llm_instructions=_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )

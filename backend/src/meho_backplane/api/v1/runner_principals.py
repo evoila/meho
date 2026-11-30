@@ -20,10 +20,15 @@ Route inventory
   404 when absent. Role: ``operator``.
 * ``POST /api/v1/runner-principals`` — register a new runner principal
   (creates the Keycloak client + inserts DB row). Returns the row with
-  HTTP 201. 409 on duplicate ``(tenant, name)``. Role: ``tenant_admin``.
+  HTTP 201. 409 when the Keycloak client id is already taken. Role:
+  ``tenant_admin``, and the caller must be a person: a service login or an
+  agent login gets 403 ``human_principal_required``, and a runner login gets
+  403 ``runner_scope_violation``.
+* ``POST /api/v1/runner-principals/enroll`` — a runner sends its public key
+  with its one-time enrollment code. No login: the code is the proof.
 * ``DELETE /api/v1/runner-principals/{name}/revoke`` — revoke a runner
-  (kill switch: disables Keycloak client + marks row revoked). Returns the
-  updated row. Role: ``tenant_admin``.
+  (kill switch: turns the runner's Keycloak client off and deletes it, and
+  marks the row revoked). Returns the updated row. Role: ``tenant_admin``.
 * ``GET /api/v1/runner-principals/{name}/write-allowlist`` — list the
   runner's granted ``remote-write`` capabilities (#3190). Role: ``operator``.
 * ``POST /api/v1/runner-principals/{name}/write-allowlist`` — grant one
@@ -56,6 +61,7 @@ as 404 (never 403).
 from __future__ import annotations
 
 from typing import Annotated, Final
+from uuid import UUID
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -68,13 +74,14 @@ from meho_backplane.auth.keycloak_admin import (
     KeycloakAdminNotConfiguredError,
 )
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.auth.rbac import require_role
+from meho_backplane.auth.rbac import ensure_human_principal, require_role
 from meho_backplane.auth.runner_principals import (
     NAME_MAX_LENGTH,
     RunnerPrincipalCreate,
     RunnerPrincipalExistsError,
     RunnerPrincipalNotFoundError,
     RunnerPrincipalRead,
+    RunnerPrincipalRegistered,
     RunnerPrincipalService,
 )
 from meho_backplane.auth.runner_write_allowlist import (
@@ -82,10 +89,14 @@ from meho_backplane.auth.runner_write_allowlist import (
     RunnerWriteAllowlistEntryRead,
     RunnerWriteAllowlistService,
 )
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.gateway.repository import get_set_aside_markers
+from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.scheduler.vault_credentials import (
     SCHEDULER_VAULT_TOKEN_INVALID_DETAIL,
     SchedulerVaultBrokerError,
 )
+from meho_backplane.settings import get_settings
 
 __all__ = ["router"]
 
@@ -93,6 +104,19 @@ router = APIRouter(prefix="/api/v1/runner-principals", tags=["runner-principals"
 
 _require_operator = Depends(require_role(TenantRole.OPERATOR))
 _require_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
+
+_REGISTER_NEEDS_PERSON: Final[str] = (
+    "only a person can register a runner, because the answer carries an "
+    "enrollment code. A person with the tenant_admin role runs "
+    "`meho runner-principal register <name>` with their own sign-in."
+)
+
+
+def _require_person(operator: Operator = Depends(verify_jwt_and_bind)) -> Operator:
+    """Refuse a service, agent or runner login before the route runs."""
+    ensure_human_principal(operator, remediation=_REGISTER_NEEDS_PERSON)
+    return operator
+
 
 _OP_IDS: Final[dict[str, str]] = {
     "list": "runner_principal.list",
@@ -140,6 +164,27 @@ def _handle_admin_error(exc: Exception) -> HTTPException:
     )
 
 
+async def _with_set_aside(
+    tenant_id: UUID, principals: list[RunnerPrincipalRead]
+) -> list[RunnerPrincipalRead]:
+    """*principals* with their set-aside count and time, while runner checks are on.
+
+    A runner without an assignment row has 0 and no time. With
+    ``RUNNER_CHECKS_ENABLED`` off, the principals come back unchanged.
+    """
+    if not get_settings().runner_checks_enabled:
+        return principals
+    async with get_sessionmaker()() as session:
+        markers = await get_set_aside_markers(session, tenant_id=tenant_id)
+    shown: list[RunnerPrincipalRead] = []
+    for principal in principals:
+        count, last_at = markers.get(principal.name, (0, None))
+        shown.append(
+            principal.model_copy(update={"set_aside_count": count, "set_aside_last_at": last_at})
+        )
+    return shown
+
+
 @router.get("", response_model=RunnerPrincipalListResponse)
 async def list_runner_principals(
     operator: Operator = _require_operator,
@@ -159,7 +204,9 @@ async def list_runner_principals(
         limit=limit,
         offset=offset,
     )
-    return RunnerPrincipalListResponse(principals=principals)
+    return RunnerPrincipalListResponse(
+        principals=await _with_set_aside(operator.tenant_id, principals)
+    )
 
 
 @router.get("/{name}", response_model=RunnerPrincipalRead)
@@ -179,26 +226,35 @@ async def show_runner_principal(
             status_code=http_status.HTTP_404_NOT_FOUND,
             detail="runner_principal_not_found",
         )
-    return entry
+    (shown,) = await _with_set_aside(operator.tenant_id, [entry])
+    return shown
 
 
 @router.post(
     "",
-    response_model=RunnerPrincipalRead,
+    response_model=RunnerPrincipalRegistered,
     status_code=http_status.HTTP_201_CREATED,
+    dependencies=[Depends(_require_person)],
 )
 async def register_runner_principal(
     body: RunnerPrincipalCreate,
     operator: Operator = _require_admin,
-) -> RunnerPrincipalRead:
+) -> RunnerPrincipalRegistered:
     """Register a new runner principal (creates Keycloak client + DB row).
 
-    ``tenant_admin`` only. The minted Keycloak client's token carries a
+    The answer carries a one-time enrollment code, shown only here. The runner
+    sends it with its own public key to ``POST /api/v1/runner-principals/enroll``.
+
+    Only a person with ``tenant_admin`` may call it. A service login or an
+    agent login gets 403 ``human_principal_required``, and a runner login gets
+    403 ``runner_scope_violation``, before anything is made. The minted
+    Keycloak client's token carries a
     hardcoded ``principal_kind=runner`` mapper and a read-only
     ``tenant_role``, so the resulting principal is caged to the gateway
     path prefixes and rejected everywhere else (see the module docstring).
-    Returns 409 on duplicate ``(tenant, name)``; 503 when Keycloak admin is
-    not configured.
+    Returns 409 when a runner with the same Keycloak client id exists, also a
+    revoked one or one of another tenant; 503 when Keycloak admin is not
+    configured.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_IDS["register"],
@@ -249,9 +305,9 @@ async def revoke_runner_principal(
 ) -> RunnerPrincipalRead:
     """Revoke a runner principal (kill switch).
 
-    Disables the Keycloak client (blocks new token grants) and marks the DB
-    row ``revoked=true``. Returns the updated row. ``tenant_admin`` only.
-    Returns 404 when absent or already revoked.
+    Turns the runner's Keycloak client off (blocks new token grants) and
+    deletes it, and marks the DB row ``revoked=true``. Returns the updated row.
+    ``tenant_admin`` only. Returns 404 when absent or already revoked.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_IDS["revoke"],

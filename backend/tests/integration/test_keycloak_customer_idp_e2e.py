@@ -83,9 +83,7 @@ _CUSTOMER_HOST = "customer-idp"
 _GROUP_MAP = {
     "meho-readers": "MEHO-Readers",
     "meho-operators": "MEHO-Operators",
-    "meho-sa-operators": "MEHO-SA-Operators",
     "meho-admins": "MEHO-Admins",
-    "meho-approvers": "MEHO-Approvers",
 }
 _CUSTOMER_GROUP = {meho: customer for customer, meho in _GROUP_MAP.items()}
 
@@ -493,7 +491,10 @@ def site(network: Network) -> Iterator[_OurSite]:
     try:
         container.start()
     except Exception as exc:
-        pytest.skip(f"Keycloak container failed to start ({type(exc).__name__}): {exc}")
+        reason = f"Keycloak container failed to start ({type(exc).__name__}): {exc}"
+        if os.environ.get("GITHUB_ACTIONS"):
+            pytest.fail(reason)
+        pytest.skip(reason)
     try:
         wait_for_log_message(container, "Listening on:", timeout=240)
         host = container.get_container_host_ip()
@@ -527,8 +528,6 @@ def site(network: Network) -> Iterator[_OurSite]:
             headers=headers,
             admin_username=first_login["admin_username"],
             admin_password=first_login["admin_password"],
-            approver_username=first_login["approver_username"],
-            approver_password=first_login["approver_password"],
             master_admin_password=master_admin_password,
         )
     finally:
@@ -555,7 +554,10 @@ def customer(site: _OurSite, network: Network) -> Iterator[_Customer]:
     try:
         container.start()
     except Exception as exc:
-        pytest.skip(f"customer Keycloak container failed to start ({type(exc).__name__}): {exc}")
+        reason = f"customer Keycloak container failed to start ({type(exc).__name__}): {exc}"
+        if os.environ.get("GITHUB_ACTIONS"):
+            pytest.fail(reason)
+        pytest.skip(reason)
     try:
         wait_for_log_message(container, "Listening on:", timeout=240)
         base_url = f"http://{container.get_container_host_ip()}:{container.get_exposed_port(8080)}"
@@ -630,7 +632,8 @@ async def test_customer_group_member_gets_the_meho_role_through_the_broker(
     operator = await _verify(site, access_token, monkeypatch)
     assert str(operator.tenant_id) == _TENANT_ID
     assert operator.tenant_role is want_role
-    assert operator.approver is want_approver
+    # MEHO reads MEHO-Approvers as Readers: the claim does not set the flag.
+    assert operator.approver is False
     assert operator.platform_admin is False
 
 

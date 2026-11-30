@@ -88,6 +88,7 @@ __all__ = [
     "VaultNotConfiguredError",
     "VaultRoleDeniedError",
     "VaultUnreachableError",
+    "plain_login_mount",
     "vault_client_for_operator",
     "vault_readiness_probe",
 ]
@@ -276,10 +277,41 @@ def _do_revoke_self(client: hvac.Client) -> None:
         client.auth.token.revoke_self()
 
 
+def plain_login_mount(mount_path: str) -> str:
+    """Return *mount_path* as the login sends it; raise when it is not a plain mount path.
+
+    A login mount is one or more plain parts split by ``/``, the mount rule
+    of :mod:`~meho_backplane.connectors.vault.path_params`. The answer has
+    no spaces and no ``/`` at the start or the end. Another value raises
+    :class:`VaultClientError` (``kind="login_mount_invalid"``), so no login
+    request is sent. The message names where the value is set, never the
+    value.
+    """
+    from meho_backplane.connectors.vault.path_params import MOUNT, path_part_problem
+
+    problem = path_part_problem(mount_path, MOUNT)
+    if problem is not None:
+        raise VaultClientError(
+            "The Vault login mount must be a plain mount path such as 'jwt' or "
+            "'team-a/jwt': no empty, '.' or '..' part, no '?', '#', '%', '\\' or "
+            f"control character; {problem}. MEHO sent no login. Correct "
+            "extras.vault_mount on the Vault target, or the install setting "
+            "VAULT_OIDC_MOUNT_PATH.",
+            kind="login_mount_invalid",
+        )
+    return mount_path.strip().strip("/")
+
+
 async def _to_thread_jwt_login(
     client: hvac.Client, *, role: str, jwt: str, mount_path: str
 ) -> None:
-    """Run :func:`_do_jwt_login` off the event loop."""
+    """Check the login mount, then run :func:`_do_jwt_login` off the event loop.
+
+    Every Vault login goes through here, so :func:`plain_login_mount`
+    refuses a login mount that is not a plain mount path before anything is
+    sent.
+    """
+    mount_path = plain_login_mount(mount_path)
     await asyncio.to_thread(_do_jwt_login, client, role=role, jwt=jwt, mount_path=mount_path)
 
 

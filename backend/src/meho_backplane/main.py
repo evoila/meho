@@ -177,7 +177,7 @@ from meho_backplane.auth.jwt import (
     keycloak_readiness_probe,
 )
 from meho_backplane.auth.role_refusal import RoleRefusedError, role_refused_handler
-from meho_backplane.auth.vault import vault_readiness_probe
+from meho_backplane.auth.vault import plain_login_mount, vault_readiness_probe
 from meho_backplane.broadcast import (
     broadcast_readiness_probe,
     dispose_broadcast_blocking_client,
@@ -630,6 +630,9 @@ async def _run_lifespan_startup() -> None:
     # (#1673).
     _assert_mcp_resource_uri_configured()
     _advise_vault_tenant_scope_unenforced()
+    # The install's Vault login mount must be a plain mount path, the same
+    # rule as a Vault target's login mount. Another value refuses the start.
+    plain_login_mount(get_settings().vault_oidc_mount_path)
     # #5771: a default model with no price row costs 0, so the spend
     # limits would not count it. Warn, but start.
     warn_if_model_unpriced(get_settings().agent_default_model)

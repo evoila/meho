@@ -52,6 +52,7 @@ from meho_backplane.ui.routes.connectors.credential_plan import (
 from meho_backplane.ui.routes.connectors.forms import target_page_path
 from meho_backplane.ui.routes.connectors.operator import lift_operator_from_session
 from meho_backplane.ui.routes.vault.routes import _vault_connector_id
+from meho_backplane.ui.routes.vault.scope_refusal import record_scope_refusal
 from meho_backplane.ui.routes.vault.writes import (
     _dispatch_write,
     _outside_tenant_scope,
@@ -148,8 +149,12 @@ async def _store_credential(
         result: dict[str, Any] = {"status": "no_vault_connector"}
     elif _outside_tenant_scope(operator, plan.mount, plan.path):
         # The write check of vault.kv.put, before the write waits for
-        # approval: a path outside the tenant folder makes no request.
+        # approval: a path outside the tenant folder makes no request. The
+        # refusal gets its own denied audit row, as on the Vault page.
         result = _scope_error_envelope(_OP_PUT)
+        audit_id = await record_scope_refusal(operator, connector_id, _OP_PUT, result["extras"])
+        if audit_id is not None:
+            result["audit_id"] = str(audit_id)
     else:
         # Each field goes under the name the target's field map points to,
         # the name the loader reads it from at the next sign-in.

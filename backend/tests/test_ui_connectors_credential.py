@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import structlog
+from structlog.testing import capture_logs
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -44,6 +45,7 @@ from tests.test_ui_vault_writes import (  # noqa: F401  (_bff_env is an autouse 
     _OP_READ_ONLY,
     _SECRET_VALUE,
     _TENANT_A,
+    _assert_one_valueless_refusal,
     _awaiting_envelope,
     _bff_env,
     _client_with_role_and_csrf,
@@ -51,6 +53,7 @@ from tests.test_ui_vault_writes import (  # noqa: F401  (_bff_env is an autouse 
     _make_stub,
     _register_vault,
     _seed_tenant,
+    _refusal_rows,
     _seed_vault_descriptor,
 )
 
@@ -604,20 +607,24 @@ def test_a_path_outside_the_tenant_folder_is_refused_with_the_clear_message(
 
 def test_real_dispatch_refuses_a_path_outside_the_tenant_folder_before_approval() -> None:
     _setup()
-    _seed_target(_TENANT_A, "web-1", secret_ref=f"tenants/{_TENANT_B}/web-1")
+    other_path = f"tenants/{_TENANT_B}/web-1"
+    _seed_target(_TENANT_A, "web-1", secret_ref=other_path)
     client, mock, csrf = _client()
-    with pytest.MonkeyPatch.context() as mp, mock:
+    with pytest.MonkeyPatch.context() as mp, mock, capture_logs() as logs:
         fake = install_fake_client(mp, secret={"password": "old"})
         fake.sys.default_capabilities = ["create", "read", "update"]
         post = client.post(
             "/ui/connectors/web-1/credential",
             headers=_csrf_headers(csrf),
-            data=_PASSWORD_FORM,
+            data={**_PASSWORD_FORM, "field__password__password": _SECRET_VALUE},
         )
     assert post.status_code == 200, post.text
     assert "Outside your tenant scope" in post.text
     assert 'data-credential-result="awaiting_approval"' not in post.text
     assert _approval_rows() == []
+    _assert_one_valueless_refusal(
+        _refusal_rows(_TENANT_A), logs, "vault.kv.put", other_path, str(_TENANT_B)
+    )
 
 
 def test_a_failed_status_read_is_not_shown_as_no_credential(

@@ -6,7 +6,8 @@
 The stored approval card (``proposed_effect.params_echo``) and the stored
 params use one rule: a number under a name that names the secret itself is
 hidden, and the call keeps its params only in the encrypted one-time store.
-A number under the name of a setting stays readable. Each test runs the
+A number under the name of a setting stays readable, and ``true`` and
+``false`` stay readable under every name. Each test runs the
 real path (dispatch, wait) against a stand-in target with made-up values
 and reads every column of the stored row.
 """
@@ -190,61 +191,33 @@ def test_a_text_under_a_copy_of_a_secret_is_hidden() -> None:
     assert _scrub_secret_param_keys(params) == {"secret_old": _CARD_MARKER}
 
 
-#: ``true`` and ``false`` under a name whose single last word names the secret.
-_SECRET_FLAGS: list[tuple[str, bool]] = [
-    ("password", True),
-    ("password", False),
-    ("client_secret", True),
-    ("password_1", True),
-    ("password_confirm", False),
-]
-
-#: ``true`` and ``false`` under the name of a setting.
-_PLAIN_FLAGS: list[tuple[str, bool]] = [
-    ("bind_secret_id", True),
-    ("password_set", False),
-    ("secret_id_ttl", True),
-    ("token_ttl_1", True),
-]
+#: ``true`` and ``false`` stay readable under every name, also a secret name.
+_FLAGS: dict[str, dict[str, Any]] = {
+    "password_true": {"password": True},
+    "password_false": {"password": False},
+    "revokeRefreshToken": {"revokeRefreshToken": True},
+    "storeToken": {"storeToken": False},
+    "apiKey": {"apiKey": False},
+    "bind_secret_id": {"bind_secret_id": True},
+    "secretId": {"secretId": True},
+    "secret_id": {"secret_id": True},
+    "local_user": {"name": "alice", "user_may_not_change_password": True},
+}
 
 
-@pytest.mark.parametrize(("name", "flag"), _SECRET_FLAGS)
-def test_a_flag_under_a_secret_name_is_hidden_by_both_rules(name: str, flag: bool) -> None:
-    params = {name: flag}
-
-    assert holds_secret_named_value(params)
-    assert _scrub_secret_param_keys(params) == {name: _CARD_MARKER}
-
-
-@pytest.mark.parametrize(("name", "flag"), _PLAIN_FLAGS)
-def test_a_flag_under_a_setting_name_is_kept_by_both_rules(name: str, flag: bool) -> None:
-    params = {name: flag}
-
+@pytest.mark.parametrize("params", _FLAGS.values(), ids=_FLAGS.keys())
+def test_a_flag_is_kept_by_both_rules(params: dict[str, Any]) -> None:
     assert not holds_secret_named_value(params)
     assert _scrub_secret_param_keys(params) == params
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("name", "flag"), _SECRET_FLAGS)
-async def test_a_flag_under_a_secret_name_is_off_the_card_and_the_row(
-    ops: None, name: str, flag: bool
-) -> None:
-    row = await _wait({"vm": "vm-42", name: flag})
+@pytest.mark.parametrize("params", _FLAGS.values(), ids=_FLAGS.keys())
+async def test_a_flag_stays_on_the_card_and_the_row(ops: None, params: dict[str, Any]) -> None:
+    sent = {"vm": "vm-42", **params}
 
-    assert row.params is None
-    assert row.execution_handle is not None
-    assert _card_echo(row) == {"vm": "vm-42", name: _CARD_MARKER}
+    row = await _wait(sent)
 
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("name", "flag"), _PLAIN_FLAGS)
-async def test_a_flag_under_a_setting_name_stays_on_the_card_and_the_row(
-    ops: None, name: str, flag: bool
-) -> None:
-    params = {"vm": "vm-42", name: flag}
-
-    row = await _wait(params)
-
-    assert row.params == params
+    assert row.params == sent
     assert row.execution_handle is None
-    assert _card_echo(row) == params
+    assert _card_echo(row) == sent

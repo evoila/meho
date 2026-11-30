@@ -437,12 +437,9 @@ Two kinds of rows carry a keyed hash of a call's params:
       `password_max_age_days` no), also after a last word that only
       marks another copy (`password_confirm`, `password_new`,
       `password_1`), or it is a bare `community` in an SNMP place or the
-      name of a name/value pair. `true` and `false` count only when the
-      single last word names the secret (`flag_name_is_secret`:
-      `password` yes, `bind_secret_id` and `password_set` no). `null`
-      never counts. The card of the waiting call uses the same rules, so
-      a number or a flag that keeps the params in the store is hidden on
-      the card too.
+      name of a name/value pair. `true`, `false` and `null` never count.
+      The card of the waiting call uses the same rule, so a number that
+      keeps the params in the store is hidden on the card too.
 
     The row keeps no params (`params` is NULL), and the parent of a step
     keeps only `op_id` and `request_sent`, also when the request is
@@ -3858,15 +3855,12 @@ Three invariants make the hook safe to wire on the park path:
    (`broadcast.events.number_name_is_secret`: `password: 4711`, an SNMP
    `community: 4711`). This is the rule that decides whether a waiting
    call keeps its params only in the one-time store, so the card and the
-   stored params agree. A `true` or `false` is masked when the single
-   last word of the name names the secret
-   (`broadcast.events.flag_name_is_secret`: `password: true`,
-   `password_confirm: false`). `null`, and a number or a flag under the
-   name of a setting (for example `bind_secret_id: false`,
-   `password_set: false` or `secret_id_ttl: 600`), stay visible, because
-   they are settings, not secrets, and the approver needs to see them.
-   The Keycloak cards (`connectors/keycloak/redaction.py`) use the same
-   number and flag rules. Then
+   stored params agree. `true` and `false` stay readable under every
+   name. `null`, or a number under the name of a setting (for example
+   `secret_id_ttl: 600`), stays visible too, because it is a setting,
+   not a secret, and the approver needs to see it. The Keycloak cards
+   (`connectors/keycloak/redaction.py`, `redact_preview_fields`) use the
+   same name, SNMP and number rules. Then
    `apply_connector_boundary_redaction` (the same per-`(connector_id,
    tenant, op)` pipeline the response path and the dispatch-request
    preview run) catches secret *value* shapes (JWTs, bearer tokens,

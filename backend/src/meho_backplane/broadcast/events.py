@@ -87,7 +87,6 @@ __all__ = [
     "HIDDEN_PARAM_MARKER",
     "BroadcastEvent",
     "classify_op",
-    "flag_name_is_secret",
     "has_snmp_word",
     "holds_hidden_param_values",
     "is_secret_name_value_pair",
@@ -1330,8 +1329,7 @@ def _scrub_secret_named_keys(
             hide_number = hide_numbers and (
                 not numbers_need_secret_word or number_name_is_secret(word_name)
             )
-            hide_flag = hide_numbers and numbers_need_secret_word and flag_name_is_secret(word_name)
-            if secret_named and _is_secret_value(value, hide_number, hide_flag=hide_flag):
+            if secret_named and _is_secret_value(value, hide_number):
                 scrubbed[name] = _REDACTED_PARAM
                 found = True
                 continue
@@ -1375,20 +1373,7 @@ def number_name_is_secret(name: str) -> bool:
     return name.lower() == "community" or name_ends_in_secret_word(name)
 
 
-def flag_name_is_secret(name: str) -> bool:
-    """True when ``true`` or ``false`` under the secret-shaped name *name* is a secret.
-
-    Only the single last word decides, after copy words and digits are
-    taken off the end: ``password``, ``client_secret``, ``password_1`` and
-    ``password_confirm`` count. ``bind_secret_id`` (it ends in ``id``) and
-    ``password_set`` (it ends in ``set``) name a setting and stay readable.
-    The card echo of a waiting call and the choice of the one-time store
-    use this one rule.
-    """
-    return name_ends_in_secret_word(name, last_word_only=True)
-
-
-def name_ends_in_secret_word(name: str, *, last_word_only: bool = False) -> bool:
+def name_ends_in_secret_word(name: str) -> bool:
     """True when the last word of *name* names a secret itself.
 
     ``password``, ``admin_password``, ``client_secret`` and ``api_key``
@@ -1397,16 +1382,13 @@ def name_ends_in_secret_word(name: str, *, last_word_only: bool = False) -> bool
     plain word. A last word that only marks another copy of the same
     secret (``password_confirm``, ``password_new``, ``password_1``) is
     skipped first (:data:`_COPY_WORDS`). Uses the word rules of
-    :func:`_is_secret_param_name`. With *last_word_only*, the last two
-    words do not count as a pair.
+    :func:`_is_secret_param_name`.
     """
     flat = name.replace("-", "_").replace(".", "_")
     split = _CAMEL_BOUNDARY.sub("_", flat).lower()
     if split in _PLAIN_KEY_NAMES:
         return False
-    return any(
-        _last_words_are_secret(form, pairs=not last_word_only) for form in (split, flat.lower())
-    )
+    return any(_last_words_are_secret(form) for form in (split, flat.lower()))
 
 
 #: Last words that name another copy of the secret before them, not a
@@ -1417,7 +1399,7 @@ _COPY_WORDS: Final[frozenset[str]] = frozenset(
 )
 
 
-def _last_words_are_secret(normalised: str, *, pairs: bool = True) -> bool:
+def _last_words_are_secret(normalised: str) -> bool:
     """Apply the word rules to the last word, and to the last two words as a pair."""
     tokens = [token for token in normalised.split("_") if token]
     while len(tokens) > 1 and (tokens[-1] in _COPY_WORDS or tokens[-1].isdigit()):
@@ -1426,15 +1408,13 @@ def _last_words_are_secret(normalised: str, *, pairs: bool = True) -> bool:
         return False
     if _tokens_are_secret(tokens[-1]):
         return True
-    return pairs and tuple(tokens[-2:]) in _SECRET_NAME_TOKEN_PAIRS_LOOSE
+    return tuple(tokens[-2:]) in _SECRET_NAME_TOKEN_PAIRS_LOOSE
 
 
-def _is_secret_value(value: Any, hide_numbers: bool, *, hide_flag: bool = False) -> bool:
+def _is_secret_value(value: Any, hide_numbers: bool) -> bool:
     """True when *value* under a secret-shaped key is replaced."""
     if isinstance(value, (str, Mapping, Sequence)):
         return True
-    if isinstance(value, bool):
-        return hide_flag
     return hide_numbers and isinstance(value, (int, float)) and not isinstance(value, bool)
 
 

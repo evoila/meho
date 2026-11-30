@@ -48,6 +48,7 @@ from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.reducer import PassThroughReducer
 from meho_backplane.operations.result_query import read_result_window
+from meho_backplane.redaction.flight_recorder.verdict import BODY_OMITTED_MARKER
 from meho_backplane.settings import get_settings
 
 _CONNECTOR_ID = "argocd-api-3.x"
@@ -256,11 +257,32 @@ def test_the_trace_hook_keeps_an_answer_without_source_values() -> None:
     assert _hook(copy.deepcopy(answer)) == answer
 
 
-def test_the_trace_hook_records_an_empty_or_non_json_body_raw() -> None:
+def test_the_trace_hook_gives_nothing_for_an_empty_body_and_withholds_a_non_json_body() -> None:
     connector = ArgoCdConnector(credentials_loader=_stub_loader)
 
     assert connector.trace_response_body(httpx.Response(204)) is None
-    assert connector.trace_response_body(httpx.Response(502, text="<html>gw</html>")) is None
+    withheld = connector.trace_response_body(httpx.Response(502, text="<html>gw</html>"))
+    assert withheld == TRACE_BODY_WITHHELD
+
+
+@pytest.mark.parametrize(
+    "key", ["liveState", "targetState", "normalizedLiveState", "predictedLiveState"]
+)
+def test_the_trace_hook_leaves_out_resource_state_text_that_does_not_parse(key: str) -> None:
+    open_brace_missing = json.dumps({"spec": {"source": _HELM_SOURCE}})[1:]
+    answer = {
+        "items": [
+            {"kind": "ConfigMap", key: open_brace_missing},
+            {"kind": "Service", key: "null"},
+            {"kind": "Secret", key: ""},
+        ]
+    }
+
+    recorded = _hook(answer)
+
+    assert recorded["items"][0][key] == LEFT_OUT
+    assert recorded["items"][1][key] == "null"
+    assert recorded["items"][2][key] == ""
 
 
 def test_the_trace_hook_withholds_a_body_the_mask_cannot_walk(
@@ -287,6 +309,21 @@ def test_the_trace_keeps_a_json_string_answer_after_the_filter() -> None:
     assert redaction.uncertain is False
 
 
+def test_the_trace_keeps_non_ascii_text_under_the_size_limit() -> None:
+    text = "\u00e4" * 12_000
+    response = httpx.Response(
+        200,
+        content=json.dumps(text, ensure_ascii=False).encode(),
+        headers={"content-type": "application/json"},
+    )
+    assert len(response.content) < MAX_SPAN_BODY_BYTES
+
+    redaction = _filtered(response)
+
+    assert redaction.response_body == text
+    assert redaction.uncertain is False
+
+
 def test_the_trace_stays_operator_only_for_json_sent_as_plain_text() -> None:
     response = httpx.Response(
         200,
@@ -297,6 +334,7 @@ def test_the_trace_stays_operator_only_for_json_sent_as_plain_text() -> None:
     redaction = _filtered(response)
 
     assert redaction.uncertain is True
+    assert redaction.response_body == BODY_OMITTED_MARKER
     assert _MADE_UP_HELM_VALUE not in json.dumps(redaction.response_body)
 
 
@@ -308,7 +346,29 @@ def test_the_trace_stays_operator_only_for_an_answer_over_the_size_limit() -> No
     redaction = _filtered(httpx.Response(200, json=big))
 
     assert redaction.uncertain is True
+    assert redaction.response_body == BODY_OMITTED_MARKER
     assert _MADE_UP_HELM_VALUE not in json.dumps(redaction.response_body)
+
+
+def test_the_trace_holds_no_body_of_an_answer_one_byte_over_the_size_limit() -> None:
+    # An Application of exactly the size limit, then a newline: a cut at the
+    # limit takes only the newline and leaves JSON that parses.
+    app = copy.deepcopy(_APPLICATION)
+    app["metadata"]["annotations"] = {"note": ""}
+    size = len(json.dumps(app).encode())
+    app["metadata"]["annotations"]["note"] = "x" * (MAX_SPAN_BODY_BYTES - size)
+    body = json.dumps(app).encode()
+    assert len(body) == MAX_SPAN_BODY_BYTES
+    response = httpx.Response(
+        200, content=body + b"\n", headers={"content-type": "application/json"}
+    )
+
+    redaction = _filtered(response)
+
+    assert redaction.uncertain is True
+    assert redaction.response_body == BODY_OMITTED_MARKER
+    for made_up in (_MADE_UP_HELM_VALUE, _MADE_UP_PARAM_VALUE):
+        assert made_up not in json.dumps(redaction.response_body)
 
 
 # ---------------------------------------------------------------------------
@@ -504,17 +564,25 @@ async def test_application_read_trace_and_agent_copy_hold_no_helm_value(
         assert made_up not in json.dumps(handle_json)
 
 
-#: A resource state whose last closing brace is missing, so it does not parse.
-_BROKEN_STATE = json.dumps({"spec": {"source": _HELM_SOURCE}})[:-1]
+_STATE_TEXT = json.dumps({"spec": {"source": _HELM_SOURCE}})
+
+#: Resource states that do not parse: the last closing brace, or the opening
+#: brace, is missing.
+_BROKEN_STATES = {
+    "closing-brace-missing": _STATE_TEXT[:-1],
+    "opening-brace-missing": _STATE_TEXT[1:],
+}
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("broken_state", list(_BROKEN_STATES.values()), ids=list(_BROKEN_STATES))
 async def test_diff_trace_and_agent_copy_hold_no_resource_text_that_does_not_parse(
     recorded_argocd: Operator,
     shared_store: ResultHandleStore,
+    broken_state: str,
 ) -> None:
     operator = recorded_argocd
-    answer = {"items": [{"kind": "ConfigMap", "liveState": _BROKEN_STATE, "targetState": "null"}]}
+    answer = {"items": [{"kind": "ConfigMap", "liveState": broken_state, "targetState": "null"}]}
     with respx.mock(base_url=_ARGOCD_BASE_URL, assert_all_called=False) as mock:
         mock.get(f"/api/v1/applications/{_APP_NAME}/managed-resources").respond(200, json=answer)
         result = await call_operation(

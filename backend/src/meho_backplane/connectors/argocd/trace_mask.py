@@ -21,8 +21,9 @@ The rule goes by the source block, not by the place of the block, so it
 covers ``spec.source``, ``spec.sources``, the sources in ``status`` and
 ``operation``, and the template of an ApplicationSet alike. A string that
 holds JSON, such as the ``liveState`` and ``targetState`` of a managed
-resource, is read and masked the same way; such a string that does not
-parse is left out. The names, the chart, the repo
+resource, is read and masked the same way. Such a string that does not
+parse is left out, and so is any text under a resource state key that does
+not parse, whatever it starts with. The names, the chart, the repo
 and the paths stay, so the trace still shows what the source is. The
 shared filter then still runs on the result.
 """
@@ -81,13 +82,24 @@ _SOURCE_BLOCKS: Final = {
 }
 
 
-def _mask_json_text(text: str) -> str:
+#: The keys of a managed resource that hold its state as JSON text.
+_RESOURCE_STATE_KEYS: Final = frozenset(
+    {"liveState", "targetState", "normalizedLiveState", "predictedLiveState"}
+)
+
+
+def _mask_json_text(text: str, *, resource_state: bool = False) -> str:
     """*text* masked, when it is a JSON object or list; else *text* as it is.
 
     Text that starts like a JSON object or list but does not parse cannot be
-    masked, so :data:`LEFT_OUT` takes its place.
+    masked, so :data:`LEFT_OUT` takes its place. With *resource_state*, any
+    text that does not parse becomes :data:`LEFT_OUT`, whatever it starts
+    with; an empty text stays as it is.
     """
-    if not text.lstrip().startswith(("{", "[")):
+    if resource_state:
+        if not text.strip():
+            return text
+    elif not text.lstrip().startswith(("{", "[")):
         return text
     try:
         parsed = json.loads(text)
@@ -99,7 +111,7 @@ def _mask_json_text(text: str) -> str:
     masked = mask_answer(parsed)
     if json.dumps(masked, sort_keys=True) == before:
         return text
-    return json.dumps(masked)
+    return json.dumps(masked, ensure_ascii=False)
 
 
 def mask_answer(body: Any) -> Any:
@@ -108,11 +120,15 @@ def mask_answer(body: Any) -> Any:
     Walks objects and lists at any depth and changes them in place (a freshly
     parsed answer). A string that holds a JSON object or list is masked too
     and comes back as new JSON text; a string that starts like one but does
-    not parse becomes :data:`LEFT_OUT`; any other string comes back as it is.
+    not parse becomes :data:`LEFT_OUT`, as does any text under a resource
+    state key that does not parse; any other string comes back as it is.
     """
     if isinstance(body, dict):
         for key, value in body.items():
-            body[key] = mask_answer(value)
+            if key in _RESOURCE_STATE_KEYS and isinstance(value, str):
+                body[key] = _mask_json_text(value, resource_state=True)
+            else:
+                body[key] = mask_answer(value)
         for key, mask in _SOURCE_BLOCKS.items():
             block = body.get(key)
             if isinstance(block, dict):

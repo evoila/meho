@@ -249,13 +249,17 @@ mask hides these fields wherever they appear in the answer: in
 ApplicationSet template, and in any other object of the answer that has a
 `helm`, `plugin`, `kustomize` or `jsonnet` block. A string that holds JSON,
 such as the `liveState` and `targetState` of `argocd.app.diff`, is masked
-the same way; such a string that does not parse is left out. Names, the
-chart, the repo, the paths, the sync state and the health stay, so the
-trace is still useful. The caller's answer is parsed on its own and does
-not change. An answer the mask cannot walk is left out of the trace. An
-answer that the recorder keeps for operators only (its content type is not
-JSON, or it is larger than the body limit of the trace) goes to the
-recorder as it is, so the recorder still decides on the bytes Argo CD sent.
+the same way; such a string that does not parse is left out. Text under
+the resource state keys (`liveState`, `targetState`, `normalizedLiveState`,
+`predictedLiveState`) that does not parse is left out, whatever it starts
+with; an empty text stays. Names, the chart, the repo, the paths, the sync
+state and the health stay, so the trace is still useful. The caller's
+answer is parsed on its own and does not change. An answer the mask cannot
+walk is left out of the trace. An answer that the recorder keeps for
+operators only (its content type is not JSON, its text does not parse, or
+it is larger than the body limit of the trace) is not masked, so the trace
+holds none of its body and stays for operators only. Text that is not
+ASCII keeps its length in the trace.
 
 ### Approval-gated write ops (G3.12-T4)
 

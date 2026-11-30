@@ -335,7 +335,8 @@ These stay as they are: a port or a folder after `-p` (`ssh -p 22`,
 `mkdir -p a/b`), `-pthread`, paging tokens (`--next-token`, `NEXT_TOKEN`),
 option names that start with `no`, `ask` or `skip` (`--ask-pass`), `_KEY`
 names that hold no secret (`S3_KEY`, `PARTITION_KEY`, `GPG_KEY` and a few
-more), an empty value, a value that starts with `-`, and a value that a step
+more), an empty value, a value that starts with `-`, a shell variable
+(`$DB_PASS`: it names where the password comes from), and a value that a step
 before hid (a `[REDACTED...]` mark, `***REDACTED***`, or only mask
 characters).
 

@@ -203,6 +203,7 @@ _EACH_FORM: Final[list[tuple[str, str, str]]] = [
     ("an option that starts with ask", f"run --pass {SHORT}", "run --ask-pass x"),
     ("an option that starts with no", f"run --pass {SHORT}", "run --no-pass x"),
     ("an option that starts with skip", f"run --password {SHORT}", "run --skip-password x"),
+    ("a shell variable", f"run --token {SHORT}", "run --token $CI_TOKEN"),
     ("a value hidden before", f"run --token {SHORT}", "run --token **** --token ***REDACTED***"),
 ]
 

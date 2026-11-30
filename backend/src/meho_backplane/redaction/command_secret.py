@@ -39,8 +39,9 @@ These stay: a port or a folder after ``-p`` (``ssh -p 22``, ``mkdir -p``),
 ``-pthread``, paging tokens (``--next-token``, ``NEXT_TOKEN``), option
 names that start with ``no``, ``ask`` or ``skip``, ``_KEY`` names that hold
 no secret (``S3_KEY``, ``PARTITION_KEY``), an empty value, a value that
-starts with ``-``, and a value that an earlier rule hid (a
-``[REDACTED...]`` mark, ``***REDACTED***``, or only mask characters).
+starts with ``-``, a shell variable (``$DB_PASS``), and a value that an
+earlier rule hid (a ``[REDACTED...]`` mark, ``***REDACTED***``, or only
+mask characters).
 
 Each line is read once, word by word, so the time grows in step with the
 length of the text.
@@ -185,9 +186,14 @@ def _is_secret_env_name(match: re.Match[str]) -> bool:
     return not (match["kind"] == "TOKEN" and last.lower() in _PAGING_WORDS)
 
 
-def _already_hidden(value: str) -> bool:
-    """True for a value that an earlier step hid: a mark, or only mask characters."""
-    if "[REDACTED" in value or "***REDACTED***" in value:
+def _not_a_password(value: str) -> bool:
+    """True for a value that an earlier step hid, or that a shell variable gives.
+
+    A mark or only mask characters is a hidden value. A value that starts
+    with ``$`` names where the password comes from (``$DB_PASS``,
+    ``$(cat file)``), not the password itself.
+    """
+    if value.startswith("$") or "[REDACTED" in value or "***REDACTED***" in value:
         return True
     return all(char in MASK_CHARS for char in value)
 
@@ -247,7 +253,7 @@ class _Command:
                 return
             offset = found + 1
         value = word[offset:]
-        if value and not _already_hidden(value):
+        if value and not _not_a_password(value):
             self.spans.append((start + offset, start + len(word)))
 
     def _labelled(self, start: int, word: str) -> bool:

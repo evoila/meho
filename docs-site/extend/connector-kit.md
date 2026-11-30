@@ -219,7 +219,8 @@ For a client your package builds itself:
   `httpx.AsyncHTTPTransport(retries=0)` and `httpx.MockTransport`. It
   refuses every other transport as one that retries by itself
   (`httpx.AsyncHTTPTransport(retries=3)`, or a transport of another class),
-  because such a retry goes out without the check. To retry, send the
+  because such a retry goes out without the check. A transport class with
+  its own send method (`handle_async_request`) is refused too. To retry, send the
   request again through the client.
   Needs kit 1.12 or higher: `meho-connector-kit>=1.12,<2`.
 - **The template's test** `tests/test_httpx_clients_have_the_check.py`

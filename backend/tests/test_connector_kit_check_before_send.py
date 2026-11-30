@@ -358,6 +358,28 @@ class _OwnTransport(httpx.AsyncBaseTransport):
         return httpx.Response(200)
 
 
+class _OwnSendTransport(httpx.AsyncHTTPTransport):
+    """A transport with its own send method: it may send again without the hook."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        response = await super().handle_async_request(request)
+        if response.status_code == 503:
+            response = await super().handle_async_request(request)
+        return response
+
+
+class _InheritedSendTransport(httpx.AsyncHTTPTransport):
+    """A transport that keeps the send method of ``httpx.AsyncHTTPTransport``."""
+
+
+async def test_kit_client_takes_a_subclass_that_keeps_the_send_method() -> None:
+    client = kit.build_http_client(
+        transport=_InheritedSendTransport(retries=0),
+        mounts={"https://other.test": _InheritedSendTransport(retries=0)},
+    )
+    await client.aclose()
+
+
 @pytest.mark.parametrize(
     ("given", "named"),
     [
@@ -365,6 +387,8 @@ class _OwnTransport(httpx.AsyncBaseTransport):
         ({"mounts": {"https://t.test": httpx.AsyncHTTPTransport(retries=1)}}, "mounts"),
         ({"transport": _OwnTransport()}, "transport"),
         ({"mounts": {"https://t.test": _OwnTransport()}}, "mounts"),
+        ({"transport": _OwnSendTransport(retries=0)}, "transport"),
+        ({"mounts": {"https://t.test": _OwnSendTransport(retries=0)}}, "mounts"),
     ],
 )
 async def test_kit_client_refuses_a_transport_that_retries(

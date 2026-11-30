@@ -360,6 +360,7 @@
   "tests/test_connector_packages.py": 6.66,
   "tests/test_connector_ranges_current_releases.py": 0.29,
   "tests/test_connector_registration.py": 0.36,
+  "tests/test_connector_test_classes_stay_in_their_file.py": 30.0,
   "tests/test_connector_version_ranges.py": 0.17,
   "tests/test_connectors_argocd_auth.py": 7.8,
   "tests/test_connectors_argocd_credread.py": 0.19,

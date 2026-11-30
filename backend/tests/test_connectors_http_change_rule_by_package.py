@@ -91,8 +91,21 @@ class _MarkedPackageConn(_Base):
     names_its_logins = True
 
 
-_PackageConn.__module__ = f"meho_backplane.connectors.{_FOLDER}.connector"
-_MarkedPackageConn.__module__ = f"meho_backplane.connectors.{_FOLDER}.connector"
+@pytest.fixture(autouse=True, scope="module")
+def _classes_in_package_folder() -> Iterator[None]:
+    """Place the two classes in the made-up folder only while this file runs.
+
+    Tests that walk every connector class (the version-range test) look for
+    classes in ``meho_backplane.connectors.``. The original module name comes
+    back when this file ends, so those tests never see these test classes.
+    """
+    classes = (_PackageConn, _MarkedPackageConn)
+    saved = [cls.__module__ for cls in classes]
+    for cls in classes:
+        cls.__module__ = f"meho_backplane.connectors.{_FOLDER}.connector"
+    yield
+    for cls, module in zip(classes, saved, strict=True):
+        cls.__module__ = module
 
 
 @pytest.fixture(autouse=True)

@@ -4198,6 +4198,10 @@ operation. The edit is refused for a destructive operation
 (`approval_off_destructive`), for an operation with a caller-address
 parameter (`approval_off_caller_address`), and for a change of rights
 (`approval_off_rights_change`).
+With the switch `CUSTOM_POLICY` on, the edit for `targets.update` is
+refused with `approval_off_fixed_rule`, because the fixed rule
+`target_rights_waits` holds it. With the switch off, the checks of today
+decide.
 An operation that writes or makes a credential, for example `harbor.robot.create`
 or `pfsense.openvpn.user.create`, keeps its approval: the edit does not end its
 wait. The edit

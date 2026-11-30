@@ -12,10 +12,16 @@ connectors. So the level in force of both is ``destructive``, with the
 high-risk mark on and off (the reason ``inside_meho``): it is the level a
 change of rights inside MEHO gets. Then the request always waits, and only an
 Admin or a Platform Admin approves it, never an Operator. No level goes down.
+
+With the switch ``CUSTOM_POLICY`` on, the fixed rule ``target_rights_waits``
+holds both: a call waits with the reason ``floor:target_rights_waits``, and
+"approval off" for ``targets.update`` is refused with
+``approval_off_fixed_rule``.
 """
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock
 
@@ -23,7 +29,9 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select
 
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.targets.ops import (
+    TARGETS_REGISTRY_CONNECTOR_ID,
     TARGETS_REMOVE_OP_ID,
     register_targets_registry_operations,
 )
@@ -34,11 +42,18 @@ from meho_backplane.connectors.targets.update import (
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations.attribute_rules import LEVELS, facts_of
+from meho_backplane.operations.composite import approved_run_var
+from meho_backplane.operations.meta_tools import call_operation
+from meho_backplane.operations.op_policy import OpPolicyEditError, apply_policy_edit
+from meho_backplane.operations.run_step_rules import step_wait_reason_after_approval
 from meho_backplane.policy.approve_rule import may_approve
 from meho_backplane.policy.level import LevelInForce, level_in_force
 from meho_backplane.policy.model import AgentLimits, PolicyCells, decide
+from meho_backplane.settings import get_settings
+from tests._sandbox_mode_helpers import turn_sandbox_mode_off
 
-from ._targets_helpers import _settings_env  # noqa: F401
+from ._oidc_jwt_helpers import DEFAULT_TENANT_ID
+from ._targets_helpers import _insert_target, _settings_env  # noqa: F401
 
 _TARGET_OPS = (TARGETS_UPDATE_OP_ID, TARGETS_REMOVE_OP_ID)
 
@@ -48,6 +63,7 @@ _CODE_LEVEL = {TARGETS_UPDATE_OP_ID: "caution", TARGETS_REMOVE_OP_ID: "dangerous
 #: An admin let every agent call run up to the highest outer limit.
 _ALL_RUN = PolicyCells("run", "run", "run", "run")
 _HIGHEST_LIMITS = AgentLimits(personal_agent="dangerous", service_agent="dangerous")
+_TENANT_ID = uuid.UUID(DEFAULT_TENANT_ID)
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -115,3 +131,83 @@ async def test_without_changes_rights_the_level_would_stay_the_code_level(op_id:
         assert level_in_force(row, high_risk=high_risk) == LevelInForce(
             _CODE_LEVEL[op_id], ("code_level",)
         )
+
+
+def _custom_policy_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    turn_sandbox_mode_off(monkeypatch)
+    monkeypatch.setenv("CUSTOM_POLICY", "true")
+    get_settings.cache_clear()
+
+
+def _service_login() -> Operator:
+    return Operator(
+        sub="svc:target-keeper",
+        name=None,
+        email=None,
+        raw_jwt="fixture-jwt-not-real",
+        tenant_id=_TENANT_ID,
+        tenant_role=TenantRole.TENANT_ADMIN,
+        principal_kind=PrincipalKind.SERVICE,
+    )
+
+
+@pytest.mark.parametrize("op_id", _TARGET_OPS)
+async def test_with_the_switch_on_a_call_waits_by_target_rights_waits(
+    monkeypatch: pytest.MonkeyPatch, op_id: str
+) -> None:
+    _custom_policy_on(monkeypatch)
+    target = await _insert_target(
+        tenant_id=_TENANT_ID, name=f"rights-{op_id}", product="ssh", host="203.0.113.7"
+    )
+    params = {"target_id": str(target.id)}
+    caller = _service_login()
+
+    call = await call_operation(
+        caller,
+        {"connector_id": TARGETS_REGISTRY_CONNECTOR_ID, "op_id": op_id, "params": params},
+    )
+    assert call["status"] == "awaiting_approval", call
+
+    token = approved_run_var.set(True)
+    try:
+        reason = await step_wait_reason_after_approval(
+            [await _stored(op_id)],
+            caller,
+            target=None,
+            connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
+            params=params,
+        )
+    finally:
+        approved_run_var.reset(token)
+    assert reason is not None
+    assert reason.endswith("(floor:target_rights_waits)")
+
+
+async def test_with_the_switch_on_approval_off_for_targets_update_names_the_fixed_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _custom_policy_on(monkeypatch)
+    platform_admin = Operator(
+        sub="person-platform-admin",
+        raw_jwt="fixture-jwt-not-real",
+        tenant_id=_TENANT_ID,
+        tenant_role=TenantRole.TENANT_ADMIN,
+        platform_admin=True,
+    )
+    async with get_sessionmaker()() as session:
+        with pytest.raises(OpPolicyEditError) as caught:
+            await apply_policy_edit(
+                session,
+                row=await _stored(TARGETS_UPDATE_OP_ID),
+                scope_tenant_id=None,
+                operator=platform_admin,
+                safety_level=None,
+                requires_approval=False,
+                reason="fixture: try to turn approval off",
+                person_present=True,
+                tighten_only=False,
+                max_age_seconds=300,
+            )
+
+    assert caught.value.code == "approval_off_fixed_rule"
+    assert "the fixed rule target_rights_waits holds" in str(caught.value)

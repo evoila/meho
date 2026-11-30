@@ -36,6 +36,7 @@ focus on the UI layer.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import Iterator
 from datetime import timedelta
@@ -541,7 +542,7 @@ def _post_read(
     with_csrf: bool = True,
 ) -> object:
     csrf = _csrf_token(session_id)
-    form = dict(data)
+    form = {"meho_tenant": str(_TENANT_A), **data}
     if with_csrf:
         form["csrf_token"] = csrf
     with respx.mock(assert_all_called=False):
@@ -735,7 +736,7 @@ def test_read_post_unknown_collection_keeps_the_page_404() -> None:
         ):
             response = client.post(
                 "/ui/corpus/chunks/ghost/c-9",
-                data={"read_handle": _HANDLE, "csrf_token": csrf},
+                data={"read_handle": _HANDLE, "csrf_token": csrf, "meho_tenant": str(_TENANT_A)},
             )
 
     assert response.status_code == 404, response.text
@@ -776,3 +777,60 @@ def test_get_detail_stays_provenance_only_for_a_read_collection() -> None:
     assert response.status_code == 200
     assert "Text around this hit" not in response.text
     assert fake.calls == []
+
+
+def _rendered_form(body: str, marker: str) -> dict[str, str]:
+    """Return the hidden fields of the post form that holds *marker*."""
+    at = body.index(marker)
+    start = body.rindex('<form method="post"', 0, at)
+    form = body[start : body.index("</form>", start)]
+    return dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form))
+
+
+def _post_plain_form(
+    session_id: uuid.UUID, operator: Operator, fake: _FakeRead, fields: dict[str, str]
+) -> object:
+    """Post *fields* as a plain form: the token in the body and the cookie, no header."""
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        client.cookies.set(CSRF_COOKIE_NAME, fields["csrf_token"])
+        with (
+            patch(_RESOLVE_OPERATOR_DETAIL, new_callable=AsyncMock, return_value=operator),
+            patch(_READ_SEAM, new=fake),
+        ):
+            return client.post(_INTERNAL_HREF, data=fields)
+
+
+def test_result_card_read_form_posts_with_the_fields_it_renders() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_collection(collection_key="vmware", backend=_READ_ON)
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    operator = _operator(tenant_id=_TENANT_A, capabilities=_ENTITLED)
+    body = _post_search(
+        session_id, operator, result=DocsSearchResult(chunks=[_chunk(read_handle=_HANDLE)])
+    )
+    fields = _rendered_form(body, "Read around this hit</button>")
+    fake = _FakeRead(_READ_REPLY)
+
+    response = _post_plain_form(session_id, operator, fake, fields)
+
+    assert fields["meho_tenant"] == str(_TENANT_A)
+    assert response.status_code == 200, response.text
+    assert "Text around this hit" in response.text
+    assert fake.calls[0]["read_handle"] == _HANDLE
+
+
+def test_show_more_form_posts_with_the_fields_it_renders() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_collection(collection_key="vmware", backend=_READ_ON)
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    operator = _operator(tenant_id=_TENANT_A, capabilities=_ENTITLED)
+    first = _post_read(session_id, operator, _FakeRead(_READ_REPLY), data={"read_handle": _HANDLE})
+    fields = _rendered_form(first.text, "Show more")
+    fake = _FakeRead({**_READ_REPLY, "next": None})
+
+    response = _post_plain_form(session_id, operator, fake, fields)
+
+    assert fields["meho_tenant"] == str(_TENANT_A)
+    assert response.status_code == 200, response.text
+    assert fake.calls[0]["cursor"] == "next-cursor-1"

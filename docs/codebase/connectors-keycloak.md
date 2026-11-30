@@ -1071,7 +1071,10 @@ your account" mails. Set it with `keycloak.realm.update`:
     `someApiKey` show as hidden at any depth. A bare `community` next to
     an SNMP field (`snmp_version`) or under a key with an SNMP word is
     hidden too, as a text and as a number. A number is hidden when the
-    name names the secret (`token_1`). `true` and `false` stay readable.
+    name names the secret (`token_1`). `true` and `false` stay
+    readable, except under a field of the Keycloak field list
+    (`_SECRET_FIELDS` in `connectors/keycloak/redaction.py`), which hides
+    the whole value of every type.
   - Secret-shaped text in a value is hidden too, also under a plain key
     name. Examples: a token, a `Bearer ...` header value, or a
     `token=...` pair.

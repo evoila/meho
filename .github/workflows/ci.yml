@@ -14,6 +14,7 @@
 #     python-unit-lane  : fan-in carrying the branch-protection required
 #                         context `Python (ruff + mypy + pytest)`
 #   go-lint-test      : golangci-lint + go build + go test on cli/
+#   go-test-windows   : the Go tests of cli/internal/privatefile on Windows
 #   helm-lint-template: helm lint + helm template + kubeconform on deploy/charts/meho/
 #
 # Each job runs on its own runner in parallel; total wall clock for a green PR
@@ -4633,6 +4634,62 @@ jobs:
           name: go-coverage
           path: cli/coverage.out
           retention-days: 7
+
+  go-test-windows:
+    name: Go tests on Windows (private files)
+    # The CLI ships for Windows, and there it sets the rights of a private
+    # file with a Windows security descriptor. This job runs the tests of
+    # cli/internal/privatefile on a Windows runner. The other Go tests do
+    # not build on Windows yet.
+    # Only on a pull request: on any other event the job skips by its own
+    # `if:`, which counts as success. The first step reads the diff; with no
+    # change under cli/ (and none in this file) the test steps skip. Any
+    # doubt (a failed diff, an empty diff, a grep error) runs the tests.
+    # A GitHub-hosted runner, a read-only token and no secret, so a fork
+    # pull request may run it.
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        # HEAD is the test merge of the pull request; HEAD^1 is `main`.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check for a change under cli/
+        id: cli
+        shell: bash
+        run: |
+          set -uo pipefail
+          list="${RUNNER_TEMP}/changed-files.txt"
+          changed=true
+          if git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD >"${list}" && [ -s "${list}" ]; then
+            rc=0
+            grep -q -E '^(cli/|\.github/workflows/ci\.yml$)' "${list}" || rc=$?
+            if [ "${rc}" -eq 1 ]; then
+              changed=false
+            fi
+          fi
+          echo "A change under cli/: ${changed}"
+          echo "changed=${changed}" >>"${GITHUB_OUTPUT}"
+
+      - name: Set up Go
+        # Same version and cache as the job go-lint-test.
+        if: steps.cli.outputs.changed == 'true'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version: '1.26.11'
+          check-latest: true
+          cache-dependency-path: cli/go.sum
+
+      - name: Go test (privatefile)
+        if: steps.cli.outputs.changed == 'true'
+        working-directory: cli
+        run: go test -count=1 -v ./internal/privatefile/
 
   cli-api-snapshot-freshness:
     name: CLI API snapshot freshness

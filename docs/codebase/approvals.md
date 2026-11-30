@@ -3927,6 +3927,15 @@ Three invariants make the hook safe to wire on the park path:
    preview run) catches secret *value* shapes (JWTs, bearer tokens,
    kubeconfig blobs, labelled `key=value` strings in a single leaf).
 
+   Each reader runs the key-name pass again when it reads a card. The
+   REST approvals routes, the MCP approval tools and the console pass a
+   stored card through `card_for_reader`
+   (`operations/platform_admin_card.py`). It runs
+   `card_with_params_echo_hidden` (`operations/_preview.py`) over the
+   card's `params_echo` and over the `params_echo` inside its `preview`.
+   So a card stored under an older rule (a number under `password`)
+   shows the value hidden. The stored row is not changed.
+
 The only builder wired in #1437 is **`k8s.apply`**: it re-invokes the
 `k8s_apply` handler with `dry_run="server"` forced on (the API's
 `?dryRun=All`), so nothing persists and the per-document summary

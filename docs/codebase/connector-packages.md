@@ -821,7 +821,9 @@ the caller's block that the core's own clients run before each request
 `httpx.AsyncClient` with that check as its last request hook, and refuses a
 transport that retries by itself. It is the one way a package builds an
 `httpx` client. The template's `tests/test_httpx_clients_have_the_check.py`
-reports every other way, by what each name means in the file's imports. The
+reports every other way, by what each name means: in the file's imports, in
+the other files of the package, through a second name, and through
+`getattr`, `importlib.import_module` and `__import__`. The
 rules for a package, also for blocking and non-`httpx` clients, are in
 [Write a connector package, "A client your package builds"](../../docs-site/extend/connector-kit.md#a-client-your-package-builds).
 

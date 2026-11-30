@@ -2201,6 +2201,30 @@ gets the waiting request writes its own audit row, and the answer's
 `audit_id` is that row, not the first call's. No tool and no input changes.
 See [approvals.md](approvals.md#1-send-an-idempotency_key-so-a-retry-gets-the-same-request).
 
+An eighth switch changes an answer: `REDIRECT_ON_CHANGE_RESULT` (off by
+default). It decides only the answer of a change (PUT, POST, PATCH,
+DELETE) that ends on a redirect MEHO does not follow, and the error of a
+login that ends on such a redirect. With it off, the answer is the generic
+`connector_error` answer for that status, and a login gives its own error.
+With it on, the `error` text says what the HTTP code means (307 / 308: the
+target asks for the call at another address; 303: the target directs
+MEHO to another resource, and the operator checks whether the change ran;
+301 / 302: MEHO could not find out), and after a 301, 302 or
+303 an operation that may change the target also gets `execution_outcome`,
+`retry` and `remediation`. A login that ends on such a redirect gets a
+fixed sentence: the login got a redirect, MEHO did not follow it, with the
+HTTP status. In both modes, the `error` text and `extras.exception_message`
+of a refused change redirect name each address only by its host name. A 307
+or 308 with no `Location` gives the plain refusal of a redirect that MEHO
+does not follow, in both modes, and asks for no approval, because there is
+no address to approve. Which redirects a request follows is the same in
+both modes.
+The audit row of a 301, 302 or 303 after a change has
+`execution_outcome: uncertain` in both modes. No tool and no input changes.
+The issue "measure the switch REDIRECT_ON_CHANGE_RESULT and decide its
+default" tracks the measurement. See the `HttpConnector` row in
+[backend.md](backend.md).
+
 ## Getting an approved secret value on MCP (`MCP_REVEAL_FETCH`, off by default)
 
 A call with `reveal_secret: true` on a secret read waits for a second
@@ -2649,6 +2673,60 @@ tools (`op_class == "read"`) just before the `inputSchema` check:
 * Write tools, the REST API, and the CLI are not changed.
 * The audit row's `params_hash` is still computed over the arguments
   the client sent.
+
+## Calls sent at the same moment at the start of a session (#6829)
+
+An agent client can send several `tools/call` requests at the same moment
+as the first calls of a new session. Each one is a plain HTTP request:
+MEHO keeps no state per session, so the calls do not wait for each other.
+Each call must get an answer or a JSON-RPC error. It must never end with a
+closed connection and no answer.
+
+Two tests keep this true. They start the app under uvicorn on `127.0.0.1`,
+with the test login override, so a closed connection can really show up:
+
+* `backend/tests/test_mcp_parallel_first_calls.py` sends 1, 2, 5 and 20
+  calls at once as the first calls of a session. It tries a new connection
+  for each call and a pool of kept-open connections, and three pauses before
+  the first calls (none, a short random one, and one just around the idle
+  limit of a kept-open connection). It counts answers, JSON-RPC errors, HTTP
+  errors and closed connections. Only a JSON-RPC response with the id of the
+  request counts as an answer or an error. CI runs a small size. The big run is
+  `MEHO_MCP_PARALLEL_FULL=1 uv run pytest -s tests/test_mcp_parallel_first_calls.py`.
+* `backend/tests/test_mcp_parallel_first_calls_cases.py` checks the odd
+  cases: a call refused by policy, a call that waits for approval, a call
+  that returns a result handle, and a client that closes during one call
+  while another call still runs.
+
+The test found one cause. uvicorn closes an idle kept-open connection
+after 5 seconds, and a client that keeps connections for 5 seconds idle
+(httpx does) can send a new call just as the server closes it. The client
+then sees "Connection closed". The image now starts uvicorn with
+`--timeout-keep-alive 75`, so the client closes first. The test reads that
+value from the start command (`CMD`) in `backend/Dockerfile`.
+
+When the server stops a call before it sent the answer, it writes one log
+line, `mcp_call_ended_without_answer`. It holds the session id cut to its
+first 8 characters (also in the `mcp_session_id` field, which holds the full
+id on other lines), the JSON-RPC method, the tool name (for `tools/call`),
+and the reason: `cancelled`, or `caller_gone` when the client had already
+left. A cancel is raised again after the line. The line is written by
+`_watch_call` in `mcp/server.py`. It watches from the moment the JSON-RPC
+request is parsed until the answer is sent. So it also covers the refusals
+before the handler (protocol version, session id, no tenant chosen) and the
+steps after it (for example the audit row of a new session). Right before the
+answer is sent, the route gives the event loop up to five turns
+(`let_watcher_see_disconnect` in `operations/caller_gone.py`). If the watcher
+has still not seen a disconnect, the route asks the server once more with
+`request.is_disconnected()`. So the line is written for a close that the
+server marked before the answer is sent, also when it was marked on the last
+turn. This matters because the server writes nothing to a client that has
+gone, and after the send it reports a disconnect for every answer. Two closes
+get no line: a close that the server has not marked yet when the answer is
+sent, and a close that lands while the send waits to write. The session id is read
+from the header before the watcher starts. So the older
+`caller_gone_during_request` line still carries the full `mcp_session_id`,
+as before; on `/mcp` it now covers the same time.
 
 ## Request-size bounds
 

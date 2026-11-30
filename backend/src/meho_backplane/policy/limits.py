@@ -6,29 +6,25 @@
 The platform admin sets it in the install's policy file only::
 
     limits:
-      personal_agent_up_to: safe   # safe, caution or dangerous
+      personal_agent: caution   # safe, caution or dangerous
+      service_agent: safe       # safe, caution or dangerous
 
-``personal_agent_up_to`` is the highest risk level that a tenant's rule for
-personal agents may let run at once. Without the part, the limit is
-``safe``. ``destructive`` is never a limit: a ``destructive`` operation
-always waits.
+Each key is the highest risk level that a tenant's agent rule may let run
+at once for that kind of agent. Without a key, the limit is ``safe``.
+``destructive`` is never a limit: a ``destructive`` operation always waits.
+The old key ``personal_agent_up_to`` still means ``personal_agent``; a file
+may not hold both.
 
-The caller says whether the ``CUSTOM_POLICY`` switch is on
-(``custom_policy``, default off); this module never reads a setting.
+The part is accepted with any state of the ``CUSTOM_POLICY`` switch, and
+the diff and the export always show it. A tenant's file that holds the key
+``limits`` is refused.
 
-* With the switch on, the install's file may hold ``limits``. The diff, the
-  export and :func:`personal_agent_limit` show and use the stored part.
-* With the switch off, a file that holds the key ``limits`` is refused,
-  whatever its value, with :data:`LIMITS_NEED_CUSTOM_POLICY`. A stored
-  ``limits`` part is ignored: the export writes no ``limits`` part, the
-  diff has no ``limits`` section, an approved import keeps the stored part
-  as it is, and :func:`personal_agent_limit` answers ``safe``.
-* A tenant's file that holds the key ``limits`` is refused, with the switch
-  on or off.
-
-A stored value that MEHO cannot read (not a mapping, or not a limit level)
-never counts as a looser limit: the answer is ``safe``, the strictest
-limit, and one warning names the stored place.
+:func:`agent_limit` reads the stored part for the new policy model
+(:mod:`meho_backplane.policy.model`). :func:`personal_agent_limit` is the
+reader of the old personal agent rules: with the switch off it answers
+``safe``. A stored value that MEHO cannot read (not a mapping, or not a
+limit level) never counts as a looser limit: the answer is ``safe``, the
+strictest limit, and one warning names the stored place.
 :func:`install_personal_agent_limit` reads the install's stored policy.
 
 No call decision reads the part in this version of MEHO.
@@ -40,7 +36,7 @@ from collections.abc import Mapping
 from typing import Any, Final
 
 import structlog
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.policy.classification import Scope
@@ -48,9 +44,10 @@ from meho_backplane.policy.store import _documents
 
 __all__ = [
     "DEFAULT_PERSONAL_AGENT_LIMIT",
-    "LIMITS_NEED_CUSTOM_POLICY",
+    "LIMIT_KEYS",
     "LIMIT_LEVELS",
     "PolicyLimits",
+    "agent_limit",
     "install_personal_agent_limit",
     "limits_diff",
     "limits_mistakes",
@@ -64,11 +61,11 @@ LIMIT_LEVELS: Final[tuple[str, ...]] = ("safe", "caution", "dangerous")
 #: The limit when the install's file has no ``limits`` part.
 DEFAULT_PERSONAL_AGENT_LIMIT: Final[str] = "safe"
 
-#: The refusal of ``limits`` in the install's file while the switch is off.
-LIMITS_NEED_CUSTOM_POLICY: Final[str] = (
-    "`limits` needs CUSTOM_POLICY: the outer limit counts only while the CUSTOM_POLICY "
-    "setting is on. Remove the part, or ask the person who runs MEHO to turn the setting on."
-)
+#: The key of each kind of agent in the ``limits`` part.
+LIMIT_KEYS: Final[dict[str, tuple[str, ...]]] = {
+    "personal_agent": ("personal_agent", "personal_agent_up_to"),
+    "service_agent": ("service_agent",),
+}
 
 _log = structlog.get_logger(__name__)
 
@@ -78,9 +75,11 @@ class PolicyLimits(BaseModel):
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
+    personal_agent: str | None = None
+    service_agent: str | None = None
     personal_agent_up_to: str | None = None
 
-    @field_validator("personal_agent_up_to")
+    @field_validator("personal_agent", "service_agent", "personal_agent_up_to")
     @classmethod
     def _known_level(cls, value: str | None) -> str | None:
         if value is not None and value not in LIMIT_LEVELS:
@@ -90,13 +89,22 @@ class PolicyLimits(BaseModel):
             )
         return value
 
+    @model_validator(mode="after")
+    def _one_key_for_personal_agents(self) -> PolicyLimits:
+        if self.personal_agent is not None and self.personal_agent_up_to is not None:
+            raise ValueError(
+                "holds both `personal_agent` and the old `personal_agent_up_to`; keep only "
+                "`personal_agent`"
+            )
+        return self
+
 
 def not_read_mistake(key: str) -> str:
     """The refusal of the reserved top-level *key* in a policy file."""
     return f"This version of MEHO does not read `{key}` in a policy file; remove it."
 
 
-def limits_mistakes(document: Mapping[str, Any], *, scope: Scope, custom_policy: bool) -> list[str]:
+def limits_mistakes(document: Mapping[str, Any], *, scope: Scope) -> list[str]:
     """The mistakes of the ``limits`` part of *document*, a valid file's stored form.
 
     The check reads whether the file has the key ``limits``, not whether
@@ -109,21 +117,16 @@ def limits_mistakes(document: Mapping[str, Any], *, scope: Scope, custom_policy:
             "`limits` belongs to the install's policy file. Only a platform admin sets "
             "the outer limit; a tenant's file stays inside it."
         ]
-    if not custom_policy:
-        return [LIMITS_NEED_CUSTOM_POLICY]
     return []
 
 
-def limits_diff(before: Any, after: Any, *, custom_policy: bool = False) -> dict[str, Any]:
+def limits_diff(before: Any, after: Any) -> dict[str, Any]:
     """The ``limits`` part of the import diff: added, changed and removed, one item per key.
 
-    It is ``{}`` with the switch off, and when neither side has a limit, so
-    the diff of a policy without limits has no ``limits`` section. A side
-    that is not a mapping, or a stored value that is not a mapping, counts
-    as no limit.
+    It is ``{}`` when neither side has a limit, so the diff of a policy
+    without limits has no ``limits`` section. A side that is not a mapping,
+    or a stored value that is not a mapping, counts as no limit.
     """
-    if not custom_policy:
-        return {}
     old = _mapping(_mapping(before).get("limits"))
     new = _mapping(_mapping(after).get("limits"))
     if not old and not new:
@@ -144,30 +147,40 @@ def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
-def personal_agent_limit(install_document: Any, *, custom_policy: bool = False) -> str:
-    """The highest level a tenant's personal agent rule may let run at once.
+def agent_limit(install_document: Any, caller: str) -> str:
+    """The outer limit of *caller* (``personal_agent`` or ``service_agent``).
 
-    *install_document* is the install's stored policy. With the switch off,
-    the answer is ``safe``. Without a ``limits`` part, the answer is
-    ``safe``, the lowest level. A stored value that is not a mapping or not
-    a limit level also answers ``safe``, with one warning that names the
-    stored place.
+    *install_document* is the install's stored policy. Without the key, the
+    answer is ``safe``, the lowest level. A stored value that is not a
+    mapping or not a limit level also answers ``safe``, with one warning
+    that names the stored place.
     """
-    if not custom_policy:
-        return DEFAULT_PERSONAL_AGENT_LIMIT
     limits = _mapping(install_document).get("limits")
     if limits is None:
         return DEFAULT_PERSONAL_AGENT_LIMIT
     if not isinstance(limits, Mapping):
         _unreadable("install:limits")
         return DEFAULT_PERSONAL_AGENT_LIMIT
-    level = limits.get("personal_agent_up_to")
-    if level is None:
+    for key in LIMIT_KEYS[caller]:
+        level = limits.get(key)
+        if level is None:
+            continue
+        if not isinstance(level, str) or level not in LIMIT_LEVELS:
+            _unreadable(f"install:limits.{key}")
+            return DEFAULT_PERSONAL_AGENT_LIMIT
+        return level
+    return DEFAULT_PERSONAL_AGENT_LIMIT
+
+
+def personal_agent_limit(install_document: Any, *, custom_policy: bool = False) -> str:
+    """The highest level a tenant's personal agent rule may let run at once.
+
+    The reader of the old personal agent rules: with the switch off, the
+    answer is ``safe``; with it on, :func:`agent_limit` of ``personal_agent``.
+    """
+    if not custom_policy:
         return DEFAULT_PERSONAL_AGENT_LIMIT
-    if not isinstance(level, str) or level not in LIMIT_LEVELS:
-        _unreadable("install:limits.personal_agent_up_to")
-        return DEFAULT_PERSONAL_AGENT_LIMIT
-    return level
+    return agent_limit(install_document, "personal_agent")
 
 
 def _unreadable(place: str) -> None:

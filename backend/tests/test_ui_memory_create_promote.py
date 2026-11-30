@@ -70,6 +70,7 @@ from meho_backplane.memory._internal import (
     encode_source_id,
 )
 from meho_backplane.memory.schemas import MemoryScope, kind_for_scope
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import (
     SESSION_COOKIE_NAME,
@@ -209,6 +210,7 @@ def _build_app() -> FastAPI:
     # and the CSRF + UISession middlewares outside that. We mirror
     # that ordering here.
     app.add_middleware(AuditMiddleware)
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     # The #1694 app-level handler maps a `401 session_expired` on a

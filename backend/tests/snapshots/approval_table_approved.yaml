@@ -15,5 +15,13 @@
 # ("|" or ">") stops the job.
 #
 # "change" is one of: lowered_level, lost_approval, lost_never,
-# left_credential, removed.
+# left_credential, removed, lost_answer, runs_more.
+# One lost_answer entry covers every caller column that its row loses.
+#
+# A runs_more entry names the rule id instead of op_id and connector_id. One
+# entry approves every row where a caller column runs now by that rule:
+#
+#   - change: runs_more
+#     rule: model:safe_runs
+#     reason: one line that says why callers may run more
 approved: []

@@ -672,6 +672,12 @@ _FIREWALL_CONFIRM_OP = LinuxOp(
             "rules again if you still want them."
         ),
     },
+    effect="change",
+    deletes=True,
+    cannot_be_undone=True,
+    runs_caller_code=False,
+    turns_off_safeguard=True,
+    interrupts_service=False,
 )
 
 

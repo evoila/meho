@@ -3,7 +3,7 @@
 
 """Tests for the second runner site in CI (#7085).
 
-Unit test shards 4-6 of a pull request can run on a second runner site, in
+Unit test shards 5-6 of a pull request can run on a second runner site, in
 the job ``python-unit-shard-second-site``. The most important promises:
 
 * nothing changes while the site is off, missing or down;
@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import ast
 import datetime as dt
+import itertools
 import json
 import os
 import re
@@ -89,7 +90,7 @@ _SECOND_SITE_ONLY_STEPS = {
     "Hide the proxy name in the test reports",
 }
 _HIDE_STEP = "Hide the proxy name in the test reports"
-# The alias of the sync step is also in the hosted-trial job. With the line
+# The alias of the sync step is also in the GitHub-hosted shard job. With the line
 # after it, it is found only in the second-site job.
 _SYNC_ALIAS = "      - *unit-sync\n"
 _SYNC_IN_THE_SECOND_SITE_JOB = _SYNC_ALIAS + "\n      - &site2-fastembed-restore\n"
@@ -210,6 +211,7 @@ def _outputs(
     second_site: str = "", single_connector: str = "", test_map: str = "false"
 ) -> dict[str, str]:
     return {
+        "needs.changes.outputs.pr_hosted": "",
         "needs.changes.outputs.second_site": second_site,
         "needs.changes.outputs.single_connector": single_connector,
         "needs.changes.outputs.test_map": test_map,
@@ -225,8 +227,8 @@ def _shard_matrix(**outputs: str) -> list[int]:
 
 
 def test_matrix_split_when_the_site_is_on() -> None:
-    assert _shard_matrix(second_site="on") == [1, 2, 3]
-    assert _ci_jobs()[_NEW_JOB]["strategy"]["matrix"]["shard"] == [4, 5, 6]
+    assert _shard_matrix(second_site="on") == [1, 2, 3, 4]
+    assert _ci_jobs()[_NEW_JOB]["strategy"]["matrix"]["shard"] == [5, 6]
 
 
 def test_matrix_keeps_six_shards_when_the_site_is_off() -> None:
@@ -799,6 +801,8 @@ def _fan_in(
         "SHARDS_RESULT": shards,
         "CHANGES_SECOND_SITE": second_site,
         "SECOND_SITE_RESULT": site2,
+        "CHANGES_PR_HOSTED": "",
+        "HOSTED_RESULT": "skipped",
         "OUTSIDE_RESULT": "skipped",
     }
     return _bash_step(script, tmp_path, values)
@@ -835,6 +839,7 @@ def test_fan_in_needs_both_shard_jobs() -> None:
         "python-lint",
         "python-unit-shard",
         _NEW_JOB,
+        "python-unit-shard-hosted",
         "python-outside-backend",
     ]
     assert lane["if"] == "always()"
@@ -937,15 +942,30 @@ def _pick(
     runs: list[dict[str, Any]] | None = None,
     jobs: list[dict[str, Any]] | None = None,
     jobs_body: str | None = None,
+    site_runs: dict[str, str] | None = None,
+    site_jobs: dict[int, str] | None = None,
     gh_body: str | None = None,
     **overrides: str | None,
 ) -> tuple[str, subprocess.CompletedProcess[str]]:
+    """Run the picker.
+
+    ``runs`` and ``jobs`` answer the reads of the smoke pass. ``site_runs``
+    answers the run list of a workflow file that uses the site, and
+    ``site_jobs`` the jobs of a run by its id. Both are raw ``gh`` answers,
+    ``FAIL`` makes ``gh`` fail, and by default a list is empty.
+    """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     answer = tmp_path / "answer.json"
     answer.write_text(json.dumps({"workflow_runs": runs if runs is not None else []}))
     jobs_answer = tmp_path / "jobs.json"
     jobs_answer.write_text(json.dumps({"jobs": jobs if jobs is not None else [_smoke_job()]}))
+    site_dir = tmp_path / "site"
+    site_dir.mkdir()
+    for workflow, site_answer in (site_runs or {}).items():
+        (site_dir / f"runs-{workflow}").write_text(site_answer)
+    for run_id, site_answer in (site_jobs or {}).items():
+        (site_dir / f"jobs-{run_id}").write_text(site_answer)
     calls = tmp_path / "calls.log"
     jobs_reply = jobs_body if jobs_body is not None else f'cat "{jobs_answer}"'
     body = (
@@ -953,7 +973,22 @@ def _pick(
         if gh_body is not None
         else (
             f'echo "$*" >> "{calls}"\n'
-            f'case "$*" in *"/jobs"*) {jobs_reply} ;; *) cat "{answer}" ;; esac'
+            'case "$*" in\n'
+            f'  *"status=success"*) cat "{answer}" ;;\n'
+            f'  *"/attempts/"*) {jobs_reply} ;;\n'
+            '  *"/actions/workflows/"*)\n'
+            '    args="$*"; rest="${args#*/actions/workflows/}"\n'
+            f'    file="{site_dir}/runs-${{rest%%/*}}"; empty=\'{{"workflow_runs": []}}\' ;;\n'
+            '  *"/actions/runs/"*)\n'
+            '    args="$*"; rest="${args#*/actions/runs/}"\n'
+            f'    file="{site_dir}/jobs-${{rest%%/*}}"; empty=\'{{"jobs": []}}\' ;;\n'
+            "  *) exit 1 ;;\n"
+            "esac\n"
+            'if [ -n "${file:-}" ]; then\n'
+            '  if [ ! -f "$file" ]; then echo "$empty"; exit 0; fi\n'
+            '  if [ "$(cat "$file")" = FAIL ]; then exit 1; fi\n'
+            '  cat "$file"\n'
+            "fi"
         )
     )
     _fake(bin_dir, "gh", body)
@@ -995,7 +1030,7 @@ def test_pick_uses_the_site_after_a_recent_smoke_pass(tmp_path: Path) -> None:
     value, result = _pick(tmp_path, runs=[_smoke_run(600)])
     assert value == "on"
     assert "use the second runner site" in result.stdout
-    runs_call, jobs_call = _gh_calls(tmp_path)
+    runs_call, jobs_call, *_ = _gh_calls(tmp_path)
     assert f"repos/{_REPO}/actions/workflows/{_SMOKE_WORKFLOW}/runs?branch=main" in runs_call
     assert "status=success" in runs_call
     assert f"repos/{_REPO}/actions/runs/4242/attempts/1/jobs" in jobs_call
@@ -1217,10 +1252,236 @@ def test_pick_unreadable_time(tmp_path: Path) -> None:
     assert value == ""
 
 
+# --- The picker keeps a full site free ---
+
+
+def _open_runs(*run_ids: int | str, status: str = "in_progress") -> str:
+    return json.dumps(
+        {"workflow_runs": [{"id": i, "status": status, "event": "pull_request"} for i in run_ids]}
+    )
+
+
+def _site_waiting_jobs(
+    count: int, *, label: str = _SITE_LABEL, status: str = "queued", other: int = 0
+) -> str:
+    """``count`` jobs with ``label`` and ``status``, and ``other`` site jobs that started."""
+    jobs = [{"name": "Python unit shard 5/6", "status": status, "labels": [label]}] * count
+    jobs += [{"name": "Python unit shard 6/6", "status": "in_progress", "labels": [_SITE_LABEL]}]
+    jobs += [{"name": "Python unit shard 1/6", "status": "queued", "labels": [_HEAVY]}] * other
+    return json.dumps({"jobs": jobs})
+
+
+def _pick_with_queue(
+    tmp_path: Path,
+    site_runs: dict[str, str],
+    site_jobs: dict[int, str],
+) -> tuple[str, subprocess.CompletedProcess[str]]:
+    return _pick(tmp_path, runs=[_smoke_run(600)], site_runs=site_runs, site_jobs=site_jobs)
+
+
+def _pick_script_value(name: str) -> str:
+    match = re.search(rf"^{name}=(.+)$", _PICK.read_text(), re.MULTILINE)
+    assert match is not None, name
+    return match.group(1)
+
+
+def test_pick_skips_a_site_where_more_than_three_jobs_wait(tmp_path: Path) -> None:
+    # Jobs that wait in both workflows add up: 3 in a run of ci.yml, 1 in a smoke run.
+    value, result = _pick_with_queue(
+        tmp_path,
+        {"ci.yml": _open_runs(7), _SMOKE_WORKFLOW: _open_runs(8, status="queued")},
+        {7: _site_waiting_jobs(3), 8: _site_waiting_jobs(1)},
+    )
+    assert value == ""
+    assert "at least 4 jobs already wait for a runner of the second site (limit 3)" in (
+        result.stdout
+    )
+
+
+def test_pick_uses_a_site_where_three_jobs_wait(tmp_path: Path) -> None:
+    value, result = _pick_with_queue(
+        tmp_path,
+        {"ci.yml": _open_runs(7, 9), _SMOKE_WORKFLOW: _open_runs(8)},
+        {7: _site_waiting_jobs(2), 8: _site_waiting_jobs(1), 9: _site_waiting_jobs(0)},
+    )
+    assert value == "on"
+    assert "and 3 jobs wait there" in result.stdout
+
+
+@pytest.mark.parametrize("status", ["queued", "waiting", "requested", "pending"])
+def test_pick_counts_every_waiting_status(tmp_path: Path, status: str) -> None:
+    value, _ = _pick_with_queue(
+        tmp_path, {"ci.yml": _open_runs(7)}, {7: _site_waiting_jobs(4, status=status)}
+    )
+    assert value == ""
+
+
+@pytest.mark.parametrize(
+    "jobs",
+    [
+        _site_waiting_jobs(0, other=5),
+        _site_waiting_jobs(5, label=_HEAVY),
+        _site_waiting_jobs(5, status="in_progress"),
+        _site_waiting_jobs(5, status="completed"),
+        json.dumps({"jobs": [{"name": "x", "status": "queued"}] * 5}),
+    ],
+    ids=["other-label", "pool-label", "in-progress", "completed", "no-labels"],
+)
+def test_pick_counts_only_jobs_that_wait_for_the_site(tmp_path: Path, jobs: str) -> None:
+    value, result = _pick_with_queue(tmp_path, {"ci.yml": _open_runs(7)}, {7: jobs})
+    assert value == "on"
+    assert "and 0 jobs wait there" in result.stdout
+
+
+def test_pick_reads_only_the_runs_that_are_not_completed(tmp_path: Path) -> None:
+    runs = json.dumps(
+        {
+            "workflow_runs": [
+                {"id": 7, "status": "completed", "event": "pull_request"},
+                {"id": 8, "status": "queued", "event": "pull_request"},
+            ]
+        }
+    )
+    value, _ = _pick_with_queue(
+        tmp_path, {"ci.yml": runs}, {7: _site_waiting_jobs(9), 8: _site_waiting_jobs(1)}
+    )
+    assert value == "on"
+    job_reads = [call for call in _gh_calls(tmp_path) if "/runs/" in call and "/jobs" in call]
+    assert [call for call in job_reads if "/attempts/" not in call] == [
+        f"api --paginate repos/{_REPO}/actions/runs/8/jobs?per_page=100&filter=all"
+    ]
+
+
+def test_pick_counts_the_jobs_on_every_page(tmp_path: Path) -> None:
+    """``gh api --paginate`` prints one answer per page; each page counts."""
+    runs = _open_runs(7) + "\n" + _open_runs(8)
+    jobs = _site_waiting_jobs(2) + "\n" + _site_waiting_jobs(2)
+    value, result = _pick_with_queue(
+        tmp_path, {"ci.yml": runs}, {7: _site_waiting_jobs(0), 8: jobs}
+    )
+    assert value == ""
+    assert "at least 4 jobs already wait" in result.stdout
+
+
+def test_pick_reads_the_runs_of_every_site_workflow_of_the_last_three_hours(
+    tmp_path: Path,
+) -> None:
+    _pick_with_queue(tmp_path, {}, {})
+    reads = [call for call in _gh_calls(tmp_path) if "created=" in call]
+    assert [call.split("/actions/workflows/")[1].split("/")[0] for call in reads] == [
+        "ci.yml",
+        _SMOKE_WORKFLOW,
+    ]
+    for call in reads:
+        assert call.startswith("api --paginate "), call
+        created = call.split("created=%3E%3D")[1]
+        since = dt.datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.UTC)
+        hours = (dt.datetime.now(dt.UTC) - since).total_seconds() / 3600
+        assert 2.9 < hours < 3.1, call
+
+
+@pytest.mark.parametrize(
+    ("site_runs", "site_jobs"),
+    [
+        ({"ci.yml": "FAIL"}, {}),
+        ({_SMOKE_WORKFLOW: "FAIL"}, {}),
+        ({"ci.yml": "not json"}, {}),
+        ({"ci.yml": "{}"}, {}),
+        ({"ci.yml": '{"workflow_runs": "x"}'}, {}),
+        ({"ci.yml": _open_runs("x", status="queued")}, {}),
+        ({"ci.yml": _open_runs(7, status="queued")}, {7: "FAIL"}),
+        ({"ci.yml": _open_runs(7, status="queued")}, {7: "not json"}),
+        ({"ci.yml": _open_runs(7, status="queued")}, {7: "{}"}),
+        (
+            {"ci.yml": _open_runs(7, status="queued")},
+            {7: '{"jobs": [{"status": "queued", "labels": "x"}]}'},
+        ),
+        ({"ci.yml": '{"workflow_runs": {}}'}, {}),
+        ({"ci.yml": _open_runs(7, status="queued")}, {7: '{"jobs": {}}'}),
+        (
+            {"ci.yml": _open_runs(7, status="queued")},
+            {7: json.dumps({"jobs": [{"labels": [_SITE_LABEL]}]})},
+        ),
+    ],
+    ids=[
+        "ci-runs-fail",
+        "smoke-runs-fail",
+        "runs-not-json",
+        "runs-empty-object",
+        "runs-not-a-list",
+        "run-id-not-a-number",
+        "jobs-fail",
+        "jobs-not-json",
+        "jobs-empty-object",
+        "labels-not-a-list",
+        "runs-an-object",
+        "jobs-an-object",
+        "site-job-without-status",
+    ],
+)
+def test_pick_keeps_today_s_pool_when_the_queue_cannot_be_counted(
+    tmp_path: Path, site_runs: dict[str, str], site_jobs: dict[int, str]
+) -> None:
+    value, result = _pick_with_queue(tmp_path, site_runs, site_jobs)
+    assert value == ""
+    assert "could not count the jobs that wait for the second runner site" in result.stdout
+
+
+def test_pick_and_watchdog_name_the_same_site_and_workflows() -> None:
+    assert _pick_script_value("site_label") == _script_value("site_label")
+    assert _pick_script_value("site_workflows") == _script_value("site_workflows")
+    assert _pick_script_value("max_waiting") == "3"
+    assert _pick_script_value("max_open_runs") == "8"
+
+
+def test_pick_stays_on_our_own_runners_when_too_many_runs_are_open(tmp_path: Path) -> None:
+    run_ids = range(11, 20)
+    value, result = _pick_with_queue(
+        tmp_path,
+        {"ci.yml": _open_runs(*run_ids)},
+        {run_id: _site_waiting_jobs(0) for run_id in run_ids},
+    )
+    assert value == ""
+    assert "the second site is not used because 9 pull request runs of ci.yml are open" in (
+        result.stdout
+    )
+    assert not [call for call in _gh_calls(tmp_path) if "/jobs?per_page=100&filter=all" in call]
+
+
+def test_pick_counts_only_the_pull_request_runs_of_ci(tmp_path: Path) -> None:
+    runs = json.dumps(
+        {
+            "workflow_runs": [
+                {"id": i, "status": "queued", "event": "merge_group"} for i in range(11, 20)
+            ]
+            + [{"id": 7, "status": "queued", "event": "pull_request"}]
+        }
+    )
+    value, result = _pick_with_queue(tmp_path, {"ci.yml": runs}, {7: _site_waiting_jobs(1)})
+    assert value == "on"
+    assert "and 1 jobs wait there" in result.stdout
+
+
+@pytest.mark.parametrize("event", [None, "", 7], ids=["missing", "empty", "not-text"])
+def test_pick_keeps_today_s_pool_when_an_open_ci_run_has_no_event(
+    tmp_path: Path, event: object
+) -> None:
+    run: dict[str, Any] = {"id": 7, "status": "queued"}
+    if event is not None:
+        run["event"] = event
+    value, result = _pick_with_queue(
+        tmp_path, {"ci.yml": json.dumps({"workflow_runs": [run]})}, {7: _site_waiting_jobs(4)}
+    )
+    assert value == ""
+    assert "could not count the jobs that wait for the second runner site" in result.stdout
+
+
 def test_pick_step_can_never_break_the_changes_job() -> None:
     changes = _ci_jobs()["changes"]
     (step,) = [s for s in changes["steps"] if s.get("id") == "second-site"]
-    assert step is changes["steps"][-1]
+    # Only the pick step of the GitHub-hosted unit shards comes after it.
+    assert step is changes["steps"][-2]
+    assert changes["steps"][-1]["id"] == "pr-hosted"
     assert step["continue-on-error"] is True
     assert step["timeout-minutes"] <= 2
     assert step["run"] == "bash scripts/ci/pick_second_site.sh"
@@ -1241,10 +1502,15 @@ def test_pick_step_can_never_break_the_changes_job() -> None:
 
 
 def _shards(**statuses: str) -> str:
-    """An answer of the jobs API. Keys are like ``s4``; other jobs are added."""
+    """An answer of the jobs API. Keys are like ``s5``; other jobs are added.
+
+    Shards 1 and 4 run on today's pool and wait there, so the watchdog must
+    leave them out.
+    """
     jobs = [
         {"name": "Detect migration + docs-only changes", "status": "completed"},
         {"name": "Python unit shard 1/6", "status": "queued"},
+        {"name": "Python unit shard 4/6", "status": "queued"},
     ]
     for key, status in statuses.items():
         jobs.append({"name": f"Python unit shard {key[1:]}/6", "status": status})
@@ -1311,14 +1577,17 @@ def _watch(
     runs: dict[str, str] | None = None,
     jobs: dict[int, str] | None = None,
     latest_jobs: dict[int, str] | None = None,
+    run_parts: dict[str, list[str]] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run the watchdog.
 
     Reads of this run's jobs give ``answers`` in turn; the last repeats.
     ``runs`` answers the run list of a workflow file, and ``jobs`` the jobs of
     every attempt of another run (``filter=all``). Without ``filter=all``,
-    ``latest_jobs`` answers instead, when given. All default to an empty
-    list. ``FAIL`` makes ``gh`` fail.
+    ``latest_jobs`` answers instead, when given. ``run_parts`` answers the
+    run list of a workflow file per ``created`` part, in the order they are
+    read, before ``runs``. All default to an empty list. ``FAIL`` makes
+    ``gh`` fail.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -1334,6 +1603,9 @@ def _watch(
         (site_dir / f"jobs-{run_id}").write_text(answer)
     for run_id, answer in (latest_jobs or {}).items():
         (site_dir / f"jobs-{run_id}-latest").write_text(answer)
+    for workflow, parts in (run_parts or {}).items():
+        for index, answer in enumerate(parts):
+            (site_dir / f"runs-{workflow}-part{index}").write_text(answer)
     calls = tmp_path / "calls.log"
     count = tmp_path / "count"
     count.write_text("0")
@@ -1351,7 +1623,9 @@ case "$args" in
     file="{answer_dir}/$n"; empty='{{}}' ;;
   */actions/workflows/*)
     rest="${{args#*/actions/workflows/}}"
-    file="{site_dir}/runs-${{rest%%/*}}"; empty='{{"workflow_runs": []}}' ;;
+    file="{site_dir}/runs-${{rest%%/*}}"; empty='{{"workflow_runs": []}}'
+    part=$(cat "$file-count" 2>/dev/null || echo 0); echo $((part + 1)) > "$file-count"
+    if [ -f "$file-part$part" ]; then file="$file-part$part"; fi ;;
   */actions/runs/*)
     rest="${{args#*/actions/runs/}}"
     file="{site_dir}/jobs-${{rest%%/*}}"; empty='{{"jobs": []}}'
@@ -1385,8 +1659,8 @@ def _cancels(calls: list[str]) -> list[str]:
     return [call for call in calls if call.startswith("run cancel")]
 
 
-_WAITING = _shards(s4="queued", s5="queued", s6="queued")
-_STARTED = _shards(s4="in_progress", s5="in_progress", s6="in_progress")
+_WAITING = _shards(s5="queued", s6="queued")
+_STARTED = _shards(s5="in_progress", s6="in_progress")
 # The watchdog reads the jobs once a minute for 30 minutes.
 _POLLS = 30
 
@@ -1399,30 +1673,69 @@ def _assert_read_right_before_each_cancel(calls: list[str]) -> None:
             assert "/attempts/" in calls[index - 1], calls
 
 
+_UNDECIDED = "the watchdog cannot tell if unit shards still wait"
+_HAND_CANCEL = "Could not cancel this run. It may wait on the second site"
+
+
+def _assert_cancelled_undecided(result: subprocess.CompletedProcess[str], calls: list[str]) -> None:
+    """It could not decide, so it cancelled the run, and ended right after."""
+    assert result.returncode == 0, result.stdout
+    assert len(_cancels(calls)) == 1, calls
+    assert calls[-1].startswith("run cancel"), calls
+    assert _UNDECIDED in result.stdout
+    assert "Cancel request accepted." in result.stdout
+
+
+def _watchdog_shard_names() -> str:
+    """The name pattern the watchdog builds from its shard list, as bash builds it."""
+    lines = [f"site_shards={_script_value('site_shards')}"]
+    lines.append(f"shard_names={_script_value('shard_names')}")
+    result = subprocess.run(
+        ["bash", "-c", "\n".join([*lines, 'printf %s "${shard_names}"'])],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout
+
+
 def test_watchdog_reads_the_shard_names_of_the_new_job() -> None:
-    names = [
-        f"Python unit shard {shard}/6"
-        for shard in _ci_jobs()[_NEW_JOB]["strategy"]["matrix"]["shard"]
-    ]
-    pattern = re.search(r'test\("([^"]+)"\)', _WATCHDOG.read_text())
-    assert pattern is not None
-    for name in names:
-        assert re.search(pattern.group(1), name), name
-    assert not re.search(pattern.group(1), "Python unit shard 1/6")
+    shards = _ci_jobs()[_NEW_JOB]["strategy"]["matrix"]["shard"]
+    pattern = _watchdog_shard_names()
+    for shard in range(1, 7):
+        assert bool(re.search(pattern, f"Python unit shard {shard}/6")) == (shard in shards)
+    assert "test($names)" in _WATCHDOG.read_text()
+
+
+def test_watchdog_watches_the_shards_of_the_new_job() -> None:
+    shards = _ci_jobs()[_NEW_JOB]["strategy"]["matrix"]["shard"]
+    assert _script_value("site_shards") == f"({' '.join(str(shard) for shard in shards)})"
+    assert _script_value("expected") == "${#site_shards[@]}"
+
+
+def test_watchdog_leaves_out_a_shard_that_waits_on_today_s_pool(tmp_path: Path) -> None:
+    """Shard 4 waits on today's pool. The two site shards started, so it ends."""
+    answer = _shards(s5="in_progress", s6="completed")
+    assert '"Python unit shard 4/6", "status": "queued"' in answer
+    result, calls = _watch(tmp_path, [answer])
+    assert result.returncode == 0
+    assert _cancels(calls) == []
+    assert "Nothing left to watch." in result.stdout
+    assert len(calls) == 1
 
 
 def test_watchdog_ends_when_every_shard_has_a_runner(tmp_path: Path) -> None:
-    result, calls = _watch(tmp_path, [_shards(s4="in_progress", s5="in_progress", s6="completed")])
+    result, calls = _watch(tmp_path, [_shards(s5="in_progress", s6="completed")])
     assert result.returncode == 0
     assert _cancels(calls) == []
     assert len(calls) == 1
 
 
 def test_watchdog_stops_a_run_that_waits_too_long(tmp_path: Path) -> None:
-    result, calls = _watch(tmp_path, [_shards(s4="queued", s5="in_progress", s6="in_progress")])
+    result, calls = _watch(tmp_path, [_WAITING])
     assert result.returncode == 0
     assert _cancels(calls) == [f"run cancel 42 --repo {_REPO}"]
-    assert "1 unit shard(s) waited 30 minutes" in result.stdout
+    assert "2 unit shard(s) waited 30 minutes" in result.stdout
     assert "MEHO_CI_SECOND_SITE" in result.stdout
 
 
@@ -1434,7 +1747,7 @@ def test_watchdog_waits_for_a_shard_that_starts_late(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("status", ["pending", "requested", "waiting"])
 def test_watchdog_treats_other_statuses_as_waiting(tmp_path: Path, status: str) -> None:
-    result, calls = _watch(tmp_path, [_shards(s4=status, s5="in_progress", s6="completed")])
+    result, calls = _watch(tmp_path, [_shards(s5=status, s6="completed")])
     assert result.returncode == 0
     assert len(_cancels(calls)) == 1
 
@@ -1444,7 +1757,7 @@ def test_watchdog_reads_the_jobs_right_before_it_cancels(tmp_path: Path) -> None
     assert result.returncode == 0
     assert len(_cancels(calls)) == 1
     assert len(_shard_reads(calls)) == _POLLS + 2, "the polls, a read before and after the site"
-    assert len(_site_reads(calls)) == 2, "the run list of each workflow of the site"
+    assert len(_site_reads(calls)) == 1 + _SMOKE_PARTS, "the run lists of the site's workflows"
     _assert_read_right_before_each_cancel(calls)
 
 
@@ -1455,17 +1768,12 @@ def test_watchdog_leaves_shards_that_started_during_the_last_wait(tmp_path: Path
     assert "has a runner now" in result.stdout
 
 
-def test_watchdog_does_not_cancel_from_old_status_when_the_read_fails(tmp_path: Path) -> None:
-    result, calls = _watch(tmp_path, [_WAITING] * _POLLS + ["FAIL"])
-    assert result.returncode == 1
-    assert _cancels(calls) == []
-    assert "Could not stop this run, or could not read its jobs" in result.stdout
-
-
-def test_watchdog_does_not_cancel_from_old_status_on_an_odd_answer(tmp_path: Path) -> None:
-    result, calls = _watch(tmp_path, [_WAITING] * _POLLS + ["not json"])
-    assert result.returncode == 1
-    assert _cancels(calls) == []
+@pytest.mark.parametrize("answer", ["FAIL", "not json"])
+def test_watchdog_cancels_when_the_last_reads_fail(tmp_path: Path, answer: str) -> None:
+    """It cannot tell if shards still wait, so the run must not wait on the site."""
+    result, calls = _watch(tmp_path, [_WAITING] * _POLLS + [answer])
+    _assert_cancelled_undecided(result, calls)
+    assert len(_shard_reads(calls)) == _POLLS + 3, "three fresh reads before it gives up"
 
 
 def test_watchdog_failed_reads_during_the_wait_do_not_count(tmp_path: Path) -> None:
@@ -1481,53 +1789,94 @@ def test_watchdog_tries_the_last_read_again(tmp_path: Path) -> None:
     _assert_read_right_before_each_cancel(calls)
 
 
-def test_watchdog_never_cancels_when_it_cannot_read_the_jobs(tmp_path: Path) -> None:
-    result, calls = _watch(tmp_path, ["FAIL"])
+def test_watchdog_cancels_when_every_api_call_fails(tmp_path: Path) -> None:
+    runs = {"ci.yml": "FAIL", "second-site-smoke.yml": "FAIL"}
+    result, calls = _watch(tmp_path, ["FAIL"], runs=runs)
+    _assert_cancelled_undecided(result, calls)
+    assert _site_reads(calls) == [], "the site is read only after a read of this run"
+
+
+def test_watchdog_reports_when_the_cancel_after_failed_reads_fails(tmp_path: Path) -> None:
+    result, calls = _watch(tmp_path, ["FAIL"], cancel_exit=1)
     assert result.returncode == 1
-    assert _cancels(calls) == []
+    assert len(_cancels(calls)) == 3
+    assert calls[-3:] == _cancels(calls), "it ends right after the last cancel"
+    assert _HAND_CANCEL in result.stdout
 
 
 def test_watchdog_cancels_when_a_fresh_read_shows_a_waiting_shard(tmp_path: Path) -> None:
-    """Two shards still wait and the answer leaves out the third."""
-    result, calls = _watch(tmp_path, [_WAITING] * _POLLS + [_shards(s4="queued", s5="queued")])
+    """One shard still waits and the answer leaves out the other."""
+    result, calls = _watch(tmp_path, [_WAITING] * _POLLS + [_shards(s5="queued")])
     assert result.returncode == 0
     assert len(_cancels(calls)) == 1
     _assert_read_right_before_each_cancel(calls)
-    assert "2 unit shard(s) waited 30 minutes" in result.stdout
+    assert "1 unit shard(s) waited 30 minutes" in result.stdout
 
 
-def test_watchdog_never_cancels_on_shards_with_no_status(tmp_path: Path) -> None:
-    """An incomplete answer: three shards, none with a status."""
-    result, calls = _watch(tmp_path, [_no_status("s4", "s5", "s6")])
-    assert result.returncode == 1
-    assert _cancels(calls) == []
-    assert len(calls) == _POLLS + 3, "the polls go on, then three fresh reads"
-    assert "Could not stop this run, or could not read its jobs in full" in result.stdout
+def test_watchdog_cancels_on_shards_with_no_status(tmp_path: Path) -> None:
+    """An incomplete answer: two shards, none with a status."""
+    result, calls = _watch(tmp_path, [_no_status("s5", "s6")])
+    _assert_cancelled_undecided(result, calls)
+    assert len(calls) == _POLLS + 3 + 1, "the polls go on, then three fresh reads, then the cancel"
 
 
 def test_watchdog_does_not_end_early_on_shards_with_no_status(tmp_path: Path) -> None:
-    result, calls = _watch(tmp_path, [_no_status("s6", s4="in_progress", s5="in_progress")])
-    assert result.returncode == 1
-    assert _cancels(calls) == []
+    result, calls = _watch(tmp_path, [_no_status("s6", s5="in_progress")])
+    _assert_cancelled_undecided(result, calls)
     assert "Nothing left to watch" not in result.stdout
 
 
-def test_watchdog_never_cancels_when_no_listed_shard_waits(tmp_path: Path) -> None:
-    result, calls = _watch(tmp_path, [_shards(s4="in_progress", s5="completed")])
-    assert result.returncode == 1
-    assert _cancels(calls) == []
+def test_watchdog_cancels_when_no_listed_shard_waits_and_one_is_missing(tmp_path: Path) -> None:
+    result, calls = _watch(tmp_path, [_shards(s5="completed")])
+    _assert_cancelled_undecided(result, calls)
 
 
 def test_watchdog_reports_when_it_cannot_stop_the_run(tmp_path: Path) -> None:
     result, calls = _watch(tmp_path, [_WAITING], cancel_exit=1)
     assert result.returncode == 1
-    assert len(_cancels(calls)) == 3
+    assert len(_cancels(calls)) == 3, "no more tries after three failed ones"
     _assert_read_right_before_each_cancel(calls)
-    assert "Could not stop this run" in result.stdout
+    assert _HAND_CANCEL in result.stdout
+    assert _UNDECIDED not in result.stdout
+
+
+def test_watchdog_tries_the_cancel_at_most_three_times_in_all(tmp_path: Path) -> None:
+    # One cancel fails after a read, then the reads fail: the last-resort
+    # cancel uses only the tries that are left.
+    result, calls = _watch(tmp_path, [_WAITING] * (_POLLS + 2) + ["FAIL"], cancel_exit=1)
+    assert result.returncode == 1
+    assert len(_cancels(calls)) == 3, calls
+    assert _HAND_CANCEL in result.stdout
+
+
+def test_watchdog_reads_again_when_a_read_fails_after_the_stop_reason(tmp_path: Path) -> None:
+    # The failed reads before the stop reason do not count for the read after it.
+    result, calls = _watch(
+        tmp_path, [_WAITING] * _POLLS + ["FAIL", "FAIL", _WAITING, "FAIL", _STARTED]
+    )
+    assert result.returncode == 0, result.stdout
+    assert _cancels(calls) == []
+    assert "Nothing to stop." in result.stdout
+
+
+def test_watchdog_a_failed_cancel_does_not_count_as_a_failed_read(tmp_path: Path) -> None:
+    answers = [_WAITING] * (_POLLS + 1) + ["FAIL", _WAITING, "FAIL", _STARTED]
+    result, calls = _watch(tmp_path, answers, cancel_exit=1)
+    assert result.returncode == 0, result.stdout
+    assert len(_cancels(calls)) == 1, calls
+    assert "Nothing to stop." in result.stdout
+
+
+def test_watchdog_failed_cancels_do_not_use_up_the_read_tries(tmp_path: Path) -> None:
+    answers = [_WAITING] * (_POLLS + 3) + ["FAIL", "FAIL", _STARTED]
+    result, calls = _watch(tmp_path, answers, cancel_exit=1)
+    assert result.returncode == 0, result.stdout
+    assert len(_cancels(calls)) == 2, calls
+    assert "Nothing to stop." in result.stdout
 
 
 def test_watchdog_reads_only_this_attempt(tmp_path: Path) -> None:
-    _, calls = _watch(tmp_path, [_shards(s4="completed", s5="completed", s6="completed")])
+    _, calls = _watch(tmp_path, [_shards(s5="completed", s6="completed")])
     assert calls[0] == f"api repos/{_REPO}/actions/runs/42/attempts/1/jobs?per_page=100"
 
 
@@ -1535,6 +1884,9 @@ def test_watchdog_reads_only_this_attempt(tmp_path: Path) -> None:
 
 # The site is busy for this many polls after the limit, then the run stops.
 _BUSY_POLLS = 35
+# The smoke runs of 30 days are read in parts of 5 days.
+_SMOKE_PARTS = 6
+_ONE_STARTED = _shards(s5="in_progress", s6="queued")
 _CI_RUNS = {"ci.yml": _site_runs((7, "in_progress", 1))}
 
 
@@ -1555,7 +1907,7 @@ def test_watchdog_stops_the_run_when_the_site_started_no_job(tmp_path: Path) -> 
     assert len(_cancels(calls)) == 1
     _assert_read_right_before_each_cancel(calls)
     assert "the site started no job in that time, so it looks down" in result.stdout
-    assert "3 unit shard(s) waited 30 minutes" in result.stdout
+    assert "2 unit shard(s) waited 30 minutes" in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -1584,6 +1936,57 @@ def test_watchdog_stops_a_busy_wait_at_the_time_limit_of_the_shard(tmp_path: Pat
     _assert_read_right_before_each_cancel(calls)
     assert len(_shard_reads(calls)) == _POLLS + _BUSY_POLLS + 2
     assert "waited 65 minutes for a runner of the second site. The site is busy" in result.stdout
+
+
+def test_watchdog_keeps_waiting_when_the_last_read_shows_a_started_shard(
+    tmp_path: Path,
+) -> None:
+    """The site started no job lately, but one shard of this run started: it is up."""
+    answers = [_WAITING] * _POLLS + [_ONE_STARTED, _ONE_STARTED, _STARTED]
+    result, calls = _watch(tmp_path, answers)
+    assert result.returncode == 0
+    assert _cancels(calls) == []
+    assert "1 unit shard(s) of this run started on the second site" in result.stdout
+    assert "has a runner now" in result.stdout
+
+
+def test_watchdog_stops_the_run_with_a_started_shard_at_the_time_limit_of_the_shard(
+    tmp_path: Path,
+) -> None:
+    result, calls = _watch(tmp_path, [_WAITING] * _POLLS + [_ONE_STARTED])
+    assert result.returncode == 0
+    assert len(_cancels(calls)) == 1
+    _assert_read_right_before_each_cancel(calls)
+    assert "1 unit shard(s) waited 65 minutes" in result.stdout
+    assert "looks down" not in result.stdout
+
+
+def test_watchdog_asks_for_the_cancel_at_most_three_times_across_a_busy_wait(
+    tmp_path: Path,
+) -> None:
+    answers = [_WAITING] * (_POLLS + 2) + [_ONE_STARTED]
+    result, calls = _watch(tmp_path, answers, cancel_exit=1)
+    assert result.returncode == 1
+    assert len(_cancels(calls)) == 3, calls
+    assert _HAND_CANCEL in result.stdout
+
+
+def test_watchdog_asks_for_the_cancel_at_most_three_times_from_the_start(
+    tmp_path: Path,
+) -> None:
+    answers = [_WAITING] * (_POLLS + 3) + [_ONE_STARTED]
+    result, calls = _watch(tmp_path, answers, cancel_exit=1)
+    assert result.returncode == 1
+    assert len(_cancels(calls)) == 3, calls
+    assert _HAND_CANCEL in result.stdout
+
+
+def test_watchdog_cancels_when_reads_fail_during_a_busy_wait(tmp_path: Path) -> None:
+    answers = [_WAITING] * (_POLLS + 1) + ["FAIL"]
+    result, calls = _watch(tmp_path, answers, runs=_CI_RUNS, jobs={7: _site_jobs(5)})
+    assert "It is busy, not down" in result.stdout
+    _assert_cancelled_undecided(result, calls)
+    assert len(_shard_reads(calls)) == _POLLS + 1 + 3, "three failed reads in a row"
 
 
 def test_watchdog_reads_the_site_again_only_when_its_last_job_is_old(tmp_path: Path) -> None:
@@ -1639,16 +2042,59 @@ def _created_hours_ago(call: str) -> float:
     return (dt.datetime.now(dt.UTC) - moment).total_seconds() / 3600
 
 
+def _created_part(call: str) -> tuple[dt.datetime, dt.datetime | None]:
+    """The start and end of the ``created`` filter of a run list; no end for ``>=``."""
+    match = re.search(r"&created=(\S+)", call)
+    assert match is not None, call
+    value = match.group(1)
+
+    def moment(text: str) -> dt.datetime:
+        return dt.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.UTC)
+
+    if value.startswith("%3E%3D"):
+        return moment(value.removeprefix("%3E%3D")), None
+    start, end = value.split("..")
+    return moment(start), moment(end)
+
+
 def test_watchdog_asks_only_for_runs_that_can_hold_a_recent_site_job(tmp_path: Path) -> None:
     """ci.yml: the last 3 hours. Smoke check: 30 days, as a re-run can come that late."""
     _, calls = _watch(tmp_path, [_WAITING])
-    lists = _site_reads(calls)[:2]
+    lists = _site_reads(calls)
     assert [call.split("?")[0] for call in lists] == [
-        f"api --paginate repos/{_REPO}/actions/workflows/ci.yml/runs",
-        f"api --paginate repos/{_REPO}/actions/workflows/second-site-smoke.yml/runs",
-    ]
+        f"api --paginate repos/{_REPO}/actions/workflows/ci.yml/runs"
+    ] + [f"api --paginate repos/{_REPO}/actions/workflows/second-site-smoke.yml/runs"] * (
+        _SMOKE_PARTS
+    )
     assert 2.9 < _created_hours_ago(lists[0]) < 3.1
-    assert 30 * 24 - 0.1 < _created_hours_ago(lists[1]) < 30 * 24 + 0.1
+    oldest_start, _ = _created_part(lists[-1])
+    oldest_hours = (dt.datetime.now(dt.UTC) - oldest_start).total_seconds() / 3600
+    assert 30 * 24 - 0.1 < oldest_hours < 30 * 24 + 0.1
+
+
+def test_watchdog_reads_the_smoke_runs_in_parts_with_no_gap(tmp_path: Path) -> None:
+    """GitHub gives at most 1,000 runs for a search with ``created``, also page by page."""
+    _, calls = _watch(tmp_path, [_WAITING])
+    parts = [_created_part(call) for call in _site_reads(calls) if "second-site-smoke" in call]
+    assert len(parts) == _SMOKE_PARTS
+    assert parts[0][1] is None, "the newest part has no end"
+    for (newer_start, _), (older_start, older_end) in itertools.pairwise(parts):
+        assert older_end == newer_start - dt.timedelta(seconds=1), "no gap and no overlap"
+        # Twice an hour: at most 240 scheduled runs in a part, far below 1,000.
+        assert newer_start - older_start <= dt.timedelta(days=5)
+
+
+def test_watchdog_finds_a_site_job_in_the_oldest_part_of_the_smoke_runs(tmp_path: Path) -> None:
+    """A smoke run from 4 weeks ago, behind more than 1,000 newer runs, re-run lately."""
+    empty = json.dumps({"workflow_runs": []})
+    parts = [empty] * (_SMOKE_PARTS - 1) + [_site_runs((9, "completed", 2))]
+    answers = [_WAITING] * (_POLLS + 1) + [_STARTED]
+    result, calls = _watch(
+        tmp_path, answers, run_parts={"second-site-smoke.yml": parts}, jobs={9: _site_jobs(5)}
+    )
+    assert any("/runs/9/jobs" in call for call in calls)
+    assert _cancels(calls) == []
+    assert "It is busy, not down" in result.stdout
 
 
 def test_watchdog_counts_a_re_run_of_an_old_smoke_run(tmp_path: Path) -> None:

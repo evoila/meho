@@ -99,6 +99,7 @@ from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.jwt import verify_jwt_allow_unchosen
 from meho_backplane.auth.operator import Operator, TenantMembership, TenantRole, group_grant
 from meho_backplane.auth.rbac import require_role
+from meho_backplane.auth.store_errors import log_without_store_text
 from meho_backplane.auth.tenant_admins import admin_count
 from meho_backplane.checks.watchdog import sensor_runner_liveness
 from meho_backplane.connector_packages import ConnectorPackage, installed_connector_packages
@@ -350,7 +351,7 @@ class ReadinessStatus(BaseModel):
 
 
 class ApprovalsStatus(BaseModel):
-    """The approval settings in force (#4830).
+    """The approval settings in force.
 
     ``custody`` is the state of the approval key: ``configured``,
     ``missing`` or ``malformed``. ``effective_posture`` says whether a
@@ -360,24 +361,23 @@ class ApprovalsStatus(BaseModel):
     someone else's instruction is allowed. The three values come from
     :func:`meho_backplane.features.build_features_block`; they are state
     words only, never a key value. ``sign_in`` is the state of the
-    approval client's own login flow in Keycloak (#6280,
-    :mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``
-    is the value of ``APPROVAL_SIGN_IN_LEVEL`` (#6281): ``off``,
+    approval client's own login flow in Keycloak
+    (:mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``
+    is the value of ``APPROVAL_SIGN_IN_LEVEL``: ``off``,
     ``observe``, ``auto`` or ``required``. ``sign_in_level_in_force`` is
     what MEHO does now with an approval sign-in that lacks the approval
     level: ``off``, ``observe`` or ``required`` (``auto`` is ``observe``
     only while ``sign_in`` shows for sure that the realm does not give the
     level, and ``required`` when it is ``ok`` or its read failed).
     ``web_sign_in`` and ``web_sign_in_level_in_force`` are the same for the
-    console's approval client (#6282): ``auto`` reads each client's
+    console's approval client: ``auto`` reads each client's
     binding, so the two can differ. ``sign_in_level_warning`` is a short
     sentence whenever the level is not required in practice for either
     client or a read failed, else ``None``.
-    ``rights_change_admins`` is how many admins of the caller's tenant could
-    approve a change of rights (#6641,
-    :mod:`meho_backplane.auth.tenant_admins`), or ``None`` when MEHO cannot
-    count them. With one admin, some changes of rights in MEHO's own login
-    realm cannot be approved.
+    ``rights_change_admins`` is the number of tenant admins and platform
+    admins of the caller's tenant together
+    (:mod:`meho_backplane.auth.tenant_admins`), or ``None`` when MEHO cannot
+    count them.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -758,13 +758,14 @@ async def _probe_vault_federation(
     # The vault.kv.read handler reads the operator JWT from the
     # request-scoped Operator (G0.8-T3 #629), not a target row; the
     # connector is resolved by connector_id, so target is None.
-    result = await dispatch(
-        operator=operator,
-        connector_id="vault-1.x",
-        op_id="vault.kv.read",
-        target=None,
-        params={"path": _FEDERATION_PROOF_PATH},
-    )
+    with log_without_store_text():
+        result = await dispatch(
+            operator=operator,
+            connector_id="vault-1.x",
+            op_id="vault.kv.read",
+            target=None,
+            params={"path": _FEDERATION_PROOF_PATH},
+        )
 
     if result.status == "ok":
         # The handler returns ``{"data": <secret>, "version": <int|None>}``;

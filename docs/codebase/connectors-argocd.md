@@ -228,6 +228,39 @@ the response envelope / audit row / broadcast feed. Non-credential fields
 rabbitmq / kubernetes per-connector redactors (see
 [`redaction.md`](redaction.md)).
 
+### What the trace keeps of an answer
+
+When the flight recorder is on, it keeps each answer from argocd-server in
+the trace. `ArgoCdConnector.trace_response_body` hands the trace the answer
+with the free-form values of every Application source masked
+([`trace_mask.py`](../../backend/src/meho_backplane/connectors/argocd/trace_mask.py)):
+
+- `helm`: `values`, `valuesObject` and each `parameters[].value`;
+- `plugin`: each `env[].value`, and each `parameters[]` `string` / `array` /
+  `map`;
+- `kustomize`: each `patches[].patch`;
+- `jsonnet`: each `extVars[].value` and `tlas[].value`.
+
+Why a mask and not the `no-trace-body` tag: the hook sees the answer of
+every call through the shared JSON reader, so one rule covers the curated
+reads, the reads inside the write operations and ingested operations. The
+mask hides these fields wherever they appear in the answer: in
+`spec.source`, `spec.sources`, the sources in `status` and `operation`, an
+ApplicationSet template, and in any other object of the answer that has a
+`helm`, `plugin`, `kustomize` or `jsonnet` block. A string that holds JSON,
+such as the `liveState` and `targetState` of `argocd.app.diff`, is masked
+the same way; such a string that does not parse is left out. Text under
+the resource state keys (`liveState`, `targetState`, `normalizedLiveState`,
+`predictedLiveState`) that does not parse is left out, whatever it starts
+with; an empty text stays. Names, the chart, the repo, the paths, the sync
+state and the health stay, so the trace is still useful. The caller's
+answer is parsed on its own and does not change. An answer the mask cannot
+walk is left out of the trace. An answer that the recorder keeps for
+operators only (its content type is not JSON, its text does not parse, or
+it is larger than the body limit of the trace) is not masked, so the trace
+holds none of its body and stays for operators only. Text that is not
+ASCII keeps its length in the trace.
+
 ### Approval-gated write ops (G3.12-T4)
 
 Seven mutating ops layer onto the same registrar walk (`register_operations`
@@ -321,6 +354,19 @@ them. The approval card of `argocd.app.set` and `argocd.appproject.update`
 shows the spec before and after. The card of `argocd.app.sync` shows its
 params (the generic params echo), so a person reads the revision.
 
+**A sync or a rollback that deletes (switch `CUSTOM_POLICY` on).** A
+call of `argocd.app.sync` or `argocd.app.rollback` with `prune` `true`
+deletes the resources that the revision no longer holds. With the switch
+on, such a call has a delete sign: it waits for a person, and no standing
+grant and no run approval covers it. `op_classes.py` registers the checks
+`sync_prunes` and `rollback_prunes` with `declare_delete_check`. They use
+the same test as the handler: `prune` is sent as `bool(value)`. The
+approval card says why the call waits, for example "This sync deletes the
+resources that are no longer in Git." A call with `prune` `false` or
+without `prune` keeps its rules. With the switch off, MEHO does not ask
+the checks. See
+[policy-classification.md](policy-classification.md).
+
 Writes go through the connector's `_write_json` helper (POST/PUT/DELETE,
 **not** retried — a side-effecting verb must not silently re-fire on a 5xx),
 which the base `HttpConnector._request_json` deliberately refuses for
@@ -403,6 +449,10 @@ the op through the backplane with `connector_id="argocd-api-3.x"`.
   operationState poll to a terminal phase, the `app.set`/`delete`/`appproject.update`
   `proposed_effect` snapshots, and that the bearer token rides every
   request but never appears in a result.
+- `tests/test_connectors_argocd_trace_mask.py` — the trace mask: the hook
+  alone for each source kind and for a managed-resource state, and
+  `app.get` / `app.list` / `app.diff` dispatched with the recorder on, where
+  the stored trace and the agent copy hold no Helm value or parameter value.
 - `tests/test_connectors_argocd_redaction.py` — unit tests for
   `redact_argocd_credentials`: the repository credential fields are blanked
   at every depth, with no event loop and no HTTP.

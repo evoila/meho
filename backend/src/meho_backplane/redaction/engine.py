@@ -33,8 +33,13 @@ whole; every row keeps its place and loses only its part of the match
 policy order: each of the two private key rules runs as one scan over
 the text values of each field in every entry, joined in order, so a key
 printed one entry per line is found whole, and every other rule checks
-each field by itself (see :func:`_apply_to_objects`). Anything that is
-not a str / Mapping /
+each field by itself (see :func:`_apply_to_objects`). A sequence of
+lists of one length (the ``[time, line]`` pairs of ``loki.query``) is
+walked the same way, with the positions as fields. When the operation
+says where the time of an entry is (:mod:`.entry_time`), the key rules
+join the entries oldest first, so a log read that returns the newest
+entry first is scanned in time order; every entry stays at its place in
+the answer. Anything that is not a str / Mapping /
 Sequence (numbers, booleans, None, bytes) is passed through verbatim
 -- regex redaction on numerics is nonsensical and bytes are not
 expected at the JSONFlux boundary.
@@ -74,6 +79,7 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from meho_backplane.redaction.entry_time import entry_time_key, time_order
 from meho_backplane.redaction.patterns import get_pattern, secret_spans
 from meho_backplane.redaction.policy import RedactionPolicy, RedactionRule
 
@@ -197,7 +203,8 @@ def redact(
     # without the substitutions, but with the same JSON shape
     # (``OrderedDict`` flattens to ``dict``, ``tuple`` flattens to
     # ``list``) that the JSONFlux reducer relies on.
-    current = _walk_and_apply(payload, applicable_rules, manifests, path="")
+    time_key = entry_time_key(op)
+    current = _walk_and_apply(payload, applicable_rules, manifests, path="", time_key=time_key)
     if policy.mode == "shadow":
         current = _walk_and_apply(payload, (), [], path="")
 
@@ -218,6 +225,7 @@ def _walk_and_apply(
     manifests: list[list[RedactionManifestEntry]],
     *,
     path: str,
+    time_key: object = None,
 ) -> object:
     """Recurse through *node* once, applying every rule of *rules* at each string leaf.
 
@@ -237,7 +245,8 @@ def _walk_and_apply(
     payloads only at the connector boundary, not here -- the engine
     is duck-typed against ``Mapping`` and ``Sequence``.
     With no rules the walk only makes this JSON-shaped copy (shadow
-    mode, see :func:`redact`).
+    mode, see :func:`redact`). *time_key* is where the operation keeps
+    the time of a log entry (:mod:`.entry_time`), or ``None``.
     """
     if isinstance(node, str):
         leaf = node
@@ -251,6 +260,7 @@ def _walk_and_apply(
                 rules,
                 manifests,
                 path=_join_path(path, str(key)),
+                time_key=time_key,
             )
             for key, value in node.items()
         }
@@ -261,13 +271,18 @@ def _walk_and_apply(
                 rows = _apply_to_rows(rows, rule, manifest, path=path)
             return rows
         if rules and len(node) > 1 and all(isinstance(item, Mapping) for item in node):
-            return _apply_to_objects(node, rules, manifests, path=path)
+            return _apply_to_objects(node, rules, manifests, path=path, time_key=time_key)
+        if rules and len(node) > 1 and _same_length_lists(node):
+            columns: list[dict[object, object]] = [dict(enumerate(item)) for item in node]
+            objects = _apply_to_objects(columns, rules, manifests, path=path, time_key=time_key)
+            return [list(item.values()) for item in objects]
         return [
             _walk_and_apply(
                 item,
                 rules,
                 manifests,
                 path=_join_path(path, str(index)),
+                time_key=time_key,
             )
             for index, item in enumerate(node)
         ]
@@ -275,6 +290,16 @@ def _walk_and_apply(
     # Regex redaction on these is nonsensical; the C1-b middleware is
     # the boundary that asserts what shapes the engine ever sees.
     return node
+
+
+def _same_length_lists(node: Sequence[object]) -> bool:
+    """Return whether every item of *node* is a list, all of one non-zero length."""
+    text = (str, bytes, bytearray)
+    widths = {
+        len(item) if isinstance(item, Sequence) and not isinstance(item, text) else 0
+        for item in node
+    }
+    return len(widths) == 1 and 0 not in widths
 
 
 def _apply_to_str(
@@ -347,7 +372,8 @@ def _apply_to_objects(
     manifests: list[list[RedactionManifestEntry]],
     *,
     path: str,
-) -> list[object]:
+    time_key: object = None,
+) -> list[dict[object, object]]:
     """Walk a list of objects; run each key block rule over each field of all entries.
 
     A log read often returns one object per entry, with the text of the
@@ -360,7 +386,8 @@ def _apply_to_objects(
     as in a lone object. Each of the two key block rules
     (:data:`_KEY_BLOCK_PATTERNS`) runs as one scan per field over the
     text values of that field in every object, joined with newlines in
-    list order (:func:`_scan_key_block`). A value that is not a text
+    time order when *time_key* names the time of each entry, else in list
+    order (:func:`_scan_key_block`). A value that is not a text
     (missing, ``None``, a number) adds nothing to the join and stays as
     it is; a nested value is walked with the rule. Only these two rules
     see the joined values: a key block is marked by its own ``BEGIN`` and
@@ -371,9 +398,10 @@ def _apply_to_objects(
     their fields.
     """
     out = [dict(item) for item in items]
+    order = None if time_key is None else time_order(out, time_key)
     for start, stop in _rule_runs(rules):
         key_block = rules[start].pattern in _KEY_BLOCK_PATTERNS
-        joined = _scan_key_block(out, rules[start], path=path) if key_block else {}
+        joined = _scan_key_block(out, rules[start], path=path, order=order) if key_block else {}
         for index, item in enumerate(out):
             item_path = _join_path(path, str(index))
             for key, value in list(item.items()):
@@ -387,8 +415,9 @@ def _apply_to_objects(
                         rules[start:stop],
                         manifests[start:stop],
                         path=_join_path(item_path, str(key)),
+                        time_key=time_key,
                     )
-    return list(out)
+    return out
 
 
 def _rule_runs(rules: tuple[RedactionRule, ...]) -> list[tuple[int, int]]:
@@ -415,15 +444,18 @@ def _scan_key_block(
     rule: RedactionRule,
     *,
     path: str,
+    order: list[int] | None,
 ) -> dict[tuple[int, object], tuple[str, RedactionManifestEntry]]:
     """Run one key block rule over the joined text values of each field.
 
-    Returns, for each ``(object index, key)`` that a key block touches,
-    the new text and the manifest entry.
+    The values are joined in *order* (object indexes, oldest entry first),
+    or in list order when *order* is ``None``. Returns, for each
+    ``(object index, key)`` that a key block touches, the new text and the
+    manifest entry.
     """
     fields: dict[object, list[tuple[int, str]]] = {}
-    for index, item in enumerate(items):
-        for key, value in item.items():
+    for index in range(len(items)) if order is None else order:
+        for key, value in items[index].items():
             if isinstance(value, str):
                 fields.setdefault(key, []).append((index, value))
     touched: dict[tuple[int, object], tuple[str, RedactionManifestEntry]] = {}
@@ -518,8 +550,10 @@ def _replacement_for(rule: RedactionRule, matched: str) -> str:
         # Length-preserving asterisk run + last-N suffix. When the
         # match is shorter than the suffix we want to preserve, fall
         # back to a pure asterisk run -- exposing the whole value as
-        # "suffix" defeats the masking.
-        if len(matched) <= _MASK_SUFFIX_LEN:
+        # "suffix" defeats the masking. A key block keeps no suffix: a
+        # key printed one entry per line would show 4 characters of
+        # every body line.
+        if len(matched) <= _MASK_SUFFIX_LEN or rule.pattern in _KEY_BLOCK_PATTERNS:
             return "*" * len(matched)
         return "*" * (len(matched) - _MASK_SUFFIX_LEN) + matched[-_MASK_SUFFIX_LEN:]
     if rule.action == "hash":

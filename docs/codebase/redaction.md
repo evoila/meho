@@ -71,6 +71,27 @@ once, however many rules the policy has. The engine returns:
   of each entry (time, unit) stay. No other rule sees the joined
   values. The manifest keeps its paths (`rows.3.message`) and its walk
   order.
+  A list of two or more lists of one length is walked the same way,
+  with the positions as fields. So the `[time, line]` pairs of
+  `loki.query` and `loki.query_range` (`data.result[].values`) give
+  one text per position, and the line column is scanned as one text.
+  Each stream of a Loki answer has its own `values` list, so a key in
+  one stream hides no line of another stream.
+  A log read can return the newest entry first (Loki's default
+  `direction=backward`). So an operation can say where the time of
+  each entry is, with `declare_entry_time(key, op_ids)` in
+  `redaction/entry_time.py`: a field name for objects, a position for
+  lists. The Loki connector declares position 0 for `loki.query`,
+  `loki.query_range` and `loki.get`. For such an operation the two
+  private key rules join the entries oldest first: a list that goes
+  from newest to oldest is read backwards, and a list in no time order
+  is read sorted by time. Each entry is written back at its place in
+  the answer, and the manifest keeps the answer's paths. When an entry
+  has no time that is a number or a text of digits, the list order is
+  used. The engine reads the declaration by the call's op id, so the
+  answer, the audit replay and the trace of the call (the flight
+  recorder passes the op id to `scrub_content`) all read the entries
+  in the same order.
 - `manifest` — a tuple of `RedactionManifestEntry` records, one per
   rule firing per leaf, carrying `rule`, `pattern`, `action`,
   `count`, `span`, `reason`, and `path`. The entries of the first
@@ -499,7 +520,7 @@ capture.
 | Action | Replacement |
 | --- | --- |
 | `redact` | `[REDACTED:<pattern>]` (fixed marker; default) |
-| `mask` | `*…*<last-4-chars>` (length-preserving; shape-correlatable) |
+| `mask` | `*…*<last-4-chars>` (length-preserving; shape-correlatable). For the two private key rules (`pem_private_key`, `pem_private_key_tail`) every character of the match becomes `*`, so a key printed one entry per line shows no character of any line |
 | `hash` | `hmac-sha256:<first-12-hex-of-keyed-fingerprint(match)>` (stable inside one install; replay-correlatable) |
 
 Choose `redact` for raw secrets, `mask` when downstream consumers

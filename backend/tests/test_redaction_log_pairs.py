@@ -1,0 +1,256 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""A log read of ``[time, line]`` pairs, oldest or newest first: a private key is hidden.
+
+``loki.query`` and ``loki.query_range`` answer ``data.result[].values`` as
+``[time, line]`` pairs, newest first by default. The engine joins a list of
+lists of one length by position, like a list of objects, and the two key
+rules read the lines oldest first, because Loki says the time is at
+position 0. Each entry stays at its place in the answer. With the ``mask``
+action a key block keeps no character. Every key text here is made up.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Any, Final
+
+import pytest
+
+import meho_backplane.connectors.loki  # noqa: F401  (declares where the entry time is)
+from meho_backplane.redaction import (
+    RedactionPolicy,
+    apply_connector_boundary_redaction,
+    get_default_policy,
+    redact,
+)
+from meho_backplane.redaction.entry_time import entry_time_key, time_order
+from meho_backplane.redaction.flight_recorder._content import scrub_content
+from meho_backplane.redaction.flight_recorder.span import redact_span
+from tests._time_limits import check_time_limit, wallclock_limit
+
+_TAIL: Final = "[REDACTED:pem_private_key_tail]"
+_BLOCK: Final = "[REDACTED:pem_private_key]"
+_BODY: Final = ("madeupbodyone", "madeupbodytwo")
+
+
+def _key_line(kind: str) -> str:
+    return f"-----{kind} RSA " + "PRIVATE " + "KEY-----"
+
+
+def _key_lines() -> list[str]:
+    return ["plain0", _key_line("BEGIN"), *_BODY, _key_line("END"), "plain1"]
+
+
+def _pairs(lines: list[str], *, newest_first: bool, start: int = 0) -> list[list[str]]:
+    """Loki ``values``: one ``[nanoseconds, line]`` pair per line, oldest line first in *lines*."""
+    pairs = [
+        [str(1_700_000_000_000_000_000 + (start + i) * 1000), line] for i, line in enumerate(lines)
+    ]
+    return pairs[::-1] if newest_first else pairs
+
+
+def _answer(*streams: list[list[str]]) -> dict[str, Any]:
+    return {
+        "status": "success",
+        "data": {
+            "resultType": "streams",
+            "result": [{"stream": {"app": f"app{i}"}, "values": v} for i, v in enumerate(streams)],
+        },
+    }
+
+
+def _redacted_answer(answer: dict[str, Any], op: str = "loki.query_range") -> dict[str, Any]:
+    result: dict[str, Any] = apply_connector_boundary_redaction(
+        answer, connector_id="loki", tenant=None, op=op
+    ).redacted
+    return result
+
+
+def _lines(answer: dict[str, Any], stream: int = 0) -> list[str]:
+    return [pair[1] for pair in answer["data"]["result"][stream]["values"]]
+
+
+def _times(answer: dict[str, Any], stream: int = 0) -> list[str]:
+    return [pair[0] for pair in answer["data"]["result"][stream]["values"]]
+
+
+_EXPECTED_OLDEST_FIRST: Final = ["plain0", _BLOCK, _BLOCK, _BLOCK, _BLOCK, "plain1"]
+
+
+def test_loki_declares_the_time_at_position_zero() -> None:
+    for op in ("loki.query", "loki.query_range", "loki.get"):
+        assert entry_time_key(op) == 0
+    assert entry_time_key("loki.labels") is None
+    assert entry_time_key(None) is None
+
+
+@pytest.mark.parametrize("op", ["loki.query", "loki.query_range", "loki.get"])
+def test_oldest_first_answer_hides_every_body_line(op: str) -> None:
+    answer = _answer(_pairs(_key_lines(), newest_first=False))
+    redacted = _redacted_answer(answer, op)
+    assert _lines(redacted) == _EXPECTED_OLDEST_FIRST
+    assert _times(redacted) == _times(answer)
+
+
+@pytest.mark.parametrize("op", ["loki.query", "loki.query_range", "loki.get"])
+def test_newest_first_answer_hides_every_body_line_and_keeps_the_order(op: str) -> None:
+    answer = _answer(_pairs(_key_lines(), newest_first=True))
+    redacted = _redacted_answer(answer, op)
+    assert _lines(redacted) == _EXPECTED_OLDEST_FIRST[::-1]
+    assert _times(redacted) == _times(answer)
+    for body in _BODY:
+        assert body not in json.dumps(redacted)
+
+
+def test_newest_first_answer_that_starts_inside_a_key_hides_the_body_lines() -> None:
+    lines = ["madeupbodyone", "madeupbodytwo", _key_line("END"), "after"]
+    redacted = _redacted_answer(_answer(_pairs(lines, newest_first=True)))
+    assert _lines(redacted) == ["after", _TAIL, _TAIL, _TAIL]
+
+
+def test_two_streams_a_key_in_one_does_not_hide_lines_of_the_other() -> None:
+    first = _pairs(_key_lines(), newest_first=True)
+    other_lines = ["other0", "other1", "other2", "other3", "other4", "other5"]
+    second = _pairs(other_lines, newest_first=True)
+    redacted = _redacted_answer(_answer(first, second))
+    assert _lines(redacted, 0) == _EXPECTED_OLDEST_FIRST[::-1]
+    assert _lines(redacted, 1) == other_lines[::-1]
+
+
+def test_answer_in_no_time_order_is_read_sorted_by_time() -> None:
+    pairs = _pairs(_key_lines(), newest_first=False)
+    shuffled = [pairs[i] for i in (3, 0, 5, 1, 4, 2)]
+    redacted = _redacted_answer(_answer(shuffled))
+    assert _lines(redacted) == [_EXPECTED_OLDEST_FIRST[i] for i in (3, 0, 5, 1, 4, 2)]
+
+
+def test_list_of_pairs_without_a_declared_time_is_joined_in_list_order() -> None:
+    pairs = _pairs(_key_lines(), newest_first=False)
+    redacted = redact({"values": pairs}, get_default_policy()).redacted
+    assert [pair[1] for pair in redacted["values"]] == _EXPECTED_OLDEST_FIRST  # type: ignore[index]
+
+
+def test_report_only_mode_names_the_same_rows_as_enforce_mode() -> None:
+    answer = _answer(_pairs(_key_lines(), newest_first=True))
+    policy = get_default_policy()
+    shadow = policy.model_copy(update={"mode": "shadow"})
+    enforce_rows = [(e.rule, e.path) for e in redact(answer, policy, op="loki.query").manifest]
+    shadow_result = redact(answer, shadow, op="loki.query")
+    assert shadow_result.redacted == answer
+    assert [(e.rule, e.path) for e in shadow_result.manifest] == enforce_rows
+    assert "data.result.0.values.1.1" in [path for _, path in enforce_rows]
+
+
+def test_trace_of_a_newest_first_answer_hides_every_body_line() -> None:
+    answer = _answer(_pairs(_key_lines(), newest_first=True))
+    scrubbed, fired = scrub_content(answer, op="loki.query_range")
+    assert fired
+    assert _lines(scrubbed) == _EXPECTED_OLDEST_FIRST[::-1]
+    span = redact_span(
+        op_id="loki.query_range",
+        connector_id="loki",
+        method="GET",
+        response_body=json.dumps(answer),
+        response_content_type="application/json",
+        delete_shaped_patterns=(),
+    )
+    for body in _BODY:
+        assert body not in json.dumps(span.response_body)
+
+
+def test_time_order_reverses_a_newest_first_list_and_keeps_ties_in_place() -> None:
+    items = [{"t": "3"}, {"t": "2"}, {"t": "2"}, {"t": "1"}]
+    assert time_order(items, "t") == [3, 2, 1, 0]
+    assert time_order([{"t": 1}, {"t": 1.5}, {"t": 2}], "t") is None
+    assert time_order([{"t": "2"}, {"t": "x"}], "t") is None
+    assert time_order([{"t": True}, {"t": False}], "t") is None
+    assert time_order([{"t": 2}, {"t": 1}, {"t": 3}], "t") == [1, 0, 2]
+
+
+def _mask_policy() -> RedactionPolicy:
+    return RedactionPolicy.model_validate(
+        {
+            "id": "tenant-mask",
+            "version": 1,
+            "rules": [
+                {
+                    "name": "tail",
+                    "pattern": "pem_private_key_tail",
+                    "action": "mask",
+                    "reason": "x",
+                },
+                {"name": "block", "pattern": "pem_private_key", "action": "mask", "reason": "x"},
+            ],
+        }
+    )
+
+
+def _four_entry_key() -> list[dict[str, Any]]:
+    lines = [_key_line("BEGIN"), *_BODY, _key_line("END"), "plain"]
+    return [{"ts": str(1000 + i), "message": line} for i, line in enumerate(lines)]
+
+
+def test_mask_on_a_key_block_leaves_no_character_of_the_key() -> None:
+    entries = _four_entry_key()
+    redacted: list[dict[str, Any]] = redact(entries, _mask_policy()).redacted  # type: ignore[assignment]
+    for entry, original in zip(redacted[:4], entries[:4], strict=True):
+        assert entry["message"] == "*" * len(original["message"])
+    assert redacted[4]["message"] == "plain"
+    scrubbed, fired = scrub_content(entries)
+    assert fired
+    for body in _BODY:
+        assert body[-4:] not in json.dumps(scrubbed)
+
+
+def test_mask_on_a_whole_key_in_one_text_leaves_no_character() -> None:
+    text = "\n".join([_key_line("BEGIN"), *_BODY, _key_line("END")])
+    assert redact(text, _mask_policy()).redacted == "*" * len(text)
+
+
+def test_mask_on_other_rules_keeps_the_last_four_characters() -> None:
+    policy = RedactionPolicy.model_validate(
+        {
+            "id": "tenant-mask-other",
+            "version": 1,
+            "rules": [{"name": "u", "pattern": "uuid", "action": "mask", "reason": "x"}],
+        }
+    )
+    value = "123e4567-e89b-12d3-a456-426614174000"
+    assert redact(value, policy).redacted == "*" * (len(value) - 4) + value[-4:]
+
+
+def _timed_scan(count: int) -> float:
+    lines: list[str] = []
+    for index in range(count // 4):
+        lines.extend([_key_line("BEGIN"), f"madeupbody{index}", _key_line("END"), f"line {index}"])
+    answer = _answer(_pairs(lines, newest_first=True))
+    best = float("inf")
+    for _ in range(3):
+        started = time.perf_counter()
+        redact(answer, get_default_policy(), op="loki.query_range")
+        best = min(best, time.perf_counter() - started)
+    return best
+
+
+def test_large_newest_first_answer_is_scanned_in_time() -> None:
+    lines: list[str] = []
+    for index in range(4000):
+        lines.extend([_key_line("BEGIN"), f"madeupbody{index}", _key_line("END"), f"line {index}"])
+    answer = _answer(_pairs(lines, newest_first=True))
+    started = time.perf_counter()
+    redacted = redact(answer, get_default_policy(), op="loki.query_range").redacted
+    elapsed = time.perf_counter() - started
+    out = _lines(redacted)  # type: ignore[arg-type]
+    assert out[0] == "line 3999"
+    assert out[-2] == _BLOCK
+    assert elapsed < wallclock_limit(2.0), f"scan took {elapsed:.2f}s"
+
+
+@pytest.mark.slow_runner_tolerant
+def test_scan_time_grows_in_step_with_the_number_of_entries() -> None:
+    small = _timed_scan(2000)
+    large = _timed_scan(16000)
+    check_time_limit(large / small, 8 * 3, f"8x the entries took {large / small:.1f}x the time")

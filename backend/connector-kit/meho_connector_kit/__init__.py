@@ -154,12 +154,18 @@ async def send_login_request(
     The request goes out on the pooled client of :class:`HttpConnector`,
     inside :func:`login_request`. So MEHO treats it as a login: it follows a
     redirect only on the same scheme, host and port. *url* is a path on the
-    target or a full address. Check the answer before you read it, for
-    example with ``response.raise_for_status()``.
+    target or a full address. A path, or a full address on the target's
+    host, uses the target's TLS server name. Check the answer before you
+    read it, for example with ``response.raise_for_status()``.
     """
     client = await connector._http_client(target)
+    sent_to = httpx.URL(url)
+    on_target_host = not sent_to.is_absolute_url or sent_to.host == client.base_url.host
+    extensions = connector._request_extensions(target) if on_target_host else {}
     with login_request():
-        return await client.request(method, url, json=json, data=data, headers=headers)
+        return await client.request(
+            method, url, json=json, data=data, headers=headers, extensions=extensions
+        )
 
 
 __all__ = [

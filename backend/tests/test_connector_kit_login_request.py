@@ -192,3 +192,32 @@ async def test_an_operation_inside_the_login_block_gets_the_change_rule(status: 
     await conn.aclose()
     assert ended.value.response.status_code == status
     assert job.call_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url", ["/api/session", f"{_BASE}/api/session"], ids=["path", "full-address-same-host"]
+)
+async def test_a_login_on_the_target_host_uses_the_tls_server_name(url: str) -> None:
+    conn = _KitPackageConnector()
+    target = _target()
+    target.tls_server_name = "appliance.example.test"
+    async with respx.mock(base_url=_BASE) as mock:
+        login = mock.post("/api/session").respond(200, json={"token": "made-up"})
+        await kit.send_login_request(conn, target, "POST", url, json={"user": "made-up"})
+    await conn.aclose()
+    assert login.calls.last.request.extensions["sni_hostname"] == "appliance.example.test"
+
+
+@pytest.mark.asyncio
+async def test_a_login_on_another_host_has_no_tls_server_name() -> None:
+    conn = _KitPackageConnector()
+    target = _target()
+    target.tls_server_name = "appliance.example.test"
+    with respx.mock() as mock:
+        login = mock.post("https://sso.example.test/api/session").respond(200, json={})
+        await kit.send_login_request(
+            conn, target, "POST", "https://sso.example.test/api/session", json={}
+        )
+    await conn.aclose()
+    assert "sni_hostname" not in login.calls.last.request.extensions

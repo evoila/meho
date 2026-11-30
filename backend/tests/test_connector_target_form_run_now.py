@@ -16,6 +16,7 @@ import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 import respx
@@ -26,6 +27,7 @@ from sqlalchemy import select
 from meho_backplane.api.v1.connectors_target_form import router as form_router
 from meho_backplane.api.v1.operations import router as operations_router
 from meho_backplane.audit import AuditMiddleware
+from meho_backplane.auth import permissions
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.principal_block import BLOCK_SCOPE_ALL
 from meho_backplane.connectors import Connector
@@ -42,7 +44,7 @@ from meho_backplane.db.models import (
     TenantPolicy,
 )
 from meho_backplane.middleware import RequestContextMiddleware
-from meho_backplane.operations import _left_out, reset_dispatcher_caches
+from meho_backplane.operations import _left_out, reset_dispatcher_caches, run_now_check
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
@@ -75,6 +77,28 @@ class _RunFake(Connector):
 
     async def probe(self, target: Any) -> Any:
         raise NotImplementedError
+
+    async def ping(self, operator: Any, target: Any, params: dict[str, Any]) -> dict[str, Any]:
+        return {"pong": True}
+
+
+_OTHER_PRODUCT, _OTHER_IMPL = "otherrunfake", "otherrunfake-rest"
+
+
+class _OtherFake(Connector):
+    product = _OTHER_PRODUCT
+    version = _VERSION
+    impl_id = _OTHER_IMPL
+
+    async def fingerprint(self, target: Any, operator: Any = None) -> Any:
+        raise NotImplementedError
+
+    async def probe(self, target: Any) -> Any:
+        raise NotImplementedError
+
+
+#: The test read as a method of the connector, so a call of it needs a target.
+_METHOD_HANDLER = f"{__name__}._RunFake.ping"
 
 
 @pytest.fixture(autouse=True)
@@ -423,7 +447,7 @@ async def test_a_left_out_test_read_has_no_test_read_in_the_route(
     assert call.json()["extras"]["error_code"] == "operation_left_out", call.text
 
 
-async def _target(name: str) -> None:
+async def _target(name: str, product: str = _PRODUCT) -> None:
     async with get_sessionmaker()() as session, session.begin():
         if await session.get(Tenant, _TENANT) is None:
             session.add(Tenant(id=_TENANT, slug="t-run-now", name="Tenant run now"))
@@ -432,7 +456,7 @@ async def _target(name: str) -> None:
                 tenant_id=_TENANT,
                 name=name,
                 aliases=[],
-                product=_PRODUCT,
+                product=product,
                 host=f"{name}.test",
                 port=443,
                 fqdn=None,
@@ -525,3 +549,70 @@ async def test_a_tenant_row_that_needs_an_input_cannot_run_like_the_real_call(
     assert call.json()["extras"]["error_code"] == "invalid_params", call.text
     # Another tenant has no rows of its own and runs the built-in read.
     _assert_runs(client, _token(tenant_id=str(_OTHER_TENANT)))
+
+
+@pytest.mark.asyncio
+async def test_a_method_test_read_with_no_target_needs_one_like_the_real_call(
+    client: TestClient,
+) -> None:
+    await _add(_row(handler_ref=_METHOD_HANDLER))
+    form, call = _ask(client, _token())
+    run = _run_answer(form)
+    assert run == {
+        "can_run": False,
+        "code": "target_required",
+        "reason": "A call of this test read needs a target, so MEHO refuses a call without one.",
+    }
+    assert call.json()["extras"]["error_code"] == "target_required", call.text
+
+
+@pytest.mark.asyncio
+async def test_a_method_test_read_on_a_target_of_another_connector_is_refused_like_the_call(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        connector_registry._REGISTRY_V2, (_OTHER_PRODUCT, _VERSION, _OTHER_IMPL), _OtherFake
+    )
+    await _add(_row(handler_ref=_METHOD_HANDLER))
+    await _target("other-box", product=_OTHER_PRODUCT)
+    form, call = _ask(client, _token(), "other-box")
+    run = _run_answer(form)
+    assert (run["can_run"], run["code"]) == (False, "target_connector_mismatch")
+    assert run["reason"] == "This target belongs to another connector, so MEHO refuses the call."
+    assert call.json()["extras"]["error_code"] == "target_connector_mismatch", call.text
+
+
+@pytest.mark.asyncio
+async def test_one_form_request_by_an_agent_with_no_grant_logs_the_would_deny_line_once(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_GRANT_REQUIRED", "observe")
+    get_settings.cache_clear()
+    await _add(_row())
+    spy = MagicMock()
+    monkeypatch.setattr(permissions, "_log", spy)
+    headers = {"Authorization": f"Bearer {_token(sub=_AGENT_SUB, principal_kind='agent')}"}
+    with respx.mock as mock_router:
+        mock_discovery_and_jwks(mock_router, public_jwks(_KEY))
+        form = client.get(_FORM, params={"product": _PRODUCT}, headers=headers)
+    assert _run_answer(form)["can_run"] is True
+    lines = [c for c in spy.info.call_args_list if c.args == ("agent_no_grant_would_deny",)]
+    assert len(lines) == 1, lines
+
+
+@pytest.mark.asyncio
+async def test_a_target_error_code_the_route_does_not_know_gives_a_plain_refusal(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _add(_row())
+
+    async def _made_up_error(*_args: Any, **_kwargs: Any) -> tuple[None, dict[str, Any]]:
+        return None, {"status": "error", "extras": {"error_code": "made_up_target_error"}}
+
+    monkeypatch.setattr(run_now_check, "_resolve_target_or_error", _made_up_error)
+    form, _call = _ask(client, _token(), "any-name")
+    assert _run_answer(form) == {
+        "can_run": False,
+        "code": "cannot_run",
+        "reason": "MEHO refuses a call of this test read.",
+    }

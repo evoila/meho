@@ -117,16 +117,25 @@ steps a real call of the read takes for the same caller, in the same order
    call of the read on that target. Without `target`, the answer is for a
    call with no target. A grant that covers only one target does not cover
    a call with no target.
-2. The call's own row lookup (`lookup_descriptor`). It knows the tenant's own
-   on/off setting of a built-in operation, the tenant's own rows of the
-   connector, and the final risk level and approval flag (stored values,
-   overrides of the install and of the caller's tenant, the classification
-   rules when that switch is on, and the floors).
+2. The call's own row lookup and target checks, as the preview runs them
+   with no audit row (`_resolve_descriptor` in `_request_preview.py`). The
+   row lookup knows the tenant's own on/off setting of a built-in
+   operation, the tenant's own rows of the connector, and the final risk
+   level and approval flag (stored values, overrides of the install and of
+   the caller's tenant, the classification rules when that switch is on,
+   and the floors). Then, in the call's order: the check that the read
+   needs a target, the connector list of a hosted agent, the fit of target
+   and connector, the version range, and the catalog choice.
 3. The call's own parameter check (`_params_error`) on that row, with no
    input (`{}`).
 4. The call's own policy gate (`governance_and_gate`, asked with
    `decide_only`: it writes no audit row, no approval request and no grant
-   use).
+   use). It runs inside `agent_no_grant_log_scope`, as in the preview, so
+   one request by an agent with no grant writes the
+   `agent_no_grant_would_deny` line once.
+
+The answer does not cover the rate limit, the limit of calls at the same
+time, or the audit-row check, because these change from moment to moment.
 
 The route keeps no copy of this rule. `stored_state_problems` is used only by
 the start check, for its warning lines.
@@ -150,6 +159,11 @@ read, `code` and `reason` are `null`. When not, `code` is one of these, and
 | `not_allowed` | The caller may not run the read, for example an agent login with no grant for it while the agent grant setting is on. |
 | `no_target` | The `target` name matches no target of the caller's tenant. |
 | `ambiguous_target` | The `target` name matches more than one target of the caller's tenant. |
+| `target_required` | A call of the read needs a target (for example its handler is a method of the connector), and no `target` was given. A call is refused. |
+| `connector_not_allowed` | The caller is a hosted agent whose connector list does not hold the connector of the target. A call is refused. |
+| `target_connector_mismatch` | The `target` belongs to another connector. A call is refused. |
+| `version_not_served` | No version of the connector serves the version of the `target`. A call is refused. |
+| `cannot_run` | A call is refused for another reason before the policy gate. |
 
 The answer shows no stored value: no risk level text from a row, no override
 reason, no tenant id and no reason string from the gate. The console button

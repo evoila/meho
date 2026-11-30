@@ -19,7 +19,7 @@ declares none). For a class with a test read, ``test_operation_run`` also
 says whether the caller can run that read now, with no wait. MEHO decides it
 with the steps a real call of the read takes for the same caller
 (:func:`~meho_backplane.operations.run_now_check.run_now`): the call's own row
-lookup, parameter check and policy. The optional query ``target`` names a
+lookup and target checks, parameter check and policy. The optional query ``target`` names a
 target of the caller's tenant; the answer is then for a call on that target.
 Without it, the answer is for a call with no target. A test read that MEHO
 left out at registration counts as no test read: ``test_operation`` and
@@ -37,6 +37,13 @@ fixed ``code`` and one fixed sentence, so the console button can show them:
   with no grant for it while the agent grant setting is on.
 * ``no_target`` and ``ambiguous_target``: the ``target`` name matches no
   target, or more than one target, of the caller's tenant.
+* ``target_required``: a call of the read needs a target, and none was given.
+* ``connector_not_allowed``: the caller is a hosted agent whose connector list
+  does not hold the connector of the target.
+* ``target_connector_mismatch``: the target belongs to another connector.
+* ``version_not_served``: no version of the connector serves the target's
+  version.
+* ``cannot_run``: a call is refused for another reason before the policy gate.
 
 The answer holds no stored value: no risk level text from a row, no override
 reason and no tenant id.
@@ -118,9 +125,10 @@ class RunNowModel(BaseModel):
 
     ``code`` and ``reason`` are ``None`` when ``can_run`` is true. Otherwise
     ``code`` is one of ``not_enabled``, ``fails_input_check``,
-    ``waits_for_approval``, ``needs_preview``, ``not_allowed``, ``no_target``
-    and ``ambiguous_target``, and ``reason`` is the one fixed sentence of that
-    code.
+    ``waits_for_approval``, ``needs_preview``, ``not_allowed``, ``no_target``,
+    ``ambiguous_target``, ``target_required``, ``connector_not_allowed``,
+    ``target_connector_mismatch``, ``version_not_served`` and ``cannot_run``,
+    and ``reason`` is the one fixed sentence of that code.
     """
 
     can_run: bool
@@ -137,8 +145,9 @@ class TargetFormClass(BaseModel):
     ``None`` too). Otherwise it says whether the caller can run that read now,
     with the code and the fixed sentence of the reason when not. The code is
     one of ``not_enabled``, ``fails_input_check``, ``waits_for_approval``,
-    ``needs_preview``, ``not_allowed``, ``no_target`` and
-    ``ambiguous_target``.
+    ``needs_preview``, ``not_allowed``, ``no_target``, ``ambiguous_target``,
+    ``target_required``, ``connector_not_allowed``,
+    ``target_connector_mismatch``, ``version_not_served`` and ``cannot_run``.
     """
 
     impl_id: str

@@ -476,6 +476,25 @@ Two kinds of rows carry a keyed hash of a call's params:
     because the hash covers it. Example: an object read from MEHO and
     passed back unchanged, like the `expected_before` of a FortiGate
     interface update. Such params run as sent.
+  - A step of a multi-step operation also keeps the params of its parent
+    (`resume_parent["params"]`): on the row, or only in the one-time
+    handoff for the calls listed above. When the step's request is
+    stored, MEHO keeps a keyed hash of these params in
+    `approval_request.resume_parent_params_hash` (migration `0197`).
+    Before the step runs after approval, MEHO checks the parent's params
+    it is about to run against that hash, on both resume paths, after the
+    run claim (`refuse_resume_if_parent_params_changed`). Only the keyed
+    hash counts; a plain SHA-256 in this column does not match. Params
+    that do not match, a parent with no params, a request that has the
+    hash but no parent, and a step request with no hash (a request stored
+    before migration `0197`) never run: the resume ends
+    with `approval_resume_params_unavailable`, one audit row records the
+    refusal, and nothing reaches the vendor. The log line
+    `approval_parent_params_do_not_match` holds the request id, the op
+    ids and whether the row has a hash, no values.
+    The saved `state` of the parent is not part of this hash.
+    The direct call of the in-process agent waiter runs the agent's own
+    call arguments from memory; they are not read from a stored copy.
   - For a `credential_write` operation they are not on the request row.
     They are encrypted in `approval_execution_payload` instead (see
     "Credential-write execution custody" below).
@@ -4511,17 +4530,19 @@ linked to the parent operation's audit id in `parent_audit_id`. The parent
 operation gets its own `denied` execution row from the dispatcher when the
 handler returns the refusal (#4275).
 
-Two system faults in `_handle_needs_approval` write no audit row on
-purpose. Neither is a decision about the call; both are a MEHO-side fault
-with no fitting audit event class. They leave different traces:
+Two system faults in `_handle_needs_approval` leave different traces:
 
 - A missing or malformed approval encryption key
   (`ApprovalHandoffKeyError`) returns a `denied` result whose message names
-  the key setting. Nothing is logged. The returned result is the only
-  record.
-- A failure while saving the approval request is logged as
-  `approval_queue_create_failed` (with the op id and the operator) and
-  returns a `denied` result.
+  the key setting. It writes the same `denied` audit row as the refusals
+  above, through `dispatcher._audit_denied_and_return`, with the keyed
+  audit hash of the params and no param value. A step of a multi-step
+  operation that is refused for the same reason
+  (`composite.enforce_subop_policy`) writes its own `denied` row on the
+  step's path too, linked to the parent operation's audit id.
+- A failure while saving the approval request writes no audit row. It is
+  logged as `approval_queue_create_failed` (with the op id and the
+  operator) and returns a `denied` result.
 
 The verified hash is persisted on `ApprovalRequest.preview_hash` (nullable
 `Text`, migration `0086`) — **distinct** from `params_hash` (that hashes

@@ -33,7 +33,7 @@ class FloorMarks:
 def floor_marks_of(descriptor: EndpointDescriptor) -> FloorMarks:
     """Return the credential class and the caller-address mark stored on *descriptor*."""
     facts = facts_of(descriptor)
-    return FloorMarks(credential=facts.credential, caller_address=facts.caller_address)
+    return FloorMarks(credential=facts.credential, caller_address=bool(facts.caller_address))
 
 
 def suggest_attributes(method: str, floors: FloorMarks) -> OperationFacts:

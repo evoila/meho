@@ -86,6 +86,7 @@ import structlog
 
 from meho_backplane.auth.store_errors import log_store_error, text_without_store_detail
 from meho_backplane.broadcast.events import (
+    flag_name_is_secret,
     has_snmp_word,
     is_secret_name_value_pair,
     is_secret_param_name,
@@ -300,10 +301,12 @@ def _scrub_secret_param_keys(value: Any, *, in_snmp: bool = False) -> Any:
     A number there is replaced too when the name names the secret itself
     (:func:`~meho_backplane.broadcast.events.number_name_is_secret`): the
     rule that decides whether a waiting call keeps its params only in the
-    one-time store, so the card and the stored params agree. A number under
-    a name of a setting (``password_max_age_days``, ``secret_id_ttl``), a
-    ``true`` or ``false`` (``bind_secret_id``) and ``None`` stay: the
-    approver needs to see those settings. Every other value is walked so a
+    one-time store, so the card and the stored params agree. A ``true`` or
+    ``false`` is replaced when the single last word names the secret
+    (:func:`~meho_backplane.broadcast.events.flag_name_is_secret`). A number
+    or a flag under a name of a setting (``password_max_age_days``,
+    ``secret_id_ttl``, ``bind_secret_id``, ``password_set``) and ``None``
+    stay: the approver needs to see those settings. Every other value is walked so a
     secret keyed deep inside the params tree is still caught. The input is
     never mutated; a new structure is returned.
 
@@ -336,11 +339,9 @@ def _echo_hides(item: Any, word_name: str) -> bool:
     """True when the echo replaces *item*, a value under a secret name."""
     if isinstance(item, (str, Mapping, Sequence)):
         return True
-    return (
-        isinstance(item, (int, float))
-        and not isinstance(item, bool)
-        and number_name_is_secret(word_name)
-    )
+    if isinstance(item, bool):
+        return flag_name_is_secret(word_name)
+    return isinstance(item, (int, float)) and number_name_is_secret(word_name)
 
 
 def _redact_echoed_params(

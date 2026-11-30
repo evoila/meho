@@ -356,4 +356,5 @@ def test_a_number_counts_only_when_the_last_word_names_the_secret() -> None:
     assert not holds_secret_named_value(
         {"settings": [{"name": "password_max_age_days", "value": 90}]}
     )
-    assert not holds_secret_named_value({"password": True, "token": None})
+    assert holds_secret_named_value({"password": True})
+    assert not holds_secret_named_value({"password_set": True, "token": None})

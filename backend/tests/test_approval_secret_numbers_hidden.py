@@ -188,3 +188,63 @@ def test_a_text_under_a_copy_of_a_secret_is_hidden() -> None:
 
     assert holds_secret_named_value(params)
     assert _scrub_secret_param_keys(params) == {"secret_old": _CARD_MARKER}
+
+
+#: ``true`` and ``false`` under a name whose single last word names the secret.
+_SECRET_FLAGS: list[tuple[str, bool]] = [
+    ("password", True),
+    ("password", False),
+    ("client_secret", True),
+    ("password_1", True),
+    ("password_confirm", False),
+]
+
+#: ``true`` and ``false`` under the name of a setting.
+_PLAIN_FLAGS: list[tuple[str, bool]] = [
+    ("bind_secret_id", True),
+    ("password_set", False),
+    ("secret_id_ttl", True),
+    ("token_ttl_1", True),
+]
+
+
+@pytest.mark.parametrize(("name", "flag"), _SECRET_FLAGS)
+def test_a_flag_under_a_secret_name_is_hidden_by_both_rules(name: str, flag: bool) -> None:
+    params = {name: flag}
+
+    assert holds_secret_named_value(params)
+    assert _scrub_secret_param_keys(params) == {name: _CARD_MARKER}
+
+
+@pytest.mark.parametrize(("name", "flag"), _PLAIN_FLAGS)
+def test_a_flag_under_a_setting_name_is_kept_by_both_rules(name: str, flag: bool) -> None:
+    params = {name: flag}
+
+    assert not holds_secret_named_value(params)
+    assert _scrub_secret_param_keys(params) == params
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "flag"), _SECRET_FLAGS)
+async def test_a_flag_under_a_secret_name_is_off_the_card_and_the_row(
+    ops: None, name: str, flag: bool
+) -> None:
+    row = await _wait({"vm": "vm-42", name: flag})
+
+    assert row.params is None
+    assert row.execution_handle is not None
+    assert _card_echo(row) == {"vm": "vm-42", name: _CARD_MARKER}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "flag"), _PLAIN_FLAGS)
+async def test_a_flag_under_a_setting_name_stays_on_the_card_and_the_row(
+    ops: None, name: str, flag: bool
+) -> None:
+    params = {"vm": "vm-42", name: flag}
+
+    row = await _wait(params)
+
+    assert row.params == params
+    assert row.execution_handle is None
+    assert _card_echo(row) == params

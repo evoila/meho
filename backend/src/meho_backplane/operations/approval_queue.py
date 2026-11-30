@@ -3063,8 +3063,10 @@ def holds_secret_named_value(params: Any) -> bool:
     :func:`~meho_backplane.broadcast.events.scrub_secret_named_values`. A
     string (also an empty one), an object or a list under such a name
     counts. A number counts only when the last word of the name names the
-    secret (``password``, not ``password_max_age_days``). ``true``,
-    ``false`` and ``null`` never count.
+    secret (``password``, not ``password_max_age_days``). ``true`` and
+    ``false`` count only when the single last word names the secret
+    (``password``, not ``bind_secret_id`` or ``password_set``). ``null``
+    never counts.
     """
     if not isinstance(params, Mapping):
         return False

@@ -62,7 +62,8 @@
                             custom_description, safety_level,
                             requires_approval, classified_safety_level,
                             is_enabled, tenant_enabled, tags, category,
-                            labels}.
+                            labels, suggested?}. ``suggested`` is MEHO's
+                            suggestion of the attributes of an imported op.
                             ``safety_level`` / ``requires_approval`` are
                             the effective values (operator overrides
                             applied, #4711).
@@ -282,4 +283,8 @@
       </span>
     </div>
   {% endfor %}
+  {#- #7327: MEHO's suggestion of the nine attributes; never stored on its own. -#}
+  {% if op.get("suggested") %}
+    <p class="text-xs text-subtle" data-op-suggested>Suggested: {{ op.suggested }}</p>
+  {% endif %}
 </li>

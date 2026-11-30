@@ -8,7 +8,9 @@ A tenant admin who is not a platform admin cannot touch ``vault_role`` or
 key, and not with a change of only the JSON type (``1`` to ``true``, which
 Python counts as equal). Each is refused before anything is stored, by
 ``extras`` and by ``extras_changes``, in the web console (REST ``PATCH``)
-and in the run of ``targets.update``. A platform admin may make each change.
+and in the run of ``targets.update``. A platform admin may make each change,
+except a change of the mount to a value that is not text: MEHO refuses that
+with the mount error and stores nothing.
 """
 
 from __future__ import annotations
@@ -83,6 +85,14 @@ def _patch(console: TestClient, body: dict[str, Any], token: str) -> Any:
         )
 
 
+_MOUNT_ERROR = "extras.vault_mount must be a plain"
+
+
+def _sets_a_mount_that_is_not_text(changes: dict[str, Any]) -> bool:
+    mount = changes.get("vault_mount")
+    return mount is not None and not isinstance(mount, str)
+
+
 def _as_stored(extras: dict[str, Any]) -> str:
     """The map as JSON text, so a value and its JSON type are compared."""
     return json.dumps(extras, sort_keys=True)
@@ -104,6 +114,11 @@ async def test_a_tenant_admin_cannot_touch_a_vault_login_key_in_the_console(
 
     allowed = _patch(console, _body(form, start, changes), _platform_admin_token())
 
+    if _sets_a_mount_that_is_not_text(changes):
+        assert allowed.status_code == 422, allowed.text
+        assert _MOUNT_ERROR in allowed.json()["detail"]
+        assert _as_stored(await _extras(row.id)) == _as_stored(start)
+        return
     assert allowed.status_code == 200, allowed.text
     assert _as_stored(await _extras(row.id)) == _as_stored(apply_extras_changes(start, changes))
 
@@ -124,5 +139,10 @@ async def test_a_tenant_admin_cannot_touch_a_vault_login_key_in_the_run(
 
     allowed = await _run(_operator(platform_admin=True), row.id, **_body(form, start, changes))
 
+    if _sets_a_mount_that_is_not_text(changes):
+        assert allowed.status != "ok", allowed
+        assert _MOUNT_ERROR in str(allowed.extras), allowed
+        assert _as_stored(await _extras(row.id)) == _as_stored(start)
+        return
     assert allowed.status == "ok", allowed
     assert _as_stored(await _extras(row.id)) == _as_stored(apply_extras_changes(start, changes))

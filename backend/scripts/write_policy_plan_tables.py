@@ -5,8 +5,8 @@
 """Write the tables of the policy plan into the docs.
 
 The tables live in one data file, ``backend/tests/policy_plan/plan_tables.yaml``.
-This command writes the default policy and the "who approves" table into
-``docs/codebase/policy.md``. Each table sits between two marker lines:
+This command writes the default policy, the "who approves" table and the
+high-risk targets table into ``docs/codebase/policy.md``. Each table sits between two marker lines:
 
     <!-- policy-plan:<name> -->
     ...
@@ -36,6 +36,7 @@ COMMAND = "cd backend && uv run python -m scripts.write_policy_plan_tables"
 #: The tables, by marker name.
 DEFAULT_POLICY = "default-policy"
 WHO_APPROVES = "who-approves"
+HIGH_RISK = "high-risk"
 
 
 class PlanTablesError(Exception):
@@ -124,11 +125,33 @@ def render_who_approves(plan: dict[str, Any]) -> str:
     return "\n".join(_table(header, rows))
 
 
+def _names(names: list[str], none: str) -> str:
+    return ", ".join(names) if names else none
+
+
+def render_high_risk(plan: dict[str, Any]) -> str:
+    part = plan["high_risk"]
+    header = ["Rule", "Applies to", "What moves", "Level", "Who sets it", "Who takes it off"]
+    rows = [
+        [
+            f"`{rule['id']}`",
+            rule["applies_to"],
+            rule["moves"],
+            f"`{rule['raises_to']}`",
+            _names(rule["set_by"], "nobody"),
+            _names(rule["removed_by"], "nobody"),
+        ]
+        for rule in part["rules"]
+    ]
+    return "\n".join([*_table(header, rows), "", part["text"]])
+
+
 def render_blocks(plan: dict[str, Any]) -> dict[str, str]:
     """The text between the markers of each table."""
     return {
         DEFAULT_POLICY: render_default_policy(plan),
         WHO_APPROVES: render_who_approves(plan),
+        HIGH_RISK: render_high_risk(plan),
     }
 
 

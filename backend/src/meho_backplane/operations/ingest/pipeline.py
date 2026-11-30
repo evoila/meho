@@ -82,6 +82,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
@@ -118,6 +119,7 @@ from meho_backplane.operations.ingest.api_schemas import (
     SpecSource,
 )
 from meho_backplane.operations.ingest.catalog import (
+    attributes_overlay_for,
     info_version_matches_compatibility,
 )
 from meho_backplane.operations.ingest.connector_registration import (
@@ -129,6 +131,7 @@ from meho_backplane.operations.ingest.exceptions import (
     ProductImplIdMismatch,
     VersionMismatchError,
 )
+from meho_backplane.operations.ingest.group_attributes import refresh_group_marks
 from meho_backplane.operations.ingest.ingest_profile import build_ingest_execution_profile
 from meho_backplane.operations.ingest.job_phase import report_ingest_phase
 from meho_backplane.operations.ingest.llm_groups import (
@@ -1332,9 +1335,16 @@ class IngestionPipelineService:
         tenant_id: UUID | None,
         sessionmaker: async_sessionmaker[AsyncSession],
     ) -> GroupingResult:
-        """Resolve the LLM client and run :func:`run_llm_grouping`."""
+        """Resolve the LLM client, run :func:`run_llm_grouping`, then mark the groups.
+
+        After the grouping, each group's "attributes confirmed" mark is set
+        again (:func:`~meho_backplane.operations.ingest.group_attributes.refresh_group_marks`):
+        a group that got an operation with no stored attributes is not
+        confirmed any more, and a group the pack's overlay names in full is
+        confirmed by the pack.
+        """
         llm_client = self._llm_client_factory()
-        return await run_llm_grouping(
+        result = await run_llm_grouping(
             llm_client=llm_client,
             operator_sub=self._operator.sub,
             operator_tenant_id=self._operator.tenant_id,
@@ -1347,3 +1357,15 @@ class IngestionPipelineService:
             max_groups=DEFAULT_MAX_GROUPS,
             sessionmaker=sessionmaker,
         )
+        async with sessionmaker() as session:
+            await refresh_group_marks(
+                session,
+                product=product,
+                version=version,
+                impl_id=impl_id,
+                tenant_id=tenant_id,
+                overlay_keys=attributes_overlay_for(product, version),
+                now=datetime.now(UTC),
+            )
+            await session.commit()
+        return result

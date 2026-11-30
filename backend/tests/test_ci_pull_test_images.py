@@ -73,6 +73,7 @@ def test_the_container_jobs_come_from_the_workflow() -> None:
     assert {
         "python-unit-shard",
         "python-unit-shard-second-site",
+        "python-unit-shard-third-site",
         "python-outside-backend",
         "python-coverage",
         "python-integration-shard",

@@ -73,6 +73,8 @@ def _context(
         "test_map": "false",
         "second_site": "",
         "third_site": "",
+        "second_site_more": "",
+        "third_site_more": "",
         "pr_hosted": "",
         **outputs,
     }

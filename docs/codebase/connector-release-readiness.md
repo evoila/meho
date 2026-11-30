@@ -246,7 +246,7 @@ An AI picks an operation from its summary, description, group text and
 safety level. It fills in the parameters from the field descriptions. So
 these texts are part of what a connector ships.
 
-[`backend/tests/cross/test_operation_contracts.py`](../../backend/tests/test_operation_contracts.py)
+[`backend/tests/cross/test_operation_contracts.py`](../../backend/tests/cross/test_operation_contracts.py)
 checks every hand-written (typed and multi-step) operation of every
 connector. It reads what MEHO registers at start-up and calls no vendor
 system. It runs in the normal unit test sweep. A new connector is covered

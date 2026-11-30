@@ -276,7 +276,7 @@ is named:
   Code reference: the regression test
   :func:`test_catalog_product_field_matches_target_create_enum`
   in
-  [`backend/tests/cross/test_operations_ingest_catalog.py`](../../backend/tests/test_operations_ingest_catalog.py)
+  [`backend/tests/cross/test_operations_ingest_catalog.py`](../../backend/tests/cross/test_operations_ingest_catalog.py)
   pins the catalog ↔ enum convergence structurally so a future
   drift fails at unit-test time rather than surfacing as a 422
   on the operator's first POST (G0.16-T6 Finding B #1312;
@@ -310,7 +310,7 @@ enum is that same single set.
 
 Code reference: the structural drift-guard
 `test_listing_product_round_trips_through_target_create_validator` in
-[`backend/tests/cross/test_operations_ingest_catalog.py`](../../backend/tests/test_operations_ingest_catalog.py)
+[`backend/tests/cross/test_operations_ingest_catalog.py`](../../backend/tests/cross/test_operations_ingest_catalog.py)
 pins, for **every** registered connector, that the listing-emitted
 product is a registered product token — so a future SDDC-shaped split (a
 new connector whose listing token diverges from its registry token)

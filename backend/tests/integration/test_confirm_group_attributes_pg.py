@@ -76,6 +76,7 @@ async def _seed(product: str) -> None:
                 review_status="staged",
             )
         )
+        await session.flush()
         for method in _METHODS:
             session.add(
                 EndpointDescriptor(

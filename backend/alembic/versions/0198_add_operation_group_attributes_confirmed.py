@@ -3,8 +3,8 @@
 
 """Add who confirmed the attributes of an operation group, and when.
 
-Revision ID: 0197
-Revises: 0196
+Revision ID: 0198
+Revises: 0197
 Create Date: 2026-11-29
 
 Two nullable columns on ``operation_group``:
@@ -27,8 +27,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0197"
-down_revision: str | None = "0196"
+revision: str = "0198"
+down_revision: str | None = "0197"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

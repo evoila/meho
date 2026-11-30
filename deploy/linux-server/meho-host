@@ -1337,20 +1337,22 @@ record_with_target_networks() {
     ' "$1"
 }
 
-# values_with_target_networks <values file> <list>: print the Helm values
-# of this place with the new list in their last block, config, as
-# render_target_values in lib/core.sh writes it, or without the block for
-# an empty list. The block runs from its heading to the next top-level
-# line. Exit code 3 when the file is not in the form that install.sh
-# writes: the top-level keys start at the start of the line, so no
-# indented line comes before the first heading; every top-level line is a
-# comment or a plain heading such as "ingress:"; and the config block
-# holds the heading "config:" and then only the list line. Any other line,
-# for example a quoted heading ("config":), an indented top-level mapping,
-# or another key or an empty line in the config block, means that
-# install.sh did not write the file, and a rewrite could break it.
+# values_with_target_networks <values file> <list> <pod range>
+# <service range>: print the Helm values of this place with a new last
+# block, config, as render_target_values in lib/targets.sh writes it: the
+# new list and the two ranges of the install that the target guard
+# protects (#6869). The old block runs from its heading to the next
+# top-level line. Exit code 3 when the file is not in the form that
+# install.sh writes: the top-level keys start at the start of the line, so
+# no indented line comes before the first heading; every top-level line is
+# a comment or a plain heading such as "ingress:"; and the config block
+# holds the heading "config:" and then only the list line and the line of
+# the ranges. Any other line, for example a quoted heading ("config":), an
+# indented top-level mapping, or another key or an empty line in the
+# config block, means that install.sh did not write the file, and a
+# rewrite could break it.
 values_with_target_networks() {
-    awk -v list="$2" '
+    awk '
         /^config:/ {
             if ($0 != "config:") foreign = 1
             in_config = 1
@@ -1358,17 +1360,15 @@ values_with_target_networks() {
             next
         }
         in_config && /^[^[:space:]#]/ { in_config = 0 }
-        in_config && /^  targetSsrfAllowlist: "[^"]*"$/ { next }
+        in_config && /^  targetSsrf(Allowlist|ProtectedRanges): "[^"]*"$/ { next }
         in_config { foreign = 1; next }
         /^[^[:space:]#]/ && !/^[A-Za-z][A-Za-z0-9]*:$/ { foreign = 1 }
         /^[^[:space:]#]/ { heading = 1 }
         /^[[:space:]]/ && !heading { foreign = 1 }
         { print }
-        END {
-            if (foreign) exit 3
-            if (list != "") printf "config:\n  targetSsrfAllowlist: \"%s\"\n", list
-        }
-    ' "$1"
+        END { if (foreign) exit 3 }
+    ' "$1" || return
+    render_target_values "$2" "$3" "$4"
 }
 
 # set_target_allowlist <list>: the list goes into the key of the chart's
@@ -1416,7 +1416,8 @@ command_target_networks() {
         fail "$MEHO_INSTALL_RECORD is not in the form install.sh writes, so meho-host cannot change it. Nothing was changed." \
             "$SUPPORT_HINT"
     fi
-    values_with_target_networks "$values" "$TARGET_NETWORKS" >"$new_values" || status=$?
+    values_with_target_networks "$values" "$TARGET_NETWORKS" "$pod_range" "$service_range" \
+        >"$new_values" || status=$?
     if ((status != 0)); then
         rm -f "$new_record" "$new_values"
         fail "$MEHO_PLACE_VALUES is not in the form install.sh writes, so meho-host cannot change it. Nothing was changed." \

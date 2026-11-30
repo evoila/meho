@@ -71,9 +71,9 @@ __all__ = [
 #: may use — screening already applied, so it **raises** the caller's own
 #: destination-blocked error when the host is (or resolves to) a
 #: forbidden address — or ``None`` to dial the host unchanged
-#: (passthrough: an allowlisted hostname literal the policy trusts
-#: verbatim, or a name the policy fails open on and lets the stock
-#: resolver handle). An empty sequence is treated as passthrough.
+#: (passthrough: a name that did not resolve, which the policy fails open
+#: on, for example an allowlisted host name, and lets the stock resolver
+#: handle). An empty sequence is treated as passthrough.
 PinnedResolver = Callable[[str], Sequence[str] | None]
 
 #: A :data:`PinnedResolver` that also gets the port the socket dials, for a
@@ -110,8 +110,8 @@ class _PinnedAsyncBackend(httpcore.AsyncNetworkBackend):
     ) -> httpcore.AsyncNetworkStream:
         addresses = await asyncio.to_thread(self._screen, host, port)
         if not addresses:
-            # Passthrough: an allowlisted hostname literal or a name the
-            # policy fails open on — dial by name via the stock backend.
+            # Passthrough: a name the policy fails open on (one that did not
+            # resolve) — dial by name via the stock backend.
             return await self._inner.connect_tcp(
                 host,
                 port,

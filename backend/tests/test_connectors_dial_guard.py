@@ -8,6 +8,8 @@ only checked IP addresses, the next one when a connection attempt fails:
 
 * the shared check itself (IP literal, resolved name, allowlisted name,
   name that does not resolve);
+* a host name on the allowlist: it is dialed by its checked addresses, and
+  refused when an address is in a protected range;
 * the HTTP pinned transport, SSH, Postgres, MSSQL, MongoDB, Kubernetes,
   the vSphere Supervisor login and the OVF upload client.
 
@@ -41,6 +43,7 @@ from meho_backplane.connectors._shared.dial_guard import (
     connect_checked,
     screen_dial_addresses,
 )
+from meho_backplane.connectors._shared.pinned_transport import _PortPinnedAsyncBackend
 from meho_backplane.connectors.adapters import ssh as ssh_module
 from meho_backplane.connectors.adapters.http import SsrfBlockedError, _pin_target_addresses
 from meho_backplane.connectors.adapters.ssh import SshConnector
@@ -53,6 +56,7 @@ from meho_backplane.connectors.schemas import FingerprintResult, OperationResult
 from meho_backplane.connectors.secret import handoff as handoff_module
 from meho_backplane.targets.ssrf_guard import (
     TARGET_SSRF_ALLOWLIST_ENV,
+    TARGET_SSRF_PROTECTED_RANGES_ENV,
     TargetDestinationBlockedError,
 )
 
@@ -70,6 +74,9 @@ _DNS: dict[str, list[str]] = {
     "metadata.example.test": ["169.254.169.254"],
     "mixed.example.test": [_PUBLIC_IP, "127.0.0.1"],
     "v6.example.test": [_PUBLIC_IP6],
+    "loopback.example.test": ["127.0.0.1"],
+    "service.example.test": ["10.43.0.10"],
+    "mapped.example.test": ["::ffff:127.0.0.1"],
 }
 
 
@@ -80,6 +87,7 @@ def _fake_resolve(host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Addre
 @pytest.fixture
 def _live(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     monkeypatch.delenv(TARGET_SSRF_ALLOWLIST_ENV, raising=False)
+    monkeypatch.delenv(TARGET_SSRF_PROTECTED_RANGES_ENV, raising=False)
     monkeypatch.setattr("meho_backplane.targets.ssrf_guard._resolve_addrs", _fake_resolve)
     monkeypatch.setattr(dial_guard, "_unresolved", _REAL_UNRESOLVED)
     return monkeypatch
@@ -138,7 +146,7 @@ def test_name_that_does_not_resolve_is_refused(host: str) -> None:
         screen_dial_addresses(host)
 
 
-def test_allowlisted_name_is_dialed_by_name(_live: pytest.MonkeyPatch) -> None:
+def test_listed_name_that_does_not_resolve_is_dialed_by_name(_live: pytest.MonkeyPatch) -> None:
     _live.setenv(TARGET_SSRF_ALLOWLIST_ENV, "gone.example.test")
     assert screen_dial_addresses("gone.example.test") is None
 
@@ -146,6 +154,120 @@ def test_allowlisted_name_is_dialed_by_name(_live: pytest.MonkeyPatch) -> None:
 def test_allowlisted_range_lets_a_private_answer_through(_live: pytest.MonkeyPatch) -> None:
     _live.setenv(TARGET_SSRF_ALLOWLIST_ENV, "10.0.0.0/8")
     assert screen_dial_addresses("private.example.test") == ["10.0.0.7"]
+
+
+#: Every name the protected-range tests list. The ranges of MEHO's own
+#: cluster are the pod range and the service range.
+_LISTED = (
+    "private.example.test,metadata.example.test,loopback.example.test,"
+    "service.example.test,mapped.example.test"
+)
+_CLUSTER_RANGES = "10.42.0.0/16,10.43.0.0/16"
+_PROTECTED_NAMES = {
+    "metadata.example.test": "169.254.0.0/16 (link-local)",
+    "loopback.example.test": "127.0.0.0/8 (loopback)",
+    "service.example.test": f"10.43.0.0/16 (set in {TARGET_SSRF_PROTECTED_RANGES_ENV})",
+    "mapped.example.test": "127.0.0.0/8 (loopback)",
+}
+
+
+@pytest.fixture
+def _listed(_live: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    _live.setenv(TARGET_SSRF_ALLOWLIST_ENV, _LISTED)
+    _live.setenv(TARGET_SSRF_PROTECTED_RANGES_ENV, _CLUSTER_RANGES)
+    return _live
+
+
+@pytest.mark.usefixtures("_listed")
+@pytest.mark.parametrize(("host", "named_range"), list(_PROTECTED_NAMES.items()))
+def test_listed_name_pointing_into_a_protected_range_is_refused(
+    host: str, named_range: str
+) -> None:
+    with pytest.raises(TargetDestinationBlockedError) as excinfo:
+        screen_dial_addresses(host)
+    assert f"points into the protected range {named_range};" in str(excinfo.value)
+    for answer in _DNS[host]:
+        assert answer not in str(excinfo.value)
+
+
+@pytest.mark.usefixtures("_listed")
+def test_listed_name_is_dialed_by_its_checked_address() -> None:
+    assert screen_dial_addresses("private.example.test") == ["10.0.0.7"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_listed")
+async def test_connect_checked_dials_a_listed_name_by_its_checked_address() -> None:
+    connect = AsyncMock(return_value="conn")
+    assert await connect_checked("private.example.test", connect, port=5432) == "conn"
+    connect.assert_awaited_once_with("10.0.0.7")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_listed")
+@pytest.mark.parametrize("host", list(_PROTECTED_NAMES))
+async def test_connect_checked_refuses_a_listed_name_before_connecting(host: str) -> None:
+    connect = AsyncMock()
+    with pytest.raises(TargetDestinationBlockedError, match="protected range"):
+        await connect_checked(host, connect, port=22)
+    connect.assert_not_awaited()
+
+
+def _answers_then(monkeypatch: pytest.MonkeyPatch, *answers: list[str]) -> list[str]:
+    """Make the DNS answer change after each lookup; record the lookups.
+
+    The last answer stays once the list is used up.
+    """
+    lookups: list[str] = []
+
+    def _resolve(host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+        answer = answers[min(len(lookups), len(answers) - 1)]
+        lookups.append(host)
+        return [ipaddress.ip_address(a) for a in answer]
+
+    monkeypatch.setattr("meho_backplane.targets.ssrf_guard._resolve_addrs", _resolve)
+    return lookups
+
+
+@pytest.mark.asyncio
+async def test_connect_checked_dials_a_listed_name_only_by_the_address_it_checked(
+    _listed: pytest.MonkeyPatch,
+) -> None:
+    # The DNS answer moves to loopback right after the check. The driver
+    # gets the checked address and never looks the name up itself.
+    lookups = _answers_then(_listed, ["10.20.0.5"], ["127.0.0.1"])
+    connect = AsyncMock(return_value="conn")
+
+    assert await connect_checked("private.example.test", connect, port=22) == "conn"
+
+    connect.assert_awaited_once_with("10.20.0.5")
+    assert lookups == ["private.example.test"]
+
+
+@pytest.mark.asyncio
+async def test_http_socket_dials_a_listed_name_only_by_the_address_it_checked(
+    _listed: pytest.MonkeyPatch,
+) -> None:
+    # Each new connection checks the name once and dials that answer. When
+    # the answer moves into a protected range, the next connection is refused
+    # before a socket opens.
+    lookups = _answers_then(_listed, ["10.20.0.5"], ["127.0.0.1"])
+    inner = MagicMock()
+    inner.connect_tcp = AsyncMock(return_value=MagicMock(spec=httpcore.AsyncNetworkStream))
+    backend = _PortPinnedAsyncBackend(_pin_target_addresses, inner)
+
+    await backend.connect_tcp("private.example.test", 443)
+    with pytest.raises(SsrfBlockedError, match=r"127\.0\.0\.0/8 \(loopback\)"):
+        await backend.connect_tcp("private.example.test", 443)
+
+    assert [call.args for call in inner.connect_tcp.await_args_list] == [("10.20.0.5", 443)]
+    assert lookups == ["private.example.test", "private.example.test"]
+
+
+@pytest.mark.usefixtures("_listed")
+def test_http_pin_refuses_a_listed_name_pointing_into_a_protected_range() -> None:
+    with pytest.raises(SsrfBlockedError, match=r"protected range 10\.43\.0\.0/16"):
+        _pin_target_addresses("service.example.test", 443)
 
 
 def _count_lookups(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -198,7 +320,7 @@ async def test_connect_checked_does_not_retry_other_errors() -> None:
 
 
 @pytest.mark.asyncio
-async def test_connect_checked_hands_an_allowlisted_name_over_as_written(
+async def test_connect_checked_hands_a_listed_name_that_does_not_resolve_over_as_written(
     _live: pytest.MonkeyPatch,
 ) -> None:
     _live.setenv(TARGET_SSRF_ALLOWLIST_ENV, "gone.example.test")
@@ -496,6 +618,23 @@ async def test_k8s_client_resolves_a_name_through_the_check() -> None:
             ("public.example.test", _PUBLIC_IP, 6443),
             ("public.example.test", _PUBLIC_IP_2, 6443),
         ]
+    finally:
+        await api_client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_listed")
+async def test_k8s_client_dials_a_listed_name_by_its_checked_address() -> None:
+    api_client = _api_client("https://private.example.test:6443")
+    try:
+        await check_api_client_dials(api_client)
+        connector = _connector_of(api_client)
+        results = await connector._resolve_host("private.example.test", 6443)
+        assert [(r["hostname"], r["host"], r["port"]) for r in results] == [
+            ("private.example.test", "10.0.0.7", 6443)
+        ]
+        with pytest.raises(TargetDestinationBlockedError, match="protected range"):
+            await connector._resolve_host("service.example.test", 6443)
     finally:
         await api_client.close()
 

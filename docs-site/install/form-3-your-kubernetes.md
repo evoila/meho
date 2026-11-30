@@ -168,7 +168,16 @@ config:
   # List only the networks of the systems MEHO manages. Never 0.0.0.0/0.
   # Never the pod and service networks of your cluster.
   targetSsrfAllowlist: "192.0.2.0/24"
+  # The pod and service networks of your cluster (here the k3s defaults).
+  targetSsrfProtectedRanges: "10.42.0.0/16,10.43.0.0/16"
 ```
+
+The list can also hold host names. MEHO looks up a listed name and
+refuses it when it points into `config.targetSsrfProtectedRanges`, or to
+a loopback or link-local address. Inside the MEHO pod a short name is
+looked up in the cluster's own DNS first, so set the pod and service
+networks of your cluster there. Then a listed name cannot lead MEHO to
+its own database or password safe.
 
 This is a second rule, next to `networkPolicy.extraEgress` above. The
 network rule decides what the pod may reach. This list decides which

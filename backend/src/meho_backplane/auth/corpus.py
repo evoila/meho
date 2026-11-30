@@ -335,7 +335,8 @@ def _pin_corpus_addresses(host: str) -> list[str] | None:
     """Connect-time check for the pinned corpus transport.
 
     Returns the checked addresses the socket may dial, or ``None`` to dial
-    a name listed verbatim on the allowlist unchanged. A blocked answer,
+    a name listed verbatim on the allowlist unchanged when that name does
+    not resolve. A blocked answer,
     and a name that does not resolve (so no address could be checked),
     both become :class:`CorpusDialBlockedError`; its message never names
     an address. The pre-dial screen lets an unresolved name through, so

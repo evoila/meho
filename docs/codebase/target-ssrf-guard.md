@@ -41,6 +41,17 @@ off-switch.
     call (no process cache). A malformed CIDR raises a loud `ValueError` —
     silently dropping an entry would re-block a destination the
     operator explicitly opted in.
+  - `TARGET_SSRF_PROTECTED_RANGES_ENV` = `MEHO_TARGET_SSRF_PROTECTED_RANGES`
+    (#6869). Comma-separated CIDR ranges or bare IPs that a listed host
+    name never admits, normally the pod range and the service range of
+    the cluster. They come on top of `_FIXED_PROTECTED_RANGES`: loopback
+    (`127.0.0.0/8`, `::1`), "this host" (`0.0.0.0/8`, `::`) and
+    link-local (`169.254.0.0/16`, `fe80::/10`). Read per call by
+    `_parse_protected_ranges`, on every screen, so a malformed entry
+    raises a loud `ValueError` at once, like a bad allowlist entry.
+  - `_protected_range_of(addr, protected)` — the protected range an
+    address is in, with its label. An IPv4-mapped IPv6 address
+    (`::ffff:127.0.0.1`) is checked as the IPv4 address it carries too.
   - `TargetDestinationBlockedError(ValueError)` — raised on rejection.
     `ValueError` so pydantic validators surface it as a structured 422.
   - `assert_public_destination(host)` / `assert_public_destination_async(host)`
@@ -66,8 +77,9 @@ off-switch.
     transport consumes: it shares `_screen` with
     `assert_public_destination` (same allowlist, same block predicate,
     same message) but **returns** the validated IP-literal address set to
-    dial (or `None` for a passthrough — empty host / allowlisted hostname
-    literal / unresolvable name).
+    dial (or `None` for a passthrough — empty host / a name that does not
+    resolve, listed or not). A listed name that resolves gets its checked
+    addresses like any other name.
   - `is_allowlisted(host)` — true when the host is an exact entry on the
     allowlist: a hostname listed verbatim, or an IP literal listed as a
     single address (bare IP, `/32`, or `/128`), or as `host:port` when the
@@ -116,10 +128,11 @@ off-switch.
    fragment are refused outright (fail-closed, as are values httpx
    cannot parse); path- or port-bearing values are retained but reduced
    to their dialed host, which is then re-checked as an IP literal
-   (`<ip>:<port>` normalizes back to a screenable literal), matched
-   against allowlist hostname entries, and otherwise resolved, with
-   every resolved address screened (any blocked, non-allowlisted
-   candidate rejects). Blocked classes extend the ingest spec-fetch
+   (`<ip>:<port>` normalizes back to a screenable literal), and
+   otherwise resolved, with every resolved address screened (any
+   blocked, non-allowlisted candidate rejects). A host name that is
+   itself on the allowlist is resolved too (see *Listed host names*
+   below). Blocked classes extend the ingest spec-fetch
    guard (`operations/ingest/openapi.py::_assert_fetchable_remote_url`):
    `not is_global` — which adds CGNAT `100.64.0.0/10` — plus the
    explicit `is_private` / `is_loopback` / `is_link_local` /
@@ -165,7 +178,26 @@ Design choices:
   re-check screens the answer before any request is issued.
 - **No topology oracle**: rejection messages never echo the resolved
   address — only the env-var remediation. Callers cannot use the create
-  API as an internal-DNS probe.
+  API as an internal-DNS probe. The refusal of a listed name names the
+  protected range (for example `169.254.0.0/16 (link-local)`), so the
+  admin sees why, but never the address.
+- **Listed host names** (#6869). Inside the `meho` pod a short name is
+  looked up in the cluster's DNS first (the search list
+  `meho.svc.cluster.local`, `svc.cluster.local`, `cluster.local`), so a
+  name such as `meho-postgres` or `kubernetes.default` points to MEHO's
+  own services. A listed name is therefore not trusted as written: it is
+  resolved like any other name, and the connection uses the checked
+  addresses (the same pinning as above). Per address, in
+  `_reject_blocked`: a public address passes; an address inside a listed
+  range or address passes, as before; any other address passes because
+  the name is listed, unless it is in a protected range. Then the whole
+  answer is refused with "target host name is on
+  MEHO_TARGET_SSRF_ALLOWLIST, but it points into the protected range
+  <range> (<label>)". So listing a name never makes it stricter than not
+  listing it, and ranges and addresses in the list work exactly as
+  before. A listed name that does not resolve stays a passthrough: the
+  driver, or a proxy in front of it, looks it up (the Kubernetes client
+  behind a proxy needs this).
 
 ## Dependencies
 
@@ -176,7 +208,10 @@ Design choices:
   pre-guard fixture corpus (hundreds of `10.x` / `*.invalid` targets)
   keeps validating without real DNS traffic. `169.254.0.0/16` is
   deliberately not allowlisted suite-wide. Guard tests
-  (`backend/tests/test_targets_ssrf_guard.py`) clear/re-pin both.
+  (`backend/tests/test_targets_ssrf_guard.py`) clear/re-pin both, and
+  clear `MEHO_TARGET_SSRF_PROTECTED_RANGES`. Because the stub makes every
+  name unresolvable, a listed name in the rest of the suite stays a
+  passthrough, as before #6869.
 
 ## Ingest spec-fetch pinning
 
@@ -209,6 +244,15 @@ only). It stays a distinct guard with a distinct error type
 - Non-HTTP transports (`SshConnector`, the kubeconfig-driven Kubernetes
   connector, GitHub App session client) are separate sinks outside this
   guard.
+- A listed host name that does not resolve when MEHO checks it is dialed
+  by name, so its later lookup by the driver is not checked. A DNS server
+  that answers "no such name" to the check and an address to the driver
+  could still steer that one connection. Names in the cluster's own DNS
+  always resolve, so they are always checked.
+- `MEHO_TARGET_SSRF_PROTECTED_RANGES` with the service range also refuses
+  a listed name of a service in the same cluster that MEHO should reach,
+  for example an in-cluster docs corpus
+  (`knowledge.meho.svc.cluster.local`). List its address instead.
 
 ## Deployment surface
 
@@ -227,13 +271,21 @@ impact — action likely required") and
 `deploy/values-examples/values-rdc-example.yaml` for a populated
 private-range example.
 
+The protected ranges are the chart value
+`config.targetSsrfProtectedRanges`, rendered the same way into
+`MEHO_TARGET_SSRF_PROTECTED_RANGES` (#6869). Its default `""` protects
+only the fixed ranges; an install sets it to the pod range and the
+service range of its cluster.
+
 On a Linux server (install form 2) the customer never runs Helm. There
 `install.sh --target-networks <list>` and `meho-host target-networks
 <list>` set the value, with a narrower rule than the guard's: IPv4 only,
-no port on a range, no host name (the guard would trust it without a
-check of its address), and nothing that overlaps the ranges of the
-built-in Kubernetes or the pod itself (#6828; see
+no port on a range, no host name, and nothing that overlaps the ranges of
+the built-in Kubernetes or the pod itself (#6828; see
 [linux-server-install.md](linux-server-install.md#the-target-networks)).
+`install.sh` also writes `config.targetSsrfProtectedRanges` with the two
+ranges of the install record (`render_target_values` in
+`deploy/linux-server/lib/targets.sh`).
 
 ## References
 

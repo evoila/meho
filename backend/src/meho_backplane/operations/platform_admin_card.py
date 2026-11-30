@@ -102,9 +102,9 @@ def card_for_reader(op_id: str, effect: Any, *, reader: Operator | None, whole: 
     """
     if not isinstance(effect, dict):
         return effect
-    effect = card_with_params_echo_hidden(
-        {key: value for key, value in effect.items() if key != HIDDEN_PARAMS_KEY}
-    )
+    if HIDDEN_PARAMS_KEY in effect:
+        effect = {key: value for key, value in effect.items() if key != HIDDEN_PARAMS_KEY}
+    effect = card_with_params_echo_hidden(effect)
     view = _VIEWS.get(op_id)
     if view is not None:
         effect = view(effect, whole)

@@ -24,6 +24,8 @@ MEHO's own sign-in realm with the backplane's Keycloak admin client
 (:class:`~meho_backplane.auth.keycloak_admin.KeycloakAdminClient`): the
 enabled members of each group that gives the ``tenant_admin`` role in the
 tenant, plus the members of each group that gives ``platform_admin``.
+A person counts as a platform admin only when their sign-in gives the
+rights: their own ``platform_admin`` value wins over the group value.
 Service accounts (logins of a client) are not counted: only a person may
 approve a change of rights. A
 group without these attributes takes them from its parent group, as
@@ -257,6 +259,20 @@ def _is_service_account(user: Mapping[str, Any], prefix: str) -> bool:
     return bool(prefix) and isinstance(username, str) and username.startswith(prefix)
 
 
+def _own_value_gives_platform_admin(user: Mapping[str, Any]) -> bool:
+    """Whether the person's own ``platform_admin`` value, if any, keeps the group's rights.
+
+    At sign-in the person's own value wins over the group value. A person with
+    no own value takes the group value.
+    """
+    attributes = user.get("attributes")
+    if not isinstance(attributes, Mapping) or "platform_admin" not in attributes:
+        return True
+    raw = attributes["platform_admin"]
+    values = raw if isinstance(raw, list) else [raw]
+    return all(isinstance(v, str) and v.casefold() == "true" for v in values)
+
+
 async def _admins(
     kc: KeycloakAdminClient, tenant_id: uuid.UUID, service_account_prefix: str
 ) -> _Admins:
@@ -265,7 +281,7 @@ async def _admins(
     every_id_read = True
     for group_id, gives_platform in await _admin_groups(kc, tenant_id):
         path = f"/groups/{quote(group_id, safe='')}/members"
-        for user in await _read_list(kc, path, briefRepresentation="true"):
+        for user in await _read_list(kc, path, briefRepresentation="false"):
             user_id = user.get("id")
             if not isinstance(user_id, str) or not user_id.strip():
                 every_id_read = False
@@ -274,7 +290,7 @@ async def _admins(
                 user, service_account_prefix
             ):
                 ids.add(user_id.casefold())
-                if gives_platform:
+                if gives_platform and _own_value_gives_platform_admin(user):
                     platform.add(user_id.casefold())
     return _Admins(frozenset(ids), frozenset(platform), every_id_read)
 

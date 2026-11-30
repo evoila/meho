@@ -1916,6 +1916,10 @@ there.
   admins, the note shows.
 - The count skips a group member with no id, an empty id or an id of only
   spaces. The platform admins are then not known.
+- A person counts as a platform admin only when their sign-in gives the
+  rights: their own `platform_admin` value wins over the group value. A
+  member of a platform admin group whose own value is not `true` still
+  counts in `approvals.rights_change_admins`, but not as a platform admin.
 - The fix of the `meho doctor` line "approval sign-in" says who runs
   `keycloak.authflow.ensure_approval_flow`: a platform admin in the web
   console runs it at once; asked with a token, it waits and a second

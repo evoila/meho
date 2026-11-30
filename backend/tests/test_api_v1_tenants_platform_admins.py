@@ -242,3 +242,45 @@ async def test_a_member_whose_id_is_only_spaces_is_skipped(blank: str) -> None:
         )
         assert await platform_admin_count(_TENANT) is None
         assert await only_admin_note(_TENANT, _ADMIN_A) is None
+
+
+# --- a person's own value wins over the group value --------------------------------------------
+
+
+async def test_a_member_whose_own_value_is_false_is_no_platform_admin(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refused = {**_user(_PLATFORM_Q), "attributes": {"platform_admin": ["false"]}}
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(host="testserver").pass_through()
+        _mount(
+            mock,
+            [_admins_group(), _platform_group()],
+            {"g-admins": [_user(_ADMIN_A)], "g-platform": [_user(_PLATFORM_P), refused]},
+        )
+        response = client(_operator()).get(_ROUTE)
+        assert response.json() == {"platform_admins": 1}
+        assert await platform_admin_count(_TENANT) == 1
+
+        async def vault(*_args: object, **_kwargs: object) -> VaultStatus:
+            return VaultStatus(reachable=True, read_ok=True, detail=None)
+
+        async def sign_in() -> ApprovalSignInStatus:
+            return ApprovalSignInStatus(state="ok", client="meho-cli-approve")
+
+        monkeypatch.setattr("meho_backplane.api.v1.health._probe_federation", vault)
+        monkeypatch.setattr("meho_backplane.api.v1.health.read_approval_sign_in", sign_in)
+        health = await build_health_response(_operator(TenantRole.OPERATOR))
+    assert health.approvals.rights_change_admins == 3
+
+
+@pytest.mark.parametrize("own", [["true"], ["TRUE"]])
+async def test_a_member_whose_own_value_is_true_stays_a_platform_admin(own: list[str]) -> None:
+    member = {**_user(_PLATFORM_Q), "attributes": {"platform_admin": own}}
+    with respx.mock(assert_all_called=False) as mock:
+        _mount(
+            mock,
+            [_admins_group(), _platform_group()],
+            {"g-admins": [_user(_ADMIN_A)], "g-platform": [_user(_PLATFORM_P), member]},
+        )
+        assert await platform_admin_count(_TENANT) == 2

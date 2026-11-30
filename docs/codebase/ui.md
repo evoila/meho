@@ -3958,8 +3958,10 @@ routers are included ahead of the stubs aggregate in
   re-sets the `meho_csrf` cookie (`set_csrf_cookie`) so the double-submit
   pair lines up after the HTMX swap rotated it (the #1693 / #1754
   cookie-desync class). The confirm button carries `hx-disabled-elt` so a
-  high-impact write cannot be double-fired. Templates:
-  `vault/_confirm_{put,delete,move}.html`.
+  high-impact write cannot be double-fired. Each form also has
+  `method="post"` and an `action` of its POST route, so a plain submit
+  without htmx sends the fields in the request body, never in the URL.
+  Templates: `vault/_confirm_{put,delete,move}.html`.
 * `POST /ui/vault/put` — dispatch `vault.kv.put` (`connector_id="vault-1.x"`,
   target + `{mount, path, data, cas?}`). The `cas` Check-And-Set guard rides
   in `params` **only when the operator set the field** (mirrors the CLI's
@@ -3969,6 +3971,12 @@ routers are included ahead of the stubs aggregate in
   not a 422.
 * `POST /ui/vault/delete` — dispatch `vault.kv.delete` with the
   comma-separated `versions` parsed into a non-empty list of positive ints.
+* Put and delete run the handlers' write-scope check
+  (`enforce_tenant_scope(..., read_only=False)`, a blank mount counts as
+  `secret`) before they dispatch. A path outside `secret/tenants/{tenant_id}/`
+  shows the "Outside your tenant scope" message at once (HTTP 200, the same
+  `VaultTenantScopeError` envelope shape) and makes no approval request. The
+  handlers keep their own check.
 * `POST /ui/vault/move` — dispatch `secret.move` against the **separate**
   `secret-broker-1.x` connector with the schema's `from` / `to` references
   (+ optional `reason`). **Value-free**: no value input exists, no value

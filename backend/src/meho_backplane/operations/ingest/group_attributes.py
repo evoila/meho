@@ -252,9 +252,11 @@ async def confirm_group(
             .where(EndpointDescriptor.id == row.id)
             .values(**_facts_values(facts))
         )
-    group.attributes_confirmed_by = confirmed_by
-    group.attributes_confirmed_at = now
-    await session.flush()
+    await session.execute(
+        update(OperationGroup)
+        .where(OperationGroup.id == group.id)
+        .values(attributes_confirmed_by=confirmed_by, attributes_confirmed_at=now)
+    )
     return len(rows)
 
 

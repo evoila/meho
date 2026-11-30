@@ -14,12 +14,12 @@
   "variables_not_set": [
     {
       "variable": "MEHO_TEST_POSTGRES_IMAGE",
-      "jobs": ["python-integration-shard"],
+      "jobs": ["python-integration-shard", "python-integration-pr"],
       "reason": "It runs one PostgreSQL image by hand. CI sets one variable for each major version (MEHO_TEST_POSTGRES_16_IMAGE and so on)."
     },
     {
       "variable": "MEHO_TEST_MONGODB_IMAGE",
-      "jobs": ["python-integration-shard"],
+      "jobs": ["python-integration-shard", "python-integration-pr"],
       "reason": "It runs one MongoDB image by hand. CI sets one variable for each major version (MEHO_TEST_MONGODB_7_IMAGE and so on)."
     },
     {

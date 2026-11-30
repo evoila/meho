@@ -807,6 +807,7 @@ def _fan_in(tmp_path: Path, *, third_site: str, shards: str, site3: str) -> bool
         "CHANGES_PR_HOSTED": "",
         "HOSTED_RESULT": "skipped",
         "OUTSIDE_RESULT": "skipped",
+        "INTEGRATION_PR_RESULT": "skipped",
     }
     return _bash_step(script, tmp_path, values).returncode == 0
 

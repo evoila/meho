@@ -37,15 +37,21 @@
 # (the runs of the workflows that use the site, then their jobs). When more
 # than max_waiting jobs wait, this run stays on today's pool. GitHub does not
 # hand out waiting jobs in the order they came in, so a long queue can mean a
-# much longer wait than its length suggests. It reads only the open
-# pull request runs of ci.yml (no other ci.yml run uses the site), and when
-# more than max_open_runs of them are open it reads no job list and stays on
-# today's pool, so the picks do not use up the read limit of the job token.
+# much longer wait than its length suggests. Of ci.yml it reads only the
+# open pull request runs (no other ci.yml run uses the site).
+#
+# The reads have a fixed upper limit, so the picks do not use up the read
+# limit of the job token (1,000 reads per hour per repository). When more
+# than max_open_runs runs that can use the site are open, it reads the job
+# lists of only the max_open_runs newest of them (by created_at). A run list
+# is read in at most run_pages pages of 100 and a job list in one page; a
+# list that goes on after that is a doubt. So one pick makes at most
+# 2 + run_pages(ci.yml) + 1 + max_open_runs reads: 13 with the values below.
 set -uo pipefail
 
 # More waiting jobs at the site than this keep the run on today's pool.
 max_waiting=3
-# More open pull request runs of ci.yml than this keep the run on today's pool.
+# The job lists of at most this many open runs are read: the newest ones.
 max_open_runs=8
 
 smoke_workflow="second-site-smoke.yml"
@@ -60,6 +66,9 @@ site_workflows=(ci.yml second-site-smoke.yml)
 # site only on its first attempt, a few hours after it was created at most
 # (see second_site_watchdog.sh), and the smoke check runs twice an hour.
 lookback_hours=3
+# A run list is read in at most this many pages of 100 for ci.yml (only its
+# pull request runs), and in one page for the smoke workflow.
+run_pages=2
 
 decide() {
   # $1 = `on` or empty. $2 = why, for the log.
@@ -135,71 +144,105 @@ if ! jq -e --arg name "${smoke_job}" \
   decide "" "today's pool: the smoke job did not pass in the newest smoke pass"
 fi
 
-# Prints the number of jobs that wait for a runner of the site, in the runs
-# that are not completed of the workflows that use it. Stops counting once
-# the count is above max_waiting, so then the real number can be higher.
-# Returns 1 when a read fails or its answer is odd. Returns 2, and prints
-# the number of open pull request runs of ci.yml, when it is above
-# max_open_runs.
+# Prints the pages of the list at $1 (a URL with per_page=100), one answer
+# per page, like `gh api --paginate`, but reads at most $2 pages. $3 is the
+# key of the list in each answer. Returns 1 when a read fails, an answer is
+# odd, or the last page it may read is full, so the list may go on.
+read_pages() {
+  local url="$1" max_pages="$2" key="$3" page answer size
+  for (( page = 1; page <= max_pages; page++ )); do
+    answer="$(gh api "${url}&page=${page}" 2>/dev/null)" || return 1
+    size="$(jq -er --arg key "${key}" \
+      '.[$key] | if type == "array" then length else error("not a list") end' \
+      <<<"${answer}" 2>/dev/null)" || return 1
+    printf '%s\n' "${answer}"
+    if (( size < 100 )); then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Prints three numbers: the jobs that wait for a runner of the site, the
+# runs that are not completed of the workflows that use it, and the runs of
+# those whose job list it read. It reads the job lists of only the
+# max_open_runs newest open runs. It stops counting once the count is above
+# max_waiting, so then the real number can be higher. Returns 1 when a read
+# fails or its answer is odd.
 site_waiting() {
-  local since workflow event runs ids open run jobs count total=0
+  local since workflow event query pages runs lists="" picked open ids run jobs count
+  local total=0 read_runs=0
   since="$(jq -nr --argjson h "${lookback_hours}" \
     'now - $h * 3600 | floor | strftime("%Y-%m-%dT%H:%M:%SZ")')" || return 1
   for workflow in "${site_workflows[@]}"; do
-    runs="$(gh api --paginate \
-      "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs?per_page=100&created=%3E%3D${since}" \
-      2>/dev/null)" || return 1
     event=""
-    [[ "${workflow}" == "ci.yml" ]] && event="pull_request"
-    ids="$(jq -ser --arg event "${event}" '
+    query=""
+    pages=1
+    if [[ "${workflow}" == "ci.yml" ]]; then
+      event="pull_request"
+      query="&event=pull_request"
+      pages="${run_pages}"
+    fi
+    runs="$(read_pages \
+      "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs?per_page=100${query}&created=%3E%3D${since}" \
+      "${pages}" workflow_runs)" || return 1
+    lists+="$(jq -sec --arg event "${event}" '
       if length == 0 then error("no answer") else . end
       | if all(.[]; (.workflow_runs | type) == "array") then . else error("not a list") end
       | [.[].workflow_runs[] | select(.status != "completed")
          | if $event == "" or ((.event | type) == "string" and .event != "") then .
            else error("no event") end
-         | select($event == "" or .event == $event) | .id | tostring] | join(" ")' \
-      <<<"${runs}" 2>/dev/null)" || return 1
-    if [[ -n "${event}" ]]; then
-      open="$(wc -w <<<"${ids}")"
-      if (( open > max_open_runs )); then
-        printf '%d\n' "${open}"
-        return 2
-      fi
-    fi
-    for run in ${ids}; do
-      [[ "${run}" =~ ^[0-9]+$ ]] || return 1
-      jobs="$(gh api --paginate \
-        "repos/${GITHUB_REPOSITORY}/actions/runs/${run}/jobs?per_page=100&filter=all" \
-        2>/dev/null)" || return 1
-      count="$(jq -ser --arg label "${site_label}" '
-        if length == 0 then error("no answer") else . end
-        | if all(.[]; (.jobs | type) == "array") then . else error("not a list") end
-        | [.[].jobs[]
-         | select((.labels // []) | any(. == $label))
-         | if (.status | IN("queued", "in_progress", "completed", "waiting",
-                            "requested", "pending")) then . else error("unknown status") end
-         | select(.status == "queued" or .status == "waiting"
-                  or .status == "requested" or .status == "pending")]
-        | length' <<<"${jobs}" 2>/dev/null)" || return 1
-      [[ "${count}" =~ ^[0-9]+$ ]] || return 1
-      total=$(( total + count ))
-      if (( total > max_waiting )); then
-        break 2
-      fi
-    done
+         | select($event == "" or .event == $event)
+         | {id: (.id | tostring), created: .created_at}]' \
+      <<<"${runs}" 2>/dev/null)"$'\n' || return 1
   done
-  printf '%s\n' "${total}"
+  # The open runs of all workflows, and the ids of the newest max_open_runs.
+  # Above the limit every open run needs a readable created_at.
+  picked="$(jq -ser --argjson max "${max_open_runs}" '
+    add as $all | ($all | length) as $open
+    | if $open > $max then
+        [$all[] | .created |= (if type == "string" then fromdateiso8601
+                               else error("no time") end)]
+        | sort_by(-.created) | .[:$max]
+      else $all end
+    | "\($open) \(map(.id) | join(" "))"' <<<"${lists}" 2>/dev/null)" || return 1
+  read -r open ids <<<"${picked}"
+  [[ "${open}" =~ ^[0-9]+$ ]] || return 1
+  for run in ${ids}; do
+    [[ "${run}" =~ ^[0-9]+$ ]] || return 1
+    jobs="$(read_pages \
+      "repos/${GITHUB_REPOSITORY}/actions/runs/${run}/jobs?per_page=100&filter=all" \
+      1 jobs)" || return 1
+    read_runs=$(( read_runs + 1 ))
+    count="$(jq -ser --arg label "${site_label}" '
+      if length == 0 then error("no answer") else . end
+      | if all(.[]; (.jobs | type) == "array") then . else error("not a list") end
+      | [.[].jobs[]
+       | select((.labels // []) | any(. == $label))
+       | if (.status | IN("queued", "in_progress", "completed", "waiting",
+                          "requested", "pending")) then . else error("unknown status") end
+       | select(.status == "queued" or .status == "waiting"
+                or .status == "requested" or .status == "pending")]
+      | length' <<<"${jobs}" 2>/dev/null)" || return 1
+    [[ "${count}" =~ ^[0-9]+$ ]] || return 1
+    total=$(( total + count ))
+    if (( total > max_waiting )); then
+      break
+    fi
+  done
+  printf '%s %s %s\n' "${total}" "${open}" "${read_runs}"
 }
 
-waiting="$(site_waiting)"
-counted=$?
-if (( counted == 2 )) && [[ "${waiting}" =~ ^[0-9]+$ ]]; then
-  decide "" "today's pool: the second site is not used because ${waiting} pull request runs of ci.yml are open (limit ${max_open_runs})"
+if ! counted="$(site_waiting)"; then
+  counted=""
 fi
-if (( counted != 0 )) || [[ ! "${waiting}" =~ ^[0-9]+$ ]]; then
+read -r waiting open read_runs <<<"${counted}"
+if [[ ! "${waiting:-}" =~ ^[0-9]+$ || ! "${open:-}" =~ ^[0-9]+$ \
+  || ! "${read_runs:-}" =~ ^[0-9]+$ ]]; then
   decide "" "today's pool: could not count the jobs that wait for the second runner site"
 fi
+seen="${open} runs that can use the site are open (pull request runs of ci.yml and smoke runs), the jobs of the newest ${read_runs} were read"
 if (( waiting > max_waiting )); then
-  decide "" "today's pool: at least ${waiting} jobs already wait for a runner of the second site (limit ${max_waiting})"
+  decide "" "today's pool: at least ${waiting} jobs already wait for a runner of the second site (limit ${max_waiting}); ${seen}"
 fi
-decide "on" "shards 5-6 use the second runner site: a smoke check passed there ${age} s ago, and ${waiting} jobs wait there"
+decide "on" "shards 5-6 use the second runner site: a smoke check passed there ${age} s ago, and ${waiting} jobs wait there; ${seen}"

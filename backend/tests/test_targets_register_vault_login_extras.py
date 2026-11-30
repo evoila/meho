@@ -127,3 +127,26 @@ async def test_register_with_vault_login_keys_as_platform_admin(
     ).json()["result"]
     assert created["isError"] is False
     assert await _stored_extras("vault-c") == [_ROLE_EXTRAS]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_with_operator", [(TenantRole.TENANT_ADMIN, True)], indirect=True)
+@pytest.mark.parametrize("mount", ["../../sys/policy", "jwt?x=1"], ids=["dot-dot", "query"])
+async def test_register_refuses_login_mount_that_is_not_plain(
+    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+    _seeded_tenant: None,
+    mount: str,
+) -> None:
+    client, _op = client_with_operator
+    body = _register_call(
+        client,
+        {
+            "name": "vault-d",
+            "product": "vault",
+            "host": "vault.example",
+            "extras": {"vault_role": "narrow-role", "vault_mount": mount},
+        },
+    ).json()
+    assert body["error"]["code"] == INVALID_PARAMS
+    assert "extras.vault_mount must be a plain" in body["error"]["message"]
+    assert await _stored_extras("vault-d") == []

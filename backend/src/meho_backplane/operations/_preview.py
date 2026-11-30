@@ -90,6 +90,7 @@ from meho_backplane.broadcast.events import (
     is_secret_name_value_pair,
     is_secret_param_name,
     is_snmp_community_key,
+    number_name_is_secret,
     resolve_op_class,
 )
 from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
@@ -120,6 +121,7 @@ __all__ = [
     "build_card_warnings",
     "build_permission_preflight",
     "build_proposed_effect",
+    "card_with_params_echo_hidden",
     "describe_preview_provenance",
     "grant_preview",
     "grant_preview_var",
@@ -292,43 +294,54 @@ def _scrub_secret_param_keys(value: Any, *, in_snmp: bool = False) -> Any:
     mapping or a sequence -- so a nested ``{"credentials": [...]}`` shows
     no element. The ``value`` of a name/value pair whose ``name`` is secret
     (:func:`~meho_backplane.broadcast.events.is_secret_name_value_pair`)
-    is replaced the same way. This is the same name check and the same value rule the
-    broadcast params scrub uses, so a param the broadcast path flags as
-    secret is always masked here too (``password``, ``admin_password``,
-    ``rootPassword``, ``client_secret``, ``api_key``, ...). Bare scalars
-    (bool / int / float / ``None``) under a secret-shaped name pass
-    through, like on the broadcast path: secret material is a string or a
-    blob, never ``bind_secret_id=true`` or ``secret_id_ttl=600``, and the
-    approver needs to see those settings. Every other value is walked so
-    a secret keyed deep inside the params tree is still caught. The input
-    is never mutated; a new structure is returned.
+    is replaced the same way. A bare ``community`` is hidden in an SNMP
+    place: next to an SNMP field, or under a key with an SNMP word
+    (*in_snmp*, :func:`~meho_backplane.broadcast.events.is_snmp_community_key`).
 
-    A bare ``community`` is hidden in an SNMP place: next to an SNMP field,
-    or under a key with an SNMP word (*in_snmp*,
-    :func:`~meho_backplane.broadcast.events.is_snmp_community_key`).
+    A number there is replaced too when the name names the secret itself
+    (:func:`~meho_backplane.broadcast.events.number_name_is_secret`): the
+    rule that decides whether a waiting call keeps its params only in the
+    one-time store, so the card and the stored params agree. A number under
+    a name of a setting (``password_max_age_days``, ``secret_id_ttl``), a
+    ``true`` or ``false`` (``bind_secret_id``) and ``None`` stay: the
+    approver needs to see those settings. Every other value is walked so a
+    secret keyed deep inside the params tree is still caught. The input is
+    never mutated; a new structure is returned.
 
     This is the key-name half of the generic echo's redaction; the
     value-shape half is :func:`apply_connector_boundary_redaction`.
     """
     if isinstance(value, Mapping):
         hide_pair_value = is_secret_name_value_pair(value)
-        return {
-            key: (
-                _PARAM_REDACTED
-                if isinstance(key, str)
-                and (
-                    is_secret_param_name(key)
-                    or is_snmp_community_key(value, key, in_snmp=in_snmp)
-                    or (hide_pair_value and key == "value")
-                )
-                and isinstance(item, (str, Mapping, Sequence))
-                else _scrub_secret_param_keys(item, in_snmp=in_snmp or has_snmp_word(key))
+        scrubbed: dict[Any, Any] = {}
+        for key, item in value.items():
+            secret_named = isinstance(key, str) and (
+                is_secret_param_name(key)
+                or is_snmp_community_key(value, key, in_snmp=in_snmp)
+                or (hide_pair_value and key == "value")
             )
-            for key, item in value.items()
-        }
+            word_name = str(value["name"]) if hide_pair_value and key == "value" else str(key)
+            if secret_named and _echo_hides(item, word_name):
+                scrubbed[key] = _PARAM_REDACTED
+            else:
+                scrubbed[key] = _scrub_secret_param_keys(
+                    item, in_snmp=in_snmp or has_snmp_word(key)
+                )
+        return scrubbed
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
         return [_scrub_secret_param_keys(item, in_snmp=in_snmp) for item in value]
     return value
+
+
+def _echo_hides(item: Any, word_name: str) -> bool:
+    """True when the echo replaces *item*, a value under a secret name."""
+    if isinstance(item, (str, Mapping, Sequence)):
+        return True
+    return (
+        isinstance(item, (int, float))
+        and not isinstance(item, bool)
+        and number_name_is_secret(word_name)
+    )
 
 
 def _redact_echoed_params(
@@ -858,6 +871,29 @@ def proposed_effect_for_agent(
     if preview_filter is not None:
         preview = preview_filter(preview)
     return {**effect, "preview": preview}
+
+
+def card_with_params_echo_hidden(effect: Any) -> Any:
+    """A stored card *effect* with the secret rule run again over its params echo.
+
+    MEHO stores the card of a waiting call when the call waits. A card
+    stored under an older rule can hold a value that the rule of today
+    hides (a number under ``password``). So each reader gets the
+    ``params_echo`` of the card, and the one inside its ``preview``, after
+    :func:`_scrub_secret_param_keys`. The stored card is not changed; a
+    new dict is returned. *effect* itself when it has no echo.
+    """
+    if not isinstance(effect, dict):
+        return effect
+    shown = effect
+    echo = effect.get("params_echo")
+    if isinstance(echo, (Mapping, list)):
+        shown = {**shown, "params_echo": _scrub_secret_param_keys(echo)}
+    preview = effect.get("preview")
+    if isinstance(preview, dict) and isinstance(preview.get("params_echo"), (Mapping, list)):
+        inner = _scrub_secret_param_keys(preview["params_echo"])
+        shown = {**shown, "preview": {**preview, "params_echo": inner}}
+    return shown
 
 
 def _preview_builder(op_id: str, *, for_agent: bool) -> PreviewBuilder | None:

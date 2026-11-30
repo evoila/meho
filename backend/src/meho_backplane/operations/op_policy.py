@@ -128,6 +128,7 @@ from meho_backplane.policy.fixed_rules import (
     FIXED_RULES,
     POLICY_CHANGE_WAITS,
     RIGHTS_CHANGE_WAITS,
+    changes_rights_in_force,
     fixed_rule_of_operation,
 )
 from meho_backplane.policy.store import (
@@ -594,7 +595,7 @@ def _with_floors(row: EndpointDescriptor, policy: EffectivePolicy) -> EffectiveP
 
 def _target_rights_waits(row: EndpointDescriptor) -> bool:
     """True when the switch ``CUSTOM_POLICY`` is on and *row* changes rights in a target system."""
-    return bool(getattr(row, "changes_rights", None)) and custom_policy_on(get_settings())
+    return changes_rights_in_force(row) and custom_policy_on(get_settings())
 
 
 async def apply_effective_policy(

@@ -55,8 +55,7 @@ The pipeline is broken into work items per Initiative #389:
   move connectors through `staged → enabled` (and `disabled` for
   regression rollback) before any op becomes dispatchable.
   The enable and disable cascades cover the connector's **ungrouped**
-  descriptors (`group_id IS NULL`) too (#3681) — the same connector scope
-  `enable-reads` reaches group-agnostically — so a full `enable` never
+  descriptors (`group_id IS NULL`) too (#3681), so a full `enable` never
   strands ungrouped write/typed ops at default-deny, and `connector review`
   reports the ungrouped count (`ungrouped_op_count`) and lists each
   ungrouped op with its enabled state and safety level
@@ -376,7 +375,7 @@ budget:
 | `meho_connector_edit_group` | `tenant_admin` | `ReviewService.edit_group()` |
 | `meho_connector_edit_op` | `tenant_admin` | `ReviewService.edit_op()` |
 | `meho_connector_enable` | `tenant_admin` | `ReviewService.enable_connector()` |
-| `meho_connector_enable_reads` | `tenant_admin` | `ReviewService.enable_reads()` |
+| `meho_connector_enable_reads` | `tenant_admin` | `ReviewService.enable_reads()` (always refused) |
 | `meho_connector_disable` | `tenant_admin` | `ReviewService.disable_connector()` |
 | `meho_connector_delete` | `tenant_admin` | `ReviewService.delete_connector()` |
 
@@ -801,10 +800,8 @@ because a vendor file can read licences with `POST` (the vSphere API
 file's `QueryAssignedLicenses`, `QueryLicenseUsage`, `DecodeLicense`),
 and a licence change such as `AddLicense` answers with the licence key.
 It is broad by design, like the flight recorder's family rule, and needs
-no list of vendor paths. Three places apply it:
+no list of vendor paths. Two places apply it:
 
-- `enable-reads` (`bulk_enable_read_ops`) leaves such a row off and turns
-  the other reads on.
 - `call_operation` and `preview_operation` answer `license_read_off`
   before the target check, the catalog guard, the policy gate and any
   vendor call. The row that is off gets this answer too
@@ -1174,7 +1171,7 @@ This old copy is never used: dispatch reads the product from the id
 and looks for `vrli` rows, so the tenant keeps running the built-in
 copy. Every product-scoped probe in `ReviewService` misses the old rows
 too. Before #4889 that meant: `review --prefer tenant` answered a 404
-that said "not yet ingested", enable / disable / enable-reads and the
+that said "not yet ingested", enable / disable and the
 edits fell back to the built-in row (a 403 for a tenant admin, a change
 to the shared built-in row for a platform admin), delete answered 404,
 and the list marked the built-in row as shadowed even though calls used
@@ -1197,13 +1194,9 @@ The rule now:
   exists) instead of showing the built-in row as if the tenant had
   nothing. `--prefer legacy` without an old copy is a 404, never a
   slide to another copy.
-- **Enable, disable, enable-reads, edit group, edit operation, enable
-  group.** They raise `LegacyTenantConnectorCopyError` instead of
-  falling back to the built-in row. `enable-reads --prefer tenant` and
-  `enable-reads --prefer legacy` are refused too: the old copy's reads
-  can never be dispatched.
-  `enable-reads --prefer builtin` still works for a platform admin,
-  because that is the copy calls use.
+- **Enable, disable, edit group, edit operation, enable group, confirm
+  the attributes of a group.** They raise `LegacyTenantConnectorCopyError`
+  instead of falling back to the built-in row.
 - **Delete.** In the tenant scope the delete targets the old copy
   first, also when the tenant has a copy under the current product.
   The old copy can never be called, so removing it first never takes
@@ -1438,6 +1431,89 @@ reason, author and time of an approval exception.
 so it is lost at the next start (typed) or re-ingest (ingested). Existing
 stricter edits on rows stay until then; re-apply them once with
 `edit-op` to make them stick.
+
+### Confirm the attributes of a group (#7327)
+
+An imported operation has the same nine attributes as a typed one (the
+rule table in `operations/attribute_rules.py`, see
+`docs/codebase/policy-classification.md`). Nobody writes them in code. A
+person confirms them, one group of operations at a time. Until then the
+stored attributes are empty, and the rule table gives `destructive` for
+the operation.
+
+- **The suggestion.** `suggest_attributes(method, floors)` in
+  `ingest/attribute_suggestion.py` reads only the HTTP verb and the marks
+  of the floors. `GET` and `HEAD`: `read`, every yes-or-no attribute no.
+  `POST`, `PUT`, `PATCH`: `change`. `DELETE`: `change`, deletes, cannot be
+  undone. The credential class and the caller-address mark come from the
+  floors (the op class and `x-meho-caller-address` on the row). MEHO uses
+  the suggestion only to show it, and when a person confirms "as
+  suggested". It is never stored on its own and decides nothing.
+- **The confirmation.** `POST /api/v1/connectors/{connector_id}/groups/{group_key}/confirm-attributes`
+  (`api/v1/connectors_group_attributes.py`), the CLI verb
+  `meho connector confirm-group <connector_id> <group_key> (--as-suggested | --file <answers.json>)`,
+  or the button "Confirm as suggested" in the console review drawer. The
+  body is `{"as_suggested": true}`, or `{"operations": [...]}` with one
+  answer per imported operation of the group: its `op_id` and all nine
+  attributes (`effect`, `credential`, `changes_rights`, `caller_address`,
+  `cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard`,
+  `interrupts_service`, `deletes`). A missing operation, an unknown
+  operation or a missing attribute refuses the whole request (400 with the
+  op id; for a missing attribute also its name, never a value the caller
+  sent); nothing is written.
+- **Who.** The role is checked against the group's scope after MEHO finds
+  the group: an Admin of the tenant for a tenant import, a platform admin
+  for an install import (whatever their role in the current tenant, also a
+  Reader), and only a person: a machine login gets
+  `403 human_principal_required`. The console shows "Confirm as
+  suggested" to a tenant admin and a platform admin.
+- **What is stored.** `ReviewService.confirm_group_attributes` writes, in
+  one transaction: the attributes on each imported row of the group
+  (`effect`, `changes_rights`, `deletes`, `cannot_be_undone`,
+  `runs_caller_code`, `turns_off_safeguard`, `interrupts_service`), the
+  person's `sub` and the time in `operation_group.attributes_confirmed_by`
+  and `attributes_confirmed_at`, and one
+  `meho_connector_confirm_group_attributes` audit row (event class
+  `config_change`) with the group, the scope, the count and whether it was
+  "as suggested". The group row is locked first, and each row gets all of
+  its attributes written, so two confirmations of one group never mix:
+  the group holds the answers of the last person. Typed rows of a
+  mixed group are not touched: their code declares them.
+- **Credential class and caller address.** These two come from the
+  connector's code and its spec corrections, stored in the op class and
+  the parameter schema. Decisions read those today, so a confirmation
+  never changes them. An answer for these two must be what the floors set;
+  another answer is refused with the op id.
+- **No decision reads the confirmation.** The risk level, the approval
+  flag, `is_enabled` and the op class of a row stay as they are. The
+  decisions that read `changes_rights` with `CUSTOM_POLICY` on (the fixed
+  rule, the effective approval, the agent rule plan, the step rule) read
+  it through `changes_rights_in_force` in `policy/fixed_rules.py`, which
+  counts an imported row as no change of rights. The rule table reads the
+  stored attributes of an imported row like those of a typed row
+  (`facts_of`); no decision reads the rule table yet.
+
+**A pack's declared attributes (`attributes_overlay`).** A catalog row can
+declare `attributes_overlay`: a list of entries, each with the exact
+`method` and spec `path` of one imported operation and all nine
+attributes (`AttributesOverlayEntry` in `ingest/declared_attributes.py`).
+Each entry must be complete, and the list is unique on `(method, path)`;
+otherwise the catalog is refused, like a bad `safety_overlay`. At import,
+a row the overlay names gets these attributes (also on a new import). An
+entry whose credential class or caller-address mark differs from the
+floors stops the import with the op id. After the grouping step, a group
+whose imported operations are all named counts as confirmed by
+`pack:<product>/<version>` (`refresh_group_marks` in
+`ingest/group_attributes.py`, called by the pipeline's grouping phase).
+
+**A new import.** A row whose method, path and parameter schema did not
+change keeps its stored attributes. Any other existing row gets empty
+attributes (or the overlay's, when the overlay names it), and its group
+loses its "confirmed" mark at once. After the grouping step, a group is
+not confirmed when it holds an imported operation with empty attributes,
+or an operation added after the group was confirmed (a new operation that
+joined the group, also one the overlay declares). An overlay that names
+every imported row of the group confirms it again.
 
 ### What survives a start for a typed operation (#5321)
 
@@ -2416,7 +2492,8 @@ operator-facing HTTP surface. RBAC: read paths (`GET /`, `GET
 other routes require `tenant_admin`: `POST /ingest`, `GET
 /ingest/jobs/{job_id}`, `PATCH /groups`, `PATCH /operations`,
 `DELETE /{id}/operation-overrides/{op_id}`, `POST /enable`, `POST
-/enable-reads`, `POST /disable` and `DELETE /{id}`. Tenant scoping
+/enable-reads` (always refused), `POST /disable`, `POST
+/{id}/groups/{group_key}/confirm-attributes` and `DELETE /{id}`. Tenant scoping
 derives from the JWT — there is no body / query parameter that can
 override the operator's tenant — with one deliberate exception:
 `POST /ingest` accepts an optional body `tenant_id` that selects the
@@ -2428,7 +2505,7 @@ another tenant" below).
 
 Mutating an *existing* built-in (global, `tenant_id IS NULL`) row is
 a stricter case: `PATCH /groups`, `PATCH /operations`, `POST
-/enable`, `POST /enable-reads`, and `POST /disable` resolve the
+/enable`, `POST /disable` and `POST /groups/{group_key}/confirm-attributes` resolve the
 connector tenant-preferring (the operator's own tenant row wins;
 otherwise the built-in row, so a built-in-only connector is found
 instead of a 404). Because a
@@ -2438,42 +2515,20 @@ built-in row is shared by every tenant, mutating it requires
 `builtin_connector_write_forbidden` (MCP `-32602`) rather than the
 historical 404 or a silent all-tenant write. When the id maps to
 *both* a tenant row and a built-in row, `/enable` / `/disable` /
-edit act on the tenant row (unchanged) and `/enable-reads` keeps its
-#1801 `connector_scope_ambiguous` 409.
+edit / confirm act on the tenant row.
 
-**Bulk read-class enable (G0.25-T7 #1749).** `POST
-/{id}/enable-reads` flips `is_enabled=true` on every *ingested*
-operation whose HTTP `method` is `GET` or `HEAD`
-(`READ_HTTP_METHODS`), leaving every write-shaped verb
-(POST / PUT / PATCH / DELETE) and every typed / composite op
-(`method` NULL) default-deny — writes keep their per-op / composite
-curation by design (the governance boundary). A read whose path names
-licences stays off too: its answer carries licence keys (see "Ingested
-licence reads stay off" above). The point is broad governed *read*
-coverage on big ingested surfaces (thousands of ops, mostly GETs)
-without a per-op death-march.
-`EndpointDescriptor` carries no `op_class` column — the read/write
-taxonomy the MCP tool registry uses lives on `ToolDefinition`, not
-the descriptor row — so HTTP method *is* the per-row read-class
-signal for ingested ops. The route returns `200` with
-`{connector_id, ops_enabled}` (not the `204` the enable / disable
-transitions return) so the count of flipped ops rides the wire;
-unlike `enable`, it does **not** move any group's `review_status`
-(it is a per-op flip, so there is no state-machine guard / transition
-409). One `meho_connector_enable_reads` audit row is written when
-at least one op flips; idempotent — a re-run flips nothing, writes
-no audit row, and returns `ops_enabled=0`. The bulk UPDATE lives in
-`bulk_enable_read_ops()` (`ingest/_internals.py`), called by
-`ReviewService.enable_reads()`; the CLI (`meho connector
-enable-reads`) and the MCP tool (`meho_connector_enable_reads`,
-optional `tenant_id` for the built-in scope) wrap the same service
-method, the single-source discipline the rest of the surface
-follows. Scope resolution shares `_resolve_existing_scope` with the
-`/review` read path (see "shared scope resolution" below), so a
-built-in-only label enables its reads via the global fallback
-instead of 404'ing, and a tenant+built-in ambiguous label raises a
-409 `connector_scope_ambiguous` instead of silently flipping one
-scope (G0.26-T1 #1801).
+**"Switch on all reads by verb" is refused (#7327).** MEHO no longer
+decides by the HTTP verb. `POST /{id}/enable-reads` answers `410` with
+the text "MEHO no longer decides by the HTTP verb. Confirm the
+attributes of the group first (`meho connector confirm-group`)." The MCP
+tool `meho_connector_enable_reads` answers `-32602` with
+`data.error_code: reads_by_verb_retired` and the same text. Each of
+these refusals writes one `meho_connector_enable_reads` audit row with
+`outcome: refused` and status `410`; nothing is switched on. The CLI
+verb `meho connector enable-reads` shows the same text and sends no
+request, because an older backplane would still switch on the reads. `ReviewService.enable_reads()` is
+the one place that refuses. Switching on a connector (`enable`), a group
+or one operation (`edit-op --enable`) by hand stays.
 
 **Cross-surface write-scope contract (#2085, superseding the #1699
 divergence).** Both ingest surfaces resolve the write scope the same
@@ -2548,14 +2603,13 @@ admin seat yet. The rules:
   (`IngestJobRegistry.get(..., is_platform_admin=...)`), and the REST
   async job's "is it dispatchable" check probes the target tenant.
 
-**Shared scope resolution (`get_review_payload` + `enable_reads`,
-G0.13-T5 #1135 / G0.26-T1 #1801).** Every read/enable-reads path
+**Shared scope resolution (`get_review_payload`,
+G0.13-T5 #1135 / G0.26-T1 #1801).** The review path
 applies the same "operator's-tenant rows + built-ins (`tenant_id IS
 NULL`)" scope. The listing query does it inline via a single `WHERE
 tenant_id IS NULL OR tenant_id = X` clause. The single-connector read
-(`get_review_payload`) and the bulk write (`enable_reads`) both route
-through one shared helper — `ReviewService._resolve_existing_scope` —
-so they can never diverge on *which row* they act on. The resolver:
+(`get_review_payload`) routes through `ReviewService._resolve_existing_scope`.
+The resolver:
 
 - parses + authorises via `_resolve_scope` (a cross-tenant `tenant_id`
   ≠ the operator's own is collapsed to a 404 `ConnectorNotFoundError`
@@ -2573,17 +2627,13 @@ so they can never diverge on *which row* they act on. The resolver:
     rows — neither a silent pick nor a bare 404);
   - only the tenant row → the tenant scope;
   - only the built-in row → the built-in scope (the **#1135 global
-    fallback**, now shared with the write path);
+    fallback**);
   - neither → 404 `ConnectorNotFoundError`.
 
-G0.13-T5 (#1135) first landed the fallback on the *read* route after
+G0.13-T5 (#1135) landed the fallback on the *read* route after
 the v0.6.0 dogfood flagged that every global connector returned
 404 on review even though the listing surfaced them. G0.26-T1 (#1801)
-extended it to the write path and added the disambiguation after the
-v0.16.0 dogfood hit `POST /{id}/enable-reads` 404'ing on a label
-`GET /{id}/review` resolved happily — the read/write resolution
-asymmetry. `bulk_enable_read_ops` and the `/review` payload render
-both run against the scope the shared resolver returns.
+added the disambiguation.
 
 The PATCH editing routes (`/groups`, `/operations`) and the
 connector-level `enable` / `disable` transitions resolve through
@@ -2594,9 +2644,9 @@ operator's own tenant row and falls back to the built-in row, which a
 error: with both rows present it acts on the tenant row. The group
 transitions and the group edit probe for group rows, because they have
 nothing to act on without them. The per-op edit (`edit_op`) probes with
-`scope_has_rows` (a group row **or** an operation row): an op that
-`enable_reads` enabled on a group-less connector must be disable-able
-again through the same tenant row (#3870).
+`scope_has_rows` (a group row **or** an operation row): an enabled op
+on a group-less connector must be disable-able again through the same
+tenant row (#3870).
 
 The `op_id` path segment uses the `:path` converter so operations
 whose natural key contains slashes (`"GET:/api/vcenter/cluster"`)

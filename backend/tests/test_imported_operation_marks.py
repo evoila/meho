@@ -3,12 +3,15 @@
 
 """An operation from an imported API spec declares no facts of what a call does.
 
-Only the code of a typed operation sets ``hard_to_undo``,
-``changes_rights``, ``effect``, ``deletes``, ``cannot_be_undone``,
-``runs_caller_code``, ``turns_off_safeguard`` and ``interrupts_service``.
-An import of an API spec writes all of them as NULL: on a fresh import, on a re-import (also over a
-value stored on the row before) and on an import into one tenant. An import
-never changes a built-in typed row.
+Only the code of a typed operation sets ``hard_to_undo``. The other seven
+(``changes_rights``, ``effect``, ``deletes``, ``cannot_be_undone``,
+``runs_caller_code``, ``turns_off_safeguard`` and ``interrupts_service``)
+come from the code of a typed operation, or from a person who confirms the
+group of an imported one (#7327). An import of an API spec writes all eight
+as NULL on a fresh import and on an import into one tenant. A re-import
+clears ``hard_to_undo``, and keeps the other seven of a row whose method,
+path and parameter schema did not change. An import never changes a
+built-in typed row.
 
 The tests run the real import: :func:`parse_openapi` reads a small OpenAPI
 file and :func:`register_ingested_operations` writes the rows.
@@ -162,7 +165,7 @@ def _delete_signs(rows: list[EndpointDescriptor]) -> dict[str, str | None]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tenant_id", [None, _TENANT], ids=["built-in", "one-tenant"])
-async def test_an_import_and_a_re_import_write_no_mark(
+async def test_an_import_writes_no_mark_and_a_re_import_clears_only_hard_to_undo(
     tenant_id: uuid.UUID | None, embedding: AsyncMock
 ) -> None:
     text = _spec("listWidgets", "addWidget", "removeWidget")
@@ -202,7 +205,7 @@ async def test_an_import_and_a_re_import_write_no_mark(
     await _import(text, embedding, tenant_id=tenant_id, connector=_CONNECTOR)
     again = await _rows(**imported)
     assert [row.op_id for row in again] == [row.op_id for row in fresh]
-    assert set(_marks(again).values()) == {_NONE}
+    assert set(_marks(again).values()) == {(None, True, "change", True) + (True,) * 4}
     assert _delete_signs(again) == fresh_signs
 
 

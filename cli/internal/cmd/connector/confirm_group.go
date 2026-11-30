@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 evoila Group
+
+package connector
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+
+	"github.com/spf13/cobra"
+
+	"github.com/evoila/meho/cli/internal/api"
+	"github.com/evoila/meho/cli/internal/output"
+)
+
+// newConfirmGroupCmd returns the `meho connector confirm-group` command.
+//
+// CLI shape:
+//
+//	meho connector confirm-group <connector_id> <group_key> \
+//	  (--as-suggested | --file <answers.json>) [--json] [--backplane <url>]
+//
+// Hits POST /api/v1/connectors/<connector_id>/groups/<group_key>/confirm-attributes.
+// A person confirms the nine attributes of every imported operation of
+// the group. tenant_admin role required; platform_admin for a built-in
+// connector.
+func newConfirmGroupCmd() *cobra.Command {
+	var (
+		asSuggested       bool
+		filePath          string
+		jsonOut           bool
+		backplaneOverride string
+	)
+	cmd := &cobra.Command{
+		Use:   "confirm-group <connector_id> <group_key>",
+		Short: "Confirm the attributes of every imported operation of a group",
+		Long: "confirm-group calls POST /api/v1/connectors/<connector_id>/groups/\n" +
+			"<group_key>/confirm-attributes.\n\n" +
+			"An operation imported from a vendor API file has nine attributes, for\n" +
+			"example \"read or change\" and \"deletes\". A person confirms them, one\n" +
+			"group at a time. MEHO stores them on each operation, and who confirmed\n" +
+			"the group and when.\n\n" +
+			"--as-suggested stores MEHO's suggestion: GET and HEAD read; POST, PUT\n" +
+			"and PATCH change; DELETE changes, deletes and cannot be undone.\n\n" +
+			"--file <answers.json> sends your own answer: a JSON list with one\n" +
+			"object per imported operation of the group, each with op_id and all\n" +
+			"nine attributes (effect, credential, changes_rights, caller_address,\n" +
+			"cannot_be_undone, runs_caller_code, turns_off_safeguard,\n" +
+			"interrupts_service, deletes). A missing operation or attribute refuses\n" +
+			"the whole request, and nothing is stored.\n\n" +
+			"Only a person may confirm (a machine login is refused).\n\n" +
+			"Role: tenant_admin (platform_admin for a built-in connector).",
+		Args:          cobra.ExactArgs(2),
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runConfirmGroup(cmd, confirmGroupOptions{
+				ConnectorID:       args[0],
+				GroupKey:          args[1],
+				AsSuggested:       asSuggested,
+				FilePath:          filePath,
+				JSONOut:           jsonOut,
+				BackplaneOverride: backplaneOverride,
+			})
+		},
+	}
+	cmd.Flags().BoolVar(&asSuggested, "as-suggested", false,
+		"confirm MEHO's suggestion for every imported operation of the group")
+	cmd.Flags().StringVar(&filePath, "file", "",
+		"JSON file with one answer per imported operation of the group")
+	cmd.Flags().BoolVar(&jsonOut, "json", false,
+		"emit machine-readable JSON to stdout instead of the human summary")
+	cmd.Flags().StringVar(&backplaneOverride, "backplane", "",
+		"backplane URL to query (defaults to the URL recorded by the most recent `meho login`)")
+	return cmd
+}
+
+type confirmGroupOptions struct {
+	ConnectorID       string
+	GroupKey          string
+	AsSuggested       bool
+	FilePath          string
+	JSONOut           bool
+	BackplaneOverride string
+}
+
+// confirmGroupBody builds the request body. A file's answers are sent as
+// they are, so the backplane sees a missing attribute and refuses it.
+func confirmGroupBody(opts confirmGroupOptions) ([]byte, error) {
+	if opts.AsSuggested == (opts.FilePath != "") {
+		return nil, errors.New("confirm-group needs exactly one of --as-suggested or --file")
+	}
+	if opts.AsSuggested {
+		return []byte(`{"as_suggested":true}`), nil
+	}
+	raw, err := os.ReadFile(opts.FilePath)
+	if err != nil {
+		return nil, fmt.Errorf("read --file: %w", err)
+	}
+	var answers []json.RawMessage
+	if err := json.Unmarshal(raw, &answers); err != nil {
+		return nil, fmt.Errorf("--file must hold a JSON list of answers: %w", err)
+	}
+	return json.Marshal(map[string][]json.RawMessage{"operations": answers})
+}
+
+func runConfirmGroup(cmd *cobra.Command, opts confirmGroupOptions) error {
+	body, err := confirmGroupBody(opts)
+	if err != nil {
+		return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(err.Error()), opts.JSONOut)
+	}
+	backplaneURL, err := resolveBackplane(opts.BackplaneOverride)
+	if err != nil {
+		return output.RenderError(cmd.ErrOrStderr(), classifyBackplaneError(err), opts.JSONOut)
+	}
+	result, err := postConfirmGroup(cmd.Context(), backplaneURL, opts.ConnectorID, opts.GroupKey, body)
+	if err != nil {
+		var he *httpResponseError
+		if errors.As(err, &he) {
+			return renderHTTPStatus(cmd, backplaneURL, he.statusCode, he.body, opts.JSONOut)
+		}
+		return renderRequestError(cmd, backplaneURL, err, opts.JSONOut)
+	}
+	if opts.JSONOut {
+		return output.PrintJSON(cmd.OutOrStdout(), result)
+	}
+	printConfirmGroupResult(cmd.OutOrStdout(), result)
+	return nil
+}
+
+func postConfirmGroup(
+	ctx context.Context,
+	backplaneURL, connectorID, groupKey string,
+	body []byte,
+) (*api.ConfirmGroupAttributesResponse, error) {
+	authed, err := newAuthedClient(ctx, backplaneURL)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := retryOn401(ctx, authed,
+		func(ctx context.Context) (*api.ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse, error) {
+			return authed.ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostWithBodyWithResponse(
+				ctx,
+				connectorID,
+				groupKey,
+				&api.ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostParams{},
+				"application/json",
+				bytes.NewReader(body),
+			)
+		},
+		func(r *api.ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse) int {
+			return r.StatusCode()
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode() != http.StatusOK {
+		return nil, &httpResponseError{statusCode: resp.StatusCode(), body: resp.Body}
+	}
+	if resp.JSON200 == nil {
+		return nil, fmt.Errorf("confirm-group returned HTTP 200 with no JSON body")
+	}
+	return resp.JSON200, nil
+}
+
+func printConfirmGroupResult(w io.Writer, r *api.ConfirmGroupAttributesResponse) {
+	fmt.Fprintf(w, "confirm-group %s %s — confirmed %d operation(s), by %s at %s\n",
+		r.ConnectorId, r.GroupKey, r.OperationsConfirmed, r.AttributesConfirmedBy,
+		r.AttributesConfirmedAt.UTC().Format("2006-01-02 15:04 UTC"))
+}

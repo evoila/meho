@@ -14,6 +14,7 @@
 #     python-unit-lane  : fan-in carrying the branch-protection required
 #                         context `Python (ruff + mypy + pytest)`
 #   go-lint-test      : golangci-lint + go build + go test on cli/
+#   go-test-windows   : the Go tests of cli/internal/privatefile on Windows
 #   helm-lint-template: helm lint + helm template + kubeconform on deploy/charts/meho/
 #
 # Each job runs on its own runner in parallel; total wall clock for a green PR
@@ -37,7 +38,12 @@
 # keeps its name, `if:` guard and triggers, so the required checks are
 # unchanged. Merge-queue runs are the exception (#6325, #6350): there
 # `python-lint`, `go-lint-test` and `cli-api-snapshot-freshness` use the
-# internal `meho-runners-ci` pool. The
+# internal `meho-runners-ci` pool. With the repository variable
+# `MEHO_CI_QUEUE_LIGHT_HOSTED` set to `on`, these jobs and
+# `connector-package-template` (and `validate` in chart.yml) run on
+# GitHub-hosted runners in the merge queue too. See
+# `docs/codebase/devops.md`, "Light merge-queue jobs on GitHub-hosted
+# runners". The
 # four short jobs `changes`, `python-unit-lane`, `python-integration` and
 # `helm-lint-template` stay hosted, to keep the main pool free.
 #
@@ -47,6 +53,12 @@
 # in the last 45 minutes, and at most 3 jobs already wait for a runner
 # there. That job names no secret. Every doubt means today's
 # pool. See `docs/codebase/devops.md`, "Second runner site".
+#
+# Third runner site: unit test shard 4 of a pull request can run on a third
+# runner site, in the job `python-unit-shard-third-site`, under the same
+# rules with its own switch MEHO_CI_THIRD_SITE, its own smoke check and its
+# own queue. The two sites do not depend on each other. See
+# `docs/codebase/devops.md`, "Third runner site".
 #
 # GitHub-hosted unit shards: unit test shards 1-3 of a pull request can run
 # on GitHub-hosted `ubuntu-latest` runners, in the job
@@ -304,8 +316,18 @@ jobs:
     #                from this repository that runs all six shards, on the
     #                first attempt, when the site is switched on, its smoke
     #                check passed in the last 45 minutes, and at most 3 jobs
-    #                already wait for a runner there. Every doubt gives
-    #                empty (today's pool). The step `second-site` decides.
+    #                already wait for a runner there, in the job lists of the
+    #                8 newest open runs that can use the site (at most 13
+    #                API reads per pick). Every doubt gives empty (today's
+    #                pool). The step `second-site` decides.
+    #
+    #   third_site — `on` when unit test shard 4 runs on the third runner
+    #                site, else empty. The same rules as `second_site`, with
+    #                the switch MEHO_CI_THIRD_SITE, the smoke check
+    #                third-site-smoke.yml and the jobs that wait for the
+    #                third site. The same step decides both, with one read of
+    #                each open run's job list (at most 16 API reads per pick
+    #                when both sites are switched on).
     #
     #   pr_hosted — `on` when unit test shards 1-3 run on GitHub-hosted
     #                runners, else empty. Only on a pull request from this
@@ -335,6 +357,7 @@ jobs:
       # `true` only when the picked tests were also stored.
       test_map: ${{ steps.map.outputs.test_map == 'true' && steps.upload-selection.outcome == 'success' && 'true' || 'false' }}
       second_site: ${{ steps.second-site.outputs.second_site }}
+      third_site: ${{ steps.second-site.outputs.third_site }}
       pr_hosted: ${{ steps.pr-hosted.outputs.pr_hosted }}
     steps:
       - name: Checkout
@@ -659,18 +682,20 @@ jobs:
             echo "::warning title=Old unit test map::${OLD_MAP}"
             echo "Old unit test map: ${OLD_MAP}" >> "${GITHUB_STEP_SUMMARY}"
           fi
-      - name: Pick the runner site for unit shards 5-6
-        # #7085. The script checks every rule and writes one notice that
-        # says why. A failure or a timeout here leaves the output empty,
+      - name: Pick the runner sites for unit shards 4-6
+        # The script decides for the second site (shards 5-6) and the
+        # third site (shard 4), and writes one notice per site that says
+        # why. A failure or a timeout here leaves the outputs empty,
         # which means today's pool, so this step can never fail or hold up
         # the job. `actions: read` above lets it read the smoke runs, and
-        # the runs and jobs that wait for the site.
+        # the runs and jobs that wait for the sites.
         id: second-site
         continue-on-error: true
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
           MEHO_CI_SECOND_SITE: ${{ vars.MEHO_CI_SECOND_SITE }}
+          MEHO_CI_THIRD_SITE: ${{ vars.MEHO_CI_THIRD_SITE }}
           EVENT_NAME: ${{ github.event_name }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           ACTOR: ${{ github.actor }}
@@ -750,7 +775,7 @@ jobs:
       (needs.changes.outputs.docs_only != 'true' &&
        needs.changes.outputs.backend_python != 'false')
     # Merge-queue runs use our own pool, so the queue never waits for GitHub-hosted runners (#6325).
-    runs-on: ${{ github.event_name == 'merge_group' && 'meho-runners-ci' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && vars.MEHO_CI_QUEUE_LIGHT_HOSTED != 'on' && 'meho-runners-ci' || 'ubuntu-latest' }}
     # Twice the ~1-2 min observed cost, per the file's per-job cap convention.
     timeout-minutes: 10
     defaults:
@@ -881,6 +906,10 @@ jobs:
       # runs shards 4-6 and python-unit-shard-hosted runs shards 1-3. When
       # both are on, this job runs shards 1 and 4, python-unit-shard-hosted
       # runs shards 2-3 and the second site runs shards 5-6.
+      # Third runner site: when `changes` says `third_site=on`, shard 4 runs
+      # in python-unit-shard-third-site and this job runs the rest of its
+      # shards (shard 1 alone when all three are on). Only this matrix
+      # changes for it; the hosted and second-site matrices stay as they are.
       fail-fast: false
       # The nightly run's limit on heavy runners (#7304). On a `schedule`
       # run and on a run started by hand (`workflow_dispatch`), each of the
@@ -892,7 +921,7 @@ jobs:
       # once. tests/test_ci_nightly_heavy_cap.py checks this.
       max-parallel: &nightly-heavy-max-parallel ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 3 || 256 }}
       matrix:
-        shard: ${{ fromJSON((needs.changes.outputs.single_connector != '' || needs.changes.outputs.test_map == 'true') && '[1]' || (needs.changes.outputs.second_site == 'on' && needs.changes.outputs.pr_hosted == 'on') && '[1, 4]' || needs.changes.outputs.second_site == 'on' && '[1, 2, 3, 4]' || needs.changes.outputs.pr_hosted == 'on' && '[4, 5, 6]' || '[1, 2, 3, 4, 5, 6]') }}
+        shard: ${{ fromJSON((needs.changes.outputs.single_connector != '' || needs.changes.outputs.test_map == 'true') && '[1]' || (needs.changes.outputs.second_site == 'on' && needs.changes.outputs.pr_hosted == 'on' && needs.changes.outputs.third_site == 'on') && '[1]' || (needs.changes.outputs.second_site == 'on' && needs.changes.outputs.pr_hosted == 'on') && '[1, 4]' || (needs.changes.outputs.second_site == 'on' && needs.changes.outputs.third_site == 'on') && '[1, 2, 3]' || needs.changes.outputs.second_site == 'on' && '[1, 2, 3, 4]' || (needs.changes.outputs.pr_hosted == 'on' && needs.changes.outputs.third_site == 'on') && '[5, 6]' || needs.changes.outputs.pr_hosted == 'on' && '[4, 5, 6]' || needs.changes.outputs.third_site == 'on' && '[1, 2, 3, 5, 6]' || '[1, 2, 3, 4, 5, 6]') }}
     # 35-min cap: hang backstop only. Expected job wall is ~17-21 min (setup
     # ~2-3 min + pytest ~15-19 min). Setup plus the 1500 s budget stays under
     # the cap. So a shard whose pytest ends after 1500 s but before the cap
@@ -1826,7 +1855,8 @@ jobs:
     # `changes` job says `second_site=on`: a person switched the site on
     # (repository variable MEHO_CI_SECOND_SITE), its smoke check
     # (second-site-smoke.yml) passed in the last 45 minutes, and at most 3
-    # jobs already waited for a runner there. Then python-unit-shard runs
+    # jobs already waited for a runner there (counted in the 8 newest open
+    # runs that can use the site). Then python-unit-shard runs
     # only shards 1-4. In every other case this job
     # is skipped and python-unit-shard runs all six shards, with its own
     # runner, secrets and steps.
@@ -1966,7 +1996,8 @@ jobs:
       - *unit-pytest
       - *unit-skip-check
 
-      - name: Hide the proxy name in the test reports
+      - &site2-hide-proxy-name
+        name: Hide the proxy name in the test reports
         # The same step as in python-unit-shard, with no `env:` block, so it
         # names no secret. The upload below runs only when this step passed.
         id: hide-proxy-name
@@ -1975,6 +2006,97 @@ jobs:
         timeout-minutes: 2
         run: python3 -I "${GITHUB_WORKSPACE}/scripts/ci/hide_proxy_name.py" pytest-unit-shard.xml
 
+      - *unit-upload-times
+      - *unit-peak-memory
+
+  python-unit-shard-third-site:
+    name: Python unit shard ${{ matrix.shard }}/6
+    # Third runner site. Unit shard 4 of a pull request, when the `changes`
+    # job says `third_site=on`: a person switched the site on (repository
+    # variable MEHO_CI_THIRD_SITE), its smoke check (third-site-smoke.yml)
+    # passed in the last 45 minutes, and at most 3 jobs already waited for a
+    # runner there (counted in the 8 newest open runs that can use a site).
+    # Then python-unit-shard does not run shard 4. In every other case this
+    # job is skipped and shard 4 runs where it runs today.
+    #
+    # The same safety shape as python-unit-shard-second-site: the text of
+    # this job names no secret, no `environment` and no `id-token`, its
+    # token is read-only, it uses the public docker.io test images, and the
+    # spec-shelf tests skip, as on a fork. Its steps are the steps of
+    # python-unit-shard-second-site as YAML aliases, except the first step,
+    # which checks for the third site.
+    # backend/tests/test_ci_third_runner_site.py checks this.
+    #
+    # Never on a fork pull request, the merge queue, the nightly run or any
+    # other event: the `if:` below, and the pick rules in
+    # scripts/ci/pick_second_site.sh.
+    # No job on the usual runners runs anything from an artifact of this job.
+    needs: changes
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.changes.outputs.third_site == 'on'
+    # A re-run (run_attempt above 1) always uses today's pool, so one click
+    # gets a run off a dead site, also with "re-run failed jobs", which keeps
+    # the old `changes` output. The job still names no secret there.
+    runs-on: ${{ github.run_attempt == '1' && 'meho-runners-ci-heavy-site3' || 'meho-runners-ci-heavy' }}
+    permissions:
+      contents: read
+    # The job sets `cache-mode: read`, so GitHub lets its token restore
+    # caches and never save one.
+    cache-mode: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # second_site_watchdog.sh watches these shards (`site3_shards`).
+        shard: [4]
+    # Same cap as python-unit-shard. A job that waits for a runner is not
+    # stopped by it: the job `second-site-watchdog` covers that.
+    timeout-minutes: 35
+    env:
+      # The spec-shelf checkout does not run here, so this folder does not
+      # exist and the spec-backed tests skip, as on a fork.
+      MEHO_CONSUMER_DOCS_ROOT: ${{ github.workspace }}/spec-shelf/docs
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check that this runner is on the third site
+        # On the first attempt, `runs-on` names the third site's label. Its
+        # runners have MEHO_CI_SITE=site3 in their pod env, so this proves
+        # the label reached the third site. A re-run uses today's pool.
+        if: github.run_attempt == '1'
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          if [ "${MEHO_CI_SITE:-}" != "site3" ]; then
+            echo "::error title=Third runner site::This runner does not have MEHO_CI_SITE=site3, so the label of the third site reached another site. Switch the site off (repository variable MEHO_CI_THIRD_SITE) and check the runner set."
+            exit 1
+          fi
+          echo "This runner is on the third site."
+
+      - *unit-checkout
+      - *site2-public-images
+      - *unit-memory-start
+      - *site2-uv
+      - *unit-sync
+      - *site2-fastembed-restore
+      - *site2-drift-guard
+      - *site2-spacy-restore
+      - *unit-spacy
+      - *unit-helm
+      - *unit-node
+      - *unit-php-name
+      - *unit-php-restore
+      - *unit-php-install
+      - *unit-locale-name
+      - *unit-locale-restore
+      - *unit-locale-install
+      - *unit-download-picked
+      - *unit-pull-images
+      - *unit-pytest
+      - *unit-skip-check
+      - *site2-hide-proxy-name
       - *unit-upload-times
       - *unit-peak-memory
 
@@ -2435,7 +2557,7 @@ jobs:
       (github.event.pull_request.head.repo.full_name == github.repository &&
        needs.changes.outputs.docs_only != 'true')
     # Merge-queue runs use our own pool, so the queue never waits for GitHub-hosted runners (#6325).
-    runs-on: ${{ github.event_name == 'merge_group' && 'meho-runners-ci' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && vars.MEHO_CI_QUEUE_LIGHT_HOSTED != 'on' && 'meho-runners-ci' || 'ubuntu-latest' }}
     # About 3 minutes; the cap is a hang backstop.
     timeout-minutes: 20
     defaults:
@@ -2564,7 +2686,11 @@ jobs:
     #  7. On a full run, python-unit-shard itself must succeed in every
     #     switch state: only that job checks the pinned vendor API files of
     #     the spec shelf.
-    needs: [changes, python-lint, python-unit-shard, python-unit-shard-second-site, python-unit-shard-hosted, python-outside-backend]
+    #  8. Third runner site. When `third_site` is `on`, shard 4 runs in
+    #     python-unit-shard-third-site and must succeed. When it is empty,
+    #     the third-site job must be skipped. Any other result fails the
+    #     check closed, as for the second site.
+    needs: [changes, python-lint, python-unit-shard, python-unit-shard-second-site, python-unit-shard-third-site, python-unit-shard-hosted, python-outside-backend]
     if: always()
     # Short job: it stays hosted in the merge queue too (#6350). It is on the
     # allowlist in test_ci_fork_runner_isolation.py, with its reason.
@@ -2590,6 +2716,8 @@ jobs:
           SHARDS_RESULT: ${{ needs.python-unit-shard.result }}
           CHANGES_SECOND_SITE: ${{ needs.changes.outputs.second_site }}
           SECOND_SITE_RESULT: ${{ needs.python-unit-shard-second-site.result }}
+          CHANGES_THIRD_SITE: ${{ needs.changes.outputs.third_site }}
+          THIRD_SITE_RESULT: ${{ needs.python-unit-shard-third-site.result }}
           CHANGES_PR_HOSTED: ${{ needs.changes.outputs.pr_hosted }}
           HOSTED_RESULT: ${{ needs.python-unit-shard-hosted.result }}
           OUTSIDE_RESULT: ${{ needs.python-outside-backend.result }}
@@ -2608,6 +2736,9 @@ jobs:
           second_site="${CHANGES_SECOND_SITE}"
           site2="${SECOND_SITE_RESULT}"
           echo "second_site='${second_site}' (on = shards 5-6 ran on the second runner site); python-unit-shard-second-site: ${site2}"
+          third_site="${CHANGES_THIRD_SITE}"
+          site3="${THIRD_SITE_RESULT}"
+          echo "third_site='${third_site}' (on = shard 4 ran on the third runner site); python-unit-shard-third-site: ${site3}"
           pr_hosted="${CHANGES_PR_HOSTED}"
           hosted="${HOSTED_RESULT}"
           echo "pr_hosted='${pr_hosted}' (on = shards 1-3 ran on GitHub-hosted runners); python-unit-shard-hosted: ${hosted}"
@@ -2647,6 +2778,19 @@ jobs:
             fi
           elif [ "${site2}" != "skipped" ]; then
             echo "::error title=Python unit lane red::the second runner site is off for this run, but python-unit-shard-second-site reports '${site2}' instead of 'skipped'. Failing the required unit lane closed."
+            exit 1
+          fi
+
+          # Third runner site. When it is on, shard 4 ran in
+          # python-unit-shard-third-site, and it must succeed too. When it is
+          # off, the third-site job must be skipped, and any other result
+          # fails the lane closed.
+          if [ "${third_site}" = "on" ]; then
+            if [ "${shards}" != "success" ] || [ "${site3}" != "success" ]; then
+              shards="failure (the other shards: ${shards}, shard 4 on the third site: ${site3})"
+            fi
+          elif [ "${site3}" != "skipped" ]; then
+            echo "::error title=Python unit lane red::the third runner site is off for this run, but python-unit-shard-third-site reports '${site3}' instead of 'skipped'. Failing the required unit lane closed."
             exit 1
           fi
 
@@ -3099,6 +3243,10 @@ jobs:
           # anyway, so name it here. Line counts are the same in both cores
           # (SonarCloud parity).
           COVERAGE_CORE: ctrace
+          # The test map also records which other files each test reads
+          # (templates, data files, files outside backend/): see
+          # tests/_test_map_reads.py. Each worker writes one record here.
+          MEHO_TEST_MAP_READS_DIR: test-map-reads
         # Same unit sweep as the required lane (--ignore=tests/integration),
         # with -n 3 like the unit shards (#7103; see THREE WORKERS, 10 SHARDS
         # in this job's header). Each worker writes its own data file. --dist loadscope keeps a
@@ -3189,10 +3337,12 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: python-coverage-data-shard-${{ matrix.shard }}
-          # The junit file (#5642) goes with the data: the test map needs both.
+          # The junit file (#5642) and the record of read files go with the
+          # data: the test map needs all three.
           path: |
             backend/.coverage.*
             backend/pytest-coverage-junit-*.xml
+            backend/test-map-reads/*.json
           include-hidden-files: true
           retention-days: 1
           if-no-files-found: warn
@@ -3488,7 +3638,10 @@ jobs:
         # So the tool refuses a junit file that reports a crashed worker,
         # or that has a worker (property xdist_worker, set in
         # tests/conftest.py) none of whose tests are in the coverage data,
-        # and makes no map.
+        # and makes no map. --reads adds the record of the other files each
+        # test read (templates, data files, files outside backend/). When a
+        # worker wrote no record, the map has no such record: those files
+        # then mean the full suite, as before.
         id: test-map
         if: >-
           always() &&
@@ -3513,7 +3666,8 @@ jobs:
             exit 0
           fi
           uv run python tests/_unit_test_map.py build --data .coverage \
-            --commit "${GITHUB_SHA}" --out unit-test-map.json "${junit[@]}"
+            --commit "${GITHUB_SHA}" --reads test-map-reads \
+            --out unit-test-map.json "${junit[@]}"
 
       - name: Upload the unit test map
         # Pull requests pick tests with a map for at most 2 days, and the tool reads a map up to 7 days old to warn about its age, so keep it for 8.
@@ -4151,7 +4305,7 @@ jobs:
     # (the internal pool in merge-queue runs, #6325) and needs only the Go
     # toolchain and public egress, so a fork pull request may run it.
     # Merge-queue runs use our own pool, so the queue never waits for GitHub-hosted runners (#6325).
-    runs-on: ${{ github.event_name == 'merge_group' && 'meho-runners-ci' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && vars.MEHO_CI_QUEUE_LIGHT_HOSTED != 'on' && 'meho-runners-ci' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -4327,13 +4481,69 @@ jobs:
           path: cli/coverage.out
           retention-days: 7
 
+  go-test-windows:
+    name: Go tests on Windows (private files)
+    # The CLI ships for Windows, and there it sets the rights of a private
+    # file with a Windows security descriptor. This job runs the tests of
+    # cli/internal/privatefile on a Windows runner. The other Go tests do
+    # not build on Windows yet.
+    # Only on a pull request: on any other event the job skips by its own
+    # `if:`, which counts as success. The first step reads the diff; with no
+    # change under cli/ (and none in this file) the test steps skip. Any
+    # doubt (a failed diff, an empty diff, a grep error) runs the tests.
+    # A GitHub-hosted runner, a read-only token and no secret, so a fork
+    # pull request may run it.
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        # HEAD is the test merge of the pull request; HEAD^1 is `main`.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check for a change under cli/
+        id: cli
+        shell: bash
+        run: |
+          set -uo pipefail
+          list="${RUNNER_TEMP}/changed-files.txt"
+          changed=true
+          if git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD >"${list}" && [ -s "${list}" ]; then
+            rc=0
+            grep -q -E '^(cli/|\.github/workflows/ci\.yml$)' "${list}" || rc=$?
+            if [ "${rc}" -eq 1 ]; then
+              changed=false
+            fi
+          fi
+          echo "A change under cli/: ${changed}"
+          echo "changed=${changed}" >>"${GITHUB_OUTPUT}"
+
+      - name: Set up Go
+        # Same version and cache as the job go-lint-test.
+        if: steps.cli.outputs.changed == 'true'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version: '1.26.11'
+          check-latest: true
+          cache-dependency-path: cli/go.sum
+
+      - name: Go test (privatefile)
+        if: steps.cli.outputs.changed == 'true'
+        working-directory: cli
+        run: go test -count=1 -v ./internal/privatefile/
+
   cli-api-snapshot-freshness:
     name: CLI API snapshot freshness
     # No fork-PR guard (#4835): it runs on a GitHub-hosted runner (the
     # internal pool in merge-queue runs, #6325) and needs only Go, uv and
     # public egress, so a fork pull request may run it.
     # Merge-queue runs use our own pool, so the queue never waits for GitHub-hosted runners (#6325).
-    runs-on: ${{ github.event_name == 'merge_group' && 'meho-runners-ci' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && vars.MEHO_CI_QUEUE_LIGHT_HOSTED != 'on' && 'meho-runners-ci' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -4527,8 +4737,8 @@ jobs:
             /tmp/rendered.yaml
 
   # ---------------------------------------------------------------------------
-  # Second runner site watchdog (#7085). The site can die after its last good
-  # smoke check, and unit shards 5-6 would then wait for a runner. A job that
+  # Runner site watchdog. A site can die after its last good smoke
+  # check, and its unit shards would then wait for a runner. A job that
   # has no runner is not stopped by `timeout-minutes`, and GitHub gives up on
   # it only after 24 hours, so the required check would hang with it. This job
   # stops the run when a shard waited 30 minutes and the site started no job
@@ -4539,18 +4749,24 @@ jobs:
   # this run's jobs, or cannot decide, it stops the run too, so the run never
   # waits on the site.
   #
-  # Not a required check. It runs only when `changes` picked the second site,
-  # on a GitHub-hosted runner so it does not need that site, and not on a
-  # re-run, because a re-run uses today's pool.
+  # Not a required check. It runs only when `changes` picked the second or
+  # the third site, once per picked site (shards 5-6 on site2, shard 4 on
+  # site3), on a GitHub-hosted runner so it does not need that site, and not
+  # on a re-run, because a re-run uses today's pool.
   # ---------------------------------------------------------------------------
   second-site-watchdog:
-    name: Second runner site watchdog
+    name: Runner site watchdog (${{ matrix.site }})
     needs: changes
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      needs.changes.outputs.second_site == 'on' &&
+      (needs.changes.outputs.second_site == 'on' || needs.changes.outputs.third_site == 'on') &&
       github.run_attempt == '1'
+    strategy:
+      # One watchdog must not stop the other one.
+      fail-fast: false
+      matrix:
+        site: ${{ fromJSON((needs.changes.outputs.second_site == 'on' && needs.changes.outputs.third_site == 'on') && '["site2", "site3"]' || needs.changes.outputs.second_site == 'on' && '["site2"]' || '["site3"]') }}
     runs-on: ubuntu-latest
     # Backstop only: the script stops itself after about 66 minutes.
     timeout-minutes: 75
@@ -4569,4 +4785,5 @@ jobs:
       - name: Stop this run if unit shards cannot get a runner
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/second_site_watchdog.sh
+          SITE: ${{ matrix.site }}
+        run: bash scripts/ci/second_site_watchdog.sh "${SITE}"

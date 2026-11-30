@@ -266,6 +266,12 @@ this stage it exposes:
   `secret\s*[=:]` / `token\s*[=:]` / `api_key\s*[=:]` /
   `Authorization:\s*Bearer\s+\S+` regex pass over `capfd` + `caplog` (one-process; under xdist `caplog` + the structlog line list)
   on every test exit, fail-closed when any pattern matches.
+  A test that checks that one value is not in the logs uses the
+  `meho_logs` fixture of the same file: `meho_logs.text()` is all log
+  output of the test (stdout, stderr, the structlog print logger lines
+  and `caplog`). `caplog.text` alone does not hold MEHO's structured
+  lines, because they go to stdout. `tests/test_meho_logs_helper.py`
+  fails when the fixture stops seeing them.
 
 * Broadcast substrate (G6.1-T1 #307) — `src/meho_backplane/broadcast/`
   houses the async Valkey client (`client.py`) and the
@@ -521,7 +527,9 @@ this stage it exposes:
   /{id}/disable` (state transitions, tenant_admin), plus
   `GET /ingest/jobs/{job_id}`, `GET /catalog`,
   `DELETE /{id}/operation-overrides/{op_id}`, `POST /{id}/enable-reads`
-  and `DELETE /{id}`. Tenant scoping
+  (always refused with `410`), `POST /{id}/groups/{key}/confirm-attributes`
+  (a person confirms the attributes of a group, own module
+  `api/v1/connectors_group_attributes.py`) and `DELETE /{id}`. Tenant scoping
   derives from the JWT — there is no body / query parameter that can
   override the operator's tenant; cross-tenant probes surface as 404.
   The same service layer (`IngestionPipelineService`,

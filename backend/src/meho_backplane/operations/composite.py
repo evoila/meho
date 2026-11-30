@@ -1550,10 +1550,20 @@ async def _gate_subop(
                     )
                     await session.commit()
             except ApprovalHandoffKeyError:
-                return result_denied(
-                    op_id,
-                    hidden_stored_param_refusal(op_id, params) or HANDOFF_KEY_MISSING_REASON,
-                    duration_ms,
+                # The step gets its own ``denied`` decision row, like the
+                # other refusals of a step that cannot wait.
+                return await _audit_denied_and_return(
+                    result_denied(
+                        op_id,
+                        hidden_stored_param_refusal(op_id, params) or HANDOFF_KEY_MISSING_REASON,
+                        duration_ms,
+                    ),
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params=params,
+                    params_hash=params_hash,
+                    duration_ms=duration_ms,
                 )
             # Record AFTER commit so a step event can never outlive a failed
             # transaction; the helper is fail-open. A request that was

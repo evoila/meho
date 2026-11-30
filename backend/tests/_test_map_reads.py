@@ -30,7 +30,7 @@ What it records, for each file under the repository root:
 Python files (``.py``, ``.pyc``), the virtual environment, git data and
 caches are left out.
 
-Who read it. The innermost frame under ``backend/`` (outside the virtual
+Who read it. The innermost frame in the repository (outside the virtual
 environment) says whose code read it:
 
 * a template that Jinja looks up: the running test, by its pytest test id
@@ -43,8 +43,9 @@ environment) says whose code read it:
   read belongs to all of them;
 * outside a test (at import, while pytest collects): the unit test file
   that read it, when the innermost frame belongs to one;
-* any other code (a ``conftest.py``, a test helper, the source, a
-  library): ``""``. A fixture or a cache can read the file once for many
+* any other code (a ``conftest.py``, a test helper, the source, a script
+  outside ``backend/``, or a library with no frame in the repository):
+  ``""``. A fixture or a cache can read the file once for many
   tests, so the picker runs the full suite for that file.
 
 At the end of the session each pytest process that ran a test writes one
@@ -126,7 +127,9 @@ class Recorder:
         prefix = self.backend + os.sep
         while frame is not None:
             name = frame.f_code.co_filename
-            if name.startswith(prefix) and name != __file__ and ".venv" not in name:
+            if name.startswith(self.root + os.sep) and name != __file__ and ".venv" not in name:
+                if not name.startswith(prefix):
+                    return ""  # For example a script under scripts/ that a test calls.
                 rel = name[len(prefix) :].replace(os.sep, "/")
                 if self.current is not None:
                     return rel if rel == self.current.split("::", 1)[0] else ""

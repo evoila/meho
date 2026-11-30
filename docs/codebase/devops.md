@@ -2741,13 +2741,13 @@ run, not a broken `main`.
   (stored as `<folder>/**`, but never the repository root or `backend/`),
   and a folder whose file list a test reads (`Path.glob`,
   `Path.iterdir`; stored as `<folder>/`). The reader comes from the
-  innermost call under `backend/`: a template that Jinja looks up belongs
+  innermost call in the repository: a template that Jinja looks up belongs
   to the running test; a read by the code of the running test's own file
   (the test, or a fixture or helper in that file) belongs to that whole
   test file, because a fixture can read once for all its tests; at import
   or while pytest collects, a read by a unit test file belongs to that
-  file. A read by any other code (a `conftest.py`, a helper, the source)
-  is "unknown": a fixture or a cache there can read once for many tests.
+  file. A read by any other code (a `conftest.py`, a helper, the source,
+  a script outside `backend/`) is "unknown": a fixture or a cache there can read once for many tests.
   Python files, the
   virtual environment and git data are left out. Each test worker writes
   one record into `backend/test-map-reads/`, and the shard uploads it with

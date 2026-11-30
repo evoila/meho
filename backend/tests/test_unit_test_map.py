@@ -1891,6 +1891,8 @@ def test_recorder_links_a_read_by_other_code_to_nobody(
     _run_as(recorder, "backend/src/pkg/mod.py", lambda: _open(recorder, data))
     # A helper imported from another test file is not the running test's own code.
     _run_as(recorder, "backend/tests/test_other.py", lambda: _open(recorder, data))
+    # Nor is a script outside backend/ that the test calls.
+    _run_as(recorder, "scripts/ci/tool.py", lambda: _open(recorder, data))
     recorder.current = "tests/test_a.py::test_second"  # Uses the cached policy: no open.
     _run_as(recorder, "backend/tests/test_a.py", lambda: _open(recorder, data))
 

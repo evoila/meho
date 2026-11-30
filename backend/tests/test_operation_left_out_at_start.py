@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""An operation whose mark does not fit its risk level is left out, and the start goes on.
+"""An operation with a mark in its code that is not allowed is left out; the start goes on.
+
+A mark is not allowed when it does not fit the risk level (for example
+``hard_to_undo`` on a ``safe`` level), or when a delete has no
+``cannot_be_undone`` answer.
 
 The tests run the real start (:func:`run_typed_op_registrars`) with every
 built-in registrar plus a stand-in connector package, with the connector
@@ -337,7 +341,7 @@ def _assert_refused_as_left_out(result: Any, op_id: str = _WIPE) -> None:
     assert result.status == "error"
     assert result.extras["error_code"] == "operation_left_out"
     assert repr(op_id) in result.error
-    assert "left out at the start: its mark does not fit its risk level" in result.error
+    assert "left out at the start: a mark in its code is not allowed" in result.error
 
 
 def _left_out_lines(logs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -736,7 +740,7 @@ async def test_a_second_check_leaves_its_op_out_the_same_way(
     monkeypatch.setattr(
         typed_register,
         "_MARK_FIT_CHECKS",
-        (*typed_register._MARK_FIT_CHECKS, _test_only_check),
+        (_test_only_check, *typed_register._MARK_FIT_CHECKS),
     )
     with structlog.testing.capture_logs() as logs:
         await _start(_widgets("fixed", changes_rights=True), embedding=embedding)

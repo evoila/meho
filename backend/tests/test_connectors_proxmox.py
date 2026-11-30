@@ -23,6 +23,7 @@ scanner has nothing to flag.
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
@@ -31,8 +32,11 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from sqlalchemy import select
 
 import meho_backplane.connectors.proxmox  # noqa: F401 -- registry side-effects
+import meho_backplane.flight_recorder.agent_read as agent_read_mod
+import meho_backplane.operations.result_query as result_query_core
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerReadError
 from meho_backplane.connectors._shared.vault_creds import VaultCredentialsReadError
@@ -51,11 +55,15 @@ from meho_backplane.connectors.proxmox.session import (
     load_credentials_from_vault,
 )
 from meho_backplane.connectors.registry import all_connectors_v2
+from meho_backplane.connectors.result_handle_store import ResultHandleStore
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import AuditLog, DispatchTrace, DispatchTraceSpan, Tenant
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.flight_recorder.config import reset_flight_recorder_config_cache_for_testing
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.reducer import PassThroughReducer
+from meho_backplane.redaction.flight_recorder import SECRET_FAMILY_OMITTED_MARKER
 from meho_backplane.targets.resolver import resolve_target
 
 # --- Fake, obviously-non-real credential values ---------------------------
@@ -537,3 +545,140 @@ async def test_task_status_polls_to_terminal(
     assert result["result"]["status"] == "stopped"
     assert result["result"]["exitstatus"] == "OK"
     assert result["result"]["timed_out"] is False
+
+
+@pytest.fixture
+async def proxmox_ticket_dispatch() -> AsyncIterator[ProxmoxConnector]:
+    set_default_reducer(PassThroughReducer())
+    await ProxmoxConnector.register_operations()
+    await _seed_target()
+    connector = ProxmoxConnector(credentials_loader=_ticket_loader)
+    from meho_backplane.operations._handler_resolve import _CONNECTOR_INSTANCE_CACHE
+
+    _CONNECTOR_INSTANCE_CACHE[ProxmoxConnector] = connector
+    yield connector
+    await connector.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch_on", [False, True], ids=["switch-off", "switch-on"])
+async def test_ticket_login_redirect_before_a_write_is_not_an_uncertain_change(
+    proxmox_ticket_dispatch: ProxmoxConnector,
+    monkeypatch: pytest.MonkeyPatch,
+    switch_on: bool,
+) -> None:
+    # The ticket login gets a redirect to another host, so the write is never
+    # sent. The audit row does not say that the write may have run.
+    from meho_backplane.settings import get_settings
+
+    monkeypatch.setenv("REDIRECT_ON_CHANGE_RESULT", "true" if switch_on else "false")
+    get_settings.cache_clear()
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        login = mock.post("/api2/json/access/ticket").respond(
+            302, headers={"Location": "https://other.example.test/login"}
+        )
+        write = mock.post("/api2/json/nodes/pve/qemu/100/status/stop").respond(
+            200, json={"data": "UPID:pve:0001:qmstop:100:root@pam:"}
+        )
+        result = await _dispatch(
+            "proxmox.api.write",
+            {"path": "nodes/pve/qemu/100/status/stop", "method": "POST"},
+        )
+    assert result["status"] == "error", result
+    assert login.call_count == 1
+    assert not write.called
+    assert "execution_outcome" not in result["extras"]
+    async with get_sessionmaker()() as session:
+        rows = [
+            row
+            for row in (await session.execute(select(AuditLog))).scalars()
+            if row.payload.get("result_status") == "error"
+        ]
+    assert len(rows) == 1
+    assert "execution_outcome" not in (rows[0].payload.get("error") or {})
+
+
+# ---------------------------------------------------------------------------
+# The stored trace of an approved write holds no body
+# ---------------------------------------------------------------------------
+
+_MADE_UP_ANSWER_VALUE = "made-up-proxmox-answer-value-0123456789abcdef"
+
+
+class _FakeRedis:
+    """In-memory async Valkey stand-in for the result handle store."""
+
+    def __init__(self) -> None:
+        self.store: dict[str, bytes] = {}
+
+    async def set(self, name: str, value: Any, ex: int | None = None) -> None:
+        self.store[name] = value if isinstance(value, bytes) else str(value).encode()
+
+    async def get(self, name: str) -> bytes | None:
+        return self.store.get(name)
+
+
+@pytest.mark.asyncio
+async def test_approved_write_trace_and_agent_copy_hold_no_body(
+    proxmox_dispatch: ProxmoxConnector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ResultHandleStore(_FakeRedis())  # type: ignore[arg-type]
+    monkeypatch.setattr(agent_read_mod, "get_result_handle_store", lambda: store)
+    monkeypatch.setattr(result_query_core, "get_result_handle_store", lambda: store)
+    reset_flight_recorder_config_cache_for_testing()
+    async with get_sessionmaker()() as session:
+        session.add(
+            Tenant(
+                id=_TENANT_ID,
+                slug=f"pve-trace-{_TENANT_ID.hex[:8]}",
+                name="Proxmox write trace",
+                flight_recorder_enabled=True,
+            )
+        )
+        await session.commit()
+
+    answer = {"data": {"value": _MADE_UP_ANSWER_VALUE, "full-tokenid": "root@pam!made-up"}}
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        route = mock.post("/api2/json/nodes/pve/qemu/100/status/stop").respond(200, json=answer)
+        result = await _dispatch(
+            "proxmox.api.write",
+            {"path": "nodes/pve/qemu/100/status/stop", "method": "POST"},
+            approved=True,
+        )
+    reset_flight_recorder_config_cache_for_testing()
+    assert route.called
+    assert result["status"] == "ok", result
+
+    async with get_sessionmaker()() as session:
+        trace_query = select(DispatchTrace).where(DispatchTrace.tenant_id == _TENANT_ID)
+        header = (await session.execute(trace_query)).scalar_one()
+        spans = list(
+            (
+                await session.execute(
+                    select(DispatchTraceSpan)
+                    .where(DispatchTraceSpan.trace_id == header.id)
+                    .order_by(DispatchTraceSpan.seq.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    vendor_calls = [span for span in spans if span.span_kind == "vendor_call"]
+    assert len(vendor_calls) == 1
+    attributes = vendor_calls[0].attributes
+    assert attributes["body_recorded"] is False
+    assert attributes["request_body"] == SECRET_FAMILY_OMITTED_MARKER
+    assert attributes["response_body"] == SECRET_FAMILY_OMITTED_MARKER
+    assert _MADE_UP_ANSWER_VALUE not in json.dumps([span.attributes for span in spans])
+
+    handle_json = result["extras"][agent_read_mod.AGENT_TRACE_HANDLE_EXTRA_KEY]
+    window = await result_query_core.read_result_window(
+        _OPERATOR, uuid.UUID(handle_json["handle_id"]), limit=50
+    )
+    rows = [row for row in window["rows"] if row.get("span_kind") == "vendor_call"]
+    assert len(rows) == 1
+    assert rows[0]["attributes"]["body_recorded"] is False
+    assert rows[0]["attributes"]["request_body"] == SECRET_FAMILY_OMITTED_MARKER
+    assert rows[0]["attributes"]["response_body"] == SECRET_FAMILY_OMITTED_MARKER
+    assert _MADE_UP_ANSWER_VALUE not in json.dumps(window)
+    assert _MADE_UP_ANSWER_VALUE not in json.dumps(handle_json)

@@ -72,8 +72,10 @@ of each object (`object_summary`, built by `ops_write_apply_summary.py`):
 whether it is new or exists already, which other writers own fields of it,
 and its risky fields after the apply, read only from the places that
 Kubernetes defines. MEHO reads the live object only when the login that
-asked has the role Operator or higher; for any other login the card says
-"not read". It changes no approval rule. When the dry run fails, the card
+asked has the role Operator or higher. A `k8s.apply` of a login with the
+Reader role is refused before an approval card is made: the code
+`insufficient_role` and the Reader sentence, and nothing is stored. It
+changes no approval rule. When the dry run fails, the card
 of a person still shows the manifest and the subject line, and names the
 document the dry run stopped at. See `approvals.md`. A manifest that
 is not valid YAML or JSON is refused before the wait, with the document
@@ -520,17 +522,32 @@ reach that loader. It:
   `username`/`password`, and inline `client-certificate-data` /
   `client-key-data` / cluster `certificate-authority-data`.
 
-Enforcement sits at the trust boundary — the Vault/GSM read — in **both**
-production loaders (`load_kubernetes_credential`, the default, and the
-legacy-injectable `load_kubeconfig_from_vault`), immediately after
-`parse_kubeconfig_yaml`. `parse_kubeconfig_yaml` itself stays a pure
-parse; the injectable `kubeconfig_loader=` / `credential_loader=` test
-seams build dicts directly and are trusted (never a tenant secret).
+The check runs at two points:
 
-The **WCP SSO path is unaffected**: a Supervisor secret carries
-`username`/`password`, resolves to a `WcpSsoCredential`, and never
-constructs a kubeconfig dict — so `enforce_passive_kubeconfig` is not on
-that path.
+- **At the Vault/GSM read**, in both production loaders
+  (`load_kubernetes_credential`, the default, and the legacy-injectable
+  `load_kubeconfig_from_vault`), right after `parse_kubeconfig_yaml`. A bad
+  secret fails at credential load. `parse_kubeconfig_yaml` itself stays a
+  pure parse.
+- **At every load into the library.** Two helpers in the same module are
+  the only code in `backend/src` that hands a kubeconfig mapping to
+  `kubernetes_asyncio`: `load_passive_kubeconfig(config, configuration)`
+  (wraps `load_kube_config_from_dict`) and `new_passive_api_client(config)`
+  (wraps `new_client_from_config_dict`). Each runs
+  `enforce_passive_kubeconfig` first and loads only the rebuilt mapping.
+  The connector's read client and exec client (static kubeconfig) and the
+  vSphere Supervisor path (`build_wcp_api_configuration`) all use them. So
+  the `kube_config` in a `/wcp/login` answer, which comes from the
+  Supervisor and not from a tenant secret, passes the same check and fails
+  with the same `UnsupportedKubeconfigError`. A normal Supervisor answer
+  holds only a server, a CA (or the skip flag) and a token, so it passes;
+  the mapping MEHO builds when the answer has no `kube_config` passes too.
+
+The guard test `tests/test_k8s_kubeconfig_loader_one_place.py` scans
+`backend/src` and fails when any other code calls or imports a
+`kubernetes_asyncio` kubeconfig loader. Tests that stub the library patch
+`kubernetes_asyncio.config.<loader>`, which the helpers call through the
+module, so the check still runs in those tests.
 
 No executable-provider facility is retained: `exec` is rejected
 unconditionally, with no parameter or elevation re-enabling it. A
@@ -556,6 +573,22 @@ kubeconfig can cause code execution or file exposure
   host right before a new connection: the API server, a redirect host,
   and a proxy host. Through a proxy, MEHO sends only TLS requests; a
   plain HTTP request through a proxy is refused.
+
+## The reachability check and TLS (`probe()`, `_probe_tls`)
+
+`probe()` sends one `GET /readyz` (then `/healthz` on a 404) with no
+token and no client certificate. A 401 counts as reachable.
+
+- **A target with a pinned CA** (`tls_ca_pin`): the probe checks the
+  server's certificate against that CA, by the same rule as the Supervisor
+  login (`_wcp_tls` in `wcp.py`). It checks the host name against
+  `tls_server_name`, else the target's host, and sends that name as SNI.
+  A certificate that does not match makes the target read as not
+  reachable.
+- **A target without a pinned CA**: the probe does not check the
+  certificate (`verify=False`). It runs before any kubeconfig is loaded,
+  so the cluster's own CA, often a private one, is not known yet. The
+  operation calls check the certificate with the kubeconfig's CA.
 
 ## Probe ↔ dispatch convergence on the route operator (G0.16-T4 #1306)
 
@@ -885,6 +918,34 @@ are left out first, then a long `apiVersion` or `kind` gives way to
 uses the same numbers. When the cluster refuses one document of the text,
 the documents before it stay applied.
 
+All documents of one `k8s.apply` manifest text together are at most
+3145728 characters (3 MiB, the default request size limit of the
+Kubernetes API server) as JSON, with their YAML aliases and merge keys
+written out. MEHO measures each document from its YAML structure before
+YAML builds it (`_written_out_size` in `_apply_manifest.py`) and adds up
+the sizes of the documents. Each part counts at least its length in the
+JSON that the cluster client writes: a list or a mapping its two brackets
+and the separator before each entry after the first, a key its own length
+and the separator after it, a text its quotes and escapes, and null, a
+yes/no value or a number its JSON text. A part that aliases name many
+times is measured once and counted each time it is named. So the check
+costs about as much as reading the text, also for a small text that
+writes out very large. A text over the limit is refused with "document N
+takes the manifest over 3145728 characters when its YAML aliases are
+written out", where N is the document at which the sum goes over the
+limit. A document with a list tagged other than `!!seq` or a mapping
+tagged other than `!!map` is refused with "document N has a list or a
+mapping with a tag other than !!seq or !!map". The check runs as the params check of `k8s.apply`
+(`_apply_size_check` in
+`ops_write_preview.py`): on every call and every preview, before the
+policy gate, with `invalid_params`. So nothing waits, nothing is stored
+and nothing goes to the cluster. `_parse_manifest` runs the same check
+on each document before it builds it. It also keeps the documents of the
+last text it parsed in the running task, so the preview, the check before
+the wait and the approval card parse one manifest once. These callers only
+read the documents. The run (`k8s_apply`) parses the text again and gets
+its own documents.
+
 **`k8s.apply` dry-run preview.** The op supports `dry_run="server"` (maps
 to the API's `?dryRun=All`) so the would-be object is returned without
 mutating -- the diff-preview an agent or reviewer runs before the real
@@ -902,12 +963,77 @@ last-applied annotation. All of this is done at any depth: a Secret nested
 in a custom resource and a pod template's copy of the annotation are hidden
 too. Hiding a value in an `env` or `httpHeaders` entry does not stop the
 walk: the entry's other fields are checked as well. Then the shared
-params redaction of the generic echo runs over the documents. The size
-limit comes last, after all redaction, because a redaction marker can be
-longer than the value it replaces: the echo keeps at most 16 KB in total
-as stored, counting every entry. A document that does not fit whole
-keeps only its identity; when not even that fits, one closing entry
-counts the documents left out.
+params redaction of the generic echo runs over the documents. It also
+reads each `key: value` pair of a map entry with a text value as one
+text, the way it reads that line in the manifest text, so a shape known
+by the key and the value together (`Authorization: Basic ...`) is hidden.
+The size limit comes last, after all redaction, because a redaction
+marker can be longer than the value it replaces: the echo keeps at most
+16 KB in total as stored, counting every entry. A document that does not
+fit whole keeps only its identity; when not even that fits, one closing
+entry counts the documents left out.
+
+**`k8s.apply` dry run in the agent's own preview.** With the switch
+`K8S_APPLY_PREVIEW_DRY_RUN` on (off by default), `preview_operation` for
+`k8s.apply` asks the cluster too. With the switch off, the preview never
+contacts the cluster. `ops_write_preview.py` registers the op with
+`register_preview_target_read`, so `operations/_composite_preview.py`
+gives the preview builder the target's connector. The builder then calls
+`k8s_apply_agent_dry_run` in `ops_write_apply_dry_run.py`:
+
+- It sends a server-side apply for every document, with the target's own
+  cluster account (the same account as the real apply). Every request that
+  can change something carries `dryRun=All`. The only other requests are
+  `GET` reads of the cluster's API list (`/version`, `/api`, `/apis` and the
+  group paths). No request carries the caller's token. Nothing is stored on
+  the cluster.
+- It does not stop at a refused document. Each entry of
+  `preview.documents` has `document`, `kind`, `namespace`, `name` (hidden
+  as on the approval request), `warnings`, and `change`. `document` is the
+  place in the manifest, counted from 1; empty documents count too, as in
+  the refusal of the manifest check. `change` is `create` (the API server
+  answers 201 Created), `change` (200 OK), `refused` (the cluster decided
+  against it: 400, 403, 404, 409, 422 or another 4xx answer; with `error`)
+  or `not_checked` (the cluster did not decide: 401, 408, 429 or a 5xx
+  answer, no answer, or a kind the cluster does not know; with `reason`).
+- Each document of the manifest has exactly one entry, made for that
+  document. A document whose name the preview cannot show safely is not
+  sent and is `not_checked`.
+- For a document that holds a value the echo of the manifest hides (Secret
+  values, `env` and `httpHeaders` values, command lines, the last-applied
+  annotation, or a value of a redaction setting), `warnings`, `error` and
+  `reason` hold one fixed sentence in place of the cluster's text: "MEHO
+  does not pass on the cluster's text for a document that holds hidden
+  values."; other documents keep the cluster's text with secret-shaped text
+  hidden.
+- A refused object whose namespace is made by the same manifest gets a
+  `note`: the dry run cannot see that namespace yet.
+- `preview.not_checked` lists the documents that were not checked. Then
+  `plan_shown` is false next to the `proposed_effect`, and `plan_note` says
+  that the plan is not whole. The console and `meho operation preview`
+  show the plan and the note.
+- A list of more than 50 documents, or of more than 4 KB, is stored behind a
+  result handle (`preview.documents.handle`); `result_query` reads every
+  entry.
+- `preview.manifest` and `preview.subject` are the same as on the approval
+  request, with Secret values hidden. The object summary and what each
+  container runs stay for a person only.
+
+Only a caller with the role Operator or higher, whom the policy gate
+(`decide_only`) does not refuse the apply, gets the dry run. Any other
+caller gets `plan_shown: false` with a note that says why, and nothing is
+sent. The dry run has 10 seconds (`TARGET_READ_TIMEOUT_SECONDS`). When the
+cluster does not answer in time, the preview gives `plan_shown: false`, the
+time-out note and the rest of its answer. When the cluster login fails,
+`plan_note` says so in a plain sentence. Each preview that sends a dry run
+writes one audit row of the class read (`operations/_preview_audit.py`),
+in both audit modes, also on a time-out or a failed login. The preview
+makes no approval request and no row of the apply. The apply itself waits
+for approval, and its approval request is not changed. With the switch on,
+the approval of an apply whose call carried a `preview_hash` builds the
+preview again (`approval_resume_checks.preview_changed_since_request`), so
+MEHO sends one more dry run to the cluster and waits up to 10 seconds for
+it before the apply runs.
 
 **`k8s.apply` and `force_conflicts`.** Kubernetes records which tool owns
 each field of an object. `k8s.apply` applies under the owner `meho`. When

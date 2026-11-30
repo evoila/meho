@@ -20,6 +20,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.api.v1 import principal_blocks as rest_principal_blocks
 from meho_backplane.audit import AuditMiddleware
@@ -33,6 +34,7 @@ from meho_backplane.auth.principal_block import (
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, PrincipalBlock
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware, revalidation
 from meho_backplane.ui.auth.flow import TokenExchangeResult
@@ -71,6 +73,7 @@ def _build_app() -> FastAPI:
     """The console routes behind the production middleware, audit innermost."""
     app = FastAPI()
     app.add_middleware(AuditMiddleware)
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.include_router(build_ui_router())
@@ -225,7 +228,7 @@ def test_tenant_admin_blocks_and_unblocks_in_their_own_tenant_with_one_audit_row
     try:
         blocked = client.post(
             _PAGE,
-            data={"sub": f" {_BLOCKED} ", "reason": "typed reason"},
+            data={"sub": _BLOCKED, "reason": " typed reason "},
             headers=_csrf_headers(csrf),
         )
         listed = client.get(_PAGE)
@@ -576,11 +579,16 @@ def test_first_unblock_click_and_page_answer_503_when_the_block_list_cannot_be_r
     _tenants()
     _seed_blocks(("in-a", str(_TENANT_A), "reason a"))
 
-    async def _unreadable(*_args: Any, **_kwargs: Any) -> Any:
-        raise OperationalError("SELECT", {}, Exception("database is down"))
+    execute = AsyncSession.execute
+
+    async def _unreadable(self: AsyncSession, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        # Only the list an admin sees fails; the block check of the request reads.
+        if "principal_block.blocked_at DESC" in str(statement):
+            raise OperationalError("SELECT", {}, Exception("database is down"))
+        return await execute(self, statement, *args, **kwargs)
 
     client, mock, csrf = _client()
-    monkeypatch.setattr(ui_principal_blocks, "list_blocked", _unreadable)
+    monkeypatch.setattr(AsyncSession, "execute", _unreadable)
     try:
         first = client.post(_UNBLOCK, data={"sub": "in-a"}, headers=_csrf_headers(csrf))
         page = client.get(_PAGE)
@@ -802,9 +810,10 @@ def _store_token(session_id: uuid.UUID, keys: Any, role: TenantRole) -> None:
     ],
     ids=["admin-becomes-operator", "operator-becomes-admin"],
 )
-def test_after_a_role_change_the_page_follows_at_once_and_the_menu_after_the_check_time(
+def test_after_a_role_change_the_page_follows_at_once_and_the_menu_on_the_next_page(
     monkeypatch: pytest.MonkeyPatch, before: TenantRole, after: TenantRole
 ) -> None:
+    """The page checks the new token; the next page checks it too, as the stored token changed."""
     _tenants()
     now = [1_000.0]
     monkeypatch.setattr(revalidation, "time", SimpleNamespace(monotonic=lambda: now[0]))
@@ -827,7 +836,7 @@ def test_after_a_role_change_the_page_follows_at_once_and_the_menu_after_the_che
     assert page.status_code == (200 if after is TenantRole.TENANT_ADMIN else 403), page.text
     was_admin = before is TenantRole.TENANT_ADMIN
     assert (_PAGE in start.text) is was_admin
-    assert (_PAGE in early.text) is was_admin
+    assert (_PAGE in early.text) is (not was_admin)
     assert (_PAGE in late.text) is (not was_admin)
 
 
@@ -839,7 +848,9 @@ class _OtherTabSwitchesTenant:
             decrypted.id, tenant_id=_TENANT_B, tenant_chosen=True, can_switch=True
         )
         operator = SimpleNamespace(
-            tenant_role=TenantRole.TENANT_ADMIN, principal_kind=PrincipalKind.USER
+            tenant_role=TenantRole.TENANT_ADMIN,
+            principal_kind=PrincipalKind.USER,
+            role_from_platform_admin=False,
         )
         return dataclasses.replace(decrypted, tenant_id=_TENANT_B), operator
 
@@ -883,7 +894,9 @@ class _OtherTabChoosesTheSameTenant:
             decrypted.id, tenant_id=_TENANT_A, tenant_chosen=True, can_switch=True
         )
         operator = SimpleNamespace(
-            tenant_role=TenantRole.TENANT_ADMIN, principal_kind=PrincipalKind.USER
+            tenant_role=TenantRole.TENANT_ADMIN,
+            principal_kind=PrincipalKind.USER,
+            role_from_platform_admin=False,
         )
         return dataclasses.replace(decrypted, tenant_chosen=True), operator
 

@@ -295,6 +295,21 @@ def _reset_structlog_logger_cache() -> Iterator[None]:
     _drop_cached_structlog_loggers()
 
 
+@pytest.fixture(autouse=True)
+def _clear_structlog_contextvars() -> Iterator[None]:
+    """Start and end every test with an empty log context.
+
+    A sync test that binds log context keys (for example through
+    ``mark_session_relogin``) binds them in the worker's own context. A test
+    app without ``RequestContextMiddleware`` then carries them into the
+    audit row of a later test. The clear after the test also runs when the
+    test fails.
+    """
+    structlog.contextvars.clear_contextvars()
+    yield
+    structlog.contextvars.clear_contextvars()
+
+
 def _drop_cached_structlog_loggers() -> None:
     from structlog._config import BoundLoggerLazyProxy
 
@@ -1300,6 +1315,20 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
         return
 
 
+def pytest_itemcollected(item: pytest.Item) -> None:
+    """Name the xdist worker of each test in the junit file of the CI coverage job.
+
+    The coverage shards run three xdist workers, and each worker writes its
+    own coverage data file. The test map builder
+    (``tests/_unit_test_map.py build``) reads this property from the junit
+    file, so it can check that every worker saved its data, not only one
+    worker of the shard. Only in a coverage worker: other runs are unchanged.
+    """
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    if worker and os.environ.get("COVERAGE_PROCESS_START"):
+        item.user_properties.append(("xdist_worker", worker))
+
+
 def _save_worker_coverage_data() -> None:
     """Write this xdist worker's coverage data file before the worker reports done.
 
@@ -1493,17 +1522,3 @@ def _no_similar_kb_entries(
 @pytest.fixture
 def real_similar_check() -> None:
     """Opt out of :func:`_no_similar_kb_entries`: run the real similar-entries search."""
-
-
-@pytest.fixture(autouse=True)
-def _clear_runner_refused_memory() -> Iterator[None]:
-    """Start every test with an empty memory of refused runner results.
-
-    The gateway remembers refused results for the whole process, so tests
-    that reuse a result id would otherwise depend on the order they run in.
-    """
-    from meho_backplane.gateway import runner_checks
-
-    runner_checks._refused_seen.clear()
-    yield
-    runner_checks._refused_seen.clear()

@@ -3,8 +3,10 @@
 
 """The operations that registration left out in this start, kept in memory.
 
-Registration leaves an operation out when a mark does not fit its risk
-level (``_MARK_FIT_CHECKS`` in :mod:`meho_backplane.operations.typed_register`).
+Registration leaves an operation out when a mark in its code is not
+allowed: a mark that does not fit its risk level, or a delete with no
+``cannot_be_undone`` answer (``_MARK_FIT_CHECKS`` in
+:mod:`meho_backplane.operations.typed_register`).
 MEHO then writes and deletes nothing for it. A row that an earlier start
 stored under that key stays as it is, with the operator's settings on it.
 

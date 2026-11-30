@@ -72,6 +72,7 @@ from meho_backplane.db.models import (
     Target,
     Tenant,
 )
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations._errors import (
     result_already_resumed,
     result_target_gone_since_approval,
@@ -177,6 +178,7 @@ def _build_app() -> FastAPI:
     stubs), ``UISessionMiddleware`` outermost + ``CSRFMiddleware`` next.
     """
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(
@@ -591,6 +593,34 @@ def test_detail_modal_shows_the_realm_in_the_opening_summary(with_summary: bool)
     assert box < realm < body.index(">Operation</dt>") < body.index(">Proposed effect</p>")
     assert "example-realm" in body[realm : body.index(">Operation</dt>")]
     assert ("Update a realm." in body[box:realm]) is with_summary
+
+
+def test_detail_modal_shows_the_realm_of_a_write_that_takes_no_realm_value() -> None:
+    """``keycloak.user.create`` has no ``realm`` value; its card still shows the managed realm."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    rid = _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="keycloak.user.create",
+        connector_id="keycloak-admin-26.x",
+        proposed_effect={
+            "op_id": "keycloak.user.create",
+            "safety_level": "dangerous",
+            "target_realm": "example-realm",
+        },
+    )
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    operator = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        with patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator):
+            response = client.get(f"/ui/approvals/{rid}")
+
+    assert response.status_code == 200, response.text
+    body = response.text
+    assert body.count('data-testid="approval-target-realm"') == 1
+    realm = body.index('data-testid="approval-target-realm"')
+    assert "example-realm" in body[realm : body.index(">Operation</dt>")]
 
 
 def _seed_target_sync(
@@ -2757,6 +2787,32 @@ def test_modal_says_in_one_line_why_a_credential_call_waits() -> None:
         )
     )
     assert 'data-testid="approval-credential-wait"' not in plain
+
+
+def test_modal_says_in_one_line_why_a_call_that_deletes_waits() -> None:
+    from meho_backplane.connectors.argocd.op_classes import SYNC_PRUNE_LINE
+
+    body = _render_modal(
+        {
+            "op_id": "argocd.app.sync",
+            "connector_id": "argocd-api-3.x",
+            "safety_level": "dangerous",
+            "delete_wait": SYNC_PRUNE_LINE,
+        }
+    )
+    line = body.split('data-testid="approval-delete-wait">')[1].split("</p>")[0]
+    assert line == SYNC_PRUNE_LINE
+    plain = _render_modal_of(
+        _seed_request(
+            tenant_id=_TENANT_A,
+            proposed_effect={
+                "op_id": "argocd.app.sync",
+                "connector_id": "argocd-api-3.x",
+                "safety_level": "dangerous",
+            },
+        )
+    )
+    assert 'data-testid="approval-delete-wait"' not in plain
 
 
 def test_modal_names_what_each_container_runs_after_a_failed_dry_run() -> None:

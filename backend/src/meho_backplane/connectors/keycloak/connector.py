@@ -82,6 +82,7 @@ References
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -96,6 +97,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.vault_creds import (
     CredentialsReadError,
@@ -115,8 +117,11 @@ from meho_backplane.connectors.keycloak._paths import (
     _USERS_PATH,
     fill_path,
 )
-from meho_backplane.connectors.keycloak.answer_realm import name_the_realm
-from meho_backplane.connectors.keycloak.managed_realm_check import ManagedRealmChecks
+from meho_backplane.connectors.keycloak.answer_realm import answer_realm_on, name_the_realm
+from meho_backplane.connectors.keycloak.managed_realm_check import (
+    ManagedRealmChecks,
+    reading_realm_name,
+)
 from meho_backplane.connectors.keycloak.redaction import redact_trace_fields
 from meho_backplane.connectors.keycloak.session import (
     KeycloakAdminCredentials,
@@ -134,6 +139,7 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.targets.keycloak_realm_warnings import REALM_NAME_DIFFERS
 
 __all__ = ["KeycloakAdminTokenError", "KeycloakConnector", "KeycloakWriteResult"]
 
@@ -472,15 +478,16 @@ class KeycloakConnector(HttpConnector):
         client = await self._http_client(target)
         token_path = fill_path(_TOKEN_PATH, {"realm": realms.admin_realm})
         try:
-            resp = await client.post(
-                token_path,
-                data=_token_request_body(creds),
-                headers={
-                    "Content-Type": "application/x-www-form-urlencoded",
-                    "Accept": "application/json",
-                },
-                extensions=self._request_extensions(target),
-            )
+            with login_request():
+                resp = await client.post(
+                    token_path,
+                    data=_token_request_body(creds),
+                    headers={
+                        "Content-Type": "application/x-www-form-urlencoded",
+                        "Accept": "application/json",
+                    },
+                    extensions=self._request_extensions(target),
+                )
             resp.raise_for_status()
             payload = resp.json()
         except httpx.HTTPStatusError as exc:
@@ -663,10 +670,15 @@ class KeycloakConnector(HttpConnector):
         (:func:`~meho_backplane.connectors.keycloak.redaction.redact_trace_fields`),
         so the stored trace and the agent copy hold ``***REDACTED***`` there.
         An empty body is recorded as it is. A body that is not JSON is
-        replaced by a fixed marker. Never raises.
+        replaced by a fixed marker. The answer of the realm name check is left
+        out the same way: the realm it names is not yet known to be the
+        managed realm. Never raises.
         """
         if not response.content:
             return None
+        if reading_realm_name():
+            # JSON text: the trace engine reads it back as the marker string.
+            return json.dumps(_TRACE_BODY_WITHHELD)
         try:
             body = response.json()
         except ValueError:
@@ -799,7 +811,7 @@ class KeycloakConnector(HttpConnector):
         await self._realm_checks.ensure(self, target, operator, verb, path)
         client = await self._http_client(target)
         headers = await self.auth_headers(target, operator)
-        resp = await client.request(verb, path, json=json, headers=headers)
+        resp = await self._send_traced(client, verb, path, json=json, headers=headers)
         if idempotent_conflict and resp.status_code == 409:
             return KeycloakWriteResult(status_code=409, location=None, conflict=True)
         resp.raise_for_status()
@@ -1613,13 +1625,17 @@ class KeycloakConnector(HttpConnector):
             in_code_kind="system",
         )
         connector_id = f"{self.impl_id}-{self.version}"
-        return await dispatch(
-            operator=operator,
-            connector_id=connector_id,
-            op_id=op_id,
-            target=target,
-            params=params,
-        )
+        # The inner call is a run of its own: its approval card and the check
+        # before an approved run read the realm, and use no check that an outer
+        # run passed.
+        with self._realm_checks.run():
+            return await dispatch(
+                operator=operator,
+                connector_id=connector_id,
+                op_id=op_id,
+                target=target,
+                params=params,
+            )
 
     async def invalidate_credentials(self, target: KeycloakTargetLike) -> None:
         """Drop the kept admin token for *target* (#2396, #3879).
@@ -1663,13 +1679,30 @@ def _realm_extras(realm_repr: Any, realms: RealmConfig) -> dict[str, Any]:
     ``GET /admin/realms/{realm}`` body and records the resolved
     admin-realm / managed-realm pair so an operator reading the
     fingerprint can see which realm was probed and where the admin client
-    authenticated. Tolerates a non-dict body defensively.
+    authenticated. When the ``KEYCLOAK_ANSWER_REALM`` switch is on and
+    Keycloak answers with a nonempty realm name that is not the managed
+    realm, it adds ``realm_name_differs``. A target read hides that line
+    again while the switch is off
+    (:func:`~meho_backplane.targets.keycloak_realm_warnings.shown_fingerprint`).
+    Tolerates a non-dict body defensively.
     """
     repr_dict = realm_repr if isinstance(realm_repr, dict) else {}
-    return {
+    extras: dict[str, Any] = {
         "realm": repr_dict.get("realm"),
         "enabled": repr_dict.get("enabled"),
         "ssl_required": repr_dict.get("sslRequired"),
         "login_theme": repr_dict.get("loginTheme"),
         **_realm_names(realms),
     }
+    answered = repr_dict.get("realm")
+    if (
+        answer_realm_on()
+        and isinstance(answered, str)
+        and answered
+        and (answered != realms.managed_realm)
+    ):
+        extras[REALM_NAME_DIFFERS] = (
+            "Keycloak answered with a realm name that is not the managed realm. "
+            "MEHO refuses operations on this target until the names match."
+        )
+    return extras

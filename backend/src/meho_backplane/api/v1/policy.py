@@ -16,7 +16,8 @@ see ``docs/codebase/policy.md``. The work is in
   Nothing changes yet. 202 with the request id; 200 "No change." when the file changes
   nothing; 422 with the mistakes; 409 while the ``POLICY_CLASSIFICATION``
   switch is off.
-* ``GET /api/v1/policy/export`` -- the stored policy as a file.
+* ``GET /api/v1/policy/export`` -- the stored policy as a file. 409 with
+  ``CUSTOM_POLICY`` on when the file would be too large to import again.
 * ``GET /api/v1/policy/history`` -- the imported files, newest first.
 * ``GET /api/v1/policy/carry-over/dry-run`` -- every saved "always wait"
   and what changes for each one if MEHO reads it as ``destructive``
@@ -56,6 +57,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole, is_human_principal
 from meho_backplane.auth.rbac import ensure_human_principal, require_approvals_access
 from meho_backplane.connectors.policy.apply import POLICY_APPLY_OP_ID, SWITCH_OFF_IMPORT
+from meho_backplane.connectors.policy.apply_card import diff_as_read
 from meho_backplane.db.engine import get_session
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations.approval_queue import ApprovalNotFoundError
@@ -74,6 +76,7 @@ from meho_backplane.policy.explain_models import PolicyExplainResponse
 from meho_backplane.policy.service import (
     KEEP_REVISIONS,
     NO_CHANGE,
+    PolicyExportError,
     PolicyPlan,
     build_plan,
     export_policy,
@@ -324,15 +327,21 @@ async def export(
     session: Annotated[AsyncSession, Depends(get_session)],
     scope: Annotated[PolicyScope, Query()] = "tenant",
 ) -> Response:
-    """The stored policy of *scope* as a ``policy: v1`` file."""
+    """The stored policy of *scope* as a ``policy: v1`` file.
+
+    409 when the file would be too large for the import to read again.
+    """
     _bind_audit("policy.file.export", "read")
     _check_scope(operator, scope)
-    text = await export_policy(
-        session,
-        scope=scope,
-        tenant_id=operator.tenant_id,
-        custom_policy=custom_policy_on(get_settings()),
-    )
+    try:
+        text = await export_policy(
+            session,
+            scope=scope,
+            tenant_id=operator.tenant_id,
+            custom_policy=custom_policy_on(get_settings()),
+        )
+    except PolicyExportError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return Response(
         content=text,
         media_type="application/yaml",
@@ -347,11 +356,20 @@ async def history(
     scope: Annotated[PolicyScope, Query()] = "tenant",
     limit: Annotated[int, Query(ge=1, le=KEEP_REVISIONS)] = KEEP_REVISIONS,
 ) -> list[PolicyRevisionView]:
-    """The imported policy files of *scope*, newest first (MEHO keeps the last 20)."""
+    """The imported policy files of *scope*, newest first (MEHO keeps the last 20).
+
+    Each entry's ``diff`` reads as an approval card's plan
+    (:func:`~meho_backplane.connectors.policy.apply_card.diff_as_read`): a
+    person gets each role's whole list, every other caller the short form.
+    """
     _bind_audit("policy.file.history", "read")
     _check_scope(operator, scope)
     rows = await list_history(session, scope=scope, tenant_id=operator.tenant_id, limit=limit)
-    return [PolicyRevisionView.model_validate(row) for row in rows]
+    whole = is_human_principal(operator)
+    return [
+        PolicyRevisionView.model_validate({**row, "diff": diff_as_read(row["diff"], whole=whole)})
+        for row in rows
+    ]
 
 
 @router.get("/carry-over/dry-run", response_model=CarryOverDryRun)

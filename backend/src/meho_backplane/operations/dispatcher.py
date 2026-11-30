@@ -214,7 +214,9 @@ Detail payloads land in ``extras``. Codes:
     that path (``refused_path``, never the Vault address) and says "read"
     or "write" by the request method hvac keeps on the error;
   * no target (a typed ``vault.*`` op denied by the Vault ACL itself): the
-    target-less generic shape, with the Vault text in ``exception_message``.
+    target-less generic shape. It names only the requested path. The Vault text
+    and address are in no field; the server log has the text, with the
+    address and secrets cut.
 
   The advice never says to widen the deploy-owned Vault policy.
   ``extras`` carries ``secret_ref`` / ``secret_ref_derived`` /
@@ -306,9 +308,11 @@ import hvac.exceptions
 import structlog
 from sqlalchemy.exc import SQLAlchemyError
 
+from meho_backplane.auth.caller_record import apply_caller_block, caller_columns
 from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.auth.permissions import agent_no_grant_log_scope
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError, raise_if_send_refused
+from meho_backplane.auth.principal_block_agents import agent_name_of_token
 from meho_backplane.auth.principal_block_run import (
     mark_request_sent,
     raise_if_step_was_refused,
@@ -337,6 +341,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretNotFoundError,
 )
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
+from meho_backplane.connectors.adapters.http import change_sent_once_before
 from meho_backplane.connectors.base import Connector, ConnectorResourceNotFoundError, shim_kind
 from meho_backplane.connectors.resolver import stale_openbao_probe_hint
 from meho_backplane.db.models import (
@@ -378,6 +383,8 @@ from meho_backplane.operations._errors import (
     is_auth_failed_status,
     is_probe_pool_busy,
     is_probe_refused,
+    is_redirect_on_change,
+    redirect_change_may_have_run,
     result_ambiguous_connector,
     result_announce_required,
     result_audit_commit_failed,
@@ -392,6 +399,7 @@ from meho_backplane.operations._errors import (
     result_connector_http_422,
     result_connector_not_found,
     result_connector_probe_refused,
+    result_connector_redirect_on_change,
     result_connector_timeout,
     result_connector_tls_verify_failed,
     result_connector_unsupported,
@@ -494,6 +502,7 @@ from meho_backplane.operations._validate import (
 from meho_backplane.operations._vendor_text import (
     redact_error_payload,
     redact_error_result,
+    sends_secret,
     withhold_vendor_text,
 )
 from meho_backplane.operations.approved_run_rights import approved_run_refusal
@@ -516,6 +525,7 @@ from meho_backplane.operations.composite_steps import (
 from meho_backplane.operations.credential_read import raise_descriptor_for_reveal
 from meho_backplane.operations.deny_reasons import (
     AGENT_REVEAL_REFUSED,
+    INSUFFICIENT_ROLE,
     POLICY_DENIED,
     ROLE_INSUFFICIENT,
 )
@@ -546,10 +556,14 @@ from meho_backplane.operations.rights_change_console import (
     CONSOLE_RUN_REASON,
     take_console_run_sign_in,
 )
-from meho_backplane.operations.role_floors import role_floor_denial
+from meho_backplane.operations.role_floors import reader_change_denial, role_floor_denial
+from meho_backplane.operations.run_step_rules import (
+    step_keeps_own_approval,
+    step_wait_reason_after_approval,
+)
 from meho_backplane.operations.secondary_target_policy import approved_requester_sub
 from meho_backplane.operations.service_grants import (
-    CREDENTIAL_CARD_LINE,
+    descriptor_credential_card_line,
     descriptor_credential_waits,
 )
 from meho_backplane.operations.shutdown_drain import (
@@ -559,12 +573,13 @@ from meho_backplane.operations.shutdown_drain import (
 )
 from meho_backplane.operations.switch_params import schema_for_checks
 from meho_backplane.operations.uncertain_outcome import (
+    UNCERTAIN_OUTCOME,
     changes_target,
     connection_lost_after_send,
     with_uncertain_outcome,
 )
 from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
-from meho_backplane.policy.stamp import take_rule
+from meho_backplane.policy.stamp import row_rule, take_rule
 from meho_backplane.redaction import (
     RedactionMiddlewareResult,
     apply_connector_boundary_redaction,
@@ -576,6 +591,7 @@ from meho_backplane.targets.keycloak_realm_warnings import target_managed_realm,
 _log = structlog.get_logger(__name__)
 
 __all__ = [
+    "HANDOFF_KEY_MISSING_REASON",
     "CompositeRecursionLimitExceeded",
     "DispatchChild",
     "Dispatcher",
@@ -588,6 +604,14 @@ __all__ = [
     "set_default_reducer",
 ]
 
+
+#: Why a call that keeps its params only in the encrypted one-time store is
+#: refused when that store has no valid key. A connector's own refusal text
+#: (``hidden_stored_param_refusal``) wins over it.
+HANDOFF_KEY_MISSING_REASON = (
+    "MEHO cannot keep this call while it waits: the encrypted one-time store "
+    "has no valid key (APPROVAL_HANDOFF_ENCRYPTION_KEY)."
+)
 
 # Module-level default reducer instance. T6 (#397) will swap in the
 # real reducer via :func:`set_default_reducer` (or replace the module
@@ -1070,6 +1094,7 @@ async def _execute_and_audit(
         # An approved call runs under the approver, but the trace belongs to
         # the requester, the same owner as its result handle.
         owner_sub=handle_owner_sub_var.get(),
+        params=params,
     )
     try:
         # A multi-step run keeps a log of its steps, so its error result is
@@ -2413,6 +2438,7 @@ async def _audit_error_and_return(
     redaction_manifest: list[dict[str, Any]] | None = None,
     redaction_policy_id: str | None = None,
     handle_metadata: dict[str, Any] | None = None,
+    change_may_have_run: bool = False,
 ) -> OperationResult:
     """Write the ``result_status='error'`` audit row for a built result, then return it.
 
@@ -2455,6 +2481,11 @@ async def _audit_error_and_return(
     result = mark_when_a_step_is_unknown(result, audit_id)
     result = withhold_vendor_text(result, op_id=descriptor.op_id, tags=descriptor.tags)
     result = redact_error_result(result)
+    error_extras = _error_extras_for_audit(result)
+    if change_may_have_run:
+        # The target may have run the change: the audit row says so, with the
+        # switch ``redirect_on_change_result`` off and on.
+        error_extras = {**(error_extras or {}), "execution_outcome": UNCERTAIN_OUTCOME}
     receipt = await audit_safe(
         audit_id=audit_id,
         event_class=AuditEventClass.OPERATION_EXECUTION,
@@ -2468,9 +2499,33 @@ async def _audit_error_and_return(
         redaction_manifest=redaction_manifest,
         redaction_policy_id=redaction_policy_id,
         handle_metadata=handle_metadata,
-        error_extras=_error_extras_for_audit(result),
+        error_extras=error_extras,
     )
     return with_audit_receipt(result, receipt)
+
+
+def _uses_change_rule(connector_instance: Any) -> bool:
+    """Whether the requests of *connector_instance* get the change rule of its client.
+
+    A connector package that does not name its logins keeps the rule of a
+    read for every request (``HttpConnector.uses_change_rule``), and so the
+    resend rule that goes with it.
+    """
+    uses_change_rule = getattr(type(connector_instance), "uses_change_rule", None)
+    return bool(uses_change_rule()) if callable(uses_change_rule) else True
+
+
+def _change_may_have_run(http_exc: httpx.HTTPStatusError, descriptor: EndpointDescriptor) -> bool:
+    """Whether an operation that may change the target ended on a redirect after it may have run.
+
+    A 301, 302 or 303 after a change: the target may have run it. A 307 or
+    308 asks for the same request at another address, so it gets no mark.
+    """
+    return (
+        changes_target(descriptor.safety_level)
+        and is_redirect_on_change(http_exc)
+        and redirect_change_may_have_run(http_exc)
+    )
 
 
 async def _evict_connector_credentials(connector_instance: Connector | None, target: Any) -> None:
@@ -2513,6 +2568,7 @@ def _classify_http_status_error(
     duration_ms: float,
     relogin: Literal["not_available", "reestablished"] = "not_available",
     changes_target: bool = False,
+    op_sends_secret: bool = False,
 ) -> OperationResult:
     """Map an upstream ``HTTPStatusError`` to its structured ``OperationResult``.
 
@@ -2522,6 +2578,13 @@ def _classify_http_status_error(
 
     * ``403`` -> :func:`result_connector_http_403` (#1649) -- the credential
       authenticated but lacks the op's required scope.
+    * a redirect after a change (301, 302, 303, 307, 308), only with the
+      switch ``redirect_on_change_result`` on ->
+      :func:`result_connector_redirect_on_change`, worded by what the code
+      means, and marked uncertain after a 301, 302 or 303 when the operation
+      may change the target. The redirect address is left out when the
+      operation sends a secret (*op_sends_secret*). With the switch off, the
+      redirect gets the generic ``connector_error`` answer below.
     * ``410`` -> :func:`result_connector_http_410` -- the product version
       removed the API.
     * ``422`` -> :func:`result_connector_http_422` (#1649) -- the upstream
@@ -2540,6 +2603,16 @@ def _classify_http_status_error(
     rejected (``reestablished``). Only the auth-class branch consumes it.
     """
     status_code = http_exc.response.status_code
+    if is_redirect_on_change(http_exc) and get_settings().redirect_on_change_result:
+        # MEHO did not follow a redirect after a change. With the switch on,
+        # the answer says what the code means. With it off, the answer is the
+        # generic one below for that status.
+        redirected = result_connector_redirect_on_change(
+            op_id, http_exc, duration_ms, withhold_address=op_sends_secret
+        )
+        if changes_target and redirect_change_may_have_run(http_exc):
+            return with_uncertain_outcome(redirected)
+        return redirected
     if status_code == 403:
         return result_connector_http_403(op_id, http_exc, duration_ms)
     if status_code == 410:
@@ -2630,11 +2703,31 @@ async def _handle_http_status_error(
         status_code, _profile_expiry_statuses(connector_instance)
     )
     invalidate_session = getattr(connector_instance, "invalidate_session", None)
-    if callable(invalidate_session) and (
-        is_auth_failure or session_expired_by_hook(connector_instance, http_exc.response)
+    # A connector package that does not name its logins keeps the resend
+    # rule of a read for every request (``HttpConnector.uses_change_rule``).
+    change_rule = _uses_change_rule(connector_instance)
+    redirect_on_change = change_rule and is_redirect_on_change(http_exc)
+    if (
+        redirect_on_change
+        and callable(invalidate_session)
+        and (is_auth_failure or session_expired_by_hook(connector_instance, http_exc.response))
+    ):
+        # The login ended, so the kept session is dropped. The change is not
+        # sent again; the redirect result below tells the caller what happened.
+        await invalidate_session(target, rejected=http_exc.request)
+        mark_session_relogin(status_code, resent=False)
+    if (
+        callable(invalidate_session)
+        and not redirect_on_change
+        and (is_auth_failure or session_expired_by_hook(connector_instance, http_exc.response))
     ):
         # One rule for both paths: repeat only when it cannot send a change twice.
-        if not may_resend_after_session_end(descriptor, connector_instance, http_exc.request):
+        if not may_resend_after_session_end(
+            descriptor,
+            connector_instance,
+            http_exc.request,
+            after_redirect=change_rule and bool(http_exc.response.history),
+        ):
             return await _session_ended_not_resent(
                 invalidate_session=invalidate_session,
                 rejected_exc=http_exc,
@@ -2685,6 +2778,7 @@ async def _handle_http_status_error(
             target=target,
             duration_ms=duration_ms,
             changes_target=changes_target(descriptor.safety_level),
+            op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
         ),
         audit_id=audit_id,
         operator=operator,
@@ -2693,6 +2787,7 @@ async def _handle_http_status_error(
         params=params,
         params_hash=params_hash,
         duration_ms=duration_ms,
+        change_may_have_run=_change_may_have_run(http_exc, descriptor),
     )
 
 
@@ -2777,15 +2872,18 @@ async def _retry_after_expired_session_answer(
     """
     await invalidate_session(target, rejected=rejected_exc.request)
     mark_session_relogin(rejected_exc.response.status_code, resent=True)
+    may_have_run = False
     try:
-        raw = await _run_source_kind_branch(
-            descriptor=descriptor,
-            connector_instance=connector_instance,
-            operator=operator,
-            target=target,
-            params=params,
-            audit_id=audit_id,
-        )
+        # The change was sent once already, so the repeat follows no redirect.
+        with change_sent_once_before():
+            raw = await _run_source_kind_branch(
+                descriptor=descriptor,
+                connector_instance=connector_instance,
+                operator=operator,
+                target=target,
+                params=params,
+                audit_id=audit_id,
+            )
     except PrincipalBlockedStepError as blocked_exc:
         # The person was blocked before the repeat: the same answer as on the
         # first try.
@@ -2811,6 +2909,7 @@ async def _retry_after_expired_session_answer(
                 relogin="reestablished",
             )
         else:
+            may_have_run = _change_may_have_run(retry_exc, descriptor)
             result = _classify_http_status_error(
                 http_exc=retry_exc,
                 op_id=op_id,
@@ -2819,6 +2918,7 @@ async def _retry_after_expired_session_answer(
                 duration_ms=duration_ms,
                 relogin="reestablished",
                 changes_target=changes_target(descriptor.safety_level),
+                op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
             )
     except ConnectorAuthError as retry_exc:
         # The fresh sign-in was refused. Drop the kept credential too, so a
@@ -2853,6 +2953,7 @@ async def _retry_after_expired_session_answer(
         params=params,
         params_hash=params_hash,
         duration_ms=_elapsed_ms(started),
+        change_may_have_run=may_have_run,
     )
 
 
@@ -2897,14 +2998,16 @@ async def _retry_after_session_invalidation(
     """
     await invalidate_session(target, rejected=rejected)
     try:
-        raw = await _run_source_kind_branch(
-            descriptor=descriptor,
-            connector_instance=connector_instance,
-            operator=operator,
-            target=target,
-            params=params,
-            audit_id=audit_id,
-        )
+        # The change was sent once already, so the repeat follows no redirect.
+        with change_sent_once_before():
+            raw = await _run_source_kind_branch(
+                descriptor=descriptor,
+                connector_instance=connector_instance,
+                operator=operator,
+                target=target,
+                params=params,
+                audit_id=audit_id,
+            )
     except PrincipalBlockedStepError as blocked_exc:
         # The person was blocked before the repeat: the same answer as on the
         # first try.
@@ -2933,6 +3036,7 @@ async def _retry_after_session_invalidation(
                 duration_ms=duration_ms,
                 relogin="reestablished",
                 changes_target=changes_target(descriptor.safety_level),
+                op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
             ),
             audit_id=audit_id,
             operator=operator,
@@ -2941,6 +3045,7 @@ async def _retry_after_session_invalidation(
             params=params,
             params_hash=params_hash,
             duration_ms=duration_ms,
+            change_may_have_run=_change_may_have_run(retry_exc, descriptor),
         )
     except ConnectorAuthError as retry_exc:
         # #2329 convergence with #2067: the one-shot re-dispatch forces a
@@ -3639,12 +3744,20 @@ async def _build_proposed_effect(
         base.update(approval_classification(descriptor))
         # #3980: a person's ``caution`` call that waits only because it came
         # with a token says so on the request. The same person may then
-        # approve it with a click in the web interface.
-        if waits_only_for_token_call(operator, descriptor):
+        # approve it with a click in the web interface. Not in the re-run of
+        # an approved call: *operator* then runs the re-run, and the request
+        # belongs to the caller who started the run.
+        from meho_backplane.operations.approval_queue import resume_requester_var
+
+        if resume_requester_var.get() is None and waits_only_for_token_call(operator, descriptor):
             base["waits_because"] = TOKEN_CALL_WAIT
         # The approval card says in one line why a credential call waits.
         if descriptor_credential_waits(descriptor):
-            base["credential_wait"] = CREDENTIAL_CARD_LINE
+            base["credential_wait"] = descriptor_credential_card_line(descriptor)
+        # With CUSTOM_POLICY on: why a call whose params delete something waits.
+        delete_reason = getattr(descriptor, "delete_call_reason", None)
+        if delete_reason is not None:
+            base["delete_wait"] = delete_reason
         # #3197: promote a destructive op's blast-radius block (object
         # identity, enumerated child objects, irreversibility class) from the
         # builder's ``preview`` sub-dict to the top level of the envelope, so
@@ -3957,7 +4070,9 @@ async def _handle_needs_approval(
     with the pending row's id in ``extras["approval_request_id"]``.
 
     With an ``idempotency_key`` (#3486), a retry of the same call by the
-    same principal returns the existing live row's id (and
+    same caller, asked the same way (``_Asker`` in ``approval_queue``: the
+    kind of login, the people behind it, the ``reveal_secret`` choice, the
+    acting agent and the agent run), returns the existing live row's id (and
     ``extras["approval_request_reused"] = True``) instead of a new row; no
     second ``approval.pending`` event is published. The gates above still
     run first, unchanged. A key held by a different call is refused with
@@ -3980,6 +4095,7 @@ async def _handle_needs_approval(
         IdempotencyKeyConflictError,
         create_pending_request,
         record_approval_step_event,
+        resume_requester_var,
         rights_change_note,
     )
 
@@ -4104,6 +4220,10 @@ async def _handle_needs_approval(
                 preview_hash=preview_hash,
                 idempotency_key=idempotency_key,
                 reveal_secret=reveal_secret,
+                # A child call that waits while an approved run goes on belongs
+                # to the caller who started the run, like a step of the step
+                # gate. ``None`` outside such a run.
+                requester=resume_requester_var.get(),
                 category=descriptor.policy_category,
                 wait_reason=wait_reason,
                 install_category=descriptor.policy_install_category,
@@ -4142,9 +4262,7 @@ async def _handle_needs_approval(
     except ApprovalHandoffKeyError:
         return result_denied(
             op_id,
-            hidden_stored_param_refusal(op_id, params)
-            or "credential-write approval custody is unavailable; configure a valid "
-            "APPROVAL_HANDOFF_ENCRYPTION_KEY before parking this operation",
+            hidden_stored_param_refusal(op_id, params) or HANDOFF_KEY_MISSING_REASON,
             duration_ms,
         )
     except Exception:
@@ -4313,6 +4431,7 @@ async def dispatch(
                 operator.tenant_id,
                 # After an approval: what the run that waited had sent.
                 earlier_sent=earlier_run_sent_a_request(op_id),
+                agent_name=agent_name_of_token(operator),
             )
             if blocked_result is not None:
                 _log.info(
@@ -4322,6 +4441,8 @@ async def dispatch(
             if is_draining() and not _approved:
                 _log.info("dispatch_refused_shutting_down", op_id=op_id, operator_sub=operator.sub)
                 return shutting_down_result(op_id)
+            caller_payload: dict[str, Any] = {}
+            apply_caller_block(caller_payload, operator)
             with agent_no_grant_log_scope(new=True):
                 async with track_operation(
                     op_id=op_id,
@@ -4329,6 +4450,8 @@ async def dispatch(
                     operator_sub=operator.sub,
                     tenant_id=operator.tenant_id,
                     approved_run=_approved,
+                    caller=caller_columns(operator),
+                    caller_payload=caller_payload,
                 ):
                     return await _dispatch_now(
                         operator=operator,
@@ -4505,6 +4628,24 @@ async def _dispatch_now(
         secret_read = secret_read or op_class == "credential_read"
         makes_new_secret = op_class == "credential_mint"
     params_error = _params_error(descriptor, op_id, params, started)
+    if params_error is not None and _approved:
+        # A run that a person approved has an audit row, also when its
+        # params are refused now. A new call is refused with no row and
+        # nothing stored. The row records the approval as its decision.
+        decision_token = policy_decision_var.set(PermissionVerdict.NEEDS_APPROVAL.value)
+        try:
+            return await _audit_error_and_return(
+                params_error,
+                audit_id=uuid.uuid4(),
+                operator=operator,
+                descriptor=descriptor,
+                target=target,
+                params=params,
+                params_hash=params_hash,
+                duration_ms=params_error.duration_ms,
+            )
+        finally:
+            policy_decision_var.reset(decision_token)
     if params_error is not None:
         return params_error
 
@@ -4656,14 +4797,17 @@ async def _dispatch_now(
                 params=params,
             )
             # Only while POLICY_ENGINE_SHADOW is on; marked as not deciding.
-            policy_rule_var.set(take_rule())
+            kept_rule = take_rule()
+            policy_rule_var.set(kept_rule)
             console_run_sign_in = take_console_run_sign_in()
             # #3980: a child step of an approved multi-step run goes ahead
             # under that approval, the same as a step checked by
             # ``composite.enforce_subop_policy``. Only a step that would wait:
-            # a ``deny`` stays a deny, and a ``destructive`` or
-            # ``requires_approval`` step, or one that reads, writes or makes
-            # a credential, keeps its own approval. A credential read that a
+            # a ``deny`` stays a deny, and a ``destructive`` step, a step
+            # that keeps its own approval (``step_keeps_own_approval``: with
+            # CUSTOM_POLICY off ``requires_approval``, with it on the rules of
+            # ``run_step_rules``), or one that reads, writes or makes a
+            # credential, keeps its own approval. A credential read that a
             # resume sends again is refused whenever it would wait, also when
             # it is destructive or needs its own approval: an approval request
             # for it alone cannot finish the waiting run.
@@ -4681,7 +4825,13 @@ async def _dispatch_now(
                     )
                 elif (
                     descriptor.safety_level != "destructive"
-                    and not descriptor.requires_approval
+                    and not await step_keeps_own_approval(
+                        descriptor,
+                        operator,
+                        target=target,
+                        connector_id=connector_id,
+                        params=params,
+                    )
                     and not descriptor_credential_waits(descriptor)
                 ):
                     _log.info("composite_child_covered_by_approved_run", op_id=op_id)
@@ -4699,6 +4849,30 @@ async def _dispatch_now(
             ):
                 _log.info("composite_credential_child_waits_after_approval", op_id=op_id)
                 verdict = PermissionVerdict.NEEDS_APPROVAL
+            # With CUSTOM_POLICY on, a child call that keeps its own approval
+            # (``step_keeps_own_approval``) waits for it in a run that goes on
+            # after an approval, also when its policy answer lets it run at
+            # once (for example an Admin's change of rights in the web
+            # console). The stored reason of the wait names the rule. A read
+            # that this run sent at once before the wait is sent again with
+            # no new wait: an approval request for it alone cannot finish
+            # the run. With the switch off nothing more is asked.
+            if (
+                verdict is PermissionVerdict.AUTO_EXECUTE
+                and composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL
+                and not child_read_sent_again(op_id)
+                and (
+                    step_wait := await step_wait_reason_after_approval(
+                        [descriptor],
+                        operator,
+                        target=target,
+                        connector_id=connector_id,
+                        params=params,
+                    )
+                )
+            ):
+                _log.info("composite_child_keeps_own_approval_after_approval", op_id=op_id)
+                verdict, gate_reason = PermissionVerdict.NEEDS_APPROVAL, step_wait
             if verdict is PermissionVerdict.AUTO_EXECUTE and _reveal_waits_for_approval(
                 operator, reveal_secret
             ):
@@ -4713,7 +4887,14 @@ async def _dispatch_now(
                 )
                 if step_refusal is not None:
                     verdict, gate_reason = PermissionVerdict.DENY, step_refusal
-            policy_decision_var.set(verdict.value)
+            # The audit table takes only the three known verdicts. An unknown
+            # one is refused below, so its row says ``deny``.
+            known_verdict = isinstance(verdict, PermissionVerdict)
+            policy_decision_var.set(
+                verdict.value if known_verdict else PermissionVerdict.DENY.value
+            )
+            # With CUSTOM_POLICY on, the rule that decided this verdict.
+            policy_rule_var.set(row_rule(kept_rule, verdict))
             if verdict is PermissionVerdict.AUTO_EXECUTE and gate_reason == CONSOLE_RUN_REASON:
                 policy_rule_var.set(CONSOLE_RUN_POLICY_RULE)
                 structlog.contextvars.bind_contextvars(
@@ -4837,13 +5018,19 @@ async def _dispatch_now(
             # run, or a re-run of a failed call by the requester) gets the
             # checks of a new call of its own login in
             # ``approved_run_refusal`` below.
+            # A requester whose role is now Reader may not ask for the
+            # change again: its own run is refused with the Reader sentence.
             requester_runs = _requester_runs_approved_call(operator)
-            role_denial = None if requester_runs else role_floor_denial(op_id, operator.tenant_role)
+            role_denial, role_code = (
+                (reader_change_denial(operator, descriptor, params), INSUFFICIENT_ROLE)
+                if requester_runs
+                else (role_floor_denial(op_id, operator.tenant_role), ROLE_INSUFFICIENT)
+            )
             if role_denial is not None:
+                if requester_runs:
+                    policy_decision_var.set(PermissionVerdict.DENY.value)
                 duration_ms = _elapsed_ms(started)
-                denied = result_denied(
-                    op_id, role_denial, duration_ms, reason_code=ROLE_INSUFFICIENT
-                )
+                denied = result_denied(op_id, role_denial, duration_ms, reason_code=role_code)
                 receipt = await audit_safe(
                     audit_id=uuid.uuid4(),
                     event_class=AuditEventClass.POLICY_DECISION,

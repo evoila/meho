@@ -40,6 +40,7 @@ from __future__ import annotations
 from typing import Any
 
 from meho_backplane.connectors.argocd.ops import ArgoCdOp
+from meho_backplane.redaction.flight_recorder.families import NO_TRACE_BODY_TAG
 
 __all__ = ["ARGOCD_WHEN_TO_USE_WRITE_BY_GROUP", "ARGOCD_WRITE_OPS"]
 
@@ -164,9 +165,15 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         },
         response_schema=_WRITE_CONFIRM_SCHEMA,
         group_key="argocd-apps-write",
-        tags=("write", "argocd", "gitops", "sync"),
+        tags=("write", "argocd", "gitops", "sync", NO_TRACE_BODY_TAG),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
             "parameter_hints": {
@@ -225,9 +232,15 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         },
         response_schema=_WRITE_CONFIRM_SCHEMA,
         group_key="argocd-apps-write",
-        tags=("write", "argocd", "gitops", "rollback"),
+        tags=("write", "argocd", "gitops", "rollback", NO_TRACE_BODY_TAG),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
             "parameter_hints": {
@@ -278,9 +291,15 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         },
         response_schema=_WRITE_CONFIRM_SCHEMA,
         group_key="argocd-apps-write",
-        tags=("write", "argocd", "gitops"),
+        tags=("write", "argocd", "gitops", NO_TRACE_BODY_TAG),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=True,
+        turns_off_safeguard=True,
+        interrupts_service=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
             "parameter_hints": {
@@ -327,6 +346,12 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         tags=("write", "argocd", "gitops", "refresh"),
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
             "parameter_hints": {
@@ -383,6 +408,12 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         tags=("write", "argocd", "gitops", "delete"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
         hard_to_undo="deletes",
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
@@ -431,6 +462,12 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         tags=("write", "argocd", "gitops", "appproject"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
         hard_to_undo="overwrites",
         changes_rights=True,
         llm_instructions={
@@ -476,6 +513,12 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         tags=("write", "argocd", "gitops", "appproject"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
         hard_to_undo="overwrites",
         changes_rights=True,
         llm_instructions={

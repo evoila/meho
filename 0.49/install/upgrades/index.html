@@ -4477,6 +4477,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>The Vault login mount of a Vault target (<code>extras.vault_mount</code>) and the install setting <code>VAULT_OIDC_MOUNT_PATH</code> must be a plain mount path such as <code>jwt</code> or <code>team-a/jwt</code>: no empty, <code>.</code> or <code>..</code> part, and no <code>?</code>, <code>#</code>, <code>%</code>, backslash or control character. A create or update of a target with another value is refused, MEHO does not start with another install value, and a Vault target stored with another value cannot log in to Vault until its mount is corrected. See https://github.com/evoila/meho/blob/main/docs/codebase/connectors-vault.md.</td>
+<td>Before the upgrade, check <code>VAULT_OIDC_MOUNT_PATH</code> and the <code>vault_mount</code> of each Vault target. Change a value that is not a plain mount path to the mount name that Vault shows for the login method.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>When a call waits for approval and its params hold a value under a secret name (for example a <code>password</code> or a <code>licenseKey</code>, at any depth), MEHO keeps the params only in the encrypted one-time store. The stored request keeps no params, and the parent of a step of a multi-step operation keeps only its operation name. The approved run sends the real values once. A number counts only when the last word of the name names the secret: <code>password_max_age_days: 90</code> stays in the stored request. A call with no such value is stored and runs the same way. When the one-time store has no valid key, MEHO refuses such a call, and every other call that keeps its params only there, with the text "MEHO cannot keep this call while it waits: the encrypted one-time store has no valid key (APPROVAL_HANDOFF_ENCRYPTION_KEY)." A connector that brings its own refusal text for such a call gives that text instead.</td>
 <td>A re-run of a failed run of such a call (<code>POST /api/v1/approvals/{id}/rerun</code>) needs its params sent again. On an install without <code>APPROVAL_HANDOFF_ENCRYPTION_KEY</code>, such a call is refused instead of waiting for approval: set the key as in the approvals guide. A script that matched the old refusal text reads the new text.</td>
 </tr>

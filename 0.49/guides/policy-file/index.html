@@ -2604,10 +2604,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#the-outer-limit-for-personal-agents" class="md-nav__link">
+  <a href="#the-outer-limit-for-agents" class="md-nav__link">
     <span class="md-ellipsis">
       
-        The outer limit for personal agents
+        The outer limit for agents
       
     </span>
   </a>
@@ -2615,10 +2615,21 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#rules-for-personal-agents" class="md-nav__link">
+  <a href="#rules-for-agents" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Rules for personal agents
+        Rules for agents
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#stricter-approvals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stricter approvals
       
     </span>
   </a>
@@ -3395,10 +3406,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#the-outer-limit-for-personal-agents" class="md-nav__link">
+  <a href="#the-outer-limit-for-agents" class="md-nav__link">
     <span class="md-ellipsis">
       
-        The outer limit for personal agents
+        The outer limit for agents
       
     </span>
   </a>
@@ -3406,10 +3417,21 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#rules-for-personal-agents" class="md-nav__link">
+  <a href="#rules-for-agents" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Rules for personal agents
+        Rules for agents
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#stricter-approvals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stricter approvals
       
     </span>
   </a>
@@ -3822,19 +3844,24 @@ effect when one of them goes on. The policy commands, and so
 the import of bindings, also need the setting <code>CUSTOM_POLICY</code> or
 <code>POLICY_CLASSIFICATION</code> (Helm <code>config.policy.classification</code>).</p>
 </div>
-<h2 id="the-outer-limit-for-personal-agents">The outer limit for personal agents<a class="headerlink" href="#the-outer-limit-for-personal-agents" title="Permanent link">&para;</a></h2>
-<p>The install's policy file can say how far a tenant's rule for personal
-agents may go, for the whole install. This is the outer limit:</p>
+<h2 id="the-outer-limit-for-agents">The outer limit for agents<a class="headerlink" href="#the-outer-limit-for-agents" title="Permanent link">&para;</a></h2>
+<p>The install's policy file can say how far a tenant's rule for agents may
+go, for the whole install. This is the outer limit, one for each kind of
+agent:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">policy</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">v1</span>
 <span class="nt">limits</span><span class="p">:</span>
-<span class="w">  </span><span class="nt">personal_agent_up_to</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">caution</span><span class="w">   </span><span class="c1"># safe, caution or dangerous</span>
+<span class="w">  </span><span class="nt">personal_agent</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">caution</span><span class="w">   </span><span class="c1"># safe, caution or dangerous</span>
+<span class="w">  </span><span class="nt">service_agent</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">safe</span><span class="w">       </span><span class="c1"># safe, caution or dangerous</span>
 </code></pre></div>
 <ul>
-<li><code>personal_agent_up_to</code> is the highest risk level that a tenant's rule
-  for personal agents may let run at once. A <code>destructive</code> operation
-  always waits, so <code>destructive</code> is not a value.</li>
-<li>Without a <code>limits</code> part, the limit is <code>safe</code>. An empty part
-  (<code>limits: {}</code>) means the same.</li>
+<li><code>personal_agent</code> is the highest risk level that a tenant's rule for
+  personal agents may let run at once, and <code>service_agent</code> the same for
+  service agents. A <code>destructive</code> operation always waits, so
+  <code>destructive</code> is not a value.</li>
+<li>The old key <code>personal_agent_up_to</code> still works and means
+  <code>personal_agent</code>. A file with both keys is refused.</li>
+<li>Without a key, the limit for that kind of agent is <code>safe</code>. An empty
+  part (<code>limits: {}</code>) means the same.</li>
 <li>Only the install's file holds <code>limits</code>. A tenant's file with <code>limits</code>
   is refused: "<code>limits</code> belongs to the install's policy file. Only a
   platform admin sets the outer limit; a tenant's file stays inside it."</li>
@@ -3851,20 +3878,12 @@ agents may go, for the whole install. This is the outer limit:</p>
 <li>No call decision reads the limit: every call gets the same answer as
   without it.</li>
 </ul>
-<div class="admonition note">
-<p class="admonition-title">Off by default</p>
-<p>The outer limit needs the setting <code>CUSTOM_POLICY</code> (Helm
-<code>config.policy.customPolicy</code>). While it is off, a file with <code>limits</code>
-is refused: "<code>limits</code> needs CUSTOM_POLICY: the outer limit counts only
-while the CUSTOM_POLICY setting is on. Remove the part, or ask the
-person who runs MEHO to turn the setting on." A limit stored while the
-setting was on is then ignored, and the export leaves it out.</p>
-</div>
-<h2 id="rules-for-personal-agents">Rules for personal agents<a class="headerlink" href="#rules-for-personal-agents" title="Permanent link">&para;</a></h2>
-<p>A tenant's policy file can hold rules for personal agents. A personal
-agent is your own login used by a tool: the command line, REST or MCP. A
-call from the web console is not a personal agent, and a hosted agent run
-is not one either.</p>
+<p>The <code>limits</code> part is accepted with the setting <code>CUSTOM_POLICY</code> on or off.</p>
+<h2 id="rules-for-agents">Rules for agents<a class="headerlink" href="#rules-for-agents" title="Permanent link">&para;</a></h2>
+<p>A tenant's policy file can hold rules for personal agents and for service
+agents. A personal agent is your own login used by a tool: the command
+line, REST or MCP. A call from the web console is not a personal agent. A
+service agent is an agent login, a service login or a hosted agent run.</p>
 <div class="highlight"><pre><span></span><code><span class="nt">policy</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">v1</span>
 <span class="nt">agents</span><span class="p">:</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">admins-assistant</span>
@@ -3877,15 +3896,19 @@ is not one either.</p>
 <ul>
 <li><code>name</code> names the rule. Each rule has its own name. MEHO names the rule
   as <code>tenant_rule:&lt;name&gt;</code>.</li>
-<li><code>caller</code> is <code>personal_agent</code>. <code>person</code> and <code>service_agent</code> are refused:
-  they are not in this version of MEHO. Service agents keep their
-  standing grants.</li>
-<li><code>roles</code> says whose personal agents the rule is for. A platform admin
-  counts as <code>Admin</code>.</li>
+<li><code>caller</code> is <code>personal_agent</code> or <code>service_agent</code>. <code>person</code> is refused: a
+  person in the web console has no rules.</li>
+<li><code>roles</code> names the roles the rule is for (Reader, Operator, Admin), for
+  the kind of agent that <code>caller</code> names. A platform admin counts as
+  <code>Admin</code>.</li>
 <li><code>up_to</code> is the highest risk level the rule may let run at once. A
-  <code>destructive</code> operation always waits, so <code>destructive</code> is not a value.</li>
-<li><code>up_to</code> can never be above the outer limit of the install (see the
-  next part). Such a rule is refused, and the message names the rule.</li>
+  <code>destructive</code> operation always waits for a person, so <code>up_to:
+  destructive</code> is refused: "<code>agents[0].up_to</code> is destructive. A
+  destructive operation always waits for a person, and no rule lets it
+  run; use caution or dangerous."</li>
+<li><code>up_to</code> can never be above the outer limit of the install for its kind
+  of agent (see the part before). Such a rule is refused, and the message
+  names the rule.</li>
 <li>A personal agent never gets more than its person. A Reader's agent
   counts up to <code>safe</code>, an Operator's up to <code>caution</code>, an Admin's up to
   <code>dangerous</code>. What counts is the lowest of the rule, the outer limit and
@@ -3897,8 +3920,9 @@ is not one either.</p>
   runs at once only under a rule with <code>connectors</code> and
   <code>rights_changes: allow</code>, and only for those connectors.</li>
 <li>The part holds at most 200 rules. A file with more is refused.</li>
-<li>The import plan (the preview and the approval card) shows, for each
-  role, the operations that would start to run at once (<code>runs_at_once</code>).
+<li>With the setting <code>CUSTOM_POLICY</code> on, the import plan (the preview and
+  the approval card) shows, for each role, the operations that a personal
+  agent would start to run at once (<code>runs_at_once</code>).
   The list holds each operation that waits under the tenant's stored
   policy and runs at once under the file. MEHO reads the stored rules with
   the stored classifications, and the file's rules with the file's
@@ -3923,8 +3947,9 @@ is not one either.</p>
   for a person, gives for each role the count, the first 50 operations,
   and "N more" when there are more. So does every answer to a caller that
   is not a person: the REST approvals answers and <code>meho policy history</code>.</li>
-<li>When a tenant's import waits for approval, its card records the
-  install's outer limit and classifications. At the run, MEHO compares
+<li>With the setting <code>CUSTOM_POLICY</code> on, when a tenant's import waits for
+  approval, its card records the install's outer limit and
+  classifications. At the run, MEHO compares
   the recorded value with the install's stored policy and refuses the run
   when they differ: "The install's policy changed since this request was
   planned. Ask again." Nothing is stored.</li>
@@ -3950,18 +3975,45 @@ is not one either.</p>
 <li>Every call gets the same answer with or without the rules. A personal
   agent runs only <code>safe</code> operations at once.</li>
 </ul>
-<div class="admonition note">
-<p class="admonition-title">Off by default</p>
-<p>The rules need the setting <code>CUSTOM_POLICY</code> (Helm
-<code>config.policy.customPolicy</code>). While it is off, a file with <code>agents</code>
-is refused: "<code>agents</code> needs CUSTOM_POLICY: personal agent rules count
-only while the CUSTOM_POLICY setting is on. Remove the part, or ask the
-person who runs MEHO to turn the setting on." The answer holds this
-sentence also when the file has other mistakes. Rules stored while the
-setting was on are then ignored, and the export leaves them out. An
-approval card shows no rule part while the setting is off, and a click
-on a request asked while it was on stores nothing.</p>
-</div>
+<p>The <code>agents</code> part is accepted, shown in the plan and exported with the
+setting <code>CUSTOM_POLICY</code> on or off. The list of what runs at once needs the
+setting on. A click on a request asked with the setting in the other
+state stores nothing: ask again.</p>
+<h2 id="stricter-approvals">Stricter approvals<a class="headerlink" href="#stricter-approvals" title="Permanent link">&para;</a></h2>
+<p>The install's file and a tenant's file can make approval stricter, by
+risk level or for one operation:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">policy</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">v1</span>
+<span class="nt">approvals</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">levels</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">dangerous</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Admin</span><span class="w">            </span><span class="c1"># a dangerous request needs an Admin</span>
+<span class="w">  </span><span class="nt">operations</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">op_id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">kb.create</span><span class="w">          </span><span class="c1"># this operation always waits</span>
+<span class="w">      </span><span class="nt">approver</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Admin</span><span class="w">           </span><span class="c1"># an Admin or a Platform Admin approves</span>
+<span class="w">      </span><span class="nt">preview</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">             </span><span class="c1"># the approval card must show a preview</span>
+</code></pre></div>
+<ul>
+<li>In the new approve rule (<code>policy/approve_rule.py</code>), which no decision
+  uses in this version, an Operator may approve <code>safe</code>, <code>caution</code> and
+  <code>dangerous</code> by default, and an Admin or a Platform Admin every level. A
+  Reader approves nothing. A request with nobody known behind it needs the
+  higher of two roles: the role for its own level and the role for
+  <code>destructive</code>.</li>
+<li><code>levels</code> names, for a risk level, the lowest role that may approve it:
+  <code>Operator</code>, <code>Admin</code> or <code>Platform Admin</code>. A role lower than the default
+  is refused.</li>
+<li><code>operations</code> lists operations that always wait, for every caller. The
+  named role or a higher one approves. <code>op_id</code> is a registered operation
+  or one of MEHO's own named actions: <code>kb.create</code>, <code>kb.delete</code>,
+  <code>kb.ingest</code> and <code>kb.import</code> (the knowledge writes). Any other id is
+  refused, and the message names it.</li>
+<li>A tenant's entry can only be stricter than the install's entry: a lower
+  role, or no preview where the install asks for one, is refused.</li>
+<li><code>meho policy diff</code> prints each entry the file adds, changes or removes,
+  and <code>meho policy export</code> writes the part.</li>
+<li>The part is accepted with the setting <code>CUSTOM_POLICY</code> on or off.</li>
+<li>No call decision reads the part yet: every call gets the same answer
+  with or without it.</li>
+</ul>
 <h2 id="risk-level-edits-in-the-file">Risk-level edits in the file<a class="headerlink" href="#risk-level-edits-in-the-file" title="Permanent link">&para;</a></h2>
 <p>An admin can raise the risk level of one operation, or make it ask for
 approval, in the web console or with <code>meho connector edit-op</code>. Each such

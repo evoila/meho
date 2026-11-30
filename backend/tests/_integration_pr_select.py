@@ -10,11 +10,11 @@ the job ``python-integration-pr`` of ``.github/workflows/ci.yml``. The
 
 Rules:
 
-- No changed file under ``backend/tests/integration/`` (or only ``.md``
-  files there): nothing runs.
+- No changed file under ``backend/tests/integration/``: nothing runs.
 - A changed shared helper: a file there whose name does not start with
-  ``test_`` (``conftest.py``, ``_fixtures/...``, ``_image_tags.py``).
-  Every test file can use it, so all four shards run.
+  ``test_``, whatever its ending (``conftest.py``, ``_fixtures/...``,
+  ``_image_tags.py``, a ``.md`` file). Every test file can use it, so all
+  four shards run.
 - Changed test files (``test_*.py``) that are still in the repo: up to
   ``FILE_LIMIT`` files run in one job. Above the limit, the shards that
   hold them run, with the same split as the merge queue
@@ -95,7 +95,7 @@ def select(
     for line in changed:
         path = line.strip()
         # git puts a path with a strange byte in double quotes.
-        if not path.strip('"').startswith(PREFIX) or path.endswith(".md"):
+        if not path.strip('"').startswith(PREFIX):
             continue
         if not _PLAIN.fullmatch(path) or "/../" in path or "/./" in path:
             return Selection(ALL_SHARDS, [], f"a changed path is not in the plain form: {path!r}")

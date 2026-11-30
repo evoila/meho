@@ -1938,7 +1938,7 @@ mistake in the test took the pull request out of the queue.
   `changes` job runs `backend/tests/_integration_pr_select.py` on the
   changed files. It writes the outputs `integration_pr_legs` and
   `integration_pr_files`.
-- No changed file there (or only `.md` files): nothing runs, and the job
+- No changed file there: nothing runs, and the job
   `python-integration-pr` is skipped.
 - 1 to 5 changed test files (`test_*.py`): one job runs exactly those
   files (`Python integration tests of the changed files`). It takes about
@@ -1947,8 +1947,8 @@ mistake in the test took the pull request out of the queue.
 - More than 5 changed test files: the shards of the merge-queue split that
   hold them run (`Python integration shard N/4 for this pull request`).
 - A changed shared helper there (a file whose name does not start with
-  `test_`, for example `conftest.py` or a file in `_fixtures/`): all four
-  shards run.
+  `test_`, whatever its ending, for example `conftest.py`, a file in
+  `_fixtures/` or a `.md` file): all four shards run.
 - A deleted test file runs nothing. A path that is not plain (letters,
   digits, `_`, `-`, `.`, `/`) runs all four shards. When the diff or the
   tool fails, all four shards run too.

@@ -4172,14 +4172,15 @@ jobs:
     # file here, before the merge queue. The step "Pick the integration tests
     # of this pull request" in `changes` (backend/tests/_integration_pr_select.py)
     # decides:
-    #   * no changed file under backend/tests/integration/ (or only `.md`
-    #     files): this job is skipped;
+    #   * no changed file under backend/tests/integration/: this job is
+    #     skipped;
     #   * 1 to 5 changed test files (`test_*.py`): one leg, `files`, runs
     #     exactly those files;
     #   * more than 5: one leg per integration shard that holds a changed
     #     file, with the same split as the merge queue;
     #   * a changed shared helper there (a file whose name does not start with
-    #     `test_`, for example `conftest.py`): all four shards.
+    #     `test_`, whatever its ending, for example `conftest.py` or a `.md`
+    #     file): all four shards.
     # Every leg uses the same images, settings and steps as
     # python-integration-shard (the YAML anchors `integration-*`), on the
     # heavy pool of the pull request's unit shards. The merge queue does not

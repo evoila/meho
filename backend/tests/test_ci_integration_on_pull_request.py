@@ -82,17 +82,23 @@ def test_above_the_limit_the_shards_that_hold_the_files_run() -> None:
         "__init__.py",
         "_image_tags.py",
         "_fixtures/meho-integration-realm.json",
+        "_fixtures/notes.md",
+        "README.md",
     ],
 )
 def test_a_changed_helper_selects_all_shards(helper: str) -> None:
     assert _pick([f"{_PREFIX}{helper}", f"backend/{_test_files()[0]}"]) == (_ALL, [])
 
 
+def test_a_changed_markdown_fixture_alone_selects_all_shards() -> None:
+    assert _pick([f"{_PREFIX}_fixtures/notes.md"]) == (_ALL, [])
+
+
 @pytest.mark.parametrize(
     "changed",
     [
         pytest.param(["backend/src/meho_backplane/main.py", "docs/x.md"], id="no-integration-file"),
-        pytest.param([f"{_PREFIX}README.md"], id="markdown-only"),
+        pytest.param(["backend/tests/notes.md"], id="markdown-outside-the-folder"),
         pytest.param([f"{_PREFIX}test_gone_pg.py"], id="deleted-test-file"),
         pytest.param(["backend/tests/test_integration_like.py"], id="unit-test"),
         pytest.param([], id="empty"),

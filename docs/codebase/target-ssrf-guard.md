@@ -200,9 +200,14 @@ Design choices:
   protected range <range> (<label>)". Every other answer is admitted,
   because the name is listed. An address entered directly and a name that
   is not listed still go through `_reject_blocked` with the old rules, so
-  ranges and addresses in the list work for them as before. A listed name that does not resolve stays a passthrough: the
-  driver, or a proxy in front of it, looks it up (the Kubernetes client
-  behind a proxy needs this).
+  ranges and addresses in the list work for them as before. A listed
+  name that does not resolve at connect time is refused, like a name that
+  is not listed (`DialHostUnresolvedError`), so no driver looks up a name
+  whose answer MEHO did not check. Only the Kubernetes client behind a
+  proxy hands such a name to the proxy (`name_for_proxy` in
+  `screen_dial_addresses`), because the proxy looks it up in its own
+  network. At registration a name that does not resolve is still
+  accepted (fail-open, above).
 
 ## Dependencies
 
@@ -215,8 +220,10 @@ Design choices:
   deliberately not allowlisted suite-wide. Guard tests
   (`backend/tests/test_targets_ssrf_guard.py`) clear/re-pin both, and
   clear `MEHO_TARGET_SSRF_PROTECTED_RANGES`. Because the stub makes every
-  name unresolvable, a listed name in the rest of the suite stays a
-  passthrough, as before #6869.
+  name unresolvable, the same fixture also replaces
+  `dial_guard._unresolved`, so the rest of the suite dials such a name by
+  name. The connect-time tests (`test_connectors_dial_guard.py`) put the
+  refusal back.
 
 ## Ingest spec-fetch pinning
 
@@ -249,11 +256,10 @@ only). It stays a distinct guard with a distinct error type
 - Non-HTTP transports (`SshConnector`, the kubeconfig-driven Kubernetes
   connector, GitHub App session client) are separate sinks outside this
   guard.
-- A listed host name that does not resolve when MEHO checks it is dialed
-  by name, so its later lookup by the driver is not checked. A DNS server
-  that answers "no such name" to the check and an address to the driver
-  could still steer that one connection. Names in the cluster's own DNS
-  always resolve, so they are always checked.
+- A listed host name that does not resolve when MEHO checks it, on a
+  Kubernetes target behind a proxy, goes to the proxy by name. The proxy
+  looks it up in its own network, and MEHO does not see that answer.
+  Every other connection refuses such a name.
 - `MEHO_TARGET_SSRF_PROTECTED_RANGES` with the service range also refuses
   a listed name of a service in the same cluster that MEHO should reach,
   for example an in-cluster docs corpus

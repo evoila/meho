@@ -146,9 +146,25 @@ def test_name_that_does_not_resolve_is_refused(host: str) -> None:
         screen_dial_addresses(host)
 
 
-def test_listed_name_that_does_not_resolve_is_dialed_by_name(_live: pytest.MonkeyPatch) -> None:
+def test_listed_name_that_does_not_resolve_is_refused(_live: pytest.MonkeyPatch) -> None:
+    # A driver that looked the name up itself could get an answer that
+    # nobody checked, so a listed name gets no pass either.
     _live.setenv(TARGET_SSRF_ALLOWLIST_ENV, "gone.example.test")
-    assert screen_dial_addresses("gone.example.test") is None
+    with pytest.raises(DialHostUnresolvedError):
+        screen_dial_addresses("gone.example.test")
+
+
+def test_listed_name_that_does_not_resolve_goes_to_a_proxy_by_name(
+    _live: pytest.MonkeyPatch,
+) -> None:
+    _live.setenv(TARGET_SSRF_ALLOWLIST_ENV, "gone.example.test")
+    assert screen_dial_addresses("gone.example.test", name_for_proxy=True) is None
+
+
+@pytest.mark.usefixtures("_live")
+def test_a_name_that_is_not_listed_never_goes_to_a_proxy_by_name() -> None:
+    with pytest.raises(DialHostUnresolvedError):
+        screen_dial_addresses("gone.example.test", name_for_proxy=True)
 
 
 def test_allowlisted_range_lets_a_private_answer_through(_live: pytest.MonkeyPatch) -> None:
@@ -344,13 +360,23 @@ async def test_connect_checked_does_not_retry_other_errors() -> None:
 
 
 @pytest.mark.asyncio
-async def test_connect_checked_hands_a_listed_name_that_does_not_resolve_over_as_written(
-    _live: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("listed", "host", "port"),
+    [
+        ("gone.example.test", "gone.example.test", None),
+        ("gone.example.test:9443", "gone.example.test:9443", 9443),
+    ],
+)
+async def test_connect_checked_never_calls_the_driver_after_a_failed_lookup(
+    _live: pytest.MonkeyPatch, listed: str, host: str, port: int | None
 ) -> None:
-    _live.setenv(TARGET_SSRF_ALLOWLIST_ENV, "gone.example.test")
+    # The lookup of a listed name gives no address: the driver must not get
+    # the name, because its own lookup would not be checked.
+    _live.setenv(TARGET_SSRF_ALLOWLIST_ENV, listed)
     connect = AsyncMock(return_value="conn")
-    assert await connect_checked("gone.example.test", connect) == "conn"
-    connect.assert_awaited_once_with("gone.example.test")
+    with pytest.raises(DialHostUnresolvedError):
+        await connect_checked(host, connect, port=port)
+    connect.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -605,11 +631,17 @@ async def test_mongodb_tries_the_next_checked_ip_when_the_first_does_not_answer(
 
 @pytest.mark.asyncio
 async def test_mongodb_refuses_an_allowlisted_name_with_a_path(_live: pytest.MonkeyPatch) -> None:
-    """An allowlisted name is dialed by name, so it must be one plain host."""
+    """A listed name with no checked address never reaches the driver."""
     host = "a.example.test/admin"
     _live.setenv(TARGET_SSRF_ALLOWLIST_ENV, "a.example.test")
     fake_ctor = MagicMock()
     _live.setattr(mongo_session, "AsyncMongoClient", fake_ctor)
+    with pytest.raises(DialHostUnresolvedError):
+        await mongo_session.connect_client(_target(host), None)
+    fake_ctor.assert_not_called()
+    # With the suite's stub of the refusal, the name reaches the session's
+    # own check, which still refuses a host with a path.
+    _live.setattr(dial_guard, "_unresolved", lambda host: None)
     with pytest.raises(ValueError, match="one host name or IP address"):
         await mongo_session.connect_client(_target(host), None)
     fake_ctor.assert_not_called()

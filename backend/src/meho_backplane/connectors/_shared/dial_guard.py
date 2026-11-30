@@ -23,11 +23,14 @@ The rules at connect time:
   protected range (loopback, link-local, the cluster's own ranges; see
   :mod:`meho_backplane.targets.ssrf_guard`).
 * A host name that does not resolve is refused
-  (:class:`DialHostUnresolvedError`). MEHO does not connect to an address
-  it could not check. At save time such a name is still accepted, because
-  the backplane may not share the target's DNS view yet. A name listed
-  verbatim on the allowlist that does not resolve is dialed by name: the
-  driver, or a proxy in front of it, looks it up.
+  (:class:`DialHostUnresolvedError`), also a name listed verbatim on the
+  allowlist. MEHO does not connect to an address it could not check, and
+  a driver that looked the name up itself could get an answer that was
+  never checked. At save time such a name is still accepted, because the
+  backplane may not share the target's DNS view yet.
+* Only a destination that MEHO hands to a proxy (the Kubernetes client
+  behind a proxy) keeps a listed name that does not resolve here: the
+  proxy looks it up in its own network (``name_for_proxy``).
 
 A refusal raises ``TargetDestinationBlockedError`` (a
 :class:`ValueError`), so each connector's existing error mapping turns
@@ -85,23 +88,33 @@ def _unresolved(host: str) -> list[str] | None:
     """
     raise DialHostUnresolvedError(
         "target host name does not resolve, so MEHO cannot check its address; "
-        "refusing to connect (fix the DNS record, use an IP address, or list "
-        f"the exact host name in {TARGET_SSRF_ALLOWLIST_ENV})"
+        "refusing to connect (fix the DNS record or use an IP address; for a "
+        "Kubernetes target behind a proxy, list the exact host name in "
+        f"{TARGET_SSRF_ALLOWLIST_ENV})"
     )
 
 
 def screen_dial_addresses(
-    host: str, port: int | None = None, *, use_embedded_port: bool = True
+    host: str,
+    port: int | None = None,
+    *,
+    use_embedded_port: bool = True,
+    name_for_proxy: bool = False,
 ) -> list[str] | None:
     """Check *host* at connect time and return the addresses to dial.
 
     Returns the checked IP addresses, in resolver order, also for a host
-    name listed verbatim on the allowlist. Returns ``None`` only for such a
-    listed name when it does not resolve: the caller dials that name
-    unchanged. Raises ``TargetDestinationBlockedError`` when the host is,
-    or resolves to, a blocked address (for a listed name: an address in a
-    protected range), and :class:`DialHostUnresolvedError` when a name that
-    is not listed does not resolve (or the host is empty).
+    name listed verbatim on the allowlist. Raises
+    ``TargetDestinationBlockedError`` when the host is, or resolves to, a
+    blocked address (for a listed name: an address in a protected range),
+    and :class:`DialHostUnresolvedError` when the name does not resolve
+    (or the host is empty), listed or not: the caller never gets a name
+    whose answer nobody checked.
+
+    *name_for_proxy* is for a destination that the caller hands to a proxy,
+    which looks the name up in its own network. Then a name listed verbatim
+    on the allowlist that does not resolve here returns ``None``, and the
+    caller hands the proxy that name unchanged.
 
     *port* is the port the caller will dial, when it knows it; an allowlist
     entry written with a port matches only that port. A port embedded in
@@ -112,23 +125,35 @@ def screen_dial_addresses(
     if addresses:
         return addresses
     candidate = host.strip()
-    if candidate and is_allowlisted(
-        _dialed_host(candidate),
-        _effective_port(candidate, port, use_embedded_port=use_embedded_port),
+    if (
+        name_for_proxy
+        and candidate
+        and is_allowlisted(
+            _dialed_host(candidate),
+            _effective_port(candidate, port, use_embedded_port=use_embedded_port),
+        )
     ):
         return None
     return _unresolved(host)
 
 
 async def screen_dial_addresses_async(
-    host: str, port: int | None = None, *, use_embedded_port: bool = True
+    host: str,
+    port: int | None = None,
+    *,
+    use_embedded_port: bool = True,
+    name_for_proxy: bool = False,
 ) -> list[str] | None:
     """Run :func:`screen_dial_addresses` in a worker thread.
 
     The DNS lookup blocks, so it must not run on the event loop.
     """
     return await asyncio.to_thread(
-        screen_dial_addresses, host, port, use_embedded_port=use_embedded_port
+        screen_dial_addresses,
+        host,
+        port,
+        use_embedded_port=use_embedded_port,
+        name_for_proxy=name_for_proxy,
     )
 
 
@@ -150,15 +175,14 @@ async def connect_checked[T](
     checked address from that same answer is tried. When every address
     fails, the last error is raised. Any other error is raised at once. A
     host name listed verbatim on the allowlist gets its checked addresses
-    the same way; only when it does not resolve is it handed to *connect*
-    by name, once.
+    the same way. A name that does not resolve is refused, listed or not,
+    and *connect* is never called.
 
     *port* is the port the driver dials. It is the port that is checked: a
     port embedded in *host* is ignored, because the driver gets only the
-    address or the name and dials *port*. So an allowlisted name that does
-    not resolve and is written with a port (``db.example.test:9443``)
-    reaches *connect* without the port (``db.example.test``). A name
-    without a port is passed unchanged.
+    address and dials *port*. (The test suite lets a name that does not
+    resolve through by name; such a name reaches *connect* without a port
+    written in it.)
     """
     addresses = await screen_dial_addresses_async(host, port, use_embedded_port=False)
     if addresses is None:
@@ -213,9 +237,9 @@ def screen_connector_dials(connector: TCPConnector) -> None:
     its resolver, and may answer a name from its DNS cache. So this hooks
     that method instead of the resolver: every new connection is checked,
     to a literal or to a name, and a name gets only the checked addresses
-    of one fresh lookup, also a name listed verbatim on the allowlist. Only
-    a listed name that does not resolve is resolved by aiohttp itself. A
-    connection that is already open is reused as it is.
+    of one fresh lookup, also a name listed verbatim on the allowlist. A
+    name that does not resolve is refused. A connection that is already
+    open is reused as it is.
 
     Through a proxy, aiohttp resolves only the proxy and hands the
     destination to the proxy by name. So the connector's
@@ -224,7 +248,9 @@ def screen_connector_dials(connector: TCPConnector) -> None:
     the proxy is dialed. For a TLS request the destination is checked
     before the proxy is dialed, and the tunnel request (``CONNECT``)
     names a checked address instead of the name. The ``Host`` header and
-    the TLS name check keep the destination's name. The next checked
+    the TLS name check keep the destination's name. Only a name listed
+    verbatim on the allowlist that does not resolve here goes to the proxy
+    by name: the proxy looks it up in its own network. The next checked
     address is asked for when the proxy answers that it could not
     connect. This holds for the first request and for every redirect the
     client follows through the proxy, because each new destination opens
@@ -257,7 +283,7 @@ def screen_connector_dials(connector: TCPConnector) -> None:
             )
         host = req.url.raw_host
         assert host is not None
-        addresses = await screen_dial_addresses_async(host)
+        addresses = await screen_dial_addresses_async(host, name_for_proxy=True)
         if addresses is None:
             return await original_proxy_connect(req, traces, timeout)
         # The TLS name check keeps the name; the tunnel request gets the address.

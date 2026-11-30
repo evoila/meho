@@ -68,8 +68,9 @@ async def probe_presented_leaf(
     async def _screen_and_open() -> asyncio.StreamWriter:
         # Same check as the connector connections. Refused targets raise
         # here and are not dialed. The DNS lookup blocks, so it runs in a
-        # worker thread. Dial the checked address, not the name. ``None``
-        # means the exact name is on the allowlist: dial it by name.
+        # worker thread. Dial the checked address, not the name. A name
+        # that does not resolve is refused there, listed or not; only the
+        # test suite's stub of that refusal returns ``None``.
         addrs = await asyncio.to_thread(
             screen_dial_addresses, host, dial_port, use_embedded_port=False
         )

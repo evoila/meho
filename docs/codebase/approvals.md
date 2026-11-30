@@ -476,23 +476,34 @@ Two kinds of rows carry a keyed hash of a call's params:
     because the hash covers it. Example: an object read from MEHO and
     passed back unchanged, like the `expected_before` of a FortiGate
     interface update. Such params run as sent.
-  - A step of a multi-step operation also keeps the params of its parent
-    (`resume_parent["params"]`): on the row, or only in the one-time
-    handoff for the calls listed above. When the step's request is
-    stored, MEHO keeps a keyed hash of these params in
-    `approval_request.resume_parent_params_hash` (migration `0197`).
-    Before the step runs after approval, MEHO checks the parent's params
-    it is about to run against that hash, on both resume paths, after the
-    run claim (`refuse_resume_if_parent_params_changed`). Only the keyed
-    hash counts; a plain SHA-256 in this column does not match. Params
-    that do not match, a parent with no params, a request that has the
-    hash but no parent, and a step request with no hash (a request stored
-    before migration `0197`) never run: the resume ends
-    with `approval_resume_params_unavailable`, one audit row records the
-    refusal, and nothing reaches the vendor. The log line
-    `approval_parent_params_do_not_match` holds the request id, the op
-    ids and whether the row has a hash, no values.
-    The saved `state` of the parent is not part of this hash.
+  - A step of a multi-step operation also keeps its parent
+    (`resume_parent`): the parent's `op_id` and `params`, and when they
+    exist the saved `state`, the `after_main_effect` mark, the saved
+    `steps` and the `request_sent` mark. All of it is on the row, or only
+    `op_id` and `request_sent` are on the row and the rest is in the
+    one-time handoff for the calls listed above. When the step's request
+    is stored, MEHO keeps one keyed check value over the whole parent in
+    `approval_request.resume_parent_params_hash` (migration `0197`,
+    `operations/approval_parent_check.py`). The value is made from the
+    parent in the form a JSON column gives it back: a whole-number float
+    such as `1e20`, which PostgreSQL JSONB gives back as an int, gives the
+    same value. Before the step runs after approval, MEHO checks the parent
+    it is about to re-enter against that value, on both resume paths,
+    after the run claim (`refuse_resume_if_parent_changed`). When the
+    parent comes from the handoff, the `op_id` and `request_sent` on the
+    row must also be the ones of the parent from the handoff. Only the
+    keyed value counts; a plain SHA-256 in this column does not match, and
+    a value over the parent's params only (made by the version that added
+    the column) does not match either. A parent with any field changed,
+    added or removed, a request that has the value but no parent, and a
+    step request with no value (a request stored before migration `0197`)
+    never run: the resume ends with `approval_resume_params_unavailable`,
+    one audit row records the refusal, and nothing reaches the vendor. The
+    log line `approval_parent_does_not_match` holds the request id, the op
+    ids, whether the row has a value and whether the parent came from the
+    handoff, no values. The value uses the params hash key, so a step that
+    waits while `PARAMS_HASH_KEY` is set or changed does not run and must
+    be asked again.
     The direct call of the in-process agent waiter runs the agent's own
     call arguments from memory; they are not read from a stored copy.
   - For a `credential_write` operation they are not on the request row.

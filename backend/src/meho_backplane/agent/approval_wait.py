@@ -508,7 +508,7 @@ async def _resume_approved_or_already_resumed(
         get_request,
         persist_resume_result,
         refuse_resume_if_asker_blocked,
-        refuse_resume_if_parent_params_changed,
+        refuse_resume_if_parent_changed,
         refuse_resume_if_preview_changed,
         refuse_resume_if_release_changed,
         refuse_resume_if_target_changed,
@@ -603,7 +603,9 @@ async def _resume_approved_or_already_resumed(
     # decrypted parent stays in a local and is never written to the ORM row.
     async with get_sessionmaker()() as session:
         resume_parent = request.resume_parent
+        parent_from_store = False
         if resume_parent is not None and request.execution_handle is not None:
+            parent_from_store = True
             handoff = await consume_handoff(
                 session, request.execution_handle, request.id, request.tenant_id
             )
@@ -612,8 +614,10 @@ async def _resume_approved_or_already_resumed(
             await discard_handoff(session, approval_request_id, operator.tenant_id)
         await session.commit()
 
-    # The parent's params of a step must be the ones stored with the request.
-    parent_refusal = await refuse_resume_if_parent_params_changed(operator, request, resume_parent)
+    # The parent of a step must be the one stored with the request.
+    parent_refusal = await refuse_resume_if_parent_changed(
+        operator, request, resume_parent, from_store=parent_from_store
+    )
     if parent_refusal is not None:
         return parent_refusal.model_dump(mode="json")
 

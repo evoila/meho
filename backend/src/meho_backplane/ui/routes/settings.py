@@ -1,12 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The settings file page of the web console: upload, preview, apply.
+"""The settings file page of the web console: export, upload, preview, apply, history.
 
-* ``GET  /ui/settings``         -- the page with the upload form.
+* ``GET  /ui/settings``         -- the page with the export button, the upload
+  form and the history of applied files.
+* ``GET  /ui/settings/export``  -- downloads ``meho-settings.yaml``. It calls
+  the REST export route, so the file is the one of ``meho settings export``.
 * ``POST /ui/settings/preview`` -- what the file would change, and every
   mistake with its reason. Writes nothing.
 * ``POST /ui/settings/apply``   -- applies the file that the preview showed.
+
+The first login: while
+:func:`~meho_backplane.instance_settings.service.is_first_run` holds (no
+applied settings file and no target), ``GET /ui/`` sends an admin here
+(:func:`lands_on_settings`). The page then offers two choices: fill in the
+target form, shown only to a person who may use that form, or import a
+settings file. There is no page before login.
 
 Both POST routes call the same code as ``POST /api/v1/settings/import``:
 :func:`~meho_backplane.instance_settings.service.build_plan` for the preview
@@ -66,35 +76,47 @@ from typing import Any, Final
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
 
 from meho_backplane.api.v1._wait_for_approval import runs_at_once
+from meho_backplane.api.v1.instance_settings import export as export_settings_file
 from meho_backplane.audit import commit_with_request_audit_row, unbind_preallocated_audit_id
 from meho_backplane.audit_cutover import note_preview
-from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.db.engine import get_raw_session, get_session
+from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
+from meho_backplane.db.engine import get_raw_session, get_session, get_sessionmaker
 from meho_backplane.instance_settings.attempt_audit import bind_attempt, drop_saved_change_keys
 from meho_backplane.instance_settings.console_only import CONSOLE_ONLY_POLICIES, SETTINGS_PAGE
 from meho_backplane.instance_settings.diff import SECTIONS
 from meho_backplane.instance_settings.schema import MAX_FILE_BYTES
 from meho_backplane.instance_settings.service import (
     ImportPlan,
+    ImportResult,
     SettingsForbiddenError,
     apply_import,
     attempted_tenant_ids,
     build_plan,
+    is_first_run,
+    list_history,
 )
 from meho_backplane.targets.schemas import TargetCreate
 from meho_backplane.ui.auth.human import ensure_ui_human
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.reason import MAX_REASON_CHARS, clean_reason
+from meho_backplane.ui.roles import resolve_ui_operator
 from meho_backplane.ui.routes.connectors.operator import lift_operator_from_session
 from meho_backplane.ui.templating import get_templates
 
-__all__ = ["SETTINGS_PATH", "build_settings_router", "diff_rows", "require_ui_settings_admin"]
+__all__ = [
+    "SETTINGS_PATH",
+    "build_settings_router",
+    "diff_rows",
+    "lands_on_settings",
+    "require_ui_settings_admin",
+]
 
 _log = structlog.get_logger(__name__)
 
@@ -109,6 +131,9 @@ _MAX_FORM_PART_BYTES: Final[int] = MAX_FILE_BYTES * 4 // 3 + 1024
 _NO_FILE: Final[str] = "Choose a settings file first."
 _AUDIT_FAILED: Final[str] = "MEHO could not write the audit record of this import."
 _APPLY_FAILED: Final[str] = "MEHO could not apply this file because of an internal error."
+#: The page lists the newest applied files; ``meho settings history`` has them all.
+_HISTORY_LIMIT: Final[int] = 50
+
 _REASON_TOO_LONG: Final[str] = f"The reason may have at most {MAX_REASON_CHARS} characters."
 _NEEDS_REASON: Final[str] = "It needs a reason: fill in the Reason field."
 _CONSOLE_ONLY: Final[str] = "MEHO accepts this change only from a person in the web console."
@@ -183,6 +208,61 @@ async def require_ui_settings_admin(
 
 
 _settings_admin_dep = Depends(require_ui_settings_admin)
+
+
+def _may_fill_in_form(operator: Operator) -> bool:
+    """Whether the target form of ``/ui/connectors`` is open to this person.
+
+    That page shows the form, and its write routes accept it, only for
+    ``tenant_admin`` in the current tenant. A platform admin whose role in
+    this tenant is lower does not get it.
+    """
+    return operator.tenant_role is TenantRole.TENANT_ADMIN
+
+
+async def lands_on_settings(session_ctx: UISessionContext) -> bool:
+    """Whether ``GET /ui/`` sends this person to the settings page.
+
+    True for a settings admin on an install with no applied settings file and
+    no target. It runs on every dashboard load and fails soft: a database
+    error, or a login MEHO cannot read, shows the dashboard.
+    """
+    try:
+        async with get_sessionmaker()() as session:
+            if not await is_first_run(session):
+                return False
+    except SQLAlchemyError as exc:
+        _log.warning("ui_settings_first_run_unknown", reason=type(exc).__name__)
+        return False
+    operator = await resolve_ui_operator(session_ctx)
+    return operator is not None and is_human_principal(operator) and _may_use_settings(operator)
+
+
+def _summary_text(summary: dict[str, Any]) -> str:
+    """``Target +1 ~2, Policy ~1``: the added and changed entries per section."""
+    parts = []
+    for section in SECTIONS:
+        counts = summary.get(section) or {}
+        added, changed = counts.get("added", 0), counts.get("changed", 0)
+        if added or changed:
+            parts.append(f"{_SECTION_TITLES[section]} +{added} ~{changed}")
+    return ", ".join(parts) or "-"
+
+
+async def _history_rows(db_session: AsyncSession, operator: Operator) -> list[dict[str, Any]]:
+    rows = await list_history(db_session, operator, limit=_HISTORY_LIMIT)
+    return [{**row, "changed": _summary_text(row["summary"])} for row in rows]
+
+
+async def _page_context(db_session: AsyncSession, operator: Operator) -> dict[str, Any]:
+    return {
+        "active_surface": "settings",
+        "is_platform_admin": operator.platform_admin,
+        "first_run": await is_first_run(db_session),
+        "may_fill_in_form": _may_fill_in_form(operator),
+        "revisions": await _history_rows(db_session, operator),
+        "export_mistakes": [],
+    }
 
 
 def _compact(value: Any) -> str:
@@ -324,8 +404,9 @@ def _preview_context(plan: ImportPlan, content: bytes) -> dict[str, Any]:
 async def _page_handler(
     request: Request,
     session_ctx: UISessionContext = _require_session_dep,
+    db_session: AsyncSession = _get_session_dep,
 ) -> HTMLResponse:
-    """``GET /ui/settings``: the upload form.
+    """``GET /ui/settings``: the export button, the upload form and the history.
 
     A person without the admin role gets a console page that says so (403),
     not JSON. The preview and the apply answer such a person with JSON, as
@@ -347,14 +428,35 @@ async def _page_handler(
             status_code=status.HTTP_403_FORBIDDEN,
         )
     return _render(
-        request,
-        session_ctx,
-        "settings/index.html",
-        {
-            "active_surface": "settings",
-            "is_platform_admin": operator.platform_admin,
-        },
+        request, session_ctx, "settings/index.html", await _page_context(db_session, operator)
     )
+
+
+async def _export_handler(
+    request: Request,
+    session_ctx: UISessionContext = _require_session_dep,
+    operator: Operator = _settings_admin_dep,
+    db_session: AsyncSession = _get_session_dep,
+) -> Response:
+    """``GET /ui/settings/export``: the file, or the page with the reasons it was refused.
+
+    The same code as ``GET /api/v1/settings/export``: a tenant admin gets
+    their own tenant, a platform admin every tenant. Stored data that holds a
+    secret refuses the export (409); the page then names each place.
+    """
+    try:
+        return await export_settings_file(operator, db_session, None)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_409_CONFLICT or not isinstance(exc.detail, dict):
+            raise
+        context = await _page_context(db_session, operator)
+        return _render(
+            request,
+            session_ctx,
+            "settings/index.html",
+            {**context, "export_mistakes": exc.detail["mistakes"]},
+            status_code=status.HTTP_409_CONFLICT,
+        )
 
 
 async def _preview_handler(
@@ -410,6 +512,30 @@ async def _preview_with_refusal(
     if plan.mistakes or not plan.console_only:
         return None
     return {**_preview_context(plan, content), "refusal": refusal}
+
+
+async def _result_context(
+    db_session: AsyncSession, operator: Operator, result: ImportResult, reason: str | None
+) -> dict[str, Any]:
+    context: dict[str, Any] = {
+        "applied": result.applied,
+        "revision_id": result.revision_id,
+        "failed": result.failed,
+        "warnings": result.plan.warnings,
+        "rows": diff_rows(result.diff) if result.diff else [],
+        "reason": reason if result.audit_id is not None else None,
+    }
+    if result.revision_id is not None:
+        # The page drew the history and the first-login card when it loaded.
+        # The apply is saved here, so a failed read must not hide its result.
+        try:
+            revisions = await _history_rows(db_session, operator)
+        except SQLAlchemyError as exc:
+            _log.warning("ui_settings_history_after_apply_failed", reason=type(exc).__name__)
+        else:
+            context["history_oob"] = True
+            context["revisions"] = revisions
+    return context
 
 
 async def _apply_handler(
@@ -488,14 +614,7 @@ async def _apply_handler(
         request,
         session_ctx,
         "settings/_result.html",
-        {
-            "applied": result.applied,
-            "revision_id": result.revision_id,
-            "failed": result.failed,
-            "warnings": result.plan.warnings,
-            "rows": diff_rows(result.diff) if result.diff else [],
-            "reason": reason if result.audit_id is not None else None,
-        },
+        await _result_context(db_session, operator, result, reason),
     )
 
 
@@ -508,6 +627,14 @@ def build_settings_router() -> APIRouter:
         methods=["GET"],
         name="ui_settings",
         response_class=HTMLResponse,
+    )
+    router.add_api_route(
+        f"{SETTINGS_PATH}/export",
+        _export_handler,
+        methods=["GET"],
+        name="ui_settings_export",
+        response_class=Response,
+        responses={200: {"content": {"application/yaml": {}}}},
     )
     router.add_api_route(
         f"{SETTINGS_PATH}/preview",

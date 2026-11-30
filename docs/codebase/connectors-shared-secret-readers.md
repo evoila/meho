@@ -155,10 +155,12 @@ newer change time, it closes every connection of the same target with an
 older one, for every caller. A call that holds older values does not log
 in then: it fails with `SshTargetChangedError`. The pool remembers the
 newest change time of each target also after its connections are dropped.
-MEHO checks the change time before the secret read, again right before
-it opens the SSH connection, and again after the login; a login that has
-already started when a newer connection is kept is closed after it ends,
-and the pool keeps nothing from it. These use it:
+MEHO checks the change time before the secret read, again after it,
+again right before each connection attempt (also the attempt to the next
+address after a failed one), and again after the login. Only a login
+that is already inside the SSH connect when a newer connection is kept
+runs to its end; MEHO then closes it, and the pool keeps nothing from
+it. These use it:
 
 - **The nine connectors that subclass `SshConnector`**: `bind9`, `hyperv`,
   `linux`, `msad`, `pfsense`, `rke2`, `windows_dns`, `winsrv`, `wsfc`.

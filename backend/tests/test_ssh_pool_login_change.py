@@ -40,6 +40,7 @@ from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.secret_read_as import record_caller_secret_read
+from meho_backplane.connectors._shared import dial_guard as dial_guard_module
 from meho_backplane.connectors.adapters.ssh import _POOL_TTL_S, SshConnector, SshTargetChangedError
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
@@ -741,3 +742,35 @@ async def test_a_call_that_evicts_its_idle_connection_while_a_newer_one_is_kept_
             await evict
 
     assert harness.signins == [old_answer, new_answer]
+
+
+# T9
+@pytest.mark.asyncio
+async def test_a_call_held_in_the_address_lookup_does_not_log_in_with_earlier_values(
+    harness: _Harness, change: _Change
+) -> None:
+    alice = _person("alice")
+    old = harness.target()
+    old_answer, new_answer, _ = change.answers
+    new = _changed(harness, change, old, 1, minutes=5)
+    lookup = dial_guard_module.screen_dial_addresses_async
+    in_lookup = asyncio.Event()
+    go_on = asyncio.Event()
+
+    async def _held_lookup(host: str, *args: Any, **kwargs: Any) -> list[str] | None:
+        if not in_lookup.is_set():
+            in_lookup.set()
+            await go_on.wait()
+        return await lookup(host, *args, **kwargs)
+
+    with patch.object(dial_guard_module, "screen_dial_addresses_async", _held_lookup):
+        held = asyncio.create_task(_call(old, alice))
+        await asyncio.wait_for(in_lookup.wait(), timeout=5)
+        assert await _login(new, alice) == new_answer
+        go_on.set()
+        result = await held
+
+    assert result.status == "error"
+    assert result.error == "connector_error: SshTargetChangedError"
+    assert harness.signins == [new_answer]
+    assert old_answer not in harness.signins

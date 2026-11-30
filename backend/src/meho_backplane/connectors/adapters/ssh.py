@@ -98,6 +98,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -456,19 +457,29 @@ def fingerprint_error_extras(exc: BaseException) -> dict[str, Any]:
     return extras
 
 
-async def _dial(target: Target, auth_kwargs: dict[str, Any]) -> asyncssh.SSHClientConnection:
+async def _dial(
+    target: Target,
+    auth_kwargs: dict[str, Any],
+    still_current: Callable[[], bool] | None = None,
+) -> asyncssh.SSHClientConnection:
     """Check the target address and open the SSH connection to a checked IP.
 
     Only checked IP addresses are dialed, the next one when a connection
     attempt fails
     (:func:`~meho_backplane.connectors._shared.dial_guard.connect_checked`).
     When the dialed IP differs from the target's host name, the host key is
-    still matched against the name (``host_key_alias``).
+    still matched against the name (``host_key_alias``). When
+    *still_current* is given, it is asked right before each connection
+    attempt; when it says no, no attempt starts and
+    :class:`SshTargetChangedError` is raised.
     """
 
     port = target.port or 22
 
     async def _open(address: str) -> asyncssh.SSHClientConnection:
+        if still_current is not None and not still_current():
+            logger.info("ssh_login_dropped_target_changed", target=target.name)
+            raise SshTargetChangedError(target.name)
         alias_kwargs: dict[str, Any] = (
             {"host_key_alias": target.host} if address != target.host else {}
         )
@@ -658,7 +669,9 @@ class SshConnector(Connector):
                 logger.info("ssh_login_dropped_target_changed", target=target.name)
                 raise SshTargetChangedError(target.name)
 
-            conn = await _dial(target, auth_kwargs)
+            conn = await _dial(
+                target, auth_kwargs, lambda: not self._values_are_old(cache_key, generation)
+            )
             if self._values_are_old(cache_key, generation):
                 # The target was changed while this login ran: the secret
                 # read above, and maybe the host, are the old ones. Keeping

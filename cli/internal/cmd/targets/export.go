@@ -17,6 +17,7 @@ import (
 	"github.com/evoila/meho/cli/internal/api"
 	"github.com/evoila/meho/cli/internal/cmd/settings"
 	"github.com/evoila/meho/cli/internal/output"
+	"github.com/evoila/meho/cli/internal/privatefile"
 )
 
 // newExportCmd returns `meho targets export`. It takes the entries from
@@ -71,7 +72,7 @@ func newExportCmd() *cobra.Command {
 				_, err := cmd.OutOrStdout().Write(doc)
 				return err
 			}
-			if err := settings.WriteOwnerOnly(outFile, doc); err != nil {
+			if err := privatefile.Write(outFile, doc); err != nil {
 				return output.RenderError(cmd.ErrOrStderr(),
 					output.Unexpected(fmt.Sprintf("write %s: %v", outFile, err)), jsonOut)
 			}

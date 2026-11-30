@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
 	"github.com/spf13/cobra"
@@ -17,6 +16,7 @@ import (
 	"github.com/evoila/meho/cli/internal/api"
 	"github.com/evoila/meho/cli/internal/backplane"
 	"github.com/evoila/meho/cli/internal/output"
+	"github.com/evoila/meho/cli/internal/privatefile"
 )
 
 // newExportCmd returns the `meho dashboard export` command.
@@ -95,7 +95,7 @@ func runExport(cmd *cobra.Command, opts exportOptions) error {
 		_, err = cmd.OutOrStdout().Write(pretty.Bytes())
 		return err
 	}
-	if err := os.WriteFile(opts.Output, pretty.Bytes(), 0o600); err != nil {
+	if err := privatefile.Write(opts.Output, pretty.Bytes()); err != nil {
 		return output.RenderError(cmd.ErrOrStderr(),
 			output.Unexpected(fmt.Sprintf("write %s: %v", opts.Output, err)), opts.JSONOut)
 	}

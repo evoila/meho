@@ -30,15 +30,22 @@ What it records, for each file under the repository root:
 Python files (``.py``, ``.pyc``), the virtual environment, git data and
 caches are left out.
 
-Who read it:
+Who read it. The innermost frame under ``backend/`` (outside the virtual
+environment) says whose code read it:
 
-* the running test, by its pytest test id without parameters
-  (``tests/test_a.py::test_b``), from the start of its setup to the end of
-  its teardown, in any thread;
+* a template that Jinja looks up: the running test, by its pytest test id
+  without parameters (``tests/test_a.py::test_b``), from the start of its
+  setup to the end of its teardown, in any thread. The opens Jinja makes
+  for the lookup are not recorded on their own;
+* a read by the code of the running test's own file (the test, a fixture
+  or helper in that file): that whole test file (``tests/test_a.py``). A
+  fixture there can read a file once for all tests of the file, so the
+  read belongs to all of them;
 * outside a test (at import, while pytest collects): the unit test file
-  that read it, when the innermost frame under ``backend/`` belongs to
-  one (``tests/test_a.py``), else ``""``: some other code read it, and the
-  picker then runs the full suite for that file.
+  that read it, when the innermost frame belongs to one;
+* any other code (a ``conftest.py``, a test helper, the source, a
+  library): ``""``. A fixture or a cache can read the file once for many
+  tests, so the picker runs the full suite for that file.
 
 At the end of the session each pytest process that ran a test writes one
 JSON file into the folder::
@@ -103,7 +110,9 @@ class Recorder:
         except TypeError:
             return None
         full = os.path.normpath(os.path.join(cwd or os.getcwd(), text))
-        if not full.startswith(self.root + os.sep) or full.startswith(self._skip_dir):
+        if not full.startswith(self.root + os.sep):
+            return None
+        if full == self._skip_dir or full.startswith(self._skip_dir + os.sep):
             return None
         rel = full[len(self.root) + 1 :].replace(os.sep, "/")
         parts = rel.split("/")
@@ -112,32 +121,34 @@ class Recorder:
         return rel
 
     def _owner(self) -> str:
-        """Return who reads now: the running test, the test file in the stack, or ""."""
-        if self.current is not None:
-            return self.current
+        """Return whose code reads now: the running test's file, a test file, or ""."""
         frame = sys._getframe(1)
         prefix = self.backend + os.sep
         while frame is not None:
             name = frame.f_code.co_filename
             if name.startswith(prefix) and name != __file__ and ".venv" not in name:
                 rel = name[len(prefix) :].replace(os.sep, "/")
+                if self.current is not None:
+                    return rel if rel == self.current.split("::", 1)[0] else ""
                 if rel.startswith("tests/") and rel.rsplit("/", 1)[-1].startswith("test_"):
                     return rel
                 return ""
             frame = frame.f_back
         return ""
 
-    def note(self, raw: Any, kind: str = "file", cwd: str | None = None) -> None:
+    def note(
+        self, raw: Any, kind: str = "file", cwd: str | None = None, owner: str | None = None
+    ) -> None:
         """Record a read of ``raw``: a file, a listed folder, or a program's path."""
         rel = self._repo_path(raw, cwd)
         if rel is None:
             return
+        if owner is None:
+            owner = self._owner()
         if kind == "file":
-            if rel.endswith(_SKIP_SUFFIXES):
-                return
-            self.reads[rel].add(self._owner())
+            if not rel.endswith(_SKIP_SUFFIXES):
+                self.reads[rel].add(owner)
             return
-        owner = self._owner()
         if not owner:
             return  # A folder entry only adds tests; an unknown reader adds none.
         if kind == "list":
@@ -155,7 +166,7 @@ class Recorder:
         if event != "open" and event not in _LIST_EVENTS and event != "subprocess.Popen":
             return
         try:
-            if getattr(self._busy, "on", False):
+            if getattr(self._busy, "on", False) or getattr(self._busy, "jinja", False):
                 return
             self._busy.on = True
         except Exception:  # For example while Python shuts down.
@@ -200,9 +211,15 @@ class Recorder:
 
         def recorded(function: Any) -> Any:
             def wrapper(env: Any, *args: Any, **kwargs: Any) -> Any:
-                template = function(env, *args, **kwargs)
-                if getattr(template, "filename", None):
-                    recorder.note(template.filename)
+                outer = not getattr(recorder._busy, "jinja", False)
+                recorder._busy.jinja = True
+                try:
+                    template = function(env, *args, **kwargs)
+                finally:
+                    if outer:
+                        recorder._busy.jinja = False
+                if outer and getattr(template, "filename", None):
+                    recorder.note(template.filename, owner=recorder.current)
                 return template
 
             wrapper.__wrapped__ = function  # type: ignore[attr-defined]

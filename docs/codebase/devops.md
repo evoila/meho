@@ -2740,14 +2740,21 @@ run, not a broken `main`.
   arguments of a program a test starts, or the folder the program runs in
   (stored as `<folder>/**`, but never the repository root or `backend/`),
   and a folder whose file list a test reads (`Path.glob`,
-  `Path.iterdir`; stored as `<folder>/`). The reader is the running test.
-  Outside a test (at import, while pytest collects) it is the unit test
-  file in the call stack, or "unknown" for other code. Python files, the
+  `Path.iterdir`; stored as `<folder>/`). The reader comes from the
+  innermost call under `backend/`: a template that Jinja looks up belongs
+  to the running test; a read by the code of the running test's own file
+  (the test, or a fixture or helper in that file) belongs to that whole
+  test file, because a fixture can read once for all its tests; at import
+  or while pytest collects, a read by a unit test file belongs to that
+  file. A read by any other code (a `conftest.py`, a helper, the source)
+  is "unknown": a fixture or a cache there can read once for many tests.
+  Python files, the
   virtual environment and git data are left out. Each test worker writes
   one record into `backend/test-map-reads/`, and the shard uploads it with
   its coverage data. `tests/_unit_test_map.py build --reads` puts the
   records into the map (key `reads`). When a worker of a shard wrote no
-  record, the map has no `reads` (it says why in `reads_missing`), and
+  record, or a record is broken or cut off, the map of the Python files
+  is still made, but it has no `reads` (it says why in `reads_missing`), and
   every file that needs the record means all the shards, as before.
 - **Who decides.** The `changes` job, step `map`. It uses the map only on
   a pull request of a branch of this repo that is not docs-only, has a
@@ -2760,13 +2767,14 @@ run, not a broken `main`.
 - **The rules.** A changed source file picks the tests that ran it. A
   changed test file picks its own tests. A changed file that is not
   Python (a template, a data file, a snapshot under `backend/tests/`, the
-  Dockerfile, a file outside `backend/` such as the Go CLI or a workflow)
-  picks the tests that read it in the record, plus the tests that
-  listed its folder or started a program on a folder above it. A
-  file with no record means all the shards, and so does a file that other
-  code read outside a test (for example at import). One exception: a file
-  under `cli/` with no record picks only the tests that listed its folder.
-  No unit test starts a program in `cli/`, so the record sees every read
+  Dockerfile, a file outside `backend/` such as the Go CLI) picks the
+  tests and test files that read it in the record, plus the tests that
+  listed its folder or a folder above it, or started a program on a
+  folder above it. A file with no record means all the shards, and so
+  does a file that "unknown" code read. One exception: a file under
+  `cli/` with no record picks only the tests that listed its folder or a
+  folder above it; when no folder above it has a record either, all the
+  shards run. No unit test starts a program in `cli/`, so the record sees every read
   there (`test_no_unit_test_starts_a_program_in_cli` keeps this true). The
   two timing files (`_unit_shard_durations.json`,
   `_integration_shard_durations.json`) pick nothing: only the shard split
@@ -2781,7 +2789,7 @@ run, not a broken `main`.
   example under `backend/scripts/`, `backend/connector-kit/` or
   `scripts/`), a file of the Python setup under `backend/`
   (`pyproject.toml`, `uv.lock`, `.python-version`, `alembic.ini`), a
-  source file the map does not know that is gone from the tree. A new source file (in the tree, not in the map) is
+  workflow under `.github/workflows/`, a source file the map does not know that is gone from the tree. A new source file (in the tree, not in the map) is
   handled by import analysis like a file no test ran, and picks nothing
   of its own: the tests come from the files that import it. A new file
   that no file imports means all the shards, because it may be loaded by
@@ -2860,11 +2868,8 @@ run, not a broken `main`.
   tests for a change there. Tests that a decorator wraps (coverage names
   them after the decorator, like `functools.test_x`) and tests added after
   the map was made run only when their own file changes, and in the merge
-  queue. The record of read files has the same kind of gap: a file that a
-  session fixture reads is linked only to the first test that used the
-  fixture, a file kept in a cache after its first read is linked only to
-  the test that read it first, and a file that a program started by a test
-  reads is seen only when its path or folder is in the program's
+  queue. In the record of read files, a file that a program started by a
+  test reads is seen only when its path or folder is in the program's
   arguments.
 - **Tests.** `tests/test_unit_test_map.py` checks the rules on a small fake
   tree, runs the real step script from `ci.yml` with a fake `gh`, and

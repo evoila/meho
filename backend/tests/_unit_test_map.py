@@ -60,19 +60,22 @@ The rules of ``pick``. Any doubt means the full suite:
 * a changed file that is not Python (a template, a data file, a snapshot,
   the Dockerfile, a file outside ``backend/``) picks the tests that read
   it in the nightly run (the record of ``tests/_test_map_reads.py``):
-  the tests that opened it, the test files that read it while pytest
-  collected them, the tests that started a program on it or on a folder
-  above it, and the tests that listed its folder. A file with no record
-  means the full suite, and so does a file that other code read outside
-  a test (for example at import). A file under a folder of
-  :data:`NO_PROGRAM_FOLDERS` with no record picks only the tests that
-  listed its folder: no unit test starts a program there, so the record
-  sees every read;
+  the tests that looked it up as a Jinja template, the test files whose
+  own code read it, the tests that started a program on it or on a
+  folder above it, and the tests that listed its folder or a folder
+  above it. A file with no record means the full suite, and so does a
+  file that other code read (a ``conftest.py``, a helper, the source, at
+  import). A file under a folder of :data:`NO_PROGRAM_FOLDERS` with no
+  record picks only the tests that listed its folder or a folder above
+  it, and means the full suite when there is no record of those folders
+  either: no unit test starts a program there, so the record sees every
+  read;
 * every other changed file means the full suite: a migration, a
   ``conftest.py`` or other Python file under ``backend/tests/`` that is
   not a test, a Python file outside ``backend/src/``, a file of the Python
-  setup (:data:`SETUP_FILES`), and a source file the map does not know
-  that is also gone from the tree (a deleted new file);
+  setup (:data:`SETUP_FILES`), a workflow (``.github/workflows/``), and a
+  source file the map does not know that is also gone from the tree (a
+  deleted new file);
 * :data:`MAX_TESTS` or more picked tests means the full suite: one job
   would take too long. The map says how many test items each test runs.
   A test file the pull request changed, or that the map does not know,
@@ -316,8 +319,22 @@ def build_map(
 
 
 def read_reads(folder: Path) -> list[dict[str, Any]]:
-    """Read every record that ``tests/_test_map_reads.py`` wrote into ``folder``."""
-    return [json.loads(path.read_text(encoding="utf-8")) for path in sorted(folder.glob("*.json"))]
+    """Read every record that ``tests/_test_map_reads.py`` wrote into ``folder``.
+
+    A record that is broken or cut off becomes ``{"broken": <file name>}``:
+    :func:`reads_record` then keeps no record of read files, and the map of
+    the Python files is still made.
+    """
+    records: list[dict[str, Any]] = []
+    for path in sorted(folder.glob("*.json")):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            record = None
+        if not isinstance(record, dict) or not isinstance(record.get("reads"), dict):
+            record = {"broken": path.name}
+        records.append(record)
+    return records
 
 
 def reads_record(
@@ -331,9 +348,12 @@ def reads_record(
     folder whose list of files a test read; one that ends in ``/**`` is a
     folder a program a test started could read. Tests that the map does
     not hold (``tests/integration/``, ``tests/migrations/``) are left out.
-    Raises ``ValueError`` when a worker of a shard wrote no record: then the
-    reads of its tests are not known.
+    Raises ``ValueError`` when a record is broken or a worker of a shard
+    wrote none: then the reads of its tests are not known.
     """
+    for record in reads:
+        if not isinstance(record.get("reads"), dict):
+            raise ValueError(f"the record {record.get('broken', '')} is broken or cut off")
     have = {(str(record.get("junit", "")), str(record.get("worker", ""))) for record in reads}
     for shard in shards:
         for worker in sorted(shard.workers):
@@ -731,6 +751,8 @@ def _kind(path: str) -> str:
         raise FullSuiteError(f"a migration changed ({path})")
     if path.startswith("backend/") and rel.name in SETUP_FILES:
         raise FullSuiteError(f"the Python setup changed ({path})")
+    if path.startswith(".github/workflows/"):
+        raise FullSuiteError(f"a workflow changed ({path})")
     if path.startswith("backend/tests/") and _is_test_file(rel):
         return "test"
     if rel.suffix != ".py":
@@ -756,11 +778,16 @@ def _read_by(path: str, test_map: TestMap) -> tuple[set[int], set[str]]:
         raise FullSuiteError(f"the test map has no record of {path}")
     if entry is not None and "" in entry:
         raise FullSuiteError(f"{path} is read outside a test")
-    parent = path.rsplit("/", 1)[0] + "/"
+    parts = path.split("/")[:-1]
+    folders = {"/".join(parts[:depth]) + "/" for depth in range(1, len(parts) + 1)}
     readers = list(entry or ())
+    folder_known = False
     for key, more in reads.items():
-        if key == parent or (key.endswith("/**") and path.startswith(key[:-2])):
+        if key in folders or (key.endswith("/**") and key[:-2] in folders):
             readers += more
+            folder_known = True
+    if entry is None and not folder_known:
+        raise FullSuiteError(f"the test map has no record of {path} or a folder above it")
     numbers = {r for r in readers if isinstance(r, int)}
     files = {r for r in readers if isinstance(r, str) and r}
     return numbers, files

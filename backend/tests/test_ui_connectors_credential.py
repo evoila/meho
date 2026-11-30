@@ -27,7 +27,8 @@ import pytest
 import structlog
 from sqlalchemy import select
 
-from meho_backplane.auth.operator import TenantRole
+from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.connectors._shared.vault_creds import load_basic_credentials
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult
@@ -127,6 +128,7 @@ def _seed_target(
     *,
     product: str = "credprod",
     secret_ref: str | None = "",
+    secret_field_map: dict[str, str] | None = None,
 ) -> None:
     ref = f"tenants/{tenant_id}/{name}" if secret_ref == "" else secret_ref
 
@@ -144,6 +146,7 @@ def _seed_target(
                     auth_model="shared_service_account",
                     vpn_required=False,
                     extras={},
+                    secret_field_map=secret_field_map,
                 )
             )
 
@@ -287,6 +290,47 @@ def test_submit_sends_put_with_only_the_chosen_way(monkeypatch: pytest.MonkeyPat
         "path": f"tenants/{_TENANT_A}/web-1",
         "data": {"username": "svc", "password": _SECRET_VALUE},
     }
+
+
+def test_a_mapped_field_is_written_where_the_loader_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "reg-1", secret_field_map={"password": "robot_secret"})
+    calls = _patch_ops(monkeypatch)
+    client, mock, csrf = _client()
+    with mock:
+        response = client.post(
+            "/ui/connectors/reg-1/credential",
+            headers=_csrf_headers(csrf),
+            data={
+                "way": "password",
+                "field__password__username": "svc",
+                "field__password__password": "new-secret",
+            },
+        )
+    assert response.status_code == 200, response.text
+    (put,) = _puts(calls)
+    assert put["params"]["data"] == {"username": "svc", "robot_secret": "new-secret"}
+
+    async def _target() -> TargetORM:
+        async with get_sessionmaker()() as session:
+            row = await session.scalar(select(TargetORM).where(TargetORM.name == "reg-1"))
+            assert row is not None
+            return row
+
+    target = asyncio.run(_target())
+    install_fake_client(monkeypatch, secret=put["params"]["data"])
+    operator = Operator(
+        sub="loader",
+        name=None,
+        email=None,
+        raw_jwt="fake.jwt.value",
+        tenant_id=uuid.UUID(int=0),
+        tenant_role=TenantRole.OPERATOR,
+    )
+    loaded = asyncio.run(load_basic_credentials(target, operator))
+    assert loaded == {"username": "svc", "password": "new-secret"}
 
 
 def test_the_answer_never_holds_the_value(monkeypatch: pytest.MonkeyPatch) -> None:

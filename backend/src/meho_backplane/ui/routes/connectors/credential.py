@@ -35,6 +35,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.connectors._shared.vault_creds import secret_field_map_of
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.targets.resolver import resolve_target
@@ -142,7 +143,11 @@ async def _store_credential(
     if connector_id is None:
         result: dict[str, Any] = {"status": "no_vault_connector"}
     else:
-        params = {"mount": plan.mount, "path": plan.path, "data": form.data}
+        # Each field goes under the name the target's field map points to,
+        # the name the loader reads it from at the next sign-in.
+        field_map = secret_field_map_of(target)
+        data = {field_map.get(name, name): value for name, value in form.data.items()}
+        params = {"mount": plan.mount, "path": plan.path, "data": data}
         result = await _dispatch_write(operator, connector_id, _OP_PUT, "", params)
     _log.info(
         "ui_target_credential_store",

@@ -50,7 +50,7 @@
       A step of the run asked for its own approval.
       {% if run.outcome and run.outcome.waiting_request_href %}
         Open that request to see where it is.
-        <a class="link" href="{{ run.outcome.waiting_request_href }}" data-testid="approval-run-next-request">Open the request of that step</a>
+        <a class="link" href="{{ run.outcome.waiting_request_href }}" hx-get="{{ run.outcome.waiting_request_href }}" hx-target="#meho-approvals-modal-container" hx-swap="innerHTML" data-testid="approval-run-next-request">Open the request of that step</a>
         (<span class="font-mono text-xs">{{ run.outcome.waiting_request_id }}</span>).
       {% else %}
         Find that request in the <a class="link" href="/ui/approvals?tab=all" data-testid="approval-run-all-list">list of all requests</a>.

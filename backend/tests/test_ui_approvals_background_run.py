@@ -304,6 +304,10 @@ def test_a_run_whose_step_waits_for_approval_links_the_new_request() -> None:
     assert _STEP_ASKED in dialog
     assert f'href="/ui/approvals/{step_request}"' in dialog
     assert "did not succeed" not in dialog
+    for body in (card, dialog):
+        assert f'hx-get="/ui/approvals/{step_request}"' in body
+        assert 'hx-target="#meho-approvals-modal-container"' in body
+        assert 'hx-swap="innerHTML"' in body
     for body in (card, row, dialog):
         for words in _UNTRUE_LATER:
             assert words not in body

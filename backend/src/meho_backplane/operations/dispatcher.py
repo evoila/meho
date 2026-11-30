@@ -379,6 +379,7 @@ from meho_backplane.operations._composite_steps import (
     track_composite_steps,
 )
 from meho_backplane.operations._errors import (
+    _TEXT_WITHHELD,
     MESSAGE_SOURCE_KEY,
     is_auth_failed_status,
     is_probe_pool_busy,
@@ -502,6 +503,7 @@ from meho_backplane.operations._validate import (
 from meho_backplane.operations._vendor_text import (
     redact_error_payload,
     redact_error_result,
+    search_error_tree,
     sends_secret,
     withhold_vendor_text,
 )
@@ -585,7 +587,11 @@ from meho_backplane.redaction import (
     apply_connector_boundary_redaction,
     manifest_to_audit_payload,
 )
-from meho_backplane.redaction.call_secrets import call_secrets_scope
+from meho_backplane.redaction.call_secrets import (
+    call_secrets_scope,
+    has_call_secrets,
+    in_both_orders,
+)
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.keycloak_realm_warnings import target_managed_realm, target_warnings
 
@@ -1221,6 +1227,7 @@ async def _execute_and_audit_inner(
     if terminal_error_code is not None:
         return await _reduce_and_audit_composite_error(
             op_id=op_id,
+            connector_id=connector_id,
             descriptor=descriptor,
             operator=operator,
             target=target,
@@ -1589,9 +1596,34 @@ async def _reduce_composite_error_envelope(
     return envelope, handle, None
 
 
+def _composite_envelope_in_both_orders(
+    redaction: RedactionMiddlewareResult, *, connector_id: str, operator: Operator, op_id: str
+) -> RedactionMiddlewareResult:
+    """Check the connector's policy and the search for the call's values in both orders.
+
+    The policy can replace a part of a call's value; then the search does not
+    find the whole value. So on the raw envelope the search runs before the
+    policy and after it, and a string where the two results differ is
+    withheld (:func:`~meho_backplane.redaction.call_secrets.in_both_orders`).
+    A call with no known value keeps *redaction* as it is.
+    """
+    if not has_call_secrets():
+        return redaction
+    tenant = str(operator.tenant_id) if operator.tenant_id is not None else None
+
+    def policy(node: Any) -> Any:
+        return apply_connector_boundary_redaction(
+            node, connector_id=connector_id, tenant=tenant, op=op_id
+        ).redacted
+
+    envelope = in_both_orders(redaction.raw, policy, search_error_tree, withheld=_TEXT_WITHHELD)
+    return redaction.model_copy(update={"redacted": envelope})
+
+
 async def _reduce_and_audit_composite_error(
     *,
     op_id: str,
+    connector_id: str,
     descriptor: EndpointDescriptor,
     operator: Operator,
     target: Any,
@@ -1648,6 +1680,9 @@ async def _reduce_and_audit_composite_error(
     handle: ResultHandle | None = None
     delivery: Literal["complete", "partial", "unavailable"] | None = None
     try:
+        redaction = _composite_envelope_in_both_orders(
+            redaction, connector_id=connector_id, operator=operator, op_id=op_id
+        )
         redaction = await _protect_secret_values(
             redaction, op_id=op_id, secret_view=secret_view, error_cleanup=True
         )

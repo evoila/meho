@@ -488,30 +488,50 @@ call's own secret values, and replaces each match with
 
 **Which values.** A closed list:
 
-- a string or number in the call's params under a secret name
-  (`broadcast.events.is_secret_param_name`), at any depth;
-- a string that a connector reads from the secret store for this call,
-  under a secret name (`connectors/_shared/vault_creds.py`). The value counts
-  as stored and with its outer spaces removed, as sent.
+- each string or number in the call's params anywhere under a secret name
+  (`broadcast.events.is_secret_param_name`): also each item of a list
+  under such a name, the `value` of a name/value pair with a secret name,
+  and an SNMP `community`. True and false are never values;
+- a string or number that a connector reads from the secret store for this
+  call, under a secret name (`connectors/_shared/vault_creds.py`). True and
+  false are never values. The value counts as stored and with its outer
+  spaces removed, as sent.
 
 A value of 1 to 3 characters is not searched.
 
 **Which forms.** A closed list: the plain value, the value JSON-escaped,
-percent-encoded, and the base64 of the whole value. MEHO does not look for a
-part of a value or a value encoded twice.
+percent-encoded, and the base64 of the whole value. MEHO finds the percent
+escapes in upper case and in lower case (`%2F` and `%2f`). A form that mixes
+both cases in one value is not searched. MEHO does not look for a part of a
+value or a value encoded twice.
 
 **Where and when.**
 
 - The dispatcher collects the values once per call, when the call starts
   (`call_secrets_scope` in `_execute_and_audit`). A step of a multi-step
   operation adds its values to the list of its parent.
-- `_sanitize_free_text` in `operations/_errors.py` searches each vendor text
-  first, as the vendor wrote it, before every other rule and before the cut.
-  So the cut or another rule cannot leave a part of the value.
-- The error cleanup in `operations/_vendor_text.py` searches every string
-  value of `extras`, `result` and a multi-step error once more, before the
-  name rules and the default policy. In the `error` summary it searches only
-  the vendor's part, after `Upstream said:` or `Vault said:`.
+- **Both orders must agree** (`call_secrets.in_both_orders`). A rule can
+  replace a part of a value; then the search does not find the whole value.
+  The search can replace a name; then a rule does not find the secret after
+  it. So MEHO runs the other rules on the searched text, and the search on
+  the text after the other rules. It compares each string of the two
+  results, with the name inside every `[REDACTED:...]` mark made equal. When
+  they are equal, the first result is used. When they differ, the text is
+  withheld (`<diagnostic text withheld: redaction unavailable>`).
+- `_sanitize_free_text` in `operations/_errors.py` does this for each vendor
+  text, on the text as the vendor wrote it, before the trim and before the
+  cut.
+- The error cleanup in `operations/_vendor_text.py` does this for every
+  string value of `extras`, `result` and a multi-step error, with the name
+  rules and the default policy. In the `error` summary it searches only the
+  vendor's part, after `Upstream said:` or `Vault said:`. A summary without
+  one of these markers is MEHO's own text; a connector that puts vendor text
+  into the error of the result it returns cleans that text itself.
+- For a multi-step error, the dispatcher also does this with the
+  connector's redaction policy, on the envelope as the steps returned it
+  (`_composite_envelope_in_both_orders`).
+- In the summary of a multi-step error, only the message is searched. The
+  error code in front of it stays as it is, the same as `extras.error_code`.
 - The longer value is found first, and matches that overlap become one
   mark. So a value that is a part of another leaves no part.
 
@@ -519,11 +539,17 @@ part of a value or a value encoded twice.
 
 - All other text stays as it was. Only the matched characters change.
 - Keys never change.
-- MEHO's own fields keep their values, at any depth: `error_code`,
-  `execution_outcome`, `issues`, `message`, `exception_class` and
-  `message_source`. The text of the `error` summary that MEHO wrote stays.
-- A mark that an earlier rule wrote (`[REDACTED:...]`) stays, also when a
-  value is a part of it.
+- MEHO's own fields keep their values at the top level of `extras`,
+  `result` and a multi-step error: `error_code`, `execution_outcome`,
+  `message`, `exception_class` and `message_source`. So does the `severity`
+  of each entry of a multi-step error's `issues`. Every other string is
+  searched, also the `message` of an issue and a `message` the vendor wrote
+  deeper down (the `errors[]` of an HTTP 422). The text of the `error`
+  summary that MEHO wrote stays.
+- A mark that MEHO wrote stays, also when a value is a part of it. These
+  marks are a closed list: `[REDACTED:call_secret]`,
+  `[REDACTED:param_name]` and the marks of the default policy. Text that is
+  only shaped like a mark is searched.
 - A call with no known value does no search and makes no copy.
 
 The tests are in `backend/tests/test_call_secret_values_in_errors.py`. They

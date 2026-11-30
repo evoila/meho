@@ -713,12 +713,16 @@ def _note_secret_fields(secret_data: Mapping[str, object]) -> None:
 
     *secret_data* is the view the connector reads: the field names after the
     target's ``secret_field_map``. Each string or number under a secret name
-    counts as stored and as sent (:func:`strip_credential_value`), so an error
+    (never true or false) counts as stored and as sent (:func:`strip_credential_value`), so an error
     text that repeats either form hides it.
     """
     values: set[str] = set()
     for name, value in secret_data.items():
-        if is_secret_param_name(str(name)) and isinstance(value, str | int | float):
+        if (
+            is_secret_param_name(str(name))
+            and isinstance(value, str | int | float)
+            and not isinstance(value, bool)
+        ):
             values |= {str(value), strip_credential_value(value)}
     note_call_secrets(values)
 

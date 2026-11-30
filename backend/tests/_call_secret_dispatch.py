@@ -14,7 +14,6 @@ import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any, ClassVar
-from uuid import UUID
 
 import httpx
 import pytest
@@ -32,7 +31,7 @@ from meho_backplane.settings import get_settings
 
 PRODUCT = "echodemo"
 VERSION = "1"
-TENANT = UUID("00000000-0000-0000-0000-00000000b787")
+TENANT = uuid.uuid4()
 WRITE_OP = "POST:/api/v1/accounts"
 READ_OP = "GET:/api/v1/accounts"
 

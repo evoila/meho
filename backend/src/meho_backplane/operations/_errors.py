@@ -97,7 +97,7 @@ from meho_backplane.operations.uncertain_outcome import (
     UNCERTAIN_OUTCOME,
     request_may_have_reached_vendor,
 )
-from meho_backplane.redaction.call_secrets import scrub_call_secrets
+from meho_backplane.redaction.call_secrets import in_both_orders, scrub_call_secrets
 from meho_backplane.redaction.engine import redact
 from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.redaction.secret_fields import scrub_secret_fields_in_text
@@ -238,16 +238,17 @@ def _sanitize_free_text(text: str, *, cap: int = _EXC_MESSAGE_CAP) -> str:
     the Tier-1 patterns need the name right before the ``:`` and do not see
     it behind a quote.
 
-    First of all, each known secret value of the running call is replaced
-    (:func:`~meho_backplane.redaction.call_secrets.scrub_call_secrets`), on
-    the text as the vendor wrote it, so no other rule or the cut can leave a
-    part of the value.
+    Each known secret value of the running call is replaced
+    (:func:`~meho_backplane.redaction.call_secrets.scrub_call_secrets`) on the
+    text as the vendor wrote it, before the cut. The search and the rules
+    above must agree on what they hide
+    (:func:`~meho_backplane.redaction.call_secrets.in_both_orders`); when
+    they do not, the text is withheld.
     """
     try:
-        redacted = redact(
-            hide_store_address(scrub_secret_fields_in_text(scrub_call_secrets(text))),
-            get_default_policy(),
-        ).redacted
+        redacted = in_both_orders(
+            text, _rules_of_free_text, scrub_call_secrets, withheld=_TEXT_WITHHELD
+        )
     except Exception:  # fail-closed: never leak, never raise on the error path
         return _TEXT_WITHHELD
     if not isinstance(redacted, str):  # pragma: no cover -- str in, str out
@@ -255,6 +256,13 @@ def _sanitize_free_text(text: str, *, cap: int = _EXC_MESSAGE_CAP) -> str:
     if len(redacted) > cap:
         return redacted[:cap] + "...<truncated>"
     return redacted
+
+
+def _rules_of_free_text(text: str) -> Any:
+    """Every redaction rule of :func:`_sanitize_free_text` except the search by value."""
+    return redact(
+        hide_store_address(scrub_secret_fields_in_text(text)), get_default_policy()
+    ).redacted
 
 
 def connector_failure_text(exc: BaseException, *, op_id: str, cap: int = _EXC_MESSAGE_CAP) -> str:
@@ -1707,9 +1715,11 @@ def result_composite_terminal_error(
     ``result`` so the caller keeps the ``issues`` / upstream-error detail.
 
     *error_summary* is the ``"<sentinel>: <message>"`` line drawn from the first
-    error-severity issue; it is Tier-1-redacted + length-capped here as a second
-    line of defence even though the dispatcher's connector-boundary middleware
-    already redacted the envelope's string leaves.
+    error-severity issue; its message part is Tier-1-redacted + length-capped
+    here as a second line of defence even though the dispatcher's
+    connector-boundary middleware already redacted the envelope's string
+    leaves. The ``<sentinel>:`` prefix is MEHO's own error code and stays as
+    it is, the same as ``extras.error_code``.
 
     *envelope* is the envelope **after** the dispatcher ran it through the
     result reducer (#4223): an oversized refusal (an ``ambiguous_parent``
@@ -1723,12 +1733,22 @@ def result_composite_terminal_error(
         status="error",
         op_id=op_id,
         result=envelope,
-        error=_sanitize_free_text(error_summary),
+        error=_composite_summary_text(error_code, error_summary),
         duration_ms=duration_ms,
         handle=handle,
         delivery=delivery,
         extras={"error_code": error_code},
     )
+
+
+def _composite_summary_text(error_code: str, error_summary: str) -> str:
+    """Clean the message part of *error_summary*; keep the ``<error_code>:`` prefix."""
+    prefix = f"{error_code}: "
+    if error_summary == error_code:
+        return error_code
+    if error_summary.startswith(prefix):
+        return prefix + _sanitize_free_text(error_summary[len(prefix) :])
+    return _sanitize_free_text(error_summary)
 
 
 def result_connector_error(
@@ -2423,12 +2443,13 @@ def _http_upstream_message(response: httpx.Response) -> str | None:
         if isinstance(message, str) and message.strip():
             return _sanitize_free_text(message, cap=_UPSTREAM_MESSAGE_CAP)
     try:
-        text = (response.text or "").strip()
+        raw = response.text or ""
     except httpx.StreamError:
         return None
-    if not text:
+    if not raw.strip():
         return None
-    return _sanitize_free_text(text, cap=_UPSTREAM_MESSAGE_CAP)
+    # The search for the call's values sees the text before the trim.
+    return _sanitize_free_text(raw, cap=_UPSTREAM_MESSAGE_CAP).strip()
 
 
 def _vi_json_fault(response: httpx.Response) -> tuple[str, str | None] | None:

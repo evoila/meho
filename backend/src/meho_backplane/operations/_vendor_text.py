@@ -36,28 +36,40 @@ Tier-1 default policy runs. :func:`redact_error_payload` is that cleanup for
 one value; the dispatcher runs it over a multi-step operation's error
 envelope before the reducer stores the envelope behind a result handle.
 
-Before those rules, each known secret value of the call
+Each known secret value of the call
 (:mod:`meho_backplane.redaction.call_secrets`) is replaced in every string
-value. Keys stay, and so do MEHO's own fields (:data:`MEHO_OWN_FIELDS`). In
-the ``error`` summary only the vendor's part, after the first marker, is
-searched: MEHO wrote the part in front of it.
+value as well. The search and the rules must agree on what they hide
+(:func:`~meho_backplane.redaction.call_secrets.in_both_orders`); a string
+where they do not is withheld. Keys stay, and so do MEHO's own top-level
+fields (:data:`MEHO_OWN_FIELDS`). In the ``error`` summary only the vendor's
+part, after the first marker, is searched: MEHO wrote the part in front of
+it. A summary without a marker is MEHO's own text; a connector that puts
+vendor text into the error of the result it returns cleans that text
+itself.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from types import MappingProxyType
 from typing import Any, Final
 
 from meho_backplane.broadcast.events import classify_op
 from meho_backplane.connectors import OperationResult
 from meho_backplane.op_classes import SECRET_REQUEST_OP_CLASSES
 from meho_backplane.operations._errors import (
+    _TEXT_WITHHELD,
     MESSAGE_SOURCE_KEY,
     MESSAGE_SOURCE_MEHO,
     UPSTREAM_SAID,
     VAULT_SAID,
 )
-from meho_backplane.redaction.call_secrets import scrub_call_secrets, scrub_call_secrets_tree
+from meho_backplane.redaction.call_secrets import (
+    has_call_secrets,
+    in_both_orders,
+    scrub_call_secrets,
+    scrub_call_secrets_tree,
+)
 from meho_backplane.redaction.engine import redact
 from meho_backplane.redaction.flight_recorder.families import secret_tag_tokens
 from meho_backplane.redaction.policy import RedactionPolicy
@@ -70,6 +82,7 @@ __all__ = [
     "VENDOR_TEXT_WITHHELD",
     "redact_error_payload",
     "redact_error_result",
+    "search_error_tree",
     "sends_secret",
     "withhold_vendor_text",
 ]
@@ -88,9 +101,19 @@ _VENDOR_TEXT_KEYS: Final = ("upstream_message", "exception_message", "raw_messag
 _SUMMARY_MARKERS: Final = (UPSTREAM_SAID, VAULT_SAID)
 
 #: Fields MEHO writes itself. The search for the call's secret values leaves
-#: their values as they are, at any depth, also in a multi-step error.
-MEHO_OWN_FIELDS: Final = frozenset(
-    {"error_code", "execution_outcome", "issues", "message", "exception_class", "message_source"}
+#: their values as they are at the top level of ``extras``, ``result`` and a
+#: multi-step error, and the ``severity`` of each entry of a multi-step
+#: error's ``issues``. Every other string is searched, also the ``message``
+#: of an issue and a ``message`` the vendor wrote deeper down.
+MEHO_OWN_FIELDS: Final[Mapping[str, Any]] = MappingProxyType(
+    {
+        "error_code": None,
+        "execution_outcome": None,
+        "message": None,
+        "exception_class": None,
+        "message_source": None,
+        "issues": MappingProxyType({"severity": None}),
+    }
 )
 
 
@@ -114,8 +137,8 @@ def _first_marker(error: str) -> tuple[int, str] | None:
 
 def _summary_without_call_secrets(error: str | None) -> str | None:
     """Replace the call's secret values in the vendor's part of the summary only."""
-    if error is None:
-        return None
+    if error is None or not has_call_secrets():
+        return error
     first = _first_marker(error)
     if first is None:
         return error
@@ -179,8 +202,9 @@ def _redact_by_rules(node: Any, policy: RedactionPolicy | None) -> Any:
 def redact_error_payload(node: Any, policy: RedactionPolicy | None = None) -> Any:
     """Return *node* with secrets removed: the call's values, the secret-field walk, then Tier-1.
 
-    The call's secret values are replaced first, in every string value except
-    under :data:`MEHO_OWN_FIELDS`.
+    The call's secret values are replaced in every string value except under
+    :data:`MEHO_OWN_FIELDS`, and the search and the rules must agree on each
+    string (:func:`~meho_backplane.redaction.call_secrets.in_both_orders`).
 
     *node* is a dict, a list, a string or ``None`` (an error result's
     ``error``, ``extras`` or ``result``, or a multi-step operation's error
@@ -190,7 +214,17 @@ def redact_error_payload(node: Any, policy: RedactionPolicy | None = None) -> An
     it off. Raises when the redaction itself fails; the caller then withholds
     the value.
     """
-    return _redact_by_rules(scrub_call_secrets_tree(node, keep=MEHO_OWN_FIELDS), policy)
+    return in_both_orders(
+        node,
+        lambda tree: _redact_by_rules(tree, policy),
+        search_error_tree,
+        withheld=_TEXT_WITHHELD,
+    )
+
+
+def search_error_tree(node: Any) -> Any:
+    """Replace the call's secret values in *node*, outside :data:`MEHO_OWN_FIELDS`."""
+    return scrub_call_secrets_tree(node, keep=MEHO_OWN_FIELDS)
 
 
 def redact_error_result(result: OperationResult) -> OperationResult:
@@ -205,7 +239,12 @@ def redact_error_result(result: OperationResult) -> OperationResult:
     """
     try:
         policy = get_default_policy()
-        error = _redact_by_rules(_summary_without_call_secrets(result.error), policy)
+        error = in_both_orders(
+            result.error,
+            lambda summary: _redact_by_rules(summary, policy),
+            _summary_without_call_secrets,
+            withheld=_TEXT_WITHHELD,
+        )
         extras = redact_error_payload(dict(result.extras), policy)
         payload = redact_error_payload(result.result, policy)
     except Exception:  # fail-closed: never send an error result that may hold a secret

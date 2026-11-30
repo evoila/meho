@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import time
 import urllib.parse
 from collections.abc import Callable
@@ -21,12 +22,13 @@ import pytest
 
 from meho_backplane.connectors._shared import vault_creds
 from meho_backplane.connectors.registry import clear_registry
-from meho_backplane.operations import reset_dispatcher_caches
+from meho_backplane.operations import _vendor_text, reset_dispatcher_caches
 from meho_backplane.redaction import call_secrets
 from meho_backplane.redaction.call_secrets import (
     CALL_SECRET_MARKER,
     CallSecrets,
     call_secrets_scope,
+    collect_param_secret_values,
     scrub_call_secrets,
     scrub_call_secrets_tree,
 )
@@ -51,6 +53,9 @@ def _forms(value: str) -> dict[str, str]:
     return {
         "json": json.dumps(value)[1:-1],
         "percent": urllib.parse.quote(value, safe=""),
+        "percent-lower": re.sub(
+            r"%[0-9A-F]{2}", lambda hit: hit.group().lower(), urllib.parse.quote(value, safe="")
+        ),
         "base64": base64.b64encode(value.encode()).decode(),
     }
 
@@ -113,6 +118,22 @@ _ANSWERS: list[tuple[str, Callable[[], Any]]] = [
 ]
 
 
+async def test_a1_a_422_validation_message_shows_the_value_nowhere(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body = {
+        "message": "Validation Failed",
+        "errors": [{"field": "password", "code": "invalid", "message": f"{_SECRET} is too common"}],
+    }
+    result, row, text = await _run(
+        monkeypatch, fail=_fails_with(422, body), params={"password": _SECRET}
+    )
+    marked = f"{CALL_SECRET_MARKER} is too common"
+    assert result.extras["validation_errors"][0]["message"] == marked
+    assert row.payload["error"]["validation_errors"][0]["message"] == marked
+    assert _SECRET not in text
+
+
 @pytest.mark.parametrize(
     ("op_id", "params", "schema"), [p[1:] for p in _PLACES], ids=[p[0] for p in _PLACES]
 )
@@ -130,6 +151,32 @@ async def test_a1_ingested_error_shows_the_value_nowhere(
     assert _SECRET not in text
     assert CALL_SECRET_MARKER in text
     assert result.extras["error_code"] in {"connector_http_403", "connector_error"}
+
+
+_UNDER_A_SECRET_NAME: dict[str, dict[str, Any]] = {
+    "list": {"passwords": [_SECRET]},
+    "licence-key-list": {"license_keys": [_SECRET]},
+    "credential-entries": {"credentials": [{"type": "password", "value": _SECRET}]},
+    "name-value-pair": {"settings": [{"name": "PASSWORD", "value": _SECRET}]},
+    "snmp-community": {"snmp": {"version": "v2c", "community": _SECRET}},
+}
+
+
+@pytest.mark.parametrize(
+    "params", list(_UNDER_A_SECRET_NAME.values()), ids=list(_UNDER_A_SECRET_NAME)
+)
+async def test_a1_every_value_under_a_secret_name_is_hidden(
+    monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]
+) -> None:
+    assert _SECRET in collect_param_secret_values(params)
+    _result, _row, text = await _run(
+        monkeypatch, fail=_fails_with(403, f"Forbidden: {_SECRET} is wrong"), params=params
+    )
+    assert _SECRET not in text
+
+
+def test_a1_true_and_false_are_never_values() -> None:
+    assert collect_param_secret_values({"password": True, "secrets": [False, True]}) == set()
 
 
 # ---------------------------------------------------------------------------
@@ -170,7 +217,7 @@ async def test_a2_typed_error_shows_the_value_nowhere(
 _ODD = 'quo"te\\back/slash ' + "Zx9"
 
 
-@pytest.mark.parametrize("form", ["json", "percent", "base64"])
+@pytest.mark.parametrize("form", ["json", "percent", "percent-lower", "base64"])
 async def test_a3_each_form_of_the_value_is_hidden(
     monkeypatch: pytest.MonkeyPatch, form: str
 ) -> None:
@@ -208,6 +255,27 @@ async def test_a4_odd_values_are_hidden(monkeypatch: pytest.MonkeyPatch, value: 
     )
     assert f"<{CALL_SECRET_MARKER}>" in text
     assert f"<{_forms(value)['json']}>" not in text
+
+
+async def test_a4_text_shaped_like_a_mark_is_searched(monkeypatch: pytest.MonkeyPatch) -> None:
+    _result, _row, text = await _run(
+        monkeypatch,
+        fail=_fails_with(403, {"message": f"rejected [REDACTED:{_SECRET}]"}),
+        params={"password": _SECRET},
+    )
+    assert _SECRET not in text
+
+
+async def test_a4_a_value_that_ends_in_a_space_is_found_before_the_trim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    value = "Zq8-made-up-pw "
+    result, row, text = await _run(
+        monkeypatch, fail=_fails_with(403, f"denied: {value}"), params={"password": value}
+    )
+    assert result.extras["upstream_message"] == f"denied: {CALL_SECRET_MARKER}"
+    assert row.payload["error"]["upstream_message"] == f"denied: {CALL_SECRET_MARKER}"
+    assert value.strip() not in text
 
 
 async def test_a4_a_value_of_three_characters_is_not_searched(
@@ -280,6 +348,7 @@ async def test_a7_a_call_without_a_secret_does_no_search(
 ) -> None:
     calls: list[str] = []
     real_forms, real_scrub = call_secrets._forms_of, CallSecrets.scrub
+    real_marker = _vendor_text._first_marker
 
     def counted_forms(value: str) -> set[str]:
         calls.append("forms")
@@ -289,8 +358,13 @@ async def test_a7_a_call_without_a_secret_does_no_search(
         calls.append("scrub")
         return real_scrub(self, text)
 
+    def counted_marker(error: str) -> tuple[int, str] | None:
+        calls.append("marker")
+        return real_marker(error)
+
     monkeypatch.setattr(call_secrets, "_forms_of", counted_forms)
     monkeypatch.setattr(CallSecrets, "scrub", counted_scrub)
+    monkeypatch.setattr(_vendor_text, "_first_marker", counted_marker)
     await _run(
         monkeypatch,
         fail=_fails_with(403, _three_fields("some-public-text")),
@@ -342,7 +416,6 @@ async def test_a9_a_value_with_a_token_query_leaves_no_part(
     )
     assert "Kv7" not in text
     assert "Wq3-made-Up" not in text
-    assert CALL_SECRET_MARKER in text
 
 
 # ---------------------------------------------------------------------------
@@ -397,6 +470,24 @@ async def test_a11_two_passwords_one_a_field_name_are_both_hidden(
     assert '"detail' not in text.replace('\\"', '"').replace('"', '"')
 
 
+_OTHER = "other-made-up-" + "cred-42"
+
+
+@pytest.mark.parametrize(
+    ("params", "fail"),
+    [
+        ({"password": "password"}, _fails_with(400, {"password": _OTHER})),
+        ({"password": "token"}, _fails_with(403, f"bad token={_OTHER}")),
+    ],
+    ids=["json-field-name", "text-label"],
+)
+async def test_a11_a_value_that_is_a_name_leaves_the_other_credential_hidden(
+    monkeypatch: pytest.MonkeyPatch, params: dict[str, Any], fail: Callable[[], Any]
+) -> None:
+    _result, _row, text = await _run(monkeypatch, fail=fail, params=params)
+    assert _OTHER not in text
+
+
 # ---------------------------------------------------------------------------
 # A12: a value read from the secret store for the call
 # ---------------------------------------------------------------------------
@@ -432,6 +523,12 @@ async def test_a12_a_value_read_from_the_store_is_hidden(
     assert _SECRET not in _everything(result, row)
 
 
+def test_a12_true_and_false_from_the_store_are_not_values() -> None:
+    with call_secrets_scope({}):
+        vault_creds._note_secret_fields({"bind_secret_id": True, "secret_id": "made-up-value-123"})
+        assert scrub_call_secrets("True made-up-value-123") == f"True {CALL_SECRET_MARKER}"
+
+
 # ---------------------------------------------------------------------------
 # A13: a multi-step operation's error keeps its field names and MEHO's fields
 # ---------------------------------------------------------------------------
@@ -441,7 +538,7 @@ async def _failing_steps(operator: Any, target: Any, params: dict[str, Any]) -> 
     del operator, target
     value = params["password"]
     return {
-        "status": "made_up_failed",
+        "status": "create_error",
         value: "a key named like the value",
         "vendor": {"detail": f"refused {value}", "error_code": value},
         "issues": [
@@ -464,10 +561,57 @@ async def test_a13_a_multi_step_error_keeps_names_and_meho_fields(
         handler_ref=f"{__name__}._failing_steps",
     )
     assert result.status == "error"
-    assert result.extras["error_code"] == "made_up_failed"
-    assert result.error == "made_up_failed: the step broke"
-    assert row.payload["error"]["error_code"] == "made_up_failed"
+    assert result.extras["error_code"] == "create_error"
+    assert result.error == "create_error: the step broke"
+    assert row.payload["error"]["error_code"] == "create_error"
     envelope = result.result
     assert set(envelope) == {"status", value, "vendor", "issues"}
-    assert envelope["vendor"] == {"detail": f"refused {CALL_SECRET_MARKER}", "error_code": value}
+    assert envelope["vendor"] == {
+        "detail": f"refused {CALL_SECRET_MARKER}",
+        "error_code": CALL_SECRET_MARKER,
+    }
     assert envelope["issues"][1] == {"severity": "error", "message": "the step broke"}
+
+
+async def _steps_echo_the_value(operator: Any, target: Any, params: dict[str, Any]) -> Any:
+    del operator, target
+    value = params["password"]
+    return {
+        "status": "create_error",
+        "detail": f"denied https://appliance.example.test/x?a={value} now",
+        "issues": [{"severity": "error", "message": f"the vendor said: {value} is wrong"}],
+    }
+
+
+async def _run_steps(monkeypatch: pytest.MonkeyPatch, value: str) -> tuple[Any, Any, str]:
+    result, row = await run_dispatch(
+        monkeypatch,
+        op_id=_STEPS_OP,
+        behave=lambda: None,
+        params={"password": value},
+        source_kind="composite",
+        handler_ref=f"{__name__}._steps_echo_the_value",
+    )
+    assert result.status == "error"
+    assert result.extras["error_code"] == "create_error"
+    return result, row, _everything(result, row)
+
+
+async def test_a13_vendor_text_in_an_issue_message_is_searched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, _row, text = await _run_steps(monkeypatch, _SECRET)
+    assert result.result["issues"][0] == {
+        "severity": "error",
+        "message": f"the vendor said: {CALL_SECRET_MARKER} is wrong",
+    }
+    assert result.error == f"create_error: the vendor said: {CALL_SECRET_MARKER} is wrong"
+    assert _SECRET not in text
+
+
+async def test_a9_a_multi_step_error_with_a_token_query_leaves_no_part(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _result, _row, text = await _run_steps(monkeypatch, "Kv7?token=" + "Wq3-made-Up")
+    assert "Kv7" not in text
+    assert "Wq3-made-Up" not in text

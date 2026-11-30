@@ -30,6 +30,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from tests._time_limits import wallclock_limit
 from tests.conftest import _close_test_engines
 
 _AIOSQLITE = logging.getLogger("aiosqlite")
@@ -114,7 +115,7 @@ def test_worker_thread_lives_and_engine_closes_when_the_test_ends(
     assert workers and all(worker.is_alive() for worker in workers)
     started = time.monotonic()
     _close_test_engines([engine], limit_s=5)
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < wallclock_limit(5)
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
@@ -131,7 +132,7 @@ def test_stopped_worker_thread_gives_a_warning_not_a_hang(tmp_path: Path) -> Non
     started = time.monotonic()
     with pytest.warns(UserWarning, match=r"did not finish in 0\.5 s: engine\.dispose\(\)"):
         _close_test_engines([engine], limit_s=0.5)
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < wallclock_limit(5)
 
 
 class _BrokenEngine:

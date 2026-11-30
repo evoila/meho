@@ -414,6 +414,15 @@ SHAPES = (
         others=_PAGE_AND_SESSION,
         pattern="bind_key_secret",
     ),
+    # A password as one plain word after a short option of a known tool. The
+    # command preview has its own rule for options and leaves this one out;
+    # a knowledge page and a session file show example commands.
+    Shape(
+        "password on a command line",
+        lambda: "ldapsearch -x -w " + _word(12, string.ascii_letters),
+        **_HIDDEN_ONLY,
+        pattern="command_line_secret",
+    ),
     # No clear prefix: shown unless a label stands in front of it.
     Shape("three random parts", lambda: f"{_word(20)}.{_word(30)}.{_word(30)}", **_SHOWN),
     Shape("checksum (64 hex)", lambda: _RNG.randbytes(32).hex(), **_SHOWN),

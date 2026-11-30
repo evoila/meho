@@ -1687,6 +1687,25 @@ def _high_risk_fields(row: Any) -> dict[str, Any]:
     return {"high_risk": high_risk, "high_risk_source": source}
 
 
+def _list_targets_schema_for_settings(definition: ToolDefinition) -> ToolDefinition:
+    """Return ``list_targets`` without the mark fields while ``AGENT_TARGET_HIGH_RISK`` is off."""
+    if agent_sees_mark() or definition.outputSchema is None:
+        return definition
+    schema = definition.outputSchema
+    targets = schema["properties"]["targets"]
+    row = targets["items"]
+    row_properties = {
+        key: value
+        for key, value in row["properties"].items()
+        if key not in ("high_risk", "high_risk_source")
+    }
+    properties = {
+        **schema["properties"],
+        "targets": {**targets, "items": {**row, "properties": row_properties}},
+    }
+    return definition.model_copy(update={"outputSchema": {**schema, "properties": properties}})
+
+
 async def _read_target_page(
     stmt: Any, cursor: str | None, limit: int, *, whole_rows: bool
 ) -> tuple[list[Any], str | None, bool]:
@@ -1789,7 +1808,7 @@ register_mcp_tool(
         name=_LIST_TARGETS_NAME,
         annotations=READ_ONLY,
         surface=ToolSurface.WORKING,
-        for_settings=with_short_text(LIST_TARGETS_SHORT),
+        for_settings=with_short_text(LIST_TARGETS_SHORT, then=_list_targets_schema_for_settings),
         description=_LIST_TARGETS_DESCRIPTION,
         inputSchema=_LIST_TARGETS_INPUT_SCHEMA,
         outputSchema={

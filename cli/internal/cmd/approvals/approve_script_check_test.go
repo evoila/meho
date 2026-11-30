@@ -292,3 +292,49 @@ func TestOneIDApproveFailsWhenTheRequestIsNotJSON(t *testing.T) {
 		t.Fatalf("decides = %d; want no decision when the request could not be shown", decides)
 	}
 }
+
+func TestOneIDApproveFailsWhenTheAnswerIsNotTheRequest(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty object":  `{}`,
+		"another id":    `{"id":"33333333-3333-3333-3333-333333333333","status":"pending"}`,
+		"unknown state": `{"id":"` + stubID + `","status":"waiting"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			decides := 0
+			srv := mockBackplane(t, map[string]mockHandler{
+				"GET /api/v1/approvals/" + stubID: func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(body))
+				},
+				"POST /api/v1/approvals/" + stubID + "/decide": func(w http.ResponseWriter, _ *http.Request) {
+					decides++
+					writeJSON(t, w, http.StatusOK, api.DecideResponseBody{ApprovalRequestId: mustUUID(t, stubID), Decision: "approved"})
+				},
+			})
+			t.Cleanup(srv.Close)
+			stubSignIn(t)
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			store, _ := auth.NewTokenStore()
+			service, user := auth.KeyForBackplane(srv.URL)
+			if err := store.Save(service, user, auth.StoredToken{AccessToken: "test-bearer", BackplaneURL: srv.URL}); err != nil {
+				t.Fatalf("store.Save: %v", err)
+			}
+			cmd := &cobra.Command{Use: "approve"}
+			errOut := &bytes.Buffer{}
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(errOut)
+			cmd.SetIn(strings.NewReader("yes\n"))
+			cmd.SetContext(context.Background())
+			if err := runDecision(cmd, stubID, "approve", "", decisionOpts{BackplaneOverride: srv.URL}); err == nil {
+				t.Fatal("want an error when the answer is not the request")
+			}
+			if !strings.Contains(errOut.String(), "MEHO did not answer with the request, so it was not shown and nothing was approved.") {
+				t.Errorf("stderr:\n%s", errOut.String())
+			}
+			if decides != 0 {
+				t.Fatalf("decides = %d; want no decision", decides)
+			}
+		})
+	}
+}

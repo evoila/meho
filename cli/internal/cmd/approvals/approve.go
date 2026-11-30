@@ -226,7 +226,7 @@ func runDecision(
 		if ferr != nil {
 			return routeRequestError(cmd, backplaneURL, ferr, jsonOut)
 		}
-		if before == nil {
+		if before == nil || before.Id != requestID || !knownStatus(before.Status) {
 			return output.RenderError(cmd.ErrOrStderr(),
 				output.Unexpected("MEHO did not answer with the request, so it was not shown and nothing was approved."),
 				jsonOut,
@@ -472,4 +472,15 @@ func noBrowserError(signInURL string) *output.StructuredError {
 			"Approve in the web interface: that is the normal place to approve. " +
 			"Or run this command on a computer where a browser can open. " +
 			"Sign-in link: " + signInURL)
+}
+
+// knownStatus reports whether s is one of the statuses MEHO gives a request.
+func knownStatus(s api.ApprovalRequestStatus) bool {
+	switch s {
+	case api.ApprovalRequestStatusPending, api.ApprovalRequestStatusApproved,
+		api.ApprovalRequestStatusRejected, api.ApprovalRequestStatusExpired,
+		api.ApprovalRequestStatusWithdrawn:
+		return true
+	}
+	return false
 }

@@ -5159,7 +5159,9 @@ of the copy it reviewed: `printf '%s\n' "$REVIEWED_SHA256" | meho approvals
 approve <id>`. The browser sign-in still asks the person. A request
 without a script, and `reject`, ask nothing. If the read of the request
 fails, or MEHO answers with something that is not a request (for example
-an HTML page), the command stops with an error and sends no decision.
+an HTML page), the command stops with an error and sends no decision. The
+same holds when the answer does not carry the asked id or a known status
+(for example `{}`).
 
 The same rule holds on the two other approve paths (`askScript` in
 `approve_script_check.go`). With several ids, and at each step of

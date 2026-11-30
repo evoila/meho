@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import OrderedDict
 from typing import Any, Final
 
 import pytest
@@ -476,3 +477,74 @@ def test_report_only_names_the_enforce_rows_for_a_password_inside_a_key() -> Non
 def test_report_only_mode_names_the_same_rows_for_one_text() -> None:
     text = "\n".join([_key_line("BEGIN"), "password=madeupvalue", _key_line("END")])
     _assert_report_only_names_the_enforce_rows(text, get_default_policy())
+
+
+def _middle_rule_policy(mode: str = "enforce") -> RedactionPolicy:
+    def rule(name: str, pattern: str) -> dict[str, str]:
+        return {"name": name, "pattern": pattern, "action": "redact", "reason": "made-up"}
+
+    return RedactionPolicy.model_validate(
+        {
+            "id": "tenant-middle",
+            "version": 1,
+            "mode": mode,
+            "rules": [
+                rule("key-tail", "pem_private_key_tail"),
+                rule("pw-middle", "api_key"),
+                rule("key-block", "pem_private_key"),
+            ],
+        }
+    )
+
+
+def test_a_rule_between_the_two_key_rules_keeps_its_row_in_the_manifest() -> None:
+    payload = _password_inside_a_key()
+    result = redact(payload, _middle_rule_policy())
+    assert [row["message"] for row in result.redacted] == [_BLOCK, _BLOCK, _BLOCK]  # type: ignore[index]
+    assert [(entry.rule, entry.path) for entry in result.manifest] == [
+        ("pw-middle", "1.message"),
+        ("key-block", "0.message"),
+        ("key-block", "1.message"),
+        ("key-block", "2.message"),
+    ]
+    _assert_report_only_names_the_enforce_rows(payload, _middle_rule_policy())
+
+
+def _containers(node: object) -> list[object]:
+    if isinstance(node, dict):
+        return [node, *(c for value in node.values() for c in _containers(value))]
+    if isinstance(node, (list, tuple)):
+        return [node, *(c for item in node for c in _containers(item))]
+    return []
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (
+            [{"tags": ("a", "b")}, {"tags": ("c",)}],
+            [{"tags": ["a", "b"]}, {"tags": ["c"]}],
+        ),
+        (
+            [
+                {"tags": ("a", "b"), "meta": {"k": "v", "inner": ["x"]}},
+                {"tags": ("c",), "meta": OrderedDict(k="w")},
+            ],
+            [
+                {"tags": ["a", "b"], "meta": {"k": "v", "inner": ["x"]}},
+                {"tags": ["c"], "meta": {"k": "w"}},
+            ],
+        ),
+        ([{"values": ("a", "b")}, {}], [{"values": ["a", "b"]}, {}]),
+    ],
+    ids=["tuples", "nested-containers", "tuple-and-empty-entry"],
+)
+def test_report_only_mode_gives_plain_copies_for_a_list_of_entries(
+    payload: list[dict[str, Any]], expected: list[dict[str, Any]]
+) -> None:
+    shadow = get_default_policy().model_copy(update={"mode": "shadow"})
+    redacted = redact(payload, shadow).redacted
+    assert redacted == expected
+    assert all(type(c) in (dict, list) for c in _containers(redacted))
+    input_ids = {id(c) for c in _containers(payload)}
+    assert not input_ids & {id(c) for c in _containers(redacted)}

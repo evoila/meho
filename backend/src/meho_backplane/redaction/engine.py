@@ -260,7 +260,7 @@ def _walk_and_apply(
             for rule, manifest in zip(rules, manifests, strict=True):
                 rows = _apply_to_rows(rows, rule, manifest, path=path)
             return rows
-        if len(node) > 1 and all(isinstance(item, Mapping) for item in node):
+        if rules and len(node) > 1 and all(isinstance(item, Mapping) for item in node):
             return _apply_to_objects(node, rules, manifests, path=path)
         return [
             _walk_and_apply(

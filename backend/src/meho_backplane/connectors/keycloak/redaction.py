@@ -45,8 +45,9 @@ from __future__ import annotations
 from typing import Any
 
 from meho_backplane.broadcast.events import (
-    flag_name_is_secret,
+    has_snmp_word,
     is_secret_param_name,
+    is_snmp_community_key,
     number_name_is_secret,
 )
 
@@ -182,38 +183,42 @@ def redact_trace_fields(value: Any) -> Any:
     return _redact(value, _SECRET_FIELDS | _TRACE_ONLY_FIELDS, shared=True)
 
 
-def _redact(value: Any, fields: frozenset[str], *, shared: bool) -> Any:
+def _redact(value: Any, fields: frozenset[str], *, shared: bool, in_snmp: bool = False) -> Any:
     if isinstance(value, dict):
         return {
             key: (
                 REDACTED
                 if isinstance(key, str)
-                and (key.lower() in fields or (shared and _is_shared_secret(key, item)))
-                else _redact(item, fields, shared=shared)
+                and (
+                    key.lower() in fields
+                    or (shared and _is_shared_secret(value, key, item, in_snmp=in_snmp))
+                )
+                else _redact(item, fields, shared=shared, in_snmp=in_snmp or has_snmp_word(key))
             )
             for key, item in value.items()
         }
     if isinstance(value, list):
-        return [_redact(item, fields, shared=shared) for item in value]
+        return [_redact(item, fields, shared=shared, in_snmp=in_snmp) for item in value]
     return value
 
 
-def _is_shared_secret(key: str, item: Any) -> bool:
-    """True when the shared name rule hides *item* under *key*.
+def _is_shared_secret(node: dict[Any, Any], key: str, item: Any, *, in_snmp: bool) -> bool:
+    """True when the shared name rule hides *item* under *key* in *node*.
 
     The rule every other place uses
-    (:func:`~meho_backplane.broadcast.events.is_secret_param_name`), with
-    its value rule: a string, an object or a list is hidden. A number is
-    hidden when the last word of the name names the secret
-    (:func:`~meho_backplane.broadcast.events.number_name_is_secret`), and
-    ``true`` or ``false`` when the single last word does
-    (:func:`~meho_backplane.broadcast.events.flag_name_is_secret`). A flag
-    or a number of a setting (``resetPasswordAllowed``) stays.
+    (:func:`~meho_backplane.broadcast.events.is_secret_param_name`), and a
+    bare ``community`` in an SNMP place
+    (:func:`~meho_backplane.broadcast.events.is_snmp_community_key`: next
+    to an SNMP field, or under a key with an SNMP word, *in_snmp*). A
+    string, an object or a list there is hidden. A number is hidden when
+    the name names the secret
+    (:func:`~meho_backplane.broadcast.events.number_name_is_secret`).
+    ``true`` and ``false`` stay readable, as does a number of a setting.
     """
-    if not is_secret_param_name(key):
+    if isinstance(item, bool) or not (
+        is_secret_param_name(key) or is_snmp_community_key(node, key, in_snmp=in_snmp)
+    ):
         return False
-    if isinstance(item, bool):
-        return flag_name_is_secret(key)
     if isinstance(item, (int, float)):
         return number_name_is_secret(key)
     return isinstance(item, (str, dict, list))

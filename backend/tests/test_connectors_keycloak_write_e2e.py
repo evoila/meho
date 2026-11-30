@@ -40,7 +40,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.broadcast.events import classify_op, redact_payload
 from meho_backplane.connectors.keycloak import KeycloakConnector
 from meho_backplane.connectors.keycloak.ops_write import WRITE_OPS
-from meho_backplane.connectors.keycloak.redaction import REDACTED
+from meho_backplane.connectors.keycloak.redaction import REDACTED, redact_trace_fields
 from meho_backplane.connectors.keycloak.session import (
     KeycloakAdminCredentials,
     KeycloakClientCredentials,
@@ -607,3 +607,96 @@ async def test_realm_create_card_hides_a_number_under_a_secret_name(
     assert REDACTED in repr(row.proposed_effect["preview"])
     columns = ApprovalRequest.__table__.columns
     assert "4711" not in "\n".join(f"{c.name}={getattr(row, c.name)!r}" for c in columns)
+
+
+# ---------------------------------------------------------------------------
+# An SNMP community and true/false on the realm card and in the trace
+# ---------------------------------------------------------------------------
+
+_COMMUNITY_TEXT = "sample-community-5c81e2"
+_COMMUNITY_NUMBER = 86753094711
+
+
+async def _park_realm_create(representation: dict[str, Any]) -> ApprovalRequest:
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        resolved_target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        _mount_token(mock)
+        result = await dispatch(
+            operator=_OPERATOR,
+            connector_id=_CONNECTOR_ID,
+            op_id="keycloak.realm.create",
+            target=resolved_target,
+            params={"representation": representation},
+        )
+    assert result.status == "awaiting_approval", result.error
+    async with sessionmaker() as session:
+        row = await session.get(ApprovalRequest, uuid.UUID(result.extras["approval_request_id"]))
+    assert row is not None
+    return row
+
+
+def _row_text(row: ApprovalRequest) -> str:
+    """Every column of the stored row, as one text."""
+    return "\n".join(
+        f"{c.name}={getattr(row, c.name)!r}" for c in ApprovalRequest.__table__.columns
+    )
+
+
+def _snmp_realm(community: Any) -> dict[str, Any]:
+    return {"realm": "example", "attributes": {"snmp_version": "v2c", "community": community}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("community", [_COMMUNITY_TEXT, _COMMUNITY_NUMBER], ids=["text", "number"])
+async def test_realm_create_card_hides_an_snmp_community(
+    keycloak_write_e2e: KeycloakConnector, community: Any
+) -> None:
+    """The card shows the mark, and the community is in no column of the row."""
+    row = await _park_realm_create(_snmp_realm(community))
+
+    assert row.params is None
+    assert isinstance(row.proposed_effect, dict)
+    assert REDACTED in repr(row.proposed_effect["preview"])
+    assert str(community) not in _row_text(row)
+
+
+@pytest.mark.parametrize("community", [_COMMUNITY_TEXT, _COMMUNITY_NUMBER], ids=["text", "number"])
+def test_trace_hides_an_snmp_community(community: Any) -> None:
+    traced = redact_trace_fields(_snmp_realm(community))
+
+    assert traced["attributes"] == {"snmp_version": "v2c", "community": REDACTED}
+
+
+@pytest.mark.asyncio
+async def test_a_community_outside_an_snmp_place_stays_readable(
+    keycloak_write_e2e: KeycloakConnector,
+) -> None:
+    representation = {"realm": "example", "attributes": {"community": "garden-club"}}
+
+    row = await _park_realm_create(representation)
+
+    assert isinstance(row.proposed_effect, dict)
+    assert "garden-club" in repr(row.proposed_effect["preview"])
+    assert redact_trace_fields(representation) == representation
+
+
+@pytest.mark.asyncio
+async def test_true_and_false_stay_on_the_realm_card_and_in_the_trace(
+    keycloak_write_e2e: KeycloakConnector,
+) -> None:
+    representation = {
+        "realm": "example",
+        "revokeRefreshToken": True,
+        "attributes": {"bind_secret_id": True},
+        "identityProviders": [{"alias": "idp", "storeToken": False}],
+    }
+
+    row = await _park_realm_create(representation)
+
+    assert row.params == {"representation": representation}
+    assert row.execution_handle is None
+    assert isinstance(row.proposed_effect, dict)
+    assert REDACTED not in repr(row.proposed_effect["preview"])
+    assert redact_trace_fields(representation) == representation

@@ -176,6 +176,7 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_operations_connector_auth_failed.py": "the Go CLI source",
     "tests/test_ci_test_images.py": "the test files",
     "tests/test_ci_pull_test_images.py": "the integration test files",
+    "tests/test_integration_container_start_guard.py": "the integration test files",
     "tests/test_time_limits.py": "the test files",
     "tests/test_ui_brand_theme.py": "the UI templates and static source",
     "tests/test_ui_static_assets.py": "the UI templates",

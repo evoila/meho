@@ -10,6 +10,7 @@ way the runner starts a ``run:`` step.
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import re
@@ -2223,19 +2224,10 @@ _SHARED_FIXTURE_TREE = {
 }
 
 
-def test_recorder_links_a_program_of_a_shared_fixture_to_every_test_that_uses_it(
-    tmp_path: Path,
-) -> None:
-    """Shape 1: a session or module fixture starts a program once for many tests.
-
-    A real pytest run in a fresh Python, with the recorder on. The program of
-    ``tool`` starts during ``test_one`` and the one of ``stopped_at_teardown``
-    at the end of ``test_five``; the other tests that use them read what the
-    program made, so they are starters too. Pytest's own listing of the test
-    folders while it collects is no read (rule 4 of the task).
-    """
+def _run_recorded_pytest(tmp_path: Path, tree: dict[str, str]) -> dict[str, list[str]]:
+    """Run pytest on ``tree`` in a fresh Python with the recorder on; return its reads."""
     root = tmp_path / "repo"
-    _write_tree(root, _SHARED_FIXTURE_TREE)
+    _write_tree(root, tree)
     out = tmp_path / "out"
     script = (
         "import sys\n"
@@ -2259,7 +2251,21 @@ def test_recorder_links_a_program_of_a_shared_fixture_to_every_test_that_uses_it
     assert run.returncode == 0, run.stdout + run.stderr
 
     [written] = out.glob("reads.*.json")
-    reads = json.loads(written.read_text(encoding="utf-8"))["reads"]
+    return cast("dict[str, list[str]]", json.loads(written.read_text(encoding="utf-8"))["reads"])
+
+
+def test_recorder_links_a_program_of_a_shared_fixture_to_every_test_that_uses_it(
+    tmp_path: Path,
+) -> None:
+    """Shape 1: a session or module fixture starts a program once for many tests.
+
+    A real pytest run in a fresh Python, with the recorder on. The program of
+    ``tool`` starts during ``test_one`` and the one of ``stopped_at_teardown``
+    at the end of ``test_five``; the other tests that use them read what the
+    program made, so they are starters too. Pytest's own listing of the test
+    folders while it collects is no read (rule 4 of the task).
+    """
+    reads = _run_recorded_pytest(tmp_path, _SHARED_FIXTURE_TREE)
     assert reads[test_map_reads.PROGRAMS] == [
         "tests/test_a.py::test_five",
         "tests/test_a.py::test_four",
@@ -2271,6 +2277,62 @@ def test_recorder_links_a_program_of_a_shared_fixture_to_every_test_that_uses_it
     ]
     assert "backend/" not in reads
     assert "backend/tests/" not in reads
+
+
+def test_recorder_keeps_the_test_file_of_a_program_a_teardown_callback_starts(
+    tmp_path: Path,
+) -> None:
+    """A module fixture's ``request.addfinalizer`` callback starts a program at teardown.
+
+    The callback is not the fixture's own code and runs during the last test
+    that uses it. So the whole test file of the fixture is kept: ``test_one``
+    uses the fixture too, but only ``test_two`` runs when the program starts.
+    """
+    tree = {
+        "backend/pytest.ini": "[pytest]\n",
+        "backend/tests/test_a.py": (
+            "import subprocess\nimport sys\n\nimport pytest\n\n\n"
+            '@pytest.fixture(scope="module")\n'
+            "def tool(request):\n"
+            "    request.addfinalizer(\n"
+            '        lambda: subprocess.run([sys.executable, "-c", "pass"], check=True)\n'
+            "    )\n\n\n"
+            "def test_one(tool):\n    pass\n\n\n"
+            "def test_two(tool):\n    pass\n"
+        ),
+    }
+
+    reads = _run_recorded_pytest(tmp_path, tree)
+
+    assert reads[test_map_reads.PROGRAMS] == ["tests/test_a.py", "tests/test_a.py::test_two"]
+
+
+def test_recorder_counts_a_test_that_fetches_a_shared_fixture_as_its_user(
+    tmp_path: Path,
+) -> None:
+    """``test_two`` gets ``tool`` with ``request.getfixturevalue()``: pytest does not list it."""
+    tree = {
+        "backend/pytest.ini": "[pytest]\n",
+        "backend/tests/conftest.py": (
+            "import subprocess\nimport sys\n\nimport pytest\n\n\n"
+            '@pytest.fixture(scope="session")\n'
+            "def tool():\n"
+            '    subprocess.run([sys.executable, "-c", "pass"], check=True)\n'
+        ),
+        "backend/tests/test_a.py": (
+            "def test_one(tool):\n    pass\n\n\n"
+            "def test_two(request):\n"
+            '    request.getfixturevalue("tool")\n'
+        ),
+        "backend/tests/test_b.py": "def test_three():\n    pass\n",
+    }
+
+    reads = _run_recorded_pytest(tmp_path, tree)
+
+    assert reads[test_map_reads.PROGRAMS] == [
+        "tests/test_a.py::test_one",
+        "tests/test_a.py::test_two",
+    ]
 
 
 def test_recorder_keeps_a_system_lookup_of_a_shared_fixture_to_the_running_test(
@@ -2334,7 +2396,7 @@ def test_shared_fixture_program_with_unknown_users_means_the_full_suite(repo: Pa
 def test_recorder_records_a_program_started_with_os_system(
     recorder: test_map_reads.Recorder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Shape 2: ``os.system``, ``os.spawn`` and ``os.posix_spawn`` start a program too."""
+    """Shape 2: ``os.system`` and ``os.posix_spawn`` start a program too."""
     root = Path(recorder.root)
     monkeypatch.chdir(root / "deploy")
     recorder.current = "tests/test_a.py::test_b"
@@ -2342,17 +2404,70 @@ def test_recorder_records_a_program_started_with_os_system(
     def starts() -> None:
         recorder.audit("os.system", (b"helm template chart --values='chart/values.yaml'",))
         recorder.audit("os.system", ("echo 'unbalanced",))
-        recorder.audit("os.spawn", (0, "/bin/cat", ["cat", str(root / "cli/api/openapi.json")], {}))
         recorder.audit("os.posix_spawn", ("/bin/ls", ["ls", "chart"], {}))
 
     _run_as(recorder, "backend/tests/test_a.py", starts)
 
     assert dict(recorder.reads) == {
-        "cli/api/openapi.json": {"tests/test_a.py"},
         "deploy/chart/**": {"tests/test_a.py"},
         "deploy/chart/values.yaml": {"tests/test_a.py"},
         test_map_reads.PROGRAMS: {"tests/test_a.py::test_b"},
     }
+
+
+# Program starts of the os module that the read recorder does not see on every
+# system: os.spawn* raises no audit event it reads on Linux and macOS.
+_UNSEEN_STARTS = re.compile(r"spawn\w*|posix_spawnp?|fork\w*|exec\w*")
+# Unit test files that may start a program this way: file -> reason. Empty on purpose.
+UNSEEN_START_EXCEPTIONS: dict[str, str] = {}
+
+
+def _unseen_program_starts(backend: Path) -> list[str]:
+    """Return each place where a unit test file starts a program the recorder cannot see."""
+    skip = {"tests/test_unit_test_map.py", *UNSEEN_START_EXCEPTIONS}
+    hits = []
+    for path in sorted((backend / "tests").rglob("test_*.py")):
+        rel = path.relative_to(backend).as_posix()
+        if rel in skip or rel.startswith(("tests/integration/", "tests/migrations/")):
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                names, line = ([node.attr] if node.value.id == "os" else []), node.lineno
+            elif isinstance(node, ast.ImportFrom) and node.module == "os":
+                names, line = [alias.name for alias in node.names], node.lineno
+            else:
+                continue
+            hits += [
+                f"{rel}:{line}: os.{name} starts a program the test map does not see;"
+                " use subprocess"
+                for name in names
+                if _UNSEEN_STARTS.fullmatch(name)
+            ]
+    return hits
+
+
+def test_guard_finds_a_program_start_the_recorder_cannot_see(tmp_path: Path) -> None:
+    _write_tree(
+        tmp_path,
+        {
+            "tests/test_x.py": "import os\n\n\ndef test_x():\n"
+            '    os.posix_spawn("/bin/ls", ["ls"], {})\n',
+            "tests/test_y.py": "import os\nimport subprocess\n\n\ndef test_y():\n"
+            '    subprocess.run(["ls"], check=True, env=dict(os.environ))\n',
+            "tests/integration/test_z.py": "import os\n\nos.fork()\n",
+        },
+    )
+
+    assert _unseen_program_starts(tmp_path) == [
+        "tests/test_x.py:5: os.posix_spawn starts a program the test map does not see;"
+        " use subprocess"
+    ]
+
+
+def test_no_unit_test_file_starts_a_program_the_recorder_cannot_see() -> None:
+    """A test map pick can skip a test whose program start left no record."""
+    hits = _unseen_program_starts(BACKEND_DIR)
+    assert hits == [], "\n".join(hits)
 
 
 def test_recorder_reads_the_paths_of_a_program_in_a_relative_folder(

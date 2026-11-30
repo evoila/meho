@@ -19,7 +19,7 @@ What it records, for each file under the repository root:
   not open the file again;
 * a path in the arguments of a program a test starts, or the folder the
   program runs in (Python's audit events ``subprocess.Popen``,
-  ``os.system``, ``os.spawn`` and ``os.posix_spawn``; a path is taken
+  ``os.system`` and ``os.posix_spawn``; a path is taken
   from the folder the program runs in, also when that folder is given as
   a relative path). A folder counts as read with everything below it, and
   is stored as ``<folder>/**``. The repository root and ``backend/`` are
@@ -69,8 +69,14 @@ A fixture with a wider scope than one test (``class``, ``module``,
 ``package``, ``session``) runs once for many tests. When its code starts
 a program (at setup or at teardown), every test whose fixtures include a
 fixture of that name is added to ``<programs>``, not only the test that
-was running. When no such test is known, ``""`` is added, and the picker
-runs the full suite for every file that is not Python. A tool that the
+was running. A test of a file that calls ``request.getfixturevalue()``
+counts as a user of every such fixture: pytest does not list a fixture
+that a test fetches this way. When no user is known, ``""`` is added, and
+the picker runs the full suite for every file that is not Python. A
+program that a callback of such a fixture starts at teardown (for example
+one added with ``request.addfinalizer``) runs outside the fixture's code:
+it adds the test file of the fixture, so the picker runs that whole file,
+or ``""`` when the fixture is not in a test file. A tool that the
 standard library starts to look up system libraries (``ctypes.util``,
 ``platform``: ``ldconfig``, ``gcc``, ``file``) reads no file of the
 repository, so it adds only the running test, also from a shared
@@ -126,11 +132,13 @@ _SKIP_PARTS = frozenset(
 _SKIP_SUFFIXES = (".py", ".pyc", ".pyo", ".pyi", ".so", ".pth")
 _LIST_EVENTS = frozenset({"os.listdir", "os.scandir"})
 # Audit events that start a program, besides subprocess.Popen (args differ per event).
-_PROGRAM_EVENTS = frozenset({"subprocess.Popen", "os.system", "os.spawn", "os.posix_spawn"})
+_PROGRAM_EVENTS = frozenset({"subprocess.Popen", "os.system", "os.posix_spawn"})
 _PYTEST_DIR = os.path.dirname(_pytest.__file__) + os.sep
 _METADATA_DIR = os.path.dirname(importlib.metadata.__file__) + os.sep
 # The standard library starts tools here (ldconfig, gcc, file) to look up system libraries.
 _SYSTEM_LOOKUPS = frozenset({ctypes.util.__file__, platform.__file__})
+# Pytest runs the teardown callbacks of a fixture here.
+_FIXTURE_FINISH = pytest.FixtureDef.finish.__code__
 
 
 def _codes(function: Any) -> list[CodeType]:
@@ -162,6 +170,9 @@ class Recorder:
         self.fixture_users: dict[str, set[str]] = defaultdict(set)
         # The names of such fixtures whose code started a program.
         self.program_fixtures: set[str] = set()
+        # The tests of files that fetch fixtures with request.getfixturevalue().
+        self.fetching_tests: set[str] = set()
+        self._fetches: dict[str, bool] = {}
         self._busy = threading.local()
         self._skip_dir = str(self.out_dir)
 
@@ -200,7 +211,7 @@ class Recorder:
                 rel = name[len(prefix) :].replace(os.sep, "/")
                 if self.current is not None:
                     return rel if rel == self.current.split("::", 1)[0] else ""
-                if rel.startswith("tests/") and rel.rsplit("/", 1)[-1].startswith("test_"):
+                if _is_test_file(rel):
                     return rel
                 return ""
             frame = frame.f_back
@@ -281,6 +292,29 @@ class Recorder:
             frame = frame.f_back
         return None
 
+    def _torn_down_fixture_file(self) -> str | None:
+        """Return the test file of the shared fixture torn down now, ``""``, or None.
+
+        A teardown callback (``request.addfinalizer``) is not the fixture's
+        own code, so :meth:`_shared_fixture` does not find it. Who uses the
+        fixture is not known here: the whole test file of the fixture counts,
+        or ``""`` (the full suite) when it is not in a test file.
+        """
+        frame: FrameType | None = sys._getframe(1)
+        while frame is not None and frame.f_code is not _FIXTURE_FINISH:
+            frame = frame.f_back
+        if frame is None:
+            return None
+        fixturedef = frame.f_locals.get("self")
+        if getattr(fixturedef, "scope", "function") == "function":
+            return None
+        prefix = self.backend + os.sep
+        for code in _codes(getattr(fixturedef, "func", None)):
+            rel = code.co_filename[len(prefix) :].replace(os.sep, "/")
+            if code.co_filename.startswith(prefix) and _is_test_file(rel):
+                return rel
+        return ""
+
     def _note_program(self, argv: Any, cwd: Any) -> None:
         # What the program reads by itself is not known: the picker adds the
         # test that started it to every pick for a file that is not Python.
@@ -290,6 +324,10 @@ class Recorder:
         fixture = self._shared_fixture()
         if fixture is not None:
             self.program_fixtures.add(fixture)
+        else:
+            torn_down = self._torn_down_fixture_file()
+            if torn_down is not None:
+                self.reads[PROGRAMS].add(torn_down)
         where = os.path.join(os.getcwd(), os.fsdecode(cwd)) if cwd is not None else None
         if where is not None:
             self.note(where, "program")
@@ -352,6 +390,18 @@ class Recorder:
             for name in getattr(item, "fixturenames", ()):
                 if name in shared:
                     self.fixture_users[name].add(test)
+            if self._fetches_fixtures(str(getattr(item, "path", ""))):
+                self.fetching_tests.add(test)
+
+    def _fetches_fixtures(self, path: str) -> bool:
+        """Return True when the test file at ``path`` calls ``getfixturevalue()``."""
+        if path not in self._fetches:
+            try:
+                text = Path(path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+            self._fetches[path] = "getfixturevalue(" in text
+        return self._fetches[path]
 
     def pytest_sessionfinish(self) -> None:
         self.current = None
@@ -359,7 +409,8 @@ class Recorder:
             return  # The xdist controller runs no test.
         for name in self.program_fixtures:
             # No known user: the reader is unknown, and the picker runs the full suite.
-            self.reads[PROGRAMS].update(self.fixture_users.get(name) or {""})
+            users = self.fixture_users.get(name, set()) | self.fetching_tests
+            self.reads[PROGRAMS].update(users or {""})
         self.out_dir.mkdir(parents=True, exist_ok=True)
         name = f"reads.{os.urandom(8).hex()}.json"
         record = {
@@ -381,11 +432,13 @@ def _program_args(event: str, args: tuple[Any, ...]) -> tuple[Any, Any]:
             return shlex.split(command), None
         except ValueError:  # Unbalanced quotes: split on spaces instead.
             return command.split(), None
-    if event == "os.spawn":
-        _mode, path, argv, _env = args
-        return [path, *argv], None
     path, argv, _env = args  # os.posix_spawn
     return [path, *argv], None
+
+
+def _is_test_file(rel: str) -> bool:
+    """Return True for a test file, by its path relative to ``backend/``."""
+    return rel.startswith("tests/") and rel.rsplit("/", 1)[-1].startswith("test_")
 
 
 def register(config: pytest.Config) -> None:

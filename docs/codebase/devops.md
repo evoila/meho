@@ -2742,8 +2742,11 @@ run, not a broken `main`.
   and a folder whose file list a test reads (`Path.glob`,
   `Path.iterdir`; stored as `<folder>/`, the repository root as `/`). A
   program counts the same way when it starts with `subprocess`,
-  `os.system`, `os.spawn*` or `os.posix_spawn`, and the paths of a program
-  whose folder is a relative path are read from that folder. Two folder
+  `os.system` or `os.posix_spawn`, and the paths of a program
+  whose folder is a relative path are read from that folder. A unit test
+  file must not start a program with `os.spawn*`, `os.posix_spawn*`,
+  `os.fork` or `os.exec*`: the record does not see all of them, so a guard
+  in `tests/test_unit_test_map.py` asks for `subprocess`. Two folder
   listings are no read and are left out: pytest's own listing of the test
   folders while it collects (it looks only for Python test files and
   `conftest.py`), and a search for installed packages (`importlib.metadata`,
@@ -2764,7 +2767,13 @@ run, not a broken `main`.
   `module`, `package` or `session`) can start a program during the first
   test and serve the others. So when the code of such a fixture starts a
   program, at setup or at teardown, every test that uses a fixture of that
-  name is kept in `<programs>`, not only the test that ran. When no test
+  name is kept in `<programs>`, not only the test that ran. A test of a
+  file that calls `request.getfixturevalue()` counts as a user of every
+  such fixture, because pytest does not list a fixture fetched that way.
+  A program that a teardown callback of such a fixture starts (for example
+  one added with `request.addfinalizer`) keeps the whole test file of the
+  fixture, or the reader "unknown" when the fixture is not in a test file.
+  When no test
   that uses it is known, `<programs>` gets the reader "unknown", and every
   file that is not Python means all the shards. A tool that the standard
   library starts to look up system libraries (`ctypes.util`, `platform`:

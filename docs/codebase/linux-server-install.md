@@ -707,14 +707,15 @@ root may open the folder: `mkdir -m 0700` makes a new one private at
 once. A link, something that is not a folder, a folder of another user or
 a folder with another mode than 0700 stops the run with a `[FAIL]` line
 that names the problem. It is not repaired, because a repair could race
-with another run. Nothing checks what the folder holds, so the fix in the
-line has no recursive delete: the admin makes sure that no `install.sh`
-or `meho-host` command runs, looks with `sudo ls -la /run/meho`, and
-removes an empty folder with `sudo rmdir /run/meho`, which never deletes
-a file, or a link or a file that no program needs with
-`sudo rm /run/meho`. A restart of the machine empties `/run` too. The
-lock is the folder and not a file in it, so no link or second name of a
-file can reach it, and there is nothing to clean up.
+with another run. Nothing checks what is at that path, so the fix in the
+line deletes nothing that could hold data: the admin makes sure that no
+`install.sh` or `meho-host` command runs, looks with
+`sudo ls -la /run/meho`, and removes an empty folder with
+`sudo rmdir /run/meho`, which never deletes a file. A link or a file that
+no program needs is moved aside with `sudo mv -n /run/meho /run/meho.old`,
+which never replaces a file. A restart of the machine empties `/run` too.
+The lock is the folder and not a file in it, so no link or second name of
+a file can reach it, and there is nothing to clean up.
 
 ## The host firewall
 

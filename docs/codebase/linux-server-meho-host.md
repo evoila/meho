@@ -793,14 +793,15 @@ folder `/run/meho` itself, taken with `flock -n`
    another user than the one who runs the command (`stat -c %u` compared
    with `EUID`, which is root on the machine), or another mode than 700.
    The folder is not repaired, because a repair could race with another
-   run. Nothing checks what the folder holds, so the fix of the line has
-   no recursive delete. It asks the admin to make sure that no
-   `install.sh` or `meho-host` command runs, and to look with
+   run. Nothing checks what is at that path, so the fix of the line
+   deletes nothing that could hold data. It asks the admin to make sure
+   that no `install.sh` or `meho-host` command runs, and to look with
    `sudo ls -la /run/meho`. For a folder, it says to remove it with
    `sudo rmdir /run/meho` when it is empty: `rmdir` never deletes a file.
-   For a link or a file, it says to remove it with `sudo rm /run/meho`
-   when no program needs it: `rm` without `-r` removes only that name,
-   never what a link points to. A restart of the machine empties `/run`
+   For a link or a file, it says to move it aside with
+   `sudo mv -n /run/meho /run/meho.old` when no program needs it: `mv`
+   moves a link itself, not what it points to, and `-n` never replaces a
+   file that is there already. A restart of the machine empties `/run`
    too.
 4. Open the folder for reading on a new file descriptor and take
    `flock -n` on it. When another run holds the lock, stop with the
@@ -1024,7 +1025,7 @@ no `[FAIL]` line; none of them makes the lock folder or calls `flock`. A
 `stat` stub that names the user `nobody` as the owner stands for a lock
 folder of another user, and a file at `/run/meho` for one that is not a
 folder: `admin-network` then stops with the line that names the problem,
-which has no recursive delete, and changes nothing. The folder with mode
+which deletes nothing, and changes nothing. The folder with mode
 755 and the link are tested with `target-networks`, and all four problems
 with `install.sh` in `test_target_networks.py`.
 

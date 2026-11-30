@@ -142,7 +142,7 @@ class UnsafeLockFolderTests(LockTestCase):
         result = self.host.run("admin-network", "192.0.2.0/24")
 
         self.assert_one_fail_line(result, line)
-        self.assertNotIn("rm -r", result.stderr)
+        self.assertNotIn("sudo rm ", result.stderr)
         self.assertEqual(before, machine_state(self.host))
         self.assertEqual([], self.calls_besides_the_lock())
 

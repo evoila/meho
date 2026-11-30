@@ -272,7 +272,7 @@ class HostLockTests(InstallTestCase):
         self.assertEqual(
             LOCK_UNSAFE_FOLDER_LINE.format(problem="has mode 755", command="install.sh"), line
         )
-        self.assertNotIn("rm -r", line)
+        self.assertNotIn("sudo rm ", line)
         self.assertIn("'sudo rmdir /run/meho'", line)
         self.assertEqual(0o755, stat.S_IMODE(lock.stat().st_mode))
         self.assertEqual([], self.written_files())
@@ -291,7 +291,7 @@ class HostLockTests(InstallTestCase):
             ),
             line,
         )
-        self.assertNotIn("rm -r", line)
+        self.assertNotIn("sudo rm ", line)
         self.assertTrue(lock.is_dir())
         self.assertEqual([], self.written_files())
 
@@ -308,7 +308,8 @@ class HostLockTests(InstallTestCase):
         self.assertEqual(
             LOCK_NOT_A_FOLDER_LINE.format(problem="is a link", command="install.sh"), line
         )
-        self.assertNotIn("rm -r", line)
+        self.assertNotIn("sudo rm ", line)
+        self.assertIn("'sudo mv -n /run/meho /run/meho.old'", line)
         self.assertTrue(lock.is_symlink())
         self.assertEqual([], os.listdir(other))
         self.assertEqual([], self.written_files())
@@ -323,7 +324,8 @@ class HostLockTests(InstallTestCase):
         self.assertEqual(
             LOCK_NOT_A_FOLDER_LINE.format(problem="is not a folder", command="install.sh"), line
         )
-        self.assertNotIn("rm -r", line)
+        self.assertNotIn("sudo rm ", line)
+        self.assertIn("'sudo mv -n /run/meho /run/meho.old'", line)
         self.assertEqual("another program's file\n", lock.read_text())
         # The file at /run/meho is the only one, and it was there before.
         self.assertEqual(["run/meho"], self.written_files())

@@ -86,9 +86,9 @@ LOCK_HELD_LINE = (
     "command ends."
 )
 # The lines of a run that finds something at /run/meho that is not a folder
-# of root with mode 700. {problem} names what is wrong. Neither line has a
-# recursive delete: a folder is removed only when it is empty (rmdir), and
-# a link or a file only by its own name (rm without -r).
+# of root with mode 700. {problem} names what is wrong. Neither line deletes
+# what could hold data: a folder is removed only when it is empty (rmdir),
+# and a link or a file is moved aside (mv -n), never deleted.
 _LOCK_UNSAFE_START = (
     "[FAIL] the lock folder /run/meho {problem}. The lock must be a folder of root with mode "
     "700, so that no other account can hold it. Nothing was changed. Fix: make sure that no "
@@ -106,8 +106,8 @@ LOCK_UNSAFE_FOLDER_LINE = (
 LOCK_NOT_A_FOLDER_LINE = (
     _LOCK_UNSAFE_START
     + (
-        "When no program needs it, remove it with 'sudo rm /run/meho'. For a link, this removes "
-        "only the link."
+        "When no program needs it, move it aside with 'sudo mv -n /run/meho /run/meho.old', "
+        "which deletes nothing and never replaces a file."
     )
     + _LOCK_UNSAFE_END
 )

@@ -512,14 +512,14 @@ take_host_lock() {
         problem="has mode $(stat -c %a "$lock")"
     fi
     if [[ -n $problem ]]; then
-        # Nothing here checks what the folder holds, so the advice has no
-        # recursive delete: rmdir removes only an empty folder. rm without
-        # -r removes only the link or the file that the admin looked at,
-        # never what a link points to.
+        # Nothing here checks what is at that path, so the advice deletes
+        # nothing that could hold data: rmdir removes only an empty folder,
+        # and mv -n moves a link or a file aside, never what a link points
+        # to, and never over a file that is there already.
         if [[ -d $lock && ! -L $lock ]]; then
             remove="When the folder is empty, remove it with 'sudo rmdir $MEHO_HOST_LOCK', which never deletes a file."
         else
-            remove="When no program needs it, remove it with 'sudo rm $MEHO_HOST_LOCK'. For a link, this removes only the link."
+            remove="When no program needs it, move it aside with 'sudo mv -n $MEHO_HOST_LOCK $MEHO_HOST_LOCK.old', which deletes nothing and never replaces a file."
         fi
         fail "the lock folder $MEHO_HOST_LOCK $problem. The lock must be a folder of root with mode 700, so that no other account can hold it. Nothing was changed." \
             "make sure that no install.sh or meho-host command runs, and look at it with 'sudo ls -la $MEHO_HOST_LOCK'. $remove A restart of the machine also empties /run. Then run the command again."

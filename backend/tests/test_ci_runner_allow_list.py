@@ -32,6 +32,7 @@ _MATRIX_RUNS_ON = "runs-on: ${{ matrix.runner }}"
 ALLOWED_RUNS_ON = frozenset(
     {
         "runs-on: ubuntu-latest",
+        "runs-on: windows-latest",
         "runs-on: meho-runners-ci",
         "runs-on: meho-runners-ci-heavy",
         "runs-on: meho-runners-ci-heavy-site2",

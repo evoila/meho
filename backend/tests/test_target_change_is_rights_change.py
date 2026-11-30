@@ -40,7 +40,7 @@ from meho_backplane.connectors.targets.update import (
     register_targets_update_operation,
 )
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor
 from meho_backplane.operations.attribute_rules import LEVELS, facts_of
 from meho_backplane.operations.composite import approved_run_var
 from meho_backplane.operations.meta_tools import call_operation
@@ -168,6 +168,10 @@ async def test_with_the_switch_on_a_call_waits_by_target_rights_waits(
     )
     assert call["status"] == "awaiting_approval", call
 
+    request_audit = await _request_audit_row(call)
+    assert request_audit.path == "approval.request"
+    assert "floor:target_rights_waits" in request_audit.payload["wait_reason"]
+
     token = approved_run_var.set(True)
     try:
         reason = await step_wait_reason_after_approval(
@@ -181,6 +185,20 @@ async def test_with_the_switch_on_a_call_waits_by_target_rights_waits(
         approved_run_var.reset(token)
     assert reason is not None
     assert reason.endswith("(floor:target_rights_waits)")
+
+
+async def _request_audit_row(call: dict[str, object]) -> AuditLog:
+    """The ``approval.request`` audit row of the request a direct call made."""
+    extras = call["extras"]
+    assert isinstance(extras, dict)
+    request_id = uuid.UUID(str(extras["approval_request_id"]))
+    async with get_sessionmaker()() as session:
+        request = await session.get(ApprovalRequest, request_id)
+        assert request is not None
+        assert request.request_audit_id is not None
+        found = await session.get(AuditLog, request.request_audit_id)
+    assert found is not None
+    return found
 
 
 async def test_with_the_switch_on_approval_off_for_targets_update_names_the_fixed_rule(

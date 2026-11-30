@@ -1083,6 +1083,11 @@ own approval (floor:rights_change_waits)`. A fixed rule is named as
 `floor:<rule id>`; otherwise the reason ends in `(requires_approval)`,
 `(no_run_approval_covers_it)` or `(approver_may_not_approve_step_level)`.
 
+A direct call of a service login names the fixed rule too. With the switch
+on, when a fixed rule holds the call, MEHO adds `floor:<rule id>` to the
+`wait_reason` of its `approval.request` audit row, after the other parts
+of the reason. With the switch off, the reason stays as it was.
+
 One exception: a credential read that the run sent at once before the
 wait, and that a resume sends again, is sent again with no new wait, so
 the run can finish. A re-sent read whose policy makes it wait is still

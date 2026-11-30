@@ -10,7 +10,8 @@ error. This guard reads every module under ``tests/integration/`` and
 fails when one of them
 
 * calls ``<container>.start()``, ``<image>.build()`` or ``<network>.create()``
-  itself, outside ``start_test_container`` and ``run_docker_step``, or
+  itself, outside ``start_test_container`` and ``run_docker_step``,
+* starts a container with a ``with <...>Container(...)`` block, or
 * puts a Docker client error into a text (an f-string, ``str``,
   ``repr``, ``format`` or ``%``) in an ``except`` block.
 """
@@ -50,7 +51,7 @@ def direct_starts(source: str) -> list[int]:
         if isinstance(node, ast.Call) and getattr(node.func, "id", None) in _HELPERS:
             for arg in [*node.args, *(k.value for k in node.keywords)]:
                 in_helper.update(id(n) for n in ast.walk(arg))
-    return [
+    calls = [
         node.lineno
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
@@ -60,6 +61,23 @@ def direct_starts(source: str) -> list[int]:
         and not node.keywords
         and id(node) not in in_helper
     ]
+    # Entering ``with <...>Container(...)`` starts the container.
+    blocks = [
+        item.context_expr.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.With | ast.AsyncWith)
+        for item in node.items
+        if isinstance(item.context_expr, ast.Call)
+        and _called_name(item.context_expr).endswith("Container")
+    ]
+    return sorted(calls + blocks)
+
+
+def _called_name(call: ast.Call) -> str:
+    func = call.func
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return func.id if isinstance(func, ast.Name) else ""
 
 
 def docker_errors_in_text(source: str) -> list[int]:
@@ -97,7 +115,9 @@ def _formatted_uses(handler: ast.ExceptHandler, name: str) -> list[int]:
         for node in ast.walk(stmt):
             if isinstance(node, ast.FormattedValue) and is_error(node.value):
                 hits.append(node.lineno)
-            elif isinstance(node, ast.Call) and any(is_error(arg) for arg in node.args):
+            elif isinstance(node, ast.Call) and any(
+                is_error(arg) for arg in [*node.args, *(k.value for k in node.keywords)]
+            ):
                 func = node.func
                 if (isinstance(func, ast.Name) and func.id in {"str", "repr"}) or (
                     isinstance(func, ast.Attribute) and func.attr == "format"
@@ -171,6 +191,7 @@ def test_the_guard_finds_a_docker_error_put_into_a_text() -> None:
     [
         "repr(exc)",
         '"{}".format(exc)',
+        '"{e}".format(e=exc)',
         '"%s" % exc',
         '"%s %s" % (1, exc)',
     ],
@@ -183,6 +204,17 @@ def test_the_guard_finds_each_way_to_put_the_error_into_a_text(text: str) -> Non
 def test_the_guard_finds_an_image_build_and_a_network_outside_the_helper() -> None:
     source = "image.build()\nnetwork = Network().create()\n"
     assert direct_starts(source) == [1, 2]
+
+
+def test_the_guard_finds_a_with_block_that_starts_a_container() -> None:
+    source = (
+        "def valkey():\n"
+        "    with RedisContainer(image) as c:\n"
+        "        yield c\n"
+        "    with open(path) as f:\n"
+        "        pass\n"
+    )
+    assert direct_starts(source) == [2]
 
 
 def test_the_guard_lets_the_helpers_run_docker_steps() -> None:

@@ -157,6 +157,10 @@ def test_makes_a_fresh_container_for_the_second_try(on_a_laptop: None) -> None:
             "the registry refused the pull, too many requests (APIError)",
         ),
         ((_api_error(500, " (layer 14290)"),), "start failed (APIError)"),
+        (
+            (_api_error(404, " (manifest for worker:build429a not found)"),),
+            "start failed (APIError)",
+        ),
     ],
 )
 def test_a_start_error_gives_the_fixed_message(
@@ -185,6 +189,21 @@ def test_both_tries_without_an_answer_name_both_tries(on_a_laptop: None) -> None
     )
     assert excinfo.value.__context__ is None
     assert made[0].stopped
+
+
+def test_a_429_inside_a_word_is_no_rate_limit_on_the_second_try(on_a_laptop: None) -> None:
+    error = _api_error(404, " (manifest for worker:build429a not found)")
+    made, make = _maker(TimeoutError(_MARKER), error)
+
+    with pytest.raises(pytest.skip.Exception) as excinfo:
+        _start(make)
+
+    assert str(excinfo.value) == (
+        "container not ready: mongodb (image mongo:7) failed on both tries\n"
+        "  try 1: no answer in 60 s (TimeoutError)\n"
+        "  try 2: start failed (APIError)"
+    )
+    assert all(container.stopped for container in made)
 
 
 def test_under_ci_the_test_fails_without_a_traceback(under_ci: None) -> None:

@@ -288,7 +288,7 @@ def _pull_refused_for_too_many_requests(error: BaseException) -> bool:
     return (
         "too many requests" in text
         or "rate limit" in text
-        or re.search(r"(?<!\d)429(?!\d)", text) is not None
+        or re.search(r"\b429\b", text) is not None
     )
 
 

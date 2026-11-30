@@ -67,6 +67,7 @@ from ._oidc_jwt_helpers import mint_token as _mint_token
 from ._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
 from ._oidc_jwt_helpers import public_jwks as _public_jwks
 from ._secret_reason import assert_no_trace, made_up_key
+from .conftest import MehoLogs
 
 _TYPED = {"product": "typedpets", "version": "1.x", "impl_id": "typedpets"}
 _TYPED_CONNECTOR = "typedpets-1.x"
@@ -1219,20 +1220,18 @@ async def _everything_stored() -> list[Any]:
 
 @pytest.mark.asyncio
 async def test_the_service_refuses_an_edit_whose_reason_looks_like_a_secret(
-    embedding: AsyncMock, caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str]
+    embedding: AsyncMock, meho_logs: MehoLogs
 ) -> None:
     key = made_up_key()
     tenant_id = uuid.uuid4()
     await _register_typed(embedding, requires_approval=True)
     admin = _operator(tenant_id, platform_admin=True)
-    with caplog.at_level("DEBUG"), pytest.raises(OpPolicyEditError) as caught:
+    with meho_logs.caplog.at_level("DEBUG"), pytest.raises(OpPolicyEditError) as caught:
         await _turn_off(admin, reason=f"ticket {key}", person_present=True)
     assert caught.value.code == "reason_looks_like_secret"
     assert str(caught.value) == REASON_HOLDS_SECRET
     assert await _effective(tenant_id) == ("caution", True)
-    assert_no_trace(
-        key, str(caught.value), await _everything_stored(), caplog.text, capfd.readouterr().out
-    )
+    assert_no_trace(key, str(caught.value), await _everything_stored(), meho_logs.text())
 
     # A plain reason is stored in the audit row.
     await _turn_off(admin, reason="ticket CHG-1234", person_present=True)
@@ -1242,19 +1241,17 @@ async def test_the_service_refuses_an_edit_whose_reason_looks_like_a_secret(
 
 @pytest.mark.asyncio
 async def test_rest_edit_refuses_a_reason_that_looks_like_a_secret(
-    embedding: AsyncMock, caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str]
+    embedding: AsyncMock, meho_logs: MehoLogs
 ) -> None:
     key = made_up_key()
     await _register_typed(embedding, requires_approval=True)
     fresh = {"platform_admin": True, "extra_claims": {"auth_time": int(time.time()) - 5}}
-    with caplog.at_level("DEBUG"):
+    with meho_logs.caplog.at_level("DEBUG"):
         response, report = _patch(fresh, {"requires_approval": False, "reason": key})
     assert response.status_code == 400, response.text
     assert REASON_HOLDS_SECRET in response.json()["detail"]
     assert report.json() == {"overrides": []}
-    assert_no_trace(
-        key, response.text, await _everything_stored(), caplog.text, capfd.readouterr().out
-    )
+    assert_no_trace(key, response.text, await _everything_stored(), meho_logs.text())
 
     plain, report = _patch(fresh, {"requires_approval": False, "reason": "ticket CHG-1234"})
     assert plain.status_code == 200, plain.text
@@ -1277,7 +1274,7 @@ async def test_rest_enable_only_edit_refuses_a_reason_that_looks_like_a_secret(
 
 @pytest.mark.asyncio
 async def test_rest_remove_override_refuses_a_reason_that_looks_like_a_secret(
-    embedding: AsyncMock, caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str]
+    embedding: AsyncMock, meho_logs: MehoLogs
 ) -> None:
     key = made_up_key()
     tenant_id = uuid.uuid4()
@@ -1286,14 +1283,12 @@ async def test_rest_remove_override_refuses_a_reason_that_looks_like_a_secret(
         _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, requires_approval=True
     )
     fresh = {"platform_admin": True, "extra_claims": {"auth_time": int(time.time()) - 5}}
-    with caplog.at_level("DEBUG"):
+    with meho_logs.caplog.at_level("DEBUG"):
         refused = _delete_override(fresh, override_tenant_id=tenant_id, reason=key)
     assert refused.status_code == 400, refused.text
     assert REASON_HOLDS_SECRET in refused.json()["detail"]
     assert await _effective(tenant_id) == ("caution", True)
-    assert_no_trace(
-        key, refused.text, await _everything_stored(), caplog.text, capfd.readouterr().out
-    )
+    assert_no_trace(key, refused.text, await _everything_stored(), meho_logs.text())
 
     removed = _delete_override(fresh, override_tenant_id=tenant_id, reason="ticket CHG-1234")
     assert removed.status_code == 204, removed.text

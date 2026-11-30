@@ -64,6 +64,7 @@ References
 
 from __future__ import annotations
 
+import re
 from http import HTTPStatus
 from typing import Final
 
@@ -132,66 +133,88 @@ def is_web_path(path: str) -> bool:
 _REASON_MAX: Final[int] = 200
 
 
+#: Longest capability name rendered in full. A real one is well under
+#: this; a longer "capability" is the address wearing a costume, so the
+#: page falls back to saying nothing rather than quoting it.
+_CAPABILITY_MAX: Final[int] = 120
+
+#: What counts as one word when comparing a reason with the address.
+_WORD = re.compile(r"[A-Za-z0-9_-]+")
+
+
 def _echoes_the_address(text: str, request: Request) -> bool:
-    """True when *text* quotes a caller-supplied part of the address back.
+    """True when *text* repeats a caller-supplied part of the address.
 
-    Several routes build a message by interpolating a path parameter --
-    ``f"target {name!r} not found"`` -- which puts whatever was in the
-    address onto the page. The page is meant to explain the refusal, not
-    to repeat what was typed.
+    Compared **word by word**, not by substring. Substring matching was
+    wrong in both directions, and each direction had a cost:
 
-    The test is against the matched **path parameters**, not against the
-    path as a whole. A message may legitimately contain a word that also
-    appears as a fixed segment -- "keycloak authoring requires
-    tenant_admin" on ``/ui/keycloak/...`` -- and rejecting those would
-    throw away the explanations this page exists to carry. Only the
-    variable parts of the route are caller-supplied.
+    * ``xy`` -- a connector name short enough to slip a length floor --
+      appeared on the page, so the address was rendered after all.
+    * ``/ui/agents/admin/edit`` lost its explanation, because ``admin``
+      is a substring of ``agent_write_requires_tenant_admin``. The page
+      dropped exactly the sentence it exists to carry.
+
+    A path parameter is one word of the message or it is not. ``xy``
+    matches the word ``xy`` in ``connector 'xy' not found``;
+    ``admin`` does not match ``agent_write_requires_tenant_admin``,
+    which is a single word.
     """
     params = request.scope.get("path_params") or {}
-    lowered = text.casefold()
-    return any(
-        len(value) > 2 and value.casefold() in lowered
-        for value in (str(v) for v in params.values())
-    )
+    if not params:
+        return False
+    words = {w.casefold() for w in _WORD.findall(text)}
+    for raw in (str(v) for v in params.values()):
+        if not raw:
+            continue
+        # ``f"{x!r}"`` is how several of these are built, and repr
+        # doubles a backslash, so the escaped form is the address too.
+        for form in (raw, repr(raw)[1:-1]):
+            if any(w.casefold() in words for w in _WORD.findall(form)):
+                return True
+    return False
 
 
 def _reason(exc: Exception, code: int, request: Request) -> str | None:
     """The route's own explanation, when it added one worth showing.
 
-    A 403 is rarely just "no". The routes say which role is required --
-    ``Your role cannot decide approval requests`` -- or which account to
-    use, and a generic page throws that away.
+    A 403 is rarely just "no". The routes say which role is required, or
+    which account to sign in with, and a generic page throws that away.
 
-    Two shapes carry one, and they are trusted differently.
+    A structured refusal is read by its fields, not as prose. The
+    citations 403 carries ``required_capability``, and the sentence is
+    built here from it: its own ``message`` names the capability late,
+    where a length cap can cut it off, and a reader who cannot see which
+    permission to ask for has been told nothing.
 
-    A ``dict`` detail with a ``message`` is a structured refusal the
-    route composed *for a reader*: the citations 403 names the capability
-    the identity is missing. That message is used as given.
-
-    A plain string is a diagnostic that happens to be shown, and several
-    are built by interpolating a path segment. Those are dropped rather
-    than quoting the address back onto the page.
+    Everything else is prose that happens to be shown, so it is dropped
+    when it repeats the address -- several routes build a message by
+    interpolating a path parameter.
 
     Starlette fills ``detail`` with the status phrase when the raiser
-    passed none, so "Forbidden" and "Not Found" are dropped too:
-    repeating the status as a reason tells the reader nothing.
-
-    Jinja escapes whatever survives, so nothing here can carry markup
-    onto the page.
+    passed none; repeating the status tells the reader nothing. Jinja
+    escapes whatever survives.
     """
     if not isinstance(exc, StarletteHTTPException):
         return None
     detail = exc.detail
+
     if isinstance(detail, dict):
+        capability = detail.get("required_capability")
+        if isinstance(capability, str) and capability.strip():
+            name = capability.strip()
+            if len(name) > _CAPABILITY_MAX:
+                return None
+            return f"This account is missing the {name} permission."
         message = detail.get("message")
         text = message.strip() if isinstance(message, str) else ""
     elif isinstance(detail, str):
         text = detail.strip()
-        if text and _echoes_the_address(text, request):
-            return None
     else:
         return None
+
     if not text or text.casefold() == HTTPStatus(code).phrase.casefold():
+        return None
+    if _echoes_the_address(text, request):
         return None
     return text[:_REASON_MAX]
 

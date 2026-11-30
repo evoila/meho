@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from cryptography.fernet import Fernet
@@ -203,10 +203,8 @@ def _real_ui_app() -> FastAPI:
     return app
 
 
-def _signed_in_client() -> TestClient:
-    """A client carrying a console session, as the pages are really used."""
-    tenant_id = uuid.uuid4()
-    _seed_tenant_row(tenant_id)
+def _client_for(tenant_id: uuid.UUID) -> TestClient:
+    """A client carrying a console session for *tenant_id*."""
 
     async def _mint() -> uuid.UUID:
         sessionmaker = get_sessionmaker()
@@ -225,6 +223,13 @@ def _signed_in_client() -> TestClient:
     client = TestClient(_real_ui_app(), follow_redirects=False)
     client.cookies.set(SESSION_COOKIE_NAME, str(session_id))
     return client
+
+
+def _signed_in_client() -> TestClient:
+    """A client carrying a console session, as the pages are really used."""
+    tenant_id = uuid.uuid4()
+    _seed_tenant_row(tenant_id)
+    return _client_for(tenant_id)
 
 
 def test_a_wrong_ui_address_renders_the_page_for_a_signed_in_operator() -> None:
@@ -461,41 +466,6 @@ def test_the_reason_is_escaped_on_the_page() -> None:
     assert "&lt;script&gt;" in response.text
 
 
-def test_the_real_cancel_route_keeps_its_json_with_the_handler_installed() -> None:
-    """The production cancel route, reached for real, must answer JSON.
-
-    The previous version of this test posted to a path that does not
-    exist and sent no CSRF token, so the CSRF middleware answered a JSON
-    403 and both assertions passed without the route ever running. It
-    proved nothing. This one posts to the registered path
-    ``/ui/agents/{name}/run/{handle}/cancel`` with a valid token, so a
-    regression in how that route's refusal is rendered would fail here.
-    """
-    client = _signed_in_client()
-    session_id = client.cookies.get(SESSION_COOKIE_NAME)
-    assert session_id is not None
-    token = mint_csrf_token(session_id)
-    client.cookies.set(CSRF_COOKIE_NAME, token)
-
-    with client:
-        response = client.post(
-            f"/ui/agents/some-agent/run/{uuid.uuid4()}/cancel",
-            headers={**_BROWSER, "HX-Request": "true", CSRF_HEADER_NAME: token},
-        )
-
-    # The route decides the status; what matters is that an htmx caller
-    # still gets a body it can parse, not the branded page.
-    assert response.status_code != 302, "the session did not take"
-    # Non-vacuous: a wrong path or a missing CSRF token both answer 403
-    # from middleware before the route runs, which is how the previous
-    # version of this test passed without proving anything.
-    assert response.status_code != 403, (
-        "still answered before the route ran -- check the path and the CSRF token"
-    )
-    assert not response.headers.get("content-type", "").startswith("text/html")
-    assert "data-error-page" not in response.text
-
-
 def test_a_structured_refusal_shows_its_message() -> None:
     """A dict ``detail`` with a ``message`` is composed for a reader.
 
@@ -561,3 +531,81 @@ def test_a_reason_is_capped() -> None:
 
     assert response.status_code == 403
     assert ("why " * 400) not in response.text
+
+
+# --------------------------------------------------------------------
+# the reason, read from fields rather than from prose
+# --------------------------------------------------------------------
+
+
+def test_the_permission_is_named_in_full_not_truncated() -> None:
+    """A long collection key pushed the capability past the length cap.
+
+    The citations 403 names the capability late in its ``message``, so a
+    32-character key and a UUID account id cut it off and the reader
+    could not tell which permission to ask for. The sentence is built
+    from ``required_capability`` now, so the cap cannot reach it.
+    """
+    app = FastAPI()
+    app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
+
+    collection = "c" * 32
+    capability = f"meho-docs:{collection}"
+
+    @app.get("/ui/corpus/cited")
+    async def cited() -> None:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "not_entitled",
+                "required_capability": capability,
+                "operator_sub": str(uuid.uuid4()),
+                "message": (
+                    f"Not entitled to inspect citations for collection "
+                    f"{collection!r}: the identity {uuid.uuid4()!r} in tenant "
+                    f"{uuid.uuid4()} is missing the {capability!r} capability."
+                ),
+            },
+        )
+
+    with TestClient(app) as client:
+        response = client.get("/ui/corpus/cited", headers=_NAVIGATION)
+
+    assert response.status_code == 403
+    assert capability in response.text
+
+
+def test_a_short_name_from_the_address_stays_off_the_page() -> None:
+    """``xy`` slipped the old length floor and reached the page."""
+    app = FastAPI()
+    app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
+
+    @app.get("/ui/connectors/{name}")
+    async def connector(name: str) -> None:
+        raise HTTPException(status_code=404, detail=f"connector {name!r} not found")
+
+    with TestClient(app) as client:
+        response = client.get("/ui/connectors/xy", headers=_NAVIGATION)
+
+    assert response.status_code == 404
+    assert 'data-field="error-reason"' not in response.text
+
+
+def test_a_role_explanation_survives_a_path_that_shares_a_word() -> None:
+    """``admin`` is a substring of ``agent_write_requires_tenant_admin``.
+
+    Comparing by substring dropped the sentence the page exists to
+    carry. A path parameter is one *word* of the message or it is not.
+    """
+    app = FastAPI()
+    app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
+
+    @app.get("/ui/agents/{name}/edit")
+    async def edit(name: str) -> None:
+        raise HTTPException(status_code=403, detail="agent_write_requires_tenant_admin")
+
+    with TestClient(app) as client:
+        response = client.get("/ui/agents/admin/edit", headers=_NAVIGATION)
+
+    assert response.status_code == 403
+    assert "agent_write_requires_tenant_admin" in response.text

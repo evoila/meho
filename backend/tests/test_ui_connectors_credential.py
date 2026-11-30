@@ -214,6 +214,14 @@ def _puts(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [c for c in calls if c["op_id"] == "vault.kv.put"]
 
 
+def _approval_rows() -> list[ApprovalRequest]:
+    async def _do() -> list[ApprovalRequest]:
+        async with get_sessionmaker()() as session:
+            return list((await session.execute(select(ApprovalRequest))).scalars())
+
+    return asyncio.run(_do())
+
+
 def test_card_shows_the_ways_and_their_fields(monkeypatch: pytest.MonkeyPatch) -> None:
     _setup()
     _seed_target(_TENANT_A, "web-1")
@@ -312,6 +320,30 @@ def test_the_answer_never_holds_the_value(monkeypatch: pytest.MonkeyPatch) -> No
     assert _SECRET_VALUE not in ok.text
     assert _SECRET_VALUE not in bad.text
     assert _SECRET_VALUE not in str(logs)
+
+
+def test_the_form_posts_to_the_card_address_without_htmx(monkeypatch: pytest.MonkeyPatch) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "web-1")
+    _patch_ops(monkeypatch)
+    client, mock, _csrf = _client()
+    with mock:
+        card = client.get("/ui/connectors/web-1/credential")
+    form_tag = card.text.split("<form", 1)[1].split(">", 1)[0]
+    assert 'method="post"' in form_tag
+    assert 'action="/ui/connectors/web-1/credential"' in form_tag
+
+
+def test_a_get_with_values_in_the_query_stores_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "web-1")
+    calls = _patch_ops(monkeypatch)
+    client, mock, _csrf = _client()
+    with mock:
+        card = client.get("/ui/connectors/web-1/credential", params=_PASSWORD_FORM)
+    assert card.status_code == 200
+    assert _puts(calls) == []
+    assert _approval_rows() == []
 
 
 def test_unknown_way_is_refused_without_a_call(monkeypatch: pytest.MonkeyPatch) -> None:

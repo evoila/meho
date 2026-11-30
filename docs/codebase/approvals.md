@@ -418,19 +418,37 @@ Two kinds of rows carry a keyed hash of a call's params:
   call that changed any value, a password too, does not match.
   The request also keeps the params themselves, because MEHO runs the
   approved call with them:
-  - A call of class `credential_write` or `credential_use`, a waiting
-    plain step of a multi-step operation of one of these classes, and a
-    `k8s.apply` whose manifest holds a Secret
-    or a secret-looking value (the param a connector declares with
-    `declare_hidden_stored_param`),
-    keep the params, and the params of a parent multi-step call, only in
-    the encrypted one-time handoff (`approval_handoff`). The row keeps no
-    plain copy, also not when the request is approved and never runs.
-    Without a valid `APPROVAL_HANDOFF_ENCRYPTION_KEY` MEHO refuses such a
-    call instead of letting it wait. A `k8s.apply` gets its own refusal
-    text, which says what to set (`declare_hidden_stored_param(...,
+  - These calls keep the params, and the params of a parent multi-step
+    call, only in the encrypted one-time handoff (`approval_handoff`):
+    - a call of class `credential_write` or `credential_use`;
+    - a waiting plain step of a multi-step operation of one of these
+      classes;
+    - a `k8s.apply` whose manifest holds a Secret or a secret-looking
+      value (the param a connector declares with
+      `declare_hidden_stored_param`);
+    - a call whose params, or whose parent's params, hold a value under a
+      secret name, at any depth (`holds_secret_named_value` in
+      `operations/approval_queue.py`). The name rule is the one of the
+      broadcast scrub (`password`, `licenseKey`, `client_secret`, ...). A
+      string (also an empty one), an object or a list under such a name
+      counts. A number counts only when the last word of the name names
+      the secret (`password` yes, `password_max_age_days` no;
+      `name_ends_in_secret_word` in `broadcast/events.py`). `true`,
+      `false` and `null` never count.
+
+    The row keeps no params (`params` is NULL), and the parent of a step
+    keeps only `op_id` and `request_sent`, also when the request is
+    approved and never runs. The approved run reads the params from the
+    handoff once and checks them against `params_hash`. A re-run of a
+    failed run needs the params sent again. Without a valid
+    `APPROVAL_HANDOFF_ENCRYPTION_KEY` MEHO refuses such a call instead of
+    letting it wait, with the text "MEHO cannot keep this call while it
+    waits: the encrypted one-time store has no valid key
+    (APPROVAL_HANDOFF_ENCRYPTION_KEY)." (`HANDOFF_KEY_MISSING_REASON` in
+    `operations/dispatcher.py`). A `k8s.apply` gets its own refusal text,
+    which says what to set (`declare_hidden_stored_param(...,
     refusal=...)`).
-  - For most operations they are stored in `approval_request.params`,
+  - For every other call they are stored in `approval_request.params`,
     in plain form only while the request waits. As soon as the run claim
     is won (`claim_resume`), or the request is rejected, withdrawn or
     expires (`end_run_input`, also an approved request that nobody
@@ -443,13 +461,16 @@ Two kinds of rows carry a keyed hash of a call's params:
     (`POST /api/v1/approvals/{id}/rerun`) then needs the params sent
     again, as for a credential write; the stored copy with markers never
     runs (`_stored_call` treats it as not stored).
-    A marker the requester sent as a value is different (#6064). Example:
-    an object read from MEHO and passed back unchanged, like the
-    `expected_before` of a FortiGate interface update. Such params still
-    match `params_hash`, because the hash covers the marker too, so the
-    approved run uses them as sent (`_stored_params_can_run`). Stored
-    params with a marker that do not match the hash are the ones MEHO
-    hid; they never run.
+    Before an approved run uses the stored params, MEHO checks them
+    against `params_hash` every time (`_stored_params_can_run`). Only
+    params that match run. This holds with no marker, with any other
+    text and with MEHO's own marker. Params that do not match never run:
+    the resume ends with `approval_resume_params_unavailable`, and a
+    re-run asks for the params. A row with no `params_hash` never runs
+    its stored params. A marker the requester sent as a value matches,
+    because the hash covers it. Example: an object read from MEHO and
+    passed back unchanged, like the `expected_before` of a FortiGate
+    interface update. Such params run as sent.
   - For a `credential_write` operation they are not on the request row.
     They are encrypted in `approval_execution_payload` instead (see
     "Credential-write execution custody" below).
@@ -576,8 +597,11 @@ custody.
 credential-write operation (for example a Vault KV write) may wait for
 approval. This holds for human and service callers alike. Without a valid key,
 MEHO denies the operation instead of letting it wait, with the message
-`credential-write approval custody is unavailable; configure a valid
-APPROVAL_HANDOFF_ENCRYPTION_KEY before parking this operation`. In the Helm
+`MEHO cannot keep this call while it waits: the encrypted one-time store has
+no valid key (APPROVAL_HANDOFF_ENCRYPTION_KEY).` The same holds for every
+other call that keeps its params only in the one-time store (see "The params
+hash on requests and audit rows" above), for example a call whose params hold
+a password. In the Helm
 chart, `approvalHandoff.enabled` is unset by default. Unset means on when a
 built-in core part is on, and off when none is. `corePostgres.enabled` is
 `true` by default, so an install with unchanged values has the key. An
@@ -1863,8 +1887,9 @@ there.
   - the "no admin" note shows for every waiting change of rights with a
     sure count of zero admins, also `policy.apply`, `policy.classify` and
     a change in any other realm;
-  - the one-admin note shows only when the person who asked is the only
-    admin of the tenant and the card's `login_realm` fact is true, by the
+  - the one-admin note shows only when MEHO finds no platform admin in the
+    tenant other than the person who asked, and the card's `login_realm`
+    fact is true, by the
     facts the approve uses: `grant_facts(request)` is not `None` and its
     `login_realm` is true. The connector sets the fact for MEHO's own
     login realm, for `master` and for the target's admin realm, and also
@@ -1873,28 +1898,33 @@ there.
     approve.
 
   `policy.apply`, `policy.classify` (they have no realm) and a change in
-  another realm get no one-admin note. Two or more admins and a count that
-  is not known give no note. When the tenant has at least one admin, a
-  request whose asker is not an admin (an Operator, an agent or a service
-  login) gets no note. A failed read of the note gives
+  another realm get no one-admin note. Another platform admin and a count
+  that is not known give no note. Only platform admins count here, because in
+  these realms only a platform admin approves. So an asker who is a tenant
+  admin, an Operator, an agent or a service login gets the note when the
+  tenant has no platform admin. A failed read of the note gives
   no note; the call still waits for approval. The one-admin note is in
   `extras.approval_note` and at the end of `error`: "A platform admin must
   approve this change. It is in MEHO's own login realm, in `master` or in
   the target's admin realm, or MEHO could not make sure that it is not. You can
   approve it yourself only if you are a platform admin and asked for it
-  in the web console. MEHO found no other admin in this tenant." and a
-  link to the approvals guide. The request is still stored, so an admin
+  in the web console. MEHO found no other platform admin in this tenant." and a
+  link to the approvals guide. For a change that can change the approval
+  sign-in, and for a change that sets the password of the asker's own login,
+  the asker is always refused, so the note leaves out the sentence "You can
+  approve it yourself only if you are a platform admin and asked for it in
+  the web console." (`asker_never_approves` in `grant_approval.py`). The request is still stored, so an admin
   added later can approve it. `meho operation call` prints the note under
   the parked hint. The web console shows it in the waiting answer of the
   Keycloak pages, the operation run window, and the classify page.
-- `/api/v1/health` and `meho_status` report the count in
-  `approvals.rights_change_admins`. `meho doctor` shows the line "second
-  admin". For one admin it warns "This tenant has only one admin. Some
-  changes of rights in MEHO's own login realm need a platform admin other
-  than the person who asked." Its fix says "add a second platform admin in
-  Keycloak (in MEHO-Platform-Admins)" with the guide link. Two or more
-  admins give an ok line. When the count is not known or the backplane is
-  older, there is no line.
+- `/api/v1/health` and `meho_status` report the number of tenant admins and
+  platform admins together in `approvals.rights_change_admins`. `meho doctor`
+  shows the line "second admin". For one admin it warns "This tenant has only
+  one admin. Some changes of rights in MEHO's own login realm need a platform
+  admin other than the person who asked." Its fix says "add a second platform
+  admin in Keycloak (in MEHO-Platform-Admins)" with the guide link. Two or
+  more admins give an ok line. When the count is not known or the backplane
+  is older, there is no line.
 - The fix of the `meho doctor` line "approval sign-in" says who runs
   `keycloak.authflow.ensure_approval_flow`: a platform admin in the web
   console runs it at once; asked with a token, it waits and a second
@@ -1903,10 +1933,9 @@ there.
 
   | Admins | Note |
   |---|---|
-  | none | "This tenant has no admin." and the guide link, for every waiting change of rights. No sentence about who must approve, because one more admin would not be enough. |
-  | one, the requester | the full note above and the link, only where the card's `login_realm` fact is true; elsewhere no note |
-  | one, another person | no note. In MEHO's own login realm, in `master` and in the target's admin realm, only a platform admin approves; MEHO counts tenant admins and platform admins together, so there is no note also when that other admin is a tenant admin only. |
-  | two or more | no note |
+  | no admin at all | "This tenant has no admin." and the guide link, for every waiting change of rights. No sentence about who must approve, because one more admin would not be enough. |
+  | no platform admin other than the requester | the full note above and the link, only where the card's `login_realm` fact is true; elsewhere no note. This holds when the tenant has tenant admins only, too. |
+  | another platform admin | no note |
   | not known | no note |
 
   The "no admin" note shows only for a sure count of zero. Today the read of
@@ -3086,7 +3115,7 @@ for approval.
   secret value. When the request has the note of `rights_change_note` (see
   [the note for a tenant with one admin](#the-rights-change-mark-an-admin-approves-it-in-the-web-console)),
   the note follows this text. On an approved request, the note keeps only "MEHO
-  found no other admin in this tenant." and the guide link, also in
+  found no other platform admin in this tenant." and the guide link, also in
   `extras.approval_note`: the part about who must approve is left out. A
   retry of a waiting request keeps the text "requires approval before
   execution" and the full note.
@@ -6614,10 +6643,25 @@ repository, no operation made from an API file at run time.
   can cover it"; moves from `credential_read`, `credential_write`,
   `credential_mint` or `credential_use` to another class; or is removed. A new row passes, and
   so does a change to more approval or a higher level.
+- **A caller that runs more (`runs_more`).** A row may hold `answer`: each
+  caller column (`person`, `personal_agent`, `service_agent`) with `run`,
+  `wait` or `refuse`, and `rule`: each caller column with the id of the rule
+  that gave the answer. A caller column whose answer goes from `wait` or
+  `refuse` to `run` fails. A base row with no `answer` key does not count. The
+  snapshot has no `answer` key yet, so today nothing is found.
+- **A caller that loses its answer (`lost_answer`).** A caller column that
+  has an answer in the base row and none in the head row fails: the head row
+  has no `answer`, or not that column. Any answer other than `run`, `wait` or
+  `refuse`, in any row of either table, stops the judge.
 - **List a wanted change.** Add one entry for each change, with a one-line
   reason, to `backend/tests/snapshots/approval_table_approved.yaml`:
   `op_id`, `connector_id`, `change` (`lowered_level`, `lost_approval`,
-  `lost_never`, `left_credential` or `removed`) and `reason`. Only entries
+  `lost_never`, `left_credential`, `removed` or `lost_answer`) and `reason`. A `runs_more`
+  entry has `change: runs_more`, `rule` (the rule id) and `reason`, and no
+  `op_id`: one entry approves every `runs_more` change whose head row names
+  that rule for that caller column. One `lost_answer` entry covers every
+  caller column that its row loses; a second entry for the same row is
+  stale. Only entries
   that the pull request adds count. An entry that matches no change is
   stale and fails the job. An entry already on the base branch approves
   nothing and never fails. Write each value on one line: plain text, or

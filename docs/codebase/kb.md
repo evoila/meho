@@ -558,7 +558,7 @@ one is skipped (`action: "skip"`), and `reason` says why:
 2. **Secret check** (`kb/secret_check.py::find_secret`). The generic
    secret shapes of the redaction engine (`redaction.md`): login
    headers, bearer tokens, JWTs, labelled passwords and keys
-   (`api_key`), private key blocks, password hashes, Ceph keys, BIND key
+   (`api_key`), vendor access tokens (`ghp_...`, `AKIA...`), private key blocks, password hashes, Ceph keys, BIND key
    secrets and secrets in links. A placeholder such as `<password>` or
    `${TOKEN}` is not a secret, but only when the whole value is one
    placeholder, with at most quotes around it and punctuation after it:

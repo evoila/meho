@@ -41,10 +41,11 @@
 # four short jobs `changes`, `python-unit-lane`, `python-integration` and
 # `helm-lint-template` stay hosted, to keep the main pool free.
 #
-# Second runner site (#7085): unit test shards 4-6 of a pull request can run
+# Second runner site (#7085): unit test shards 5-6 of a pull request can run
 # on a second runner site, in the job `python-unit-shard-second-site`. This
-# happens only when a person has switched it on and its smoke check passed
-# in the last 45 minutes. That job names no secret. Every doubt means today's
+# happens only when a person has switched it on, its smoke check passed
+# in the last 45 minutes, and at most 3 jobs already wait for a runner
+# there. That job names no secret. Every doubt means today's
 # pool. See `docs/codebase/devops.md`, "Second runner site".
 #
 # GitHub-hosted unit shards: unit test shards 1-3 of a pull request can run
@@ -291,11 +292,12 @@ jobs:
     #                tests, any error, and every merge_group / nightly run give
     #                `false` (the full run).
     #
-    #   second_site — `on` when unit test shards 4-6 run on the second
+    #   second_site — `on` when unit test shards 5-6 run on the second
     #                runner site (#7085), else empty. Only on a pull request
     #                from this repository that runs all six shards, on the
-    #                first attempt, when the site is switched on and its smoke
-    #                check passed in the last 45 minutes. Every doubt gives
+    #                first attempt, when the site is switched on, its smoke
+    #                check passed in the last 45 minutes, and at most 3 jobs
+    #                already wait for a runner there. Every doubt gives
     #                empty (today's pool). The step `second-site` decides.
     #
     #   pr_hosted — `on` when unit test shards 1-3 run on GitHub-hosted
@@ -650,11 +652,12 @@ jobs:
             echo "::warning title=Old unit test map::${OLD_MAP}"
             echo "Old unit test map: ${OLD_MAP}" >> "${GITHUB_STEP_SUMMARY}"
           fi
-      - name: Pick the runner site for unit shards 4-6
+      - name: Pick the runner site for unit shards 5-6
         # #7085. The script checks every rule and writes one notice that
         # says why. A failure or a timeout here leaves the output empty,
         # which means today's pool, so this step can never fail or hold up
-        # the job. `actions: read` above lets it read the smoke runs.
+        # the job. `actions: read` above lets it read the smoke runs, and
+        # the runs and jobs that wait for the site.
         id: second-site
         continue-on-error: true
         timeout-minutes: 2
@@ -866,11 +869,11 @@ jobs:
       # lockstep. To rebalance the shards, refresh the measured file times
       # (tests/_unit_shard_durations.json, see tests/_unit_shard_split.py).
       # Second runner site: when `changes` says `second_site=on`, this job
-      # runs shards 1-3 and python-unit-shard-second-site runs shards 4-6.
+      # runs shards 1-4 and python-unit-shard-second-site runs shards 5-6.
       # GitHub-hosted runners: when `changes` says `pr_hosted=on`, this job
       # runs shards 4-6 and python-unit-shard-hosted runs shards 1-3. When
-      # both are on, this job runs shard 1, python-unit-shard-hosted runs
-      # shards 2-3 and the second site runs shards 4-6.
+      # both are on, this job runs shards 1 and 4, python-unit-shard-hosted
+      # runs shards 2-3 and the second site runs shards 5-6.
       fail-fast: false
       # The nightly run's limit on heavy runners (#7304). On a `schedule`
       # run, each of the two heavy matrices (this one and python-coverage,
@@ -881,7 +884,7 @@ jobs:
       # once. tests/test_ci_nightly_heavy_cap.py checks this.
       max-parallel: &nightly-heavy-max-parallel ${{ github.event_name == 'schedule' && 3 || 256 }}
       matrix:
-        shard: ${{ fromJSON((needs.changes.outputs.single_connector != '' || needs.changes.outputs.test_map == 'true') && '[1]' || (needs.changes.outputs.second_site == 'on' && needs.changes.outputs.pr_hosted == 'on') && '[1]' || needs.changes.outputs.second_site == 'on' && '[1, 2, 3]' || needs.changes.outputs.pr_hosted == 'on' && '[4, 5, 6]' || '[1, 2, 3, 4, 5, 6]') }}
+        shard: ${{ fromJSON((needs.changes.outputs.single_connector != '' || needs.changes.outputs.test_map == 'true') && '[1]' || (needs.changes.outputs.second_site == 'on' && needs.changes.outputs.pr_hosted == 'on') && '[1, 4]' || needs.changes.outputs.second_site == 'on' && '[1, 2, 3, 4]' || needs.changes.outputs.pr_hosted == 'on' && '[4, 5, 6]' || '[1, 2, 3, 4, 5, 6]') }}
     # 35-min cap: hang backstop only. Expected job wall is ~17-21 min (setup
     # ~2-3 min + pytest ~15-19 min). Setup plus the 1500 s budget stays under
     # the cap. So a shard whose pytest ends after 1500 s but before the cap
@@ -1495,6 +1498,11 @@ jobs:
           # still count. The non-required python-timing-tests job checks
           # the limits (#6270, tests/_time_limits.py).
           MEHO_SKIP_TIME_LIMITS: "1"
+          # Time limits taken from wallclock_limit() are 3 times longer on
+          # a pull request and in the merge queue, so a busy runner does not
+          # fail them. The nightly run checks the real limits (factor 1)
+          # (#7220, tests/_time_limits.py).
+          MEHO_TIME_LIMIT_FACTOR: ${{ github.event_name == 'schedule' && '1' || '3' }}
           # The chart render tests FAIL (not skip) when helm is missing,
           # so losing the Install Helm step above cannot hide them again.
           MEHO_REQUIRE_HELM: "1"
@@ -1805,11 +1813,12 @@ jobs:
 
   python-unit-shard-second-site:
     name: Python unit shard ${{ matrix.shard }}/6
-    # Second runner site (#7085). Unit shards 4-6 of a pull request, when the
+    # Second runner site (#7085). Unit shards 5-6 of a pull request, when the
     # `changes` job says `second_site=on`: a person switched the site on
-    # (repository variable MEHO_CI_SECOND_SITE), and its smoke check
-    # (second-site-smoke.yml) passed in the last 45 minutes. Then
-    # python-unit-shard runs only shards 1-3. In every other case this job
+    # (repository variable MEHO_CI_SECOND_SITE), its smoke check
+    # (second-site-smoke.yml) passed in the last 45 minutes, and at most 3
+    # jobs already waited for a runner there. Then python-unit-shard runs
+    # only shards 1-4. In every other case this job
     # is skipped and python-unit-shard runs all six shards, with its own
     # runner, secrets and steps.
     #
@@ -1848,7 +1857,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [4, 5, 6]
+        # second_site_watchdog.sh watches these shards (`site_shards`).
+        shard: [5, 6]
     # Same cap as python-unit-shard. A job that waits for a runner is not
     # stopped by it: the job `second-site-watchdog` covers that.
     timeout-minutes: 35
@@ -1966,12 +1976,12 @@ jobs:
     # MEHO_CI_PR_HOSTED to `on`, and the run runs all six shards. Which
     # shards then wait for our heavy runners (python-unit-shard):
     # - second site off: shards 4-6; this job runs shards 1-3;
-    # - second site on: only shard 1; this job runs shards 2-3, and the
-    #   second site runs shards 4-6.
+    # - second site on: shards 1 and 4; this job runs shards 2-3, and the
+    #   second site runs shards 5-6.
     # python-unit-shard always keeps a shard, because only it checks the
     # pinned vendor API files of the spec shelf. In every other case this
     # job is skipped and the shards run as before: all six on our heavy
-    # runners, or shards 1-3 there and shards 4-6 on the second site when
+    # runners, or shards 1-4 there and shards 5-6 on the second site when
     # that site is on.
     #
     # The same shape as python-unit-shard-second-site:
@@ -2531,14 +2541,14 @@ jobs:
     #  4. No-backend path (#5296). When `backend_python` is `false`, lint and
     #     the shards skip by their own `if:`, and `python-outside-backend`
     #     must pass instead. On every other path that job is skipped.
-    #  5. Second runner site (#7085). When `second_site` is `on`, shards 1-3
-    #     run in python-unit-shard and shards 4-6 in
+    #  5. Second runner site (#7085). When `second_site` is `on`, shards 1-4
+    #     run in python-unit-shard and shards 5-6 in
     #     python-unit-shard-second-site, and both must succeed. When it is
     #     empty, the second-site job must be skipped, and python-unit-shard
     #     alone stands for the shards.
     #  6. GitHub-hosted unit shards. When `pr_hosted` is `on`, shards 1-3 run
     #     in python-unit-shard-hosted and must succeed; python-unit-shard runs
-    #     shards 4-6, or only shard 1 when the second site runs shards 4-6
+    #     shards 4-6, or shards 1 and 4 when the second site runs shards 5-6
     #     (then the hosted job runs shards 2-3). When `pr_hosted` is empty,
     #     the hosted job must be skipped. So this check keeps its name, and
     #     it still needs all six shards to pass, wherever they ran.
@@ -2588,7 +2598,7 @@ jobs:
           echo "python-outside-backend (tests that read outside backend/): ${outside}"
           second_site="${CHANGES_SECOND_SITE}"
           site2="${SECOND_SITE_RESULT}"
-          echo "second_site='${second_site}' (on = shards 4-6 ran on the second runner site); python-unit-shard-second-site: ${site2}"
+          echo "second_site='${second_site}' (on = shards 5-6 ran on the second runner site); python-unit-shard-second-site: ${site2}"
           pr_hosted="${CHANGES_PR_HOSTED}"
           hosted="${HOSTED_RESULT}"
           echo "pr_hosted='${pr_hosted}' (on = shards 1-3 ran on GitHub-hosted runners); python-unit-shard-hosted: ${hosted}"
@@ -2624,7 +2634,7 @@ jobs:
           # skipped, and any other result fails the lane closed.
           if [ "${second_site}" = "on" ]; then
             if [ "${shards}" != "success" ] || [ "${site2}" != "success" ]; then
-              shards="failure (shards 1-3: ${shards}, shards 4-6 on the second site: ${site2})"
+              shards="failure (shards 1-4: ${shards}, shards 5-6 on the second site: ${site2})"
             fi
           elif [ "${site2}" != "skipped" ]; then
             echo "::error title=Python unit lane red::the second runner site is off for this run, but python-unit-shard-second-site reports '${site2}' instead of 'skipped'. Failing the required unit lane closed."
@@ -3758,6 +3768,11 @@ jobs:
           # still count. The non-required python-timing-tests job checks
           # the limits (#6270, tests/_time_limits.py).
           MEHO_SKIP_TIME_LIMITS: "1"
+          # Time limits taken from wallclock_limit() are 3 times longer on
+          # a pull request and in the merge queue, so a busy runner does not
+          # fail them. The nightly run checks the real limits (factor 1)
+          # (#7220, tests/_time_limits.py).
+          MEHO_TIME_LIMIT_FACTOR: ${{ github.event_name == 'schedule' && '1' || '3' }}
         run: |
           # Show the memory lines of the sampler in this log (see
           # scripts/ci/memory_sampler.sh). The running test comes from
@@ -4493,14 +4508,16 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # Second runner site watchdog (#7085). The site can die after its last good
-  # smoke check, and unit shards 4-6 would then wait for a runner. A job that
+  # smoke check, and unit shards 5-6 would then wait for a runner. A job that
   # has no runner is not stopped by `timeout-minutes`, and GitHub gives up on
   # it only after 24 hours, so the required check would hang with it. This job
   # stops the run when a shard waited 30 minutes and the site started no job
   # in that time (#7200), right after a fresh read of the jobs, so the check
   # goes red instead. A site that started a job is busy, not down: the job
-  # then waits up to 35 minutes more (the time limit of a shard). A failed
-  # read of this run never leads to a cancel.
+  # then waits up to 35 minutes more (the time limit of a shard), and so does
+  # a shard of this run that started on the site. When the job cannot read
+  # this run's jobs, or cannot decide, it stops the run too, so the run never
+  # waits on the site.
   #
   # Not a required check. It runs only when `changes` picked the second site,
   # on a GitHub-hosted runner so it does not need that site, and not on a

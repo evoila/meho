@@ -235,9 +235,9 @@ async def _lookup_existing_descriptor(
 def _apply_skip_reembed(existing: EndpointDescriptor, ctx: UpsertContext) -> None:
     """Update non-embedding fields on a body-hash-matched row.
 
-    Leave ``summary`` / ``description`` / ``tags`` alone (the hash
-    match proved they're equal) so the ORM identity map stays
-    consistent; only refresh the proto-derived non-embedding fields.
+    Keep the stored embedding, ``summary`` and ``description``. Write
+    the spec's ``tags``: the search text leaves out ``no-trace-body``,
+    so a hash match does not prove the stored tags are the spec's tags.
 
     ``needs_reingest`` is cleared on both existing-row branches (#3102):
     the freshly parsed ``parameter_schema`` just replaced the stored one
@@ -250,6 +250,7 @@ def _apply_skip_reembed(existing: EndpointDescriptor, ctx: UpsertContext) -> Non
     """
     existing.method = ctx.proto.method
     existing.path = ctx.proto.path
+    existing.tags = ctx.tags_with_marker
     existing.parameter_schema = ctx.proto.parameter_schema
     existing.response_schema = ctx.proto.response_schema
     _seed_llm_instructions(existing, ctx)

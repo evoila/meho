@@ -9,7 +9,13 @@ Shapes go down, places go across:
 * ``card``: the parameters shown on an approval card
   (:func:`_redact_echoed_params`);
 * ``stored``: the stored result of a call
-  (:func:`apply_connector_boundary_redaction`).
+  (:func:`apply_connector_boundary_redaction`);
+* ``command``: the command preview of an approval card
+  (:func:`hide_shell_script`);
+* ``knowledge``: the check of a knowledge page from outside
+  (:func:`find_secret`), which refuses the page;
+* ``session``: the check of an uploaded session file
+  (:func:`check_part`), which replaces the value.
 
 Each shape is checked alone, inside a sentence, and after a secret-like
 label (``api_key=``). The settings check gives the free-text answer for
@@ -34,9 +40,12 @@ from meho_backplane.instance_settings.schema import (
     find_secret_shaped_values,
     parse_settings_file,
 )
+from meho_backplane.kb.secret_check import find_secret
 from meho_backplane.operations._preview import _redact_echoed_params
 from meho_backplane.redaction import apply_connector_boundary_redaction, get_default_policy
+from meho_backplane.redaction.command_line import HIDDEN, hide_shell_script
 from meho_backplane.redaction.secret_shapes import SHAPE_WORDS
+from meho_backplane.session_store.secret_check import check_part
 
 _UPPER_DIGITS = string.ascii_uppercase + string.digits
 _ALNUM = string.ascii_letters + string.digits
@@ -52,9 +61,9 @@ def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
-def _signed_token() -> str:
+def _signed_token(indent: int | None = None) -> str:
     header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
-    payload = _b64url(json.dumps({"sub": _word(12)}).encode())
+    payload = _b64url(json.dumps({"sub": _word(12)}, indent=indent).encode())
     return f"{header}.{payload}.{_word(43)}"
 
 
@@ -92,11 +101,39 @@ def _stored(text: str) -> str:
     return str(stored.redacted["message"])
 
 
+def _command(text: str) -> str:
+    return hide_shell_script(text)
+
+
+def _knowledge(text: str) -> str:
+    return "" if find_secret(text) else text
+
+
+def _session(text: str) -> str:
+    return check_part(text.encode()).content.decode()
+
+
 PLACES = (
     Place("free_text", _free_text),
     Place("card", _card),
     Place("stored", _stored),
+    Place("command", _command),
+    Place("knowledge", _knowledge),
+    Place("session", _session),
 )
+
+#: The places that read the one list on their own terms.
+_OTHERS = frozenset({"command", "knowledge", "session"})
+#: The places that refuse the whole text. The others hide the value and
+#: keep the text around it.
+_REFUSING = frozenset({"free_text", "knowledge"})
+#: What a hiding place puts in place of a vendor token.
+_TOKEN_MARKERS = {
+    "card": "[REDACTED:vendor_token]",
+    "stored": "[REDACTED:vendor_token]",
+    "session": "[REDACTED:vendor_token]",
+    "command": HIDDEN,
+}
 
 
 @dataclass(frozen=True)
@@ -108,6 +145,9 @@ class Shape:
     answers hold alone and inside a sentence. After a secret-like label
     the approval card and the stored result hide every value. ``pattern`` names the default policy
     rule of the row (``None`` for a decode rule or a text of no rule).
+    ``others`` names the places of :data:`_OTHERS` that catch the value: the
+    command preview hides it, the knowledge page check refuses it, the
+    session upload check replaces it.
     """
 
     name: str
@@ -115,11 +155,19 @@ class Shape:
     hidden: bool
     refused: bool
     pattern: str | None = None
+    others: frozenset[str] = frozenset()
+
+    @property
+    def from_the_start(self) -> frozenset[str]:
+        """The places that hide this shape together with all text before it."""
+        if self.pattern != "pem_private_key_tail":
+            return frozenset()
+        return self.caught - _REFUSING
 
     @property
     def caught(self) -> frozenset[str]:
         places = {"card", "stored"} if self.hidden else set()
-        return frozenset(places | ({"free_text"} if self.refused else set()))
+        return frozenset(places | ({"free_text"} if self.refused else set()) | self.others)
 
 
 def _key_block(label: str = "", body_length: int = 64) -> str:
@@ -138,113 +186,192 @@ def _cookie_part() -> str:
 _SURE = {"hidden": True, "refused": True}
 _HIDDEN_ONLY = {"hidden": True, "refused": False}
 _SHOWN = {"hidden": False, "refused": False}
+#: A vendor token: hidden and refused, and caught in every other place.
+_TOKEN = {**_SURE, "others": _OTHERS}
+#: Caught by the knowledge page check and the session upload check.
+_PAGE_AND_SESSION = frozenset({"knowledge", "session"})
 
 SHAPES = (
-    # Vendor tokens with a clear prefix: hidden and refused.
+    # Vendor tokens with a clear prefix: hidden and refused, and caught in
+    # every other place.
     *(
-        Shape(f"github {p}", lambda p=p: p + _word(36), **_SURE, pattern="vendor_token")
+        Shape(f"github {p}", lambda p=p: p + _word(36), **_TOKEN, pattern="vendor_token")
         for p in ("gh" + "p_", "gh" + "o_", "gh" + "u_", "gh" + "s_", "gh" + "r_")
     ),
+    Shape("github short form", lambda: "gh" + "p_" + _word(20), **_TOKEN),
     Shape(
         "github fine-grained",
         lambda: "github_" + f"pat_{_word(22)}_{_word(59)}",
-        **_SURE,
-        pattern="vendor_token",
+        **_TOKEN,
     ),
-    Shape("cloud key id AKIA", lambda: "AK" + "IA" + _word(16, _UPPER_DIGITS), **_SURE),
-    Shape("cloud key id ASIA", lambda: "AS" + "IA" + _word(16, _UPPER_DIGITS), **_SURE),
-    Shape("chat xoxb", lambda: "xo" + f"xb-{_slack_digits(12, 13)}-{_word(24)}", **_SURE),
+    Shape("gitlab personal token", lambda: "gl" + "pat-" + _word(20), **_TOKEN),
+    Shape("cloud key id AKIA", lambda: "AK" + "IA" + _word(16, _UPPER_DIGITS), **_TOKEN),
+    Shape("cloud key id ASIA", lambda: "AS" + "IA" + _word(16, _UPPER_DIGITS), **_TOKEN),
+    Shape("chat xoxb", lambda: "xo" + f"xb-{_slack_digits(12, 13)}-{_word(24)}", **_TOKEN),
     Shape(
         "chat xoxp",
         lambda: "xo" + f"xp-{_slack_digits(12, 12, 13)}-{secrets.token_hex(16)}",
-        **_SURE,
+        **_TOKEN,
     ),
-    Shape("chat xoxe refresh", lambda: "xo" + "xe-1-" + _word(140, _UPPER_DIGITS), **_SURE),
+    Shape("chat xoxe refresh", lambda: "xo" + "xe-1-" + _word(140, _UPPER_DIGITS), **_TOKEN),
     Shape(
         "chat xoxe.xoxp rotating",
         lambda: "xo" + "xe." + "xo" + "xp-1-" + _word(160, _UPPER_DIGITS),
-        **_SURE,
+        **_TOKEN,
     ),
     Shape(
         "chat xoxc client",
         lambda: "xo" + f"xc-{_slack_digits(12, 12, 13)}-{secrets.token_hex(32)}",
-        **_SURE,
+        **_TOKEN,
     ),
     Shape(
         "chat xoxd cookie",
         lambda: "xo" + f"xd-{_cookie_part()}%2F{_word(20)}%3D",
-        **_SURE,
+        **_TOKEN,
     ),
-    Shape("payment sk_live_", lambda: "sk_" + "live_" + _word(24), **_SURE),
-    Shape("payment rk_live_", lambda: "rk_" + "live_" + _word(24), **_SURE),
+    Shape("payment sk_live_", lambda: "sk_" + "live_" + _word(24), **_TOKEN),
+    Shape("payment rk_live_", lambda: "rk_" + "live_" + _word(24), **_TOKEN),
     Shape("not a token: xoxo- and letters", lambda: "xoxo-" + "hugs-and-kisses", **_SHOWN),
     Shape("not a token: xoxo- and a release name", lambda: "xoxo-" + "release-2026", **_SHOWN),
     Shape("not a token: xoxa- and a short name", lambda: "xoxa-" + "build-7", **_SHOWN),
+    Shape(
+        "chat xoxb short team number",
+        lambda: "xo" + f"xb-{_slack_digits(3)}-{_word(24)}",
+        **_TOKEN,
+    ),
+    Shape(
+        "chat xoxb older bot form", lambda: "xo" + f"xb-{_slack_digits(8)}-{_word(19)}", **_TOKEN
+    ),
+    Shape("chat xoxd cookie, letters and digits", lambda: "xo" + "xd-" + _word(60), **_TOKEN),
+    Shape(
+        "not a token: xoxd- and a short file name", lambda: "xoxd-" + "release%20notes", **_SHOWN
+    ),
+    # A name of the shape of a chat token is hidden and refused like one.
+    *(
+        Shape(f"a name like a token: {text[:5]} ({index})", lambda text=text: text, **_TOKEN)
+        for index, text in enumerate(
+            (
+                "xoxb-" + "1-" + "configurationsnapshot2026",
+                "xoxp-" + "12-" + "integrationtestresults",
+                "xoxd-" + "a" * 45,
+                "xoxa-" + "2026-11-28-" + "nightlybuildartifacts01",
+                "xoxe." + "xoxp-" + "1-" + "rotationschedulereadme",
+                "xoxo-" + "2026-" + "NovemberMaintenanceRelease",
+                "xoxs-" + "7-" + "SupportTicketAttachment01",
+            )
+        )
+    ),
     Shape(
         "not a token: github_pat_ and a setting name",
         lambda: "github_pat_" + "expiry_notification_days",
         **_SHOWN,
     ),
+    # A letter, a digit or ``_`` before the prefix makes it part of a name.
+    Shape("not a token: a prefix inside a name", lambda: "x_" + "gh" + "p_" + _word(36), **_SHOWN),
+    Shape(
+        "not a token: a prefix between underscores",
+        lambda: "_" + "gh" + "p_" + _word(36) + "_",
+        **_SHOWN,
+    ),
     # The sure rules of the free-text check that a regex of the list cannot do.
-    Shape("full key block", _key_block, **_SURE, pattern="pem_private_key"),
+    Shape("full key block", _key_block, **_SURE, others=_OTHERS, pattern="pem_private_key"),
+    Shape(
+        "key block with a lower-case label",
+        lambda: _key_block().lower(),
+        **_SHOWN,
+    ),
     # A body line that does not decode to a key, so the row checks the key
     # block rule and not the decode rule.
     Shape(
         "full key block, two spaces in the label",
         lambda: _key_block("RSA  ", 63),
-        hidden=False,
-        refused=True,
+        **_SURE,
+        others=_OTHERS,
     ),
-    Shape("signed token decoded", _signed_token, **_SURE),
+    Shape("signed token decoded", _signed_token, **_SURE, others=_OTHERS),
+    Shape(
+        "signed token, pretty-printed payload",
+        lambda: _signed_token(indent=2),
+        **_SURE,
+        others=_OTHERS,
+    ),
     Shape("32-byte base64 key decoded", _key_base64, hidden=False, refused=True),
     Shape(
         "link with a user and a password",
         lambda: f"postgresql://app:{_word(16)}@db.example.invalid:5432/app",
         **_SURE,
+        others=_OTHERS,
         pattern="url_secret",
     ),
     # Hidden only: each needs a label or a key name to be a secret.
-    Shape("key begin line alone", lambda: f"-----BEGIN RSA {_KEY_LINE}", **_HIDDEN_ONLY),
+    # The rest of a key whose BEGIN line is before the text: hidden from
+    # the start of the text, so the words before it go too. A body of 63
+    # characters does not decode to a key, so the free-text check passes it.
+    Shape(
+        "key body and end line",
+        lambda: f"{_word(63)}\n-----END RSA {_KEY_LINE}",
+        **_HIDDEN_ONLY,
+        others=frozenset({"knowledge"}),
+        pattern="pem_private_key_tail",
+    ),
+    Shape(
+        "key begin line alone",
+        lambda: f"-----BEGIN RSA {_KEY_LINE}",
+        **_HIDDEN_ONLY,
+        others=_OTHERS,
+    ),
     Shape(
         "signed token form, parts not JSON",
         lambda: f"eyJ{_word(20)}.eyJ{_word(30)}.{_word(30)}",
         **_HIDDEN_ONLY,
+        others=_OTHERS,
         pattern="jwt",
     ),
     Shape(
         "link with a user only",
         lambda: "https://" + "deploy@git.example.invalid/r.git",
         **_HIDDEN_ONLY,
+        others=_PAGE_AND_SESSION,
     ),
     Shape(
         "link with a password query value",
         lambda: "https://example.invalid/x?pass" + f"word={_word(16)}",
         **_HIDDEN_ONLY,
+        others=_OTHERS,
     ),
     # 30 letters: a word of 32 would decode to a 24-byte key by chance.
     Shape(
         "authorization header",
         lambda: "Authorization: " + "Bearer " + _word(30, string.ascii_letters),
         **_HIDDEN_ONLY,
+        others=_PAGE_AND_SESSION,
         pattern="authorization_header",
     ),
     Shape(
         "bearer and a token",
         lambda: "Bearer " + _word(30, string.ascii_letters),
         **_HIDDEN_ONLY,
+        others=_PAGE_AND_SESSION,
         pattern="bearer_token",
     ),
-    Shape("bearer and a normal word", lambda: "Bearer " + "authentication", **_HIDDEN_ONLY),
+    Shape(
+        "bearer and a normal word",
+        lambda: "Bearer " + "authentication",
+        **_HIDDEN_ONLY,
+        others=_PAGE_AND_SESSION,
+    ),
     Shape(
         "word=value",
         lambda: "pass" + "word=" + _word(12, string.ascii_letters),
         **_HIDDEN_ONLY,
+        others=_OTHERS,
         pattern="api_key",
     ),
     Shape(
         "placeholder after a label",
         lambda: "pass" + "word: <from-openbao>",
         **_HIDDEN_ONLY,
+        others=frozenset({"session"}),
     ),
     Shape(
         "kubeconfig",
@@ -256,12 +383,14 @@ SHAPES = (
         "password hash",
         lambda: "$" + "6$saltsalt$" + _word(43, _ALNUM + "./"),
         **_HIDDEN_ONLY,
+        others=_OTHERS,
         pattern="password_hash",
     ),
     Shape(
         "Ceph key",
         lambda: "key = " + "AQ" + _word(36, string.ascii_letters) + "==",
         **_HIDDEN_ONLY,
+        others=_PAGE_AND_SESSION,
         pattern="ceph_key",
     ),
     Shape(
@@ -272,6 +401,7 @@ SHAPES = (
             + '=="; };'
         ),
         **_HIDDEN_ONLY,
+        others=_PAGE_AND_SESSION,
         pattern="bind_key_secret",
     ),
     # No clear prefix: shown unless a label stands in front of it.
@@ -305,7 +435,7 @@ def test_a_shape_in_a_sentence(shape: Shape, place: Place) -> None:
     sentence = _sentence(value)
     left = place.run(sentence)
     assert (value in left) is (place.name not in shape.caught)
-    if place.name != "free_text":
+    if place.name not in _REFUSING and place.name not in shape.from_the_start:
         assert left.startswith("the run on Monday used ")
 
 
@@ -315,12 +445,12 @@ def test_a_shape_in_a_sentence(shape: Shape, place: Place) -> None:
         pytest.param(shape, place, id=f"{shape.name}-{place.name}")
         for shape in SHAPES
         for place in PLACES
-        if shape.name.startswith("chat ") and place.name != "free_text"
+        if shape.name.startswith("chat ") and place.name in _TOKEN_MARKERS
     ],
 )
 def test_a_chat_token_is_hidden_whole(shape: Shape, place: Place) -> None:
     left = place.run(_sentence(shape.make()))
-    assert left == _sentence("[REDACTED:vendor_token]")
+    assert left == _sentence(_TOKEN_MARKERS[place.name])
 
 
 @pytest.mark.parametrize(

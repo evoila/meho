@@ -199,6 +199,7 @@ from meho_backplane.operations.approved_reveal import (
 from meho_backplane.operations.grant_approval import (
     ASKED_IN_WEB_CONSOLE,
     RIGHTS_CHANGE_REFUSAL,
+    asker_never_approves,
     check_grant_approval,
     check_rights_change_approval,
     grant_audit_fields,
@@ -2375,10 +2376,11 @@ async def create_pending_request(
     stored_params: dict[str, Any] | None = params
     stored_resume_parent = resume_parent
     # A credential write or use, a step of a multi-step operation that is a
-    # credential write or use, and a call whose param a connector hides (the
-    # manifest of a k8s.apply of a Secret), keep their params and the
-    # parent's params only in the encrypted one-time handoff: the row never
-    # holds them, also not when the request is approved and never runs.
+    # credential write or use, a call whose param a connector hides (the
+    # manifest of a k8s.apply of a Secret), and a call whose params or
+    # parent's params hold a value under a secret name, keep their params and
+    # the parent's params only in the encrypted one-time handoff: the row
+    # never holds them, also not when the request is approved and never runs.
     parent_op_id = resume_parent.get("op_id") if resume_parent is not None else None
     if (
         classify_op(op_id) in SECRET_REQUEST_OP_CLASSES
@@ -2386,6 +2388,8 @@ async def create_pending_request(
             isinstance(parent_op_id, str) and classify_op(parent_op_id) in SECRET_REQUEST_OP_CLASSES
         )
         or (params is not None and hidden_stored_param(op_id, params) is not None)
+        or holds_secret_named_value(params)
+        or (resume_parent is not None and holds_secret_named_value(resume_parent.get("params")))
     ):
         handoff_payload = {"params": params, "resume_parent": resume_parent}
         stored_params = None
@@ -2502,14 +2506,14 @@ async def rights_change_note(request: ApprovalRequest) -> str | None:
     * A sure count of zero admins gives the "no admin" note for every
       waiting change of rights (:func:`is_rights_change`), also
       ``policy.apply``, ``policy.classify`` and a change in any other realm.
-    * The note that the person who asked is the only admin shows only where
+    * The note that MEHO found no other platform admin shows only where
       a platform admin must approve: the card's ``login_realm`` fact is true
       (:func:`~meho_backplane.operations.grant_approval.grant_facts`; a
       missing realm fact counts as true). There the person who asked
       approves it only as a platform admin who asked in the web console.
 
-    ``None`` for every other request, when another admin is found, when the
-    person who asked is not an admin, and when MEHO cannot count the admins
+    ``None`` for every other request, when another platform admin is found,
+    and when MEHO cannot count the admins
     (:func:`~meho_backplane.auth.tenant_admins.only_admin_note`). The request
     is stored all the same, so an admin added later can still approve it.
 
@@ -2524,6 +2528,7 @@ async def rights_change_note(request: ApprovalRequest) -> str | None:
             request.tenant_id,
             request.principal_sub,
             login_realm=facts is not None and facts.login_realm,
+            asker_never_approves=asker_never_approves(request),
         )
     except Exception:
         _log().warning("rights_change_note_failed", request_id=str(request.id), exc_info=True)
@@ -3051,6 +3056,22 @@ async def withdraw_request(
     return request
 
 
+def holds_secret_named_value(params: Any) -> bool:
+    """True when *params* hold a value under a secret name, at any depth.
+
+    The name rule is the one of
+    :func:`~meho_backplane.broadcast.events.scrub_secret_named_values`. A
+    string (also an empty one), an object or a list under such a name
+    counts. A number counts only when the last word of the name names the
+    secret (``password``, not ``password_max_age_days``). ``true``,
+    ``false`` and ``null`` never count.
+    """
+    if not isinstance(params, Mapping):
+        return False
+    _, found = scrub_secret_named_values(params, hide_numbers=True, numbers_need_secret_word=True)
+    return bool(found)
+
+
 def params_with_secret_fields_hidden(
     params: dict[str, Any] | None, *, op_id: str
 ) -> dict[str, Any] | None:
@@ -3516,22 +3537,32 @@ def _stored_call(
 def _stored_params_can_run(request: ApprovalRequest) -> bool:
     """True when the params stored on *request* are still the ones the requester sent.
 
-    Stored params without a marker (``[REDACTED:param_name]``) can run.
-    With a marker, there are two cases (#6064):
+    The stored params run only when they match the request's ``params_hash``.
+    MEHO checks this every time, whatever the params hold. So:
 
-    * MEHO wrote it (:func:`claim_resume` or :func:`end_run_input`): the
-      real secret value is gone, so the params no longer match the
-      request's ``params_hash``. They cannot run the call.
-    * The requester sent it as a value, for example an object read from
-      MEHO and passed back unchanged. The hash covers it, so the params
-      still match ``params_hash``. They run as sent.
+    * Params MEHO changed after the request (a marker such as
+      ``[REDACTED:param_name]`` written by :func:`claim_resume` or
+      :func:`end_run_input`) do not match. They cannot run the call.
+    * Params the requester sent with such a text as a value match, because
+      the hash covers it. They run as sent.
+    * A row with no ``params_hash`` cannot run its stored params.
+
+    A mismatch is logged. The log says if the params hold a marker; the
+    marker never decides the answer.
     """
     stored = cast(dict[str, Any] | None, request.params)
     if stored is None:
         return False
-    if not holds_hidden_param_values(stored):
+    if request.params_hash and params_hash_matches(stored, request.params_hash):
         return True
-    return params_hash_matches(stored, request.params_hash)
+    _log().info(
+        "approval_stored_params_do_not_match",
+        approval_request_id=str(request.id),
+        op_id=request.op_id,
+        has_params_hash=bool(request.params_hash),
+        holds_marker=holds_hidden_param_values(stored),
+    )
+    return False
 
 
 async def refuse_resume_if_release_changed(

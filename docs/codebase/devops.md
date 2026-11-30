@@ -3122,7 +3122,7 @@ of a full pull request run.
   `MEHO_CI_SITE=site3`;
 - at most 3 jobs may already wait for a runner with the site's label.
 
-The same step "Pick the runner sites for unit shards 4-6"
+The same step "Pick the runner sites for unit shards 2-6"
 (`scripts/ci/pick_second_site.sh`) decides both sites in one call. It
 writes `second_site=` and `third_site=` (each `on` or empty) and one notice
 per site. The shared rules (a pull request from this repository, no label

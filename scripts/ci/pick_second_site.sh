@@ -301,7 +301,7 @@ next_run() {
 # counting for a site once its count is above max_waiting, so then the real
 # number can be higher. A site it cannot count gets the line "<site> - 1"
 # when a read fails or its answer is odd, and "<site> - 2" when a list is
-# longer than the reads allow. Such a doubt is only for the sites that need
+# list needs reads after the reads of one pick ran out. Such a doubt is only for the sites that need
 # that list. Returns 1 or 2 the same way when the run list of ci.yml, which
 # every site needs, cannot be read.
 site_waiting() {

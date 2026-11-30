@@ -260,11 +260,22 @@ open_runs() {
 # run of the site with the most waiting jobs so far, so a site that is
 # nearly full gets the reads it needs to say so. When the sites have the same
 # count, the site with fewer runs left to read goes first, so that at least
-# one site can finish its count. Each site's runs are read in the order of
-# its list.
+# one site can finish its count. On a full tie the run number decides: an
+# odd number tries the sites from the end of the list, an even number from
+# the start, so both sites get a turn across picks. Each site's runs are
+# read in the order of its list.
 next_run() {
-  local run site best="" best_total=-1 best_left=0 count
+  local run site best="" best_total=-1 best_left=0 count number index
   local -A first=() left=()
+  local -a sites_in_turn=("${counted[@]}")
+  number="${GITHUB_RUN_NUMBER:-}"
+  [[ "${number}" =~ ^[0-9]+$ ]] || number=0
+  if (( ${number: -1} % 2 == 1 )); then
+    sites_in_turn=()
+    for (( index = ${#counted[@]} - 1; index >= 0; index-- )); do
+      sites_in_turn+=("${counted[index]}")
+    done
+  fi
   for run in "${order[@]}"; do
     [[ -z "${taken[${run}]:-}" ]] || continue
     count=0
@@ -280,7 +291,7 @@ next_run() {
       return 0
     fi
   done
-  for site in "${counted[@]}"; do
+  for site in "${sites_in_turn[@]}"; do
     [[ -n "${first[${site}]:-}" ]] || continue
     if (( total[${site}] > best_total \
       || (total[${site}] == best_total && left[${site}] < best_left) )); then

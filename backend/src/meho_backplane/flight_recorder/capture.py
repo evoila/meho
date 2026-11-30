@@ -67,7 +67,7 @@ from typing import Any, Final
 
 import structlog
 
-from meho_backplane.broadcast.events import classify_op, is_secret_param_name
+from meho_backplane.broadcast.events import is_secret_param_name, resolve_op_class
 from meho_backplane.connectors._shared.log_host import (
     FIRST_REQUEST_URL_EXTENSION,
     REDIRECT_TEXT_WITHHELD,
@@ -157,7 +157,8 @@ class _OpContext:
     body_paths: tuple[str, ...]
     delete_shaped_patterns: tuple[str, ...] | None
     # The class stored on the row of an ingested op (a connector's safety
-    # floor sets it). A stored ``credential_read`` records no body.
+    # floor sets it). A stored ``credential_read`` records no body, and a
+    # stored ``credential_write`` masks the call's values in the path.
     stored_op_class: str | None = None
     # The texts of the call's parameter values. For an operation that sends a
     # secret, a path segment that holds one of them is masked on the span.
@@ -574,7 +575,10 @@ def _span_url(url: Any) -> str:
 def _op_sends_secret(op: _OpContext) -> bool:
     if secret_tag_tokens(op.tags):
         return True
-    return op.op_id is not None and classify_op(op.op_id) == "credential_write"
+    return (
+        op.op_id is not None
+        and resolve_op_class(op.op_id, op.stored_op_class) == "credential_write"
+    )
 
 
 def _vendor_attributes(redaction: Any, method: str, url: str, truncated: bool) -> dict[str, Any]:

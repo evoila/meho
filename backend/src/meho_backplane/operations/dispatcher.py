@@ -516,6 +516,7 @@ from meho_backplane.operations.composite_steps import (
     child_read_sent_again,
     earlier_run_sent_a_request,
     mark_child_cleared_by_person,
+    note_child_op_class,
 )
 from meho_backplane.operations.credential_read import raise_descriptor_for_reveal
 from meho_backplane.operations.deny_reasons import (
@@ -4647,6 +4648,9 @@ async def _dispatch_now(
     op_class = descriptor_op_class(descriptor)
     # The outer MCP row of ``call_operation`` hides the detail by this class.
     note_ran_op_class(op_class)
+    # A step of a multi-step operation keeps the class of this row on its
+    # journal entry: it decides whether the entry may keep the result.
+    note_child_op_class(op_id, op_class)
     secret_read = op_class == "credential_read" or hides_secret_values(op_id)
     makes_new_secret = op_class == "credential_mint"
     params_error = _params_error(descriptor, op_id, params, started)

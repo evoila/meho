@@ -10,6 +10,11 @@
 * The dispatcher notes the class of the row it really runs. The outer MCP
   row of ``call_operation`` reads that note, also when the dispatcher ran
   another row than the one the caller named.
+* The call trace masks the call's values in the path of an operation whose
+  row stores ``credential_write``.
+* The step journal of a multi-step operation keeps the class of the step's
+  row: a step whose row stores ``credential_mint`` keeps no value, and a
+  stored ``credential_read`` step stops a resumed run as a credential read.
 """
 
 from __future__ import annotations
@@ -30,6 +35,13 @@ from meho_backplane.flight_recorder.config import reset_flight_recorder_config_c
 from meho_backplane.operations import dispatcher, reset_dispatcher_caches
 from meho_backplane.operations._catalog_guard import CatalogSelection
 from meho_backplane.operations.approved_reveal import is_write_reveal
+from meho_backplane.operations.composite_steps import (
+    STEP_DONE,
+    STEP_DONE_NO_RESULT,
+    composite_resume_steps,
+    composite_step_journal,
+    note_child_op_class,
+)
 from meho_backplane.operations.ingest.safety_floors import _FLOORS
 from meho_backplane.operations.op_class_of import (
     RanOpClass,
@@ -234,3 +246,89 @@ def test_policy_shadow_marks_a_stored_secret_class_as_never_granted(stored: str)
 
     assert "credential" in _op_class(row(stored), None)
     assert "credential" not in _op_class(row(None), None)
+
+
+# -- the call trace masks the path values of a stored credential_write -------------------
+
+
+@pytest.mark.parametrize(("stored", "masked"), [("credential_write", True), (None, False)])
+def test_trace_address_masks_path_values_of_a_stored_credential_write(
+    stored: str | None, masked: bool
+) -> None:
+    from meho_backplane.flight_recorder import capture
+
+    op = capture._OpContext(
+        op_id=GET_CLIENTS,
+        connector_id=CONNECTOR_ID,
+        impl_id=None,
+        product=None,
+        tags=(),
+        body_paths=(),
+        delete_shaped_patterns=None,
+        stored_op_class=stored,
+        path_values=frozenset({"made-up-client"}),
+        path_template="/clients/{client}",
+    )
+    token = capture._op_context_var.set(op)
+    try:
+        url = capture._span_url("https://svc.example.com/clients/made-up-client")
+    finally:
+        capture._op_context_var.reset(token)
+
+    assert ("made-up-client" not in url) is masked
+
+
+# -- the step journal keeps the class of the step's row ----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("stored", "status", "kept"),
+    [("credential_mint", STEP_DONE_NO_RESULT, False), (None, STEP_DONE, True)],
+)
+def test_step_whose_row_stores_credential_mint_keeps_no_value(
+    stored: str | None, status: str, kept: bool
+) -> None:
+    with composite_step_journal("widget.multi.step") as journal:
+        entry = journal.start(CONNECTOR_ID, GET_CLIENTS, None, {})
+        if stored is not None:
+            note_child_op_class(GET_CLIENTS, stored)
+        journal.finish(entry, {"client_secret": None, "value": "made-up-new-secret"})
+
+    assert entry["status"] == status
+    assert ("made-up-new-secret" in repr(journal.stored())) is kept
+
+
+@pytest.mark.parametrize(
+    ("stored", "error_start"),
+    [
+        ("credential_read", "composite_resume_read_not_sent"),
+        (None, "composite_resume_step_outcome_unknown"),
+    ],
+)
+def test_resumed_run_stops_at_a_stored_credential_read_step_as_a_read(
+    stored: str | None, error_start: str
+) -> None:
+    from meho_backplane.operations.composite import _stopped_at_unfinished
+
+    entry: dict[str, Any] = {"op_id": GET_CLIENTS, "status": "started"}
+    if stored is not None:
+        entry["op_class"] = stored
+    with (
+        composite_resume_steps("widget.multi.step", [entry]),
+        composite_step_journal("widget.multi.step") as journal,
+    ):
+        stopped = _stopped_at_unfinished(journal, GET_CLIENTS)
+
+    assert (stopped.error or "").startswith(error_start)
+
+
+@pytest.mark.asyncio
+async def test_dispatcher_notes_the_stored_class_on_the_step_entry(
+    stub_embedding_service: AsyncMock,
+) -> None:
+    await ingest(stub_embedding_service, {GET_CLIENTS: "credential_mint"})
+    with composite_step_journal("widget.multi.step") as journal:
+        entry = journal.start(CONNECTOR_ID, GET_CLIENTS, None, {})
+        await call(operator(), GET_CLIENTS, {}, approved=True)
+
+    assert entry["op_class"] == "credential_mint"

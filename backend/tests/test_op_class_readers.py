@@ -33,6 +33,10 @@ _ALLOWED: dict[str, str] = {
         "a count of write calls by audit row; the class the row stored counts first, "
         "the op id adds the older rows"
     ),
+    "operations/approval_queue.py": (
+        "the parent of a waiting step is a multi-step operation, written in code; "
+        "no floor stores a class on it, so its op id gives the class"
+    ),
 }
 
 _CHECKED = {"classify_op", "resolve_op_class"}

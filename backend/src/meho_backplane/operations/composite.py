@@ -814,7 +814,7 @@ def _stopped_at_unfinished(
         result_composite_resume_step_outcome_unknown,
     )
 
-    if is_credential_read(step_op_id):
+    if is_credential_read(step_op_id, journal.op_class_of(step_op_id)):
         _log.error(
             "composite_resume_read_not_sent",
             composite_op_id=journal.composite_op_id,

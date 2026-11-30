@@ -135,7 +135,7 @@ def dials(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     """Record every SSH dial as ``(host, login value)``; no network."""
     seen: list[tuple[str, str]] = []
 
-    async def _dial(target: Any, auth_kwargs: dict[str, Any]) -> _FakeConnection:
+    async def _dial(target: Any, auth_kwargs: dict[str, Any], *_: Any) -> _FakeConnection:
         seen.append((target.host, auth_kwargs["password"]))
         return _FakeConnection()
 

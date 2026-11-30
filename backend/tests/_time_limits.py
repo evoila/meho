@@ -17,8 +17,9 @@ slowdown shows there without blocking a merge.
 job. It gives the limit times the factor in ``MEHO_TIME_LIMIT_FACTOR``
 (1 when the variable is not set). The pull request run and the merge queue
 run set the factor to 3, so a busy runner does not turn a required check
-red. The nightly run sets it to 1 and so checks the real limits. A test
-that waits for a condition with a timeout takes the timeout from it too.
+red. The nightly run and a run started by hand set it to 1 and so check
+the real limits. A test that waits for a condition with a timeout takes
+the timeout from it too.
 ``test_time_limits.py`` fails on a new raw comparison of a measured time
 with a number.
 """

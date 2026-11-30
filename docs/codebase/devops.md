@@ -2119,9 +2119,10 @@ Time limits in tests come in two kinds (`backend/tests/_time_limits.py`):
 - `wallclock_limit(seconds)`: the limit counts in every job, but it is
   multiplied by `MEHO_TIME_LIMIT_FACTOR`. The pytest steps of the unit
   shards and the integration shards set it to 3 on a pull request and in
-  the merge queue, and to 1 on the nightly run, so the real limits are
-  checked once a night (#7220). Unset means 1. A test that waits for a
-  condition with a timeout takes the timeout from it too.
+  the merge queue, and to 1 on the nightly run and on a run started by
+  hand, so the real limits are checked once a night and in each run by
+  hand (#7220). Unset means 1. A test that waits for a condition with a
+  timeout takes the timeout from it too.
   `test_time_limits.py` fails when a test file gets a new `assert` that
   compares a measured time (`elapsed`, `took`, `duration`, a name ending
   in `_ms`, `monotonic()`, `perf_counter()`, `loop.time()`) with a
@@ -2174,7 +2175,8 @@ legs and the 10 `python-coverage` shards. On 28 Nov 2026 it took every
 heavy runner, and between 02:00 and 04:00 UTC a pull request job waited a
 median of about 40 minutes for one. So:
 
-- On a `schedule` run, each of the two matrices runs at most 3 legs at a
+- On a `schedule` run and on a run started by hand (`workflow_dispatch`),
+  each of the two matrices runs at most 3 legs at a
   time (`strategy.max-parallel`), 6 heavy runners in total. The other
   legs wait for a free place in their own matrix. The run still runs
   every job; it takes longer.
@@ -2717,7 +2719,8 @@ run, not a broken `main`.
   `coverage.xml`. Each coverage shard also writes
   a pytest junit file with every test id. The combine job runs
   `tests/_unit_test_map.py build` and uploads the artifact `unit-test-map`
-  (kept 8 days). It does this only on the `schedule` run, and only when all
+  (kept 8 days). It does this only on the nightly run (`schedule`, or
+  `workflow_dispatch` when started by hand), and only when all
   ten shards delivered their data. A crashed worker leaves a junit file
   but no coverage data (the worker writes its data only at the end of its
   session), and the download of that shard still works. In the coverage
@@ -2797,9 +2800,17 @@ run, not a broken `main`.
   (only `python-outside-backend` runs), or an earlier failed step of the
   `changes` job (then every unit test job skips). An old map gives one
   more warning, `Old unit test map`.
+- **Start the nightly run by hand.** After a night with no map (the alarm
+  below is red), start the nightly run by hand on `main`: Actions -> CI ->
+  Run workflow, or `gh workflow run ci.yml --ref main`. It runs the same
+  jobs as the nightly run and has its own concurrency group, so it cancels
+  no pull request or merge queue run (#7236). A run started by hand on
+  another branch makes no map: pull requests take only a map of a run on
+  `main`. `quality-gate.yml` still analyzes only the nightly run on its
+  clock, and a run by hand never cancels that analysis.
 - **The alarm.** `.github/workflows/unit-test-map-check.yml` runs after
-  each nightly CI run. It is red when that run uploaded no `unit-test-map`
-  artifact, and its summary lists the coverage jobs that did not pass.
+  each nightly CI run, and after a run started by hand on `main`. It is
+  red when that run uploaded no `unit-test-map` artifact, and its summary lists the coverage jobs that did not pass.
   When it cannot read the artifacts of that run, it is red too, with the
   title `Could not check the unit test map`. It
   says only what it found in that run: pull requests may still use an
@@ -2827,12 +2838,12 @@ run, not a broken `main`.
 
 **What it is for.** The heavy runner pool is often full, so pull request
 shards wait for a free runner. A second runner site adds room for unit test
-shards 4-6 of a pull request. Another team runs the site, on other
+shards 5-6 of a pull request. Another team runs the site, on other
 machines. So a job there gets no secret of this repository, and a site that
 is down must not hold up CI.
 
 **Which jobs may use it.** Only the job `python-unit-shard-second-site` in
-`ci.yml` (shards 4-6 of a pull request) and the smoke check
+`ci.yml` (shards 5-6 of a pull request) and the smoke check
 `second-site-smoke.yml`. Only these two name the label
 `meho-runners-ci-heavy-site2`. No workflow other than the smoke check, and
 no job other than `python-unit-shard-second-site`, runs on the site. So the
@@ -2841,8 +2852,16 @@ build, signing and release workflows, `pr-smoke.yml`, and every job with a
 registry or release secret never run there. The smoke check runs there on
 its schedule, and when a person starts it by hand.
 
-**When shards 4-6 go there.** The step "Pick the runner site for unit
-shards 4-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
+**Why two shards, not three.** The site has 9 runners, and a shard takes
+longer there (about 22 minutes, against about 16 on our own runners). When
+every run sent three shards there, more jobs came in than the site could
+finish, and jobs waited up to 70 minutes. GitHub does not hand out waiting
+jobs in the order they came in, so one run can wait much longer than the
+queue length suggests. So a run sends two shards, and none when the site
+already has a queue (see the last rule below).
+
+**When shards 5-6 go there.** The step "Pick the runner site for unit
+shards 5-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
 `second_site=on` only when all of these hold:
 
 - the repository variable `MEHO_CI_SECOND_SITE` is exactly `on` (lower
@@ -2860,14 +2879,25 @@ shards 4-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
   run must be this repository; a missing name does not count;
 - the job "Smoke check of the second runner site" passed in that same run
   attempt. A run where the switch job skipped the smoke job also counts as
-  passed on GitHub, but no runner of the site took a job in it.
+  passed on GitHub, but no runner of the site took a job in it;
+- at most 3 jobs already wait for a runner of the site (`max_waiting` at
+  the top of the script). A job counts when its labels hold the site label
+  and its status is queued, waiting, requested or pending. The script reads
+  the runs that are not completed of `ci.yml` and `second-site-smoke.yml`,
+  created in the last 3 hours, and their jobs: the same reads as the
+  watchdog. The job token cannot list the runners of the site (GitHub
+  answers 403), so the jobs are the only way to see the queue. Of `ci.yml`
+  it counts only the open pull request runs, and when more than 8 of them
+  are open (`max_open_runs`) it reads no job list and the run stays on
+  today's pool.
 
-Every doubt (an API error, an odd answer, no smoke run) gives empty, which
+Every doubt (an API error, an odd answer, no smoke run, a queue that
+cannot be counted) gives empty, which
 means today's pool. The step never fails the job. Its notice says why.
 
-**What changes when it is on.** `python-unit-shard` runs shards 1-3, with
+**What changes when it is on.** `python-unit-shard` runs shards 1-4, with
 its own runner, secrets and steps. `python-unit-shard-second-site`
-runs shards 4-6, under the same check names `Python unit shard N/6`:
+runs shards 5-6, under the same check names `Python unit shard N/6`:
 
 - its text names no secret, no `environment` and no `id-token`, and its
   token is read-only. GitHub may send a job every secret its text names,
@@ -2912,7 +2942,11 @@ the exit code of each address, never the address. The smoke job sets
 `cache-mode: none`, so GitHub gives it no cache access.
 
 **When the site dies.** The job `second-site-watchdog` runs on a
-GitHub-hosted runner when the site was picked. It stops the run only when a
+GitHub-hosted runner when the site was picked. It watches only the shards
+of the second-site job (5 and 6, the list `site_shards` in
+`scripts/ci/second_site_watchdog.sh`, which a test ties to the job's
+matrix). It finds them by name, so shard 4, which waits for our own
+runners, is not watched. It stops the run only when a
 shard of the second-site job waited 30 minutes for a runner and the site
 started no job at all in those 30 minutes, in any run of the workflows that
 use it, or when it cannot read the jobs of those runs. When the site did
@@ -2940,7 +2974,7 @@ then starts no job on the second site.
 
 **A re-run.** A re-run (attempt 2 or later) never uses the site. "Re-run all
 jobs" picks again, and the pick says today's pool. "Re-run failed jobs"
-keeps the old split, and the failed shards 4-6 run on today's pool, still
+keeps the old split, and the failed shards 5-6 run on today's pool, still
 with no secret and with the public images.
 
 **Forks.** A fork pull request never uses the site: the job-level guard on
@@ -2956,10 +2990,11 @@ workflow.
 **What it does.** With the repository variable `MEHO_CI_PR_HOSTED` set to
 exactly `on`, unit shards 1-3 of a pull request run on GitHub-hosted
 `ubuntu-latest` runners, in the job `python-unit-shard-hosted`. When the
-second site is on too, shard 1 stays on our heavy pool and only shards 2-3
-go to GitHub-hosted runners. So a pull request uses fewer of our heavy
+second site is on too, shards 1 and 4 stay on our heavy pool, shards 2-3
+go to GitHub-hosted runners and shards 5-6 to the second site. So a pull request uses fewer of our heavy
 runners, and that pool serves the merge queue and the nightly run. Shards
-4-6 still wait for our heavy pool when the second site is off. The check
+4-6 still wait for our heavy pool when the second site is off, and shard 4
+when it is on. The check
 names stay `Python unit shard N/6`, and the required check `Python (ruff +
 mypy + pytest)` still needs all six shards to pass, wherever they ran.
 
@@ -2979,16 +3014,20 @@ gives today's pool. Its notice says why.
 
 **Which shard runs where.**
 
-| Case | Shards 1-3 | Shards 4-6 |
-| --- | --- | --- |
-| switch off, second site off (or not set) | our heavy pool | our heavy pool |
-| switch off, second site on | our heavy pool | second site |
-| switch on, second site off | GitHub-hosted | our heavy pool |
-| switch on, second site on | shard 1: our heavy pool; shards 2-3: GitHub-hosted | second site |
-| merge queue | heavy queue pool | heavy queue pool |
-| nightly run | our heavy pool | our heavy pool |
-| fork pull request | skipped, as before | skipped, as before |
-| re-run (attempt 2 or later) | our heavy pool | our heavy pool |
+| Case | Shard 1 | Shards 2-3 | Shard 4 | Shards 5-6 |
+| --- | --- | --- | --- | --- |
+| switch off, second site off (or not set) | our heavy pool | our heavy pool | our heavy pool | our heavy pool |
+| switch off, second site on | our heavy pool | our heavy pool | our heavy pool | second site |
+| switch on, second site off | GitHub-hosted | GitHub-hosted | our heavy pool | our heavy pool |
+| switch on, second site on | our heavy pool | GitHub-hosted | our heavy pool | second site |
+| merge queue | heavy queue pool | heavy queue pool | heavy queue pool | heavy queue pool |
+| nightly run | our heavy pool | our heavy pool | our heavy pool | our heavy pool |
+| fork pull request | skipped, as before | skipped, as before | skipped, as before | skipped, as before |
+| re-run (attempt 2 or later) | our heavy pool | our heavy pool | our heavy pool | our heavy pool |
+
+"Second site on" means that the pick of the run said `on`. When the site
+is switched on but the pick says today's pool (for example, more than 3
+jobs already wait there), the run is in the "second site off" row.
 
 "Re-run all jobs" picks again and gets today's pool. "Re-run failed jobs"
 keeps the old split, and the job's `runs-on` sends the failed shards 1-3 to
@@ -3010,13 +3049,13 @@ nothing fails. Some jobs of a merge queue run are GitHub-hosted too (for
 example the two `kind` jobs of the chart test), so they share these 20
 slots; this switch moves none of them. With the switch on, the shards that
 still run on our heavy pool wait for it as before: shards 4-6 when the
-second site is off, only shard 1 when it is on.
+second site is off, shards 1 and 4 when it is on.
 
 **Switch on.** Set the repository variable `MEHO_CI_PR_HOSTED` to `on`.
 
 **Switch off (the way back).** Set it to any other value, or delete it. The
 next run puts shards 1-3 back on our heavy pool. Shards 4-6 run on our
-heavy pool, or on the second site when that site is on. No code change is
+heavy pool, or shards 5-6 on the second site when that site is on. No code change is
 needed.
 
 **Tests.** `tests/test_ci_pr_hosted_unit_shards.py`.
@@ -3174,6 +3213,12 @@ The rule:
 - A Dockerfile that a test builds takes its base image from a build argument
   (`ARG DEBIAN_IMAGE=...` and `FROM ${DEBIAN_IMAGE}`). The test passes the
   variable as the build argument.
+- A test builds its image with `build_test_image` in
+  `backend/tests/_test_image_build.py`. The step "Pull the test images"
+  pulls the base image before pytest, and the build asks for no pull, so
+  Docker uses the copy on the runner. A failed build names only the image
+  tag, not Docker's output. `backend/tests/test_ci_test_image_build.py`
+  checks that each job pulls the base images of the builds it runs.
 - CI sets each variable with `PROXY/<image>` (or `PROXY_ONLY/<image>` for a
   large image) in the image block of the step "Read the CI repository
   secrets", in every job that runs the test. Official Docker Hub images

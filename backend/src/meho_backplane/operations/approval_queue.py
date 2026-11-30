@@ -3537,22 +3537,32 @@ def _stored_call(
 def _stored_params_can_run(request: ApprovalRequest) -> bool:
     """True when the params stored on *request* are still the ones the requester sent.
 
-    Stored params without a marker (``[REDACTED:param_name]``) can run.
-    With a marker, there are two cases (#6064):
+    The stored params run only when they match the request's ``params_hash``.
+    MEHO checks this every time, whatever the params hold. So:
 
-    * MEHO wrote it (:func:`claim_resume` or :func:`end_run_input`): the
-      real secret value is gone, so the params no longer match the
-      request's ``params_hash``. They cannot run the call.
-    * The requester sent it as a value, for example an object read from
-      MEHO and passed back unchanged. The hash covers it, so the params
-      still match ``params_hash``. They run as sent.
+    * Params MEHO changed after the request (a marker such as
+      ``[REDACTED:param_name]`` written by :func:`claim_resume` or
+      :func:`end_run_input`) do not match. They cannot run the call.
+    * Params the requester sent with such a text as a value match, because
+      the hash covers it. They run as sent.
+    * A row with no ``params_hash`` cannot run its stored params.
+
+    A mismatch is logged. The log says if the params hold a marker; the
+    marker never decides the answer.
     """
     stored = cast(dict[str, Any] | None, request.params)
     if stored is None:
         return False
-    if not holds_hidden_param_values(stored):
+    if request.params_hash and params_hash_matches(stored, request.params_hash):
         return True
-    return params_hash_matches(stored, request.params_hash)
+    _log().info(
+        "approval_stored_params_do_not_match",
+        approval_request_id=str(request.id),
+        op_id=request.op_id,
+        has_params_hash=bool(request.params_hash),
+        holds_marker=holds_hidden_param_values(stored),
+    )
+    return False
 
 
 async def refuse_resume_if_release_changed(

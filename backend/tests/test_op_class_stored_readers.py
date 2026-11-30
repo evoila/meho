@@ -56,7 +56,7 @@ from meho_backplane.operations.op_class_of import (
 from meho_backplane.operations.reducer import SECRET_REVEAL_CONTEXT_KEY
 from meho_backplane.operations.service_grants import (
     consult_and_record_grant,
-    credential_write_grant_reason,
+    credential_grant_reason,
 )
 from meho_backplane.policy.validate import load_known_ops
 from meho_backplane.settings import get_settings
@@ -287,25 +287,27 @@ def test_drawer_class_reads_the_secret_class_the_audit_row_stored() -> None:
 # -- the standing-grant checks ---------------------------------------------------------
 
 
-def test_credential_write_needs_a_preview_builder_before_a_grant_can_cover_it() -> None:
+@pytest.mark.parametrize("stored", ["credential_read", "credential_write", "credential_mint"])
+def test_no_grant_covers_a_stored_credential_class_with_or_without_a_builder(stored: str) -> None:
     op_id = "GET:/clients-with-builder"
-    assert credential_write_grant_reason(GET_CLIENTS) is None
-    assert credential_write_grant_reason(GET_CLIENTS, "write") is None
-    assert credential_write_grant_reason(GET_CLIENTS, "credential_write") is not None
+    assert credential_grant_reason(GET_CLIENTS) is None
+    assert credential_grant_reason(GET_CLIENTS, "write") is None
+    assert credential_grant_reason(GET_CLIENTS, stored) is not None
 
     async def builder(ctx: PreviewContext) -> dict[str, Any] | None:
         return {}
 
     register_preview_builder(op_id, builder)
 
-    assert credential_write_grant_reason(op_id, "credential_write") is None
+    assert credential_grant_reason(op_id, stored) is not None
 
 
 @pytest.mark.asyncio
-async def test_grant_row_never_clears_a_stored_credential_write_with_no_builder(
-    stub_embedding_service: AsyncMock,
+@pytest.mark.parametrize("stored", ["credential_read", "credential_write", "credential_mint"])
+async def test_grant_row_never_clears_a_stored_credential_class(
+    stub_embedding_service: AsyncMock, stored: str
 ) -> None:
-    rows = await ingest(stub_embedding_service, {GET_CLIENTS: "credential_write"}, approval=True)
+    rows = await ingest(stub_embedding_service, {GET_CLIENTS: stored}, approval=True)
     who = operator(PrincipalKind.SERVICE)
 
     granted = await consult_and_record_grant(

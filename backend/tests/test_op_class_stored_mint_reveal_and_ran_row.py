@@ -42,7 +42,7 @@ from meho_backplane.operations.service_grants import (
     GrantValidationError,
     ServicePrincipalGrantService,
     consult_and_record_grant,
-    credential_mint_grant_reason,
+    credential_grant_reason,
 )
 from meho_backplane.settings import get_settings
 from tests._stored_op_class_harness import (
@@ -85,18 +85,23 @@ def stub_embedding_service() -> AsyncMock:
     return service
 
 
-# -- no standing grant covers a stored credential_mint -----------------------------------
+# -- no standing grant covers a stored credential class ----------------------------------
+
+_STORED_CREDENTIAL_CLASSES = ["credential_read", "credential_write", "credential_mint"]
 
 
-def test_stored_credential_mint_cannot_be_granted() -> None:
-    assert credential_mint_grant_reason(GET_CLIENTS) is None
-    assert credential_mint_grant_reason(GET_CLIENTS, "write") is None
-    assert credential_mint_grant_reason(GET_CLIENTS, "credential_mint") is not None
+@pytest.mark.parametrize("stored", _STORED_CREDENTIAL_CLASSES)
+def test_stored_credential_class_cannot_be_granted(stored: str) -> None:
+    assert credential_grant_reason(GET_CLIENTS) is None
+    assert credential_grant_reason(GET_CLIENTS, "write") is None
+    assert credential_grant_reason(GET_CLIENTS, stored) is not None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("stored", "covered"), [("credential_mint", False), (None, True)])
-async def test_live_grant_never_clears_a_stored_credential_mint(
+@pytest.mark.parametrize(
+    ("stored", "covered"), [*((c, False) for c in _STORED_CREDENTIAL_CLASSES), (None, True)]
+)
+async def test_live_grant_never_clears_a_stored_credential_class(
     stub_embedding_service: AsyncMock, stored: str | None, covered: bool
 ) -> None:
     rows = await ingest(
@@ -128,10 +133,11 @@ async def test_live_grant_never_clears_a_stored_credential_mint(
 
 
 @pytest.mark.asyncio
-async def test_grant_create_refuses_a_stored_credential_mint(
-    stub_embedding_service: AsyncMock,
+@pytest.mark.parametrize("stored", _STORED_CREDENTIAL_CLASSES)
+async def test_grant_create_refuses_a_stored_credential_class(
+    stub_embedding_service: AsyncMock, stored: str
 ) -> None:
-    await ingest(stub_embedding_service, {GET_CLIENTS: "credential_mint"}, approval=True)
+    await ingest(stub_embedding_service, {GET_CLIENTS: stored}, approval=True)
     who = operator(PrincipalKind.SERVICE)
     payload = ServiceGrantCreate(
         principal_sub="svc:deploy-bot",
@@ -140,7 +146,7 @@ async def test_grant_create_refuses_a_stored_credential_mint(
         reason="unattended build",
     )
 
-    with pytest.raises(GrantValidationError, match="makes a new secret"):
+    with pytest.raises(GrantValidationError, match="reads, writes or makes a credential"):
         await ServicePrincipalGrantService().create(who.tenant_id, "op-admin", payload)
 
 
@@ -226,5 +232,5 @@ def test_policy_shadow_marks_a_stored_secret_class_as_never_granted(stored: str)
             tags=[],
         )
 
-    assert "credential_read" in _op_class(row(stored))
-    assert "credential_read" not in _op_class(row(None))
+    assert "credential" in _op_class(row(stored), None)
+    assert "credential" not in _op_class(row(None), None)

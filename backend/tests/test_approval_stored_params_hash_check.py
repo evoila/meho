@@ -120,6 +120,7 @@ def fake_dispatch(monkeypatch: pytest.MonkeyPatch) -> _FakeDispatch:
 
 
 async def _park_approved(params: dict[str, Any]) -> uuid.UUID:
+    """Store an approved request whose row holds *params*, as an older release stored them."""
     async with get_sessionmaker()() as s:
         request = await create_pending_request(
             s,
@@ -127,9 +128,10 @@ async def _park_approved(params: dict[str, Any]) -> uuid.UUID:
             connector_id=_CONNECTOR_ID,
             op_id=_OP_ID,
             target=None,
-            params=params,
+            params={},
             params_hash=compute_params_hash(params),
         )
+        request.params = params
         request.status = ApprovalRequestStatus.APPROVED.value
         request.reviewed_by = _REVIEWER_SUB
         request.decided_at = datetime.now(UTC)

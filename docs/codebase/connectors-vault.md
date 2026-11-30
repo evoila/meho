@@ -56,6 +56,15 @@ operator has no `platform_admin`, the request gets HTTP 403
 same values, or touches other fields, passes; so an existing target keeps
 its role and still logs in under it. The resolver below does not change.
 
+The login mount (`vault_mount` on a Vault target, and the install setting
+`VAULT_OIDC_MOUNT_PATH`) must be a plain mount path such as `jwt` or
+`team-a/jwt` (the mount rule of `path_params.py`: no empty, `.` or `..`
+part, no `?`, `#`, `%`, backslash or control character): a create or update
+of a target with another value gets a 422 and stores nothing
+(`check_target_login_mount` in `target_auth.py`), MEHO does not start with
+another install value, and every Vault login checks the mount again
+(`plain_login_mount` in `auth/vault.py`) and sends no request when it fails.
+
 The Vault **address** stays global (`settings.vault_addr`) — there is one
 Vault. Only role + auth-mount are per-target.
 

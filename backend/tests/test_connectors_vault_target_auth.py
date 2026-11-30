@@ -23,7 +23,7 @@ import hvac.exceptions
 import pytest
 
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.auth.vault import VaultRoleDeniedError
+from meho_backplane.auth.vault import VaultClientError, VaultRoleDeniedError, plain_login_mount
 from meho_backplane.connectors.schemas import AuthModel
 from meho_backplane.connectors.vault.target_auth import (
     VaultTargetAuth,
@@ -367,3 +367,92 @@ async def test_target_role_ops_refused_target_role_fails_without_fallback(
     assert fake.auth.jwt.login_calls == [
         {"role": "meho-identity-admin", "jwt": "op-jwt", "path": "jwt"},
     ]
+
+
+# ---------------------------------------------------------------------------
+# The login mount is checked again before a login
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mount",
+    ["../../sys/policy", "jwt/../../sys", "a//b", "jwt?x=1", "jwt%2F..", "jwt\\.."],
+    ids=["dot-dot", "inner-dot-dot", "empty-part", "question-mark", "percent", "backslash"],
+)
+async def test_stored_mount_that_is_not_plain_sends_no_login(
+    monkeypatch: pytest.MonkeyPatch, mount: str
+) -> None:
+    """A target stored with such a mount fails with a clear text; Vault gets no login."""
+    get_settings.cache_clear()
+    fake = install_fake_vault(monkeypatch)
+    target = _make_vault_target(extras={"vault_role": "meho-teardown", "vault_mount": mount})
+
+    with pytest.raises(VaultClientError, match="must be a plain mount path") as exc:
+        async with vault_client_for_target(_make_operator(), target):
+            pass
+
+    assert exc.value.kind == "login_mount_invalid"
+    assert "MEHO sent no login" in str(exc.value)
+    assert fake.auth.jwt.login_calls == []
+
+
+@pytest.mark.asyncio
+async def test_handler_on_stored_bad_mount_sends_no_login(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    get_settings.cache_clear()
+    fake = install_fake_vault(monkeypatch)
+    target = _make_vault_target(extras={"vault_role": "r", "vault_mount": "../../sys"})
+
+    with pytest.raises(VaultClientError, match="must be a plain mount path"):
+        await _run_policy_write(_make_operator(), target)
+
+    assert fake.auth.jwt.login_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mount", "sent"),
+    [("jwt", "jwt"), ("team-a/jwt", "team-a/jwt"), ("/team-a/jwt/", "team-a/jwt")],
+    ids=["plain", "nested", "outer-slashes"],
+)
+async def test_plain_mount_logs_in(monkeypatch: pytest.MonkeyPatch, mount: str, sent: str) -> None:
+    get_settings.cache_clear()
+    fake = install_fake_vault(monkeypatch)
+    target = _make_vault_target(extras={"vault_role": "meho-teardown", "vault_mount": mount})
+
+    async with vault_client_for_target(_make_operator(jwt="op-jwt"), target):
+        pass
+
+    assert fake.auth.jwt.login_calls == [
+        {"role": "meho-teardown", "jwt": "op-jwt", "path": sent},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_install_mount_that_is_not_plain_sends_no_login(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The install setting gets the same check at login, for a target without a mount."""
+    monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt/../../sys")
+    get_settings.cache_clear()
+    fake = install_fake_vault(monkeypatch)
+
+    with pytest.raises(VaultClientError, match="VAULT_OIDC_MOUNT_PATH"):
+        async with vault_client_for_target(_make_operator(), None):
+            pass
+
+    assert fake.auth.jwt.login_calls == []
+
+
+@pytest.mark.parametrize("mount", ["jwt", "team-a/jwt"])
+def test_plain_login_mount_passes_install_default(mount: str) -> None:
+    assert plain_login_mount(mount) == mount
+
+
+@pytest.mark.parametrize("mount", ["..", "jwt/..", "jwt?", ""])
+def test_plain_login_mount_refuses_install_value(mount: str) -> None:
+    """The start check of ``VAULT_OIDC_MOUNT_PATH`` refuses such a value."""
+    with pytest.raises(VaultClientError, match="must be a plain mount path"):
+        plain_login_mount(mount)

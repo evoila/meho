@@ -1291,6 +1291,7 @@ def test_default_policy_hides_the_body_of_a_third_key_mixed_into_two_keys() -> N
     ]
     result = redact("\n".join(rows), get_default_policy())
     assert isinstance(result.redacted, str)
+    assert "madeuprsabody" not in result.redacted
     assert "madeupopensshbody" not in result.redacted
     assert result.redacted.endswith("\nafter")
 
@@ -1354,6 +1355,66 @@ def test_default_policy_hides_full_blocks_whose_lines_are_mixed(
     """From the first BEGIN line of a group to the END line of its last open key, all is hidden."""
     result = redact("\n".join(rows), get_default_policy())
     assert result.redacted == expected
+
+
+def _key_block_rule_alone() -> RedactionPolicy:
+    """The block rule on its own, in enforce mode, as some callers use it."""
+    rules = tuple(rule for rule in get_default_policy().rules if rule.pattern == "pem_private_key")
+    return RedactionPolicy(id="key-block-only", version=1, rules=rules)
+
+
+def test_key_rules_hide_the_second_body_of_two_keys_of_one_label() -> None:
+    """Two open keys of one label count as two, so the first END line closes only one."""
+    rows = [
+        "before",
+        _key_line("BEGIN", "RSA "),
+        "madeupbody1",
+        _key_line("BEGIN", "RSA "),
+        "madeupbody2a",
+        _key_line("END", "RSA "),
+        "madeupbody2b",
+        "after",
+    ]
+    text = "\n".join(rows)
+    for policy in (get_default_policy(), _key_block_rule_alone()):
+        result = redact(text, policy)
+        assert isinstance(result.redacted, str)
+        for body in ("madeupbody1", "madeupbody2a", "madeupbody2b"):
+            assert body not in result.redacted
+        assert result.redacted.startswith("before\n")
+
+
+def test_key_rules_hide_two_closed_keys_of_one_label_as_one_block() -> None:
+    """Both END lines present: the block rule hides both keys, and the rows around them stay."""
+    rows = [
+        "before",
+        _key_line("BEGIN", "RSA "),
+        "madeupbody1",
+        _key_line("BEGIN", "RSA "),
+        "madeupbody2a",
+        _key_line("END", "RSA "),
+        "madeupbody2b",
+        _key_line("END", "RSA "),
+        "after",
+    ]
+    text = "\n".join(rows)
+    alone = redact(text, _key_block_rule_alone())
+    assert isinstance(alone.redacted, str)
+    assert "madeupbody2b" not in alone.redacted
+    assert redact(text, get_default_policy()).redacted == "before\n" + _KEY_HIDDEN + "\nafter"
+
+
+def test_default_policy_hides_a_key_body_after_one_end_of_two_open_keys() -> None:
+    """Two BEGIN lines of one label and one END line: the body after it is hidden."""
+    rows = [
+        "before",
+        _key_line("BEGIN", "RSA "),
+        _key_line("BEGIN", "RSA "),
+        _key_line("END", "RSA "),
+        "madeupbody",
+    ]
+    result = redact("\n".join(rows), get_default_policy())
+    assert result.redacted == "before\n" + _KEY_HIDDEN
 
 
 def test_pem_private_key_rules_stay_fast_with_many_open_labels() -> None:

@@ -33,7 +33,10 @@ rules:
 
   # Before the rule of the whole key block. A read that starts inside a
   # key holds its END line but no BEGIN line; this rule hides the text
-  # from the start up to that END line. It reads the text before the
+  # from the start up to that END line. When a group of other keys lies
+  # over that END line, it hides on to the END line that closes the last
+  # open key of the group, or to the end of the text when a key of the
+  # group stays open. It reads the text before the
   # block rule changes it, so a block of another key that lies over that
   # END line does not hide the END line from it.
   - name: strip-pem-private-key-tail

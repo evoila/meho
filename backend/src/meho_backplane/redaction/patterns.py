@@ -287,9 +287,9 @@ _VENDOR_TOKEN = re.compile(
 # PEM private keys (``RSA PRIVATE KEY``, ``EC PRIVATE KEY``, ``ENCRYPTED
 # PRIVATE KEY``, ``OPENSSH PRIVATE KEY``, plain ``PRIVATE KEY``), also
 # with more than one space in the label. Public keys and certificates do
-# not match. Two rules read the ``BEGIN`` and ``END`` lines in one shared
-# pass: ``pem_private_key`` (the whole block) and ``pem_private_key_tail``
-# (a key whose ``BEGIN`` line is before the text).
+# not match. Two rules read the ``BEGIN`` and ``END`` lines with the same
+# code, each on its own: ``pem_private_key`` (the whole block) and
+# ``pem_private_key_tail`` (a key whose ``BEGIN`` line is before the text).
 
 #: The ``BEGIN`` or ``END`` line of a private key.
 _PEM_PRIVATE_KEY_MARK = re.compile(r"-----(BEGIN|END) ((?:[A-Z0-9]+ +)*)PRIVATE KEY-----")
@@ -308,27 +308,32 @@ def _pem_key_marks(text: str) -> tuple[int, list[tuple[int, int]]]:
       are mixed in one text are one block. A key that stays open runs
       the block to the end of the text.
 
-    The pass keeps the set of open labels, so the work per line is the
-    same however many keys are open.
+    The pass keeps the number of open keys per label, so the work per
+    line is the same however many keys are open.
     """
-    open_labels: set[str] = set()
+    open_labels: dict[str, int] = {}
+    open_count = 0
     block_start = 0
     blocks: list[tuple[int, int]] = []
     tail_end = 0
     for mark in _PEM_PRIVATE_KEY_MARK.finditer(text):
         kind, label = mark.group(1, 2)
         if kind == "BEGIN":
-            if not open_labels:
+            if not open_count:
                 block_start = mark.start()
-            open_labels.add(label)
+            open_labels[label] = open_labels.get(label, 0) + 1
+            open_count += 1
         elif label in open_labels:
-            open_labels.discard(label)
-            if not open_labels:
+            open_labels[label] -= 1
+            if not open_labels[label]:
+                del open_labels[label]
+            open_count -= 1
+            if not open_count:
                 blocks.append((block_start, mark.end()))
         else:
             # An open block goes on; the tail span joins it.
             tail_end = mark.end()
-    if open_labels:
+    if open_count:
         blocks.append((block_start, len(text)))
     return tail_end, blocks
 
@@ -356,9 +361,9 @@ class _PemPrivateKeyTail:
     label before it shows that all text before it is inside that key. So
     this finder reports one span: from the start of the text to the end of
     the last such ``END`` line, joined with every key block that starts
-    before that end. An ``END`` line closes the open block of its label,
-    so a later ``END`` line of that label with no new ``BEGIN`` line ends
-    a key tail again.
+    before that end. An ``END`` line closes one open key of its label, so
+    a later ``END`` line of that label with no open key of that label
+    ends a key tail again.
 
     One pass over the text, so the scan time grows in step with its length.
     The text is not judged by its shape: without an ``END`` line, nothing

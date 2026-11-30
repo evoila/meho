@@ -25,9 +25,11 @@ __all__ = ["build_http_client"]
 
 
 def _retries(transport: httpx.AsyncBaseTransport | None) -> int:
-    """The connection retries of *transport*: 0 for a transport that is not ``httpx``'s own."""
-    if not isinstance(transport, httpx.AsyncHTTPTransport):
+    """The connection retries of *transport*: -1 when they cannot be known."""
+    if transport is None or isinstance(transport, httpx.MockTransport):
         return 0
+    if not isinstance(transport, httpx.AsyncHTTPTransport):
+        return -1
     retries = getattr(getattr(transport, "_pool", None), "_retries", None)
     # Unknown means "may retry": refuse rather than guess.
     return retries if isinstance(retries, int) else -1
@@ -51,9 +53,11 @@ def build_http_client(
     ``"request"`` hook, so it runs right before the request goes out.
 
     A transport (*transport*, or one in *mounts*) must not retry by itself:
-    such a retry sends again without the hook. So an
-    ``httpx.AsyncHTTPTransport`` with ``retries`` other than 0 is refused with
-    :class:`ValueError`. A package that wants a retry sends the request again
+    such a retry sends again without the hook. So the function takes only
+    ``None``, an ``httpx.MockTransport`` and an ``httpx.AsyncHTTPTransport``
+    with ``retries=0``. It refuses every other transport with
+    :class:`ValueError`, because it cannot know whether that transport sends
+    again by itself. A package that wants a retry sends the request again
     through the client, and the check runs again.
     """
     for name, given in [

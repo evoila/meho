@@ -344,6 +344,18 @@ async def test_kit_client_takes_a_transport_that_does_not_retry() -> None:
         mounts={"https://other.test": httpx.AsyncHTTPTransport()},
     )
     await client.aclose()
+    client = kit.build_http_client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+        mounts={"https://other.test": None},
+    )
+    await client.aclose()
+
+
+class _OwnTransport(httpx.AsyncBaseTransport):
+    """A transport of another class: the kit cannot know whether it sends again."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200)
 
 
 @pytest.mark.parametrize(
@@ -351,6 +363,8 @@ async def test_kit_client_takes_a_transport_that_does_not_retry() -> None:
     [
         ({"transport": httpx.AsyncHTTPTransport(retries=2)}, "transport"),
         ({"mounts": {"https://t.test": httpx.AsyncHTTPTransport(retries=1)}}, "mounts"),
+        ({"transport": _OwnTransport()}, "transport"),
+        ({"mounts": {"https://t.test": _OwnTransport()}}, "mounts"),
     ],
 )
 async def test_kit_client_refuses_a_transport_that_retries(

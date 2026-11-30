@@ -209,9 +209,12 @@ For a client your package builds itself:
   It takes the options of `httpx.AsyncClient`, for example `base_url`,
   `timeout`, `verify`, `auth`, `event_hooks` and `follow_redirects`. It
   follows no redirects unless you ask; when it does, the check runs before
-  each redirect hop too. It refuses a transport that retries by itself
-  (`httpx.AsyncHTTPTransport(retries=3)`), because such a retry goes out
-  without the check. To retry, send the request again through the client.
+  each redirect hop too. As a transport it takes only
+  `httpx.AsyncHTTPTransport(retries=0)` and `httpx.MockTransport`. It
+  refuses every other transport as one that retries by itself
+  (`httpx.AsyncHTTPTransport(retries=3)`, or a transport of another class),
+  because such a retry goes out without the check. To retry, send the
+  request again through the client.
   Needs kit 1.9 or higher: `meho-connector-kit>=1.9,<2`.
 - **The template's test** `tests/test_httpx_clients_have_the_check.py`
   reports every other way to build an `httpx` client: `httpx.AsyncClient`

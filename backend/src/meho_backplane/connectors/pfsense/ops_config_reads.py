@@ -451,6 +451,12 @@ CONFIG_READ_OPS: tuple[PfSenseOp, ...] = (
                 "back as a JSONFlux handle; read more rows with ``result_query``."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id="pfsense.route.static.list",
@@ -494,5 +500,11 @@ CONFIG_READ_OPS: tuple[PfSenseOp, ...] = (
                 "handle; read more rows with ``result_query``."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

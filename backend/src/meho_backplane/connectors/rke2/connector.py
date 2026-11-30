@@ -28,7 +28,7 @@ This module ships:
 * :meth:`Rke2SshConnector.service_status` -- the read-only service-state
   probe (``rke2.node.service.status``, #2833 / #2852): live systemd state
   of the ``rke2-server`` / ``rke2-agent`` units via ``systemctl show``.
-* :meth:`Rke2SshConnector.etcd_snapshot_save` -- the safe, non-gated
+* :meth:`Rke2SshConnector.etcd_snapshot_save` -- the approval-waiting
   ``rke2.etcd-snapshot.save`` op (T4 #2431): an on-demand managed-etcd
   snapshot on a server node, returning a snapshot name + path.
 * :meth:`Rke2SshConnector.etcd_snapshot_list` -- the safe, read-only
@@ -47,10 +47,9 @@ the bind9 anti-shape.
 
 The approval-gated write ops (``rke2.token.rotate`` /
 ``rke2.node.service.restart`` / ``rke2.node.config.update``) land in
-:mod:`~meho_backplane.connectors.rke2.ops_write` (sibling Tasks
-#2429/#2430) and the safe, non-gated snapshot ops
-``rke2.etcd-snapshot.save`` (T4 #2431) + ``rke2.etcd-snapshot.list``
-(#2853) in :mod:`~meho_backplane.connectors.rke2.ops_snapshot`; all are
+:mod:`~meho_backplane.connectors.rke2.ops_write`. The snapshot ops land in
+:mod:`~meho_backplane.connectors.rke2.ops_snapshot`: ``rke2.etcd-snapshot.save``
+waits for approval, and ``rke2.etcd-snapshot.list`` is safe. All are
 composed onto :data:`~meho_backplane.connectors.rke2.ops.RKE2_OPS` and
 their bound-method shims live here. The dispatcher shim does not change.
 """
@@ -464,8 +463,8 @@ class Rke2SshConnector(SshConnector):
         Delegates to
         :func:`~meho_backplane.connectors.rke2.ops_snapshot.rke2_etcd_snapshot_save`,
         which guards the embedded-etcd server precondition and triggers an
-        on-demand managed-etcd snapshot over the shared SSH adapter. Safe
-        tier, non-gated -- the result carries a snapshot name + path only.
+        on-demand managed-etcd snapshot over the shared SSH adapter. Caution
+        tier, waits for approval -- the result carries a snapshot name + path only.
         """
         from meho_backplane.connectors.rke2.ops_snapshot import (
             rke2_etcd_snapshot_save as _rke2_etcd_snapshot_save,
@@ -547,6 +546,14 @@ class Rke2SshConnector(SshConnector):
                 tags=list(op.tags),
                 safety_level=op.safety_level,
                 requires_approval=op.requires_approval,
+                effect=op.effect,
+                deletes=op.deletes,
+                cannot_be_undone=op.cannot_be_undone,
+                runs_caller_code=op.runs_caller_code,
+                turns_off_safeguard=op.turns_off_safeguard,
+                interrupts_service=op.interrupts_service,
+                hard_to_undo=op.hard_to_undo,
+                changes_rights=op.changes_rights,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(
@@ -577,6 +584,7 @@ class Rke2SshConnector(SshConnector):
         from meho_backplane.db.models import EndpointDescriptor
         from meho_backplane.operations._errors import (
             result_connector_error,
+            result_if_left_out,
             result_invalid_params,
             result_unknown_op,
         )
@@ -584,6 +592,7 @@ class Rke2SshConnector(SshConnector):
             import_handler,
             is_unbound_method,
         )
+        from meho_backplane.operations._left_out import left_out_row_clause
         from meho_backplane.operations._lookup import count_known_ops
         from meho_backplane.operations._validate import validate_params
 
@@ -602,11 +611,21 @@ class Rke2SshConnector(SshConnector):
                     EndpointDescriptor.impl_id == self.impl_id,
                     EndpointDescriptor.op_id == op_id,
                     EndpointDescriptor.is_enabled.is_(True),
+                    left_out_row_clause(),
                 )
             )
             descriptor = result.scalar_one_or_none()
 
         if descriptor is None:
+            left_out = result_if_left_out(
+                product=self.product,
+                version=self.version,
+                impl_id=self.impl_id,
+                op_id=op_id,
+                duration_ms=_elapsed(),
+            )
+            if left_out is not None:
+                return left_out
             known_op_count = await count_known_ops(
                 tenant_id=None,  # operator-less chassis path: global rows only
                 product=self.product,
@@ -694,13 +713,16 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "root over SSH and returns the snapshot name + on-disk path (never "
         "etcd contents) -- capture one before a risky change as the "
         "recovery point, ahead of the approval-gated node-write ops (token "
-        "rotate / config update / service restart). "
+        "rotate / config update / service restart). The save waits for a "
+        "person to approve it, unless a standing grant of a service login "
+        "covers the call: it runs as root and writes a file with all "
+        "cluster data on the node. "
         "``rke2.etcd-snapshot.list`` runs ``rke2 etcd-snapshot list`` and "
         "returns the existing snapshots as ``{name, location, size_bytes, "
         "created_at}`` rows -- read-only, and the way to CONFIRM a fresh "
         "snapshot landed after a rotation (a snapshot taken before the "
-        "rotation was made with the retired token). Both refuse non-server "
-        "or external-datastore nodes with a structured error and are safe / "
-        "non-mutating to running cluster state. Transport: plain SSH."
+        "rotation was made with the retired token); the list is safe and "
+        "read-only. Both refuse non-server or external-datastore nodes "
+        "with a structured error. Transport: plain SSH."
     ),
 }

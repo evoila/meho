@@ -367,7 +367,7 @@ target registration) is documented in
   | op_id | hvac call | safety_level | op_class (broadcast) |
   |---|---|---|---|
   | `vault.auth.userpass.write` | `create_or_update_user` | dangerous | `credential_write` |
-  | `vault.auth.userpass.update_password` | `update_password_on_user` | caution | `credential_write` |
+  | `vault.auth.userpass.update_password` | `update_password_on_user` | dangerous | `credential_write` |
   | `vault.auth.userpass.delete` | `delete_user` | dangerous | `write` |
   | `vault.auth.approle.write` | `create_or_update_approle` | dangerous | `write` |
   | `vault.auth.approle.delete` | `delete_role` | dangerous | `write` |
@@ -1008,6 +1008,10 @@ the policy-read param is only the policy name, so the `other` full-param
 broadcast is the consistent, safe direction (same rationale as the
 `vault.auth.*.read` auth-config ops).
 
+## Names and mounts in a Vault path
+
+A name that a Vault operation puts into a Vault path (for example `username`, `role_name`, `name`, `entity_id`, or the `path` of `vault.sys.auth.enable`) is one plain part: no `/`, not `.` or `..`, and no `?`, `#`, `%`, backslash or control character; a `mount` is one or more such parts split by `/` (for example `team-a/userpass`), with no empty part. The one list of these values is `VAULT_PATH_PARAMS` in `connectors/vault/path_params.py`: each listed operation refuses a bad value as `invalid_params` before an approval request is stored and before any request to Vault, its schema carries the same rule as a `pattern`, and `tests/test_connectors_vault_path_params.py` fails for a Vault operation with a name-like parameter that is in neither this list nor `VAULT_NAME_PARAMS_NOT_IN_PATH`.
+
 ## Approval gating
 
 The mutating KV ops — `vault.kv.put` (`caution`), `vault.kv.patch`
@@ -1196,6 +1200,11 @@ produces `{sample, ...}` on `result` plus a `ResultHandle` whose
 `total_rows` / `sample_rows` carry exactly what `result_query` reads when
 it pages the handle. The agent never sees the
 raw >50-key list once a handle is produced.
+
+## What a target needs
+
+Extra settings: `vault_role` and `vault_mount`, both optional (the server's own role and mount are used when empty). No secret is stored (`credential_ways` is empty): MEHO forwards the caller's own login to Vault. Test read of `VaultConnector`: `vault.sys.policy.list` (it logs in with the target's own role and mount). `OpenBaoConnector` declares no test read, because its operation rows are written under the Vault line.
+See [connector-target-form.md](connector-target-form.md).
 
 ## Control flow
 

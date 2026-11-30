@@ -108,6 +108,7 @@ from meho_backplane.connectors.schemas import (
     ProbeResult,
     TopologyHints,
 )
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay
 
 __all__ = ["HetznerRobotConnector", "robot_form_fields"]
 
@@ -205,6 +206,24 @@ class HetznerRobotConnector(HttpConnector):
         "Hetzner Robot has no product version. The connector version 2026.04 is a date."
     )
     priority = 1
+    default_port = 443
+    credential_ways = (
+        CredentialWay(
+            key="basic",
+            label="Web service user",
+            fields=(
+                CredentialField(
+                    name="username",
+                    label="User name",
+                    help="The Robot web service user name.",
+                    hidden=False,
+                ),
+                CredentialField(
+                    name="password", label="Password", help="The password of the web service user."
+                ),
+            ),
+        ),
+    )
     # This class serves the operations of its ingested catalog.
     accepts_ingested_operations = True
 
@@ -353,7 +372,7 @@ class HetznerRobotConnector(HttpConnector):
         """
         client = await self._http_client(target)
         headers = await self.auth_headers(target, synthesise_system_operator())
-        resp = await client.request("POST", path, data=data, headers=headers)
+        resp = await self._send_traced(client, "POST", path, data=data, headers=headers)
         if resp.status_code == 401:
             raise RuntimeError(
                 f"auth_failed: Hetzner Robot returned 401 for target "
@@ -548,6 +567,7 @@ class HetznerRobotConnector(HttpConnector):
             raw_jwt="",
             tenant_id=UUID(int=0),
             tenant_role=TenantRole.OPERATOR,
+            in_code_kind="system",
         )
         connector_id = f"{self.impl_id}-{self.version}"
         return await dispatch(

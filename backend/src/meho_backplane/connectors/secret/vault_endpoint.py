@@ -260,7 +260,7 @@ class VaultKvSecretEndpoint:
         # ``vault_kv_tenant_scope_prefix`` is configured; behind the Vault
         # ``meho-mcp`` ACL policy, never a replacement for it. ``read_only``
         # so the platform-path allow-list applies on the read side.
-        enforce_tenant_scope(operator, mount=self._mount, path=self._path, read_only=True)
+        self.check_read_allowed(operator)
         async with self._client(operator, "vault.kv.read") as client:
             payload = await asyncio.to_thread(
                 client.secrets.kv.v2.read_secret_version,
@@ -275,6 +275,14 @@ class VaultKvSecretEndpoint:
                 f"vault KV-v2 secret at {self._path!r} has no field {self._field!r}"
             )
         return SecretMaterial(strip_credential_value(secret_data[self._field]))
+
+    def check_read_allowed(self, operator: Operator) -> None:
+        """Deny a read outside the operator's tenant path, before any Vault call.
+
+        The read-side twin of :meth:`check_write_allowed`. Public so the
+        console's move form can run it before it asks for approval.
+        """
+        enforce_tenant_scope(operator, mount=self._mount, path=self._path, read_only=True)
 
     def check_write_allowed(self, operator: Operator) -> None:
         """Deny a write outside the operator's tenant path, before any Vault call.

@@ -31,7 +31,10 @@ fake exercises the real credential loader. Mirrors
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
+import threading
+import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -43,6 +46,7 @@ import pytest
 import structlog
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog.testing import capture_logs
 
@@ -61,6 +65,7 @@ from meho_backplane.connectors.postgres.session import (
     ALLOWED_FIRST_KEYWORDS,
     DEFAULT_STATEMENT_TIMEOUT_MS,
     DEFAULT_TRUST_USER,
+    MAX_SQL_LENGTH,
     connect_read_only,
     first_significant_keyword,
 )
@@ -72,6 +77,7 @@ from meho_backplane.connectors.registry import (
 )
 from meho_backplane.connectors.resolver import resolve_connector
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._handler_resolve import reset_handler_cache
 from meho_backplane.settings import get_settings
@@ -434,6 +440,199 @@ def test_read_only_gate_accepts_read_verbs(sql: str, keyword: str) -> None:
     assert first_significant_keyword(sql) == keyword
     assert keyword in ALLOWED_FIRST_KEYWORDS
     assert_read_only_sql(sql)  # returns None; raises on violation
+
+
+@pytest.mark.parametrize(
+    ("sql", "keyword"),
+    [
+        ("/* a /* b */ c */ SELECT 1", "SELECT"),
+        ("/* a /* b /* c */ d */ e */ SHOW all", "SHOW"),
+        ("/* a /* b */ SELECT */ DO $$ BEGIN END $$", "DO"),
+        ("/* a /* b /* c */ SELECT */ d */ SET x = 1", "SET"),
+        ("/* -- not a line comment\n */ SELECT 1", "SELECT"),
+        ("/* a -- b */ c */ VALUES (1)", "C"),
+        ("/**/ /*/ x */ TABLE t", "TABLE"),
+        ("/* a /* b */ SELECT 1", ""),
+        ("/* a /* b /* c */ d */ SELECT 1", ""),
+        ("-- x\rSELECT 1", "SELECT"),
+        ("-- x\rZAP a = 'x' /*\nSELECT */", "ZAP"),
+        ("-- x\rZAP $$BEGIN PERFORM 1; END$$ /*\nSELECT */", "ZAP"),
+        ("-- x\rZAP FROM t /*\nSELECT */", "ZAP"),
+    ],
+)
+def test_first_keyword_skips_nested_block_comments_like_the_server(sql: str, keyword: str) -> None:
+    """Block comments nest: the first word is the one PostgreSQL runs."""
+    assert first_significant_keyword(sql) == keyword
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r"])
+def test_first_keyword_reads_many_line_comments_in_one_pass(line_end: str) -> None:
+    """Many leading line comments are read in time that grows with the text length."""
+    sql = f"-- x{line_end}" * 300_000 + "SELECT 1"
+    started = time.perf_counter()
+    assert first_significant_keyword(sql) == "SELECT"
+    assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "/* a /* b */ SELECT */ DO $$ BEGIN PERFORM 1; END $$",
+        "/* a /* b */ SELECT */ SET work_mem = '1GB'",
+        "/* a /* b */ SELECT */ COPY t TO PROGRAM 'cat'",
+        "/* a /* b */ SELECT 1",
+        "-- x\rZAP a = 'x' /*\nSELECT */",
+        "-- x\rZAP $$BEGIN PERFORM 1; END$$ /*\nSELECT */",
+        "-- x\rZAP FROM t /*\nSELECT */",
+    ],
+)
+@pytest.mark.asyncio
+async def test_query_op_after_nested_comment_is_refused_before_connecting(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    sql: str,
+) -> None:
+    """postgres.query reads the first word after nested comments and opens no connection."""
+    await PostgresConnector.register_operations()
+    mock = _patch_connection(monkeypatch, _FakeConn())
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id="postgres.query",
+        target=_PgTarget(secret_ref=None),
+        params={"sql": sql},
+    )
+    assert result.status == "error"
+    assert "read-only" in str(result.extras.get("exception_message", result.error))
+    assert mock.await_count == 0
+
+
+@pytest.mark.parametrize(
+    "sql",
+    ["/* audit */ SELECT 1", "/* a /* b */ c */ SELECT 1", "-- x\rSELECT 1"],
+)
+@pytest.mark.asyncio
+async def test_query_op_after_closed_comments_reaches_the_connection(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    sql: str,
+) -> None:
+    """A read with a plain or nested comment in front runs on the connection."""
+    await PostgresConnector.register_operations()
+    conn = _FakeConn(cursor_records=[{"x": 1}], fetchval_result=False)
+    mock = _patch_connection(monkeypatch, conn)
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id="postgres.query",
+        target=_PgTarget(secret_ref=None),
+        params={"sql": sql},
+    )
+    assert result.status == "ok", result.error
+    assert mock.await_count == 1
+    assert conn.cursor_sql == sql
+
+
+async def _count_approval_requests(session: AsyncSession) -> int:
+    return int(
+        (await session.execute(select(func.count()).select_from(ApprovalRequest))).scalar_one()
+    )
+
+
+@pytest.mark.asyncio
+async def test_query_op_text_over_the_length_limit_returns_invalid_params(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A text one character over the limit gets invalid_params, opens nothing, stores nothing."""
+    await PostgresConnector.register_operations()
+    mock = _patch_connection(monkeypatch, _FakeConn())
+    sql = "SELECT 1" + " " * (MAX_SQL_LENGTH + 1 - len("SELECT 1"))
+    assert len(sql) == MAX_SQL_LENGTH + 1
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id="postgres.query",
+        target=_PgTarget(secret_ref=None),
+        params={"sql": sql},
+    )
+    assert result.status == "error"
+    assert result.error.startswith("invalid_params"), result.error
+    assert mock.await_count == 0
+    assert await _count_approval_requests(session) == 0
+
+
+@pytest.mark.asyncio
+async def test_query_op_text_at_the_length_limit_runs(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A text of exactly the limit passes the schema and runs on the connection."""
+    await PostgresConnector.register_operations()
+    conn = _FakeConn(cursor_records=[{"x": 1}], fetchval_result=False)
+    mock = _patch_connection(monkeypatch, conn)
+    sql = "SELECT 1" + " " * (MAX_SQL_LENGTH - len("SELECT 1"))
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id="postgres.query",
+        target=_PgTarget(secret_ref=None),
+        params={"sql": sql},
+    )
+    assert result.status == "ok", result.error
+    assert mock.await_count == 1
+    assert conn.cursor_sql == sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "/*" + "x" * (MAX_SQL_LENGTH - 2),
+        "--" + "x" * (MAX_SQL_LENGTH - 2),
+        "/* " + "a " * ((MAX_SQL_LENGTH - 3) // 2),
+    ],
+    ids=["one-block-comment", "one-line-comment", "block-comment-of-short-words"],
+)
+@pytest.mark.asyncio
+async def test_statement_checks_of_the_longest_text_end_quickly(
+    monkeypatch: pytest.MonkeyPatch, sql: str
+) -> None:
+    """The longest comment-only text is refused within a wide time bound."""
+    assert len(sql) <= MAX_SQL_LENGTH
+    mock = _patch_connection(monkeypatch, _FakeConn())
+    started = time.perf_counter()
+    with pytest.raises(PostgresReadOnlyError):
+        await PostgresConnector().run_query(_make_operator(), _PgTarget(), {"sql": sql})
+    assert time.perf_counter() - started < 5.0
+    mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_statement_checks_run_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While the statement checks run, the event loop keeps running other tasks."""
+    loop_ran = threading.Event()
+    seen_by_check: list[bool] = []
+
+    def _waiting_gate(sql: str) -> None:
+        seen_by_check.append(loop_ran.wait(timeout=5.0))
+        assert_read_only_sql(sql)
+
+    async def _mark_loop_ran() -> None:
+        loop_ran.set()
+
+    monkeypatch.setattr(connector_module, "assert_read_only_sql", _waiting_gate)
+    _patch_connection(monkeypatch, _FakeConn())
+    marker = asyncio.create_task(_mark_loop_ran())
+    with pytest.raises(PostgresReadOnlyError):
+        await PostgresConnector().run_query(_make_operator(), _PgTarget(), {"sql": "DELETE FROM t"})
+    await marker
+    assert seen_by_check == [True]
 
 
 @pytest.mark.asyncio

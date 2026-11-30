@@ -215,7 +215,27 @@ so a pure builder (e.g. `vault.kv.delete`) populates while a live-read
 blast-radius builder declines rather than dialling out. A declined plan is
 not silent (#4028): the envelope carries `plan_shown=false` and a plain
 `plan_note` that says the plan is built at send time and shown on the
-approval request. The policy gate (dispatch Step 4) runs in **decide-only**
+approval request. Only `k8s.apply` reads its target in a preview, with
+`K8S_APPLY_PREVIEW_DRY_RUN` on (`register_preview_target_read` in
+`_preview.py`; see [connectors-kubernetes.md](connectors-kubernetes.md)).
+Its builder sends a dry run: every request that can change something
+carries `dryRun=All`, and the only other requests are `GET` reads of the
+cluster's API list (`/version`, `/api`, `/apis` and the group paths). With
+the switch off, no preview contacts its target. The builder gets the
+target's connector only for a caller with the role Operator or higher whom
+the policy gate does not refuse. The build has
+`TARGET_READ_TIMEOUT_SECONDS` (10 seconds); after that the envelope carries
+`plan_shown=false` and the time-out note. Such a preview writes one audit
+row of the class read (`operations/_preview_audit.py`): `event_class`
+`operation_execution`, `method` `PREVIEW`, `path` the op id,
+`payload.op_class` `read`, with the caller, the tenant, the target and the
+number of documents. It writes this row also on a time-out or a failed
+login, and in both audit modes; with the wrapper rows retired the wrapper
+then adds no row, and with them kept it adds its request row as before.
+When the builder says that it could not check every part
+(`preview.not_checked`), `plan_shown` is false next to the
+`proposed_effect`, and the console and `meho operation preview` show the
+plan with the `plan_note`. The policy gate (dispatch Step 4) runs in **decide-only**
 mode (#4923): it returns the verdict and writes nothing — no audit row, no
 approval request, and no standing-grant use. A service principal whose
 standing grant would clear the call sees `auto-execute`, but the grant is
@@ -235,7 +255,9 @@ connector lists for the operation (`governed_subops_for`, the list behind
 `GET /api/v1/operations/governed-subops`), in `_preview_steps.py`. It
 skips plain `GET` / `HEAD` reads and runs the same decide-only gate on
 each other step, with the step gate's facts (`dangerous`, no
-`requires_approval`). A denied step makes the verdict `deny`; a step that
+`requires_approval`). A `GET` / `HEAD` step whose declared class writes
+or makes a credential is checked too (`writes_a_credential`), because
+the step gate makes it wait (`apply_step_policy`). A denied step makes the verdict `deny`; a step that
 would wait makes it `needs-approval`, and the reason names those steps.
 A step that is itself a multi-step operation with its own list is
 checked the same way, at every level, and each operation only once, so
@@ -365,7 +387,8 @@ rule and the same mark as the echo of a waiting call
 (`_scrub_secret_param_keys`, then the engine above). Each value under a
 name that the shared secret-name rule marks is the fixed mark. This also
 covers a text setting whose name holds a secret word, and the whole value
-of an object or a list under such a name. The method, the path and every
+of an object or a list under such a name. A number under a name that names
+the secret itself (`password: 4711`) is the fixed mark too. The method, the path and every
 other input stay as they are. `preview_hash` also covers a keyed
 digest (made with the server key) of the literal query and body. The digest
 is not in the answer. A changed hidden value gives a new hash, and the hash
@@ -393,6 +416,17 @@ shows, plus one schema rule:
    `api_key`, ...) is masked (`_scrub_secret_param_keys`, the broadcast
    name check).
 3. The connector-boundary value-shape engine runs on the result.
+4. A parameter with a registered **card echo** (`register_card_param_echo`
+   in `_preview.py`) is shown by its echo, in place of the value of
+   steps 1-3. The `manifest` of `k8s.apply` is a list with one entry per
+   document, and each entry holds only the document's identity:
+   `{"kind": ..., "metadata": {"namespace": ..., "name": ...}}`
+   (`_k8s_apply_manifest_identities`). The identity is read from the top
+   of each parsed document, so the rest of the document is not walked; a
+   field that is not a text is left out. The identity texts pass the
+   shared hiding of the approval card, so a name that looks like a secret
+   is the marker. When the echo cannot be built, the value is
+   `***REDACTED***`.
 
 The `preview_hash` still binds every value: the envelope carries
 `params_digest`, the keyed params hash of the approval queue

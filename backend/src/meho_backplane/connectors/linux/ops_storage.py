@@ -212,6 +212,12 @@ _MOUNT_LIST_OP = LinuxOp(
             "``export``. Large tables spill to a ``result_query`` handle."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 

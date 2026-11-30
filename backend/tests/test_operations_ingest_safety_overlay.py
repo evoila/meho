@@ -155,12 +155,15 @@ def test_catalog_parses_overlay_and_normalises_method() -> None:
 @pytest.mark.parametrize(
     ("overlay", "message"),
     [
-        ("    safety_overlay: []\n", "non-empty list"),
+        (
+            "    safety_overlay: []\n",
+            r"entries\[0\]\.safety_overlay: the value is not valid \(value_error\)",
+        ),
         (
             "    safety_overlay:\n"
             "      - {method: POST, path: /a, safety_level: caution}\n"
             "      - {method: post, path: /a, safety_level: dangerous}\n",
-            r"unique on \(method, path\)",
+            r"entries\[0\]\.safety_overlay: the value is not valid \(value_error\)",
         ),
         (
             "    safety_overlay:\n      - {method: POST, path: /a, safety_level: risky}\n",
@@ -168,7 +171,7 @@ def test_catalog_parses_overlay_and_normalises_method() -> None:
         ),
         (
             "    safety_overlay:\n      - {method: POST, path: a/b, safety_level: caution}\n",
-            "must start with '/'",
+            r"entries\[0\]\.safety_overlay\[0\]\.path: the value is not valid \(value_error\)",
         ),
         (
             "    safety_overlay:\n"

@@ -78,6 +78,12 @@ import hvac.exceptions
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.secret_read_as import record_caller_kv_read
+from meho_backplane.auth.store_errors import (
+    has_store_detail,
+    store_request_id,
+    store_status,
+    store_text_for_log,
+)
 from meho_backplane.connectors.vault.kv_tree import folder_max_keys, list_kv_tree
 from meho_backplane.connectors.vault.ops_auth import register_vault_auth_operations
 from meho_backplane.connectors.vault.ops_auth_write import register_vault_auth_write_operations
@@ -1342,10 +1348,14 @@ async def vault_capabilities_preflight(
 
         _structlog.get_logger(__name__).warning(
             "vault_capability_preflight_failed",
+            exc_info=None if has_store_detail(exc) else exc,
             op_id=op_id,
             path=paths[0],
             operator_sub=operator.sub,
-            exc_info=True,
+            error_class=type(exc).__name__,
+            store_status=store_status(exc),
+            store_request_id=store_request_id(exc),
+            store_text=store_text_for_log(exc),
         )
         if not report_probe_failure:
             return None
@@ -1526,6 +1536,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         ),
         "parameter_schema": VAULT_KV_PUT_PARAMETER_SCHEMA,
         "response_schema": _VAULT_KV_PUT_RESPONSE_SCHEMA,
+        "hard_to_undo": "overwrites",
         "tags": ["write", "secret-write"],
         "safety_level": "caution",
         "requires_approval": True,
@@ -1548,6 +1559,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         ),
         "parameter_schema": VAULT_KV_PATCH_PARAMETER_SCHEMA,
         "response_schema": _VAULT_KV_PATCH_RESPONSE_SCHEMA,
+        "hard_to_undo": "overwrites",
         "tags": ["write", "secret-write"],
         "safety_level": "caution",
         "requires_approval": True,
@@ -1589,6 +1601,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         ),
         "parameter_schema": VAULT_KV_DELETE_PARAMETER_SCHEMA,
         "response_schema": _VAULT_KV_DELETE_RESPONSE_SCHEMA,
+        "hard_to_undo": "deletes",
         "tags": ["write", "destructive", "reversible"],
         "safety_level": "dangerous",
         "requires_approval": True,
@@ -1616,6 +1629,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         ),
         "parameter_schema": VAULT_KV_METADATA_DELETE_PARAMETER_SCHEMA,
         "response_schema": _VAULT_KV_METADATA_DELETE_RESPONSE_SCHEMA,
+        "hard_to_undo": "deletes",
         "tags": ["write", "delete", "destructive", "irreversible"],
         "safety_level": "destructive",
         "requires_approval": True,

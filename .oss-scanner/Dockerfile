@@ -115,6 +115,8 @@ RUN cd /src/backend \
        tests/test_targets_ssrf_guard.py tests/test_untrusted_text_envelope.py \
        tests/test_redaction_*.py tests/test_secret_leak_checks.py \
        tests/test_result_handle_*.py tests/test_destructive_*.py \
+       tests/cross/test_approval_*.py tests/cross/test_audit_*.py \
+       tests/cross/test_destructive_*.py \
      || echo "WARNING: backend security tests reported failures")
 
 WORKDIR /src

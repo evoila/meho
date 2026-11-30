@@ -8,8 +8,8 @@ and points the broadcast client at a stand-in. It once left two things behind
 for the rest of the test process: the result store, built from the stand-in,
 and the cached capture setting of the tenant. A later test in the same worker
 then got one extra trace link on its result
-(``test_flight_recorder_capture_dispatch.py``). This test runs the two in that
-order in one child process.
+(``test_flight_recorder_capture_dispatch.py``). This test runs the two whole
+files in that order in one child process.
 """
 
 from __future__ import annotations
@@ -21,14 +21,8 @@ from pathlib import Path
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
 
-_FIRST = (
-    "tests/test_secret_move_approved_targets.py"
-    "::test_a_planted_value_is_in_no_answer_log_or_stored_row"
-)
-_SECOND = (
-    "tests/test_flight_recorder_capture_dispatch.py"
-    "::test_composite_returning_error_result_writes_parent_row"
-)
+_FIRST = "tests/test_secret_move_approved_targets.py"
+_SECOND = "tests/test_flight_recorder_capture_dispatch.py"
 
 
 def test_capture_dispatch_passes_after_the_secret_move_test_in_one_process() -> None:
@@ -36,7 +30,7 @@ def test_capture_dispatch_passes_after_the_secret_move_test_in_one_process() -> 
     proc = subprocess.run(
         [
             sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-            "-o", "tmp_path_retention_policy=failed", "-n", "0",
+            "-o", "tmp_path_retention_policy=failed", "-n", "0", "-rA",
             "--rootdir", str(_BACKEND_DIR), _FIRST, _SECOND,
         ],
         cwd=_BACKEND_DIR,
@@ -48,5 +42,8 @@ def test_capture_dispatch_passes_after_the_secret_move_test_in_one_process() -> 
     )  # fmt: skip
     out = proc.stdout + proc.stderr
     assert proc.returncode == 0, out
-    # Both params of the first test, then the second test, in that order.
-    assert "3 passed" in out, out
+    # The test that failed after the first file in the same process.
+    assert (
+        "PASSED tests/test_flight_recorder_capture_dispatch.py"
+        "::test_composite_returning_error_result_writes_parent_row"
+    ) in out, out

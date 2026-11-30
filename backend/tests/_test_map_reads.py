@@ -45,14 +45,29 @@ environment) says whose code read it:
   that read it, when the innermost frame belongs to one;
 * any other code (a ``conftest.py``, a test helper, the source, a script
   outside ``backend/``, or a library with no frame in the repository):
-  ``""``. A fixture or a cache can read the file once for many
-  tests, so the picker runs the full suite for that file.
+  ``""``, the unknown reader. A fixture or a cache can read the file once
+  for many tests, so the picker runs the full suite for that file. This
+  also holds for a folder that other code lists and for the paths of a
+  program that other code starts: the picker runs the full suite for a
+  file in or below such a folder.
+
+Who started a program. What a program reads by itself is not known. So
+each program start also adds the running test (or, outside a test, the
+test file whose own code started it) to the key ``<programs>``. The
+picker adds these tests to every pick for a file that is not Python. A
+program that other code starts outside a test adds no test there.
+
+Two reads stay unseen: a template that the code keeps after one lookup
+and uses again with no new lookup, and a check whether a file exists
+(``os.path.exists``), which opens nothing.
 
 At the end of the session each pytest process that ran a test writes one
-JSON file into the folder::
+JSON file into the folder. Its name is ``reads.<random id>.json``: the
+records are uploaded with the CI data of a public repository, so the name
+holds no host name::
 
     {"junit": "<file name of --junitxml>", "worker": "<xdist worker>",
-     "reads": {"<repo path>": ["<test id>" | "<test file>" | ""]}}
+     "reads": {"<repo path>" | "<programs>": ["<test id>" | "<test file>" | ""]}}
 
 ``tests/_unit_test_map.py build --reads`` reads these files. The junit
 file name and the worker let it check that every worker of every shard
@@ -66,7 +81,6 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import sys
 import threading
 from collections import defaultdict
@@ -77,6 +91,8 @@ from typing import Any
 import pytest
 
 ENV = "MEHO_TEST_MAP_READS_DIR"
+# The key of the record that holds who started a program. No repo path has this name.
+PROGRAMS = "<programs>"
 
 _SKIP_PARTS = frozenset(
     {".git", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules"}
@@ -152,8 +168,6 @@ class Recorder:
             if not rel.endswith(_SKIP_SUFFIXES):
                 self.reads[rel].add(owner)
             return
-        if not owner:
-            return  # A folder entry only adds tests; an unknown reader adds none.
         if kind == "list":
             self.reads[rel + "/"].add(owner)
         elif os.path.isdir(os.path.join(self.root, rel)):
@@ -190,6 +204,11 @@ class Recorder:
 
     def _note_program(self, args: tuple[Any, ...]) -> None:
         _executable, argv, cwd, _env = args
+        # What the program reads by itself is not known: the picker adds the
+        # test that started it to every pick for a file that is not Python.
+        starter = self.current if self.current is not None else self._owner()
+        if starter:
+            self.reads[PROGRAMS].add(starter)
         where = os.fsdecode(cwd) if cwd is not None else None
         if where is not None:
             self.note(where, "program")
@@ -245,7 +264,7 @@ class Recorder:
         if not self.ran_tests:
             return  # The xdist controller runs no test.
         self.out_dir.mkdir(parents=True, exist_ok=True)
-        name = f"reads.{socket.gethostname()}.{os.getpid()}.{os.urandom(4).hex()}.json"
+        name = f"reads.{os.urandom(8).hex()}.json"
         record = {
             "junit": self.junit,
             "worker": self.worker,

@@ -14,6 +14,7 @@ import io
 import json
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import zipfile
@@ -584,6 +585,63 @@ def test_file_read_outside_a_test_means_the_full_suite(repo: Path) -> None:
     assert picked.line == f"full suite: {data} is read outside a test"
 
 
+@pytest.mark.parametrize(
+    ("key", "names"),
+    [
+        # A conftest.py fixture listed a folder above the file for many tests.
+        ("backend/src/", "backend/src/"),
+        (f"{SRC}/templates/", f"{SRC}/templates/"),
+        # A helper started a program on a folder above the file.
+        ("backend/src/**", "backend/src/**"),
+    ],
+)
+def test_folder_with_an_unknown_reader_means_the_full_suite(
+    repo: Path, key: str, names: str
+) -> None:
+    _save_map(
+        repo,
+        _map_with_reads(
+            {TEMPLATE: ["tests/test_core.py::test_core"], key: ["", "tests/test_a.py"]}
+        ),
+    )
+
+    picked = _pick(repo, [TEMPLATE])
+
+    assert picked.tests == []
+    assert picked.line == f"full suite: {names} is read outside a test ({TEMPLATE})"
+
+
+def test_test_that_started_a_program_is_in_every_pick_of_a_file_that_is_not_python(
+    repo: Path,
+) -> None:
+    """A program can open the file by itself: the record cannot see that read."""
+    _save_map(
+        repo,
+        _map_with_reads(
+            {
+                # test_core opens the JSON file; test_api runs a script that opens it too.
+                "backend/data.json": ["tests/test_core.py::test_core"],
+                test_map.PROGRAMS: ["tests/test_api.py::test_api", "tests/test_unrelated.py"],
+            }
+        ),
+    )
+
+    picked = _pick(repo, ["backend/data.json"])
+
+    assert picked.tests == [
+        CONTRACT,
+        "tests/test_unrelated.py",
+        "tests/test_api.py::test_api",
+        "tests/test_core.py::test_core",
+    ]
+    # A Python source file is judged by coverage, which sees the program's code.
+    assert _pick(repo, [f"{SRC}/core.py"]).tests == [CONTRACT, "tests/test_core.py::test_core"]
+
+
+def test_programs_key_is_the_same_in_the_recorder_and_the_picker() -> None:
+    assert test_map.PROGRAMS == test_map_reads.PROGRAMS
+
+
 def test_listed_folder_and_program_folder_add_their_tests(repo: Path) -> None:
     _save_map(
         repo,
@@ -777,11 +835,24 @@ def test_build_command_reads_the_records(tmp_path: Path, capfd: pytest.CaptureFi
     assert "record of read files: 1 files and folders" in capfd.readouterr().out
 
 
-@pytest.mark.parametrize("broken", ['{"junit": "pytest-coverage-junit-1.xml", "reads":', "{}"])
+@pytest.mark.parametrize(
+    "broken",
+    [
+        '{"junit": "pytest-coverage-junit-1.xml", "reads":',
+        "{}",
+        '{"junit": "pytest-coverage-junit-1.xml", "worker": "gw0",'
+        ' "reads": {"backend/data.json": null}}',
+        '{"junit": "pytest-coverage-junit-1.xml", "worker": "gw0",'
+        ' "reads": {"backend/data.json": ["tests/test_core.py", 3]}}',
+    ],
+)
 def test_build_command_keeps_the_map_when_a_record_is_broken(
     tmp_path: Path, capfd: pytest.CaptureFixture[str], repo: Path, broken: str
 ) -> None:
-    """A cut-off record counts as no record: the map is made, a template means the full suite."""
+    """A cut-off record, or one whose readers are not lists of strings, counts as no record.
+
+    The map of the Python files is made; a template or data file means the full suite.
+    """
     from coverage import CoverageData
 
     _write_tree(tmp_path, {"tests/__init__.py": "", "tests/test_core.py": ""})
@@ -823,6 +894,9 @@ def test_build_command_keeps_the_map_when_a_record_is_broken(
     _save_map(repo, result)
     assert _pick(repo, [TEMPLATE]).line == (
         f"full suite: the test map has no record of the files tests read ({TEMPLATE})"
+    )
+    assert _pick(repo, ["backend/data.json"]).line == (
+        "full suite: the test map has no record of the files tests read (backend/data.json)"
     )
 
 
@@ -1969,7 +2043,57 @@ def test_recorder_records_listed_folders_and_the_paths_of_programs(
         "deploy/**": {"tests/test_a.py"},
         "deploy/chart/**": {"tests/test_a.py"},
         "deploy/chart/values.yaml": {"tests/test_a.py"},
+        test_map_reads.PROGRAMS: {"tests/test_a.py::test_b"},
     }
+
+
+def test_recorder_records_a_listing_and_a_program_by_other_code_as_unknown(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    """A conftest.py lists a folder and a helper starts a program, while one test runs.
+
+    Other tests can use what they found, so the folder and the paths get the
+    unknown reader. The running test started the program, so it is a starter.
+    """
+    root = Path(recorder.root)
+    _write_tree(root, {"backend/tests/data/x.json": "{}", "deploy/chart/values.yaml": ""})
+    recorder.current = "tests/test_a.py::test_b"
+
+    _run_as(
+        recorder,
+        "backend/tests/conftest.py",
+        lambda: recorder.audit("os.listdir", (str(root / "backend/tests/data"),)),
+    )
+    _run_as(
+        recorder,
+        "backend/tests/_helper.py",
+        lambda: recorder.audit(
+            "subprocess.Popen",
+            ("tool", ["tool", "chart/values.yaml", "chart"], str(root / "deploy"), None),
+        ),
+    )
+
+    assert dict(recorder.reads) == {
+        "backend/tests/data/": {""},
+        "deploy/**": {""},
+        "deploy/chart/**": {""},
+        "deploy/chart/values.yaml": {""},
+        test_map_reads.PROGRAMS: {"tests/test_a.py::test_b"},
+    }
+
+
+def test_recorder_names_who_starts_a_program_outside_a_test(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    """At import, a test file's own program start names that file; other code names nobody."""
+
+    def start() -> None:
+        recorder.audit("subprocess.Popen", ("/sbin/ldconfig", ["/sbin/ldconfig", "-p"], None, None))
+
+    _run_as(recorder, "backend/tests/test_x.py", start)
+    _run_as(recorder, "backend/src/pkg/mod.py", start)
+
+    assert dict(recorder.reads) == {test_map_reads.PROGRAMS: {"tests/test_x.py"}}
 
 
 def test_recorder_records_a_template_jinja_takes_from_its_cache(
@@ -2010,8 +2134,10 @@ def test_recorder_records_a_template_jinja_takes_from_its_cache(
 
 
 def test_recorder_writes_one_record_per_process_that_ran_a_test(
-    recorder: test_map_reads.Recorder,
+    recorder: test_map_reads.Recorder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The records go into public CI data: the file name holds a random id, no host name."""
+    monkeypatch.setattr(socket, "gethostname", lambda: "build-host-7")
     recorder.pytest_sessionfinish()
     assert not recorder.out_dir.exists(), "the xdist controller runs no test and writes nothing"
 
@@ -2020,6 +2146,8 @@ def test_recorder_writes_one_record_per_process_that_ran_a_test(
     recorder.pytest_sessionfinish()
 
     [written] = recorder.out_dir.glob("reads.*.json")
+    assert re.fullmatch(r"reads\.[0-9a-f]{16}\.json", written.name), written.name
+    assert "build-host-7" not in written.name
     assert json.loads(written.read_text(encoding="utf-8")) == {
         "junit": "pytest-coverage-junit-1.xml",
         "worker": "gw0",

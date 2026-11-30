@@ -2748,10 +2748,17 @@ run, not a broken `main`.
   or while pytest collects, a read by a unit test file belongs to that
   file. A read by any other code (a `conftest.py`, a helper, the source,
   a script outside `backend/`) is "unknown": a fixture or a cache there can read once for many tests.
-  Python files, the
+  The same holds for a folder that other code lists and for the paths of
+  a program that other code starts. What a program reads by itself is not
+  known, so the record also keeps every test that started a program (key
+  `<programs>`). Two reads stay unseen: a template that the code keeps
+  after one lookup and uses again with no new lookup, and a check whether
+  a file exists (`os.path.exists`), which opens nothing. Python files, the
   virtual environment and git data are left out. Each test worker writes
-  one record into `backend/test-map-reads/`, and the shard uploads it with
-  its coverage data. `tests/_unit_test_map.py build --reads` puts the
+  one record into `backend/test-map-reads/`, named `reads.<random id>.json`
+  (no host name: the shard uploads it with its coverage data, which is
+  public). A record counts as broken unless each of its readers is a list
+  of strings. `tests/_unit_test_map.py build --reads` puts the
   records into the map (key `reads`). When a worker of a shard wrote no
   record, or a record is broken or cut off, the map of the Python files
   is still made, but it has no `reads` (it says why in `reads_missing`), and
@@ -2770,8 +2777,10 @@ run, not a broken `main`.
   Dockerfile, a file outside `backend/` such as the Go CLI) picks the
   tests and test files that read it in the record, plus the tests that
   listed its folder or a folder above it, or started a program on a
-  folder above it. A file with no record means all the shards, and so
-  does a file that "unknown" code read. One exception: a file under
+  folder above it, plus every test that started a program. A file with no
+  record means all the shards, and so does a file that "unknown" code
+  read, or whose folder or a folder above it "unknown" code listed or
+  started a program on. One exception: a file under
   `cli/` with no record picks only the tests that listed its folder or a
   folder above it; when no folder above it has a record either, all the
   shards run. No unit test starts a program in `cli/`, so the record sees every read
@@ -2868,9 +2877,7 @@ run, not a broken `main`.
   tests for a change there. Tests that a decorator wraps (coverage names
   them after the decorator, like `functools.test_x`) and tests added after
   the map was made run only when their own file changes, and in the merge
-  queue. In the record of read files, a file that a program started by a
-  test reads is seen only when its path or folder is in the program's
-  arguments.
+  queue.
 - **Tests.** `tests/test_unit_test_map.py` checks the rules on a small fake
   tree, runs the real step script from `ci.yml` with a fake `gh`, and
   checks the wiring. It also checks the recorder of read files, with its

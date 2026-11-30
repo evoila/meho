@@ -62,14 +62,16 @@ The rules of ``pick``. Any doubt means the full suite:
   it in the nightly run (the record of ``tests/_test_map_reads.py``):
   the tests that looked it up as a Jinja template, the test files whose
   own code read it, the tests that started a program on it or on a
-  folder above it, and the tests that listed its folder or a folder
-  above it. A file with no record means the full suite, and so does a
-  file that other code read (a ``conftest.py``, a helper, the source, at
-  import). A file under a folder of :data:`NO_PROGRAM_FOLDERS` with no
-  record picks only the tests that listed its folder or a folder above
-  it, and means the full suite when there is no record of those folders
-  either: no unit test starts a program there, so the record sees every
-  read;
+  folder above it, the tests that listed its folder or a folder above
+  it, and every test that started a program (:data:`PROGRAMS`: what a
+  program reads by itself is not known). A file with no record means the
+  full suite, and so does a file that other code read (a ``conftest.py``,
+  a helper, the source, at import), or whose folder or a folder above it
+  other code listed or started a program on. A file under a folder of
+  :data:`NO_PROGRAM_FOLDERS` with no record picks only the tests that
+  listed its folder or a folder above it, and means the full suite when
+  there is no record of those folders either: no unit test starts a
+  program there, so the record sees every read;
 * every other changed file means the full suite: a migration, a
   ``conftest.py`` or other Python file under ``backend/tests/`` that is
   not a test, a Python file outside ``backend/src/``, a file of the Python
@@ -146,6 +148,9 @@ SETUP_FILES = frozenset({"pyproject.toml", "uv.lock", ".python-version", "alembi
 # test_unit_test_map.py::test_no_unit_test_starts_a_program_in_cli). The test
 # process opens every file there that a test reads, so the record sees it.
 NO_PROGRAM_FOLDERS = ("cli/",)
+
+# The key of the record that holds who started a program (tests/_test_map_reads.py).
+PROGRAMS = "<programs>"
 
 
 # --- build -------------------------------------------------------------------
@@ -331,10 +336,20 @@ def read_reads(folder: Path) -> list[dict[str, Any]]:
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             record = None
-        if not isinstance(record, dict) or not isinstance(record.get("reads"), dict):
+        if not _is_record(record):
             record = {"broken": path.name}
         records.append(record)
     return records
+
+
+def _is_record(record: Any) -> bool:
+    """Tell whether ``record`` has ``reads``: each value a list of strings."""
+    if not isinstance(record, dict) or not isinstance(record.get("reads"), dict):
+        return False
+    return all(
+        isinstance(readers, list) and all(isinstance(reader, str) for reader in readers)
+        for readers in record["reads"].values()
+    )
 
 
 def reads_record(
@@ -352,7 +367,7 @@ def reads_record(
     wrote none: then the reads of its tests are not known.
     """
     for record in reads:
-        if not isinstance(record.get("reads"), dict):
+        if not _is_record(record):
             raise ValueError(f"the record {record.get('broken', '')} is broken or cut off")
     have = {(str(record.get("junit", "")), str(record.get("worker", ""))) for record in reads}
     for shard in shards:
@@ -767,8 +782,10 @@ def _kind(path: str) -> str:
 def _read_by(path: str, test_map: TestMap) -> tuple[set[int], set[str]]:
     """Return the tests and test files that read ``path``, a file that is not Python.
 
-    Raises :class:`FullSuiteError` when the record does not know the file,
-    or when other code read it outside a test.
+    The tests that started a program are always added: the files a program
+    reads by itself are not known. Raises :class:`FullSuiteError` when the
+    record does not know the file, or when other code read it, listed its
+    folder or a folder above it, or started a program on one of them.
     """
     reads = test_map.reads
     if reads is None:
@@ -784,10 +801,13 @@ def _read_by(path: str, test_map: TestMap) -> tuple[set[int], set[str]]:
     folder_known = False
     for key, more in reads.items():
         if key in folders or (key.endswith("/**") and key[:-2] in folders):
+            if "" in more:
+                raise FullSuiteError(f"{key} is read outside a test ({path})")
             readers += more
             folder_known = True
     if entry is None and not folder_known:
         raise FullSuiteError(f"the test map has no record of {path} or a folder above it")
+    readers += reads.get(PROGRAMS, [])
     numbers = {r for r in readers if isinstance(r, int)}
     files = {r for r in readers if isinstance(r, str) and r}
     return numbers, files

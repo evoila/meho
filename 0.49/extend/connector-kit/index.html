@@ -3456,7 +3456,7 @@ tests and its <code>pyproject.toml</code>.</p>
 <p>Your package imports MEHO only through one module:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">meho_connector_kit</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">kit</span>
 </code></pre></div>
-<p>The kit version this page describes: <strong>1.10</strong>.</p>
+<p>The kit version this page describes: <strong>1.11</strong>.</p>
 <p>The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
 part that starts with an underscore is private by its name too.</p>
@@ -3578,6 +3578,11 @@ part that starts with an underscore is private by its name too.</p>
 <td>Errors</td>
 <td><code>ConnectorAuthError</code></td>
 <td>The vendor refused the credential.</td>
+</tr>
+<tr>
+<td>Errors</td>
+<td><code>AUTH_REASON_MISSING_RIGHT</code></td>
+<td>The <code>reason</code> of a <code>ConnectorAuthError</code> at sign-in when the vendor accepted the credential, but the account lacks a right. Needs kit 1.11 or higher.</td>
 </tr>
 <tr>
 <td>Errors</td>
@@ -3716,7 +3721,12 @@ operations you register, not <code>execute</code>.</p>
   hold. Never write a secret into an answer, an error text or a log line.</li>
 <li><strong>Errors.</strong> Raise <code>kit.ConnectorUpstreamError</code> when the vendor answers
   with an error, and <code>kit.ConnectorAuthError</code> when it refuses the
-  credential. A failed read must never look like an empty answer.
+  credential. When the sign-in fails because the vendor accepted the
+  credential but the account lacks a right, pass
+  <code>reason=kit.AUTH_REASON_MISSING_RIGHT</code>. MEHO then tells the reader to
+  give the account the missing right, not that the credential was
+  refused. This needs kit 1.11 or higher: <code>meho-connector-kit&gt;=1.11,&lt;2</code>.
+  A failed read must never look like an empty answer.
   For an operation that sends a secret, MEHO hides every error text,
   because vendor text may hold the secret. When your error message is a
   fixed sentence you wrote yourself, add <code>kit.ConnectorOwnMessage</code> as a

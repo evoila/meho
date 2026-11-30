@@ -164,6 +164,13 @@ def approves(entry: dict, change: Change) -> bool:
     return entry.get("op_id") == change.op_id and entry.get("connector_id") == change.connector_id
 
 
+def _names(entry: dict) -> tuple:
+    """The change an entry names, with its reason; other fields do not count."""
+    if entry.get("change") == "runs_more":
+        return ("runs_more", entry.get("rule"), entry.get("reason"))
+    return (entry.get("change"), entry.get("op_id"), entry.get("connector_id"), entry.get("reason"))
+
+
 def _value(text: str) -> str | None:
     """A YAML scalar: quoted text, or plain text without a ``#`` comment.
 
@@ -245,7 +252,8 @@ def judge(
     old = []
     if base_approved_path is not None and base_approved_path.is_file():
         old = read_approved(base_approved_path)
-    approved = [e for e in read_approved(approved_path) if e not in old]
+    old_names = {_names(e) for e in old}
+    approved = [e for e in read_approved(approved_path) if _names(e) not in old_names]
     for entry in approved:
         if not (entry.get("reason") or "").strip():
             sys.exit(f"approved entry {entry} has no reason")
@@ -260,8 +268,8 @@ def judge(
             print(change)
             if any(approves(e, change) for e in old):
                 print(
-                    "  an entry with the same text is already on the base branch and"
-                    " approves nothing; add one with a different reason"
+                    "  an entry on the base branch names this change; it approves"
+                    " nothing here, so add an entry with a reason that no base entry has"
                 )
             not_approved += 1
         else:

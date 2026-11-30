@@ -493,9 +493,30 @@ def test_an_entry_that_repeats_one_on_the_base_names_the_cause(
     assert _judge(tmp_path, [_answers()], [head], entry, base_approved=entry) == 1
     out = capfd.readouterr().out
     assert "lost_answer for personal_agent" in out
-    assert "already on the base branch and approves nothing" in out
+    assert "an entry on the base branch names this change; it approves nothing here" in out
     no_entry = "approved: []\n"
     assert _judge(tmp_path, [_answers()], [head], no_entry, base_approved=_entry("removed")) == 1
-    assert "already on the base branch" not in capfd.readouterr().out
+    assert "an entry on the base branch names this change" not in capfd.readouterr().out
     other = _entry("lost_answer", reason="a later loss")
     assert _judge(tmp_path, [_answers()], [head], other, base_approved=entry) == 0
+
+
+def test_a_base_entry_repeated_with_one_more_field_approves_nothing(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    base, head = [_without_personal_agent()], [_answers("run", "model:safe_runs")]
+    base_entry = _runs_more_entry()
+    head_entry = base_entry + "    connector_id: vault-1.x\n"
+
+    assert _judge(tmp_path, base, head, head_entry, base_approved=base_entry) == 1
+    out = capfd.readouterr().out
+    assert "runs_more for personal_agent by rule model:safe_runs" in out
+    assert "an entry on the base branch names this change" in out
+
+
+def test_a_base_entry_repeated_with_another_field_approves_nothing(tmp_path: Path) -> None:
+    base, head = [_row()], [_row(**_LOWERED[1])]
+    base_entry = _entry("lowered_level")
+    head_entry = base_entry + "    rule: model:safe_runs\n"
+
+    assert _judge(tmp_path, base, head, head_entry, base_approved=base_entry) == 1

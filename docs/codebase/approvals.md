@@ -1085,8 +1085,10 @@ own approval (floor:rights_change_waits)`. A fixed rule is named as
 
 A direct call of a service login names the fixed rule too. With the switch
 on, when a fixed rule holds the call, MEHO adds `floor:<rule id>` to the
-`wait_reason` of its `approval.request` audit row, after the other parts
-of the reason. With the switch off, the reason stays as it was.
+`wait_reason` of its `approval.request` audit row, right after the reason
+of the policy answer and before any note the gate adds after it (for
+`targets.update` the note that it connects to an address the caller
+gives). With the switch off, the reason stays as it was.
 
 One exception: a credential read that the run sent at once before the
 wait, and that a resume sends again, is sent again with no new wait, so

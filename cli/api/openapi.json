@@ -1933,6 +1933,50 @@
         }
       }
     },
+    "/api/v1/tenants/platform-admins": {
+      "get": {
+        "tags": [
+          "tenants"
+        ],
+        "summary": "Get Platform Admins",
+        "description": "How many platform admins the caller's tenant has.\n\nIn MEHO's own login realm, in ``master`` and in the target's admin realm,\nonly a platform admin approves a change of rights. ``meho doctor`` reads\nthis number for its line \"second admin\". Only an Admin of the tenant or a\nplatform admin may call the route.",
+        "operationId": "get_platform_admins_api_v1_tenants_platform_admins_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantPlatformAdmins"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/settings/export": {
       "get": {
         "tags": [
@@ -2328,7 +2372,7 @@
           "policy"
         ],
         "summary": "Export",
-        "description": "The stored policy of *scope* as a ``policy: v1`` file.",
+        "description": "The stored policy of *scope* as a ``policy: v1`` file.\n\n409 when the file would be too large for the import to read again.",
         "operationId": "export_api_v1_policy_export_get",
         "parameters": [
           {
@@ -2382,7 +2426,7 @@
           "policy"
         ],
         "summary": "History",
-        "description": "The imported policy files of *scope*, newest first (MEHO keeps the last 20).",
+        "description": "The imported policy files of *scope*, newest first (MEHO keeps the last 20).\n\nEach entry's ``diff`` reads as an approval card's plan\n(:func:`~meho_backplane.connectors.policy.apply_card.diff_as_read`): a\nperson gets each role's whole list, every other caller the short form.",
         "operationId": "history_api_v1_policy_history_get",
         "parameters": [
           {
@@ -2433,6 +2477,64 @@
                     "$ref": "#/components/schemas/PolicyRevisionView"
                   },
                   "title": "Response History Api V1 Policy History Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/policy/carry-over/dry-run": {
+      "get": {
+        "tags": [
+          "policy"
+        ],
+        "summary": "Carry Over",
+        "description": "Every saved \"always wait\" of *scope*, and what changes if MEHO reads it as ``destructive``.\n\nAn agent login gets 403, also one with the platform admin mark. Every\nother caller gets the export's answer. Writes only its audit row and\nreads no switch.",
+        "operationId": "carry_over_api_v1_policy_carry_over_dry_run_get",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "install"
+              ],
+              "type": "string",
+              "default": "tenant",
+              "title": "Scope"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CarryOverDryRun"
                 }
               }
             }
@@ -5753,7 +5855,7 @@
           "connectors"
         ],
         "summary": "Edit Op Endpoint",
-        "description": "Edit a per-op operator override.\n\nAt least one of ``custom_description`` / ``safety_level`` /\n``requires_approval`` / ``is_enabled`` must be set; an empty\nbody yields 400. Writes one ``meho_connector_edit_op`` audit\nrow. Returns 200 with an :class:`EditOpResponse` on success.\n\nG0.23-T4 (#1630) promoted the route from 204 No Content to 200\nso enable-time advisories have a structured wire home:\n``is_enabled=true`` on an op whose resolved connector is the\nunconfigured ingest auto-shim returns\n``warnings=[{code='unreplaced_auto_shim', ...}]`` \u2014 the edit\nstill lands (warnings never block the write), but the operator\nlearns about the guaranteed dispatch dead end here instead of\none ``call_operation`` later. The sibling ``edit_group`` route\nstays at 204 \u2014 it has no advisory to carry.\n\nThe ``op_id`` path parameter uses the ``:path`` converter so\noperations whose natural key contains slashes\n(``\"GET:/repos/{owner}/{repo}/issues\"``) round-trip without\nURL-encoding the colon-prefixed path segment.\n\n``safety_level`` / ``requires_approval`` are stored as an operator\noverride (#4711). Turning approval off needs a person with a fresh\nsign-in (:func:`~meho_backplane.auth.fresh_sign_in.has_fresh_sign_in`):\nan API token with an old sign-in, a service principal or an agent gets\n``401`` with ``WWW-Authenticate: Bearer\nerror=\"insufficient_user_authentication\"``. A tenant admin asking for it\ngets ``403``; a level below the classification, a missing reason or a\ndestructive operation gets ``400``.\n\n``category`` / ``labels`` (#6038) are a change of rights: sent alone,\nthey ask for the change and answer ``202`` with the approval request\nid; a tenant admin must approve it in the web console. Sent with other fields: 400.",
+        "description": "Edit a per-op operator override.\n\nAt least one of ``custom_description`` / ``safety_level`` /\n``requires_approval`` / ``is_enabled`` must be set; an empty\nbody yields 400. Writes one ``meho_connector_edit_op`` audit\nrow. Returns 200 with an :class:`EditOpResponse` on success.\n\nG0.23-T4 (#1630) promoted the route from 204 No Content to 200\nso enable-time advisories have a structured wire home:\n``is_enabled=true`` on an op whose resolved connector is the\nunconfigured ingest auto-shim returns\n``warnings=[{code='unreplaced_auto_shim', ...}]`` \u2014 the edit\nstill lands (warnings never block the write), but the operator\nlearns about the guaranteed dispatch dead end here instead of\none ``call_operation`` later. The sibling ``edit_group`` route\nstays at 204 \u2014 it has no advisory to carry.\n\nThe ``op_id`` path parameter uses the ``:path`` converter so\noperations whose natural key contains slashes\n(``\"GET:/repos/{owner}/{repo}/issues\"``) round-trip without\nURL-encoding the colon-prefixed path segment.\n\n``safety_level`` / ``requires_approval`` are stored as an operator\noverride (#4711). Turning approval off needs a person with a fresh\nsign-in (:func:`~meho_backplane.auth.fresh_sign_in.has_fresh_sign_in`):\nan API token with an old sign-in, a service principal or an agent gets\n``401`` with ``WWW-Authenticate: Bearer\nerror=\"insufficient_user_authentication\"``. A tenant admin asking for it\ngets ``403``; a level below the classification, a missing reason or a\ndestructive operation gets ``400``.\n\n``category`` / ``labels`` (#6038) are a change of rights: sent alone,\nthey ask for the change and answer ``202`` with the approval request\nid; a tenant admin must approve it in the web console. Sent with other fields: 400.\n\nWith ``CUSTOM_POLICY`` on, a PATCH that sets ``safety_level`` or\n``requires_approval`` waits as a whole, also its ``custom_description``\nand ``is_enabled``: ``202`` with the approval request id, after the same\nchecks as above (the fresh sign-in is the approve click). A caller who\nis not a person gets ``403``.",
         "operationId": "edit_op_endpoint_api_v1_connectors__connector_id__operations__op_id__patch",
         "parameters": [
           {
@@ -5807,7 +5909,7 @@
             }
           },
           "202": {
-            "description": "category / labels were sent: the change waits until a tenant admin approves it in the web console.",
+            "description": "category / labels were sent: the change waits until a tenant admin approves it in the web console. With CUSTOM_POLICY on, safety_level / requires_approval were sent: the change waits until an admin approves it in the web console.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5836,7 +5938,7 @@
           "connectors"
         ],
         "summary": "Remove Op Override Endpoint",
-        "description": "Remove one operator override of a risk level or approval flag.\n\nThe override is the one ``GET /api/v1/connectors/operation-overrides``\nlists for ``connector_id``, ``op_id`` and ``tenant_id`` (none for the\ninstall-wide one). A platform admin can remove any tenant's override;\na tenant admin only their own tenant's (``403`` for the install-wide\none, ``404`` for another tenant's). When the removal ends approval in\nthat scope it needs ``platform_admin`` (``403``), a ``reason``\n(``400``) and a fresh sign-in (``401``), like turning approval off.\n``404`` when there is no such override. Writes one\n``meho_connector_edit_op`` audit row. Returns 204 on success.",
+        "description": "Remove one operator override of a risk level or approval flag.\n\nThe override is the one ``GET /api/v1/connectors/operation-overrides``\nlists for ``connector_id``, ``op_id`` and ``tenant_id`` (none for the\ninstall-wide one). A platform admin can remove any tenant's override;\na tenant admin only their own tenant's (``403`` for the install-wide\none, ``404`` for another tenant's). When the removal ends approval in\nthat scope it needs ``platform_admin`` (``403``), a ``reason``\n(``400``) and a fresh sign-in (``401``), like turning approval off.\n``404`` when there is no such override. Writes one\n``meho_connector_edit_op`` audit row. Returns 204 on success.\n\nWith ``CUSTOM_POLICY`` on, the removal waits: ``202`` with the approval\nrequest id, after the same checks. An admin approves it in the web\nconsole; only a platform admin approves one that ends approval or\nremoves the install-wide override.",
         "operationId": "remove_op_override_endpoint_api_v1_connectors__connector_id__operation_overrides__op_id__delete",
         "parameters": [
           {
@@ -5898,6 +6000,16 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "202": {
+            "description": "With CUSTOM_POLICY on: the change waits until an admin approves it in the web console.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassificationRequestResponse"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -10563,7 +10675,7 @@
           "runner-principals"
         ],
         "summary": "Enroll Runner",
-        "description": "Register a runner's public key with its one-time code.\n\nNo login is needed: the code is the proof. A wrong, empty, used, expired or\nrevoked code all get 403 ``enrollment_code_invalid``, whatever the name and\nthe key are. A used code with another key gets the same 403. A good code of\na runner with another name gets 409 ``enrollment_code_for_another_runner``,\nand the code stays usable for its own runner. A good, unused code with a\nbad key gets 422. A repeat of a used code with the key it enrolled gives\nthe same answer again.",
+        "description": "Register a runner's public key with its one-time code.\n\nNo login is needed: the code is the proof. A wrong, empty, used, expired or\nrevoked code all get 403 ``enrollment_code_invalid``, whatever the name and\nthe key are. A used code with another key gets the same 403. A good code of\na runner with another name gets 409 ``enrollment_code_for_another_runner``,\nand the code stays usable for its own runner. A good, unused code with a\nbad key gets 422. A repeat of a used code with the key it enrolled gives\nthe same answer again. A source address that sends more requests per minute\nthan ``RUNNER_ENROLL_RATE_PER_MINUTE`` gets 429 ``enrollment_rate_limited``.\nWhen the counter cannot be reached the route answers 503\n``enrollment_limit_unavailable``; the runner's next start tries again.\nWhen the Keycloak admin client is not configured it answers 503\n``keycloak_admin_not_configured``. When Keycloak cannot be reached or\nanswers with an error it answers 502 ``keycloak_admin_error``.\nA body that fails the body check gets 422 without any value the sender sent.",
         "operationId": "enroll_runner_api_v1_runner_principals_enroll_post",
         "requestBody": {
           "content": {
@@ -10585,6 +10697,15 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Too many requests from this source address."
+          },
+          "502": {
+            "description": "Keycloak cannot be reached or answers with an error."
+          },
+          "503": {
+            "description": "The request counter cannot be reached, or the Keycloak admin client is not configured."
           },
           "422": {
             "description": "Validation Error",
@@ -11030,7 +11151,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/BlockRead"
+                  "$ref": "#/components/schemas/BlockCreated"
                 }
               }
             }
@@ -13460,7 +13581,7 @@
           "approvals"
         ],
         "summary": "Approve Approval Request",
-        "description": "Approve a pending request and re-dispatch the original operation.\n\nThe ``params`` body must be the original params unchanged; the service\nre-hashes them and rejects with 422 on a mismatch. On a successful\napproval the original dispatch is re-executed and the result returned.\n\nAsync governed dispatch (#3079): with ``async: true`` the decision is\nstill recorded + audited synchronously, but the resumed op is dispatched\non a background task and the route returns HTTP 202 + a durable run\nhandle (``{\"run_id\", \"status\": \"pending\", \"async\": true}``) instead of\nblocking for the resumed op's full duration. The resume runs through the\nsame exactly-one-resumer claim + policy bypass + audit path the inline\nresume uses. Default (``async`` absent / false) is byte-identical to the\npre-#3079 inline resume below.\n\nHTTP status codes:\n\n* 200 \u2014 approved + re-dispatched successfully (sync).\n* 202 \u2014 approved; resume launched in the background (``async: true``).\n* 401 \u2014 the token is not a fresh approval sign-in (#3979, #5515): it\n  does not come from the approval client (``azp``), or its\n  ``auth_time`` is missing or older than\n  ``FRESH_SIGN_IN_MAX_AGE_SECONDS``. For a ``destructive`` request the\n  limit is ``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`` instead, and the\n  sign-in must not have approved anything else. The answer carries\n  ``WWW-Authenticate: Bearer error=\"insufficient_user_authentication\"``\n  with ``max_age`` (RFC 9470). Approve in the web interface, or sign in\n  again. The request stays pending.\n* 403 \u2014 caller lacks approvals-plane access (neither ``operator`` role\n  nor the ``approver`` capability, #3243), **or** the approver is the\n  requester and self-approval break-glass is disabled (G11.7-T1 #1401).\n* 404 \u2014 request not found (or belongs to another tenant).\n* 409 \u2014 request is already decided.\n* 422 \u2014 params hash mismatch, a reason over 2000 characters, or a\n  delegated reason (``Instructed-by:``) missing ``Instruction:`` /\n  ``Refs:`` (#3692).",
+        "description": "Approve a pending request and re-dispatch the original operation.\n\nThe ``params`` body must be the original params unchanged; the service\nre-hashes them and rejects with 422 on a mismatch. On a successful\napproval the original dispatch is re-executed and the result returned.\n\nAsync governed dispatch (#3079): with ``async: true`` the decision is\nstill recorded + audited synchronously, but the resumed op is dispatched\non a background task and the route returns HTTP 202 + a durable run\nhandle (``{\"run_id\", \"status\": \"pending\", \"async\": true}``) instead of\nblocking for the resumed op's full duration. The resume runs through the\nsame exactly-one-resumer claim + approved-run checks + audit path the inline\nresume uses. Default (``async`` absent / false) is byte-identical to the\npre-#3079 inline resume below.\n\nHTTP status codes:\n\n* 200 \u2014 approved + re-dispatched successfully (sync).\n* 202 \u2014 approved; resume launched in the background (``async: true``).\n* 401 \u2014 the token is not a fresh approval sign-in (#3979, #5515): it\n  does not come from the approval client (``azp``), or its\n  ``auth_time`` is missing or older than\n  ``FRESH_SIGN_IN_MAX_AGE_SECONDS``. For a ``destructive`` request the\n  limit is ``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`` instead, and the\n  sign-in must not have approved anything else. The answer carries\n  ``WWW-Authenticate: Bearer error=\"insufficient_user_authentication\"``\n  with ``max_age`` (RFC 9470). Approve in the web interface, or sign in\n  again. The request stays pending.\n* 403 \u2014 caller lacks approvals-plane access (neither ``operator`` role\n  nor the ``approver`` capability, #3243), **or** the approver is the\n  requester and self-approval break-glass is disabled (G11.7-T1 #1401).\n* 404 \u2014 request not found (or belongs to another tenant).\n* 409 \u2014 request is already decided.\n* 422 \u2014 params hash mismatch, a reason over 2000 characters, or a\n  delegated reason (``Instructed-by:``) missing ``Instruction:`` /\n  ``Refs:`` (#3692).",
         "operationId": "approve_approval_request_api_v1_approvals__request_id__approve_post",
         "parameters": [
           {
@@ -13716,7 +13837,7 @@
           "approvals"
         ],
         "summary": "Rerun Approval Request",
-        "description": "Run an approved request again after its run failed (#5417).\n\nNot a decision, so this route is not on the approvals-plane gate and not\nhuman-only: the requester (a person, an agent or a service principal)\nmay re-run **its own** request. No new approval is needed when nothing\nchanged: same params, same target, same preview, same work reference\n(the ``Meho-Work-Ref`` header), the ``expires_at`` deadline has not\npassed, and MEHO was not updated since the request was made. Otherwise\nthe re-run is refused and the requester asks again. Each re-run, and each\nrefused re-run, writes an ``approval.rerun`` audit row.\n\nHTTP status codes:\n\n* 200 \u2014 the request ran again. ``dispatch_status`` is the run's status.\n* 403 \u2014 the caller did not make the request.\n* 404 \u2014 request not found (or belongs to another tenant).\n* 409 \u2014 the last run did not fail, another re-run is running, or\n  something changed and a new approval is needed.\n* 422 \u2014 MEHO does not keep this request's params; send them again.",
+        "description": "Run an approved request again after its run failed (#5417).\n\nNot a decision, so this route is not on the approvals-plane gate and not\nhuman-only: the requester (a person, an agent or a service principal)\nmay re-run **its own** request. No new approval is needed when nothing\nchanged: same params, same target, same preview, same work reference\n(the ``Meho-Work-Ref`` header), the ``expires_at`` deadline has not\npassed, and MEHO was not updated since the request was made. Otherwise\nthe re-run is refused and the requester asks again. The re-run checks\nwhat the first run checks (the grants of an agent that asked, a revoked\nagent login, a blocked login and the risk level), and also the caller's\nrole and grants from the caller's token now, as for a new call: it\nneeds the ``operator`` role. A refused request stays approved and can\nrun again later. Each re-run, and each refused re-run, writes an\n``approval.rerun`` audit row.\n\nHTTP status codes:\n\n* 200 \u2014 the request ran again. ``dispatch_status`` is the run's status.\n* 403 \u2014 the caller did not make the request, the caller's role is too\n  low (``insufficient_role``; a Reader also gets the plain sentence in\n  ``message``), or a new call of the caller made now\n  would be refused (``approval_rerun_refused``).\n* 404 \u2014 request not found (or belongs to another tenant).\n* 409 \u2014 the last run did not fail, another re-run is running, or\n  something changed and a new approval is needed.\n* 422 \u2014 MEHO does not keep this request's params; send them again.",
         "operationId": "rerun_approval_request_api_v1_approvals__request_id__rerun_post",
         "parameters": [
           {
@@ -15850,7 +15971,7 @@
           "ui"
         ],
         "summary": "Ui Dashboard",
-        "description": "Render ``GET /ui/`` for the authenticated operator.\n\nPer acceptance criterion 1 on #866: returns 200 with\n``<title>MEHO Operator Console`` plus the 3x2 grid + sidebar\nlinks to all five surfaces (the sidebar is inherited from\n``base.html``).\n\nThe handler also mints + sets the CSRF cookie so any subsequent\nHTMX ``hx-post`` / ``hx-delete`` from this page passes the\ndouble-submit check.",
+        "description": "Render ``GET /ui/`` for the authenticated operator.\n\nPer acceptance criterion 1 on #866: returns 200 with\n``<title>MEHO Operator Console`` plus the 3x2 grid + sidebar\nlinks to all five surfaces (the sidebar is inherited from\n``base.html``).\n\nThe handler also mints + sets the CSRF cookie so any subsequent\nHTMX ``hx-post`` / ``hx-delete`` from this page passes the\ndouble-submit check.\n\nOn a fresh install this is where every login ends up, so an admin is sent\nto the settings page instead (#4048); see\n:func:`~meho_backplane.ui.routes.settings.lands_on_settings`.",
         "operationId": "ui_dashboard_ui__get",
         "responses": {
           "200": {
@@ -20555,13 +20676,33 @@
         "tags": [
           "ui-principal-blocks"
         ],
-        "summary": " Index",
-        "operationId": "_index_ui_blocked_people_get",
+        "summary": "Blocked People Page",
+        "operationId": "blocked_people_page_ui_blocked_people_get",
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MEHO cannot read the block list now. The page answers with JSON; the session check before the page answers with plain text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "text/plain": {
                 "schema": {
                   "type": "string"
                 }
@@ -20574,13 +20715,13 @@
         "tags": [
           "ui-principal-blocks"
         ],
-        "summary": " Block",
-        "operationId": "_block_ui_blocked_people_post",
+        "summary": "Block Person",
+        "operationId": "block_person_ui_blocked_people_post",
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/Body__block_ui_blocked_people_post"
+                "$ref": "#/components/schemas/Body_block_person_ui_blocked_people_post"
               }
             }
           }
@@ -20588,6 +20729,41 @@
         "responses": {
           "303": {
             "description": "Done. The answer sends the browser back to the page."
+          },
+          "503": {
+            "description": "MEHO cannot read the block list now. The page answers with JSON; the session check before the page answers with plain text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The form comes from a page of another tenant. Reload the page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            }
           },
           "422": {
             "description": "The page again, with the error next to its field.",
@@ -20607,13 +20783,13 @@
         "tags": [
           "ui-principal-blocks"
         ],
-        "summary": " Unblock",
-        "operationId": "_unblock_ui_blocked_people_unblock_post",
+        "summary": "Unblock Person",
+        "operationId": "unblock_person_ui_blocked_people_unblock_post",
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/Body__unblock_ui_blocked_people_unblock_post"
+                "$ref": "#/components/schemas/Body_unblock_person_ui_blocked_people_unblock_post"
               }
             }
           },
@@ -20634,7 +20810,7 @@
             }
           },
           "403": {
-            "description": "The login is the admin's own login.",
+            "description": "The login is the admin's own login (JSON), or the admin's own login is blocked in this tenant (plain text, from the session check).",
             "content": {
               "application/json": {
                 "schema": {
@@ -20644,6 +20820,11 @@
                     }
                   },
                   "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -20664,7 +20845,27 @@
             }
           },
           "503": {
-            "description": "MEHO cannot read the block list now.",
+            "description": "MEHO cannot read the block list now. The page answers with JSON; the session check before the page answers with plain text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The form comes from a page of another tenant. Reload the page.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25141,7 +25342,7 @@
           "ui-operations"
         ],
         "summary": "Operations Call",
-        "description": "Dispatch the chosen op in-process; render the ``OperationResult`` inline.\n\nThe highest-blast-radius action the console gains -- it executes a\nreal connector op against a live target. CSRF-gated (a ``POST`` under\n``/ui/``) and ``require_ui_operator``-gated (``read_only`` gets 403\nbefore anything is dispatched or queued, like on REST); calls\n:func:`~meho_backplane.operations.meta_tools.call_operation`\nin-process (the same BFF pattern the approvals decision POSTs use).\nThe structured envelope is surfaced verbatim\n(``ok`` / ``error`` / ``denied`` / ``awaiting_approval``); the one\n``ValueError`` the meta-tool raises (a missing target name) is mapped\nto an inline ``400`` form error so the operator stays in the modal.\n\nBackground run (#5111): the call starts as a background run and the\nroute answers within about a second, however long the operation\ntakes. A quick run shows its result at once; a long one shows\n\"running\", and the dialog asks ``GET /ui/operations/runs/{run_id}``\nuntil it ends. A call with ``reveal_secret: true`` cannot run in\nthe background (its answer would be stored), so it runs inline.\n\n``preview_hash`` comes from the run window's preview step. A\n``destructive`` op needs it, or MEHO refuses to store the approval\nrequest (#5015).",
+        "description": "Dispatch the chosen op in-process; render the ``OperationResult`` inline.\n\nThe highest-blast-radius action the console gains -- it executes a\nreal connector op against a live target. CSRF-gated (a ``POST`` under\n``/ui/``) and ``require_ui_operator_for_call``-gated (``read_only``\ngets 403 before anything is dispatched or queued, like on REST; the\nanswer depends on the operation, see that check); calls\n:func:`~meho_backplane.operations.meta_tools.call_operation`\nin-process (the same BFF pattern the approvals decision POSTs use).\nThe structured envelope is surfaced verbatim\n(``ok`` / ``error`` / ``denied`` / ``awaiting_approval``); the one\n``ValueError`` the meta-tool raises (a missing target name) is mapped\nto an inline ``400`` form error so the operator stays in the modal.\n\nBackground run (#5111): the call starts as a background run and the\nroute answers within about a second, however long the operation\ntakes. A quick run shows its result at once; a long one shows\n\"running\", and the dialog asks ``GET /ui/operations/runs/{run_id}``\nuntil it ends. A call with ``reveal_secret: true`` cannot run in\nthe background (its answer would be stored), so it runs inline.\n\n``preview_hash`` comes from the run window's preview step. A\n``destructive`` op needs it, or MEHO refuses to store the approval\nrequest (#5015).",
         "operationId": "operations_call_ui_operations_call_post",
         "requestBody": {
           "content": {
@@ -27349,7 +27550,7 @@
           "ui-settings"
         ],
         "summary": "Ui Settings",
-        "description": "``GET /ui/settings``: the upload form.",
+        "description": "``GET /ui/settings``: the export button, the upload form and the history.\n\nA person without the admin role gets a console page that says so (403),\nnot JSON. The preview and the apply answer such a person with JSON, as\nthey are not pages.",
         "operationId": "ui_settings_ui_settings_get",
         "responses": {
           "200": {
@@ -27360,6 +27561,24 @@
                   "type": "string"
                 }
               }
+            }
+          }
+        }
+      }
+    },
+    "/ui/settings/export": {
+      "get": {
+        "tags": [
+          "ui-settings"
+        ],
+        "summary": "Ui Settings Export",
+        "description": "``GET /ui/settings/export``: the file, or the page with the reasons it was refused.\n\nThe same code as ``GET /api/v1/settings/export``: a tenant admin gets\ntheir own tenant, a platform admin every tenant. Stored data that holds a\nsecret refuses the export (409); the page then names each place.",
+        "operationId": "ui_settings_export_ui_settings_export_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/yaml": {}
             }
           }
         }
@@ -29134,7 +29353,7 @@
           "delegated_decision_posture"
         ],
         "title": "ApprovalsStatus",
-        "description": "The approval settings in force (#4830).\n\n``custody`` is the state of the approval key: ``configured``,\n``missing`` or ``malformed``. ``effective_posture`` says whether a\nsecond person must approve (``four_eyes_enforced``) or one operator\nmay approve their own request (``single_operator_break_glass``).\n``delegated_decision_posture`` says whether a decision made on\nsomeone else's instruction is allowed. The three values come from\n:func:`meho_backplane.features.build_features_block`; they are state\nwords only, never a key value. ``sign_in`` is the state of the\napproval client's own login flow in Keycloak (#6280,\n:mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``\nis the value of ``APPROVAL_SIGN_IN_LEVEL`` (#6281): ``off``,\n``observe``, ``auto`` or ``required``. ``sign_in_level_in_force`` is\nwhat MEHO does now with an approval sign-in that lacks the approval\nlevel: ``off``, ``observe`` or ``required`` (``auto`` is ``observe``\nonly while ``sign_in`` shows for sure that the realm does not give the\nlevel, and ``required`` when it is ``ok`` or its read failed).\n``web_sign_in`` and ``web_sign_in_level_in_force`` are the same for the\nconsole's approval client (#6282): ``auto`` reads each client's\nbinding, so the two can differ. ``sign_in_level_warning`` is a short\nsentence whenever the level is not required in practice for either\nclient or a read failed, else ``None``.\n``rights_change_admins`` is how many admins of the caller's tenant could\napprove a change of rights (#6641,\n:mod:`meho_backplane.auth.tenant_admins`), or ``None`` when MEHO cannot\ncount them. With one admin, some changes of rights in MEHO's own login\nrealm cannot be approved."
+        "description": "The approval settings in force.\n\n``custody`` is the state of the approval key: ``configured``,\n``missing`` or ``malformed``. ``effective_posture`` says whether a\nsecond person must approve (``four_eyes_enforced``) or one operator\nmay approve their own request (``single_operator_break_glass``).\n``delegated_decision_posture`` says whether a decision made on\nsomeone else's instruction is allowed. The three values come from\n:func:`meho_backplane.features.build_features_block`; they are state\nwords only, never a key value. ``sign_in`` is the state of the\napproval client's own login flow in Keycloak\n(:mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``\nis the value of ``APPROVAL_SIGN_IN_LEVEL``: ``off``,\n``observe``, ``auto`` or ``required``. ``sign_in_level_in_force`` is\nwhat MEHO does now with an approval sign-in that lacks the approval\nlevel: ``off``, ``observe`` or ``required`` (``auto`` is ``observe``\nonly while ``sign_in`` shows for sure that the realm does not give the\nlevel, and ``required`` when it is ``ok`` or its read failed).\n``web_sign_in`` and ``web_sign_in_level_in_force`` are the same for the\nconsole's approval client: ``auto`` reads each client's\nbinding, so the two can differ. ``sign_in_level_warning`` is a short\nsentence whenever the level is not required in practice for either\nclient or a read failed, else ``None``.\n``rights_change_admins`` is the number of tenant admins and platform\nadmins of the caller's tenant together\n(:mod:`meho_backplane.auth.tenant_admins`), or ``None`` when MEHO cannot\ncount them."
       },
       "ApproveRequestBody": {
         "properties": {
@@ -29626,6 +29845,11 @@
             "nullable": true,
             "title": "Secret Read As"
           },
+          "caller_kind": {
+            "type": "string",
+            "nullable": true,
+            "title": "Caller Kind"
+          },
           "broadcast_event_id": {
             "type": "string",
             "format": "uuid",
@@ -29660,7 +29884,7 @@
           "broadcast_event_id"
         ],
         "title": "AuditEntry",
-        "description": "One row of the audit query result.\n\nField-to-column mapping (see module docstring for the substrate\nreconciliation):\n\n* ``id`` \u2190 ``audit_log.id``\n* ``ts`` \u2190 ``audit_log.occurred_at``\n* ``tenant_id`` \u2190 ``audit_log.tenant_id``\n* ``tenant_name`` \u2190 LEFT JOIN ``tenant.name`` ON ``audit_log.tenant_id``\n  (#5238). ``None`` when the tenant row is gone; show ``tenant_id`` then.\n* ``principal_sub`` \u2190 ``audit_log.operator_sub``\n* ``target_id`` \u2190 ``audit_log.target_id``\n* ``target_name`` \u2190 LEFT JOIN ``targets.name`` ON ``audit_log.target_id``\n* ``method`` / ``path`` / ``status_code`` / ``request_id`` / ``duration_ms``\n  / ``payload`` \u2190 columns of the same name\n* ``op_id`` / ``op_class`` / ``result_status`` \u2014 computed at query time\n* ``parent_audit_id`` \u2190 ``audit_log.parent_audit_id`` (lineage; #398)\n* ``agent_session_id`` \u2190 ``audit_log.agent_session_id`` (MCP session; #1009)\n* ``work_ref`` \u2190 ``audit_log.work_ref`` (external change-ticket reference;\n  work_ref I1-T1 #1655). NULL until a bind source lands (I1-T2); the flat\n  ``work_ref`` filter on :class:`AuditQueryFilters` takes the whole id (see its field).\n* ``principal_name`` \u2190 ``payload['principal_name']`` when set. The MCP\n  audit-write helper (``write_mcp_audit_row``) populates it from\n  ``Operator.name`` since G0.15-T3 #1212; HTTP-chassis rows remain\n  None pending a separate fix to bind ``name`` to contextvars in\n  ``verify_jwt_and_bind``.\n* ``sandbox_mode`` \u2190 ``audit_log.sandbox_mode`` (the sandbox mark; #4622)\n* ``actor_sub`` \u2190 ``audit_log.actor_sub`` (#5773): the agent that acted\n  for the person in ``principal_sub``, in a run the person started.\n  ``None`` when nobody acted for another login.\n* ``actor_name`` \u2014 the agent's name, read from ``actor_sub``\n  (``agent:<name>``). ``None`` when ``actor_sub`` is not of that form.\n* ``broadcast_event_id`` \u2014 v0.2 placeholder, always None (FK direction\n  is reversed: ``BroadcastEvent.audit_id`` points at the audit row)."
+        "description": "One row of the audit query result.\n\nField-to-column mapping (see module docstring for the substrate\nreconciliation):\n\n* ``id`` \u2190 ``audit_log.id``\n* ``ts`` \u2190 ``audit_log.occurred_at``\n* ``tenant_id`` \u2190 ``audit_log.tenant_id``\n* ``tenant_name`` \u2190 LEFT JOIN ``tenant.name`` ON ``audit_log.tenant_id``\n  (#5238). ``None`` when the tenant row is gone; show ``tenant_id`` then.\n* ``principal_sub`` \u2190 ``audit_log.operator_sub``\n* ``target_id`` \u2190 ``audit_log.target_id``\n* ``target_name`` \u2190 LEFT JOIN ``targets.name`` ON ``audit_log.target_id``\n* ``method`` / ``path`` / ``status_code`` / ``request_id`` / ``duration_ms``\n  / ``payload`` \u2190 columns of the same name\n* ``op_id`` / ``op_class`` / ``result_status`` \u2014 computed at query time\n* ``parent_audit_id`` \u2190 ``audit_log.parent_audit_id`` (lineage; #398)\n* ``agent_session_id`` \u2190 ``audit_log.agent_session_id`` (MCP session; #1009)\n* ``work_ref`` \u2190 ``audit_log.work_ref`` (external change-ticket reference;\n  work_ref I1-T1 #1655). NULL until a bind source lands (I1-T2); the flat\n  ``work_ref`` filter on :class:`AuditQueryFilters` takes the whole id (see its field).\n* ``principal_name`` \u2190 ``payload['principal_name']`` when set. The MCP\n  audit-write helper (``write_mcp_audit_row``) populates it from\n  ``Operator.name`` since G0.15-T3 #1212; HTTP-chassis rows remain\n  None pending a separate fix to bind ``name`` to contextvars in\n  ``verify_jwt_and_bind``.\n* ``sandbox_mode`` \u2190 ``audit_log.sandbox_mode`` (the sandbox mark; #4622)\n* ``actor_sub`` \u2190 ``audit_log.actor_sub`` (#5773): the agent that acted\n  for the person in ``principal_sub``, in a run the person started.\n  ``None`` when nobody acted for another login.\n* ``actor_name`` \u2014 the agent's name, read from ``actor_sub``\n  (``agent:<name>``). ``None`` when ``actor_sub`` is not of that form.\n* ``caller_kind`` \u2190 ``audit_log.caller_kind`` (the kind of caller,\n  ``CUSTOM_POLICY``). Left out of the answer when the row has none.\n* ``broadcast_event_id`` \u2014 v0.2 placeholder, always None (FK direction\n  is reversed: ``BroadcastEvent.audit_id`` points at the audit row)."
       },
       "AuditEntryDetail": {
         "properties": {
@@ -29800,6 +30024,11 @@
             "type": "string",
             "nullable": true,
             "title": "Secret Read As"
+          },
+          "caller_kind": {
+            "type": "string",
+            "nullable": true,
+            "title": "Caller Kind"
           },
           "broadcast_event_id": {
             "type": "string",
@@ -30286,7 +30515,8 @@
             "type": "string",
             "maxLength": 255,
             "minLength": 1,
-            "title": "Sub"
+            "title": "Sub",
+            "description": "The login id (sub), or the agent name agent:<name> from the agent list."
           },
           "reason": {
             "type": "string",
@@ -30303,6 +30533,53 @@
         ],
         "title": "BlockCreate",
         "description": "Body of ``POST /api/v1/principals/blocked``."
+      },
+      "BlockCreated": {
+        "properties": {
+          "sub": {
+            "type": "string",
+            "title": "Sub"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "blocked_by_sub": {
+            "type": "string",
+            "title": "Blocked By Sub"
+          },
+          "blocked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Blocked At"
+          },
+          "agent": {
+            "type": "string",
+            "nullable": true,
+            "title": "Agent",
+            "description": "The agent name (agent:<name>) the block names, or null for a login id."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "One sentence that says the block is stored."
+          }
+        },
+        "type": "object",
+        "required": [
+          "sub",
+          "scope",
+          "reason",
+          "blocked_by_sub",
+          "blocked_at",
+          "message"
+        ],
+        "title": "BlockCreated",
+        "description": "Response of ``POST /api/v1/principals/blocked``."
       },
       "BlockListResponse": {
         "properties": {
@@ -30343,6 +30620,12 @@
             "type": "string",
             "format": "date-time",
             "title": "Blocked At"
+          },
+          "agent": {
+            "type": "string",
+            "nullable": true,
+            "title": "Agent",
+            "description": "The agent name (agent:<name>) the block names, or null for a login id."
           }
         },
         "type": "object",
@@ -30355,22 +30638,6 @@
         ],
         "title": "BlockRead",
         "description": "One block of the list."
-      },
-      "Body__block_ui_blocked_people_post": {
-        "properties": {
-          "sub": {
-            "type": "string",
-            "title": "Sub",
-            "default": ""
-          },
-          "reason": {
-            "type": "string",
-            "title": "Reason",
-            "default": ""
-          }
-        },
-        "type": "object",
-        "title": "Body__block_ui_blocked_people_post"
       },
       "Body__create_ui_event_sources_post": {
         "properties": {
@@ -30530,31 +30797,6 @@
         "type": "object",
         "title": "Body__renew_delete_grants_ui_grants_service_renew_delete_grants_post"
       },
-      "Body__unblock_ui_blocked_people_unblock_post": {
-        "properties": {
-          "sub": {
-            "type": "string",
-            "maxLength": 255,
-            "minLength": 1,
-            "title": "Sub"
-          },
-          "confirm": {
-            "type": "string",
-            "title": "Confirm",
-            "default": ""
-          },
-          "shown": {
-            "type": "string",
-            "title": "Shown",
-            "default": ""
-          }
-        },
-        "type": "object",
-        "required": [
-          "sub"
-        ],
-        "title": "Body__unblock_ui_blocked_people_unblock_post"
-      },
       "Body_annotate_ui_topology_edges_post": {
         "properties": {
           "from_name": {
@@ -30675,6 +30917,27 @@
           "work_ref"
         ],
         "title": "Body_approvals_in_order_run_ui_approvals_in_order_post"
+      },
+      "Body_block_person_ui_blocked_people_post": {
+        "properties": {
+          "sub": {
+            "type": "string",
+            "title": "Sub",
+            "default": ""
+          },
+          "agent": {
+            "type": "string",
+            "title": "Agent",
+            "default": ""
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "Body_block_person_ui_blocked_people_post"
       },
       "Body_bulk_import_ui_topology_edges_bulk_post": {
         "properties": {
@@ -32450,6 +32713,31 @@
         "type": "object",
         "title": "Body_ui_scheduler_validate_cron_ui_scheduler_validate_cron_post"
       },
+      "Body_unblock_person_ui_blocked_people_unblock_post": {
+        "properties": {
+          "sub": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Sub"
+          },
+          "confirm": {
+            "type": "string",
+            "title": "Confirm",
+            "default": ""
+          },
+          "shown": {
+            "type": "string",
+            "title": "Shown",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "sub"
+        ],
+        "title": "Body_unblock_person_ui_blocked_people_unblock_post"
+      },
       "Body_upload_agent_session_api_v1_sessions_post": {
         "properties": {
           "archive": {
@@ -32676,6 +32964,7 @@
               "credential_read",
               "credential_write",
               "credential_mint",
+              "credential_use",
               "audit_query",
               "approval",
               "other"
@@ -33217,6 +33506,125 @@
         ],
         "title": "CapabilityRead",
         "description": "One persisted capability row, built from the ORM via ``model_validate``."
+      },
+      "CarryOverDryRun": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "install",
+              "tenant"
+            ],
+            "title": "Scope"
+          },
+          "sandbox_mode": {
+            "type": "boolean",
+            "title": "Sandbox Mode"
+          },
+          "settings": {
+            "items": {
+              "$ref": "#/components/schemas/CarryOverSetting"
+            },
+            "type": "array",
+            "title": "Settings"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Dry run: nothing was changed."
+          }
+        },
+        "type": "object",
+        "required": [
+          "scope",
+          "sandbox_mode",
+          "settings"
+        ],
+        "title": "CarryOverDryRun",
+        "description": "The answer of the dry run: every saved \"always wait\" of ``scope``. Nothing is changed."
+      },
+      "CarryOverOperation": {
+        "properties": {
+          "connector_id": {
+            "type": "string",
+            "title": "Connector Id"
+          },
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "step_of": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Step Of"
+          }
+        },
+        "type": "object",
+        "required": [
+          "connector_id",
+          "op_id",
+          "step_of"
+        ],
+        "title": "CarryOverOperation",
+        "description": "One operation a saved setting matches.\n\n``step_of`` lists every multi-step operation that runs it as a step,\nat every level, each once. It is empty when none does, or when the\nsetting makes only the direct call wait, not the step."
+      },
+      "CarryOverSetting": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "override",
+              "policy_file"
+            ],
+            "title": "Source"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "install",
+              "tenant"
+            ],
+            "title": "Scope"
+          },
+          "ref": {
+            "type": "string",
+            "title": "Ref"
+          },
+          "match": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Match"
+          },
+          "operations": {
+            "items": {
+              "$ref": "#/components/schemas/CarryOverOperation"
+            },
+            "type": "array",
+            "title": "Operations"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "scope",
+          "ref",
+          "match",
+          "operations",
+          "warnings"
+        ],
+        "title": "CarryOverSetting",
+        "description": "One saved \"always wait\" and what the carry-over to ``destructive`` means for it.\n\n``source`` is ``override`` (an admin's approval on one operation) or\n``policy_file`` (an entry with ``always_wait: true``). ``ref`` names\nthe place: ``<scope>:override`` or ``<scope>:classifications[<index>]``.\n``match`` is what the setting matches (``connector``, ``group``,\n``op``). ``warnings`` say what changes if MEHO reads it as ``destructive``."
       },
       "CatalogListResponse": {
         "properties": {
@@ -37326,6 +37734,41 @@
         "title": "ExplainEvaluator",
         "description": "The answer of the policy evaluator. It decides nothing yet (shadow mode)."
       },
+      "ExplainOwnApproval": {
+        "properties": {
+          "web": {
+            "type": "boolean",
+            "nullable": true,
+            "title": "Web",
+            "description": "True when a click in the web console approves it. False for an agent or service login. Null for a person when it depends on the values of the call."
+          },
+          "web_reason": {
+            "type": "string",
+            "title": "Web Reason",
+            "description": "Why, in the words of the approve step."
+          },
+          "token": {
+            "type": "boolean",
+            "nullable": true,
+            "title": "Token",
+            "description": "True when an approve on the command line or REST does. False for an agent or service login. Null for a person when it depends on the values of the call."
+          },
+          "token_reason": {
+            "type": "string",
+            "title": "Token Reason",
+            "description": "Why, in the words of the approve step."
+          }
+        },
+        "type": "object",
+        "required": [
+          "web",
+          "web_reason",
+          "token",
+          "token_reason"
+        ],
+        "title": "ExplainOwnApproval",
+        "description": "May the person who asked approve the request that the call makes?\n\nThe answer of the approve step for that request, once for each way to\napprove: a click in the web console (``web``), and the command line or\nREST (``token``). Each reason is the text the approve step shows.\n\nFor an agent login or a service login, ``web`` and ``token`` are\n``false`` for every operation, with the text of the approve sign: only\na person approves. For a person, ``web`` and ``token`` are ``null``\nwhen the approve step reads facts that only the call has (its values,\nor what MEHO reads from them or from the target). Then both reasons\nsay so."
+      },
       "ExplainRule": {
         "properties": {
           "source": {
@@ -38513,6 +38956,14 @@
             "nullable": true,
             "title": "Login Setup",
             "description": "What happened to the login setup of an ingest with a login type. registered: the scope's calls use it now. replaced: it replaced a different login setup of the same scope (audited with the old and the new login type). unchanged: the same login setup was already in place. served_by_connector_code / served_by_builtin_login_setup: hand-written connector code or a shipped or built-in login setup serves this connector for every tenant, so this login setup is saved but not used. A tenant's login setup applies only to that tenant's calls. Null for an ingest without a login type."
+          },
+          "refused_ops": {
+            "items": {
+              "$ref": "#/components/schemas/RefusedOpModel"
+            },
+            "type": "array",
+            "title": "Refused Ops",
+            "description": "Operations of the spec that were not written, because a typed operation of this connector already has the same id. The typed operation is left as it is. Empty in the common case."
           }
         },
         "type": "object",
@@ -41225,6 +41676,11 @@
             "nullable": true,
             "description": "Who may approve; only when the answer is wait."
           },
+          "own_approval": {
+            "$ref": "#/components/schemas/ExplainOwnApproval",
+            "nullable": true,
+            "description": "Only with CUSTOM_POLICY on, and only when the answer is wait: whether the person who asked may approve their own request. Left out otherwise."
+          },
           "today": {
             "$ref": "#/components/schemas/ExplainToday",
             "nullable": true
@@ -42021,6 +42477,25 @@
         "title": "RefreshResult",
         "description": "Per-target reconcile outcome returned by :func:`refresh_target_topology`.\n\nCounts are disjoint per object class: a node is counted in exactly\none of added / updated / removed (or none, when unchanged). The same\nholds for edges. ``duration_ms`` is wall-clock for the whole\nresolve + discover + reconcile + commit cycle.\n\n``no_populator_for_product`` discriminates the two all-zero-count\nno-op classes (#2093): ``None`` means the resolved connector ships a\ntopology populator (a ``discover_topology`` override) and the counts\nreflect a real reconcile \u2014 all-zero is \"populator ran clean, nothing\nchanged\". A product slug means the connector inherits the base-class\nno-op default, so the refresh was a no-op **by coverage gap**, not by\ngraph convergence; ``populated_products`` then lists the registered\nproducts that DO ship a populator so a consumer can identify the gap\nwithout reading meho source."
       },
+      "RefusedOpModel": {
+        "properties": {
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "op_id",
+          "reason"
+        ],
+        "title": "RefusedOpModel",
+        "description": "Pydantic projection of\n:class:`~meho_backplane.operations.ingest.register_ingested.RefusedOp`.\n\nOne imported operation that was not written, because a typed operation\nof the connector already has its id."
+      },
       "RefusedResult": {
         "properties": {
           "result_uid": {
@@ -42287,6 +42762,11 @@
             "type": "string",
             "nullable": true,
             "title": "Secret Read As"
+          },
+          "caller_kind": {
+            "type": "string",
+            "nullable": true,
+            "title": "Caller Kind"
           },
           "broadcast_event_id": {
             "type": "string",
@@ -43815,7 +44295,7 @@
           "runner_id"
         ],
         "title": "RunnerResultBatch",
-        "description": "A batch of results the runner reports (or spools) in one POST.\n\n``set_aside`` names the results of batches the runner set aside since its\nlast notice. ``set_aside_total`` and ``set_aside_last_at`` say how many\nbatches are in the runner's set-aside folder and when the newest one was\nset aside. All three stay empty on a batch without a notice. MEHO reads at\nmost the first 1,000 entries of ``set_aside`` and skips the rest before it\nchecks any entry. It keeps a ``set_aside_total`` that is a whole number from\n0 to 2147483647 and a ``set_aside_last_at`` that is a date-time text with a\ntime zone; it drops any other value of these two (also ``true`` or a\nnumber) and still takes the batch."
+        "description": "A batch of results the runner reports (or spools) in one POST.\n\n``set_aside`` names the results of batches the runner set aside since its\nlast notice. ``set_aside_total`` and ``set_aside_last_at`` say how many\nbatches are in the runner's set-aside folder and when the newest one was\nset aside. All three stay empty on a batch without a notice, with one\nexception: after a start, the runner's first notice post sets\n``set_aside_total`` and ``set_aside_last_at`` also when it carries no\nnotice, so MEHO has the count of the folder again. MEHO reads at\nmost the first 1,000 entries of ``set_aside`` and skips the rest before it\nchecks any entry. Then it checks the entries one by one and skips each\nentry that is not a valid notice; the other entries are kept. It keeps a\n``set_aside_total`` that is a whole number from 0 to 2147483647 and a\n``set_aside_last_at`` that is a date-time text with a time zone; it drops\nany other value of these two (also ``true`` or a number) and still takes\nthe batch."
       },
       "RunnerWorkItem": {
         "properties": {
@@ -47169,6 +47649,12 @@
             "nullable": true,
             "title": "Extras"
           },
+          "extras_changes": {
+            "additionalProperties": true,
+            "type": "object",
+            "nullable": true,
+            "title": "Extras Changes"
+          },
           "notes": {
             "type": "string",
             "nullable": true,
@@ -47703,6 +48189,21 @@
         ],
         "title": "TenantOperationSettingsResponse",
         "description": "The tenant settings of one connector, for one tenant."
+      },
+      "TenantPlatformAdmins": {
+        "properties": {
+          "platform_admins": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Platform Admins"
+          }
+        },
+        "type": "object",
+        "required": [
+          "platform_admins"
+        ],
+        "title": "TenantPlatformAdmins",
+        "description": "``GET /api/v1/tenants/platform-admins`` answer.\n\n``platform_admins`` is the number of platform admins of the caller's\ntenant (:func:`~meho_backplane.auth.tenant_admins.platform_admin_count`),\nor ``None`` when MEHO cannot count them."
       },
       "TenantRole": {
         "type": "string",
@@ -48380,6 +48881,11 @@
             "type": "object",
             "nullable": true,
             "title": "Client"
+          },
+          "display_name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Display Name"
           }
         },
         "type": "object",
@@ -48578,7 +49084,14 @@
           },
           "agent_switches": {
             "additionalProperties": {
-              "type": "boolean"
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
             },
             "type": "object",
             "title": "Agent Switches",

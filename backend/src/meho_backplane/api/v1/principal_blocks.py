@@ -3,9 +3,12 @@
 
 """``/api/v1/principals/blocked*`` -- the admin block list.
 
-An admin blocks a person by their login id (``sub``). MEHO then refuses
-every request of that login within a few seconds, on every process
-(:mod:`meho_backplane.auth.principal_block`).
+An admin blocks a login by its login id (``sub``), or an agent by the
+name MEHO shows for it (``agent:<name>``, the ``keycloak_client_id`` of
+the agent list). MEHO then refuses every request of that login within a
+few seconds on every process (the refresh time of the block list,
+``BLOCK_CACHE_SECONDS``; :mod:`meho_backplane.auth.principal_block`). A
+block of an agent name stops every token of that agent.
 
 Routes (REST and CLI only; there is no MCP tool):
 
@@ -13,7 +16,14 @@ Routes (REST and CLI only; there is no MCP tool):
   sees every block, a tenant admin sees the blocks of their tenant.
 * ``POST /api/v1/principals/blocked`` -- block a login, with a reason.
   A platform admin blocks in every tenant. A tenant admin blocks in their
-  own tenant only. Nobody blocks their own login (422).
+  own tenant only. Nobody blocks their own login (422). A text that
+  starts with ``agent:`` must name an agent registered in the admin's
+  reach, else 422 with no block stored: ``detail`` is a list of field
+  errors, as for a body that is not valid, with one error of type
+  ``unknown_login``. Every other text is a login id, and MEHO stores its
+  block. The answer says in one sentence that the block is stored
+  (``message``). The answer and the list name the agent of a block of an
+  agent name (``agent``).
 * ``DELETE /api/v1/principals/blocked/{sub}`` -- unblock. 404 when there
   is no block the admin may remove. A tenant admin removes the blocks of
   their tenant; a platform admin with ``tenant_admin`` removes every block
@@ -47,7 +57,7 @@ from typing import Annotated, Any, Final
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Path
 from fastapi import status as http_status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from meho_backplane.auth.approval_sign_in import (
     check_fresh_approval_sign_in,
@@ -64,11 +74,15 @@ from meho_backplane.auth.principal_block import (
     OwnBlockStaysError,
     PrincipalBlockUnavailableError,
     PrincipalNotBlockedError,
+    SignInAlreadyUsedError,
+    UnknownLoginError,
     block_principal,
     is_principal_blocked,
     list_blocked,
+    reason_is_valid,
     unblock_principal,
 )
+from meho_backplane.auth.principal_block_agents import stored_sentence
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
 from meho_backplane.middleware import verify_jwt_and_bind_platform_admin_way_back
 from meho_backplane.settings import get_settings
@@ -81,9 +95,15 @@ _SUB_MAX_LENGTH: Final[int] = 255
 _PEOPLE_ONLY: Final[str] = (
     "only a person can block or unblock a login. Use the CLI (meho principal) or the REST API."
 )
-_REASON_REQUIRED: Final[str] = (
-    "unblock_reason_required: removing a block on your own login needs a reason of "
-    f"1 to {REASON_MAX_LENGTH} characters. Add --reason <text>."
+_REASON_RULE: Final[str] = (
+    f"1 to {REASON_MAX_LENGTH} characters, with at least one character that is not a blank"
+)
+_REASON_REQUIRED_OWN: Final[str] = (
+    f"unblock_reason_required: Removing a block on your own login needs a reason: {_REASON_RULE}. "
+    "Add --reason <text>."
+)
+_REASON_REQUIRED_OTHER: Final[str] = (
+    f"unblock_reason_required: A reason has {_REASON_RULE}. Leave out --reason, or fix the text."
 )
 _UNBLOCK_FRESH_SIGN_IN: Final[str] = (
     "sign in again: removing a block on your own login needs a fresh approval sign-in. "
@@ -151,8 +171,19 @@ class BlockCreate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    sub: str = Field(min_length=1, max_length=_SUB_MAX_LENGTH)
+    sub: str = Field(
+        min_length=1,
+        max_length=_SUB_MAX_LENGTH,
+        description="The login id (sub), or the agent name agent:<name> from the agent list.",
+    )
     reason: str = Field(min_length=1, max_length=REASON_MAX_LENGTH)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason_has_text(cls, value: str) -> str:
+        if not reason_is_valid(value):
+            raise ValueError(f"a reason needs {_REASON_RULE}")
+        return value
 
 
 class UnblockBody(BaseModel):
@@ -177,6 +208,16 @@ class BlockRead(BaseModel):
     reason: str
     blocked_by_sub: str
     blocked_at: datetime
+    agent: str | None = Field(
+        default=None,
+        description="The agent name (agent:<name>) the block names, or null for a login id.",
+    )
+
+
+class BlockCreated(BlockRead):
+    """Response of ``POST /api/v1/principals/blocked``."""
+
+    message: str = Field(description="One sentence that says the block is stored.")
 
 
 class BlockListResponse(BaseModel):
@@ -203,6 +244,7 @@ def _read(person: BlockedPerson) -> BlockRead:
         reason=person.reason,
         blocked_by_sub=person.blocked_by_sub,
         blocked_at=person.blocked_at,
+        agent=person.agent,
     )
 
 
@@ -217,20 +259,31 @@ async def list_blocked_principals(
     return BlockListResponse(blocked=[_read(p) for p in await list_blocked(operator)])
 
 
-@router.post("", response_model=BlockRead, status_code=http_status.HTTP_201_CREATED)
+@router.post("", response_model=BlockCreated, status_code=http_status.HTTP_201_CREATED)
 async def block_principal_route(
     body: BlockCreate,
     operator: Operator = Depends(_require_person_admin),
-) -> BlockRead:
+) -> BlockCreated:
     """Block a login. Blocking again in the same scope updates the reason."""
     structlog.contextvars.bind_contextvars(audit_op_id="principal.block", audit_op_class="write")
     try:
-        return _read(await block_principal(operator, body.sub, body.reason))
+        person = await block_principal(operator, body.sub, body.reason)
     except CannotBlockSelfError as exc:
         raise HTTPException(
             status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="cannot_block_self: you cannot block your own login.",
         ) from exc
+    except UnknownLoginError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=[{"type": "unknown_login", "loc": ["body", "sub"], "msg": str(exc)}],
+        ) from exc
+    except PrincipalBlockUnavailableError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="principal_block_check_unavailable",
+        ) from exc
+    return BlockCreated(**_read(person).model_dump(), message=stored_sentence(person.sub))
 
 
 @router.delete("/{sub}", response_model=UnblockResponse)
@@ -242,11 +295,10 @@ async def unblock_principal_route(
     """Unblock a login. On their own login an admin removes this tenant's block only."""
     own_login = sub == operator.sub
     reason = body.reason if body is not None else None
-    if (own_login and reason is None) or (
-        reason is not None and not 1 <= len(reason) <= REASON_MAX_LENGTH
-    ):
+    if (reason is None and own_login) or (reason is not None and not reason_is_valid(reason)):
         raise HTTPException(
-            status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY, detail=_REASON_REQUIRED
+            status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=_REASON_REQUIRED_OWN if own_login else _REASON_REQUIRED_OTHER,
         )
     sign_in = await _own_login_sign_in(operator) if own_login else None
     # A caller who is blocked in this tenant may remove only their own
@@ -263,6 +315,12 @@ async def unblock_principal_route(
         ) from exc
     except OwnBlockStaysError as exc:
         raise _blocked() from exc
+    except SignInAlreadyUsedError as exc:
+        raise fresh_sign_in_required(
+            reason="fresh_sign_in_already_used",
+            max_age_seconds=get_settings().fresh_sign_in_max_age_seconds,
+            remediation=_UNBLOCK_FRESH_SIGN_IN,
+        ) from exc
     except PrincipalNotBlockedError as exc:
         raise HTTPException(
             status_code=http_status.HTTP_404_NOT_FOUND,

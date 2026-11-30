@@ -44,13 +44,15 @@ system-initiated calls cannot read per-target vendor credentials
 :class:`SshConnector` instance keeps a pool of live
 ``asyncssh.SSHClientConnection`` objects keyed on
 :func:`_pool_key`: the tenant-unique target key, the target's secret
-reference, the caller's kind
-(:func:`_caller_kind`: a person or machine login, a call without a
-token, the check runner, or the system caller for ``operator=None``) and
-the caller's ``operator.sub``. So every caller logs in once, after their
-own Vault read of the target's secret, and reuses only the connection
-they opened. Callers of different kinds never share one login, also when
-they carry the same ``sub``: the check runner runs a Sensor under its
+reference, the kind of login
+(:func:`_pool_login_kind`: a person or machine login, a call without a
+token, the check runner, or the system caller for ``operator=None``),
+the caller's ``operator.sub``, and the time the target's connection
+settings last changed (:func:`_change_stamp`). So every caller logs in
+once, after their own Vault read of the target's secret, and reuses only
+the connection they opened with the target values they were given.
+Callers of different kinds never share one login, also when they carry
+the same ``sub``: the check runner runs a Sensor under its
 creator's ``sub`` with the runner's own token and Vault role, and a
 runbook verification runs under the assigned person's ``sub`` with no
 token at all, so its Vault read is refused and it must not find that
@@ -96,6 +98,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any, Final
 
 import asyncssh
@@ -132,10 +136,10 @@ type Target = Any
 
 _POOL_TTL_S: float = 300.0  # 5-minute idle eviction window
 
-type PoolKey = tuple[str, str, str, str, str]
+type PoolKey = tuple[str, str, str, str, str, str]
 
 
-def _caller_kind(operator: Operator | None) -> str:
+def _pool_login_kind(operator: Operator | None) -> str:
     """Return the kind of caller the pool files a connection under.
 
     Each kind logs in to Vault in its own way, so each gets its own slot
@@ -156,17 +160,40 @@ def _caller_kind(operator: Operator | None) -> str:
     return "operator"
 
 
-def _pool_key(target: Target, operator: Operator | None) -> PoolKey:
-    """Return the pool key ``(tenant_id, id, secret_ref, caller kind, sub)`` for *target*.
+def _change_stamp(target: Target) -> str:
+    """Return the time *target*'s connection settings last changed, as text.
 
-    The first three parts are :func:`target_secret_cache_key`, so a call
-    uses only a connection opened with the secret reference its own target
-    names. The caller kind (:func:`_caller_kind`) and the ``sub`` name the
-    caller, so two callers to one target hold two logins, each opened after
-    their own Vault read.
+    ``connection_changed_at``, else ``updated_at``, else ``""``. The time is
+    written in UTC with microseconds, so two stamps sort as their times do,
+    and ``""`` sorts before every time.
+    """
+    for attr in ("connection_changed_at", "updated_at"):
+        value = getattr(target, attr, None)
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=UTC)
+            return value.astimezone(UTC).isoformat(timespec="microseconds")
+    return ""
+
+
+def _pool_key(target: Target, operator: Operator | None) -> PoolKey:
+    """Return the pool key of *target* and the caller.
+
+    The key is ``(tenant_id, id, secret_ref, caller kind, sub, change time)``.
+    The first three parts are :func:`target_secret_cache_key`. The login kind
+    (:func:`_pool_login_kind`) and the ``sub`` name the caller, so two callers
+    to one target hold two logins, each opened after their own Vault read.
+    The change time (:func:`_change_stamp`) moves on every change of how MEHO
+    reaches or logs in to the target, so a call uses only a connection
+    opened with the target values it was given.
     """
     sub = operator.sub if operator is not None else SYSTEM_OPERATOR_SUB
-    return (*target_secret_cache_key(target), _caller_kind(operator), sub)
+    return (
+        *target_secret_cache_key(target),
+        _pool_login_kind(operator),
+        sub,
+        _change_stamp(target),
+    )
 
 
 class SshHostKeyUnpinnedError(ValueError):
@@ -371,8 +398,9 @@ async def run_capped(
 class SshTargetChangedError(RuntimeError):
     """The target changed while MEHO was logging in to it (#3879).
 
-    The login was started with the target's old host or secret. Its result
-    is not kept, so the next call logs in with the new values.
+    The login was started with the target's old values, or the pool already
+    keeps a connection opened with newer values. Its result is not kept, so
+    the next call logs in with the new values.
     """
 
     def __init__(self, target_name: str) -> None:
@@ -429,19 +457,29 @@ def fingerprint_error_extras(exc: BaseException) -> dict[str, Any]:
     return extras
 
 
-async def _dial(target: Target, auth_kwargs: dict[str, Any]) -> asyncssh.SSHClientConnection:
+async def _dial(
+    target: Target,
+    auth_kwargs: dict[str, Any],
+    still_current: Callable[[], bool] | None = None,
+) -> asyncssh.SSHClientConnection:
     """Check the target address and open the SSH connection to a checked IP.
 
     Only checked IP addresses are dialed, the next one when a connection
     attempt fails
     (:func:`~meho_backplane.connectors._shared.dial_guard.connect_checked`).
     When the dialed IP differs from the target's host name, the host key is
-    still matched against the name (``host_key_alias``).
+    still matched against the name (``host_key_alias``). When
+    *still_current* is given, it is asked right before each connection
+    attempt; when it says no, no attempt starts and
+    :class:`SshTargetChangedError` is raised.
     """
 
     port = target.port or 22
 
     async def _open(address: str) -> asyncssh.SSHClientConnection:
+        if still_current is not None and not still_current():
+            logger.info("ssh_login_dropped_target_changed", target=target.name)
+            raise SshTargetChangedError(target.name)
         alias_kwargs: dict[str, Any] = (
             {"host_key_alias": target.host} if address != target.host else {}
         )
@@ -466,12 +504,14 @@ class SshConnector(Connector):
     """
 
     def __init__(self) -> None:
-        # Maps the pool key ``(tenant_id, id, secret_ref, caller kind, sub)``
+        # Maps the pool key ``(tenant_id, id, secret_ref, caller kind, sub, change time)``
         # (``_pool_key``) → (SSHClientConnection, last_used monotonic
         # timestamp). The tenant-unique ``(tenant_id, id)`` part keeps two
         # tenants' same-named targets apart (evoila/meho#1682). The caller
         # part keeps one login per caller: a connection is handed back only
-        # to the caller whose own Vault read opened it.
+        # to the caller whose own Vault read opened it. The change time
+        # keeps a connection to the target values it was opened with; a kept
+        # connection with a newer change time closes the older ones.
         self._connections: dict[PoolKey, tuple[asyncssh.SSHClientConnection, float]] = {}
         # Per pool key: the login id that the Vault read before the connection
         # was opened noted (``secret_read_as``). A reuse notes it again for the
@@ -491,6 +531,11 @@ class SshConnector(Connector):
         # never puts a login in the pool, whether it was waiting for the
         # lock or already logging in during the drop.
         self._pool_generations: dict[tuple[str, str], int] = {}
+        # Per target: the newest change time (:func:`_change_stamp`) of a
+        # connection this pool kept. ``invalidate_credentials`` does not clear
+        # it, so a call with older values does not log in, also after the
+        # newer connection was dropped.
+        self._newest_change: dict[tuple[str, str], str] = {}
 
     async def _resolve_secret(self, target: Target, operator: Operator | None) -> dict[str, Any]:
         """Resolve ``target.secret_ref`` (a Vault KV-v2 path string) to the secret dict.
@@ -596,17 +641,19 @@ class SshConnector(Connector):
                 conn, last_used = entry
                 if not conn.is_closed() and (now - last_used) <= _POOL_TTL_S:
                     return self._reuse(cache_key, conn, operator)
-                # Evict closed or idle-expired entry.
+                # Evict closed or idle-expired entry. It leaves the pool
+                # before the wait, so a drop that runs meanwhile finds it gone.
+                async with self._pool_lock:
+                    self._connections.pop(cache_key, None)
+                    self._read_as.pop(cache_key, None)
                 if not conn.is_closed():
                     conn.close()
                     await conn.wait_closed()
-                del self._connections[cache_key]
-                self._read_as.pop(cache_key, None)
 
-            if self._pool_generations.get(target_key, 0) != generation:
-                # The target changed while this call waited for the lock.
-                # The connection the lock holder made with the old values
-                # was already dropped; this call must not make another one.
+            if self._values_are_old(cache_key, generation):
+                # The target changed while this call waited for the lock, or
+                # a call with newer values already keeps a connection. The
+                # values this call was given are old; it must not log in.
                 logger.info("ssh_login_dropped_target_changed", target=target.name)
                 raise SshTargetChangedError(target.name)
             auth_kwargs = await self._auth_config(target, operator)
@@ -617,9 +664,15 @@ class SshConnector(Connector):
             # silently disable verification.
             if "known_hosts" not in auth_kwargs:
                 raise SshHostKeyUnpinnedError(getattr(target, "name", "?"))
+            if self._values_are_old(cache_key, generation):
+                # The target changed while this call read the secret.
+                logger.info("ssh_login_dropped_target_changed", target=target.name)
+                raise SshTargetChangedError(target.name)
 
-            conn = await _dial(target, auth_kwargs)
-            if self._pool_generations.get(target_key, 0) != generation:
+            conn = await _dial(
+                target, auth_kwargs, lambda: not self._values_are_old(cache_key, generation)
+            )
+            if self._values_are_old(cache_key, generation):
                 # The target was changed while this login ran: the secret
                 # read above, and maybe the host, are the old ones. Keeping
                 # the connection would serve later calls with the old login.
@@ -629,8 +682,44 @@ class SshConnector(Connector):
                 raise SshTargetChangedError(target.name)
             self._connections[cache_key] = (conn, time.monotonic())
             self._read_as[cache_key] = current_secret_read_as()
+            self._newest_change[target_key] = max(
+                self._newest_change.get(target_key, ""), cache_key[5]
+            )
+            await self._close_older_entries(cache_key)
             logger.info("ssh_connected", target=target.name, host=target.host)
             return conn
+
+    def _values_are_old(self, cache_key: PoolKey, generation: int) -> bool:
+        """Say whether the target values a call was given are out of date.
+
+        True when a drop ran since the call read *generation*, or when the
+        pool kept a connection of the same target (any caller) with a newer
+        change time than *cache_key*, also one that was dropped since.
+        """
+        target_key = (cache_key[0], cache_key[1])
+        if self._pool_generations.get(target_key, 0) != generation:
+            return True
+        return self._newest_change.get(target_key, "") > cache_key[5]
+
+    async def _close_older_entries(self, cache_key: PoolKey) -> None:
+        """Close and drop every connection of the same target with an older change time.
+
+        Any caller's connection counts. Those connections were opened with
+        target values that are out of date, and no call uses their keys.
+        """
+        async with self._pool_lock:
+            older = [
+                key
+                for key in self._connections
+                if key[:2] == cache_key[:2] and key[5] < cache_key[5]
+            ]
+            dropped = [self._connections.pop(key) for key in older]
+            for key in older:
+                self._read_as.pop(key, None)
+        for conn, _ in dropped:
+            if not conn.is_closed():
+                conn.close()
+                await conn.wait_closed()
 
     def _reuse(
         self,
@@ -758,6 +847,7 @@ class SshConnector(Connector):
             self._read_as.clear()
             self._connect_locks.clear()
             self._pool_generations.clear()
+            self._newest_change.clear()
         for conn, _ in to_close:
             if not conn.is_closed():
                 conn.close()

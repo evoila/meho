@@ -914,7 +914,7 @@ meho audit query [flags]
 - `--op-id` — narrow to one op-id (glob with * wildcards)
 - `--parent-audit-id` — narrow to the rows whose parent is this audit-id (UUID); e.g. the decision and run rows of one approval request
 - `--principal` — narrow to one operator (part of the user id or the name; case does not matter)
-- `--result-status` — narrow to one result-status (ok|error|denied|pending|withdrawn); pending is history: the run stopped to wait for approval and the row stays pending after the decision; use 'meho approvals list' to see what waits now
+- `--result-status` — narrow to one result-status (ok|error|denied|pending|withdrawn); pending is history: the run stopped to wait for approval and the row stays pending after the decision; use 'meho approvals list' to see what waits now; a retry row (approval.reuse) reads by the state of the request it found, so a failed run reads error
 - `--session-id` — narrow to one agent session (UUID); the flat companion to `meho audit replay`
 - `--since` — earliest occurred_at; accepts 24h / 7d / 30m / 2w shorthand or ISO-8601
 - `--target` — narrow to one target (name or alias; server-side resolution)
@@ -3653,6 +3653,7 @@ Authenticate against the MEHO backplane via Keycloak device-code flow
 meho login <backplane-url> [flags]
 ```
 
+- `--ca-file` — PEM file with the CA to trust for this backplane, next to the system roots: ca.crt of the <release>-core-tls Secret on a fresh install, or the customer's CA. Later commands against this backplane keep using it
 - `--client-id` — OAuth client_id to use for the device-code flow (auto-discovered when blank)
 - `--insecure-allow-http` — permit a plaintext http:// backplane URL for a localhost backplane only (local-dev convenience; the bearer token is sent in the clear — never use against a remote host)
 - `--issuer` — Keycloak realm issuer URL (auto-discovered from the backplane when blank)
@@ -4217,11 +4218,24 @@ meho pfsense version [flags]
 
 ## `meho policy`
 
-Manage the policy file (validate / diff / import / export / history / explain)
+Manage the policy file (validate / diff / import / export / history / explain / carry-over)
 
 ```
 meho policy
 ```
+
+### `meho policy carry-over`
+
+List every saved "always wait" and what changes if MEHO reads it as destructive
+
+```
+meho policy carry-over --dry-run [flags]
+```
+
+- `--backplane` — backplane URL to call (defaults to the URL recorded by the most recent `meho login`)
+- `--dry-run` — list the settings; change nothing (required)
+- `--json` — print the server's answer as JSON
+- `--scope` — tenant (your tenant's policy) or install (the whole install; platform admins only)
 
 ### `meho policy diff`
 
@@ -4324,7 +4338,7 @@ meho principal block <sub> --reason <text> [flags]
 
 - `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit raw JSON instead of the human summary
-- `--reason` — why the person is blocked (required)
+- `--reason` — why the person is blocked: 1 to 500 characters, at least one that is not a blank (required)
 
 ### `meho principal blocked`
 
@@ -4347,7 +4361,7 @@ meho principal unblock <sub> [flags]
 
 - `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit raw JSON instead of the human summary
-- `--reason` — why the block is removed (required on your own login; kept in the audit log)
+- `--reason` — why the block is removed: 1 to 500 characters, at least one that is not a blank (required on your own login; kept in the audit log)
 
 ## `meho promote`
 
@@ -5300,6 +5314,50 @@ meho sessions show <session-id> [flags]
 - `--backplane` — backplane URL (defaults to the URL recorded by `meho login`)
 - `--json` — print the session as JSON
 
+## `meho settings`
+
+Export, import and review the MEHO settings file (export / import / history)
+
+```
+meho settings
+```
+
+### `meho settings export`
+
+Write the settings file from the live state
+
+```
+meho settings export [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by 'meho login')
+- `--json` — print errors as JSON; the file itself stays YAML
+- `--out` — file to write (default: stdout)
+
+### `meho settings history`
+
+List the applied settings imports, newest first
+
+```
+meho settings history [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by 'meho login')
+- `--json` — print the endpoint's answer as JSON
+
+### `meho settings import`
+
+Check a settings file, show what it changes, and apply it
+
+```
+meho settings import <file> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by 'meho login')
+- `--json` — print the endpoint's answer as JSON
+- `--preview` — show the mistakes and the diff; write nothing
+- `--yes` — apply without asking
+
 ## `meho status`
 
 Show operator identity + backplane health; --watch streams live activity
@@ -5318,7 +5376,7 @@ meho status [flags]
 
 ## `meho targets`
 
-Operate the MEHO targets registry (add / update / delete / list / describe / probe / import / discover)
+Operate the MEHO targets registry (add / update / delete / list / describe / probe / import / export / discover)
 
 ```
 meho targets
@@ -5388,6 +5446,19 @@ meho targets discover <product> [flags]
 - `--import-yaml` — print the candidates as a file for `meho targets import` instead of the tables
 - `--json` — emit machine-readable JSON to stdout instead of the human tables
 - `--seed-target` — scope discovery to one already-registered target's reach (resolved tenant-scoped)
+
+### `meho targets export`
+
+Write the tenant's targets as a targets.yaml file
+
+```
+meho targets export [flags]
+```
+
+- `--backplane` — backplane URL to export from (defaults to the URL recorded by 'meho login')
+- `--json` — print errors as JSON; the file itself stays YAML
+- `--out` — file to write (default: stdout)
+- `--tenant` — tenant id (defaults to $MEHO_TENANT, then the one set with 'meho tenants use')
 
 ### `meho targets import`
 
@@ -5462,8 +5533,11 @@ meho targets update <name, alias or id> [flags]
 - `--product` — new connector product slug
 - `--secret-field` — connector_field=source_field to add or replace in the secret field map; connector_field= removes it (repeatable)
 - `--secret-ref` — Vault path of the target's credential
+- `--set-extra` — key=value to set in the extras map as text; the other keys stay (repeatable)
+- `--set-extra-json` — key=<json> to set in the extras map with its JSON type, e.g. retries=3 or tags=["a"] (repeatable)
 - `--tls-ca-pin` — PEM CA bundle to pin for this target
 - `--tls-server-name` — TLS SNI / certificate-verification hostname, decoupled from --host
+- `--unset-extra` — key to remove from the extras map; the other keys stay (repeatable)
 - `--verify-tls` — verify the target's TLS certificate; pass --verify-tls=false to opt out
 - `--version` — operator-asserted product version
 - `--vpn-required` — mark that a VPN must be up to reach the target; pass --vpn-required=false to clear it

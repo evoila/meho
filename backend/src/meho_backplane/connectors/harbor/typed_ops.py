@@ -85,6 +85,13 @@ class HarborTypedOp:
     safety_level: Literal["safe", "caution", "dangerous", "destructive"]
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
+    #: What a call does (``register_typed_operation``). None means "not declared".
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 #: Curated ``when_to_use`` blurb per typed-op group. Moved verbatim from
@@ -219,6 +226,12 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         tags=("read-only", "harbor", "system"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.about"],
     ),
     HarborTypedOp(
@@ -237,6 +250,12 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         tags=("read-only", "harbor", "system", "health"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.health"],
     ),
     HarborTypedOp(
@@ -256,6 +275,12 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         tags=("read-only", "harbor", "project"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.project.list"],
     ),
     HarborTypedOp(
@@ -273,6 +298,12 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         tags=("read-only", "harbor", "project"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.project.info"],
     ),
     HarborTypedOp(
@@ -294,6 +325,12 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         tags=("read-only", "harbor", "repository"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.repository.list"],
     ),
     HarborTypedOp(
@@ -316,6 +353,12 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         tags=("read-only", "harbor", "repository"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.repository.info"],
     ),
     HarborTypedOp(
@@ -344,6 +387,12 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         tags=("read-only", "harbor", "artifact"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.artifact.list"],
     ),
     HarborTypedOp(
@@ -371,6 +420,12 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         tags=("read-only", "harbor", "artifact"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.artifact.info"],
     ),
     HarborTypedOp(
@@ -391,6 +446,12 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         tags=("read-only", "harbor", "robot"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.robot.list"],
     ),
 )
@@ -454,6 +515,12 @@ async def register_harbor_typed_operations(
             tags=list(op.tags),
             safety_level=op.safety_level,
             requires_approval=op.requires_approval,
+            effect=op.effect,
+            deletes=op.deletes,
+            cannot_be_undone=op.cannot_be_undone,
+            runs_caller_code=op.runs_caller_code,
+            turns_off_safeguard=op.turns_off_safeguard,
+            interrupts_service=op.interrupts_service,
             llm_instructions=op.llm_instructions,
             embedding_service=embedding_service,
         )

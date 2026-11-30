@@ -213,7 +213,12 @@ async def _lookup_existing_descriptor(
     session: AsyncSession,
     ctx: UpsertContext,
 ) -> EndpointDescriptor | None:
-    """Find an existing row matching the natural key + tenant partial index."""
+    """Find an existing row matching the natural key + tenant partial index.
+
+    The natural key is unique across every ``source_kind``, so this returns
+    a typed or composite row too. :func:`upsert_one_operation` updates only
+    a row an import made and refuses the operation otherwise.
+    """
     stmt = select(EndpointDescriptor).where(
         EndpointDescriptor.product == ctx.product,
         EndpointDescriptor.version == ctx.version,
@@ -230,9 +235,9 @@ async def _lookup_existing_descriptor(
 def _apply_skip_reembed(existing: EndpointDescriptor, ctx: UpsertContext) -> None:
     """Update non-embedding fields on a body-hash-matched row.
 
-    Leave ``summary`` / ``description`` / ``tags`` alone (the hash
-    match proved they're equal) so the ORM identity map stays
-    consistent; only refresh the proto-derived non-embedding fields.
+    Keep the stored embedding, ``summary`` and ``description``. Write
+    the spec's ``tags``: the search text leaves out ``no-trace-body``,
+    so a hash match does not prove the stored tags are the spec's tags.
 
     ``needs_reingest`` is cleared on both existing-row branches (#3102):
     the freshly parsed ``parameter_schema`` just replaced the stored one
@@ -245,6 +250,7 @@ def _apply_skip_reembed(existing: EndpointDescriptor, ctx: UpsertContext) -> Non
     """
     existing.method = ctx.proto.method
     existing.path = ctx.proto.path
+    existing.tags = ctx.tags_with_marker
     existing.parameter_schema = ctx.proto.parameter_schema
     existing.response_schema = ctx.proto.response_schema
     _seed_llm_instructions(existing, ctx)
@@ -304,6 +310,14 @@ def _build_new_descriptor(
         safety_level=ctx.proto.safety_level,
         requires_approval=ctx.proto.requires_approval,
         op_class=ctx.proto.op_class,
+        hard_to_undo=None,
+        changes_rights=None,
+        effect=None,
+        deletes=None,
+        cannot_be_undone=None,
+        runs_caller_code=None,
+        turns_off_safeguard=None,
+        interrupts_service=None,
         is_enabled=False,
         needs_reingest=False,
         embedding=embedding,
@@ -347,7 +361,21 @@ def _apply_safety_metadata(existing: EndpointDescriptor, ctx: UpsertContext) -> 
     A class from the floor is stored. When the floor gives none, the stored
     class stays, like the stored risk level: a re-ingest never weakens a row.
     A stored ``credential_read`` is never replaced by another class.
+
+    An imported operation has no ``hard_to_undo``, ``changes_rights``,
+    ``effect``, ``deletes``, ``cannot_be_undone``, ``runs_caller_code``,
+    ``turns_off_safeguard`` or ``interrupts_service``: only the code of a
+    typed operation sets them. So each re-import clears all of them, also a
+    value stored on the row before.
     """
+    existing.hard_to_undo = None
+    existing.changes_rights = None
+    existing.effect = None
+    existing.deletes = None
+    existing.cannot_be_undone = None
+    existing.runs_caller_code = None
+    existing.turns_off_safeguard = None
+    existing.interrupts_service = None
     if ctx.proto.op_class is not None and existing.op_class != "credential_read":
         existing.op_class = ctx.proto.op_class
     if not _keeps_stored_policy(existing, ctx):
@@ -395,7 +423,7 @@ async def upsert_one_operation(
     """Upsert one :class:`EndpointDescriptor` row from a parser proto.
 
     Returns ``(action, safety_change)``: *action* is one of
-    ``"inserted"`` / ``"updated"`` / ``"skipped"`` so the caller can
+    ``"inserted"`` / ``"updated"`` / ``"skipped"`` / ``"refused"`` so the caller can
     tally the counts for :class:`IngestionResult`; *safety_change* is a
     :class:`SafetyLevelChange` when an existing row's ``safety_level``
     was overwritten with a different value (#2702), ``None`` otherwise
@@ -403,8 +431,15 @@ async def upsert_one_operation(
     three branches (skip-re-embed / re-embed / first-register) live
     in dedicated helpers; this function is the orchestrator that
     chooses between them.
+
+    ``"refused"`` means a row that no import made (a typed or composite
+    operation) already has this natural key. Nothing is written for the
+    operation: an import never changes the row of a hand-written operation.
     """
     existing = await _lookup_existing_descriptor(session, ctx)
+
+    if existing is not None and existing.source_kind != "ingested":
+        return "refused", None
 
     if existing is not None:
         # Same-spec re-ingest falls through to the skip-re-embed /

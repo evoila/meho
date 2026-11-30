@@ -10,10 +10,14 @@ its operation rows. For each registered connector class:
   :func:`~meho_backplane.connectors.target_form.check_connector_declaration`;
 * a declared ``test_operation`` must be written by a registrar of the same
   connector in this start, with risk level ``safe`` in the registrar's own
-  code; its built-in row must still exist after the start retired old
-  operations; and a call with no input must pass the same parameter check a real
-  call runs (the schema with its ``oneOf`` / ``anyOf`` rules, and the op's
-  own params check).
+  code (when registration left it out there, because a mark in its code is
+  not allowed, the connector starts without a test read: a mark that does
+  not fit its risk level, or a delete with no ``cannot_be_undone``
+  answer); its built-in
+  row must still exist after the start retired old operations; and a call
+  with no input must pass the same parameter check a real call runs (the
+  schema with its ``oneOf`` / ``anyOf`` rules, and the op's own params
+  check).
 
 These are facts of the code. A broken one stops the start with a message that
 names the connector class. A value that lives only in the database (a stored
@@ -27,7 +31,9 @@ the declarations; it never changes how a connector logs in.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 import structlog
@@ -41,6 +47,7 @@ from meho_backplane.connectors.target_form import (
     check_connector_declaration,
 )
 from meho_backplane.db.models import EndpointDescriptor, OperationPolicyOverride
+from meho_backplane.operations._left_out import LeftOutOp, left_out_op
 from meho_backplane.operations._validate import (
     InvalidOpSchemaError,
     ingested_schema_for_validation,
@@ -52,7 +59,7 @@ from meho_backplane.operations.switch_params import checked_parameter_schema
 __all__ = [
     "CodeLevels",
     "assert_connector_declarations_valid",
-    "code_safety_levels",
+    "collect_code_safety_levels",
     "note_code_safety_level",
     "registered_connector_classes",
     "stored_state_problems",
@@ -62,33 +69,29 @@ __all__ = [
 #: in this start, with the risk level the registrar's own code gives it.
 CodeLevels = Mapping[tuple[str, str, str, str], str]
 
-#: The key under which the registrars' code levels live in ``session.info`` of
-#: the start-up registration transaction.
-_CODE_LEVELS_KEY = "meho_connector_code_safety_levels"
+_CODE_LEVELS: ContextVar[dict[tuple[str, str, str, str], str] | None] = ContextVar(
+    "meho_connector_code_safety_levels", default=None
+)
 
 
-def code_safety_levels(session: AsyncSession) -> dict[tuple[str, str, str, str], str]:
-    """The code's risk level of every operation registered through *session* so far."""
-    levels: dict[tuple[str, str, str, str], str] = session.info.setdefault(_CODE_LEVELS_KEY, {})
-    return levels
+@contextmanager
+def collect_code_safety_levels() -> Iterator[dict[tuple[str, str, str, str], str]]:
+    """Collect the code's risk level of every operation registered while the block runs."""
+    levels: dict[tuple[str, str, str, str], str] = {}
+    token = _CODE_LEVELS.set(levels)
+    try:
+        yield levels
+    finally:
+        _CODE_LEVELS.reset(token)
 
 
 def note_code_safety_level(
-    session: AsyncSession,
-    *,
-    product: str,
-    version: str,
-    impl_id: str,
-    op_id: str,
-    safety_level: str,
+    *, product: str, version: str, impl_id: str, op_id: str, safety_level: str
 ) -> None:
-    """Remember the risk level the registrar's code gives *op_id*, on *session*.
-
-    Every registration path ends in the one helper that calls this, so the
-    start-up transaction (which owns *session*) sees each operation any
-    registrar wrote.
-    """
-    code_safety_levels(session)[(product, version, impl_id, op_id)] = safety_level
+    """Remember the risk level the registrar's code gives *op_id*, while a start collects."""
+    levels = _CODE_LEVELS.get()
+    if levels is not None:
+        levels[(product, version, impl_id, op_id)] = safety_level
 
 
 def registered_connector_classes() -> list[type[Connector]]:
@@ -189,11 +192,28 @@ async def _check_test_operation(
     cls: type[Connector],
     *,
     code_levels: CodeLevels,
+    left_out: Collection[LeftOutOp],
     allow_missing_rows: bool,
 ) -> None:
     op_id = cls.test_operation
     if op_id is None:
         return
+    if (cls.product, cls.version, cls.impl_id, op_id) not in code_levels:
+        dropped = left_out_op(
+            product=cls.product, version=cls.version, impl_id=cls.impl_id, op_id=op_id, ops=left_out
+        )
+        if dropped is not None:
+            structlog.get_logger(__name__).error(
+                "connector_test_read_left_out",
+                connector=cls.__name__,
+                product=cls.product,
+                version=cls.version,
+                impl_id=cls.impl_id,
+                connector_package=dropped.owner_package,
+                op_id=op_id,
+                reason="registration left the test read out; this connector has no test read now",
+            )
+            return
     _check_code_level(cls, op_id, code_levels, allow_missing_rows=allow_missing_rows)
     row = await _test_row(session, cls, op_id)
     if row is None:
@@ -222,12 +242,23 @@ async def assert_connector_declarations_valid(
     session: AsyncSession,
     *,
     code_levels: CodeLevels,
+    left_out: Collection[LeftOutOp] = (),
     allow_missing_rows: bool = False,
 ) -> None:
     """Raise :class:`ConnectorDeclarationError` for the first broken declaration.
 
     *code_levels* holds the operations the registrars wrote in this start,
-    with the risk level of their code (:func:`code_safety_levels`).
+    with the risk level of their code (:func:`collect_code_safety_levels`).
+
+    *left_out* holds the operations registration left out in this start,
+    because a mark in its code is not allowed: a mark that does not fit
+    the risk level, or a delete with no ``cannot_be_undone`` answer
+    (:mod:`meho_backplane.operations._left_out`). A connector whose test
+    read is one of them starts without its test read: MEHO logs one
+    ``connector_test_read_left_out`` line that names the connector and the
+    op, and checks nothing more for it. A test read that no registrar
+    writes and that was not left out (for example a typo in the op id)
+    still stops the start.
 
     ``allow_missing_rows`` is for the test-only registrar snapshot
     (``MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS``): a snapshot replay runs no
@@ -240,5 +271,9 @@ async def assert_connector_declarations_valid(
         check_connector_declaration(cls)
     for cls in classes:
         await _check_test_operation(
-            session, cls, code_levels=code_levels, allow_missing_rows=allow_missing_rows
+            session,
+            cls,
+            code_levels=code_levels,
+            left_out=left_out,
+            allow_missing_rows=allow_missing_rows,
         )

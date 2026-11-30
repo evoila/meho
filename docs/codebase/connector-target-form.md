@@ -25,8 +25,16 @@ answers `null` for all four.
 
 Declared today: the Linux SSH connector (`LinuxSshConnector`, two ways: key
 and password; both also take the known hosts text), Harbor (one way: user name and password) and Kubernetes (one
-way: kubeconfig). Other SSH connectors declare nothing, and nothing is
-declared on the shared `SshConnector` class.
+way: kubeconfig). Nothing is declared on the shared `SshConnector` class.
+
+The host, directory and database connectors declare them too: `rke2`, `bind9`,
+`pfsense`, `freeipa`, `msad`, `winsrv`, `windows_dns`, `wsfc`, `hyperv`,
+`mongodb`, `mssql` and `postgres`. The SSH ways come from
+`backend/src/meho_backplane/connectors/adapters/ssh_target_form.py`. The new test
+`test_connector_declarations_hosts.py` fails when a connector class in these
+folders has no `credential_ways`.
+
+The 14 API connector folders that `_FOLDERS` in `backend/tests/test_connector_declarations_api.py` lists declare the four attributes too.
 
 ## Key types
 
@@ -63,9 +71,8 @@ map.
    risk level `safe`. Its built-in row must still exist after the retire
    step of the same start. With the test-only registrar snapshot
    (`test_amortize_typed_op_registrars`), a missing row is allowed. While
-   the registrars run, each registration notes the risk level its code gives
-   on the start's own database session (`note_code_safety_level`), and
-   `operation_catalog_write` reads them back (`code_safety_levels`). A
+   the registrars run, `operation_catalog_write`
+   collects the risk level each one gives (`collect_code_safety_levels`). A
    call with no input (`{}`) must pass the same parameter check a real call
    runs: the schema as calls see it (with its `oneOf` and `anyOf` rules),
    checked by `validate_params`, then the op's own params check. So a read
@@ -79,6 +86,15 @@ map.
    risk level or makes the operation wait for approval. For each such value
    MEHO logs one warning line, `connector_test_operation_not_ready`, with the
    connector class, the op id and the stored value. Then it starts.
+6. When registration leaves the test read out in this start, because a mark
+   in its code is not allowed (a mark that does not fit its risk level, or a
+   delete with no `cannot_be_undone` answer; `operation_left_out`, see
+   `policy-classification.md`), the start goes on. MEHO logs one more line,
+   `connector_test_read_left_out`, with the connector class, its product,
+   version, implementation, connector package (if any) and the op id. That
+   connector has no test read now. A test read that no registrar writes and
+   that MEHO did not leave out (for example a typo in the op id) still
+   fails step 3.
 
 The route `GET /api/v1/connectors/target-form?product=<product>`
 (`backend/src/meho_backplane/api/v1/connectors_target_form.py`) returns the
@@ -108,7 +124,12 @@ steps a real call of the read takes for the same caller
 The route keeps no copy of this rule. `stored_state_problems` is used only by
 the start check, for its warning lines.
 
-`test_operation_run` is `null` when the class declares no test read.
+When MEHO leaves the test read out at registration, the connector starts
+without a test read: the route answers `test_operation: null` and
+`test_operation_run: null` for that class, whatever row is stored under
+that key (an imported row under the key still decides its own calls).
+
+`test_operation_run` is `null` when the class has no test read.
 Otherwise it has `can_run`, `code` and `reason`. When the caller can run the
 read, `code` and `reason` are `null`. When not, `code` is one of these, and
 `reason` is the one fixed sentence of the code:
@@ -164,6 +185,24 @@ class MyConnector(Connector):
 
 Use field names that the connector really reads from its secret. Pick a test
 read that needs the login, so it proves the login works.
+
+## Profiled generic connectors
+
+A connector made from a profile (`ProfiledRestConnector`) has no class file. The
+class is made at start by `synthesise_profiled_class`, and it gets one way to log
+in from the profile: `credential_ways_from_auth` in `connectors/target_form.py`
+turns `auth.secret_fields` into the fields of that way, with the auth scheme as
+the way key. Two cases never stop the start:
+
+- A name listed twice in `auth.secret_fields` becomes one field (the first one).
+- A name that is blank or longer than 200 characters leaves the class "not
+  declared" (`credential_ways` is `None`), and the start logs one warning.
+
+The field of a `static_header` login is the token, so it is always hidden,
+whatever its name. For the other schemes, `username` and `client_id` are shown
+as plain text. It declares no test read: the start check accepts only a read that a
+registrar of the connector writes, and an imported API read is not one. A bare
+generic connector (`GenericRestConnector`) stays not declared.
 
 ## References
 

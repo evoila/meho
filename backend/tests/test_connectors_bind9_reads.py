@@ -620,18 +620,16 @@ async def test_record_get_runs_dig_with_quoted_fqdn_and_default_type_a() -> None
     assert result["rows"][0]["rdata"] == "198.51.100.2"
 
 
-async def test_record_get_quotes_fqdn_with_shell_metacharacters() -> None:
-    """A semicolon-bearing FQDN must be quoted, not interpolated raw."""
+async def test_record_get_refuses_fqdn_with_shell_metacharacters() -> None:
+    """A name with ``;`` is not a DNS name: refused before any command runs."""
     connector = Bind9Connector()
     run_mock = AsyncMock(return_value=_completed_process(stdout=""))
-    with patch.object(connector, "_run_command", run_mock):
-        await bind9_record_get(connector, _TARGET, {"fqdn": "weird;injection.example.test"})
-    cmd = run_mock.await_args.args[1]
-    # Either shlex shape: ``'weird;injection.example.test'`` is what shlex.quote
-    # emits for a string containing ``;``. The defence is "the command is
-    # safe to feed to sh -c"; the regex below asserts the dangerous bytes
-    # are quoted.
-    assert "'weird;injection.example.test'" in cmd
+    with (
+        patch.object(connector, "_run_command", run_mock),
+        pytest.raises(ValueError, match="must be a DNS name"),
+    ):
+        await bind9_record_get(connector, _TARGET, {"fqdn": "weird;name.example.test"})
+    assert run_mock.await_count == 0
 
 
 async def test_record_get_respects_explicit_type_argument() -> None:
@@ -731,6 +729,22 @@ async def test_config_show_refuses_non_config_file_before_wire_io(requested: str
         patch.object(connector, "fingerprint", AsyncMock(return_value=_config_show_fingerprint())),
         patch.object(connector, "_run_command", run_mock),
         pytest.raises(ConfigPathRejectedError, match="not a BIND config file"),
+    ):
+        await bind9_config_show(connector, _TARGET, {"path": requested})
+    assert run_mock.await_count == 0
+
+
+@pytest.mark.parametrize(
+    "requested", ["named.conf.local ", "named.conf.local\t", "named.conf.local /"]
+)
+async def test_config_show_refuses_a_path_that_ends_in_a_space_or_tab(requested: str) -> None:
+    """A path that ends in a space or a tab is refused before any SSH command runs."""
+    connector = Bind9Connector()
+    run_mock = AsyncMock()
+    with (
+        patch.object(connector, "fingerprint", AsyncMock(return_value=_config_show_fingerprint())),
+        patch.object(connector, "_run_command", run_mock),
+        pytest.raises(ConfigPathRejectedError, match="ends in a space or a tab"),
     ):
         await bind9_config_show(connector, _TARGET, {"path": requested})
     assert run_mock.await_count == 0

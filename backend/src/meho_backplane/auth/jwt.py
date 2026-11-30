@@ -126,6 +126,7 @@ __all__ = [
     "AUDIENCE_NOT_CONFIGURED_REMEDIATION",
     "clear_jwks_cache",
     "keycloak_readiness_probe",
+    "mark_token_checked",
     "refuse_blocked_principal",
     "verify_jwt",
     "verify_jwt_for_audience",
@@ -1885,6 +1886,10 @@ def _operator_from_claims(claims: Any, raw_jwt: str, settings: Settings) -> Oper
 async def refuse_blocked_principal(operator: Operator, *, check_tenant: bool = True) -> None:
     """Raise 403 ``principal_blocked`` when an admin blocked this login.
 
+    The login counts as blocked when its ``sub`` is on the list, or, for a
+    login that is not a person, the agent name of its token (``agent:<name>``,
+    the token's client id); see
+    :func:`~meho_backplane.auth.principal_block.is_operator_blocked`.
     A block in every tenant always counts. A block in one tenant counts
     only when the login works in that tenant: the tenant is chosen
     (``tenant_chosen``) and *check_tenant* is set. So a person with
@@ -1897,12 +1902,12 @@ async def refuse_blocked_principal(operator: Operator, *, check_tenant: bool = T
     from meho_backplane.auth.principal_block import (
         PRINCIPAL_BLOCKED_MESSAGE,
         PrincipalBlockUnavailableError,
-        is_principal_blocked,
+        is_operator_blocked,
     )
 
     try:
         tenant_id = operator.tenant_id if check_tenant and operator.tenant_chosen else None
-        blocked = await is_principal_blocked(operator.sub, tenant_id)
+        blocked = await is_operator_blocked(operator, tenant_id)
     except PrincipalBlockUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2034,6 +2039,19 @@ def header_value(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def mark_token_checked(operator: Operator) -> Operator:
+    """*operator* with :attr:`~Operator.token_checked` set.
+
+    Only the four token checks of a REST or MCP call use it:
+    :func:`verify_jwt`, :func:`verify_jwt_allow_unchosen`,
+    :func:`verify_jwt_platform_admin_way_back` and
+    :func:`~meho_backplane.mcp.auth.verify_mcp_jwt`. The shared step
+    :func:`verify_jwt_for_audience` does not: it also serves the web
+    console session and the scheduled agent run.
+    """
+    return operator.model_copy(update={"token_checked": True})
+
+
 async def verify_jwt_allow_unchosen(
     authorization: str | None = Header(default=None),
     meho_tenant: str | None = Header(default=None, alias=TENANT_HEADER, include_in_schema=False),
@@ -2045,12 +2063,13 @@ async def verify_jwt_allow_unchosen(
     with the person's tenants and do no tenant work.
     """
     settings = get_settings()
-    return await verify_jwt_for_audience(
+    operator = await verify_jwt_for_audience(
         authorization,
         expected_audience=settings.keycloak_audience,
         requested_tenant=header_value(meho_tenant),
         allow_unchosen=True,
     )
+    return mark_token_checked(operator)
 
 
 async def verify_jwt(
@@ -2082,11 +2101,12 @@ async def verify_jwt(
     :mod:`meho_backplane.auth.current_tenant` for the rules.
     """
     settings = get_settings()
-    return await verify_jwt_for_audience(
+    operator = await verify_jwt_for_audience(
         authorization,
         expected_audience=settings.keycloak_audience,
         requested_tenant=header_value(meho_tenant),
     )
+    return mark_token_checked(operator)
 
 
 async def verify_jwt_platform_admin_way_back(
@@ -2101,12 +2121,13 @@ async def verify_jwt_platform_admin_way_back(
     refuses the request.
     """
     settings = get_settings()
-    return await verify_jwt_for_audience(
+    operator = await verify_jwt_for_audience(
         authorization,
         expected_audience=settings.keycloak_audience,
         requested_tenant=header_value(meho_tenant),
         platform_admin_own_way_back=True,
     )
+    return mark_token_checked(operator)
 
 
 async def keycloak_readiness_probe() -> ProbeResult:

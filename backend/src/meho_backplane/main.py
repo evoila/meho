@@ -173,6 +173,7 @@ from meho_backplane.auth.jwt import (
     AUDIENCE_NOT_CONFIGURED_REMEDIATION,
     keycloak_readiness_probe,
 )
+from meho_backplane.auth.role_refusal import RoleRefusedError, role_refused_handler
 from meho_backplane.auth.vault import vault_readiness_probe
 from meho_backplane.broadcast import (
     broadcast_readiness_probe,
@@ -299,6 +300,7 @@ from meho_backplane.ui.paths import (
     brand_css_dir,
     brand_fonts_dir,
     ensure_static_dist_dir,
+    shell_css_dir,
     static_root_dir,
 )
 from meho_backplane.ui.routes import build_router as build_ui_router
@@ -1138,6 +1140,8 @@ app.add_middleware(RequestBodyLimitMiddleware)
 # ``fastapi.HTTPException`` raises from route dependencies too (the
 # FastAPI handling-errors override pattern).
 app.add_exception_handler(StarletteHTTPException, ui_session_expired_exception_handler)
+# A Reader who asks for a change gets the code and a plain sentence.
+app.add_exception_handler(RoleRefusedError, role_refused_handler)
 # A 422 for a bad request body that encodes even when the refused input
 # holds a lone surrogate (FastAPI's stock handler answers that with a 500).
 app.add_exception_handler(RequestValidationError, request_validation_exception_handler)
@@ -1593,6 +1597,9 @@ app.include_router(mcp_router)
 #   ``/ui/static/fonts/<file>`` into its own ``@font-face`` rules, so the
 #   stylesheet it ships resolves against this mount with no rewriting.
 #
+#   The shell mount serves the shared top bar's precompiled stylesheet
+#   (``meho-topbar.css``) out of the same package.
+#
 #   Mounted BEFORE the two routers for the same reason as ``/ui/static``:
 #   the session middleware exempts the ``/ui/static/`` prefix, so an
 #   unauthenticated browser can still load the login page's styling.
@@ -1605,6 +1612,11 @@ app.mount(
     "/ui/static/fonts",
     RevalidateStaticFiles(directory=str(brand_fonts_dir()), check_dir=False),
     name="ui_brand_fonts",
+)
+app.mount(
+    "/ui/static/shell",
+    RevalidateStaticFiles(directory=str(shell_css_dir()), check_dir=False),
+    name="ui_shell",
 )
 app.mount(
     "/ui/static",

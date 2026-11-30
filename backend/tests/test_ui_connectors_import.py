@@ -339,6 +339,41 @@ targets:
 # ---------------------------------------------------------------------------
 
 
+def test_build_plan_keeps_the_keys_of_an_exported_entry_as_columns() -> None:
+    """`meho targets export` entries reach the columns, not ``extras`` (#3649)."""
+    entry = {
+        "name": "alpha",
+        "product": _PRODUCT,
+        "host": "a.test",
+        "version": "8.0",
+        "verify_tls": False,
+        "tls_server_name": "a.internal",
+        "secret_field_map": {"username": "user"},
+        "flight_recorder_capture": True,
+        "extras": {},
+    }
+    body = build_plan([entry], set())[0].body
+    assert body.version == "8.0"
+    assert body.verify_tls is False
+    assert body.tls_server_name == "a.internal"
+    assert body.secret_field_map == {"username": "user"}
+    assert body.flight_recorder_capture is True
+    assert body.extras == {}
+
+
+def test_build_plan_update_keeps_an_explicit_empty_extras() -> None:
+    """An update with ``extras: {}`` sends it, so the stored map is cleared.
+
+    The CLI import does the same. Without the key the update leaves extras alone.
+    """
+    with_key = {"name": "alpha", "product": _PRODUCT, "host": "a.test", "extras": {}}
+    without_key = {"name": "alpha", "product": _PRODUCT, "host": "a.test"}
+    plan = build_plan([with_key, without_key], existing={"alpha"})
+    assert [p.action for p in plan] == ["UPDATE", "UPDATE"]
+    assert plan[0].body.model_dump(exclude_unset=True)["extras"] == {}
+    assert "extras" not in plan[1].body.model_dump(exclude_unset=True)
+
+
 def test_build_plan_classifies_create_and_update() -> None:
     """Existing names plan UPDATE; new names plan CREATE; order preserved."""
     entries = [

@@ -85,6 +85,7 @@ from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from meho_backplane.auth.caller_record import system_columns
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.runner_identity import check_runner_jwt
 from meho_backplane.auth.vault import VaultClientError
@@ -178,6 +179,7 @@ async def _build_ingest_operator(tenant_id: uuid.UUID) -> Operator:
         tenant_id=tenant_id,
         tenant_role=TenantRole.OPERATOR,
         check_runner_dispatch=True,
+        in_code_kind="system",
     )
 
 
@@ -350,6 +352,8 @@ def _build_audit_row(
             "event_id": event_id,
             "dedupe_key": dedupe_key,
         },
+        # MEHO's own intake, the kind of its login (CUSTOM_POLICY).
+        **system_columns(),
     )
 
 

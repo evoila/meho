@@ -15,8 +15,10 @@ dangerous op), the dispatcher creates an
 parks the call durably so a process restart cannot lose the pending
 request. Two REST endpoints (``/api/v1/approvals/{id}/approve`` and
 ``…/reject``) let authorized reviewers decide; approval re-dispatches the
-original call with the original params (gate bypassed via
-``dispatch(..., _approved=True)``).
+original call with the original params
+(``dispatch(..., _approved=True)``). The approval is not asked for again;
+the run checks again what can change while the call waits
+(:mod:`~meho_backplane.operations.approved_run_rights`).
 
 Audit invariant
 ---------------
@@ -74,6 +76,7 @@ where a malicious approver swaps the params between the "request" and the
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -83,7 +86,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
-from typing import Any, Final, Literal, NamedTuple, cast
+from typing import Any, ClassVar, Final, Literal, NamedTuple, cast
 
 import structlog
 from sqlalchemy import CursorResult, and_, or_, select, text, update
@@ -91,6 +94,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.approval_sign_in import ApprovalAuth, approval_sign_in_max_age
+from meho_backplane.auth.caller_kind import caller_kind
+from meho_backplane.auth.caller_record import (
+    CALLER_KIND_KEY,
+    apply_caller_block,
+    caller_columns,
+    caller_record_on,
+)
 from meho_backplane.auth.client_identity import (
     CLIENT_PAYLOAD_KEY,
     apply_client_block,
@@ -102,10 +112,10 @@ from meho_backplane.auth.client_identity import (
 from meho_backplane.auth.current_tenant import tenant_role_source_payload
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.display_name import principal_display_name
-from meho_backplane.auth.fresh_sign_in import CLOCK_SKEW_SECONDS
-from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole, is_human_principal
 from meho_backplane.auth.principal_block import checking_logins_for_steps
 from meho_backplane.auth.secret_read_as import current_secret_read_as
+from meho_backplane.auth.sign_in_use import SIGN_IN_LOCK_SCOPE, earlier_sign_in_uses
 from meho_backplane.auth.tenant_admins import only_admin_note
 from meho_backplane.broadcast.events import (
     HIDDEN_PARAM_MARKER,
@@ -121,7 +131,11 @@ from meho_backplane.db.models import (
     AuditEventClass,
     AuditLog,
 )
-from meho_backplane.op_classes import hidden_stored_param
+from meho_backplane.op_classes import (
+    SECRET_REQUEST_OP_CLASSES,
+    hidden_stored_map_values,
+    hidden_stored_param,
+)
 from meho_backplane.operations._audit import (
     SESSION_FROM_CLIENT_KEY,
     agent_session_id_var,
@@ -129,6 +143,7 @@ from meho_backplane.operations._audit import (
     parent_audit_id_var,
     policy_decision_var,
     policy_rule_columns,
+    policy_rule_payload,
     policy_rule_var,
     resolve_audit_session_id,
     run_id_var,
@@ -154,6 +169,7 @@ from meho_backplane.operations._target_connector_limit import (
 from meho_backplane.operations._validate import (
     TOKEN_CALL_WAIT,
     compute_audit_params_hash,
+    compute_params_hash,
     params_hash_candidates,
     params_hash_matches,
 )
@@ -176,6 +192,7 @@ from meho_backplane.operations.approval_resume_checks import (
     preview_changed_since_request,
     target_changed_since_request,
 )
+from meho_backplane.operations.approval_sign_in_writes import approval_sign_in_check
 from meho_backplane.operations.approval_state_pin import state_changed_since_request
 from meho_backplane.operations.approved_reveal import (
     is_secret_reveal,
@@ -185,6 +202,7 @@ from meho_backplane.operations.approved_reveal import (
 from meho_backplane.operations.grant_approval import (
     ASKED_IN_WEB_CONSOLE,
     RIGHTS_CHANGE_REFUSAL,
+    asker_never_approves,
     check_grant_approval,
     check_rights_change_approval,
     grant_audit_fields,
@@ -203,6 +221,7 @@ from meho_backplane.operations.reducer import handle_owner_sub_var
 from meho_backplane.operations.role_floors import role_floor_denial
 from meho_backplane.operations.shutdown_drain import is_draining, shutting_down_result
 from meho_backplane.operations.uncertain_outcome import envelope_is_uncertain
+from meho_backplane.policy.fixed_rules import AGENT_NEVER_APPROVES
 from meho_backplane.policy.routing import (
     ROUTING_INVALID_RULE,
     group_names,
@@ -273,6 +292,7 @@ __all__ = [
     "read_approval_result",
     "record_approval_step_event",
     "refuse_resume_if_asker_blocked",
+    "refuse_resume_if_parent_params_changed",
     "refuse_resume_if_preview_changed",
     "refuse_resume_if_release_changed",
     "refuse_resume_if_target_changed",
@@ -463,12 +483,14 @@ class PreviewBindingMissingError(ApprovalError):
 class ApprovalSignInReusedError(ApprovalError):
     """This sign-in cannot give this approval: it is used up (#3979, #5515).
 
-    Raised by :func:`approve_request` in two cases, both read from the
-    person's earlier ``approval.decision`` audit rows with the same
-    ``sign_in_key``:
+    Raised by :func:`approve_request` in two cases. Both are read from the
+    person's earlier audit rows with the same ``sign_in_key``: the
+    ``approval.decision`` rows, and the ``principal.unblock`` row of an
+    own-login unblock:
 
     * the request is ``destructive`` and the sign-in already approved
-      something: a destructive approve needs a sign-in of its own;
+      something or removed the person's own block: a destructive approve
+      needs a sign-in of its own;
     * the sign-in already approved a ``destructive`` request: that sign-in
       approves nothing more.
 
@@ -691,6 +713,9 @@ class NonHumanApprovalError(UnauthorizedApprovalError):
     same human-only policy.
     """
 
+    #: The fixed rule of this refusal, as ``source:rule_id``.
+    rule: ClassVar[str] = f"floor:{AGENT_NEVER_APPROVES}"
+
     def __init__(self, *, operator_sub: str, principal_kind: str) -> None:
         self.operator_sub = operator_sub
         self.principal_kind = principal_kind
@@ -704,7 +729,7 @@ class NonHumanApprovalError(UnauthorizedApprovalError):
             self,
             f"principal {operator_sub!r} of kind {principal_kind!r} may not "
             "decide an approval request — approval is a human decision "
-            "(v0.1-spec §7)",
+            f"(v0.1-spec §7; rule {self.rule})",
         )
 
 
@@ -713,9 +738,9 @@ class ApprovalRoleFloorError(UnauthorizedApprovalError):
 
     Raised by :func:`approve_request` when the operation needs a role from
     the person who runs it (:mod:`meho_backplane.operations.role_floors`)
-    and the approver's ``tenant_role`` is below it. The approved call runs
-    with the approval as its authorization, on whichever resume path wins,
-    so the person who approves must hold the role the operation needs.
+    and the approver's ``tenant_role`` is below it. The approver is read as
+    recorded at the decision, on whichever resume path wins, so the person
+    who approves must hold the role the operation needs.
     Checked before any state change: the request stays ``pending`` and no
     decision audit row is written. Subclasses
     :class:`UnauthorizedApprovalError`, so every handler of that error still
@@ -1149,20 +1174,26 @@ class _Asker:
 
     *kind* is the kind of login, *people* the casefolded subs of the people
     behind it (:func:`behind_subs`, the compare of the self-approval rule),
-    *reveal_secret* the choice to reveal secret values. A waiting request
-    is given back to a call only when all three are the same.
+    *reveal_secret* the choice to reveal secret values, *act* the acting
+    agent (``principal_act``, ``None`` for a call with none) and *run_id*
+    the agent run (``None`` for a call outside a run). A waiting request is
+    given back to a call only when all five are the same.
     """
 
     kind: str | None
     people: frozenset[str]
     reveal_secret: bool
+    act: str | None
+    run_id: uuid.UUID | None
 
     def asked(self, request: ApprovalRequest) -> bool:
-        """True when *request* was asked by the same kind of login, people and choice."""
+        """True when *request* was asked by the same login, people, choice, agent and run."""
         return (
             request.principal_kind == self.kind
             and bool(request.reveal_secret) == self.reveal_secret
             and behind_subs(request.people_behind) == self.people
+            and request.principal_act == self.act
+            and request.run_id == self.run_id
         )
 
 
@@ -1223,9 +1254,10 @@ async def _find_idempotent_request(
     """Return the live request that holds *idempotency_key* for this caller.
 
     A request of :func:`_key_holders` counts only when *asker* asked it: the
-    same kind of login, the same people behind the login and the same
-    choice to reveal secret values. A request asked otherwise is not
-    returned, so the call gets its own request.
+    same kind of login, the same people behind the login, the same choice
+    to reveal secret values, the same acting agent and the same agent run
+    (:meth:`_Asker.asked`). A request asked otherwise is not returned, so
+    the call gets its own request.
     """
     holders = await _key_holders(
         session,
@@ -1658,6 +1690,7 @@ def expiry_operator(tenant_id: uuid.UUID) -> Operator:
         raw_jwt="",
         tenant_id=tenant_id,
         tenant_role=TenantRole.OPERATOR,
+        in_code_kind="system",
     )
 
 
@@ -1909,6 +1942,8 @@ async def _write_audit_row(
     # a "request" row, the reviewer on a "decision" row), when
     # AUDIT_CLIENT_IDENTITY is on.
     apply_client_block(payload, operator)
+    # The login client and tool of a personal agent who acted (CUSTOM_POLICY).
+    apply_caller_block(payload, operator)
     # Approver routing: the group kinds that may approve the request and
     # the routing entry that set them. Only on a request routed while the
     # POLICY_APPROVER_ROUTING switch was on.
@@ -1962,6 +1997,7 @@ async def _write_audit_row(
     # row while the retry's own rule is bound.
     if path in _CALLER_PATHS:
         policy_kwargs.update(_request_row_columns())
+        payload.update(policy_rule_payload())
     # Session-replay lineage (#2086), off the request row — the durable
     # source of truth, same discipline as ``work_ref`` below. The
     # "request" row and the "decision" rows are written on *different*
@@ -2011,6 +2047,8 @@ async def _write_audit_row(
         run_id=run_id,
         step_id=step_id,
         **policy_kwargs,
+        # The kind of caller of who acted on this row (CUSTOM_POLICY).
+        **caller_columns(operator),
     )
     session.add(row)
     await session.flush()
@@ -2038,18 +2076,22 @@ class ResumeRequester(NamedTuple):
     #: The people behind the requester (:mod:`~meho_backplane.operations.people_behind`),
     #: so a re-park keeps the list of the first request. ``None`` for a person.
     people_behind: list[dict[str, Any]] | None = None
+    #: The requester's kind of caller from the stored effect
+    #: (``proposed_effect["caller_kind"]``, CUSTOM_POLICY). ``None`` when the
+    #: request has none.
+    caller_kind: str | None = None
 
 
 #: Where the card keeps the requester record (#3898, #6314).
 _PERMISSION_PREFLIGHT_KEY = "permission_preflight"
 _REQUESTER_KEY = "requester"
 
-#: The requester of the approval request whose composite is being re-run
+#: The requester of the approval request whose call is being re-run
 #: (#4217). Bound by :func:`composite_resume_binding` on both resume paths
-#: (the reviewer's and the agent's). A composite step that waits again
-#: during the re-run is saved for this requester, so the new request belongs
-#: to whoever started the operation, whoever runs the re-run. ``None``
-#: outside such a re-run.
+#: (the reviewer's and the agent's). A step of the step gate or a child call
+#: (``dispatch_child``) that waits during the re-run is saved for this
+#: requester, so the new request belongs to whoever started the operation,
+#: whoever runs the re-run. ``None`` outside such a re-run.
 resume_requester_var: ContextVar[ResumeRequester | None] = ContextVar(
     "resume_requester",
     default=None,
@@ -2133,9 +2175,14 @@ async def create_pending_request(
             ``None`` for a direct-op park (the generic re-dispatch of
             ``op_id`` is used).
         idempotency_key: Optional client-chosen retry key (#3486). When the
-            same principal in the same tenant already has a ``pending`` or
-            ``approved`` request with this key, that request is returned
-            instead of a new one, with no new request row. When
+            same login in the same tenant already has a ``pending`` or
+            ``approved`` request with this key, and that request was asked
+            the same way as this call (:class:`_Asker`: the kind of login,
+            the people behind it, the ``reveal_secret`` choice, the acting
+            agent and the agent run), that request is returned instead of
+            a new one, with no new request row. Otherwise the call gets its
+            own request, and the key is kept for it in
+            ``approval_request_key``. When
             ``APPROVAL_RETRY_OWN_AUDIT_ROW`` is off, the retry writes no
             audit row. When it is on, the retry writes one
             ``approval.reuse`` audit row and the request carries its id as
@@ -2218,7 +2265,12 @@ async def create_pending_request(
     else:
         principal_kind = operator.principal_kind.value
         people_behind = await _own_people_behind(session, operator)
-    asker = _Asker(principal_kind, behind_subs(people_behind), reveal_secret)
+    # The acting agent the new row stores (set below): the key path compares
+    # the same value, so the compare and the stored row never differ.
+    principal_act: str | None = resolve_actor_sub()
+    if requester is not None:
+        principal_act = requester.act
+    asker = _Asker(principal_kind, behind_subs(people_behind), reveal_secret, principal_act, run_id)
 
     if idempotency_key is not None:
         await _take_idempotency_key_lock(
@@ -2285,6 +2337,7 @@ async def create_pending_request(
         client = build_client_block(operator) if requester is None else requester.client
         if client is not None:
             proposed_effect = {**proposed_effect, CLIENT_PAYLOAD_KEY: client}
+    proposed_effect = _with_caller_kind(proposed_effect, operator, requester)
     proposed_effect = _with_requester_record(proposed_effect, operator, requester)
 
     # RFC 8693 ``act`` (#1481): the agent principal acting on the human
@@ -2295,10 +2348,8 @@ async def create_pending_request(
     # human / autonomous-agent call (no delegation bound) resolves to
     # ``None``. The prior ``getattr(operator, "identity_act", None)`` was
     # dead code — ``Operator`` has no such field, so it was always ``None``.
-    principal_act: str | None = resolve_actor_sub()
     if requester is not None:
         principal_sub = requester.sub
-        principal_act = requester.act
         principal_name = requester.name
     else:
         principal_sub = operator.sub
@@ -2328,12 +2379,21 @@ async def create_pending_request(
     handoff_payload: dict[str, Any] | None = None
     stored_params: dict[str, Any] | None = params
     stored_resume_parent = resume_parent
-    # A credential write, and a call whose param a connector hides (the
-    # manifest of a k8s.apply of a Secret), keep their params and the
-    # parent's params only in the encrypted one-time handoff: the row never
-    # holds them, also not when the request is approved and never runs.
-    if classify_op(op_id) == "credential_write" or (
-        params is not None and hidden_stored_param(op_id, params) is not None
+    # A credential write or use, a step of a multi-step operation that is a
+    # credential write or use, a call whose param a connector hides (the
+    # manifest of a k8s.apply of a Secret), and a call whose params or
+    # parent's params hold a value under a secret name, keep their params and
+    # the parent's params only in the encrypted one-time handoff: the row
+    # never holds them, also not when the request is approved and never runs.
+    parent_op_id = resume_parent.get("op_id") if resume_parent is not None else None
+    if (
+        classify_op(op_id) in SECRET_REQUEST_OP_CLASSES
+        or (
+            isinstance(parent_op_id, str) and classify_op(parent_op_id) in SECRET_REQUEST_OP_CLASSES
+        )
+        or (params is not None and hidden_stored_param(op_id, params) is not None)
+        or holds_secret_named_value(params)
+        or (resume_parent is not None and holds_secret_named_value(resume_parent.get("params")))
     ):
         handoff_payload = {"params": params, "resume_parent": resume_parent}
         stored_params = None
@@ -2370,6 +2430,7 @@ async def create_pending_request(
         session_from_client=session_is_from_client(),
         request_audit_id=request_audit_id,
         resume_parent=stored_resume_parent,
+        resume_parent_params_hash=_parent_params_hash(resume_parent),
         idempotency_key=idempotency_key,
         release_id=running_release_id(),
         target_hash=await park_time_target_hash(
@@ -2450,14 +2511,18 @@ async def rights_change_note(request: ApprovalRequest) -> str | None:
     * A sure count of zero admins gives the "no admin" note for every
       waiting change of rights (:func:`is_rights_change`), also
       ``policy.apply``, ``policy.classify`` and a change in any other realm.
-    * The note that the person who asked is the only admin shows only where
+    * The note that MEHO found no other platform admin shows only where
       a platform admin must approve: the card's ``login_realm`` fact is true
       (:func:`~meho_backplane.operations.grant_approval.grant_facts`; a
       missing realm fact counts as true). There the person who asked
       approves it only as a platform admin who asked in the web console.
 
-    ``None`` for every other request, when another admin is found, when the
-    person who asked is not an admin, and when MEHO cannot count the admins
+    For a change that can change the approval sign-in, the people behind
+    the agent, service or runner login that asked count like the person who
+    asked: the approve refuses them too.
+
+    ``None`` for every other request, when another platform admin is found,
+    and when MEHO cannot count the admins
     (:func:`~meho_backplane.auth.tenant_admins.only_admin_note`). The request
     is stored all the same, so an admin added later can still approve it.
 
@@ -2472,6 +2537,10 @@ async def rights_change_note(request: ApprovalRequest) -> str | None:
             request.tenant_id,
             request.principal_sub,
             login_realm=facts is not None and facts.login_realm,
+            asker_never_approves=asker_never_approves(request),
+            also_refused=(
+                behind_subs(request.people_behind) if approval_sign_in_check(request) else ()
+            ),
         )
     except Exception:
         _log().warning("rights_change_note_failed", request_id=str(request.id), exc_info=True)
@@ -2560,14 +2629,16 @@ async def _check_sign_in_use(
     :class:`ApprovalSignInTooOldError` otherwise): the approval window, or
     for a ``destructive`` request its own limit. Inside the window one
     sign-in may approve several requests (#5515). A ``destructive`` request
-    is the exception: its sign-in must have approved nothing else, and
-    after it that sign-in approves nothing more
-    (:class:`ApprovalSignInReusedError` in both cases). The check is the
-    same for an approve on REST and in the web interface.
+    is the exception: its sign-in must not have approved anything else or
+    removed the person's own block, and after it that sign-in approves
+    nothing more (:class:`ApprovalSignInReusedError` in both cases). The
+    check is the same for an approve on REST and in the web interface.
 
-    The earlier approves of the sign-in are the person's
-    ``approval.decision`` audit rows with the same ``sign_in_key``,
-    written since the sign-in. The scan is short: the window is minutes.
+    The earlier uses of the sign-in are the person's audit rows with the
+    same ``sign_in_key``, written since the sign-in: the
+    ``approval.decision`` rows, and the ``principal.unblock`` row of an
+    own-login unblock (:func:`~meho_backplane.auth.sign_in_use.earlier_sign_in_uses`).
+    The scan is short: the window is minutes.
 
     Two approves with the same sign-in can run at the same moment, on two
     replicas. So the check first takes a transaction-level PostgreSQL
@@ -2595,20 +2666,15 @@ async def _check_sign_in_use(
             max_age_seconds=max_age,
         )
         raise ApprovalSignInTooOldError(request.id, max_age_seconds=max_age)
-    await take_approval_lock(session, "approval-sign-in", key)
-    since = datetime.fromtimestamp(approval_auth.auth_time - CLOCK_SKEW_SECONDS - 1, UTC)
-    rows = await session.execute(
-        select(AuditLog.payload).where(
-            AuditLog.operator_sub == operator.sub,
-            AuditLog.path == "approval.decision",
-            AuditLog.occurred_at >= since,
-        )
+    await take_approval_lock(session, SIGN_IN_LOCK_SCOPE, key)
+    uses = await earlier_sign_in_uses(
+        session, sub=operator.sub, sign_in_key=key, auth_time=approval_auth.auth_time
     )
-    for (payload,) in rows:
-        earlier = payload.get("approval_auth") if isinstance(payload, dict) else None
-        if not isinstance(earlier, dict) or earlier.get("sign_in_key") != key:
-            continue
-        if destructive or earlier.get("single_use") is True:
+    for use in uses:
+        # A destructive approve needs a sign-in no other step used (an approve
+        # or the removal of the person's own block). Any other approve is
+        # refused only after a sign-in that a destructive approve used up.
+        if destructive or use.single_use:
             _log().warning(
                 "approval_sign_in_reused",
                 approval_request_id=str(request.id),
@@ -2678,8 +2744,8 @@ async def approve_request(
        When the operation carries a role floor
        (:mod:`meho_backplane.operations.role_floors`), the approver's role
        must meet it; else 403, :class:`ApprovalRoleFloorError`. The
-       approved call runs with the approval as its authorization, so the
-       person who approves must hold the role the operation needs.
+       approver is read as recorded at the decision, so the person who
+       approves must hold the role the operation needs.
     5. If *params* is supplied, it matches the stored ``params_hash``
        (:func:`params_hash_matches`; else 422, :class:`ParamsMismatchError`).
        The hash check is **skipped** when *params* is ``None`` — the
@@ -2704,10 +2770,11 @@ async def approve_request(
     The **re-dispatch** (executing the approved op) happens *after* the
     caller commits this transaction. The ``POST /api/v1/approvals/{id}/
     approve`` REST route calls :func:`~meho_backplane.operations.dispatcher.dispatch`
-    with ``_approved=True`` (the gate-bypass: the approval is the
-    authorization). The MCP/CLI operator-decision path commits the
-    decision without re-dispatching — the agent picks up execution
-    separately. Separating the decision commit from the re-dispatch
+    with ``_approved=True``: the approval is not asked for again, and the
+    run checks again what can change while the call waits
+    (:mod:`~meho_backplane.operations.approved_run_rights`). The MCP/CLI
+    operator-decision path commits the decision without re-dispatching —
+    the agent picks up execution separately. Separating the decision commit from the re-dispatch
     means the approval is durable even if the re-dispatch fails.
 
     Args:
@@ -2790,6 +2857,12 @@ async def approve_request(
         "reviewed_by": operator.sub,
         "self_approved": self_approved,
         "approval_rule": rule.value,
+        # Read when the risk level of the call goes up before it runs again
+        # (:mod:`~meho_backplane.operations.approved_run_rights`).
+        "approver_may_approve_high_risk": may_approve_high_risk(operator),
+        # Read when a step of the approved run changes MEHO's own login realm
+        # (:mod:`~meho_backplane.operations.run_step_rules`).
+        "approver_platform_admin": operator.platform_admin,
         **grant_audit_fields(request, operator),
         **_behind_audit_fields(operator.sub, request),
     }
@@ -2995,6 +3068,22 @@ async def withdraw_request(
     return request
 
 
+def holds_secret_named_value(params: Any) -> bool:
+    """True when *params* hold a value under a secret name, at any depth.
+
+    The name rule is the one of
+    :func:`~meho_backplane.broadcast.events.scrub_secret_named_values`. A
+    string (also an empty one), an object or a list under such a name
+    counts. A number counts only when the last word of the name names the
+    secret (``password``, not ``password_max_age_days``). ``true``,
+    ``false`` and ``null`` never count.
+    """
+    if not isinstance(params, Mapping):
+        return False
+    _, found = scrub_secret_named_values(params, hide_numbers=True, numbers_need_secret_word=True)
+    return bool(found)
+
+
 def params_with_secret_fields_hidden(
     params: dict[str, Any] | None, *, op_id: str
 ) -> dict[str, Any] | None:
@@ -3008,8 +3097,12 @@ def params_with_secret_fields_hidden(
     *op_id* declared with
     :func:`~meho_backplane.op_classes.declare_hidden_stored_param` is
     replaced too, when its check flags the params (the manifest of a
-    ``k8s.apply`` that holds a Secret). The other fields keep their value,
-    as in the audit row's raw copy.
+    ``k8s.apply`` that holds a Secret). Each value of the map param that
+    *op_id* named with
+    :func:`~meho_backplane.op_classes.declare_hidden_stored_map_values` is
+    replaced too; its key names stay (the ``extras_changes`` of
+    ``targets.update``). The other fields keep their value, as in the audit
+    row's raw copy.
     """
     if params is None:
         return None
@@ -3018,6 +3111,16 @@ def params_with_secret_fields_hidden(
     if name is not None:
         hidden = {**hidden, name: HIDDEN_PARAM_MARKER}
         found = True
+    map_name = hidden_stored_map_values(op_id)
+    values = hidden.get(map_name) if map_name is not None else None
+    if map_name is not None and isinstance(values, dict) and values:
+        hidden = {
+            **hidden,
+            map_name: {
+                key: None if value is None else HIDDEN_PARAM_MARKER for key, value in values.items()
+            },
+        }
+        found = found or any(value is not None for value in values.values())
     if not found:
         return None
     return cast(dict[str, Any], hidden)
@@ -3169,8 +3272,8 @@ async def find_remote_write_approval(
     the ``remote-write`` (caution) tier mints a capability **only** against a
     committed :class:`ApprovalRequest` for the *identical*
     ``(tenant, op, target, params)`` -- the human approval decision is the
-    mint's authorization, exactly as :func:`resume_dispatch_after_approval`
-    re-dispatches an approved op with the policy gate bypassed
+    mint's authorization, as :func:`resume_dispatch_after_approval` runs an
+    approved op without asking for the approval again
     (``dispatch(..., _approved=True)``). The ``params_hash`` predicate (any of
     :func:`params_hash_candidates` for *params*) is the swap defence
     (#1503 / #3197): a mint whose params differ from the approved ones matches
@@ -3300,11 +3403,12 @@ async def resume_dispatch_after_approval(
     (no original target) keep ``target_id IS NULL`` → ``None`` and
     dispatch normally.
 
-    The re-dispatch bypasses the policy gate (``_approved=True``): the
-    committed approval decision is the authorization. Without the bypass
-    the re-dispatch would re-queue (a human/service principal now routes
+    The re-dispatch does not ask for the approval again (``_approved=True``):
+    without that, it would wait again (a human/service principal routes
     ``requires_approval`` to ``needs-approval`` per G11.7-T1; an agent
-    re-hits ``needs-approval``), so the approved op would never execute.
+    gets ``needs-approval`` again), so the approved op would never execute.
+    The rights of who asked are still checked as for a new call made now
+    (:mod:`~meho_backplane.operations.approved_run_rights`).
 
     Exactly-one-resumer claim (#2293): every operator surface routes
     through here, and for a run-bound request the in-process agent waiter
@@ -3403,6 +3507,14 @@ async def resume_dispatch_after_approval(
             # attached request could autoflush them back into approval_request.
             resume_parent_override = cast(dict[str, Any], handoff["resume_parent"])
 
+    parent_refusal = await refuse_resume_if_parent_params_changed(
+        operator,
+        request,
+        resume_parent_override if resume_parent_override is not None else request.resume_parent,
+    )
+    if parent_refusal is not None:
+        return parent_refusal
+
     preview_refusal = await refuse_resume_if_preview_changed(
         operator, request, resolved_target, cast(dict[str, Any], effective_params)
     )
@@ -3417,6 +3529,80 @@ async def resume_dispatch_after_approval(
         resume_parent_override=resume_parent_override,
         reveal_secret=reveal_secret,
     )
+
+
+def _parent_params_hash(resume_parent: dict[str, Any] | None) -> str | None:
+    """The keyed hash of the parent's params of a step, or ``None`` for no step."""
+    parent_params = resume_parent.get("params") if resume_parent is not None else None
+    if not isinstance(parent_params, dict):
+        return None
+    return compute_params_hash(parent_params)
+
+
+def _parent_params_can_run(request: ApprovalRequest, resume_parent: dict[str, Any] | None) -> bool:
+    """True when the parent's params of a step are the ones stored with its request.
+
+    *resume_parent* is the parent the run is about to re-enter: the one on
+    the row, or the one read from the one-time store. Its params must match
+    ``resume_parent_params_hash``, which was made when the request was
+    stored. Only the keyed hash (:func:`compute_params_hash`) counts: the
+    column never held a plain hash. A request with no such hash, a missing
+    parent, or a parent with no params cannot run. A mismatch is logged
+    without values.
+    """
+    parent_params = resume_parent.get("params") if resume_parent is not None else None
+    stored_hash = request.resume_parent_params_hash
+    if (
+        isinstance(parent_params, dict)
+        and stored_hash
+        and hmac.compare_digest(
+            stored_hash.encode("utf-8"), compute_params_hash(parent_params).encode("utf-8")
+        )
+    ):
+        return True
+    _log().warning(
+        "approval_parent_params_do_not_match",
+        approval_request_id=str(request.id),
+        op_id=request.op_id,
+        parent_op_id=resume_parent.get("op_id") if resume_parent is not None else None,
+        has_parent=resume_parent is not None,
+        has_parent_params_hash=bool(stored_hash),
+    )
+    return False
+
+
+async def refuse_resume_if_parent_params_changed(
+    operator: Operator,
+    request: ApprovalRequest,
+    resume_parent: dict[str, Any] | None,
+) -> OperationResult | None:
+    """Refuse the run of a step whose parent's params are not the stored ones.
+
+    Shared by both resume paths: the operator surfaces
+    (:func:`resume_dispatch_after_approval`) and the in-process agent waiter
+    (:mod:`meho_backplane.agent.approval_wait`). Called after the
+    one-resumer claim, when the parent the run re-enters is known.
+    ``None`` for a request that is not a step (no *resume_parent* and no
+    stored ``resume_parent_params_hash``) and for a step whose parent's
+    params match
+    (:func:`_parent_params_can_run`). Else the step does not run: the answer
+    is the one for stored params that cannot run
+    (``approval_resume_params_unavailable``), one audit row records the
+    refusal, and the refusal is stored as the run result.
+    """
+    if resume_parent is None and not request.resume_parent_params_hash:
+        return None
+    if _parent_params_can_run(request, resume_parent):
+        return None
+    refusal = result_resume_params_unavailable(request.op_id, approval_request_id=request.id)
+    error_code = str((refusal.extras or {}).get("error_code"))
+    audit_id = await _audit_resume_refusal(
+        operator, request, extra_payload={"result_status": error_code}
+    )
+    if audit_id is not None:
+        refusal = refusal.model_copy(update={"audit_id": audit_id})
+    await persist_resume_result(request.id, refusal, parked_op_id=request.op_id)
+    return refusal
 
 
 def _stored_call(
@@ -3445,22 +3631,32 @@ def _stored_call(
 def _stored_params_can_run(request: ApprovalRequest) -> bool:
     """True when the params stored on *request* are still the ones the requester sent.
 
-    Stored params without a marker (``[REDACTED:param_name]``) can run.
-    With a marker, there are two cases (#6064):
+    The stored params run only when they match the request's ``params_hash``.
+    MEHO checks this every time, whatever the params hold. So:
 
-    * MEHO wrote it (:func:`claim_resume` or :func:`end_run_input`): the
-      real secret value is gone, so the params no longer match the
-      request's ``params_hash``. They cannot run the call.
-    * The requester sent it as a value, for example an object read from
-      MEHO and passed back unchanged. The hash covers it, so the params
-      still match ``params_hash``. They run as sent.
+    * Params MEHO changed after the request (a marker such as
+      ``[REDACTED:param_name]`` written by :func:`claim_resume` or
+      :func:`end_run_input`) do not match. They cannot run the call.
+    * Params the requester sent with such a text as a value match, because
+      the hash covers it. They run as sent.
+    * A row with no ``params_hash`` cannot run its stored params.
+
+    A mismatch is logged. The log says if the params hold a marker; the
+    marker never decides the answer.
     """
     stored = cast(dict[str, Any] | None, request.params)
     if stored is None:
         return False
-    if not holds_hidden_param_values(stored):
+    if request.params_hash and params_hash_matches(stored, request.params_hash):
         return True
-    return params_hash_matches(stored, request.params_hash)
+    _log().info(
+        "approval_stored_params_do_not_match",
+        approval_request_id=str(request.id),
+        op_id=request.op_id,
+        has_params_hash=bool(request.params_hash),
+        holds_marker=holds_hidden_param_values(stored),
+    )
+    return False
 
 
 async def refuse_resume_if_release_changed(
@@ -3823,11 +4019,25 @@ async def _refuse_resume_params_unavailable(
 
 
 def requester_of(request: ApprovalRequest) -> ResumeRequester:
-    """The requester saved on *request* (#4217), with its ``client`` block and record."""
+    """The requester saved on *request*, with its ``client`` block and record.
+
+    The record is the card's requester record, else the record a person's
+    or a service login's request keeps under
+    :data:`~meho_backplane.operations._preview.REQUESTER_RECORD_KEY`.
+    It is kept only when its ``sub`` is the row's, as
+    :func:`~meho_backplane.operations.secondary_target_policy.bind_approved_requester`
+    does; else the requester has no record.
+    """
+    from meho_backplane.operations._preview import REQUESTER_RECORD_KEY, stored_requester_record
+
     effect = request.proposed_effect or {}
     client = effect.get(CLIENT_PAYLOAD_KEY)
-    preflight = effect.get(_PERMISSION_PREFLIGHT_KEY)
-    subject = preflight.get(_REQUESTER_KEY) if isinstance(preflight, dict) else None
+    subject = stored_requester_record(effect)
+    kind = effect.get(CALLER_KIND_KEY)
+    if not isinstance(subject, dict):
+        subject = effect.get(REQUESTER_RECORD_KEY)
+    if not isinstance(subject, dict) or subject.get("sub") != request.principal_sub:
+        subject = None
     return ResumeRequester(
         request.principal_sub,
         request.principal_act,
@@ -3836,13 +4046,34 @@ def requester_of(request: ApprovalRequest) -> ResumeRequester:
         client if isinstance(client, dict) else None,
         subject if isinstance(subject, dict) else None,
         request.people_behind,
+        kind if isinstance(kind, str) else None,
     )
+
+
+def _with_caller_kind(
+    proposed_effect: dict[str, Any], operator: Operator, requester: ResumeRequester | None
+) -> dict[str, Any]:
+    """Store the requester's kind of caller on the card (``CUSTOM_POLICY``).
+
+    The approval card shows it. A re-park on behalf of an earlier requester
+    keeps that requester's kind: *operator* is then the reviewer. The kind
+    only records who asked; no check reads it.
+    """
+    if not caller_record_on():
+        return proposed_effect
+    if requester is not None:
+        kind = requester.caller_kind
+    else:
+        kind = caller_kind(operator, resolve_actor_sub())
+    if kind is None:
+        return proposed_effect
+    return {**proposed_effect, CALLER_KIND_KEY: kind}
 
 
 def _with_requester_record(
     proposed_effect: dict[str, Any], operator: Operator, requester: ResumeRequester | None
 ) -> dict[str, Any]:
-    """Put the agent requester's record on the card (#6314), when there is one.
+    """Put the requester's record on the card.
 
     An approvals surface runs the approved call as the person who approved
     it. It rebuilds the agent from this record to check the agent's grants
@@ -3850,16 +4081,47 @@ def _with_requester_record(
     (:func:`~meho_backplane.operations.approved_step_check.approved_step_refusal`).
     A re-park on behalf of an earlier requester keeps that requester's
     record. A record the operation's own preflight stored stays.
+
+    The record is kept under an internal key
+    (:data:`~meho_backplane.operations._preview.AGENT_REQUESTER_RECORD_KEY`).
+    The REST and MCP approval tools leave it out.
+    While ``AGENT_GRANT_REQUIRED`` is not ``off``, the card also shows it
+    under ``permission_preflight["requester"]``.
+
+    A person's or a service login's record, of its own request or of a run it
+    started, is kept only under
+    :data:`~meho_backplane.operations._preview.REQUESTER_RECORD_KEY`, which
+    only a re-run of the approved call reads (:func:`requester_of`). So a call
+    that waits during the re-run is checked as the caller who started the run.
     """
+    from meho_backplane.operations._preview import (
+        AGENT_REQUESTER_RECORD_KEY,
+        REQUESTER_RECORD_KEY,
+    )
     from meho_backplane.operations.approved_step_check import requester_record
+    from meho_backplane.operations.secondary_target_policy import requester_subject
+    from meho_backplane.settings import get_settings
 
     record = requester_record(operator) if requester is None else requester.subject
     if record is None:
+        if requester is None:
+            return {REQUESTER_RECORD_KEY: requester_subject(operator), **proposed_effect}
         return proposed_effect
-    preflight = proposed_effect.get(_PERMISSION_PREFLIGHT_KEY)
+    if requester is not None and not _is_agent_record(record):
+        return {REQUESTER_RECORD_KEY: record, **proposed_effect}
+    effect = {AGENT_REQUESTER_RECORD_KEY: record, **proposed_effect}
+    if get_settings().agent_grant_required == "off":
+        return effect
+    preflight = effect.get(_PERMISSION_PREFLIGHT_KEY)
     preflight = dict(preflight) if isinstance(preflight, dict) else {}
     preflight.setdefault(_REQUESTER_KEY, record)
-    return {**proposed_effect, _PERMISSION_PREFLIGHT_KEY: preflight}
+    return {**effect, _PERMISSION_PREFLIGHT_KEY: preflight}
+
+
+def _is_agent_record(record: dict[str, Any]) -> bool:
+    """True when *record* is of an agent: an agent login, or a hosted agent run."""
+    is_agent_login = record.get("principal_kind") == PrincipalKind.AGENT.value
+    return is_agent_login or record.get("act") is not None
 
 
 @contextmanager
@@ -3892,15 +4154,20 @@ def composite_resume_binding(
       ran is not sent again
       (:mod:`~meho_backplane.operations.composite_steps`).
     * ``resume_parent`` is ``None`` (a direct park) — yields ``None`` and sets
-      nothing; the caller keeps its generic re-dispatch.
+      no re-entry vars; the caller keeps its generic re-dispatch.
 
     When the park saved a ``state`` (#4217), the block also binds
     :data:`~meho_backplane.operations.composite.composite_resume_state_var`
     with it and the park's ``after_main_effect`` mark, so the re-entered
     composite can continue at the step that waited instead of running from
-    the start. It binds :data:`resume_requester_var` with *requester*, the
-    requester of the request being re-run, so a step that waits again is
-    saved for that requester on both resume paths (#4217).
+    the start.
+
+    For every park, direct or sub-op, the block binds
+    :data:`resume_requester_var` with *requester*, the requester of the
+    request being re-run. So a step of the step gate or a child call
+    (``dispatch_child``) that waits during the run is saved for the caller
+    who started the run, on both resume paths, not for the reviewer
+    who runs it.
 
     For every park, direct or sub-op, the block also binds
     :data:`~meho_backplane.operations._preview.approved_preview_var` with
@@ -3913,6 +4180,7 @@ def composite_resume_binding(
     from meho_backplane.operations._preview import approved_preview_var
 
     preview_token = approved_preview_var.set((subop_op_id, _approved_preview_body(proposed_effect)))
+    requester_token = resume_requester_var.set(requester)
     try:
         if resume_parent is None:
             yield None
@@ -3921,10 +4189,10 @@ def composite_resume_binding(
                 subop_op_id=subop_op_id,
                 subop_params_hash=subop_params_hash,
                 resume_parent=resume_parent,
-                requester=requester,
             ) as parent_call:
                 yield parent_call
     finally:
+        resume_requester_var.reset(requester_token)
         approved_preview_var.reset(preview_token)
 
 
@@ -3940,7 +4208,6 @@ def _composite_parent_binding(
     subop_op_id: str,
     subop_params_hash: str,
     resume_parent: dict[str, Any],
-    requester: ResumeRequester | None,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
     """Bind the composite re-entry vars of :func:`composite_resume_binding`."""
     from meho_backplane.operations.composite import (
@@ -3965,7 +4232,6 @@ def _composite_parent_binding(
         if isinstance(saved_state, dict)
         else None
     )
-    requester_token = resume_requester_var.set(requester)
     try:
         with composite_resume_steps(
             parent_op_id,
@@ -3974,7 +4240,6 @@ def _composite_parent_binding(
         ):
             yield parent_op_id, cast(dict[str, Any], resume_parent["params"])
     finally:
-        resume_requester_var.reset(requester_token)
         composite_resume_state_var.reset(state_token)
         composite_resume_scope_var.reset(scope_token)
         composite_resume_var.reset(resume_token)
@@ -4065,6 +4330,7 @@ async def _dispatch_resume_with_bound_context(
     the values the requester asked for; the dispatcher stamps the choice on
     the audit row of the run.
     """
+    from meho_backplane.operations.approved_run_rights import bind_approved_run
     from meho_backplane.operations.dispatcher import dispatch
     from meho_backplane.operations.secondary_target_policy import bind_approved_requester
 
@@ -4087,6 +4353,7 @@ async def _dispatch_resume_with_bound_context(
         with (
             structlog.contextvars.bound_contextvars(**_run_audit_context(request, rerun_attempt)),
             bind_approved_requester(request),
+            bind_approved_run(request),
             restored_connector_limit(request.allowed_connectors),
             # Each step of the run also checks the person who asked.
             checking_logins_for_steps(request.principal_sub, request.tenant_id),
@@ -4735,10 +5002,10 @@ def _check_approver_role_floor(operator: Operator, request: ApprovalRequest) -> 
 
     A parked ``targets.register`` or ``topology.*`` write needs the
     ``tenant_admin`` role from the person who runs it
-    (:mod:`meho_backplane.operations.role_floors`). Once approved, the call
-    runs with the approval as its authorization: the agent's own resume
-    and the hosted-run resume do not look at who approved. So the role is
-    checked here, at the decision, before any state change. An operation
+    (:mod:`meho_backplane.operations.role_floors`). Once approved, the
+    approver is read as recorded at the decision: the agent's own resume
+    and the hosted-run resume do not look at who approved again. So the
+    role is checked here, at the decision, before any state change. An operation
     without a floor is not affected.
     """
     denial = role_floor_denial(request.op_id, operator.tenant_role)

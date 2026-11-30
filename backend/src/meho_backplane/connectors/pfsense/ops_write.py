@@ -398,12 +398,23 @@ def _install_script_command(script_name: str, script_body: str) -> str:
     return f"cat > {path} <<'{_HEREDOC_DELIM}'\n{script_body}{_HEREDOC_DELIM}\n"
 
 
-async def _read_config_xml(self: PfSenseConnector, target: Any, operator: Operator | None) -> str:
-    """Read ``/cf/conf/config.xml`` and return its text; raise on read failure."""
+async def _read_config_xml(
+    self: PfSenseConnector,
+    target: Any,
+    operator: Operator | None,
+    *,
+    strict: bool = False,
+) -> str:
+    """Read ``/cf/conf/config.xml`` and return its text; raise on read failure.
+
+    With ``strict=True`` any non-zero exit status raises, whatever the
+    command printed. Without it, a non-zero exit raises only when the
+    output is empty.
+    """
     proc = await self._run_command(target, "cat /cf/conf/config.xml", operator=operator)
     stdout = (proc.stdout or "") if hasattr(proc, "stdout") else ""
     content = stdout if isinstance(stdout, str) else ""
-    if proc.exit_status != 0 and not content.strip():
+    if proc.exit_status != 0 and (strict or not content.strip()):
         raise RuntimeError(f"cat /cf/conf/config.xml exit {proc.exit_status}")
     return content
 
@@ -1031,6 +1042,12 @@ WRITE_OPS: tuple[PfSenseOp, ...] = (
         safety_level="caution",
         requires_approval=False,
         llm_instructions=_GATEWAY_ADD_LLM_INSTRUCTIONS,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id="pfsense.route.static.add",
@@ -1057,5 +1074,11 @@ WRITE_OPS: tuple[PfSenseOp, ...] = (
         safety_level="caution",
         requires_approval=False,
         llm_instructions=_ROUTE_ADD_LLM_INSTRUCTIONS,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

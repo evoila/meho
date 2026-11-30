@@ -66,7 +66,6 @@ from meho_backplane.policy.fixed_rules import (
     TARGET_RIGHTS_WAITS,
     fixed_rule_for,
 )
-from meho_backplane.policy.meho_itself import MEHO_OWN_CONNECTORS
 from meho_backplane.policy.stamp import forget_rule
 from meho_backplane.policy.switches import custom_policy_on
 from meho_backplane.sandbox_mode import sandbox_mode_active
@@ -752,7 +751,7 @@ def _fixed_rule_blocks_grants(operator: Operator, descriptor: EndpointDescriptor
     before it reads a grant. In sandbox mode the grant lookup decides the
     other rules, so a delete grant may still cover a delete
     (``docs/decisions/sandbox-mode.md``); a change of rights or of the
-    policy is held here in sandbox mode too. A removal inside MEHO is the
+    policy is held here in sandbox mode too. ``targets.remove`` is the
     one exception (:func:`_held_in_sandbox`).
     """
     rule = fixed_rule_for(descriptor, operator)
@@ -775,22 +774,26 @@ _HELD_IN_SANDBOX: Final[frozenset[str]] = frozenset(
 )
 
 
+#: The one operation that the rule ``target_rights_waits`` does not hold in
+#: sandbox mode, as (connector id, op id): there a delete grant may cover it,
+#: as for every other delete in sandbox mode. The literals avoid an import
+#: cycle with ``connectors/targets/ops.py``, which imports this module.
+_FREED_IN_SANDBOX: Final[tuple[str, str]] = ("targets-registry-1.x", "targets.remove")
+
+
 def _held_in_sandbox(rule: str, descriptor: EndpointDescriptor) -> bool:
     """True when the gate holds *rule* for *descriptor* also in sandbox mode.
 
-    An operation of MEHO's own connectors that changes rights and has a
-    delete sign (``targets.remove``) is not held: there a delete grant may
-    cover it, as for every other delete in sandbox mode. Only a delete
-    grant does; no other grant and no run approval covers a delete.
+    ``targets.remove`` is the one exception: there a delete grant may cover
+    it, as for every other delete in sandbox mode. Only a delete grant does;
+    no other grant and no run approval covers a delete. Every other
+    operation that a fixed rule of :data:`_HELD_IN_SANDBOX` holds stays held,
+    whatever it declares.
     """
-    from meho_backplane.operations.service_grants import delete_grant_reason
-
     if rule != TARGET_RIGHTS_WAITS:
         return rule in _HELD_IN_SANDBOX
-    if f"{descriptor.impl_id}-{descriptor.version}" not in MEHO_OWN_CONNECTORS:
-        return True
-    patterns = get_settings().service_grant_delete_shaped_patterns
-    return delete_grant_reason(descriptor.op_id, patterns, descriptor) is None
+    connector_id = f"{descriptor.impl_id}-{descriptor.version}"
+    return (connector_id, descriptor.op_id) != _FREED_IN_SANDBOX
 
 
 async def _grant_or_run_approval(

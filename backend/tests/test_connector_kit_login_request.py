@@ -89,7 +89,18 @@ class _KitPackageConnector(kit.HttpConnector):
         )
 
 
-_KitPackageConnector.__module__ = f"meho_backplane.connectors.{_FOLDER}.connector"
+@pytest.fixture(autouse=True, scope="module")
+def _class_in_the_made_up_folder() -> Iterator[None]:
+    """Place the test class in the made-up folder while this file's tests run.
+
+    The version-range test walks every connector class in
+    ``meho_backplane.connectors.``. The class gets its own module name back
+    when this file ends, so that test never sees it.
+    """
+    saved = _KitPackageConnector.__module__
+    _KitPackageConnector.__module__ = f"meho_backplane.connectors.{_FOLDER}.connector"
+    yield
+    _KitPackageConnector.__module__ = saved
 
 
 @pytest.fixture(autouse=True)

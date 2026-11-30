@@ -3,10 +3,12 @@
 
 """Test-only connector classes of one test file stay out of the version-range test.
 
-``test_connectors_http_change_rule_by_package.py`` places two test classes in
-a made-up connector folder. The version-range test walks every connector class
-in ``meho_backplane.connectors.``. When both files ran in one process, it saw
-the two test classes and failed. This test runs the two files in one new
+``test_connectors_http_change_rule_by_package.py`` and
+``test_connector_kit_login_request.py`` place test classes in a made-up
+connector folder. The version-range test walks every connector class in
+``meho_backplane.connectors.``. When such a file and the version-range file
+run in one process, the version-range test must not see the test classes.
+Each test here runs one such file and the version-range file in one new
 process, in the order that failed in CI, and checks that every test passes.
 """
 
@@ -18,10 +20,7 @@ import sys
 from pathlib import Path
 
 _BACKEND = Path(__file__).resolve().parents[1]
-_FILES = (
-    "tests/test_connectors_http_change_rule_by_package.py",
-    "tests/test_connector_version_ranges.py",
-)
+_VERSION_RANGES = "tests/test_connector_version_ranges.py"
 
 # The child run is a plain pytest run: no xdist worker name, no coverage, and
 # no CI progress or timing files that would overwrite the files of this run.
@@ -41,7 +40,7 @@ def _child_env() -> dict[str, str]:
     }
 
 
-def test_the_version_range_test_passes_after_the_package_rule_file() -> None:
+def _run_in_one_process(*files: str) -> None:
     run = subprocess.run(
         [
             sys.executable,
@@ -52,7 +51,7 @@ def test_the_version_range_test_passes_after_the_package_rule_file() -> None:
             "no:cacheprovider",
             "-o",
             "tmp_path_retention_policy=failed",
-            *_FILES,
+            *files,
         ],
         cwd=_BACKEND,
         env=_child_env(),
@@ -64,3 +63,11 @@ def test_the_version_range_test_passes_after_the_package_rule_file() -> None:
 
     assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-4000:]
     assert " passed" in run.stdout
+
+
+def test_the_version_range_test_passes_after_the_package_rule_file() -> None:
+    _run_in_one_process("tests/test_connectors_http_change_rule_by_package.py", _VERSION_RANGES)
+
+
+def test_the_version_range_test_passes_after_the_kit_login_file() -> None:
+    _run_in_one_process("tests/test_connector_kit_login_request.py", _VERSION_RANGES)

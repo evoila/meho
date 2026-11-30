@@ -727,7 +727,8 @@ implementations. `NewTokenStore` picks the backend at runtime:
 Every file the CLI writes for one person only goes through
 `internal/privatefile`: the token file, the config file, the
 migration marker, `settings export --out`, `targets export --out`,
-`dashboard export`, `policy export`, `sessions get` and
+`dashboard export`, `policy export`, `sessions get`, the receipt of
+`sessions push` (`meho-receipt.json`) and
 `connector ingest --save-converted`.
 
 - `privatefile.Write(path, data)` makes a new file with a random name

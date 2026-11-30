@@ -35,7 +35,11 @@ polls_left=$(( limit_minutes * 60 / interval_seconds ))
 # waits at most this much longer.
 busy_minutes=35
 busy_polls_left=$(( busy_minutes * 60 / interval_seconds ))
-expected=3
+# The unit shards that run on the second site: the matrix of
+# python-unit-shard-second-site. The count and the job names come from it.
+site_shards=(5 6)
+expected=${#site_shards[@]}
+shard_names="^Python unit shard ($(IFS='|'; printf '%s' "${site_shards[*]}"))/6$"
 # The runner label of the second site, and the only workflows that name it.
 site_label="meho-runners-ci-heavy-site2"
 site_workflows=(ci.yml second-site-smoke.yml)
@@ -74,16 +78,17 @@ created_filters() {
 
 api="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100"
 
-# Prints "<found> <waiting> <started>" for shards 4-6 (the job
-# python-unit-shard-second-site names them like the other shards). A job that
+# Prints "<found> <waiting> <started>" for the shards of the second site (the
+# job python-unit-shard-second-site names them like the other shards, so the
+# other shards are left out by their number). A job that
 # is in_progress or completed has started on a runner. A job that is queued,
 # waiting, requested or pending still waits for one. Any other status, or
 # none, counts as neither: an incomplete answer proves nothing.
 read_shards() {
   local jobs
   jobs="$(gh api "${api}" 2>/dev/null)" || return 1
-  jq -er '
-    [.jobs[] | select(.name | test("^Python unit shard [456]/6$"))]
+  jq -er --arg names "${shard_names}" '
+    [.jobs[] | select(.name | test($names))]
     | [length,
        (map(select(.status == "queued" or .status == "waiting"
                    or .status == "requested" or .status == "pending")) | length),

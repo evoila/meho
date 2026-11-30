@@ -1249,6 +1249,40 @@ def test_vault_move_outside_tenant_folder_shows_scope_message_and_makes_no_appro
     assert _approval_ops(_TENANT_A) == []
 
 
+@pytest.mark.parametrize(
+    ("from_ref", "to_ref"),
+    [(_OTHER_REF, "vault:app/db"), ("vault:app/db", _OTHER_REF)],
+    ids=["source-outside", "destination-outside"],
+)
+def test_vault_move_unreadable_reference_does_not_skip_the_folder_check_of_the_other(
+    _stub_embedding_service: AsyncMock, from_ref: str, to_ref: str
+) -> None:
+    """A reference the check cannot parse does not skip the check of the other one.
+
+    ``vault:app/db`` has no ``#field``, so the check cannot use it. The other
+    reference is outside the tenant folder: the answer is the scope message
+    and no approval row exists.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_secret_broker_descriptor()
+    _register_secret_broker(_stub_embedding_service)
+    with pytest.MonkeyPatch.context() as mp:
+        install_fake_client(mp, secret={"password": _SECRET_VALUE})
+        client, mock, csrf = _client_with_role_and_csrf(
+            tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+        )
+        with mock:
+            response = client.post(
+                "/ui/vault/move",
+                headers=_csrf_headers(csrf),
+                data={"from": from_ref, "to": to_ref, "reason": "promote replica"},
+            )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="tenant_scope"' in response.text
+    assert "data-approval-request-id" not in response.text
+    assert _approval_ops(_TENANT_A) == []
+
+
 def test_vault_put_get_with_query_fields_stores_nothing_and_makes_no_approval() -> None:
     """A GET to the form address with the fields in the query writes nothing.
 

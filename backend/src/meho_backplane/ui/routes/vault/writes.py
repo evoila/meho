@@ -135,6 +135,7 @@ from fastapi.responses import HTMLResponse
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.secret.endpoints import (
+    SecretEndpoint,
     UnknownSecretKindError,
     parse_secret_ref,
     resolve_secret_endpoint,
@@ -612,14 +613,15 @@ def _move_outside_tenant_scope(operator: Operator, from_ref: str, to_ref: str) -
     The source gets the read check of ``read_secret`` and the sink the
     ``check_write_allowed`` call of the move run, so a Vault reference outside
     the tenant folder gets the scope message at once and no approval request
-    is made. A reference that does not parse, or a kind that is not known,
-    goes on to the dispatch, which reports it. The move run keeps its checks.
+    is made. Each reference is checked on its own: a reference that does not
+    parse, or a kind that is not known, skips only its own check, and the
+    other reference is still checked. When no usable reference is outside the
+    folder, the move goes on to the dispatch, which waits for approval, and
+    the move run refuses a reference it cannot parse. The move run keeps its
+    checks.
     """
-    try:
-        source = resolve_secret_endpoint(parse_secret_ref(from_ref))
-        sink = resolve_secret_endpoint(parse_secret_ref(to_ref))
-    except (ValueError, UnknownSecretKindError):
-        return False
+    source = _resolve_move_ref(from_ref)
+    sink = _resolve_move_ref(to_ref)
     try:
         if isinstance(source, VaultKvSecretEndpoint):
             source.check_read_allowed(operator)
@@ -629,6 +631,14 @@ def _move_outside_tenant_scope(operator: Operator, from_ref: str, to_ref: str) -
     except VaultTenantScopeError:
         return True
     return False
+
+
+def _resolve_move_ref(ref: str) -> SecretEndpoint | None:
+    """The secret endpoint of one move reference, or ``None`` when the check cannot use it."""
+    try:
+        return resolve_secret_endpoint(parse_secret_ref(ref))
+    except (ValueError, UnknownSecretKindError):
+        return None
 
 
 def _scope_error_envelope(op_id: str) -> dict[str, Any]:

@@ -62,6 +62,10 @@ def _target() -> Any:
 
 class _Base(HttpConnector):
     product = "pkg-test"
+    #: The subclasses below claim a module under ``meho_backplane.connectors``,
+    #: so the version-range check in test_connector_version_ranges.py sees them
+    #: when both files run in one process. A made-up product has no range.
+    version_range_reason = "A made-up product for this test; there is no release to range over."
 
     async def auth_headers(self, target: Any, operator: Operator) -> dict[str, str]:
         return {"Authorization": "Bearer made-up"}

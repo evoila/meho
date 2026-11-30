@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 evoila Group
+
+package sessions
+
+import (
+	"encoding/json"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// keyRow is one row of testdata/private_key_spans.json. The server check
+// runs the same rows (backend/tests/test_session_secret_check_key_spans.py).
+type keyRow struct {
+	Name     string   `json:"name"`
+	Text     []string `json:"text"`
+	Want     []string `json:"want"`
+	HeldBack bool     `json:"held_back"`
+	Blocks   int      `json:"blocks"`
+}
+
+var keyToken = regexp.MustCompile(`\{(BEGIN|END)((?: [A-Z0-9]+)*)\}`)
+
+// expandKeyRow builds the file of a row. The key lines are built here, so
+// no file of the repo holds a whole key line.
+func expandKeyRow(lines []string) string {
+	text := strings.Join(lines, "\n") + "\n"
+	text = strings.ReplaceAll(text, "{HIDDEN}", keyMarker)
+	return keyToken.ReplaceAllString(text, "-----$1$2 PRIVATE KEY-----")
+}
+
+func TestCheckKeyBlocksSharedRows(t *testing.T) {
+	raw, err := os.ReadFile("testdata/private_key_spans.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Rows []keyRow `json:"rows"`
+	}
+	if err := json.Unmarshal(raw, &table); err != nil {
+		t.Fatal(err)
+	}
+	if len(table.Rows) == 0 {
+		t.Fatal("no rows")
+	}
+	for _, row := range table.Rows {
+		t.Run(row.Name, func(t *testing.T) {
+			got := checkFile([]byte(expandKeyRow(row.Text)))
+			if want := expandKeyRow(row.Want); string(got.Content) != want {
+				t.Fatalf("content\n got %q\nwant %q", got.Content, want)
+			}
+			if strings.Contains(string(got.Content), "keybody") {
+				t.Fatalf("a key line is in %q", got.Content)
+			}
+			heldBack := len(got.Unsure) == 1 && got.Unsure[0] == reasonOpenKeyBlock
+			if heldBack != row.HeldBack || (!row.HeldBack && len(got.Unsure) != 0) {
+				t.Fatalf("unsure = %v, want held back %v", got.Unsure, row.HeldBack)
+			}
+			if got.Redactions != row.Blocks {
+				t.Fatalf("redactions = %d, want %d", got.Redactions, row.Blocks)
+			}
+		})
+	}
+}

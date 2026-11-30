@@ -23,11 +23,12 @@ Two steps for each file part:
    Such a part is still stored, with step 1 applied, but its upload goes
    to the quarantine prefix of the bucket. Only an admin can open it.
 
-A private key block in plain text spans many lines. Its ``BEGIN`` line
-becomes one marker, and every line up to its ``END`` line is removed. A
-block can start in an earlier upload: :func:`ends_inside_private_key`
-reads the stored part of the file (an upload always sends the whole file)
-and says whether the new part starts inside a key.
+A private key block in plain text spans many lines. The whole block, from
+its ``BEGIN`` line to the ``END`` line that closes the last open key,
+becomes one marker (:func:`_key_spans` has the rule). A block can start in
+an earlier upload: :func:`open_private_keys` reads the stored part of the
+file (an upload always sends the whole file) and says which keys are open
+where the new part starts.
 
 The check is pure: no I/O and no logging. The result never holds a found
 value, only counts and pattern names.
@@ -37,6 +38,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -50,7 +52,7 @@ from meho_backplane.redaction.patterns import MASK_CHARS, get_pattern, secret_sp
 from meho_backplane.redaction.secret_fields import iter_quoted_secret_fields
 from meho_backplane.redaction.secret_shapes import listed_patterns
 
-__all__ = ["CheckedPart", "check_part", "ends_inside_private_key"]
+__all__ = ["CheckedPart", "check_part", "open_private_keys"]
 
 #: The patterns that are replaced: the one list of secret shapes, in its
 #: order, without the shapes named here.
@@ -58,7 +60,7 @@ KNOWN_SECRET_PATTERNS: Final[tuple[str, ...]] = listed_patterns(
     {
         "pem_private_key_tail": (
             "an upload sends the whole file, and this check follows the BEGIN and END"
-            " lines of a key over its parts itself (ends_inside_private_key)"
+            " lines of a key over its parts itself (open_private_keys)"
         )
     }
 )
@@ -189,11 +191,12 @@ class _JsonWalk:
         return node
 
 
-#: The ``BEGIN`` or ``END`` line of a private key block. Its label takes
-#: the same forms as the ``pem_private_key`` pattern, also more than one
-#: space between the words.
-_KEY_MARK: Final[re.Pattern[str]] = re.compile(r"-----(BEGIN|END) (?:[A-Z0-9]+ +)*PRIVATE KEY-----")
-_KEY_MARK_BYTES: Final[re.Pattern[bytes]] = re.compile(_KEY_MARK.pattern.encode())
+#: The ``BEGIN`` or ``END`` line of a private key block, with its label. The
+#: label takes the same forms as the ``pem_private_key`` pattern, also more
+#: than one space between the words.
+_KEY_MARK: Final[re.Pattern[str]] = re.compile(
+    r"-----(BEGIN|END) ((?:[A-Z0-9]+ +)*)PRIVATE KEY-----"
+)
 _KEY_MARKER: Final[str] = "[REDACTED:pem_private_key]"
 
 
@@ -208,31 +211,84 @@ def _json_value(body: str) -> object | None:
     return parsed
 
 
-def _opens_key(body: str) -> bool:
-    """Whether a plain-text *body* ends inside a private key block."""
-    marks = [match.group(1) for match in _KEY_MARK.finditer(body)]
-    return bool(marks) and marks[-1] == "BEGIN"
+@dataclass(frozen=True)
+class _KeySpans:
+    """The private key spans of one text, found by :func:`_key_spans`."""
+
+    spans: list[tuple[int, int]]
+    open_keys: dict[str, int]
+    """The open keys per label at the end of the text."""
+    from_start: bool
+    """Whether an ``END`` line with no open key of its label hid the text from its start."""
 
 
-def ends_inside_private_key(data: bytes, end: int) -> bool:
-    """Whether ``data[:end]`` ends inside a private key block in plain text.
+def _in_json_line(text: str, pos: int) -> bool:
+    start = text.rfind("\n", 0, pos) + 1
+    stop = text.find("\n", pos)
+    return _json_value(text[start : stop if stop != -1 else len(text)]) is not None
 
-    Follows the same rules as :func:`check_part`: outside a key, a
-    ``BEGIN`` line that is not a JSON line opens a key; inside a key, the
-    next ``END`` closes it. Only lines with a mark are decoded.
+
+def _key_spans(text: str, open_keys: Mapping[str, int]) -> _KeySpans:
+    """Find the private key blocks in plain text, in one pass over the marks.
+
+    The same rule as the ``pem_private_key`` and ``pem_private_key_tail``
+    rules of the log reads (:mod:`meho_backplane.redaction.patterns`):
+
+    * The pass counts the open keys per label. A block starts at a
+      ``BEGIN`` line while no key is open, and ends at the ``END`` line
+      that closes the last open key. So keys whose lines are mixed are one
+      block.
+    * An ``END`` line with no open key of its label shows that the text
+      before it is inside a key: the hidden span runs from the start of the
+      text.
+    * A key that stays open runs the block to the end of the text. The
+      last line break stays, so the next part starts on a new line.
+
+    *open_keys* are the keys open before the text: then the text starts
+    inside a block. While no key is open, the marks in a JSON line do not
+    count: each string of that line is checked on its own.
     """
-    inside = False
-    for match in _KEY_MARK_BYTES.finditer(data, 0, end):
-        if inside:
-            inside = match.group(1) != b"END"
+    labels = dict(open_keys)
+    count = sum(labels.values())
+    block_start = 0
+    spans: list[tuple[int, int]] = []
+    from_start = False
+    for mark in _KEY_MARK.finditer(text):
+        if not count and _in_json_line(text, mark.start()):
             continue
-        if match.group(1) != b"BEGIN":
-            continue
-        start = data.rfind(b"\n", 0, match.start()) + 1
-        stop = data.find(b"\n", match.start(), end)
-        line = data[start : stop if stop != -1 else end].decode("utf-8", errors="replace")
-        inside = _json_value(line) is None
-    return inside
+        kind, label = mark.group(1, 2)
+        if kind == "BEGIN":
+            if not count:
+                block_start = mark.start()
+            labels[label] = labels.get(label, 0) + 1
+            count += 1
+        elif labels.get(label):
+            labels[label] -= 1
+            if not labels[label]:
+                del labels[label]
+            count -= 1
+            if not count:
+                spans.append((block_start, mark.end()))
+        else:
+            from_start = True
+            spans = []
+            if count:
+                block_start = 0
+            else:
+                spans.append((0, mark.end()))
+    if count:
+        spans.append((block_start, len(text) - 1 if text.endswith("\n") else len(text)))
+    return _KeySpans(spans, labels, from_start)
+
+
+def open_private_keys(data: bytes, end: int) -> dict[str, int]:
+    """The private keys in plain text that are open at the end of ``data[:end]``.
+
+    Returns the number of open keys per label, by the rule of
+    :func:`check_part`. An upload always sends the whole file, so the part
+    stored before a new part shows whether the new part starts inside a key.
+    """
+    return _key_spans(data[:end].decode("utf-8", errors="replace"), {}).open_keys
 
 
 def _check_line(line: str, counts: dict[str, int]) -> tuple[str, bool]:
@@ -254,32 +310,20 @@ def _check_line(line: str, counts: dict[str, int]) -> tuple[str, bool]:
     return cleaned + ending, unclear
 
 
-class _KeyBlock:
-    """Remove the lines of a private key block in plain text, line by line."""
-
-    def __init__(self, counts: dict[str, int], *, inside: bool) -> None:
-        self.counts = counts
-        self.inside = inside
-        self.started_before = inside
-
-    def line(self, line: str) -> tuple[str, bool]:
-        """Return the checked *line* and whether it is unclear."""
-        if self.inside:
-            end = next((m for m in _KEY_MARK.finditer(line) if m.group(1) == "END"), None)
-            if end is None:
-                return "", False
-            self.inside = False
-            line = line[end.end() :]
-            if not line.strip():
-                return "", False
-        cleaned, unclear = _check_line(line, self.counts)
-        body = line.rstrip("\r\n")
-        if _json_value(body) is None and _opens_key(body):
-            self.inside = True
-        return cleaned, unclear
+def _check_lines(text: str, counts: dict[str, int]) -> tuple[str, bool]:
+    """Check each line of *text*; the first and the last line can be parts of a line."""
+    unclear = False
+    pieces: list[str] = []
+    for line in _LINE.findall(text):
+        cleaned, line_unclear = _check_line(line, counts)
+        pieces.append(cleaned)
+        unclear = unclear or line_unclear
+    return "".join(pieces), unclear
 
 
-def check_part(raw: bytes, *, inside_private_key: bool = False) -> CheckedPart:
+def check_part(
+    raw: bytes, *, open_keys: Mapping[str, int] | None = None, stored_before: bool = False
+) -> CheckedPart:
     """Check one file part line by line: replace known secrets, say when it is unclear.
 
     A line that is a JSON object or array (a JSON Lines transcript) is
@@ -288,31 +332,38 @@ def check_part(raw: bytes, *, inside_private_key: bool = False) -> CheckedPart:
     value. A line that changed is written back as compact JSON; a line with
     no finding keeps its bytes. Any other line is checked as plain text.
 
-    *inside_private_key* says that the part starts inside a private key
-    block of an earlier upload (:func:`ends_inside_private_key`). Then its
-    lines up to the ``END`` line become one marker. A block that starts or
-    ends outside this part sends the part to quarantine.
+    A private key block in plain text becomes one marker (:func:`_key_spans`).
+    *open_keys* are the keys of an earlier upload that are open where this
+    part starts (:func:`open_private_keys`): then the part starts inside a
+    block. *stored_before* says that an earlier upload stored the start of
+    the file. A block that starts or ends outside this part sends the part
+    to quarantine. So does an ``END`` line with no ``BEGIN`` line when the
+    start of the file is stored before: the key can start in that part.
     """
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         return CheckedPart(content=raw, unclear_reasons=("not_utf8_text",))
+    found = _key_spans(text, open_keys or {})
     counts: dict[str, int] = {}
     unclear = False
-    lines: list[str] = []
-    block = _KeyBlock(counts, inside=inside_private_key)
-    if inside_private_key:
-        lines.append(_KEY_MARKER + "\n")
-        counts["pem_private_key"] = 1
-    for line in _LINE.findall(text):
-        cleaned, line_unclear = block.line(line)
-        lines.append(cleaned)
-        unclear = unclear or line_unclear
+    pieces: list[str] = []
+    last = 0
+    for start, end in found.spans:
+        cleaned, piece_unclear = _check_lines(text[last:start], counts)
+        pieces += [cleaned, _KEY_MARKER]
+        unclear = unclear or piece_unclear
+        last = end
+    cleaned, piece_unclear = _check_lines(text[last:], counts)
+    pieces.append(cleaned)
+    unclear = unclear or piece_unclear
+    if found.spans:
+        counts["pem_private_key"] = counts.get("pem_private_key", 0) + len(found.spans)
     reasons: tuple[str, ...] = ()
     if unclear:
         reasons += ("possible_secret",)
-    if block.started_before or block.inside:
+    if open_keys or found.open_keys or (found.from_start and stored_before):
         reasons += ("split_private_key",)
     return CheckedPart(
-        content="".join(lines).encode("utf-8"), redactions=counts, unclear_reasons=reasons
+        content="".join(pieces).encode("utf-8"), redactions=counts, unclear_reasons=reasons
     )

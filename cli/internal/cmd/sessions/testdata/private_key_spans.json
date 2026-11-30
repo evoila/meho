@@ -1,0 +1,111 @@
+{
+  "about": [
+    "Private key blocks in an uploaded file: the same rows run in the Go check",
+    "(secretcheck_keys_test.go) and in the server check",
+    "(backend/tests/test_session_secret_check_key_spans.py), so both give the same answer.",
+    "Each row is a list of lines; the file is the lines joined with a line break, and a last line break.",
+    "In a line, {BEGIN RSA} is the BEGIN line of an RSA private key, {END} the END line of a plain",
+    "private key, and {HIDDEN} the marker that takes the place of a key block.",
+    "held_back: the laptop holds the session back, and the server puts the upload in quarantine.",
+    "blocks: how many markers the check writes."
+  ],
+  "rows": [
+    {
+      "name": "one key",
+      "text": ["before", "{BEGIN RSA}", "keybody-a1", "{END RSA}", "after"],
+      "want": ["before", "{HIDDEN}", "after"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "two keys with mixed lines",
+      "text": ["before", "{BEGIN RSA}", "keybody-a1", "{BEGIN EC}", "keybody-b1", "{END RSA}",
+               "keybody-b2", "{END EC}", "after"],
+      "want": ["before", "{HIDDEN}", "after"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "three keys with mixed lines",
+      "text": ["before", "{BEGIN RSA}", "keybody-a1", "{BEGIN EC}", "keybody-b1", "{BEGIN OPENSSH}",
+               "keybody-c1", "{END EC}", "keybody-c2", "{END RSA}", "keybody-c3", "{END OPENSSH}", "after"],
+      "want": ["before", "{HIDDEN}", "after"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "the same label twice",
+      "text": ["before", "{BEGIN}", "keybody-a1", "{BEGIN}", "keybody-b1", "{END}", "keybody-a2",
+               "{END}", "after"],
+      "want": ["before", "{HIDDEN}", "after"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "two keys one after the other",
+      "text": ["before", "{BEGIN RSA}", "keybody-a1", "{END RSA}", "middle", "{BEGIN EC}",
+               "keybody-b1", "{END EC}", "after"],
+      "want": ["before", "{HIDDEN}", "middle", "{HIDDEN}", "after"],
+      "held_back": false,
+      "blocks": 2
+    },
+    {
+      "name": "text around the BEGIN and the END line",
+      "text": ["cat key.pem {BEGIN RSA}", "keybody-a1", "{END RSA} done"],
+      "want": ["cat key.pem {HIDDEN} done"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "no END line",
+      "text": ["before", "{BEGIN EC}", "keybody-a1", "keybody-a2"],
+      "want": ["before", "{HIDDEN}"],
+      "held_back": true,
+      "blocks": 1
+    },
+    {
+      "name": "two keys with mixed lines, one with no END line",
+      "text": ["before", "{BEGIN RSA}", "keybody-a1", "{BEGIN EC}", "keybody-b1", "{END RSA}",
+               "keybody-b2"],
+      "want": ["before", "{HIDDEN}"],
+      "held_back": true,
+      "blocks": 1
+    },
+    {
+      "name": "an END line with no BEGIN line",
+      "text": ["keybody-a1", "keybody-a2", "{END RSA}", "after"],
+      "want": ["{HIDDEN}", "after"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "an END line with no BEGIN line after a whole key",
+      "text": ["{BEGIN EC}", "keybody-b1", "{END EC}", "keybody-a1", "{END RSA}", "after"],
+      "want": ["{HIDDEN}", "after"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "an END line with no BEGIN line inside another key",
+      "text": ["keybody-x1", "{BEGIN EC}", "keybody-b1", "{END RSA}", "keybody-b2", "{END EC}", "after"],
+      "want": ["{HIDDEN}", "after"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "two keys with mixed lines in one JSON string",
+      "text": ["{\"text\":\"{BEGIN RSA}\\nkeybody-a1\\n{BEGIN EC}\\nkeybody-b1\\n{END RSA}\\nkeybody-b2\\n{END EC}\\nafter\"}",
+               "next"],
+      "want": ["{\"text\":\"{HIDDEN}\\nafter\"}", "next"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "a key with no END line in one JSON string",
+      "text": ["{\"text\":\"{BEGIN RSA}\\nkeybody-a1\\n\"}", "next"],
+      "want": ["{\"text\":\"{HIDDEN}\"}", "next"],
+      "held_back": false,
+      "blocks": 1
+    }
+  ]
+}

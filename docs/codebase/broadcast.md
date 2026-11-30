@@ -60,10 +60,32 @@ was closed as not planned).
 
    **A stream ends when its login ends.** `/api/v1/feed` ends the
    stream at the token's `exp` plus the JWT leeway, and after
-   `FEED_STREAM_MAX_SECONDS` (default 3600) at the latest. This end
-   also stops an archive read that is still running (a slow Valkey or
-   database call), and a read error after the end sends no
-   `feed_error` frame.
+   `FEED_STREAM_MAX_SECONDS` (default 3600) at the latest. At this end
+   the stream stops waiting for an archive read that is still running:
+   a slow Valkey call is cancelled, and a read error after the end
+   sends no `feed_error` frame. A database read is not stopped in the
+   middle of a statement at this end: each archive read runs in its own
+   task with its own session (`broadcast/read_to_end.py`), ends there
+   and closes its session. A cancel in the middle of a statement is not
+   safe on SQLite: the connection keeps its lock, and the next write
+   fails with "database is locked". A read whose caller stopped waiting
+   (the stream ended, the client left, or the console history page,
+   the MCP tenant feed or the MCP watch tool was cancelled) runs on for
+   at most 30 seconds (`LEFT_READ_LIMIT_SECONDS`). After that it is
+   stopped in steps, each with a wait of at most 5 seconds
+   (`STOP_WAIT_SECONDS`): first the running statement is interrupted
+   in the SQLite driver, so the read ends with a database error and
+   cleans up normally; then the read task is cancelled (this is what
+   stops a PostgreSQL read); last, the connection is closed at once,
+   without waiting for the read. So the stop always ends within about
+   10 seconds. A stopped read's database connection is closed, not
+   given back to the pool. MEHO logs `broadcast_archive_read_left` when
+   a read is left, and `broadcast_archive_read_left_ended` or
+   `broadcast_archive_read_stopped` (with `read_ended`: did the read
+   end, or was only its connection closed) when it ends or is stopped. The
+   lines carry no announcement content. The stream never holds a
+   database session while it waits: each archive read opens a short
+   session and closes it before the wait.
    `/ui/broadcast/stream` checks its session again (the same check as
    `require_ui_operator`) at most every
    `UI_SESSION_READ_REVALIDATION_SECONDS`, before a frame, a heartbeat
@@ -178,6 +200,16 @@ CSP does not allow.
   - `credential_write` (`vault.kv.put`, `vault.auth.userpass.write` /
     `.update_password`, `k8s.secret.create`, G11.7-T1 #1401) —
     **request params** carry the secret; aggregate-only.
+  - `credential_use` — the request carries a secret, or MEHO sends a
+    stored secret to the target, but the operation writes and makes no
+    credential (for example a read inside a VM guest that logs in with
+    the stored guest password). Only a connector declares it.
+    Aggregate-only, and a request override never makes it full, like
+    `credential_write`. A `credential_use` operation does not count as a
+    write for the announce gate, the announce reminder and the target
+    activity warning. An operation that changes the target keeps a class
+    that counts as a write (`write`, `credential_write` or
+    `credential_mint`) and is not declared `credential_use`.
   - `approval` (`approval.*` lifecycle op ids) — full detail. Every
     `approval.*` op id gets this class.
   - `checks` (`checks.transition`) — full detail. Checks publish
@@ -201,8 +233,16 @@ CSP does not allow.
   class first, then the pattern rules. The server imports every connector
   package at start, so the declarations are in place before the first
   call. A connector may declare `credential_read`, `credential_mint`,
-  `credential_write` and `write`; declaring a second, different class
-  for the same op id fails at import. `broadcast/events.py` keeps lists
+  `credential_write`, `credential_use` and `write`; declaring a second, different class
+  for the same op id fails at import. `op_classes.py` also names the class
+  sets that other modules use, so a new class is added in one place:
+  `CREDENTIAL_OP_CLASSES` (reads, writes, makes or uses a credential:
+  the body stays out of the broadcast, the flight recorder and the
+  approval preview, and no grant covers the call),
+  `CREDENTIAL_CHANGE_OP_CLASSES` (writes or makes a credential) and
+  `SECRET_REQUEST_OP_CLASSES` (the request carries a secret: a waiting
+  call keeps its params only in the one-time store, and its preview and
+  its error texts hide the values). `broadcast/events.py` keeps lists
   only for the core connectors (`vault`, `keycloak`, `secret`,
   `targets`, `topology` and the checks plane);
   `tests/test_op_classes.py` fails when another connector's op id lands
@@ -249,7 +289,7 @@ CSP does not allow.
   - Typed or multi-step operation with risk level `safe`: `read`, when
     `classify_op` has nothing better than `other`. The few `safe`
     operations that make the target do work
-    (`vmware.composite.datastore.refresh`, `rke2.etcd-snapshot.save`,
+    (`vmware.composite.datastore.refresh`,
     `vcfa.tenant.cloud_account.enumerate_images`,
     `hcx.service_mesh.diagnose`) are declared `write` in their
     connector's `op_classes.py`.
@@ -277,7 +317,7 @@ CSP does not allow.
   `credential_read` and `audit_query` are *upgradeable*: a per-call or
   per-tenant override may surface full detail to an operator who already
   has the right to see the path/filter (G6.3 #379). `credential_mint`
-  and `credential_write` are *non-upgradeable* — they carry secret
+  and `credential_write` are *non-upgradeable*, and so is `credential_use` — they carry secret
   material, so no override path (`compute_effective_broadcast_detail` in
   `broadcast/overrides.py`) may upgrade them to full; a `full` tenant
   rule on these classes is clamped back to aggregate.

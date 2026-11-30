@@ -56,17 +56,21 @@ doc/kb lookup and broadcast classifier without an extra round-trip.
 """
 
 import asyncio
+import ssl
 import time
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import structlog
-from kubernetes_asyncio import client, config
+from kubernetes_asyncio import client
 from kubernetes_asyncio.stream.ws_client import WsApiClient
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.connectors._shared.cache_key import target_cache_key
+from meho_backplane.connectors._shared.cache_key import (
+    target_entry_keys,
+    target_secret_cache_key,
+)
 from meho_backplane.connectors._shared.dial_guard import screen_dial_addresses
 from meho_backplane.connectors._shared.pinned_transport import build_pinned_async_transport
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
@@ -92,6 +96,10 @@ from meho_backplane.connectors.kubernetes.kubeconfig import (
     WcpSsoCredential,
     load_kubernetes_credential,
 )
+from meho_backplane.connectors.kubernetes.kubeconfig_schema import (
+    load_passive_kubeconfig,
+    new_passive_api_client,
+)
 from meho_backplane.connectors.kubernetes.ops import KUBERNETES_OPS
 from meho_backplane.connectors.kubernetes.ops_core import (
     K8S_CLUSTER_KINDS,
@@ -99,13 +107,14 @@ from meho_backplane.connectors.kubernetes.ops_core import (
     namespace_row,
     node_row,
 )
-from meho_backplane.connectors.kubernetes.wcp import build_wcp_api_configuration
+from meho_backplane.connectors.kubernetes.wcp import _wcp_tls, build_wcp_api_configuration
 from meho_backplane.connectors.schemas import (
     FingerprintResult,
     OperationResult,
     ProbeResult,
     TopologyHints,
 )
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay
 from meho_backplane.targets.ssrf_guard import TargetDestinationBlockedError
 
 __all__ = ["KubernetesConnector", "product_from_git_version"]
@@ -459,6 +468,30 @@ def _kubeconfig_dialing_target(
     return {**config_dict, "clusters": rewritten_clusters}
 
 
+def _probe_tls(target: KubernetesTargetLike) -> tuple[ssl.SSLContext | bool, dict[str, Any]]:
+    """The TLS check of :meth:`KubernetesConnector.probe`: ``(verify, request extensions)``.
+
+    A target with a pinned CA (``tls_ca_pin``) gets the Supervisor login's
+    rule (:func:`~meho_backplane.connectors.kubernetes.wcp._wcp_tls`): a TLS
+    context that trusts the pinned CA, and the certificate name
+    ``tls_server_name`` (else the host, an IPv6 address without its
+    brackets) as SNI. A target without one gets ``False``, with no extensions.
+    """
+    ca_pem = getattr(target, "tls_ca_pin", None)
+    if not ca_pem:
+        return False, {}  # NOSONAR S4830 — no known CA before the kubeconfig; see probe()
+    host = target.host
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    tls = _wcp_tls(
+        host=host,
+        verify_tls=bool(getattr(target, "verify_tls", True)),
+        ca_pem=ca_pem,
+        tls_server_name=getattr(target, "tls_server_name", None),
+    )
+    return tls.verify, {"sni_hostname": tls.server_hostname}
+
+
 class KubernetesConnector(Connector):
     """Kubernetes connector -- reads kubeconfig per target, caches the client."""
 
@@ -480,6 +513,21 @@ class KubernetesConnector(Connector):
     # Kubernetes lines that are supported upstream (1.35 to 1.37) plus the
     # 1.32 line that CI tests today. Older targets get a clear fit warning.
     supported_version_range = ">=1.32,<1.38"
+    credential_ways = (
+        CredentialWay(
+            key="kubeconfig",
+            label="Kubeconfig",
+            fields=(
+                CredentialField(
+                    name="kubeconfig",
+                    label="Kubeconfig",
+                    help="The kubeconfig file of a service account, as text.",
+                    multiline=True,
+                ),
+            ),
+        ),
+    )
+    test_operation = "k8s.namespace.list"
 
     def __init__(
         self,
@@ -509,15 +557,15 @@ class KubernetesConnector(Connector):
             self._credential_loader = _adapt_kubeconfig_loader(kubeconfig_loader)
         else:
             self._credential_loader = load_kubernetes_credential
-        self._api_clients: dict[tuple[str, str], client.ApiClient] = {}
+        self._api_clients: dict[tuple[str, str, str], client.ApiClient] = {}
         # Parallel cache of websocket-transport clients, keyed the same
         # way as ``_api_clients`` (the tenant-unique ``(tenant_id, id)``
-        # tuple from :func:`target_cache_key`). Only ``k8s.exec``
+        # tuple plus the secret reference, from :meth:`_cache_key`). Only ``k8s.exec``
         # populates it -- pod exec is an HTTP Upgrade to the
         # ``v4.channel.k8s.io`` sub-protocol, which the ordinary
         # ``ApiClient`` cannot speak. Built lazily from the same
         # operator-identity kubeconfig and closed in :meth:`aclose`.
-        self._ws_api_clients: dict[tuple[str, str], WsApiClient] = {}
+        self._ws_api_clients: dict[tuple[str, str, str], WsApiClient] = {}
         # The callers whose own Vault read of a target's secret passed.
         self._readers = SecretReaders()
         self._lock = asyncio.Lock()
@@ -582,14 +630,18 @@ class KubernetesConnector(Connector):
     async def probe(self, target: KubernetesTargetLike) -> ProbeResult:
         """Kubeconfig-free reachability check against ``/readyz`` (or ``/healthz``).
 
-        TLS verification is intentionally disabled (NOSONAR S4830): the
-        probe is a reachability signal, not an auth check, and runs
-        before any kubeconfig is loaded, so the CA bundle is not yet
-        known. A 401 response is treated as success — it means the API
-        server is up and speaking TLS; auth surfaces at :meth:`execute`
-        time. Real certificate validation happens via the kubeconfig's
-        ``certificate-authority-data`` once the operator's identity is
-        in play.
+        TLS: when the target pins a CA (``tls_ca_pin``), the probe checks
+        the server's certificate against it, by the same rule as the
+        Supervisor login (:func:`~meho_backplane.connectors.kubernetes.wcp._wcp_tls`):
+        the pinned CA, with the host name check against ``tls_server_name``
+        (else the dial host). A target without a pinned CA keeps the
+        unchecked probe (NOSONAR S4830): the probe runs before any
+        kubeconfig is loaded, so the cluster's own CA (often a private
+        one) is not known yet. The probe sends no token and no client
+        certificate. A 401 response is treated as success —
+        it means the API server is up and speaking TLS; auth surfaces at
+        :meth:`execute` time, where the kubeconfig's
+        ``certificate-authority-data`` checks the certificate.
 
         Endpoint fallback: ``GET /readyz`` first; on HTTP 404 retry
         ``GET /healthz`` (legacy clusters that predate ``/readyz`` or
@@ -601,19 +653,17 @@ class KubernetesConnector(Connector):
         start = time.monotonic()
         probed_at = datetime.now(UTC)
         endpoint = "/readyz"
+        verify, extensions = _probe_tls(target)
         # The pinned transport checks the address and dials only the checked IP.
-        transport = build_pinned_async_transport(
-            screen_dial_addresses,
-            verify=False,  # NOSONAR S4830 — kubeconfig-free reachability probe; see docstring
-        )
+        transport = build_pinned_async_transport(screen_dial_addresses, verify=verify)
         try:
             async with httpx.AsyncClient(
                 transport=transport, timeout=_PROBE_TIMEOUT_SECONDS
             ) as http:
-                resp = await http.get(f"{base_url}{endpoint}")
+                resp = await http.get(f"{base_url}{endpoint}", extensions=extensions)
                 if resp.status_code == 404:
                     endpoint = "/healthz"
-                    resp = await http.get(f"{base_url}{endpoint}")
+                    resp = await http.get(f"{base_url}{endpoint}", extensions=extensions)
         except (httpx.HTTPError, OSError, TargetDestinationBlockedError) as exc:
             return ProbeResult(
                 ok=False,
@@ -1995,6 +2045,14 @@ class KubernetesConnector(Connector):
                 tags=list(op.tags),
                 safety_level=op.safety_level,
                 requires_approval=op.requires_approval,
+                effect=op.effect,
+                deletes=op.deletes,
+                cannot_be_undone=op.cannot_be_undone,
+                runs_caller_code=op.runs_caller_code,
+                turns_off_safeguard=op.turns_off_safeguard,
+                interrupts_service=op.interrupts_service,
+                hard_to_undo=op.hard_to_undo,
+                changes_rights=op.changes_rights,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(
@@ -2073,6 +2131,7 @@ class KubernetesConnector(Connector):
         from meho_backplane.db.models import EndpointDescriptor
         from meho_backplane.operations._errors import (
             result_connector_error,
+            result_if_left_out,
             result_invalid_params,
             result_unknown_op,
         )
@@ -2080,6 +2139,7 @@ class KubernetesConnector(Connector):
             import_handler,
             is_unbound_method,
         )
+        from meho_backplane.operations._left_out import left_out_row_clause
         from meho_backplane.operations._lookup import count_known_ops
         from meho_backplane.operations._validate import validate_params
 
@@ -2103,11 +2163,21 @@ class KubernetesConnector(Connector):
                     EndpointDescriptor.impl_id == self.impl_id,
                     EndpointDescriptor.op_id == op_id,
                     EndpointDescriptor.is_enabled.is_(True),
+                    left_out_row_clause(),
                 )
             )
             descriptor = result.scalar_one_or_none()
 
         if descriptor is None:
+            left_out = result_if_left_out(
+                product=self.product,
+                version=self.version,
+                impl_id=self.impl_id,
+                op_id=op_id,
+                duration_ms=_elapsed(),
+            )
+            if left_out is not None:
+                return left_out
             known_op_count = await count_known_ops(
                 tenant_id=None,  # operator-less chassis path: global rows only
                 product=self.product,
@@ -2172,11 +2242,11 @@ class KubernetesConnector(Connector):
             self._readers.clear()
 
     @staticmethod
-    def _cache_key(target: KubernetesTargetLike) -> tuple[str, str]:
-        """Tenant-unique ``(tenant_id, id)`` cache key for *target*.
+    def _cache_key(target: KubernetesTargetLike) -> tuple[str, str, str]:
+        """Tenant-unique ``(tenant_id, id, secret_ref)`` cache key for *target*.
 
         Delegates to the shared
-        :func:`~meho_backplane.connectors._shared.cache_key.target_cache_key`
+        :func:`~meho_backplane.connectors._shared.cache_key.target_secret_cache_key`
         so both client caches derive the identical key and no
         two-cache-keying-skew can creep in. ``id`` is the targets-table
         primary key and ``(tenant_id, name)`` is its only uniqueness
@@ -2189,13 +2259,14 @@ class KubernetesConnector(Connector):
         onto one entry, so the second tenant was served the first
         tenant's authenticated client without ever passing its own
         credential-store authorization. ``(tenant_id, id)`` is the row's
-        stable identity and subsumes the credential reference (the
-        ``secret_ref`` column is a property of that row); an operator
-        repointing the secret, rotating the credential, or the target
-        being revoked is handled by :meth:`invalidate_credentials`, not by
-        folding a mutable column into the key.
+        stable identity. The secret reference is part of the key too, so a
+        call uses only a client built from the secret its own target holds:
+        a call that started before the reference changed never takes a
+        client built from the new secret. Rotating the credential or
+        revoking the target is handled by :meth:`invalidate_credentials`,
+        which drops the clients of every secret reference of the target.
         """
-        return target_cache_key(target)
+        return target_secret_cache_key(target)
 
     async def _get_api_client(
         self,
@@ -2257,7 +2328,7 @@ class KubernetesConnector(Connector):
                     configuration=await self._wcp_configuration(target, credential)
                 )
             else:
-                api_client = await config.new_client_from_config_dict(
+                api_client = await new_passive_api_client(
                     _kubeconfig_dialing_target(credential.config, target)
                 )
             try:
@@ -2340,7 +2411,6 @@ class KubernetesConnector(Connector):
         # Local import: pulled only on the exec path so the read-only
         # ops don't drag the stream sub-package into every import.
         from kubernetes_asyncio.client.configuration import Configuration
-        from kubernetes_asyncio.config import load_kube_config_from_dict
 
         key = self._cache_key(target)
         async with self._lock:
@@ -2357,9 +2427,8 @@ class KubernetesConnector(Connector):
                 ws_config = await self._wcp_configuration(target, credential)
             else:
                 ws_config = type.__call__(Configuration)
-                await load_kube_config_from_dict(
-                    config_dict=_kubeconfig_dialing_target(credential.config, target),
-                    client_configuration=ws_config,
+                await load_passive_kubeconfig(
+                    _kubeconfig_dialing_target(credential.config, target), ws_config
                 )
             ws_client = WsApiClient(configuration=ws_config)
             try:
@@ -2386,8 +2455,8 @@ class KubernetesConnector(Connector):
         (evoila/meho#266) requirement that credential rotation, target
         mutation and revocation invalidate both cache types: dropping the
         cached :class:`ApiClient` (REST) *and* :class:`WsApiClient`
-        (exec/websocket) for the target's tenant-unique
-        :meth:`_cache_key` forces the next :meth:`_get_api_client` /
+        (exec/websocket) of the target, for every secret reference of its
+        :meth:`_cache_key`, forces the next :meth:`_get_api_client` /
         :meth:`_get_ws_api_client` to re-read the (possibly rotated or
         re-pointed) credential and rebuild.
 
@@ -2399,16 +2468,20 @@ class KubernetesConnector(Connector):
         refresh hook (out of scope for this eviction); only a genuine
         rotation / mutation / revocation drops the whole client.
         """
-        key = self._cache_key(target)
         async with self._lock:
-            api_client = self._api_clients.pop(key, None)
-            if api_client is not None:
+            api_clients = [
+                self._api_clients.pop(key) for key in target_entry_keys(self._api_clients, target)
+            ]
+            for api_client in api_clients:
                 await api_client.close()
-            ws_client = self._ws_api_clients.pop(key, None)
-            if ws_client is not None:
+            ws_clients = [
+                self._ws_api_clients.pop(key)
+                for key in target_entry_keys(self._ws_api_clients, target)
+            ]
+            for ws_client in ws_clients:
                 await ws_client.close()
             self._readers.forget(target)
-            if api_client is not None or ws_client is not None:
+            if api_clients or ws_clients:
                 _log.info(
                     "kubernetes_client_cache_invalidated",
                     target=target.name,

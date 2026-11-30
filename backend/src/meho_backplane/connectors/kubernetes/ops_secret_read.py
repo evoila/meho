@@ -367,6 +367,13 @@ SECRET_READ_OPS: tuple[KubernetesOp, ...] = (
         tags=("read", "secret", "credential", "kubeconfig", "caution"),
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+        hard_to_undo="overwrites",
         llm_instructions=_LLM_INSTRUCTIONS,
     ),
 )

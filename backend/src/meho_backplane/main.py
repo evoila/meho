@@ -102,6 +102,9 @@ from meho_backplane.api.v1.connectors_ingest import (
 from meho_backplane.api.v1.connectors_ingest import (
     set_llm_client_factory,
 )
+from meho_backplane.api.v1.connectors_target_form import (
+    router as api_v1_connectors_target_form_router,
+)
 from meho_backplane.api.v1.conventions import router as api_v1_conventions_router
 from meho_backplane.api.v1.doc_collections import router as api_v1_doc_collections_router
 from meho_backplane.api.v1.event_source import router as api_v1_event_source_router
@@ -124,6 +127,7 @@ from meho_backplane.api.v1.policy_classification import (
 from meho_backplane.api.v1.policy_classification import (
     router as api_v1_policy_classification_router,
 )
+from meho_backplane.api.v1.principal_blocks import router as api_v1_principal_blocks_router
 from meho_backplane.api.v1.read_docs import router as api_v1_read_docs_router
 from meho_backplane.api.v1.retrieve import router as api_v1_retrieve_router
 from meho_backplane.api.v1.retrieve_operation_picks import (
@@ -133,6 +137,7 @@ from meho_backplane.api.v1.retrieve_usage import router as api_v1_retrieve_usage
 from meho_backplane.api.v1.run_approvals import router as api_v1_run_approvals_router
 from meho_backplane.api.v1.runbook_runs import router as api_v1_runbook_runs_router
 from meho_backplane.api.v1.runbook_templates import router as api_v1_runbook_templates_router
+from meho_backplane.api.v1.runner_enrollment import router as api_v1_runner_enrollment_router
 from meho_backplane.api.v1.runner_principals import (
     router as api_v1_runner_principals_router,
 )
@@ -153,6 +158,9 @@ from meho_backplane.api.v1.targets import router as api_v1_targets_router
 from meho_backplane.api.v1.targets_keycloak_realm import (
     router as api_v1_targets_keycloak_realm_router,
 )
+from meho_backplane.api.v1.targets_outside_tenant_folder import (
+    router as api_v1_targets_outside_tenant_folder_router,
+)
 from meho_backplane.api.v1.tenants import router as api_v1_tenants_router
 from meho_backplane.api.v1.topology import router as api_v1_topology_router
 from meho_backplane.api.well_known import router as well_known_router
@@ -165,6 +173,7 @@ from meho_backplane.auth.jwt import (
     AUDIENCE_NOT_CONFIGURED_REMEDIATION,
     keycloak_readiness_probe,
 )
+from meho_backplane.auth.role_refusal import RoleRefusedError, role_refused_handler
 from meho_backplane.auth.vault import vault_readiness_probe
 from meho_backplane.broadcast import (
     broadcast_readiness_probe,
@@ -227,6 +236,9 @@ from meho_backplane.operations.approval_presence import (
     stop_presence_challenge_cleanup,
 )
 from meho_backplane.operations.approval_restart_recovery import recover_interrupted_approvals
+from meho_backplane.operations.approval_stored_values import (
+    hide_values_of_requests_that_cannot_run,
+)
 from meho_backplane.operations.ingest import (
     build_anthropic_ingest_llm_client,
     load_catalog,
@@ -259,6 +271,10 @@ from meho_backplane.request_usage.retention import (
     stop_request_usage_retention_sweeper,
 )
 from meho_backplane.retrieval.embedding import get_embedding_service
+from meho_backplane.retrieval.embedding_state import (
+    check_embedding_model_at_start,
+    embedding_model_probe,
+)
 from meho_backplane.sandbox_mode import assert_sandbox_mode_consistent
 from meho_backplane.scheduler import start_scheduler, stop_scheduler
 from meho_backplane.session_store.config import load_config as load_session_store_config
@@ -427,6 +443,18 @@ async def _expire_approvals_from_older_release() -> None:
         await expire_approvals_from_older_release()
     except Exception:
         structlog.get_logger().exception("approval_release_expiry_failed")
+
+
+async def _hide_values_of_requests_that_cannot_run() -> None:
+    """Drop the stored values of approval requests that cannot run.
+
+    Fail-open: a failure here is logged and the start goes on. The next
+    start runs the clean-up again.
+    """
+    try:
+        await hide_values_of_requests_that_cannot_run()
+    except Exception:
+        structlog.get_logger().exception("approval_stored_values_clean_up_failed")
 
 
 async def _recover_interrupted_approvals() -> None:
@@ -615,9 +643,19 @@ async def _run_lifespan_startup() -> None:
     ensure_static_dist_dir()
     # Embedding model preload (G0.4-T2 #259); loud-but-non-fatal.
     await _preload_embedding_model()
+    # Warn when the stored vectors come from another model than the set one.
+    # The readiness check is added only then, and only with the switch
+    # EMBEDDING_MODEL_HEALTH_CHECK on, so by default the health answer (and
+    # so meho_status) stays as it was.
+    model_differs = await check_embedding_model_at_start()
+    if model_differs and get_settings().embedding_model_health_check:
+        register_probe("embedding_model", embedding_model_probe)
     # #5030: an approval covers one exact release. End every waiting
     # approval made under another release before MEHO serves a request.
     await _expire_approvals_from_older_release()
+    # A request that ended without a run, or an approved request of another
+    # release, keeps no secret value and no encrypted handoff row.
+    await _hide_values_of_requests_that_cannot_run()
     # #5025: an approved run that a restart cut short has no result. MEHO
     # does not know if the change happened, so mark it uncertain.
     await _recover_interrupted_approvals()
@@ -1101,6 +1139,8 @@ app.add_middleware(RequestBodyLimitMiddleware)
 # ``fastapi.HTTPException`` raises from route dependencies too (the
 # FastAPI handling-errors override pattern).
 app.add_exception_handler(StarletteHTTPException, ui_session_expired_exception_handler)
+# A Reader who asks for a change gets the code and a plain sentence.
+app.add_exception_handler(RoleRefusedError, role_refused_handler)
 # A 422 for a bad request body that encodes even when the refused input
 # holds a lone surrogate (FastAPI's stock handler answers that with a 500).
 app.add_exception_handler(RequestValidationError, request_validation_exception_handler)
@@ -1172,6 +1212,10 @@ app.include_router(api_v1_doc_collections_router)
 # refuses (no managed realm, or a realm that is not a plain name). Two path
 # segments, so it never meets GET /{name}.
 app.include_router(api_v1_targets_keycloak_realm_router)
+# GET /api/v1/targets/checks/outside-tenant-folder: the targets whose secret
+# path is outside the tenant's folder. Two path segments, so it never meets
+# GET /{name}.
+app.include_router(api_v1_targets_outside_tenant_folder_router)
 app.include_router(api_v1_targets_router)
 # #3272 -- operator mutation surface for the per-tenant flight-recorder
 # capture policy (PATCH /api/v1/tenants/flight-recorder-policy;
@@ -1236,6 +1280,9 @@ app.include_router(api_v1_operations_router)
 # claim; mutating routes are tenant_admin-gated, read routes are
 # operator-gated. The same service layer (IngestionPipelineService +
 # ReviewService) backs T5 (CLI verbs) and T7 (admin MCP tools).
+# The target form route goes first: ``/target-form`` must not be read as a
+# connector id by the ``/{connector_id}`` routes of the ingest router.
+app.include_router(api_v1_connectors_target_form_router)
 app.include_router(api_v1_connectors_ingest_router)
 # #4711 -- the override report: operator overrides of risk levels and
 # approval flags, and the "operations running with reduced approval" list.
@@ -1394,7 +1441,12 @@ app.include_router(api_v1_agent_principals_router)
 # Reads gated to operator+; writes gated to tenant_admin. Tenant-scoped via
 # the JWT; cross-tenant probes return 404. The minted runner token is caged
 # to the gateway path prefixes (see middleware.RUNNER_ALLOWED_PATH_PREFIXES).
+app.include_router(api_v1_runner_enrollment_router)
 app.include_router(api_v1_runner_principals_router)
+# The admin block list: block, unblock and list logins that MEHO refuses on
+# every request. Person-only; tenant_admin, and a platform admin for their own
+# block (with a fresh sign-in and a reason); no MCP tool.
+app.include_router(api_v1_principal_blocks_router)
 # #4901 -- the agent session store: upload, list, show, download, delete and
 # the tenant's retention period. Person-only; rights per route in
 # session_store/rights.py; every call writes its own audit row.

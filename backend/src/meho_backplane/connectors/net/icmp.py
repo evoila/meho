@@ -775,6 +775,13 @@ async def register_net_icmp_operations(
     the ``net-probe-1.x`` wire ``connector_id``. Idempotent. ``safe`` +
     ``requires_approval=False`` — the allow-list limits where checks can connect.
     """
+    await _register_ping(embedding_service)
+    await _register_trace(embedding_service)
+    await _register_path_mtu(embedding_service)
+
+
+async def _register_ping(embedding_service: EmbeddingService | None) -> None:
+    """Upsert ``net.ping``."""
     await register_typed_operation(
         product="net",
         version="1.x",
@@ -836,7 +843,17 @@ async def register_net_icmp_operations(
             ),
         },
         embedding_service=embedding_service,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     )
+
+
+async def _register_trace(embedding_service: EmbeddingService | None) -> None:
+    """Upsert ``net.trace``."""
     await register_typed_operation(
         product="net",
         version="1.x",
@@ -892,7 +909,17 @@ async def register_net_icmp_operations(
             ),
         },
         embedding_service=embedding_service,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     )
+
+
+async def _register_path_mtu(embedding_service: EmbeddingService | None) -> None:
+    """Upsert ``net.path_mtu``."""
     await register_typed_operation(
         product="net",
         version="1.x",
@@ -944,4 +971,10 @@ async def register_net_icmp_operations(
             ),
         },
         embedding_service=embedding_service,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     )

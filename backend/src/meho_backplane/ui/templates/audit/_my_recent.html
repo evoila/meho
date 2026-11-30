@@ -18,12 +18,14 @@
 
   Context variables:
     rows         -- list[dict]: projected rows (see ``_results.html``)
-    operator_sub -- str: the calling operator's sub (self-scope label)
+  The signed-in person's name (``session_display_name``) comes from the
+  chassis context processor. The label never shows the Keycloak
+  ``sub``; with no name it reads "last 24h" alone ("My" already says whose).
 -#}
 <div id="audit-my-recent" class="space-y-3">
   <header class="flex items-center justify-between gap-2">
-    <h2 class="text-sm font-semibold uppercase opacity-60">My recent activity</h2>
-    <span class="text-xs opacity-50">last 24h &middot; <span class="font-mono break-all">{{ operator_sub }}</span></span>
+    <h2 class="text-sm font-semibold uppercase text-subtle">My recent activity</h2>
+    <span class="text-xs text-subtle">last 24h{% if session_display_name %} &middot; <span class="break-all" data-field="my-recent-name">{{ session_display_name }}</span>{% endif %}</span>
   </header>
   {% if rows %}
     <ul
@@ -37,7 +39,7 @@
   {% else %}
     <div class="card bg-base-100 border-base-300 border border-dashed shadow-sm">
       <div class="card-body items-center py-8 text-center">
-        <p class="text-sm opacity-60">No activity in the last 24 hours</p>
+        <p class="text-sm text-subtle">No activity in the last 24 hours</p>
       </div>
     </div>
   {% endif %}

@@ -143,20 +143,25 @@ def parse_bool_env(value: str | None) -> bool:
 #: Robot vSwitch writes sent as POST (add servers, rename or change the
 #: VLAN): each changes a private network that several servers share, so it
 #: always waits for a human, like a delete. Overridable via
-#: ``SERVICE_GRANT_DELETE_SHAPED_PATTERNS`` (comma-separated).
+#: ``SERVICE_GRANT_DELETE_SHAPED_PATTERNS`` (comma-separated); with
+#: ``CUSTOM_POLICY`` on, that setting only adds to these patterns.
 _DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS: tuple[str, ...] = (
     *DELETE_SHAPED_OP_ID_PATTERNS,
     "POST:/vswitch/*",
 )
 
 
-def _parse_service_grant_delete_shaped_patterns(raw: str) -> tuple[str, ...]:
+def _parse_service_grant_delete_shaped_patterns(raw: str, *, only_add: bool) -> tuple[str, ...]:
     """Parse the comma-separated override, falling back to the default set.
 
     An empty / whitespace-only value keeps the built-in default patterns so
     the delete-shaped guardrail never silently disappears on a blank env var.
+    With *only_add* (the ``CUSTOM_POLICY`` switch on) the listed patterns
+    only add to the built-in ones: a built-in delete name is never removed.
     """
     parts = tuple(chunk.strip() for chunk in raw.split(",") if chunk.strip())
+    if only_add:
+        return tuple(dict.fromkeys((*_DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS, *parts)))
     return parts or _DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS
 
 
@@ -563,12 +568,13 @@ class Settings(BaseModel):
         384-dim, Apache-2.0, English-optimised, matches v0.1-spec
         L391's chosen model. Operators on non-English tenancies can
         swap via ``RETRIEVAL_EMBEDDING_MODEL`` to another fastembed-
-        supported identifier; **changing the output dimensionality
-        requires a re-embed-everything migration** because the
-        ``documents.embedding`` column is hard-pinned to
-        ``vector(384)`` by migration ``0003``. Swap to a same-
-        dimension model (e.g. a multilingual 384-dim variant) is
-        zero-migration.
+        supported identifier. The ``documents.embedding`` column is
+        hard-pinned to ``vector(384)`` by migration ``0003``, so only a
+        model with 384 dimensions fits. **A model change also needs
+        ``python -m meho_backplane.retrieval.reembed``**: stored vectors
+        stay from the old model until it has run, and until then
+        searches compare new question vectors with old vectors. MEHO
+        logs ``embedding_model_mismatch`` at start while they differ.
     retrieval_model_cache_dir:
         Filesystem path fastembed reads ONNX weights from. Default
         :data:`~meho_backplane.retrieval.embedding.BAKED_MODEL_CACHE_DIR`
@@ -742,6 +748,15 @@ class Settings(BaseModel):
         was working on. The records exist only when
         ``REQUEST_USAGE_RETENTION_DAYS`` is set, and the same daily job
         deletes them. Env var ``OPERATION_SEARCH_STORE_QUERY_TEXT``.
+    audit_secret_read_as:
+        Show the field ``secret_read_as`` in every audit read (REST, CLI, MCP
+        and the web console): the login under which the secret the call used
+        was read from the store, in this call or in an earlier call of the
+        same caller (a login MEHO kept in memory names who read it, or
+        ``kept-login:reader-unknown``); empty when the call used no secret.
+        MEHO writes the column on every install. Default
+        ``False``: no audit read shows the field. Env var
+        ``AUDIT_SECRET_READ_AS``.
     audit_client_identity:
         Write a ``client`` block into every audit row: the login client
         (``azp``), the channel (``web`` or ``token``), the principal kind
@@ -1583,6 +1598,23 @@ class Settings(BaseModel):
         the caller's newest Memory notes. When off, none of this is shown.
         It stays off until model tests show it helps. Env
         ``TEAM_KNOWLEDGE_RECALL``.
+    kb_wiki_filtered_search:
+        Off by default. When on, a knowledge search whose only filters are
+        ``product`` and/or ``version`` still searches the tenant's wiki
+        (:func:`meho_backplane.kb.wiki_search.wiki_exact_filters`), and
+        sends them to its index as exact filters. It does so only when the
+        wiki's collection has ``scope_filters`` on; else the wiki is still
+        not searched and the answer says ``filtered``. Any other filter, a
+        time window or scope ``shared`` skips the wiki as before. When off,
+        every filter skips the wiki. It stays off until a measurement shows
+        it helps. Env ``KB_WIKI_FILTERED_SEARCH``.
+    kb_wiki_interleave:
+        Off by default. When on, ``search_knowledge`` lists the store hits
+        and the knowledge repo hits in turns (store 1, knowledge repo 1,
+        store 2, ...), so the knowledge repo's hits are not always last
+        and cut first when the answer is too large. When off, the store
+        hits come first. It stays off until a before-and-after
+        measurement shows it helps. Env ``KB_WIKI_INTERLEAVE``.
     mcp_short_tool_texts:
         Off by default. When on, the biggest tools on the default MCP tool
         list send a short description and short input texts
@@ -1618,6 +1650,16 @@ class Settings(BaseModel):
         person gets the value on the command line, in the console or over
         REST. It stays off until model tests show it helps. Env
         ``MCP_REVEAL_FETCH``.
+    mcp_own_request_status:
+        Off by default. When on, ``call_operation`` on MCP takes an
+        ``approval_request_id`` of the caller's own approval request and
+        answers with the state of that request (waiting, approved and
+        running, the stored result, or why it did not run). It runs nothing
+        and makes no new request
+        (:mod:`meho_backplane.mcp.tools._call_operation_status`). When off,
+        the tool has no text about this and refuses the input. The
+        measurement that must come before it goes on is tracked in
+        evoila/meho#6803. Env ``MCP_OWN_REQUEST_STATUS``.
     mcp_approval_exit_code:
         Off by default. When on, the ``resume_outcome`` of an approval on the
         MCP tools ``meho_approvals_list`` and ``meho_approvals_get`` also has
@@ -1625,6 +1667,62 @@ class Settings(BaseModel):
         MCP answer is the same as before. REST, the command line and the
         console always show it. It stays off until model tests show it helps.
         Env ``MCP_APPROVAL_EXIT_CODE``.
+    approval_same_call_reuse:
+        Off by default. When on, a call that must wait for approval gets the
+        request that already waits when the same login in the same tenant
+        already has one for the same call (same operation, connector, target,
+        params, ``preview_hash``, ``work_ref`` and ``reveal_secret`` choice,
+        the same kind of login, and the same people behind the login).
+        The answer has that request's id and ``approval_request_reused: true``.
+        The call writes its own ``approval.reuse`` audit row with the caller's
+        session, and the answer's ``audit_id`` is that row. It works with
+        no ``idempotency_key`` and with a different key. Only a waiting
+        request inside its deadline is reused. A call inside an agent run,
+        a step of a multi-step operation (one sent through
+        ``dispatch_child``, or one saved to restart after approval) and a
+        re-run for an earlier requester always get their own request, and
+        a direct call never gets the request of such a step.
+        The acting agent must be the same too (none for a direct call).
+        The check of a step of a multi-step operation never uses the reuse.
+        When off, every such call makes a new request. A retry key that was
+        linked to a request while the switch was on keeps finding that
+        request after it is turned off. Env ``APPROVAL_SAME_CALL_REUSE``.
+    approval_retry_own_audit_row:
+        Off by default. When on, a retry that gets the waiting (or approved)
+        request through the same ``idempotency_key`` writes its own
+        ``approval.reuse`` audit row, in the same transaction. The row names
+        the reused request and the retry's own session. The answer's
+        ``audit_id`` is that row, not the row of the first call. There is
+        still no second ``approval.pending`` event. When off, the retry
+        writes no audit row and the answer's ``audit_id`` is the first
+        call's. Env ``APPROVAL_RETRY_OWN_AUDIT_ROW``.
+    redirect_on_change_result:
+        Off by default. It decides only the answer of a change (PUT, POST,
+        PATCH, DELETE) that ends on a redirect MEHO does not follow, and the
+        error of a named login that ends on such a redirect. When on, the
+        ``error`` text says what the HTTP code means (307 / 308: the target
+        asks for the call at another address; 303: the target directs MEHO
+        to another resource; 301 / 302: MEHO could not find out); after a 301, 302 or
+        303 an operation that may change the target also gets
+        ``execution_outcome``, ``retry`` and ``remediation``; a login gives
+        the ``SessionLoginRedirectError`` text. When off, the answer is the
+        generic ``connector_error`` answer for that status, and a login gives
+        its own error. Which requests follow which redirect is the same in
+        both modes, and so is the uncertain mark in the audit row after a
+        301, 302 or 303.
+        Env ``REDIRECT_ON_CHANGE_RESULT``.
+    runner_checks_enabled:
+        Off by default. When on, a check bound to a runner counts like a
+        central check: the result a runner posts for its own check sets the
+        state of the check, shows on the dashboard, sends mails on change and
+        recovery and can start the investigator. A dead runner shows its
+        checks as ``unknown``. When off, MEHO only stores runner results.
+        Env ``RUNNER_CHECKS_ENABLED``.
+    runner_check_results_retention_days:
+        Days the clean-up job keeps raw runner result rows while
+        ``RUNNER_CHECKS_ENABLED`` is on (default 7; ``0`` keeps them). With
+        the switch off, the job deletes none. Env
+        ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
     audit_session_links:
         Off by default. When on, an upload of an agent session links its
         MCP calls and ``meho`` commands to their audit rows. Then
@@ -1667,6 +1765,12 @@ class Settings(BaseModel):
         nothing is stored or checked, MEHO reads no binding, and today's
         rule decides who may approve. Env ``POLICY_APPROVER_ROUTING``; Helm
         ``config.policy.approverRouting``.
+    custom_policy:
+        Off by default. The one switch of the custom policy model. When
+        on, the three switches above count as on
+        (:mod:`meho_backplane.policy.switches`); each of them still works
+        alone. When off, the three parts follow their own switches.
+        Env ``CUSTOM_POLICY``; Helm ``config.policy.customPolicy``.
     """
 
     keycloak_issuer_url: HttpUrl
@@ -1858,6 +1962,15 @@ class Settings(BaseModel):
     # written as before, and a dry run lists no entries. It stays off until
     # model tests show it helps. Set via ``KB_SIMILAR_CHECK``.
     kb_similar_check: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    # Off by default. When on, `search_knowledge` tells the agent to search
+    # with a few key words, and its answer has `word_match` (some / none).
+    # Set via ``KB_SEARCH_WORD_HINT``.
+    kb_search_word_hint: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    # Off by default. When on and the stored vectors come from another model
+    # than ``RETRIEVAL_EMBEDDING_MODEL``, the start adds the readiness check
+    # ``embedding_model`` (seen in ``/ready`` and ``meho_status``). The start
+    # warning is logged either way. Set via ``EMBEDDING_MODEL_HEALTH_CHECK``.
+    embedding_model_health_check: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     database_url: str = Field(min_length=1)
     database_pool_size: int = Field(default=10, gt=0)
     database_pool_timeout: float = Field(default=30.0, gt=0)
@@ -1905,6 +2018,11 @@ class Settings(BaseModel):
     #: a source may override the cap per-source via
     #: ``event_source.extras["rate_per_minute"]``.
     events_ingest_rate_per_minute: int = Field(default=60, ge=0)
+    #: Requests per minute that one source address may send to the open
+    #: runner enrollment route (``POST /api/v1/runner-principals/enroll``).
+    #: The counter is on the same Valkey as the limits above. Over the limit
+    #: the route answers 429. ``0`` disables the limit.
+    runner_enroll_rate_per_minute: int = Field(default=60, ge=0)
     #: #3500 -- per-principal dispatch rate limit (requests per minute).
     #: Applied on the shared dispatch path (``call_operation`` /
     #: ``search_operations`` / ``preview_operation`` / ``result_query``,
@@ -2015,6 +2133,11 @@ class Settings(BaseModel):
     operation_search_store_query_text: bool = False
     # Off by default; with it off the audit rows stay as before.
     audit_client_identity: bool = False
+    # Off by default; with it off no audit read shows ``secret_read_as``.
+    # Measured in the issue "Task: Measure the AUDIT_SECRET_READ_AS switch
+    # (audit answers name whose login read the secret) before it is on by
+    # default".
+    audit_secret_read_as: bool = False
     # Off by default; with it off auth-config lists no per-tool login client.
     mcp_client_per_tool_kind: bool = False
     result_handle_max_spill_rows: int = Field(default=10000, gt=0)
@@ -2484,6 +2607,15 @@ class Settings(BaseModel):
     # triggers can match them. Off by default: nothing is written and nothing
     # else changes. Set via ``CHECKS_AGENT_EVENTS``.
     checks_agent_events: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    # With this switch on, the results of a runner count like the results of a
+    # central check: they set the state of the check, show on the dashboard,
+    # send mails and can start the investigator. Off by default: results are
+    # only stored. Set via ``RUNNER_CHECKS_ENABLED``.
+    runner_checks_enabled: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    # Days the clean-up job keeps raw ``runner_check_results`` rows while
+    # ``RUNNER_CHECKS_ENABLED`` is on. ``0``, or the switch off, keeps them for
+    # ever. Set via ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
+    runner_check_results_retention_days: int = Field(default=7, ge=0, le=3650)
     # #2717 (Initiative #2716) — mail.* typed connector: one deployment-level
     # SMTP block shared by the agent-callable ``mail.send`` op and the checks
     # notifier's ``send_email()`` transport. ``mail_smtp_host`` empty (the
@@ -2601,16 +2733,23 @@ class Settings(BaseModel):
         default=False, json_schema_extra=AGENT_FACING
     )
     team_knowledge_recall: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    kb_wiki_filtered_search: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    kb_wiki_interleave: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_short_tool_texts: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_call_flow_guide: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_profile_connector_lists: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_connector_profiles: dict[str, ConnectorProfile] = Field(default_factory=dict)
     mcp_reveal_fetch: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    mcp_own_request_status: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_approval_exit_code: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    approval_same_call_reuse: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    approval_retry_own_audit_row: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    redirect_on_change_result: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     policy_classification: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     audit_session_links: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     policy_engine_shadow: bool = False
     policy_approver_routing: bool = False
+    custom_policy: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Absolute URL of the external vendor-document corpus search
     #: endpoint the ``search_docs`` add-on (G4.5 #1518) federates to via a
     #: forwarded operator JWT. Empty ("") means the add-on is not
@@ -2687,6 +2826,16 @@ class Settings(BaseModel):
     #: evaluation and the model tests show it helps. Set via
     #: ``SEARCH_PLAIN_SENTENCES``.
     search_plain_sentences: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: Word half of the knowledge search (#6784). ``False`` (default): a
+    #: passage needs every word of the question, as before. ``True``: only
+    #: when that finds no passage, a second word search keeps passages that
+    #: hold one of the first 32 different words of the question
+    #: (``ANY_WORD_MAX_WORDS`` in ``retrieval/retriever.py``). The choice
+    #: is made once for the whole knowledge search:
+    #: if a passage of any searched tenant (own and shared) holds every word,
+    #: no tenant uses the any-word search. Only ``source="kb"``; memory and
+    #: operations search do not change. Set via ``KB_SEARCH_PLAIN_SENTENCES``.
+    kb_search_plain_sentences: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Stricter ``matched`` outcome of ``search_operations`` (#6014), behind
     #: a switch that is off by default. When on, a search answers
     #: ``ambiguous`` if another hit is closer in meaning than the top hit.
@@ -2716,6 +2865,25 @@ class Settings(BaseModel):
     #: The node list then also reads the pods of all namespaces. Off: the op
     #: is as before. Set via ``K8S_NODE_LIST_RESOURCES``.
     k8s_node_list_resources: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: The realm in every Keycloak answer, behind a switch that is off by
+    #: default. When on, each dict answer of a Keycloak operation starts with
+    #: ``managed_realm``: the realm the call acted on
+    #: (:mod:`meho_backplane.connectors.keycloak.answer_realm`). Off: no
+    #: answer has the ``managed_realm`` field. Set via ``KEYCLOAK_ANSWER_REALM``.
+    keycloak_answer_realm: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: A dry run on the cluster in ``preview_operation`` for ``k8s.apply``,
+    #: behind a switch that is off by default. When on, the preview sends a
+    #: server-side apply with ``dryRun=All`` for every document of the
+    #: manifest, with the target's own cluster account, and shows for each
+    #: one whether the apply creates it, changes it or is refused
+    #: (:mod:`meho_backplane.connectors.kubernetes.ops_write_apply_dry_run`).
+    #: Every request that can change something carries ``dryRun=All``; the
+    #: other requests read the cluster's API list. Only a caller with the
+    #: role Operator or higher, whom the policy does not refuse the apply,
+    #: gets the dry run, and MEHO records it in one audit row of the class
+    #: read. Off: the preview never contacts the cluster. Set via
+    #: ``K8S_APPLY_PREVIEW_DRY_RUN``.
+    k8s_apply_preview_dry_run: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Wider ``preview_operation`` for typed writes (#5074), behind a switch
     #: that is off by default. When on, a typed write previews also when it
     #: does not carry ``requires_approval``, and a credential write with its
@@ -3198,6 +3366,9 @@ def get_settings() -> Settings:
     in code review. When the surface grows, switching to
     ``BaseSettings`` is a one-commit refactor.
     """
+    # Imported here: ``policy.switches`` imports this module.
+    from meho_backplane.policy.switches import custom_policy_on_in_environment
+
     vault_namespace_env = os.environ.get("VAULT_NAMESPACE")
     broadcast_redis_url = os.environ.get("BROADCAST_REDIS_URL", "redis://localhost:6379")
     # ``or None`` collapses an empty-string env to no-auth, so an
@@ -3349,6 +3520,8 @@ def get_settings() -> Settings:
         kb_shared_tenant_ids=os.environ.get("KB_SHARED_TENANT_IDS", "").strip(),
         kb_similar_min_score=float(os.environ.get("KB_SIMILAR_MIN_SCORE", "0.85")),
         kb_similar_check=parse_bool_env(os.environ.get("KB_SIMILAR_CHECK")),
+        kb_search_word_hint=parse_bool_env(os.environ.get("KB_SEARCH_WORD_HINT")),
+        embedding_model_health_check=parse_bool_env(os.environ.get("EMBEDDING_MODEL_HEALTH_CHECK")),
         database_url=os.environ["DATABASE_URL"],
         database_pool_size=int(os.environ.get("DATABASE_POOL_SIZE", "10")),
         database_pool_timeout=float(
@@ -3377,6 +3550,9 @@ def get_settings() -> Settings:
         ),
         events_ingest_rate_per_minute=int(
             os.environ.get("EVENTS_INGEST_RATE_PER_MINUTE", "60"),
+        ),
+        runner_enroll_rate_per_minute=int(
+            os.environ.get("RUNNER_ENROLL_RATE_PER_MINUTE", "60"),
         ),
         dispatch_rate_limit_per_minute=int(
             os.environ.get("DISPATCH_RATE_LIMIT_PER_MINUTE", "0"),
@@ -3445,6 +3621,9 @@ def get_settings() -> Settings:
         ),
         audit_client_identity=parse_bool_env(
             os.environ.get("AUDIT_CLIENT_IDENTITY", "false"),
+        ),
+        audit_secret_read_as=parse_bool_env(
+            os.environ.get("AUDIT_SECRET_READ_AS", "false"),
         ),
         mcp_client_per_tool_kind=parse_bool_env(
             os.environ.get("MCP_CLIENT_PER_TOOL_KIND", "false"),
@@ -3588,8 +3767,10 @@ def get_settings() -> Settings:
         ),
         # #3151 — delete-shaped op-id patterns never grantable to a service
         # principal. Comma-separated override; empty keeps the default set.
+        # With CUSTOM_POLICY on, the override only adds to the default set.
         service_grant_delete_shaped_patterns=_parse_service_grant_delete_shaped_patterns(
             os.environ.get("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", ""),
+            only_add=custom_policy_on_in_environment(),
         ),
         agent_run_reaper_enabled=parse_bool_env(
             os.environ.get("AGENT_RUN_REAPER_ENABLED", "true"),
@@ -3772,6 +3953,10 @@ def get_settings() -> Settings:
             os.environ.get("CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS", "600"),
         ),
         checks_agent_events=parse_bool_env(os.environ.get("CHECKS_AGENT_EVENTS", "false")),
+        runner_checks_enabled=parse_bool_env(os.environ.get("RUNNER_CHECKS_ENABLED", "false")),
+        runner_check_results_retention_days=int(
+            os.environ.get("RUNNER_CHECK_RESULTS_RETENTION_DAYS", "7"),
+        ),
         mail_smtp_host=os.environ.get("MAIL_SMTP_HOST", "").strip(),
         mail_smtp_port=int(os.environ.get("MAIL_SMTP_PORT", "587")),
         mail_smtp_starttls=parse_bool_env(
@@ -3812,6 +3997,12 @@ def get_settings() -> Settings:
         team_knowledge_recall=parse_bool_env(
             os.environ.get("TEAM_KNOWLEDGE_RECALL"),
         ),
+        kb_wiki_filtered_search=parse_bool_env(
+            os.environ.get("KB_WIKI_FILTERED_SEARCH"),
+        ),
+        kb_wiki_interleave=parse_bool_env(
+            os.environ.get("KB_WIKI_INTERLEAVE"),
+        ),
         mcp_short_tool_texts=parse_bool_env(
             os.environ.get("MCP_SHORT_TOOL_TEXTS"),
         ),
@@ -3827,8 +4018,20 @@ def get_settings() -> Settings:
         mcp_reveal_fetch=parse_bool_env(
             os.environ.get("MCP_REVEAL_FETCH"),
         ),
+        mcp_own_request_status=parse_bool_env(
+            os.environ.get("MCP_OWN_REQUEST_STATUS"),
+        ),
         mcp_approval_exit_code=parse_bool_env(
             os.environ.get("MCP_APPROVAL_EXIT_CODE"),
+        ),
+        approval_same_call_reuse=parse_bool_env(
+            os.environ.get("APPROVAL_SAME_CALL_REUSE"),
+        ),
+        approval_retry_own_audit_row=parse_bool_env(
+            os.environ.get("APPROVAL_RETRY_OWN_AUDIT_ROW"),
+        ),
+        redirect_on_change_result=parse_bool_env(
+            os.environ.get("REDIRECT_ON_CHANGE_RESULT"),
         ),
         policy_classification=parse_bool_env(
             os.environ.get("POLICY_CLASSIFICATION"),
@@ -3841,6 +4044,9 @@ def get_settings() -> Settings:
         ),
         policy_approver_routing=parse_bool_env(
             os.environ.get("POLICY_APPROVER_ROUTING"),
+        ),
+        custom_policy=parse_bool_env(
+            os.environ.get("CUSTOM_POLICY"),
         ),
         corpus_url=os.environ.get("CORPUS_URL", "").strip(),
         corpus_audience=os.environ.get("CORPUS_AUDIENCE", "").strip(),
@@ -3864,6 +4070,9 @@ def get_settings() -> Settings:
         search_plain_sentences=parse_bool_env(
             os.environ.get("SEARCH_PLAIN_SENTENCES"),
         ),
+        kb_search_plain_sentences=parse_bool_env(
+            os.environ.get("KB_SEARCH_PLAIN_SENTENCES"),
+        ),
         search_clear_lead=parse_bool_env(
             os.environ.get("SEARCH_CLEAR_LEAD"),
         ),
@@ -3875,6 +4084,12 @@ def get_settings() -> Settings:
         ),
         k8s_node_list_resources=parse_bool_env(
             os.environ.get("K8S_NODE_LIST_RESOURCES"),
+        ),
+        keycloak_answer_realm=parse_bool_env(
+            os.environ.get("KEYCLOAK_ANSWER_REALM"),
+        ),
+        k8s_apply_preview_dry_run=parse_bool_env(
+            os.environ.get("K8S_APPLY_PREVIEW_DRY_RUN"),
         ),
         preview_typed_writes=parse_bool_env(
             os.environ.get("PREVIEW_TYPED_WRITES"),

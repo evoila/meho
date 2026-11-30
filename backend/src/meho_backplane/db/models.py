@@ -278,6 +278,7 @@ from sqlalchemy.types import TypeDecorator, TypeEngine
 # it in :mod:`tests.test_db_sensor`; ``db.models`` never re-declares the
 # enum. The import is safe against a cycle: the ``checks`` package is
 # dependency-pure (stdlib + pydantic + itself) and never imports ``db``.
+from meho_backplane.caller_kinds import CALLER_KINDS
 from meho_backplane.checks.assertions import CheckState
 from meho_backplane.sandbox_mode import sandbox_mode_active
 
@@ -583,6 +584,16 @@ class AuditLog(Base):
         nullable=True,
         default=None,
     )
+    # The id (``sub``) of the login that a secret store accepted when the
+    # secret this call used was read. The read can be in this call or in an
+    # earlier call (a login MEHO kept in memory), so a value does not prove a
+    # new store read. Fixed texts: ``meho`` when the store saw MEHO's own
+    # identity; ``check-runner`` when the check runner read the secret and
+    # its token has no readable ``sub``; ``kept-login:reader-unknown`` when
+    # the call used a login MEHO kept in memory and it is not known whose
+    # login read it. NULL when no login read a secret for this call. Never a
+    # token, a store path or a store address.
+    secret_read_as: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     # Connector-boundary redaction middleware (G11.4-T2 #1071). The
     # dispatcher captures the raw connector response, hands it to the
     # redaction engine, and stores the raw payload here so an auditor can
@@ -692,18 +703,33 @@ class AuditLog(Base):
     # The policy rule that matched the call, and the version of the policy
     # file (#6044). The writers read both from
     # :data:`meho_backplane.operations._audit.policy_rule_var`, which the
-    # dispatcher binds next to ``policy_decision_var``. Today only the
-    # policy evaluator in shadow mode (``POLICY_ENGINE_SHADOW``) sets it,
-    # so the text ends with ``(shadow)``: the evaluator matched this rule,
-    # but today's checks decided. NULL with the switch off, on rows where no
-    # gate ran, and on every row from before migration ``0168``.
+    # dispatcher binds next to ``policy_decision_var``. With ``CUSTOM_POLICY``
+    # on it names the rule that decided (``gate:<verdict>`` when the policy
+    # evaluator gave another answer). With it off, only the evaluator in
+    # shadow mode (``POLICY_ENGINE_SHADOW``) sets it, and the text ends with
+    # ``(shadow)``: the evaluator matched this rule, but today's checks
+    # decided. NULL with both switches off, on rows where no gate ran, and on
+    # every row from before migration ``0168``.
     policy_rule: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     policy_version: Mapped[int | None] = mapped_column(sa.Integer(), nullable=True, default=None)
+    # The kind of caller of the row: one of
+    # :data:`meho_backplane.caller_kinds.CALLER_KINDS`, DB-enforced by the
+    # CHECK below. Nothing writes it yet, so every row is NULL, also every
+    # row from before migration ``0191``.
+    caller_kind: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
 
     __table_args__ = (
         sa.CheckConstraint(
             _ck_event_class_in(AUDIT_EVENT_CLASSES),
             name="ck_audit_log_event_class",
+        ),
+        # Built from :data:`meho_backplane.caller_kinds.CALLER_KINDS`, the one
+        # list of kinds. Migration ``0191`` writes the five kinds out, and
+        # ``tests/migrations/test_migration_0191_add_audit_log_caller_kind.py``
+        # fails when its text differs from this one.
+        sa.CheckConstraint(
+            f"caller_kind IN ({', '.join(f"'{v}'" for v in CALLER_KINDS)}) OR caller_kind IS NULL",
+            name="ck_audit_log_caller_kind",
         ),
         # Verdict vocabulary is the closed ``PermissionVerdict`` set. The
         # literal mirrors ``_PERMISSION_VERDICTS`` (defined later in this
@@ -2075,6 +2101,12 @@ class EndpointDescriptor(Base):
     #: call waits for a person, and no standing grant, no agent grant and no
     #: run approval covers it.
     credential_call = False
+    #: Not a column. With the switch ``CUSTOM_POLICY`` on, the sentence of a
+    #: delete check (:func:`~meho_backplane.op_classes.declare_delete_check`)
+    #: on the row of one call whose params delete something. Then the call
+    #: has a delete sign: it waits for a person, and no standing grant and no
+    #: run approval covers it. ``None`` otherwise.
+    delete_call_reason = cast("str | None", None)
     #: Not columns. With the ``POLICY_CLASSIFICATION`` switch on, the
     #: category, the labels and the classification entry that set them
     #: (``rule_ref``) on a row that ``apply_effective_policy`` or
@@ -2093,6 +2125,16 @@ class EndpointDescriptor(Base):
     #: accepts no value there (``operations/switch_params.py``).
     #: ``parameter_schema`` is then the shown schema, without it.
     parameter_check_schema = cast("dict[str, object] | None", None)
+    #: Not columns. The code's own risk level and approval flag (from the
+    #: code or the import), kept by ``apply_effective_policy`` and
+    #: ``apply_step_policy`` before they set the effective values. ``None``
+    #: on a row they did not return: its own columns hold the code's values.
+    code_safety_level = cast("str | None", None)
+    code_requires_approval = cast("bool | None", None)
+    #: Not a column. The stored parameter schema, kept by the same two steps
+    #: before a switch hides a field from ``parameter_schema``. ``None`` on a
+    #: row they did not return: ``parameter_schema`` is then the stored one.
+    code_parameter_schema = cast("dict[str, object] | None", None)
     is_enabled: Mapped[bool] = mapped_column(
         sa.Boolean(),
         nullable=False,
@@ -2146,6 +2188,31 @@ class EndpointDescriptor(Base):
     # from the op id. Stored on the row so every process applies it, also
     # after a restart.
     op_class: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # #6959: two facts from the op's own definition in code
+    # (``register_typed_operation`` / ``register_composite_operation``).
+    # ``hard_to_undo`` is ``deletes``, ``stops`` or ``overwrites`` when a call
+    # can do that and no later call of the same connector undoes it; NULL
+    # means no. ``changes_rights`` is true when a call gives or takes rights,
+    # a login or an access policy in the target; NULL reads as no. Ingested
+    # ops leave both NULL. See ``docs/codebase/policy-classification.md``.
+    hard_to_undo: Mapped[str | None] = mapped_column(Text, nullable=True)
+    changes_rights: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    # Two more facts from the op's own definition in code. ``effect`` is
+    # ``read`` (a call changes nothing in the target and nothing in MEHO's
+    # stores) or ``change``. ``deletes`` is true when a call removes an
+    # object, an entry or a membership. NULL means "not declared". No rule
+    # reads them yet. Ingested ops leave both NULL.
+    effect: Mapped[str | None] = mapped_column(Text, nullable=True)
+    deletes: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    # Four more yes/no facts from the op's own definition in code: no later
+    # call brings the old state back, the target runs code the caller gives,
+    # a call can turn off a safeguard, a call stops or moves running work.
+    # NULL means "not declared". No rule reads them yet. Ingested ops leave
+    # all four NULL.
+    cannot_be_undone: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    runs_caller_code: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    turns_off_safeguard: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    interrupts_service: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -2196,6 +2263,14 @@ class EndpointDescriptor(Base):
         sa.CheckConstraint(
             "safety_level IN ('safe', 'caution', 'dangerous', 'destructive')",
             name="ck_endpoint_descriptor_safety_level",
+        ),
+        sa.CheckConstraint(
+            "hard_to_undo IN ('deletes', 'stops', 'overwrites')",
+            name="ck_endpoint_descriptor_hard_to_undo",
+        ),
+        sa.CheckConstraint(
+            "effect IN ('read', 'change')",
+            name="ck_endpoint_descriptor_effect",
         ),
     )
 
@@ -3829,6 +3904,14 @@ class WebSession(Base):
       ever surfacing what looks like an OAuth token in stable
       storage.
 
+    * ``display_name`` -- Fernet-encrypted bytes of the access token's
+      ``name`` claim at login (migration ``0192``), for the console's
+      user menu. Same key and envelope as the tokens: the name is
+      already inside ``access_token``, so the column shows nothing a
+      leaked row did not. ``NULL`` when the token had no name. A token
+      refresh keeps it; a renamed person sees the new name after the
+      next sign-in.
+
     * ``created_at`` / ``expires_at`` -- timestamptz. ``created_at``
       gets a PG ``now()`` server default + ORM
       ``datetime.now(UTC)`` for SQLite; ``expires_at`` is supplied
@@ -3907,6 +3990,10 @@ class WebSession(Base):
     # Fernet ciphertext of the console approval sign-in's access token
     # (#6282, migration 0176). NULL = no approval sign-in on this session.
     approval_token: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, default=None)
+    # Fernet ciphertext of the token's ``name`` claim at login
+    # (migration 0192). NULL = the token had no name; the console then
+    # shows a neutral label, never the ``sub``.
+    display_name: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, default=None)
 
     __table_args__ = (
         Index(
@@ -5266,6 +5353,16 @@ class RunnerPrincipal(Base):
     # call (the runner list shows it). ``NULL`` until the runner calls after
     # migration 0124.
     package_set_digest: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The one-time enrollment code (migration 0188): only its SHA-256 is
+    # stored, and the column is emptied when the runner is revoked. The id of
+    # the enrolled public key marks the code as used: the code then answers
+    # only a repeat with that same key.
+    enrollment_code_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    enrollment_code_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    enrolled_key_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    key_enrolled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         Index(
@@ -5291,6 +5388,29 @@ class RunnerPrincipal(Base):
     )
 
 
+class RunnerEnrollRefusal(Base):
+    """The refusal audit rows of one runner and reason (migration 0195).
+
+    The open enrollment route writes at most one refusal audit row per runner
+    and reason each minute. ``last_row_at`` is when the newest such row was
+    written. ``left_out`` counts the refusals since then that got no row of
+    their own; the next row records the count and sets it back to zero. The
+    count and the audit row change in one database transaction
+    (:mod:`~meho_backplane.auth.runner_enrollment_limits`).
+    """
+
+    __tablename__ = "runner_enroll_refusal"
+
+    runner_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(), ForeignKey("runner_principal.id", ondelete="CASCADE"), primary_key=True
+    )
+    reason: Mapped[str] = mapped_column(Text, primary_key=True)
+    last_row_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    left_out: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=sa.text("0")
+    )
+
+
 class MachineLogin(Base):
     """A login id that MEHO has seen as an agent, service or runner login.
 
@@ -5309,6 +5429,31 @@ class MachineLogin(Base):
     sub: Mapped[str] = mapped_column(Text, primary_key=True)
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+
+
+class PrincipalBlock(Base):
+    """One admin block of a person in MEHO.
+
+    ``sub`` is the person's login id. ``scope`` is ``"*"`` for a block of a
+    platform admin (every tenant) or the tenant id as text for a block of a
+    tenant admin (that tenant only). MEHO reads the whole table with a cache
+    of a few seconds (:mod:`meho_backplane.auth.principal_block`) and refuses
+    every request of a blocked login. ``tenant_id`` has no foreign key: a
+    block must still hold when the tenant row is gone.
+    """
+
+    __tablename__ = "principal_block"
+
+    sub: Mapped[str] = mapped_column(Text, primary_key=True)
+    scope: Mapped[str] = mapped_column(Text, primary_key=True)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), nullable=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    blocked_by_sub: Mapped[str] = mapped_column(Text, nullable=False)
+    blocked_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
         default=lambda: datetime.now(UTC),
@@ -5927,6 +6072,20 @@ class RunnerAssignmentRow(Base):
         nullable=True,
         default=None,
     )
+    # How many result batches the runner has set aside (batches MEHO refuses
+    # on every try), as the runner last said, and when it set the newest one
+    # aside. 0 / NULL until a runner says so.
+    set_aside_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+    set_aside_last_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
+    )
 
     __table_args__ = (
         # One assignment document per runner within a tenant; the upsert
@@ -5983,8 +6142,9 @@ class RunnerCheckResult(Base):
     # ``_RUNNER_RESULT_STATUSES``.
     status: Mapped[str] = mapped_column(Text, nullable=False)
     # The handler's structured payload (a failed probe is still a result,
-    # not a runner error). Nullable: refused/error rows carry none.
-    result_payload: Mapped[dict[str, object] | None] = mapped_column(
+    # not a runner error); a list for an operation that answers with a list.
+    # Nullable: refused/error rows carry none.
+    result_payload: Mapped[dict[str, object] | list[object] | None] = mapped_column(
         _PORTABLE_JSON,
         nullable=True,
         default=None,
@@ -6017,9 +6177,46 @@ class RunnerCheckResult(Base):
             "received_at",
             postgresql_using="btree",
         ),
+        # The clean-up job deletes rows older than the retention window.
+        Index(
+            "runner_check_results_received_at_idx",
+            "received_at",
+            postgresql_using="btree",
+        ),
         sa.CheckConstraint(
             "status IN ('ok', 'refused', 'error')",
             name="ck_runner_check_results_status",
+        ),
+    )
+
+
+class RunnerRefusedResult(Base):
+    """A runner result that MEHO refused and counted once.
+
+    MEHO refuses a result whose runner time is too far ahead of its clock
+    and does not store it. This row says that the counter
+    ``runner_check_results_total{outcome="future_time"}`` already rose for
+    it, so every MEHO process on the database counts the result once,
+    however often its batch is sent. The clean-up job of the runner results
+    removes rows older than ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
+    """
+
+    __tablename__ = "runner_refused_results"
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid(), primary_key=True)
+    runner_name: Mapped[str] = mapped_column(Text, primary_key=True)
+    result_uid: Mapped[str] = mapped_column(Text, primary_key=True)
+    refused_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+
+    __table_args__ = (
+        Index(
+            "runner_refused_results_refused_at_idx",
+            "refused_at",
+            postgresql_using="btree",
         ),
     )
 
@@ -6572,6 +6769,26 @@ class SandboxModeState(Base):
     stored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     __table_args__ = (sa.CheckConstraint("id = 1", name="ck_sandbox_mode_state_single_row"),)
+
+
+class EmbeddingState(Base):
+    """Which embedding model made the stored vectors: exactly one row.
+
+    The migration writes the model the install runs at upgrade time. MEHO
+    compares the row with ``RETRIEVAL_EMBEDDING_MODEL`` at every start and
+    logs ``embedding_model_mismatch`` when they differ. The command
+    ``python -m meho_backplane.retrieval.reembed`` updates the row after it
+    has embedded every stored vector again.
+    """
+
+    __tablename__ = "embedding_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    dimension: Mapped[int] = mapped_column(Integer, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (sa.CheckConstraint("id = 1", name="ck_embedding_state_single_row"),)
 
 
 class OperationCatalogState(Base):
@@ -7557,6 +7774,12 @@ class ApprovalRequest(Base):
     session_from_client: Mapped[bool | None] = mapped_column(
         sa.Boolean(), nullable=True, default=None
     )
+    # True when a step of a multi-step operation made the request: a call
+    # that the operation sent through ``dispatch_child``. False for any other
+    # new request. NULL on a row made before migration 0183, when it was not
+    # known. With ``APPROVAL_SAME_CALL_REUSE`` on, a direct call gets only a
+    # request where this is False.
+    composite_step: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True, default=None)
     # The ``approval.request`` audit row written alongside this row (the
     # durable audit record of the parking call). Decision audit rows and
     # the resumed dispatch's audit row parent-link to it, stitching the
@@ -7749,7 +7972,49 @@ class ApprovalRequest(Base):
             _ck_in("outcome_check_reason", _APPROVAL_OUTCOME_CHECK_REASONS),
             name="ck_approval_request_outcome_check_reason",
         ),
+        # Matches migration 0184: a request that ended without a run is
+        # never started, under any release.
+        sa.CheckConstraint(
+            "status NOT IN ('rejected', 'expired', 'withdrawn') OR resumed_at IS NULL",
+            name="ck_approval_request_ended_not_started",
+        ),
     )
+
+
+class ApprovalRequestKey(Base):
+    """One more retry key that gets an approval request back.
+
+    With ``APPROVAL_SAME_CALL_REUSE`` on, a call with retry key B can get
+    the waiting request of the same call that was made with key A. That
+    request row holds only key A in ``idempotency_key``. This row keeps key
+    B, so a later retry with key B gets the same request, also after it was
+    approved. A call that gets its own request while a request of another
+    kind of login, other people behind the login or another choice to reveal
+    secret values holds its key keeps that key here too. Read by the key
+    lookup in
+    :mod:`meho_backplane.operations.approval_queue`. Added by migration
+    ``0183``.
+
+    Columns
+    -------
+
+    * ``approval_request_id`` -- the request the key gets back (no foreign
+      key, like the other approval side tables; MEHO never deletes an
+      approval request, and the lookup joins on it).
+    * ``idempotency_key`` -- the retry key.
+    * ``created_at`` -- when the key was linked.
+
+    The tenant and the login come from the request row, so a key never
+    matches the request of another tenant or another login.
+    """
+
+    __tablename__ = "approval_request_key"
+
+    approval_request_id: Mapped[uuid.UUID] = mapped_column(Uuid(), primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (Index("approval_request_key_key_idx", "idempotency_key"),)
 
 
 #: Where a passkey touch for an approval was started (#6214): the web
@@ -9496,6 +9761,15 @@ class Sensor(Base):
         default="__sensor__",
     )
     created_by_sub: Mapped[str] = mapped_column(Text, nullable=False)
+    # Name of the runner (``runner_principal.name``, same tenant) that runs
+    # this check at a site. ``NULL`` means the central check loop runs it.
+    # A soft reference: the runner row is never hard-deleted.
+    runner_name: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    # The runner's own time (``produced_at``) of the last result counted for
+    # this check. Only runner times are compared with it, never MEHO's clock.
+    runner_produced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

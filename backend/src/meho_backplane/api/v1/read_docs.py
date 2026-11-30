@@ -59,6 +59,7 @@ from meho_backplane.docs_search import (
     DocsReadSearchAgainError,
     MissingDocsFilterError,
     build_docs_scope,
+    exact_read_scope,
     read_docs,
     resolve_readable_collection,
 )
@@ -69,7 +70,7 @@ __all__ = ["ReadDocsRequest", "router"]
 router = APIRouter(prefix="/api/v1", tags=["docs"])
 
 #: Module-level ``Depends`` closure for the RBAC gate (ruff B008 idiom).
-_require_operator = Depends(require_role(TenantRole.OPERATOR))
+_require_operator = Depends(require_role(TenantRole.OPERATOR, reads_only=True))
 
 #: Longest ``read_handle`` / ``cursor`` accepted (the corpus parse's bound).
 _MAX_READ_TOKEN = 8192
@@ -190,6 +191,7 @@ async def read_docs_endpoint(
             before=body.before,
             after=body.after,
             cursor=body.cursor,
+            exact_scope=exact_read_scope(scope, body.product, body.version),
         )
     except DocsReadNotFoundError as exc:
         raise HTTPException(

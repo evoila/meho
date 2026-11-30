@@ -60,6 +60,7 @@ from meho_backplane.connectors.vault.ops import register_vault_typed_operations
 from meho_backplane.connectors.vault.ops_sys import register_vault_sys_typed_operations
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGroup, Tenant
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations.approval_queue import (
     approve_request,
@@ -150,6 +151,7 @@ def _stub_embedding_service() -> AsyncMock:
 def _build_app() -> FastAPI:
     """Construct a minimal FastAPI app wired for the vault UI tests."""
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(

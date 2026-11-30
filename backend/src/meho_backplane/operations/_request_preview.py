@@ -74,6 +74,7 @@ from meho_backplane.auth.permissions import agent_no_grant_log_scope
 from meho_backplane.broadcast.events import classify_op
 from meho_backplane.connectors import resolve_connector_or_label
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
+from meho_backplane.op_classes import SECRET_REQUEST_OP_CLASSES
 from meho_backplane.operations._branches import resolve_ingested_request
 from meho_backplane.operations._catalog_guard import (
     CatalogRefusal,
@@ -100,7 +101,11 @@ from meho_backplane.operations._lookup import (
 )
 from meho_backplane.operations._op_miss import op_miss_result
 from meho_backplane.operations._park_check import park_check_refusal, park_check_registered
-from meho_backplane.operations._preview import _SENSITIVE_CLASSES, has_preview_builder
+from meho_backplane.operations._preview import (
+    _SENSITIVE_CLASSES,
+    _scrub_secret_param_keys,
+    has_preview_builder,
+)
 from meho_backplane.operations._preview_steps import (
     agent_step_refusal,
     preview_step_verdict,
@@ -112,12 +117,14 @@ from meho_backplane.operations._target_version_range import version_range_previe
 from meho_backplane.operations._validate import (
     InvalidOpSchemaError,
     _is_mutating,
+    compute_params_hash,
     params_errors,
     policy_gate,
     validate_params,
 )
 from meho_backplane.operations.credential_read import raise_descriptor_for_reveal
 from meho_backplane.operations.license_reads import is_license_read
+from meho_backplane.operations.op_policy import plain_mark_counts_as_level
 from meho_backplane.operations.preview_needs_switch import preview_needs_switch
 from meho_backplane.operations.switch_params import schema_for_checks
 from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
@@ -156,7 +163,7 @@ _PREVIEW_HASH_KEYS: Final[tuple[str, ...]] = (
 PARAMS_DIGEST_KEY: Final[str] = "params_digest"
 
 
-def compute_preview_hash(envelope: Mapping[str, Any]) -> str:
+def compute_preview_hash(envelope: Mapping[str, Any], *, params_digest: str | None = None) -> str:
     """Return a stable SHA-256 hex over a preview's canonicalised resolved envelope.
 
     The preview-result-hash binding for the ``destructive`` tier (#3197,
@@ -169,6 +176,9 @@ def compute_preview_hash(envelope: Mapping[str, Any]) -> str:
     param-swap between preview and the governed call. A synthetic preview
     also carries :data:`PARAMS_DIGEST_KEY`; it joins the projection when
     present, so a value the safe view hides still changes the hash.
+    ``params_digest`` is the same kind of digest kept out of the envelope:
+    an ingested credential write masks its secret values, so the digest of
+    its literal query and body joins the hash, but not the answer.
 
     Canonicalisation matches the params hashes in
     :mod:`meho_backplane.operations._validate`
@@ -178,6 +188,8 @@ def compute_preview_hash(envelope: Mapping[str, Any]) -> str:
     source = {key: envelope.get(key) for key in _PREVIEW_HASH_KEYS}
     if PARAMS_DIGEST_KEY in envelope:
         source[PARAMS_DIGEST_KEY] = envelope[PARAMS_DIGEST_KEY]
+    elif params_digest is not None:
+        source[PARAMS_DIGEST_KEY] = params_digest
     canonical = json.dumps(source, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -290,15 +302,19 @@ def _is_previewable(descriptor: EndpointDescriptor) -> bool:
     is on. Off (the default), a typed op previews as before: when it is
     destructive, or when it carries ``requires_approval``, is not a
     credential-class op and is not listed in
-    :mod:`~meho_backplane.operations.preview_needs_switch`.
+    :mod:`~meho_backplane.operations.preview_needs_switch`. With
+    ``CUSTOM_POLICY`` on, the code's plain approval mark counts here too,
+    although the effective flag no longer carries it
+    (:func:`~meho_backplane.operations.op_policy.plain_mark_counts_as_level`).
     """
+
     if descriptor.source_kind == "ingested":
         return True
     if descriptor.safety_level == "destructive":
         return True
     if not get_settings().preview_typed_writes:
         return (
-            descriptor.requires_approval
+            (descriptor.requires_approval or plain_mark_counts_as_level(descriptor))
             and classify_op(descriptor.op_id) not in _SENSITIVE_CLASSES
             and not preview_needs_switch(descriptor.op_id)
         )
@@ -765,9 +781,17 @@ def _redact_request_body(
     A body field the redactor masks in a real response is masked here too --
     no new raw-secret surface. A ``None`` body (no requestBody) round-trips
     to ``None`` without touching the engine.
+
+    For a call whose request carries a secret (``classify_op`` gives
+    ``credential_write`` or ``credential_use``) each
+    value under a secret name is first replaced by the fixed mark
+    (:func:`~meho_backplane.operations._preview._scrub_secret_param_keys`),
+    the same name rule and the same mark the echo of a waiting call uses.
     """
     if body is None:
         return None
+    if classify_op(op_id) in SECRET_REQUEST_OP_CLASSES:
+        body = _scrub_secret_param_keys(body)
     tenant = str(operator.tenant_id) if operator.tenant_id is not None else None
     redaction = apply_connector_boundary_redaction(
         body,
@@ -894,6 +918,15 @@ def _ok_ingested_envelope(
     redacted_body = _redact_request_body(
         request.body, connector_id=connector_id, operator=operator, op_id=op_id
     )
+    # A credential write or use shows its query inputs with the same mark as its
+    # body. The keyed digest of the literal query and body keeps the hash
+    # bound to each hidden value; it goes into the hash, not the answer.
+    credential_write = classify_op(op_id) in SECRET_REQUEST_OP_CLASSES
+    query = request.query
+    if query and credential_write:
+        query = _redact_request_body(
+            query, connector_id=connector_id, operator=operator, op_id=op_id
+        )
     _log.info(
         "preview_dispatch",
         connector_id=connector_id,
@@ -910,10 +943,15 @@ def _ok_ingested_envelope(
         "source_kind": descriptor.source_kind,
         "method": request.method,
         "resolved_path": request.path,
-        "query": request.query,
+        "query": query,
         "redacted_body": redacted_body,
     }
-    envelope["preview_hash"] = compute_preview_hash(envelope)
+    digest = (
+        compute_params_hash({"query": request.query, "body": request.body})
+        if credential_write
+        else None
+    )
+    envelope["preview_hash"] = compute_preview_hash(envelope, params_digest=digest)
     return envelope
 
 

@@ -81,6 +81,7 @@ from meho_backplane.connectors.schemas import (
     ResultHandle,
 )
 from meho_backplane.flight_recorder import capture as flight_recorder_capture
+from meho_backplane.input_refusal import refusal_entries
 from meho_backplane.jsonflux.query.json_pointer import json_type
 from meho_backplane.jsonflux.query.result_catalog import (
     AdmissionGuard,
@@ -88,6 +89,7 @@ from meho_backplane.jsonflux.query.result_catalog import (
     ResultFieldCatalog,
     _build_catalog_from_admitted,
 )
+from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
 from meho_backplane.operations.answer_ready import (
     COUNTS_BYTE_BUDGET,
     ITEMS_BYTE_BUDGET,
@@ -97,6 +99,7 @@ from meho_backplane.operations.answer_ready import (
     read_more_line,
 )
 from meho_backplane.operations.reducer import SECRET_REVEAL_CONTEXT_KEY
+from meho_backplane.operations.required_fields import REQUIRED_FIELDS_CONTEXT_KEY
 from meho_backplane.operations.result_document import (
     DOCUMENT_RECORD,
     document_drill_in_rationale,
@@ -366,7 +369,7 @@ _SCALAR_VALUE_TYPES = (str, int, float)
 #: whose scalars are NOT kept by default (#3633 / #3549). Their ops keep the
 #: explicit ``result_scalars`` opt-in, so an automatic copy never surfaces a
 #: secret-shaped value. Same set as ``operations.approval_context``.
-_CREDENTIAL_CLASSES = frozenset({"credential_read", "credential_mint", "credential_write"})
+_CREDENTIAL_CLASSES = CREDENTIAL_OP_CLASSES
 
 #: Bounds for the default scalar-sibling rule (#3633 / #3549). Without an
 #: op hint, the reducer keeps a reduced payload's scalar siblings inline, but
@@ -553,9 +556,24 @@ class JsonFluxReducer:
 
         A ``reveal_secret: true`` run (:data:`SECRET_REVEAL_CONTEXT_KEY`)
         gets ``(payload, None)``: nothing is stored.
+
+        The fields a connector always keeps (:func:`_required_values`) come
+        first in every summary, whole, outside the summary's size limits.
         """
         del schema  # schema is inferred from captured rows
 
+        result, handle = await self._reduce(payload, context)
+        if handle is None or result is payload or not isinstance(result, dict):
+            return result, handle
+        kept = _required_values(payload, context)
+        if not kept:
+            return result, handle
+        return {**kept, **{k: v for k, v in result.items() if k not in kept}}, handle
+
+    async def _reduce(
+        self, payload: Any, context: dict[str, Any] | None
+    ) -> tuple[Any, ResultHandle | None]:
+        """:meth:`reduce` without the fields a connector always keeps."""
         if context and context.get(SECRET_REVEAL_CONTEXT_KEY) is True:
             return payload, None
         if _always_document(context):
@@ -678,7 +696,8 @@ class JsonFluxReducer:
             return payload, None
         summary = {}
         if isinstance(payload, dict):
-            summary, omitted = _default_scalar_siblings(payload, None)
+            kept = frozenset(_required_values(payload, context))
+            summary, omitted = _default_scalar_siblings(payload, None, skip=kept)
             if omitted:
                 summary["omitted_scalar_count"] = len(omitted)
         summary.update(
@@ -1432,11 +1451,32 @@ def _preserved_scalars(
     hinted = _hinted_scalars(payload, envelope_key, context)
     if not isinstance(payload, dict) or envelope_key is None or _is_credential_class(context):
         return hinted, {}
-    preserved, omitted = _default_scalar_siblings(payload, envelope_key, skip=frozenset(hinted))
+    kept = frozenset({*hinted, *_required_values(payload, context)})
+    preserved, omitted = _default_scalar_siblings(payload, envelope_key, skip=kept)
     preserved.update(hinted)
     if omitted:
         preserved["omitted_scalar_count"] = len(omitted)
     return preserved, omitted
+
+
+def _required_values(payload: Any, context: dict[str, Any] | None) -> dict[str, Any]:
+    """The plain values of *payload* that every summary keeps.
+
+    The names come from the connector of the operation
+    (:mod:`~meho_backplane.operations.required_fields`). A value that is a
+    list or an object is not kept, and neither is one of the reducer's own
+    summary keys (:data:`_RESERVED_SUMMARY_KEYS`).
+    """
+    names = context.get(REQUIRED_FIELDS_CONTEXT_KEY) if context else None
+    if not names or not isinstance(payload, dict):
+        return {}
+    return {
+        name: payload[name]
+        for name in names
+        if name in payload
+        and name not in _RESERVED_SUMMARY_KEYS
+        and isinstance(payload[name], _SCALAR_VALUE_TYPES)
+    }
 
 
 def _hinted_scalars(
@@ -2421,6 +2461,6 @@ def _resolve_pagination_hint(context: dict[str, Any] | None) -> PaginationHint |
         _log.warning(
             "jsonflux_pagination_hint_validation_failed",
             op_id=context.get("op_id"),
-            errors=exc.errors(),
+            errors=refusal_entries(exc.errors()),
         )
         return None

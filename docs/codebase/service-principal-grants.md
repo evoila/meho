@@ -102,35 +102,61 @@ op a connector marks with `declare_per_call_approval` (`op_classes.py`; today
 operation registered as a change of rights, such as the Keycloak writes that
 change a token or a role): a person approves each
 call, and grant create refuses such a grant — `per_call_approval_grant_reason`.
-At call time one function gives these refusals: `never_covered_reason` in
-`service_grants.py`. It returns the kind and the reason of the first that
-holds: a credential call, per-call approval, a caller-address field,
-always wait, a delete sign. The run approval gate uses the same function
+A platform admin can turn approval off for some of these operations, for
+example `msad.group.add-member`, for the whole install or for one tenant's own
+copy. Both the console and the REST API or CLI need a written reason; the REST
+API and the CLI also need a fresh sign-in. The edit is written to the audit
+log. After it, a person in the web console runs a `caution` operation at once,
+and a `dangerous` operation still waits because of its risk level. A standing
+grant still does not cover the operation. MEHO refuses the edit for an
+operation registered as a change of rights, such as the Keycloak writes named
+above (`approval_off_rights_change`), for an operation with a caller-address
+parameter (`approval_off_caller_address`), and for a destructive operation
+(`approval_off_destructive`). The table "Edit rules" in `spec-ingestion.md`
+has the full list.
+At call time, for a service login outside sandbox mode, the gate first
+asks `policy/fixed_rules.py::fixed_rule_for`. When it names a rule (a
+credential call, a change of rights or of the policy, a destructive
+operation, a delete, a caller-address field), the gate looks up no
+standing grant and no run approval, and logs
+`policy_gate_fixed_rule_no_grant` with the rule id. The wait reason the
+caller reads stays the same. In the other cases (per-call approval,
+always wait, a root shell command) and in sandbox mode, one function gives
+these refusals: `never_covered_reason` in `service_grants.py`. It returns
+the kind and the reason of the first that holds: a credential call,
+per-call approval, a caller-address field, always wait, a delete sign.
+The run approval gate uses the same function in `_never_covered`, and
+also refuses a root shell command there
 ([run-approvals.md](run-approvals.md)). Only a delete sign leaves room for
 a sandbox delete grant.
 
 ### Credential calls
 
-One rule, in `service_grants.py`: a call that reads, writes or makes a
-credential always waits for a person. No standing grant, no agent grant
-and no run approval covers it.
+One rule, in `service_grants.py`: a call that reads, writes, makes or
+uses a credential always waits for a person. No standing grant, no agent
+grant and no run approval covers it.
 
-- The classes are `credential_read`, `credential_write` and
-  `credential_mint` (`CREDENTIAL_CLASSES`). The class comes from the class
+- The classes are `credential_read`, `credential_write`,
+  `credential_mint` and `credential_use` (`CREDENTIAL_CLASSES`, the same
+  set as `CREDENTIAL_OP_CLASSES` in `op_classes.py`). A person's own call
+  of a `credential_use` operation follows its risk level and approval
+  mark. The class comes from the class
   stored on the row of an ingested operation first, then from the op id
   (`resolve_op_class`: a connector's `declare_op_classes`, or the core
   lists in `broadcast/events.py`). A step of a multi-step operation has
   only its op id.
 - `credential_grant_reason` gives the reason: "A standing grant, an agent
   grant or a run approval never covers 'OP': it reads, writes or makes a
-  credential, so a person approves each call." `never_covered_reason`
+  credential, so a person approves each call." For a `credential_use`
+  operation that no connector marked credential capable it says "it uses
+  a credential" (`only_uses_credential`). `never_covered_reason`
   returns it with the kind `credential`.
 - Grant create refuses such an op by op id before the lookup, and by the
   stored class after it. The answer is the reason plus "Leave it out."
   (`credential_refusal`).
 - `credential_call_waits` says whether such a call waits: every
-  `credential_write` and `credential_mint` call, and a `credential_read`
-  call when its floor applies (a read marked in code as one that returns
+  `credential_write`, `credential_mint` and `credential_use` call, and a
+  `credential_read` call when its floor applies (a read marked in code as one that returns
   no secret value runs at once; `vault.kv.read` waits only with
   `reveal_secret`). The agent verdict and the run approval notes use it.
 - An install or tenant override that turns approval off does not turn it
@@ -147,7 +173,8 @@ and no run approval covers it.
 - Some operations can read, write or make any credential, because the
   caller says what they do. A connector marks them with
   `declare_credential_capable` (`op_classes.py`; today `k8s.exec`,
-  `k8s.apply`, `proxmox.api.write`, `argocd.app.set`,
+  `k8s.apply`, `k8s.delete`, `k8s.label`, `k8s.annotate`,
+  `k8s.namespace.create`, `proxmox.api.write`, `argocd.app.set`,
   `argocd.appproject.create` and `argocd.appproject.update`). Every
   `k8s.apply` counts, for every kind of object: there is no list of kinds
   that keep the rules of `k8s.apply` (see
@@ -160,6 +187,20 @@ and no run approval covers it.
   `raise_descriptor_for_params` sets `requires_approval` and
   `credential_call` on the row of each of their calls, so a person's own
   call waits too, also when the stored row asks for no approval.
+- One exception: `declare_sandbox_delete_grant` (`op_classes.py`; today
+  only `k8s.delete`). In sandbox mode a live delete grant may still cover
+  an op marked there, and only a delete grant: no standing grant, no
+  agent grant, no run approval and no approval override does. The mark
+  refuses an op with a credential class. The exception opens only when
+  the op has a delete sign other than `hard_to_undo`: a delete name or
+  pattern, a vendor delete action name, the `destructive` level, the HTTP
+  verb `DELETE` or the `destructive` tag. `hard_to_undo` never opens it,
+  with the switch `CUSTOM_POLICY` on or off: such an op with only
+  `hard_to_undo` is covered by no grant, and a delete grant for it is
+  refused. `_sandbox_delete_exception` in
+  `service_grants.py` holds the rule, for the grant lookup, for grant
+  create, for a step of a multi-step operation and for the step list
+  (`classify_subop_grantability`).
 - For a family of op ids a connector gives a match function instead:
   `declare_credential_capable_match` (`op_classes.py`). Today the
   Kubernetes connector matches the operations an ingest makes from a
@@ -169,8 +210,10 @@ and no run approval covers it.
   token, and every write (`POST`, `PUT`, `PATCH`, `DELETE`) on the path
   of an object or of a collection of objects, of every kind, namespaced
   or cluster-wide, of an ephemeral container, or of the approval of a
-  certificate signing request. A path can have any prefix in front. A
-  `/status` or `/scale` subresource keeps the rules of the operation.
+  certificate signing request, and every write to another sub-part of one
+  object (a path that goes on past the name of the object). A path can
+  have any prefix in front. Only a `status` or `scale` sub-part right
+  after the name of the object keeps the rules of the operation.
   The match reads the path of every operation made from an ingested API
   file, whatever the product: an API file of another product whose paths
   have the same form (`/api/v1/namespaces/...`,
@@ -209,13 +252,27 @@ and no run approval covers it.
 - The rule for writes: a write that chooses what a system runs later, or
   who gets rights, waits for a person on every call. A write that only
   starts what is already defined keeps its rules, because the definition
-  had to pass this rule when it was written. Examples that keep their
+  had to pass this rule when it was written. Writes that wait on every
+  call: `k8s.delete`, `k8s.label`, `k8s.annotate` and
+  `k8s.namespace.create`. Examples that keep their
   rules: `k8s.cronjob.run`, `k8s.scale`, `k8s.rollout.restart`,
-  `linux.service.control`, `argocd.app.sync` without a revision and
-  `argocd.app.rollback`.
+  `k8s.cordon`, `linux.service.control`, `argocd.app.sync` without a
+  revision and `argocd.app.rollback`.
 - The approval request of a credential call has `credential_wait` in its
   proposed effect: one line that says why it waits
-  (`service_grants.CREDENTIAL_CARD_LINE`). The approval card shows it.
+  (`service_grants.CREDENTIAL_CARD_LINE`; for a `credential_use` call
+  `CREDENTIAL_USE_CARD_LINE`, which says "it uses a credential"). The
+  approval card shows it.
+- With the switch `CUSTOM_POLICY` on, the params of one call can also give
+  it a delete sign: a connector's delete check (`declare_delete_check`,
+  `op_classes.py`) says the call deletes something, for example
+  `argocd.app.sync` or `argocd.app.rollback` with `prune` `true`. The
+  row of that call gets `delete_call_reason`, and
+  `_delete_shaped_reason_by_descriptor` reads it. No grant and no run
+  approval covers the call; grant create still takes the operation, since
+  its calls without the param delete nothing. The approval request has
+  `delete_wait` in its proposed effect, the sentence of the check, and the
+  approval card shows it.
 - A grant row that names such an op stays stored, but it never runs the
   call. `meho service-principals grants list` shows it as before.
 - The child operation check (`governed_subops.classify_subop_grantability`)
@@ -476,7 +533,8 @@ delete-shaped ops:
 - **by configured pattern** (`Settings.service_grant_delete_shaped_patterns`,
   env `SERVICE_GRANT_DELETE_SHAPED_PATTERNS`, `fnmatchcase` over the op id;
   default `DELETE:*`, `*.delete`, `*.destroy`, `*.remove`, `*.purge`,
-  `POST:/vswitch/*`),
+  `POST:/vswitch/*`; with the switch `CUSTOM_POLICY` on, the setting only
+  adds to these and never removes one),
 - **by vendor action name** (#4632): an ingested op id whose last path part
   starts with `Destroy`, `Delete`, `Remove` or `Unregister`, for example
   `POST:/VirtualMachine/{moId}/Destroy_Task`. The word may also follow a
@@ -492,7 +550,9 @@ delete-shaped ops:
   and
 - **by descriptor** (best-effort when a descriptor resolves via
   `lookup_descriptor`): the `destructive` safety tier (#3183), the HTTP
-  `DELETE` verb, or a hand-authored `destructive` tag on a typed op.
+  `DELETE` verb, a hand-authored `destructive` tag on a typed op, or,
+  with the switch `CUSTOM_POLICY` on, `hard_to_undo` on the operation's
+  own definition.
 
 The first two signs need only the op id (`delete_shaped_refusal_reason`),
 so they also work for an op with no stored row. All three signs are one
@@ -614,7 +674,9 @@ instance holds only disposable test systems: systems built for one test
 and deleted after it. On such an instance a tenant admin may give a
 service principal a **delete grant**: a standing grant for an operation
 with a delete sign (the `destructive` level, the HTTP verb `DELETE`, the
-`destructive` tag, a delete name, or a vendor delete action name), or for
+`destructive` tag, a delete name, a vendor delete action name, or, with
+the switch `CUSTOM_POLICY` on, `hard_to_undo` on the operation's own
+definition), or for
 a delete step of a multi-step operation. So an automated test run can
 build, change and delete its own systems with no wait for a person. Every
 other instance keeps the rules above.
@@ -689,6 +751,13 @@ What the code does:
   so a `destructive` step or child stays refused. A delete below
   `destructive` needs no hash. With no delete grant the call falls through
   to the rules above, so an ordinary grant never changes its verdict.
+  A delete grant covers a call that always waits (a credential call) only
+  for an op marked with `declare_sandbox_delete_grant` (today only
+  `k8s.delete`). For such an op only the delete grant table is read. A
+  step of a multi-step operation is cleared by the delete grant only in a
+  run that no person approved yet; in a run that goes on after an
+  approval, the step waits for its own approval, as every credential step
+  does.
 - **Role checks in a handler.** A service login has the `operator` role
   on purpose. An op whose handler asks for `tenant_admin` must let a
   service principal through when its call runs at once in sandbox mode,
@@ -702,6 +771,8 @@ What the code does:
   multi-step operation through `parent_audit_id`.
 - **The step list.** `GET /api/v1/operations/governed-subops` (CLI:
   `meho operation subops`) marks delete steps grantable with the mode on.
+  This holds for `k8s.delete` too: it is a credential step, but it has
+  the mark `declare_sandbox_delete_grant`.
 - **Display.** `/ready` has a top-level `sandbox_mode` (`"on"` / `"off"`)
   for every caller and `features.approval_queue.sandbox_mode`;
   `GET /api/v1/health` has `sandbox_mode`; `meho status` prints one line

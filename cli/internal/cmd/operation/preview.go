@@ -127,13 +127,18 @@ func newPreviewCmd() *cobra.Command {
 			"op with no single literal HTTP request to preview comes back " +
 			"`status=\"unavailable\"` (a destructive or approval-gated " +
 			"typed/composite op is the exception — it previews a param-bound " +
-			"request tuple). An approval-gated op that writes a credential " +
-			"(for example `vault.kv.put`) is not previewable and stays " +
+			"request tuple). An approval-gated typed/composite op that writes a " +
+			"credential and is not destructive (for example `vault.kv.put`) " +
+			"is not previewable and stays " +
 			"`status=\"unavailable\"`, so its secret params never surface. " +
 			"With the backplane switch `PREVIEW_TYPED_WRITES` on (off by " +
 			"default), every typed/composite write previews, also one that " +
-			"waits for approval only for some callers, and a credential write " +
-			"with its own safe preview shows only that plan, never the params.\n\n" +
+			"waits for approval only for some callers. The exception is a " +
+			"typed/composite credential write that is not destructive and has " +
+			"no safe preview of its own: it stays `status=\"unavailable\"` and " +
+			"gives no hash. A typed/composite credential write with its own safe " +
+			"preview gives a hash and never the params; it shows its plan only " +
+			"when that preview builds one.\n\n" +
 			"When the real call would be refused because the target's version " +
 			"is outside what the connector's catalog supports, and no other " +
 			"catalog of the same connector serves it, the preview is refused " +
@@ -324,6 +329,13 @@ func printPreviewResult(w io.Writer, connectorID, opID string, r *PreviewResult)
 	if len(r.ProposedEffect) > 0 && string(r.ProposedEffect) != "null" {
 		fmt.Fprintln(w, "  plan (proposed_effect):")
 		printPrettyOrRaw(w, r.ProposedEffect)
+		// A dry run that did not check every part gives a plan and a note.
+		if r.PlanShown != nil && !*r.PlanShown {
+			fmt.Fprintln(w, "  plan: not complete in this preview")
+			if r.PlanNote != "" {
+				fmt.Fprintf(w, "    %s\n", output.SafeText(r.PlanNote))
+			}
+		}
 	} else if r.PlanShown != nil && !*r.PlanShown {
 		fmt.Fprintln(w, "  plan: not shown in this preview")
 		if r.PlanNote != "" {

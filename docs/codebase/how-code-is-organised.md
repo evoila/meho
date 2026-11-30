@@ -111,7 +111,8 @@ Rules that CI checks:
   `backend/tests/test_unit_test_map.py`). When a test file moves to another
   folder, the CI test picker finds it by its name.
 - `folder_problems` in `backend/tests/_unit_connector_select.py` checks the
-  folders: each folder has an `__init__.py`; `tests/cross/` holds exactly
+  folders: `tests/cross/`, `tests/connectors/` and each
+  `tests/connectors/<name>/` have an `__init__.py`; `tests/cross/` holds exactly
   the `CONTRACT_TESTS` files; a connector test folder is named after a
   connector that no code outside the connector folders uses; and a file in
   a connector test folder uses no other connector.

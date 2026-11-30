@@ -66,6 +66,7 @@ from meho_backplane.policy.fixed_rules import (
     TARGET_RIGHTS_WAITS,
     fixed_rule_for,
 )
+from meho_backplane.policy.meho_itself import MEHO_OWN_CONNECTORS
 from meho_backplane.policy.stamp import forget_rule
 from meho_backplane.sandbox_mode import sandbox_mode_active
 from meho_backplane.settings import get_settings
@@ -740,10 +741,11 @@ def _fixed_rule_blocks_grants(operator: Operator, descriptor: EndpointDescriptor
     before it reads a grant. In sandbox mode the grant lookup decides the
     other rules, so a delete grant may still cover a delete
     (``docs/decisions/sandbox-mode.md``); a change of rights or of the
-    policy is held here in sandbox mode too.
+    policy is held here in sandbox mode too. A removal inside MEHO is the
+    one exception (:func:`_held_in_sandbox`).
     """
     rule = fixed_rule_for(descriptor, operator)
-    if rule is None or (sandbox_mode_active() and rule not in _HELD_IN_SANDBOX):
+    if rule is None or (sandbox_mode_active() and not _held_in_sandbox(rule, descriptor)):
         return False
     _log.info(
         "policy_gate_fixed_rule_no_grant",
@@ -760,6 +762,24 @@ def _fixed_rule_blocks_grants(operator: Operator, descriptor: EndpointDescriptor
 _HELD_IN_SANDBOX: Final[frozenset[str]] = frozenset(
     {RIGHTS_CHANGE_WAITS, POLICY_CHANGE_WAITS, TARGET_RIGHTS_WAITS}
 )
+
+
+def _held_in_sandbox(rule: str, descriptor: EndpointDescriptor) -> bool:
+    """True when the gate holds *rule* for *descriptor* also in sandbox mode.
+
+    An operation of MEHO's own connectors that changes rights and has a
+    delete sign (``targets.remove``) is not held: there a delete grant may
+    cover it, as for every other delete in sandbox mode. Only a delete
+    grant does; no other grant and no run approval covers a delete.
+    """
+    from meho_backplane.operations.service_grants import delete_grant_reason
+
+    if rule != TARGET_RIGHTS_WAITS:
+        return rule in _HELD_IN_SANDBOX
+    if f"{descriptor.impl_id}-{descriptor.version}" not in MEHO_OWN_CONNECTORS:
+        return True
+    patterns = get_settings().service_grant_delete_shaped_patterns
+    return delete_grant_reason(descriptor.op_id, patterns, descriptor) is None
 
 
 async def _grant_or_run_approval(

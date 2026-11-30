@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The personal agent rules in the import plan (``CUSTOM_POLICY`` on only).
+"""The agent rules in the import plan.
 
 :func:`agents_plan` adds to the diff of :func:`~meho_backplane.policy.service.build_plan`:
 
@@ -9,10 +9,10 @@
   and ``runs_at_once`` (for each role, the operations that run at once for
   a personal agent under the file's rules and classifications, and wait
   under the stored rules and classifications). Both only when one side
-  has a rule.
-* for the install's file: ``agents_above_limit``, each tenant with a stored
-  rule above the file's outer limit, with one warning each. Only when
-  there is such a tenant.
+  has a rule. With the ``CUSTOM_POLICY`` switch off, only ``agents``.
+* for the install's file, with the switch on: ``agents_above_limit``,
+  each tenant with a stored rule above the file's outer limit, with one
+  warning each. Only when there is such a tenant.
 
 It reads the database and writes nothing. The rules themselves are in
 :mod:`meho_backplane.policy.agent_rules`.
@@ -203,10 +203,11 @@ async def agents_plan(
     classification entries and the taxonomy before the import (the stored
     policy) and after it (the file). The stored rules are read with the
     stored classifications, and the file's rules with the file's. With the
-    ``CUSTOM_POLICY`` switch off, nothing is added.
+    ``CUSTOM_POLICY`` switch off, only the rules added, changed and removed
+    are shown (``agents``).
     """
     if not custom_policy:
-        return {}, []
+        return (agents_diff(before, document) if scope == "tenant" else {}), []
     if scope == "install":
         limit = personal_agent_limit(document, custom_policy=True)
         found = await _tenants_above_limit(session, limit)

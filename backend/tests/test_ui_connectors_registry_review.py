@@ -47,6 +47,7 @@ the same resolvable triple the registry list tests use).
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -89,7 +90,8 @@ from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_t
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.routes.connectors import build_router as build_connectors_router
-from meho_backplane.ui.templating import reset_templating_for_testing
+from meho_backplane.ui.routes.connectors.review_drawer import REVIEW_EDIT_REFUSED_HEADER
+from meho_backplane.ui.templating import get_templates, reset_templating_for_testing
 from tests._oidc_jwt_helpers import AUDIENCE as _DEFAULT_AUDIENCE
 from tests._oidc_jwt_helpers import ISSUER as _DEFAULT_ISSUER
 from tests._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
@@ -417,9 +419,7 @@ def test_drawer_is_lazy() -> None:
     # Each group body carries an hx-get to its group-body route (lazy).
     assert f'hx-get="/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/resources"' in body
     assert f'hx-get="/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/clusters"' in body
-    # The native ``toggle`` event fires on <details> and does not bubble,
-    # so the group body listens on its <details>.
-    assert 'hx-trigger="toggle once from:closest details"' in body
+    assert 'hx-trigger="toggle once"' in body
     # The per-op rows are NOT in the initial paint (the big-payload guard):
     # neither the op_id markup nor the per-op row marker ships.
     assert _OP_ID not in body
@@ -1576,3 +1576,168 @@ def test_confirm_click_by_an_operator_on_a_tenant_import_stores_nothing(
     assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
     assert "Admin role" in response.text
     assert _read_attributes() == (None, None)
+
+
+# ---------------------------------------------------------------------------
+# Console fixes: group open, op ids with dots, refused edit in the row
+# ---------------------------------------------------------------------------
+
+
+def _start_tags(body: str, tag: str) -> list[str]:
+    """Return every ``<tag ...>`` start tag in *body*."""
+    return re.findall(rf"<{tag}\b[^>]*>", body)
+
+
+def test_group_details_carries_the_lazy_load_trigger() -> None:
+    """Each group's ``<details>`` itself carries the lazy-load request.
+
+    The browser sends ``toggle`` to the ``<details>`` element only; a child
+    never gets it. So ``hx-get`` + ``hx-trigger="toggle once"`` must sit on
+    the ``<details>``, with the inner body as the target.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    try:
+        response = client.get(f"/ui/connectors/registry/{_CONNECTOR_ID}/review")
+    finally:
+        mock.stop()
+
+    assert response.status_code == 200, response.text
+    details = _start_tags(response.text, "details")
+    assert len(details) == 2
+    for group_key in ("resources", "clusters"):
+        (tag,) = [tag for tag in details if f'data-group-key="{group_key}"' in tag]
+        assert f'hx-get="/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/{group_key}"' in tag
+        assert 'hx-trigger="toggle once"' in tag
+        assert 'hx-target="find [data-group-body]"' in tag
+        assert 'hx-swap="innerHTML"' in tag
+    bodies = [tag for tag in _start_tags(response.text, "div") if "data-group-body" in tag]
+    assert len(bodies) == 2
+    assert all("hx-get" not in tag and "hx-trigger" not in tag for tag in bodies)
+
+
+def test_edit_forms_find_their_row_for_an_op_id_with_dots() -> None:
+    """An op id with dots never goes into an ``hx-target`` selector.
+
+    ``#review-op-row-vault.kv.read`` reads as one id and two CSS classes, so
+    htmx would find no element and send nothing. The forms target the
+    closest row instead.
+    """
+    op_id = "vault.kv.read"
+    template = get_templates().env.get_template("connectors/_review_op_row.html")
+    body = template.render(
+        connector_id="vault-1.x",
+        op={
+            "op_id": op_id,
+            "summary": "Read a secret",
+            "custom_description": None,
+            "safety_level": "caution",
+            "classified_safety_level": "safe",
+            "requires_approval": True,
+            "is_enabled": True,
+            "tenant_enabled": None,
+            "category": None,
+        },
+        is_tenant_admin=True,
+        csrf_token="token",
+    )
+
+    targets = re.findall(r'hx-target="([^"]*)"', body)
+    assert len(targets) == 4
+    assert all(target == "closest [data-review-op-row]" for target in targets)
+    assert all(op_id not in target for target in targets)
+    forms = _start_tags(body, "form")
+    assert len(forms) == 4
+    assert all("data-review-op-edit" in form for form in forms)
+    assert "data-review-op-row" in body
+    assert "data-review-op-error" in body
+
+
+def test_refused_edit_panel_is_marked_for_the_row_swap() -> None:
+    """A refused edit keeps its 403 and names itself for the drawer's swap rule.
+
+    htmx does not swap a 4xx answer by itself. The answer carries the
+    ``Meho-Review-Edit-Refused`` header, and ``review-op-edit-refused.js``
+    (loaded on the registry page) swaps only such an answer into the row's
+    error slot.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
+
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    try:
+        refused = client.patch(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
+            data={"requires_approval": "false", "reason": "read-only in practice"},
+            headers=_edit_headers(csrf),
+        )
+        invalid = client.patch(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
+            data={"safety_level": "nonsense"},
+            headers=_edit_headers(csrf),
+        )
+        page = client.get("/ui/connectors/registry")
+        script = client.get("/ui/static/src/app/review-op-edit-refused.js")
+    finally:
+        mock.stop()
+
+    assert refused.status_code == 403, refused.text
+    assert refused.headers["content-type"].startswith("text/html")
+    assert "Edit rejected" in refused.text
+    assert "data-registry-error" in refused.text
+    assert refused.headers[REVIEW_EDIT_REFUSED_HEADER] == "1"
+    assert invalid.status_code == 400, invalid.text
+    assert "Edit rejected" in invalid.text
+    assert invalid.headers[REVIEW_EDIT_REFUSED_HEADER] == "1"
+    assert _read_op_governance() == ("caution", True, False)
+
+    assert page.status_code == 200, page.text
+    assert '<script src="/ui/static/src/app/review-op-edit-refused.js" defer></script>' in page.text
+    assert script.status_code == 200
+    source = script.text
+    assert f'"{REVIEW_EDIT_REFUSED_HEADER}"' in source
+    assert '"data-review-op-edit"' in source
+    assert '"data-review-op-error"' in source
+    assert "htmx:beforeSwap" in source
+
+
+def test_empty_error_slot_takes_no_room() -> None:
+    """The row's error slot hides itself while it is empty.
+
+    The row is a flex column with a gap, so an empty child would add one
+    more gap under every row. ``empty:hidden`` only matches when nothing,
+    not even white space, sits between the start tag and the end tag.
+    """
+    template = get_templates().env.get_template("connectors/_review_op_row.html")
+    body = template.render(
+        connector_id="vault-1.x",
+        op={
+            "op_id": "vault.kv.read",
+            "summary": "Read a secret",
+            "custom_description": None,
+            "safety_level": "caution",
+            "classified_safety_level": "safe",
+            "requires_approval": True,
+            "is_enabled": True,
+            "tenant_enabled": None,
+            "category": None,
+        },
+        is_tenant_admin=False,
+        csrf_token="token",
+    )
+
+    match = re.search(r"(<div\b[^>]*\bdata-review-op-error\b[^>]*>)(</div>)?", body)
+    assert match is not None
+    start_tag, end_tag = match.groups()
+    assert re.search(r'class="[^"]*\bempty:hidden\b', start_tag)
+    assert end_tag == "</div>"

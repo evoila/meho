@@ -45,6 +45,7 @@ from meho_backplane.ui.auth.session_store import rotate_refresh
 from meho_backplane.ui.auth.tenant import save_session_tenant
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_token
 from meho_backplane.ui.routes import build_router as build_ui_router
+from meho_backplane.ui.routes import dashboard as dashboard_routes
 from meho_backplane.ui.routes import principal_blocks as ui_principal_blocks
 from tests._oidc_jwt_helpers import mint_token, mock_discovery_and_jwks
 from tests.test_ui_agent_grants import (
@@ -228,7 +229,7 @@ def test_tenant_admin_blocks_and_unblocks_in_their_own_tenant_with_one_audit_row
     try:
         blocked = client.post(
             _PAGE,
-            data={"sub": f" {_BLOCKED} ", "reason": "typed reason"},
+            data={"sub": _BLOCKED, "reason": " typed reason "},
             headers=_csrf_headers(csrf),
         )
         listed = client.get(_PAGE)
@@ -886,6 +887,10 @@ def test_a_refresh_that_finds_another_tenant_names_and_checks_that_tenant(
     assert f'name="meho_tenant" value="{_TENANT_A}"' not in page.text
 
 
+async def _no_landing(_session: object) -> bool:
+    return False
+
+
 class _OtherTabChoosesTheSameTenant:
     """A token check during which another tab chooses tenant A, the tenant the session holds."""
 
@@ -915,6 +920,9 @@ def test_a_refresh_that_finds_the_tenant_chosen_names_and_checks_that_tenant(
     monkeypatch.setattr(
         revalidation, "verify_access_token_with_refresh", _OtherTabChoosesTheSameTenant()
     )
+    # The install has no target, so `/ui/` would send this admin to the
+    # settings page. This test is about the dashboard itself.
+    monkeypatch.setattr(dashboard_routes, "lands_on_settings", _no_landing)
     pages = {}
     try:
         for path in ("/ui/", "/ui/account"):

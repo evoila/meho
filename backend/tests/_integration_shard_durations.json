@@ -62,6 +62,7 @@
   "tests/integration/test_reembed_row_lock_pg.py": 4.36,
   "tests/integration/test_retrieval_e2e.py": 13.19,
   "tests/integration/test_retrieve_principal_isolation_e2e.py": 3.81,
+  "tests/integration/test_retrieve_vector_index_pg.py": 5.0,
   "tests/integration/test_runbook_retry_overlap_pg.py": 5.46,
   "tests/integration/test_runner_enroll_revoke_turns_pg.py": 7.58,
   "tests/integration/test_runner_key_login_keycloak.py": 22.16,

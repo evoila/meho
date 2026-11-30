@@ -979,6 +979,7 @@
   "tests/test_operations_composite_wait_resume.py": 3.41,
   "tests/test_operations_connector_auth_failed.py": 3.18,
   "tests/test_operations_connector_auth_failed_not_http.py": 0.16,
+  "tests/test_operations_connector_auth_missing_right.py": 4.0,
   "tests/test_operations_connector_error_redaction.py": 1.56,
   "tests/test_operations_connector_http_403.py": 0.98,
   "tests/test_operations_connector_http_410.py": 0.14,

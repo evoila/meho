@@ -368,7 +368,7 @@ async def test_the_sink_drops_a_kept_login_of_a_target_changed_on_another_server
     connector._auth_config = AsyncMock(return_value={"known_hosts": None})  # type: ignore[method-assign]
     opened: list[_Conn] = []
 
-    async def _dial(target: Any, auth_kwargs: dict[str, Any]) -> _Conn:
+    async def _dial(target: Any, auth_kwargs: dict[str, Any], *_: Any) -> _Conn:
         opened.append(_Conn(target.host, target.port))
         return opened[-1]
 

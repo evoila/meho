@@ -418,19 +418,37 @@ Two kinds of rows carry a keyed hash of a call's params:
   call that changed any value, a password too, does not match.
   The request also keeps the params themselves, because MEHO runs the
   approved call with them:
-  - A call of class `credential_write` or `credential_use`, a waiting
-    plain step of a multi-step operation of one of these classes, and a
-    `k8s.apply` whose manifest holds a Secret
-    or a secret-looking value (the param a connector declares with
-    `declare_hidden_stored_param`),
-    keep the params, and the params of a parent multi-step call, only in
-    the encrypted one-time handoff (`approval_handoff`). The row keeps no
-    plain copy, also not when the request is approved and never runs.
-    Without a valid `APPROVAL_HANDOFF_ENCRYPTION_KEY` MEHO refuses such a
-    call instead of letting it wait. A `k8s.apply` gets its own refusal
-    text, which says what to set (`declare_hidden_stored_param(...,
+  - These calls keep the params, and the params of a parent multi-step
+    call, only in the encrypted one-time handoff (`approval_handoff`):
+    - a call of class `credential_write` or `credential_use`;
+    - a waiting plain step of a multi-step operation of one of these
+      classes;
+    - a `k8s.apply` whose manifest holds a Secret or a secret-looking
+      value (the param a connector declares with
+      `declare_hidden_stored_param`);
+    - a call whose params, or whose parent's params, hold a value under a
+      secret name, at any depth (`holds_secret_named_value` in
+      `operations/approval_queue.py`). The name rule is the one of the
+      broadcast scrub (`password`, `licenseKey`, `client_secret`, ...). A
+      string (also an empty one), an object or a list under such a name
+      counts. A number counts only when the last word of the name names
+      the secret (`password` yes, `password_max_age_days` no;
+      `name_ends_in_secret_word` in `broadcast/events.py`). `true`,
+      `false` and `null` never count.
+
+    The row keeps no params (`params` is NULL), and the parent of a step
+    keeps only `op_id` and `request_sent`, also when the request is
+    approved and never runs. The approved run reads the params from the
+    handoff once and checks them against `params_hash`. A re-run of a
+    failed run needs the params sent again. Without a valid
+    `APPROVAL_HANDOFF_ENCRYPTION_KEY` MEHO refuses such a call instead of
+    letting it wait, with the text "MEHO cannot keep this call while it
+    waits: the encrypted one-time store has no valid key
+    (APPROVAL_HANDOFF_ENCRYPTION_KEY)." (`HANDOFF_KEY_MISSING_REASON` in
+    `operations/dispatcher.py`). A `k8s.apply` gets its own refusal text,
+    which says what to set (`declare_hidden_stored_param(...,
     refusal=...)`).
-  - For most operations they are stored in `approval_request.params`,
+  - For every other call they are stored in `approval_request.params`,
     in plain form only while the request waits. As soon as the run claim
     is won (`claim_resume`), or the request is rejected, withdrawn or
     expires (`end_run_input`, also an approved request that nobody
@@ -443,13 +461,16 @@ Two kinds of rows carry a keyed hash of a call's params:
     (`POST /api/v1/approvals/{id}/rerun`) then needs the params sent
     again, as for a credential write; the stored copy with markers never
     runs (`_stored_call` treats it as not stored).
-    A marker the requester sent as a value is different (#6064). Example:
-    an object read from MEHO and passed back unchanged, like the
-    `expected_before` of a FortiGate interface update. Such params still
-    match `params_hash`, because the hash covers the marker too, so the
-    approved run uses them as sent (`_stored_params_can_run`). Stored
-    params with a marker that do not match the hash are the ones MEHO
-    hid; they never run.
+    Before an approved run uses the stored params, MEHO checks them
+    against `params_hash` every time (`_stored_params_can_run`). Only
+    params that match run. This holds with no marker, with any other
+    text and with MEHO's own marker. Params that do not match never run:
+    the resume ends with `approval_resume_params_unavailable`, and a
+    re-run asks for the params. A row with no `params_hash` never runs
+    its stored params. A marker the requester sent as a value matches,
+    because the hash covers it. Example: an object read from MEHO and
+    passed back unchanged, like the `expected_before` of a FortiGate
+    interface update. Such params run as sent.
   - For a `credential_write` operation they are not on the request row.
     They are encrypted in `approval_execution_payload` instead (see
     "Credential-write execution custody" below).
@@ -576,8 +597,11 @@ custody.
 credential-write operation (for example a Vault KV write) may wait for
 approval. This holds for human and service callers alike. Without a valid key,
 MEHO denies the operation instead of letting it wait, with the message
-`credential-write approval custody is unavailable; configure a valid
-APPROVAL_HANDOFF_ENCRYPTION_KEY before parking this operation`. In the Helm
+`MEHO cannot keep this call while it waits: the encrypted one-time store has
+no valid key (APPROVAL_HANDOFF_ENCRYPTION_KEY).` The same holds for every
+other call that keeps its params only in the one-time store (see "The params
+hash on requests and audit rows" above), for example a call whose params hold
+a password. In the Helm
 chart, `approvalHandoff.enabled` is unset by default. Unset means on when a
 built-in core part is on, and off when none is. `corePostgres.enabled` is
 `true` by default, so an install with unchanged values has the key. An
@@ -3603,7 +3627,8 @@ Where it shows:
 - **MCP** `meho_approvals_list` / `meho_approvals_get`: `result_state` and
   `resume_outcome`, same shape.
 - **CLI** `meho approvals list`: a `RUN` column (`not-run`, `started`,
-  `ok`, `FAILED`, or `-` when the request is not approved). `meho approvals
+  `ok`, `FAILED`, `step-asked` when a step asked for its own approval, or
+  `-` when the request is not approved). `meho approvals
   show` and `approve`: `Run:`, `Run started:`, `Run result:`, `Error code:`,
   `Next step:` (the `guidance`, when set; for an `UNCERTAIN` run one
   `Warning:` line with the advice instead) and `Run audit:` lines, with the
@@ -3626,6 +3651,23 @@ Where it shows:
   going" card that names the approvals history as the place where the
   result will show. The card never says the operation was re-dispatched
   when another caller may have refused it.
+- **A step asked for its own approval.** A run that ends
+  `awaiting_approval` (a step of a multi-step operation made a request of
+  its own) is stored as `failed`, but nothing failed. The summary keeps
+  the id of the new request (`waiting_request_id`, read off
+  `extras.approval_request_id`; console only, not on REST or MCP). The
+  console shows the state `waits_for_step_approval`: the card and the
+  detail modal say "a step of the run asked for its own approval" and
+  link the new request, or point to the list of all requests when the id
+  is not known; the list badge says "a step asked for approval". The
+  words say what happened, not that the step waits, so they stay true
+  after the step's request is approved, refused, expires or is withdrawn.
+  The CLI prints `Run: a step asked for its own approval` (the list's
+  `RUN` column `step-asked`) and names `meho approvals list --status all`. The in-order
+  approve, in the console and the CLI, stops at such a step and says the
+  same, not "send it again". The console's stopped card also links that
+  request when its id is a UUID. Every link to that request opens it in
+  the approvals dialog (`hx-get`), not as a page load.
 
 **Decision: reads of an approval request stay as they are here.** A client
 that polls `GET /api/v1/approvals/{id}` until the run ends makes one
@@ -6619,13 +6661,32 @@ repository, no operation made from an API file at run time.
   can cover it"; moves from `credential_read`, `credential_write`,
   `credential_mint` or `credential_use` to another class; or is removed. A new row passes, and
   so does a change to more approval or a higher level.
+- **A caller that runs more (`runs_more`).** A row may hold `answer`: each
+  caller column (`person`, `personal_agent`, `service_agent`) with `run`,
+  `wait` or `refuse`, and `rule`: each caller column with the id of the rule
+  that gave the answer. A caller column whose answer goes from `wait` or
+  `refuse` to `run` fails, and so does a caller column that is new in the
+  head with `run`. A new caller column with `wait` or `refuse` passes, like
+  a new row. A base row with no `answer` key does not count. The
+  snapshot has no `answer` key yet, so today nothing is found.
+- **A caller that loses its answer (`lost_answer`).** A caller column that
+  has an answer in the base row and none in the head row fails: the head row
+  has no `answer`, or not that column. Any answer other than `run`, `wait` or
+  `refuse`, in any row of either table, stops the judge.
 - **List a wanted change.** Add one entry for each change, with a one-line
   reason, to `backend/tests/snapshots/approval_table_approved.yaml`:
   `op_id`, `connector_id`, `change` (`lowered_level`, `lost_approval`,
-  `lost_never`, `left_credential` or `removed`) and `reason`. Only entries
+  `lost_never`, `left_credential`, `removed` or `lost_answer`) and `reason`. A `runs_more`
+  entry has `change: runs_more`, `rule` (the rule id) and `reason`, and no
+  `op_id`: one entry approves every `runs_more` change whose head row names
+  that rule for that caller column. One `lost_answer` entry covers every
+  caller column that its row loses; a second entry for the same row is
+  stale. Only entries
   that the pull request adds count. An entry that matches no change is
   stale and fails the job. An entry already on the base branch approves
-  nothing and never fails. Write each value on one line: plain text, or
+  nothing and never fails; when it is the only entry that would approve a
+  change, the judge says so under that change, and a new entry with a
+  different reason is needed. Write each value on one line: plain text, or
   text in quotes. The judge stops on an empty reason and on any other YAML
   form (for example a block that starts with `|` or `>`). A `#` after a
   space or a tab starts a comment, which is not part of the value.

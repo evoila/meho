@@ -33,11 +33,11 @@ the engine then redacts the full match span (group 0). Patterns capture
 the *value* shape, not the surrounding context, except for
 ``authorization_header`` where the redacted span is the whole
 ``Authorization: ...`` line because the header name itself is the
-operator-facing signal. One named pattern, ``bind_key_secret``, is
-not a regex: it is a :class:`SecretFinder` (see :mod:`.bind_secret`)
-that reads BIND config text the way BIND does and reports only the
-value spans, so the keyword and the comments around them stay
-readable.
+operator-facing signal. Four named patterns, ``bind_key_secret``,
+``url_secret``, ``pem_private_key`` and ``pem_private_key_tail``, are
+not a regex: each is a :class:`SecretFinder`. ``bind_key_secret`` (see :mod:`.bind_secret`)
+reads BIND config text the way BIND does and reports only the value
+spans, so the keyword and the comments around them stay readable.
 
 **False-positive posture.** Tier-1 is the cheap layer. It will
 *occasionally* over-redact a benign UUID-shaped or FQDN-shaped string,
@@ -284,17 +284,107 @@ _VENDOR_TOKEN = re.compile(
     r"(?<![A-Za-z0-9_])(?:" + "|".join(VENDOR_TOKEN_SHAPES) + r")(?![A-Za-z0-9_])",
 )
 
-# PEM private keys: the whole block from the ``BEGIN`` line to the
-# matching ``END`` line (``RSA PRIVATE KEY``, ``EC PRIVATE KEY``,
-# ``ENCRYPTED PRIVATE KEY``, ``OPENSSH PRIVATE KEY``, plain ``PRIVATE
-# KEY``), also with more than one space in the label. A block cut off
-# before its ``END`` line is redacted to the end of the text. Public keys
-# and certificates do not match.
-_PEM_PRIVATE_KEY = re.compile(
-    r"-----BEGIN ((?:[A-Z0-9]+ +)*)PRIVATE KEY-----"
-    r".*?(?:-----END \1PRIVATE KEY-----|\Z)",
-    re.DOTALL,
-)
+# PEM private keys (``RSA PRIVATE KEY``, ``EC PRIVATE KEY``, ``ENCRYPTED
+# PRIVATE KEY``, ``OPENSSH PRIVATE KEY``, plain ``PRIVATE KEY``), also
+# with more than one space in the label. Public keys and certificates do
+# not match. Two rules read the ``BEGIN`` and ``END`` lines with the same
+# code, each on its own: ``pem_private_key`` (the whole block) and
+# ``pem_private_key_tail`` (a key whose ``BEGIN`` line is before the text).
+
+#: The ``BEGIN`` or ``END`` line of a private key.
+_PEM_PRIVATE_KEY_MARK = re.compile(r"-----(BEGIN|END) ((?:[A-Z0-9]+ +)*)PRIVATE KEY-----")
+
+
+def _pem_key_marks(text: str) -> tuple[int, list[tuple[int, int]]]:
+    """Read the ``BEGIN`` and ``END`` lines of private keys in one pass.
+
+    Returns ``(tail_end, blocks)``:
+
+    * ``tail_end`` is the end of the last ``END`` line with no open
+      ``BEGIN`` line of its label before it, or ``0`` when there is none.
+    * ``blocks`` are the key blocks, left to right, never overlapping. A
+      block starts at a ``BEGIN`` line while no key is open. It ends at
+      the ``END`` line that closes the last open key, so keys whose lines
+      are mixed in one text are one block. A key that stays open runs
+      the block to the end of the text.
+
+    The pass keeps the number of open keys per label, so the work per
+    line is the same however many keys are open.
+    """
+    open_labels: dict[str, int] = {}
+    open_count = 0
+    block_start = 0
+    blocks: list[tuple[int, int]] = []
+    tail_end = 0
+    for mark in _PEM_PRIVATE_KEY_MARK.finditer(text):
+        kind, label = mark.group(1, 2)
+        if kind == "BEGIN":
+            if not open_count:
+                block_start = mark.start()
+            open_labels[label] = open_labels.get(label, 0) + 1
+            open_count += 1
+        elif label in open_labels:
+            open_labels[label] -= 1
+            if not open_labels[label]:
+                del open_labels[label]
+            open_count -= 1
+            if not open_count:
+                blocks.append((block_start, mark.end()))
+        else:
+            # An open block goes on; the tail span joins it.
+            tail_end = mark.end()
+    if open_count:
+        blocks.append((block_start, len(text)))
+    return tail_end, blocks
+
+
+class _PemPrivateKey:
+    """Rule ``pem_private_key``: every private key block in the text.
+
+    A block runs from a ``BEGIN`` line to the ``END`` line that closes
+    the last open key, or to the end of the text when a key stays open
+    (a block cut off before its ``END`` line).
+    """
+
+    def secret_spans(self, text: str) -> list[tuple[int, int]]:
+        """Return the key blocks of :func:`_pem_key_marks`."""
+        return _pem_key_marks(text)[1]
+
+
+class _PemPrivateKeyTail:
+    """The part of a private key from the start of the text to its ``END`` line.
+
+    A log read returns a window of the log: the last lines, a time range,
+    or an answer cut from the front at a size limit. When the window starts
+    inside a key, the text holds the key body and the ``END`` line but no
+    ``BEGIN`` line. An ``END`` line with no open ``BEGIN`` line of the same
+    label before it shows that all text before it is inside that key. So
+    this finder reports one span: from the start of the text to the end of
+    the last such ``END`` line, joined with every key block that starts
+    before that end. An ``END`` line closes one open key of its label, so
+    a later ``END`` line of that label with no open key of that label
+    ends a key tail again.
+
+    One pass over the text, so the scan time grows in step with its length.
+    The text is not judged by its shape: without an ``END`` line, nothing
+    is reported.
+    """
+
+    def secret_spans(self, text: str) -> list[tuple[int, int]]:
+        """Return ``[(0, end)]`` up to the last ``END`` line with no ``BEGIN`` before it."""
+        tail_end, blocks = _pem_key_marks(text)
+        if not tail_end:
+            return []
+        end = tail_end
+        for start, stop in blocks:
+            if start >= end:
+                break
+            end = max(end, stop)
+        return [(0, end)]
+
+
+_PEM_PRIVATE_KEY = _PemPrivateKey()
+_PEM_PRIVATE_KEY_TAIL = _PemPrivateKeyTail()
 
 # Kubeconfig: the giveaway is ``apiVersion: v1`` + ``kind: Config``
 # nearby in the same blob. We match the whole document by locking onto
@@ -407,6 +497,7 @@ NAMED_PATTERNS: Final[dict[str, re.Pattern[str] | SecretFinder]] = {
     "vendor_token": _VENDOR_TOKEN,
     "kubeconfig": _KUBECONFIG,
     "pem_private_key": _PEM_PRIVATE_KEY,
+    "pem_private_key_tail": _PEM_PRIVATE_KEY_TAIL,
     "password_hash": _PASSWORD_HASH,
     "ceph_key": _CEPH_KEY,
     "bind_key_secret": BIND_KEY_SECRET,
@@ -443,8 +534,9 @@ def secret_spans(pattern: re.Pattern[str] | SecretFinder, text: str) -> list[tup
     """Return the spans *pattern* finds in *text*, left to right, never overlapping.
 
     A regex reports its whole matches. A :class:`SecretFinder`
-    (``bind_key_secret``) reports only the secret part, so the text
-    around it stays readable. The engine replaces exactly these spans.
+    (``bind_key_secret``, ``url_secret``, ``pem_private_key``,
+    ``pem_private_key_tail``) reports only the secret part, so the text around it stays readable.
+    The engine replaces exactly these spans.
     """
     if isinstance(pattern, re.Pattern):
         return [match.span() for match in pattern.finditer(text)]

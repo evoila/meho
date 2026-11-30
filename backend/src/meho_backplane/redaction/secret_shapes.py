@@ -66,6 +66,7 @@ __all__ = ["REFUSED_PATTERNS", "SHAPE_WORDS", "listed_patterns", "secret_shape"]
 SHAPE_WORDS: Final[dict[str, str]] = {
     "bind_key_secret": "a BIND key secret",
     "pem_private_key": "a private key",
+    "pem_private_key_tail": "the end of a private key",
     "authorization_header": "an Authorization header",
     "bearer_token": "a bearer token",
     "jwt": "a JWT",

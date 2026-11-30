@@ -2889,7 +2889,23 @@ type BackendReadiness struct {
 // BlockCreate Body of “POST /api/v1/principals/blocked“.
 type BlockCreate struct {
 	Reason string `json:"reason"`
-	Sub    string `json:"sub"`
+
+	// Sub The login id (sub), or the agent name agent:<name> from the agent list.
+	Sub string `json:"sub"`
+}
+
+// BlockCreated Response of “POST /api/v1/principals/blocked“.
+type BlockCreated struct {
+	// Agent The agent name (agent:<name>) the block names, or null for a login id.
+	Agent        *string   `json:"agent"`
+	BlockedAt    time.Time `json:"blocked_at"`
+	BlockedBySub string    `json:"blocked_by_sub"`
+
+	// Message One sentence that says the block is stored.
+	Message string `json:"message"`
+	Reason  string `json:"reason"`
+	Scope   string `json:"scope"`
+	Sub     string `json:"sub"`
 }
 
 // BlockListResponse Response of “GET /api/v1/principals/blocked“.
@@ -2899,6 +2915,8 @@ type BlockListResponse struct {
 
 // BlockRead One block of the list.
 type BlockRead struct {
+	// Agent The agent name (agent:<name>) the block names, or null for a login id.
+	Agent        *string   `json:"agent"`
 	BlockedAt    time.Time `json:"blocked_at"`
 	BlockedBySub string    `json:"blocked_by_sub"`
 	Reason       string    `json:"reason"`
@@ -2987,6 +3005,7 @@ type BodyApprovalsInOrderRunUiApprovalsInOrderPost struct {
 
 // BodyBlockPersonUiBlockedPeoplePost defines model for Body_block_person_ui_blocked_people_post.
 type BodyBlockPersonUiBlockedPeoplePost struct {
+	Agent  *string `json:"agent,omitempty"`
 	Reason *string `json:"reason,omitempty"`
 	Sub    *string `json:"sub,omitempty"`
 }
@@ -13323,11 +13342,22 @@ type VaultStatus struct {
 
 // VersionResponse “GET /version“ response body.
 type VersionResponse struct {
-	AgentSwitches     *map[string]bool    `json:"agent_switches,omitempty"`
-	BuildDate         string              `json:"build_date"`
-	ChartVersion      *string             `json:"chart_version"`
-	ConnectorPackages *[]ConnectorPackage `json:"connector_packages,omitempty"`
-	GitSha            string              `json:"git_sha"`
+	AgentSwitches     *map[string]VersionResponse_AgentSwitches_AdditionalProperties `json:"agent_switches,omitempty"`
+	BuildDate         string                                                         `json:"build_date"`
+	ChartVersion      *string                                                        `json:"chart_version"`
+	ConnectorPackages *[]ConnectorPackage                                            `json:"connector_packages,omitempty"`
+	GitSha            string                                                         `json:"git_sha"`
+}
+
+// VersionResponseAgentSwitches0 defines model for .
+type VersionResponseAgentSwitches0 = bool
+
+// VersionResponseAgentSwitches1 defines model for .
+type VersionResponseAgentSwitches1 = int
+
+// VersionResponse_AgentSwitches_AdditionalProperties defines model for VersionResponse.agent_switches.AdditionalProperties.
+type VersionResponse_AgentSwitches_AdditionalProperties struct {
+	union json.RawMessage
 }
 
 // WithdrawRequestBody POST body for “…/withdraw“ (#4987).
@@ -18137,6 +18167,68 @@ func (t *ValidationError_Loc_Item) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsVersionResponseAgentSwitches0 returns the union data inside the VersionResponse_AgentSwitches_AdditionalProperties as a VersionResponseAgentSwitches0
+func (t VersionResponse_AgentSwitches_AdditionalProperties) AsVersionResponseAgentSwitches0() (VersionResponseAgentSwitches0, error) {
+	var body VersionResponseAgentSwitches0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromVersionResponseAgentSwitches0 overwrites any union data inside the VersionResponse_AgentSwitches_AdditionalProperties as the provided VersionResponseAgentSwitches0
+func (t *VersionResponse_AgentSwitches_AdditionalProperties) FromVersionResponseAgentSwitches0(v VersionResponseAgentSwitches0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeVersionResponseAgentSwitches0 performs a merge with any union data inside the VersionResponse_AgentSwitches_AdditionalProperties, using the provided VersionResponseAgentSwitches0
+func (t *VersionResponse_AgentSwitches_AdditionalProperties) MergeVersionResponseAgentSwitches0(v VersionResponseAgentSwitches0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsVersionResponseAgentSwitches1 returns the union data inside the VersionResponse_AgentSwitches_AdditionalProperties as a VersionResponseAgentSwitches1
+func (t VersionResponse_AgentSwitches_AdditionalProperties) AsVersionResponseAgentSwitches1() (VersionResponseAgentSwitches1, error) {
+	var body VersionResponseAgentSwitches1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromVersionResponseAgentSwitches1 overwrites any union data inside the VersionResponse_AgentSwitches_AdditionalProperties as the provided VersionResponseAgentSwitches1
+func (t *VersionResponse_AgentSwitches_AdditionalProperties) FromVersionResponseAgentSwitches1(v VersionResponseAgentSwitches1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeVersionResponseAgentSwitches1 performs a merge with any union data inside the VersionResponse_AgentSwitches_AdditionalProperties, using the provided VersionResponseAgentSwitches1
+func (t *VersionResponse_AgentSwitches_AdditionalProperties) MergeVersionResponseAgentSwitches1(v VersionResponseAgentSwitches1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t VersionResponse_AgentSwitches_AdditionalProperties) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *VersionResponse_AgentSwitches_AdditionalProperties) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // RequestEditorFn  is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
 
@@ -20009,6 +20101,9 @@ type ClientInterface interface {
 
 	// UiSettingsApplyUiSettingsApplyPostWithBody request with any body
 	UiSettingsApplyUiSettingsApplyPostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiSettingsExportUiSettingsExportGet request
+	UiSettingsExportUiSettingsExportGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiSettingsPreviewUiSettingsPreviewPostWithBody request with any body
 	UiSettingsPreviewUiSettingsPreviewPostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -28159,6 +28254,18 @@ func (c *Client) UiSettingsUiSettingsGet(ctx context.Context, reqEditors ...Requ
 
 func (c *Client) UiSettingsApplyUiSettingsApplyPostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiSettingsApplyUiSettingsApplyPostRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiSettingsExportUiSettingsExportGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiSettingsExportUiSettingsExportGetRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -54986,6 +55093,33 @@ func NewUiSettingsApplyUiSettingsApplyPostRequestWithBody(server string, content
 	return req, nil
 }
 
+// NewUiSettingsExportUiSettingsExportGetRequest generates requests for UiSettingsExportUiSettingsExportGet
+func NewUiSettingsExportUiSettingsExportGetRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/settings/export")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewUiSettingsPreviewUiSettingsPreviewPostRequestWithBody generates requests for UiSettingsPreviewUiSettingsPreviewPost with any type of body
 func NewUiSettingsPreviewUiSettingsPreviewPostRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
@@ -58343,6 +58477,9 @@ type ClientWithResponsesInterface interface {
 
 	// UiSettingsApplyUiSettingsApplyPostWithBodyWithResponse request with any body
 	UiSettingsApplyUiSettingsApplyPostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiSettingsApplyUiSettingsApplyPostResponse, error)
+
+	// UiSettingsExportUiSettingsExportGetWithResponse request
+	UiSettingsExportUiSettingsExportGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiSettingsExportUiSettingsExportGetResponse, error)
 
 	// UiSettingsPreviewUiSettingsPreviewPostWithBodyWithResponse request with any body
 	UiSettingsPreviewUiSettingsPreviewPostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiSettingsPreviewUiSettingsPreviewPostResponse, error)
@@ -61834,7 +61971,7 @@ func (r ListBlockedPrincipalsApiV1PrincipalsBlockedGetResponse) StatusCode() int
 type BlockPrincipalRouteApiV1PrincipalsBlockedPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON201      *BlockRead
+	JSON201      *BlockCreated
 	JSON422      *HTTPValidationError
 }
 
@@ -68799,6 +68936,27 @@ func (r UiSettingsApplyUiSettingsApplyPostResponse) StatusCode() int {
 	return 0
 }
 
+type UiSettingsExportUiSettingsExportGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+}
+
+// Status returns HTTPResponse.Status
+func (r UiSettingsExportUiSettingsExportGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiSettingsExportUiSettingsExportGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiSettingsPreviewUiSettingsPreviewPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -75239,6 +75397,15 @@ func (c *ClientWithResponses) UiSettingsApplyUiSettingsApplyPostWithBodyWithResp
 	return ParseUiSettingsApplyUiSettingsApplyPostResponse(rsp)
 }
 
+// UiSettingsExportUiSettingsExportGetWithResponse request returning *UiSettingsExportUiSettingsExportGetResponse
+func (c *ClientWithResponses) UiSettingsExportUiSettingsExportGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiSettingsExportUiSettingsExportGetResponse, error) {
+	rsp, err := c.UiSettingsExportUiSettingsExportGet(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiSettingsExportUiSettingsExportGetResponse(rsp)
+}
+
 // UiSettingsPreviewUiSettingsPreviewPostWithBodyWithResponse request with arbitrary body returning *UiSettingsPreviewUiSettingsPreviewPostResponse
 func (c *ClientWithResponses) UiSettingsPreviewUiSettingsPreviewPostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiSettingsPreviewUiSettingsPreviewPostResponse, error) {
 	rsp, err := c.UiSettingsPreviewUiSettingsPreviewPostWithBody(ctx, contentType, body, reqEditors...)
@@ -80322,7 +80489,7 @@ func ParseBlockPrincipalRouteApiV1PrincipalsBlockedPostResponse(rsp *http.Respon
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
-		var dest BlockRead
+		var dest BlockCreated
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -88905,6 +89072,22 @@ func ParseUiSettingsApplyUiSettingsApplyPostResponse(rsp *http.Response) (*UiSet
 	}
 
 	response := &UiSettingsApplyUiSettingsApplyPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	return response, nil
+}
+
+// ParseUiSettingsExportUiSettingsExportGetResponse parses an HTTP response from a UiSettingsExportUiSettingsExportGetWithResponse call
+func ParseUiSettingsExportUiSettingsExportGetResponse(rsp *http.Response) (*UiSettingsExportUiSettingsExportGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiSettingsExportUiSettingsExportGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

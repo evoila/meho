@@ -9,7 +9,16 @@
 
   Each control PATCHes
   ``/ui/connectors/registry/{connector_id}/operations/{op_id}`` and swaps
-  THIS row's outerHTML with the re-rendered row. The ``op_id`` is the
+  THIS row's outerHTML with the re-rendered row. The forms find their row
+  with ``hx-target="closest [data-review-op-row]"``, never with an id built
+  from the op id: an op id with dots (``vault.kv.read``) would read as CSS
+  classes in an ``#id`` selector, and no element would match.
+
+  A refused edit (400, or the 403 for a tenant admin turning approval off)
+  answers with the "Edit rejected" panel and the error status. Every edit
+  form carries ``data-review-op-edit``, so ``review-op-edit-refused.js``
+  puts that panel into the row's ``data-review-op-error`` slot. The row
+  stays as it was, because the edit did not land. The ``op_id`` is the
   natural key ``f"{method}:{path}"`` (e.g. ``GET:/repos/{owner}/{repo}/issues``)
   which CONTAINS slashes; it is emitted RAW into the ``hx-patch`` URL
   (Jinja HTML-escapes the attribute but does NOT URL-encode the path) so
@@ -107,7 +116,8 @@
       <form
         class="flex items-center gap-1"
         hx-patch="{{ patch_url }}"
-        hx-target="#{{ row_id }}"
+        hx-target="closest [data-review-op-row]"
+        data-review-op-edit
         hx-swap="outerHTML"
         hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
         hx-confirm="Change the safety level of {{ op.op_id }}? Relaxing it widens what agents may call without extra gating."
@@ -137,7 +147,8 @@
       <form
         class="flex items-center gap-1"
         hx-patch="{{ patch_url }}"
-        hx-target="#{{ row_id }}"
+        hx-target="closest [data-review-op-row]"
+        data-review-op-edit
         hx-swap="outerHTML"
         hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
         {% if op.requires_approval %}
@@ -176,7 +187,8 @@
       <form
         class="flex items-center gap-1"
         hx-patch="{{ patch_url }}"
-        hx-target="#{{ row_id }}"
+        hx-target="closest [data-review-op-row]"
+        data-review-op-edit
         hx-swap="outerHTML"
         hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
         {% if not op.is_enabled %}
@@ -200,7 +212,8 @@
       <form
         class="flex items-center gap-1 grow"
         hx-patch="{{ patch_url }}"
-        hx-target="#{{ row_id }}"
+        hx-target="closest [data-review-op-row]"
+        data-review-op-edit
         hx-swap="outerHTML"
         hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
         data-control-form="custom_description"
@@ -247,6 +260,12 @@
       This tenant: {{ "on" if op.tenant_enabled else "off" }}.
     </div>
   {% endif %}
+
+  {#- ---- Refused edit ----
+      Empty until an edit is refused; ``review-op-edit-refused.js`` puts
+      the "Edit rejected" panel here. The next successful edit re-renders
+      the whole row, so the panel goes away. -#}
+  <div class="empty:hidden" data-review-op-error aria-live="polite"></div>
 
   {#- ---- Enable-time advisory (warnings never block) ----
       ``warnings`` is unset when the row is rendered as part of a group

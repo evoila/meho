@@ -5664,7 +5664,7 @@
           "connectors"
         ],
         "summary": "Get Review Endpoint",
-        "description": "Return the full review payload for *connector_id*.\n\nOperator-level read: any operator can inspect a connector their\ntenant owns plus built-ins. Editing the payload requires\n``tenant_admin`` via the PATCH routes. Cross-tenant /\nnon-existent connector \u2192 404 (the deliberate conflation). A label\nthat resolves to a built-in-only row still returns 200 (the\nG0.13-T5 #1135 global fallback); a label that maps to **both** a\ntenant row and a built-in row \u2192 409 ``connector_scope_ambiguous``\nwith the candidate list (G0.26-T1 #1801), identical to the write\nsibling ``POST /{id}/enable-reads`` via the shared service resolver.\n\nThe optional ``prefer=tenant|builtin`` query param (G0.26-T? #2029)\nmakes that 409 actionable: it resolves directly to the named scope\nand skips the ambiguity probe, so an operator who has both rows can\ntarget the tenant-curated one (``prefer=tenant``) or the built-in\none (``prefer=builtin``). ``prefer=legacy`` shows the tenant's old\ncopy stored under a former product name (#4889), the copy ``DELETE``\nremoves first. Omitted \u2192 the fail-loud default.",
+        "description": "Return the full review payload for *connector_id*.\n\nOperator-level read: any operator can inspect a connector their\ntenant owns plus built-ins. Editing the payload requires\n``tenant_admin`` via the PATCH routes. Cross-tenant /\nnon-existent connector \u2192 404 (the deliberate conflation). A label\nthat resolves to a built-in-only row still returns 200 (the\nG0.13-T5 #1135 global fallback); a label that maps to **both** a\ntenant row and a built-in row \u2192 409 ``connector_scope_ambiguous``\nwith the candidate list (G0.26-T1 #1801).\n\nThe optional ``prefer=tenant|builtin`` query param (G0.26-T? #2029)\nmakes that 409 actionable: it resolves directly to the named scope\nand skips the ambiguity probe, so an operator who has both rows can\ntarget the tenant-curated one (``prefer=tenant``) or the built-in\none (``prefer=builtin``). ``prefer=legacy`` shows the tenant's old\ncopy stored under a former product name (#4889), the copy ``DELETE``\nremoves first. Omitted \u2192 the fail-loud default.",
         "operationId": "get_review_endpoint_api_v1_connectors__connector_id__review_get",
         "parameters": [
           {
@@ -11155,7 +11155,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/BlockRead"
+                  "$ref": "#/components/schemas/BlockCreated"
                 }
               }
             }
@@ -15975,7 +15975,7 @@
           "ui"
         ],
         "summary": "Ui Dashboard",
-        "description": "Render ``GET /ui/`` for the authenticated operator.\n\nPer acceptance criterion 1 on #866: returns 200 with\n``<title>MEHO Operator Console`` plus the 3x2 grid + sidebar\nlinks to all five surfaces (the sidebar is inherited from\n``base.html``).\n\nThe handler also mints + sets the CSRF cookie so any subsequent\nHTMX ``hx-post`` / ``hx-delete`` from this page passes the\ndouble-submit check.",
+        "description": "Render ``GET /ui/`` for the authenticated operator.\n\nPer acceptance criterion 1 on #866: returns 200 with\n``<title>MEHO Operator Console`` plus the 3x2 grid + sidebar\nlinks to all five surfaces (the sidebar is inherited from\n``base.html``).\n\nThe handler also mints + sets the CSRF cookie so any subsequent\nHTMX ``hx-post`` / ``hx-delete`` from this page passes the\ndouble-submit check.\n\nOn a fresh install this is where every login ends up, so an admin is sent\nto the settings page instead (#4048); see\n:func:`~meho_backplane.ui.routes.settings.lands_on_settings`.",
         "operationId": "ui_dashboard_ui__get",
         "responses": {
           "200": {
@@ -27511,7 +27511,7 @@
           "ui-settings"
         ],
         "summary": "Ui Settings",
-        "description": "``GET /ui/settings``: the upload form.\n\nA person without the admin role gets a console page that says so (403),\nnot JSON. The preview and the apply answer such a person with JSON, as\nthey are not pages.",
+        "description": "``GET /ui/settings``: the export button, the upload form and the history.\n\nA person without the admin role gets a console page that says so (403),\nnot JSON. The preview and the apply answer such a person with JSON, as\nthey are not pages.",
         "operationId": "ui_settings_ui_settings_get",
         "responses": {
           "200": {
@@ -27522,6 +27522,24 @@
                   "type": "string"
                 }
               }
+            }
+          }
+        }
+      }
+    },
+    "/ui/settings/export": {
+      "get": {
+        "tags": [
+          "ui-settings"
+        ],
+        "summary": "Ui Settings Export",
+        "description": "``GET /ui/settings/export``: the file, or the page with the reasons it was refused.\n\nThe same code as ``GET /api/v1/settings/export``: a tenant admin gets\ntheir own tenant, a platform admin every tenant. Stored data that holds a\nsecret refuses the export (409); the page then names each place.",
+        "operationId": "ui_settings_export_ui_settings_export_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/yaml": {}
             }
           }
         }
@@ -30538,7 +30556,8 @@
             "type": "string",
             "maxLength": 255,
             "minLength": 1,
-            "title": "Sub"
+            "title": "Sub",
+            "description": "The login id (sub), or the agent name agent:<name> from the agent list."
           },
           "reason": {
             "type": "string",
@@ -30555,6 +30574,53 @@
         ],
         "title": "BlockCreate",
         "description": "Body of ``POST /api/v1/principals/blocked``."
+      },
+      "BlockCreated": {
+        "properties": {
+          "sub": {
+            "type": "string",
+            "title": "Sub"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "blocked_by_sub": {
+            "type": "string",
+            "title": "Blocked By Sub"
+          },
+          "blocked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Blocked At"
+          },
+          "agent": {
+            "type": "string",
+            "nullable": true,
+            "title": "Agent",
+            "description": "The agent name (agent:<name>) the block names, or null for a login id."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "One sentence that says the block is stored."
+          }
+        },
+        "type": "object",
+        "required": [
+          "sub",
+          "scope",
+          "reason",
+          "blocked_by_sub",
+          "blocked_at",
+          "message"
+        ],
+        "title": "BlockCreated",
+        "description": "Response of ``POST /api/v1/principals/blocked``."
       },
       "BlockListResponse": {
         "properties": {
@@ -30595,6 +30661,12 @@
             "type": "string",
             "format": "date-time",
             "title": "Blocked At"
+          },
+          "agent": {
+            "type": "string",
+            "nullable": true,
+            "title": "Agent",
+            "description": "The agent name (agent:<name>) the block names, or null for a login id."
           }
         },
         "type": "object",
@@ -30892,6 +30964,11 @@
           "sub": {
             "type": "string",
             "title": "Sub",
+            "default": ""
+          },
+          "agent": {
+            "type": "string",
+            "title": "Agent",
             "default": ""
           },
           "reason": {
@@ -49110,7 +49187,14 @@
           },
           "agent_switches": {
             "additionalProperties": {
-              "type": "boolean"
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
             },
             "type": "object",
             "title": "Agent Switches",

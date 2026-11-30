@@ -62,7 +62,7 @@ whatever legal edit arrives (the REST handler is the authority).
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 import structlog
 from fastapi import HTTPException, Request
@@ -89,6 +89,7 @@ __all__ = [
     "CONNECTOR_ID_MAX",
     "GROUP_KEY_MAX",
     "OP_ID_MAX",
+    "REVIEW_EDIT_REFUSED_HEADER",
     "render_group_body",
     "render_op_row",
     "render_review_drawer",
@@ -109,6 +110,10 @@ GROUP_KEY_MAX = 64
 #: ``op_id`` is ``f"{method}:{path}"``; an HTTP path can be long, but a
 #: segment past this is not a real op -- bound it before any DB work.
 OP_ID_MAX = 2048
+
+#: Set on the "Edit rejected" panel of a refused edit (400 / 403), so
+#: ``static/src/app/review-op-edit-refused.js`` swaps it into the row.
+REVIEW_EDIT_REFUSED_HEADER: Final[str] = "Meho-Review-Edit-Refused"
 
 
 def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
@@ -208,6 +213,23 @@ def _render_error_panel(
     )
 
 
+def _render_edit_rejected(request: Request, *, message: str, status_code: int) -> HTMLResponse:
+    """Render the "Edit rejected" panel of a refused per-op edit.
+
+    The panel keeps the error status. The header lets
+    ``review-op-edit-refused.js`` swap it into the row, because htmx does
+    not swap a 4xx answer by itself.
+    """
+    response = _render_error_panel(
+        request,
+        title="Edit rejected",
+        message=message,
+        status_code=status_code,
+    )
+    response.headers[REVIEW_EDIT_REFUSED_HEADER] = "1"
+    return response
+
+
 def _panel_from_http_exception(
     request: Request,
     exc: HTTPException,
@@ -260,12 +282,7 @@ def _panel_from_http_exception(
         # #4711: a refused risk level / approval edit (a level below the
         # classification, a missing reason, a destructive op, or a tenant
         # admin turning approval off) is a panel, not an error page.
-        return _render_error_panel(
-            request,
-            title="Edit rejected",
-            message=str(detail),
-            status_code=exc.status_code,
-        )
+        return _render_edit_rejected(request, message=str(detail), status_code=exc.status_code)
     raise exc
 
 
@@ -512,9 +529,8 @@ async def submit_op_edit(
     except ValueError as exc:
         # An out-of-enum safety_level (Pydantic ``Literal`` violation)
         # surfaces as the friendly 400 panel, not a framework 422.
-        return _render_error_panel(
+        return _render_edit_rejected(
             request,
-            title="Edit rejected",
             message=f"The edit to {op_id!r} is invalid: {exc}.",
             status_code=400,
         )

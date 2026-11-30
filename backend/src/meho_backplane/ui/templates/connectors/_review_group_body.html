@@ -6,7 +6,7 @@
   Task #1887 T3). Returned by
   ``GET /ui/connectors/registry/{connector_id}/review/groups/{group_key}``
   and swapped into the group's ``<details>`` body on first open (the
-  drawer shell's ``hx-trigger="toggle once from:closest details"``). The lazy half of
+  drawer shell's ``hx-trigger="toggle once"``). This is the lazy half of
   the big-payload guard: the per-op rows for a group materialise ONLY when
   the operator expands that group, never in the initial drawer paint.
 

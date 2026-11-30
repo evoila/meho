@@ -52,9 +52,16 @@ from meho_backplane.redaction.secret_shapes import listed_patterns
 
 __all__ = ["CheckedPart", "check_part", "ends_inside_private_key"]
 
-#: The patterns that are replaced: the whole one list of secret shapes, in
-#: its order.
-KNOWN_SECRET_PATTERNS: Final[tuple[str, ...]] = listed_patterns()
+#: The patterns that are replaced: the one list of secret shapes, in its
+#: order, without the shapes named here.
+KNOWN_SECRET_PATTERNS: Final[tuple[str, ...]] = listed_patterns(
+    {
+        "pem_private_key_tail": (
+            "an upload sends the whole file, and this check follows the BEGIN and END"
+            " lines of a key over its parts itself (ends_inside_private_key)"
+        )
+    }
+)
 
 # A secret-like name, maybe quoted or escaped, then ``:`` or ``=``, then a
 # value of at least 6 characters. The value stops at whitespace, a quote, a

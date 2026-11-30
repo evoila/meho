@@ -4,9 +4,8 @@
 """The approval card of an install import, and the run after the click.
 
 * The card of a waiting import of the install's file shows the ``limits``
-  part of the plan (added, changed, removed), read with the same
-  ``CUSTOM_POLICY`` switch as the run. With the switch off, the card has no
-  ``limits`` section. After the click the stored policy holds what the card
+  part of the plan (added, changed, removed), with any state of the
+  ``CUSTOM_POLICY`` switch. After the click the stored policy holds what the card
   showed.
 * An import planned with the switch on (of the install's file or of a
   tenant's file) holds ``planned_with_custom_policy: true``. A card planned
@@ -23,7 +22,7 @@ and approves with a click in the web console
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, Final
 from unittest.mock import AsyncMock
 
 import pytest
@@ -63,6 +62,12 @@ from ._targets_helpers import (
 _DANGEROUS = "limits: {personal_agent_up_to: dangerous}\n"
 _CAUTION = "limits: {personal_agent_up_to: caution}\n"
 _EDIT = FILE_P.replace("policy: v1\n", "policy: v1\ndescription: an unrelated edit\n")
+#: The ``limits`` section of the plan of :data:`_EDIT` after :data:`_DANGEROUS` is stored.
+_REMOVED: Final[dict[str, Any]] = {
+    "added": [],
+    "changed": [],
+    "removed": [{"key": "personal_agent_up_to", "value": "dangerous"}],
+}
 
 
 def _switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
@@ -169,7 +174,7 @@ async def test_the_card_shows_the_limits_part_that_the_run_stores(
 
 
 @pytest.mark.asyncio
-async def test_with_the_switch_off_the_card_has_no_limits_section(
+async def test_with_the_switch_off_the_card_shows_the_limits_section(
     client: TestClient,
     embedding: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
@@ -182,7 +187,7 @@ async def test_with_the_switch_off_the_card_has_no_limits_section(
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         _request_id, card = await _ask(client, key, _EDIT)
-    assert "limits" not in card["diff"]
+    assert card["diff"]["limits"] == _REMOVED
     assert "planned_with_custom_policy" not in card
 
 
@@ -259,7 +264,7 @@ async def test_only_a_card_planned_with_the_switch_on_holds_the_field(
     ("at_ask", "at_run", "card_limits", "stores", "after"),
     [
         pytest.param(
-            False, True, None, False, {"personal_agent_up_to": "dangerous"}, id="5-and-20"
+            False, True, _REMOVED, False, {"personal_agent_up_to": "dangerous"}, id="5-and-20"
         ),
         pytest.param(
             True,
@@ -285,9 +290,7 @@ async def test_only_a_card_planned_with_the_switch_on_holds_the_field(
             None,
             id="7-and-22",
         ),
-        pytest.param(
-            False, False, None, True, {"personal_agent_up_to": "dangerous"}, id="8-and-19"
-        ),
+        pytest.param(False, False, _REMOVED, True, None, id="8-and-19"),
     ],
 )
 async def test_the_run_stores_nothing_when_the_switch_is_not_the_same_as_on_the_card(

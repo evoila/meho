@@ -79,6 +79,9 @@ class CredentialPlan:
     #: The Google Cloud project of that secret (store ``gsm``), when the
     #: reference names one the loader can read.
     project: str = ""
+    #: The Google Secret Manager reference is one the loader refuses (store
+    #: ``gsm``). ``store_name`` then holds the whole reference.
+    gsm_ref_invalid: bool = False
 
 
 @dataclass(frozen=True)
@@ -149,7 +152,9 @@ def _store_of(target: TargetORM) -> CredentialPlan:
         try:
             project, secret, _version, _field = _parse_gsm_ref(store_ref, target_name=target.name)
         except GcpSecretManagerReadError:
-            return CredentialPlan(state="", store="gsm", store_name=store_ref)
+            return CredentialPlan(
+                state="", store="gsm", store_name=store_ref, gsm_ref_invalid=True
+            )
         return CredentialPlan(state="", store="gsm", store_name=secret, project=project)
     if kind != "vault":
         return CredentialPlan(state="", store=kind, store_name=kind)

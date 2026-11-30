@@ -732,7 +732,7 @@ def test_gsm_secret_name_leaves_out_the_version_and_the_field(
 
 def test_gsm_default_backend_with_a_plain_ref(monkeypatch: pytest.MonkeyPatch) -> None:
     _setup()
-    _seed_target(_TENANT_A, "web-1", secret_ref="web-1-cred")
+    _seed_target(_TENANT_A, "web-1", secret_ref="proj-x/web-1-cred")
     monkeypatch.setenv("CREDENTIAL_BACKEND", "gsm")
     get_settings.cache_clear()
     _patch_ops(monkeypatch)
@@ -740,8 +740,30 @@ def test_gsm_default_backend_with_a_plain_ref(monkeypatch: pytest.MonkeyPatch) -
     with mock:
         card = client.get("/ui/connectors/web-1/credential")
     assert "MEHO cannot store credentials yet" in card.text
-    assert "web-1-cred" in card.text
+    assert "data-credential-gsm-project>proj-x</code>" in card.text
+    assert "data-credential-gsm-secret>web-1-cred</code>" in card.text
     assert "<form" not in card.text
+
+
+def test_gsm_install_with_a_path_the_loader_refuses_asks_to_fix_the_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "web-1")
+    monkeypatch.setenv("CREDENTIAL_BACKEND", "gsm")
+    get_settings.cache_clear()
+    calls = _patch_ops(monkeypatch)
+    client, mock, _csrf = _client()
+    with mock:
+        card = client.get("/ui/connectors/web-1/credential")
+    assert "data-credential-gsm-invalid" in card.text
+    assert f"tenants/{_TENANT_A}/web-1</code>" in card.text
+    assert "is not a Google Secret Manager path" in card.text
+    assert "&lt;project&gt;/&lt;secret&gt;" in card.text
+    assert "Create the secret" not in card.text
+    assert "data-credential-gsm-secret" not in card.text
+    assert "<form" not in card.text
+    assert calls == []
 
 
 def test_post_without_the_csrf_token_is_403(monkeypatch: pytest.MonkeyPatch) -> None:

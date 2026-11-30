@@ -155,12 +155,14 @@ site_waiting() {
       if length == 0 then error("no answer") else . end
       | if all(.[]; (.workflow_runs | type) == "array") then . else error("not a list") end
       | [.[].workflow_runs[] | select(.status != "completed")
+         | if $event == "" or ((.event | type) == "string" and .event != "") then .
+           else error("no event") end
          | select($event == "" or .event == $event) | .id | tostring] | join(" ")' \
       <<<"${runs}" 2>/dev/null)" || return 1
     if [[ -n "${event}" ]]; then
       open="$(wc -w <<<"${ids}")"
       if (( open > max_open_runs )); then
-        printf '%s\n' "${open}"
+        printf '%d\n' "${open}"
         return 2
       fi
     fi

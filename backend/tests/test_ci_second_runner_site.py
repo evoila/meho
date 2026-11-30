@@ -1462,6 +1462,20 @@ def test_pick_counts_only_the_pull_request_runs_of_ci(tmp_path: Path) -> None:
     assert "and 1 jobs wait there" in result.stdout
 
 
+@pytest.mark.parametrize("event", [None, "", 7], ids=["missing", "empty", "not-text"])
+def test_pick_keeps_today_s_pool_when_an_open_ci_run_has_no_event(
+    tmp_path: Path, event: object
+) -> None:
+    run: dict[str, Any] = {"id": 7, "status": "queued"}
+    if event is not None:
+        run["event"] = event
+    value, result = _pick_with_queue(
+        tmp_path, {"ci.yml": json.dumps({"workflow_runs": [run]})}, {7: _site_waiting_jobs(4)}
+    )
+    assert value == ""
+    assert "could not count the jobs that wait for the second runner site" in result.stdout
+
+
 def test_pick_step_can_never_break_the_changes_job() -> None:
     changes = _ci_jobs()["changes"]
     (step,) = [s for s in changes["steps"] if s.get("id") == "second-site"]

@@ -3242,6 +3242,10 @@ jobs:
           # anyway, so name it here. Line counts are the same in both cores
           # (SonarCloud parity).
           COVERAGE_CORE: ctrace
+          # The test map also records which other files each test reads
+          # (templates, data files, files outside backend/): see
+          # tests/_test_map_reads.py. Each worker writes one record here.
+          MEHO_TEST_MAP_READS_DIR: test-map-reads
         # Same unit sweep as the required lane (--ignore=tests/integration),
         # with -n 3 like the unit shards (#7103; see THREE WORKERS, 10 SHARDS
         # in this job's header). Each worker writes its own data file. --dist loadscope keeps a
@@ -3332,10 +3336,12 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: python-coverage-data-shard-${{ matrix.shard }}
-          # The junit file (#5642) goes with the data: the test map needs both.
+          # The junit file (#5642) and the record of read files go with the
+          # data: the test map needs all three.
           path: |
             backend/.coverage.*
             backend/pytest-coverage-junit-*.xml
+            backend/test-map-reads/*.json
           include-hidden-files: true
           retention-days: 1
           if-no-files-found: warn
@@ -3631,7 +3637,10 @@ jobs:
         # So the tool refuses a junit file that reports a crashed worker,
         # or that has a worker (property xdist_worker, set in
         # tests/conftest.py) none of whose tests are in the coverage data,
-        # and makes no map.
+        # and makes no map. --reads adds the record of the other files each
+        # test read (templates, data files, files outside backend/). When a
+        # worker wrote no record, the map has no such record: those files
+        # then mean the full suite, as before.
         id: test-map
         if: >-
           always() &&
@@ -3656,7 +3665,8 @@ jobs:
             exit 0
           fi
           uv run python tests/_unit_test_map.py build --data .coverage \
-            --commit "${GITHUB_SHA}" --out unit-test-map.json "${junit[@]}"
+            --commit "${GITHUB_SHA}" --reads test-map-reads \
+            --out unit-test-map.json "${junit[@]}"
 
       - name: Upload the unit test map
         # Pull requests pick tests with a map for at most 2 days, and the tool reads a map up to 7 days old to warn about its age, so keep it for 8.

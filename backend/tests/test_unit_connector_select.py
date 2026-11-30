@@ -185,6 +185,7 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_ui_text_contrast.py": "the UI templates and UI route files",
     "tests/test_unit_connector_select.py": "this file",
     "tests/test_unit_shard_split.py": "the test files",
+    "tests/test_unit_test_map.py": "the test files",
 }
 
 

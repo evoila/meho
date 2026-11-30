@@ -2730,6 +2730,39 @@ run, not a broken `main`.
   worker, or a worker none of whose tests are in the coverage data, means
   no map that night. A pull request with
   the `ci-coverage-validate` label never makes a map.
+- **The record of read files.** Coverage sees only Python. So the
+  coverage shards also set `MEHO_TEST_MAP_READS_DIR`, and
+  `tests/_test_map_reads.py` (turned on by `tests/conftest.py`) records
+  which other files of the repository each test reads: templates, JSON
+  and YAML data, snapshots, the Dockerfile, files outside `backend/`. It
+  sees a file a test opens (Python's audit hook, event `open`), a template
+  that Jinja looks up (also one from Jinja's cache), a path in the
+  arguments of a program a test starts, or the folder the program runs in
+  (stored as `<folder>/**`, but never the repository root or `backend/`),
+  and a folder whose file list a test reads (`Path.glob`,
+  `Path.iterdir`; stored as `<folder>/`). The reader comes from the
+  innermost call in the repository: a template that Jinja looks up belongs
+  to the running test; a read by the code of the running test's own file
+  (the test, or a fixture or helper in that file) belongs to that whole
+  test file, because a fixture can read once for all its tests; at import
+  or while pytest collects, a read by a unit test file belongs to that
+  file. A read by any other code (a `conftest.py`, a helper, the source,
+  a script outside `backend/`) is "unknown": a fixture or a cache there can read once for many tests.
+  The same holds for a folder that other code lists and for the paths of
+  a program that other code starts. What a program reads by itself is not
+  known, so the record also keeps every test that started a program (key
+  `<programs>`). Two reads stay unseen: a template that the code keeps
+  after one lookup and uses again with no new lookup, and a check whether
+  a file exists (`os.path.exists`), which opens nothing. Python files, the
+  virtual environment and git data are left out. Each test worker writes
+  one record into `backend/test-map-reads/`, named `reads.<random id>.json`
+  (no host name: the shard uploads it with its coverage data, which is
+  public). A record counts as broken unless each of its readers is a list
+  of strings. `tests/_unit_test_map.py build --reads` puts the
+  records into the map (key `reads`). When a worker of a shard wrote no
+  record, or a record is broken or cut off, the map of the Python files
+  is still made, but it has no `reads` (it says why in `reads_missing`), and
+  every file that needs the record means all the shards, as before.
 - **Who decides.** The `changes` job, step `map`. It uses the map only on
   a pull request of a branch of this repo that is not docs-only, has a
   backend change and is not a one-connector run. It downloads the newest `unit-test-map` artifact of a
@@ -2739,16 +2772,33 @@ run, not a broken `main`.
   list as the artifact `unit-test-selection`. The output `test_map` is
   `true` only when both worked.
 - **The rules.** A changed source file picks the tests that ran it. A
-  changed test file picks its own tests. A source file that no test ran
+  changed test file picks its own tests. A changed file that is not
+  Python (a template, a data file, a snapshot under `backend/tests/`, the
+  Dockerfile, a file outside `backend/` such as the Go CLI) picks the
+  tests and test files that read it in the record, plus the tests that
+  listed its folder or a folder above it, or started a program on a
+  folder above it, plus every test that started a program. A file with no
+  record means all the shards, and so does a file that "unknown" code
+  read, or whose folder or a folder above it "unknown" code listed or
+  started a program on. One exception: a file under
+  `cli/` with no record picks only the tests that listed its folder or a
+  folder above it; when no folder above it has a record either, all the
+  shards run. No unit test starts a program in `cli/`, so the record sees every read
+  there (`test_no_unit_test_starts_a_program_in_cli` keeps this true). The
+  two timing files (`_unit_shard_durations.json`,
+  `_integration_shard_durations.json`) pick nothing: only the shard split
+  reads them. The other files of the pull request decide. A source file that no test ran
   (its code runs only on import, like most `*_schemas.py` files) picks,
   by import analysis, every test file that imports it directly or through
   other modules, plus the tests that the map links to those modules. The
   analysis does not follow `conftest.py` files; when a unit `conftest.py`
   imports the changed file itself, all the shards run. Docs pick nothing.
-  Every other file means all the shards: a migration, a template or data
-  file, a `conftest.py` or test helper, `pyproject.toml`, `uv.lock`, a
-  workflow, the Go CLI, a source file the map does not know that is gone
-  from the tree. A new source file (in the tree, not in the map) is
+  Every other file means all the shards: a migration, a `conftest.py` or
+  other Python test helper, a Python file outside `backend/src/` (for
+  example under `backend/scripts/`, `backend/connector-kit/` or
+  `scripts/`), a file of the Python setup under `backend/`
+  (`pyproject.toml`, `uv.lock`, `.python-version`, `alembic.ini`), a
+  workflow under `.github/workflows/`, a source file the map does not know that is gone from the tree. A new source file (in the tree, not in the map) is
   handled by import analysis like a file no test ran, and picks nothing
   of its own: the tests come from the files that import it. A new file
   that no file imports means all the shards, because it may be loaded by
@@ -2830,7 +2880,8 @@ run, not a broken `main`.
   queue.
 - **Tests.** `tests/test_unit_test_map.py` checks the rules on a small fake
   tree, runs the real step script from `ci.yml` with a fake `gh`, and
-  checks the wiring. `tests/test_ci_coverage_shards.py` checks that the map
+  checks the wiring. It also checks the recorder of read files, with its
+  audit hook in a fresh Python. `tests/test_ci_coverage_shards.py` checks that the map
   step waits for every coverage shard, and runs the real step of the alarm
   with a fake `gh`.
 

@@ -313,6 +313,9 @@ class _PemPrivateKeyTail:
     from the start of the text to the end of the last such ``END`` line.
     An ``END`` line closes the open block of its label, so a later ``END``
     line of that label with no new ``BEGIN`` line ends a key tail again.
+    When a block of another label is open at such an ``END`` line, the
+    span stops at the earliest open ``BEGIN`` line, and the whole-block
+    rule hides that block to its own ``END`` line.
 
     One pass over the text, so the scan time grows in step with its length.
     The text is not judged by its shape: without an ``END`` line, nothing
@@ -321,16 +324,18 @@ class _PemPrivateKeyTail:
 
     def secret_spans(self, text: str) -> list[tuple[int, int]]:
         """Return ``[(0, end)]`` up to the last ``END`` line with no ``BEGIN`` before it."""
-        begun: set[str] = set()
+        begun: dict[str, int] = {}
         tail_end = 0
         for mark in _PEM_PRIVATE_KEY_MARK.finditer(text):
             kind, label = mark.group(1, 2)
             if kind == "BEGIN":
-                begun.add(label)
+                begun.setdefault(label, mark.start())
             elif label in begun:
-                begun.discard(label)
+                del begun[label]
             else:
-                tail_end = mark.end()
+                # A block of another label that is open here keeps its
+                # BEGIN line for the whole-block rule.
+                tail_end = max(tail_end, min(begun.values()) if begun else mark.end())
         return [(0, tail_end)] if tail_end else []
 
 

@@ -97,7 +97,7 @@ func runExport(cmd *cobra.Command, opts exportOptions) error {
 	}
 	if err := privatefile.Write(opts.Output, pretty.Bytes()); err != nil {
 		return output.RenderError(cmd.ErrOrStderr(),
-			output.Unexpected(fmt.Sprintf("write %s: %v", opts.Output, err)), opts.JSONOut)
+			output.Unexpected(privatefile.StdoutHint(opts.Output, err, "--output")), opts.JSONOut)
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(), "wrote dashboard %s to %s\n", sanitizeCell(opts.Name), opts.Output)
 	return nil

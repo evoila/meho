@@ -362,7 +362,7 @@ func runExport(cmd *cobra.Command, opts fileOptions, outPath string) error {
 	}
 	if err := privatefile.Write(outPath, resp.Body); err != nil {
 		return output.RenderError(cmd.ErrOrStderr(),
-			output.Unexpected(fmt.Sprintf("write %s: %v", outPath, err)), opts.JSONOut)
+			output.Unexpected(privatefile.StdoutHint(outPath, err, "--output")), opts.JSONOut)
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(), "wrote the policy to %s\n", outPath)
 	return nil

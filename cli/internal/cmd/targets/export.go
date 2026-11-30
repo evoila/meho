@@ -74,7 +74,7 @@ func newExportCmd() *cobra.Command {
 			}
 			if err := privatefile.Write(outFile, doc); err != nil {
 				return output.RenderError(cmd.ErrOrStderr(),
-					output.Unexpected(fmt.Sprintf("write %s: %v", outFile, err)), jsonOut)
+					output.Unexpected(privatefile.StdoutHint(outFile, err, "--out")), jsonOut)
 			}
 			fmt.Fprintf(cmd.ErrOrStderr(), "Wrote %s.\n", outFile)
 			return nil

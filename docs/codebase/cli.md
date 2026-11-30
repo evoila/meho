@@ -742,6 +742,11 @@ migration marker, `settings export --out`, `targets export --out`,
   so the file takes no entries from its folder.
 - If the rights cannot be set, the write fails with an error and no
   new file is left behind. An existing file at `path` stays as it was.
+- `path` must be a regular file, a link, or a missing name. An empty
+  path, a path that ends with a separator, or a path that is another
+  kind of file (a named pipe, or a device such as `/dev/stdout`) gives
+  an error and nothing is changed. The export commands then say that
+  leaving out `--out` (or `--output`) prints the file to standard output.
 - Files that are meant to be shared (for example `kb export`, mode
   `0644`) do not use it.
 - The tests in `privatefile_windows_test.go` build only for Windows:

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -37,6 +38,49 @@ func TestWriteMakesTheFileWithTheData(t *testing.T) {
 		t.Fatalf("file holds %q, want %q", got, "secret")
 	}
 	onlyEntry(t, dir, "token.json")
+}
+
+func TestWriteTakesAFileNameOf255Bytes(t *testing.T) {
+	dir := t.TempDir()
+	name := strings.Repeat("s", 250) + ".json"
+	path := filepath.Join(dir, name)
+	if err := Write(path, []byte("secret")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "secret" {
+		t.Fatalf("file holds %q, want %q", got, "secret")
+	}
+	onlyEntry(t, dir, name)
+}
+
+func TestWriteFailsForAPathThatEndsWithASeparator(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "out")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	inner := filepath.Join(dir, "out")
+	if err := os.WriteFile(inner, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(dir+string(filepath.Separator), []byte("new")); err == nil {
+		t.Fatal("Write to a path that ends with a separator returned no error")
+	}
+	got, err := os.ReadFile(inner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "old" {
+		t.Fatalf("the file in the folder holds %q, want it unchanged", got)
+	}
+	onlyEntry(t, dir, "out")
+	if err := Write("", []byte("new")); err == nil {
+		t.Fatal("Write to an empty path returned no error")
+	}
 }
 
 func TestWriteReplacesAnExistingFile(t *testing.T) {

@@ -3,8 +3,11 @@
 package privatefile
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -30,5 +33,45 @@ func TestWriteGivesMode0600(t *testing.T) {
 		if perm := info.Mode().Perm(); perm != 0o600 {
 			t.Fatalf("umask %o: file mode is %o, want 600", mask, perm)
 		}
+	}
+}
+
+func TestWriteRefusesAPathThatIsNotARegularFile(t *testing.T) {
+	dir := t.TempDir()
+	pipe := filepath.Join(dir, "export.json")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(pipe, []byte("secret")); !errors.Is(err, ErrNotRegularFile) {
+		t.Fatalf("Write to a named pipe returned %v, want ErrNotRegularFile", err)
+	}
+	info, err := os.Lstat(pipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&fs.ModeNamedPipe == 0 {
+		t.Fatalf("the path is %v after the write, want a named pipe", info.Mode())
+	}
+	onlyEntry(t, dir, "export.json")
+
+	const device = "/dev/null"
+	before, err := os.Lstat(device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Write(device, []byte("secret"))
+	if !errors.Is(err, ErrNotRegularFile) {
+		t.Fatalf("Write to %s returned %v, want ErrNotRegularFile", device, err)
+	}
+	if hint := StdoutHint(device, err, "--out"); !strings.Contains(hint, device) ||
+		!strings.Contains(hint, "leave out --out") {
+		t.Fatalf("the message %q does not name the path and the flag", hint)
+	}
+	after, err := os.Lstat(device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Mode()&fs.ModeDevice == 0 || !os.SameFile(before, after) {
+		t.Fatalf("%s is %v after the write, want the same device", device, after.Mode())
 	}
 }

@@ -25,22 +25,44 @@ import (
 // already there. Tests replace it to check how Write handles a failure.
 var createOwnerOnly = createOwnerOnlyFile
 
+// ErrNotRegularFile is the error of a write to a path that exists and is
+// neither a regular file nor a link, for example a named pipe or a device.
+var ErrNotRegularFile = errors.New("the path must be a regular file")
+
 // Write writes data to path as a private file. The data goes to a new
 // file in the same folder first, which then replaces path in one step.
 // So a reader never sees half a file, and a file already at path is
-// replaced as a whole, also its rights.
+// replaced as a whole, also its rights. path must name a file: an empty
+// path, or one that ends with a separator, gives an error.
 func Write(path string, data []byte) error {
-	root, err := os.OpenRoot(filepath.Dir(path))
+	dir, name := filepath.Split(path)
+	if name == "" || name == "." || name == ".." {
+		return fmt.Errorf("write %q: the path must name a file", path)
+	}
+	if dir == "" {
+		dir = "."
+	}
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	return WriteIn(root, filepath.Base(path), data)
+	return writeIn(root, name, path, data)
 }
 
 // WriteIn is Write for a file inside root. name is relative to root,
 // and every step stays inside it, also through a link on the disk.
-func WriteIn(root *os.Root, name string, data []byte) (err error) {
+func WriteIn(root *os.Root, name string, data []byte) error {
+	return writeIn(root, name, name, data)
+}
+
+// writeIn writes the file. shown is the path that error texts name.
+func writeIn(root *os.Root, name, shown string, data []byte) (err error) {
+	// A link at name is replaced by the new file. Any other kind of file
+	// that is not a regular file stays as it is.
+	if fi, lerr := root.Lstat(name); lerr == nil && !fi.Mode().IsRegular() && fi.Mode()&fs.ModeSymlink == 0 {
+		return fmt.Errorf("write %s: %w", shown, ErrNotRegularFile)
+	}
 	tmp, f, err := createTemp(root, name)
 	if err != nil {
 		return err
@@ -63,15 +85,26 @@ func WriteIn(root *os.Root, name string, data []byte) (err error) {
 	return root.Rename(tmp, name)
 }
 
-// createTemp makes a private file with a new random name next to name.
+// StdoutHint is the error text of a failed Write of path, for a command
+// that prints the file to standard output when flag is left out.
+func StdoutHint(path string, err error, flag string) string {
+	if errors.Is(err, ErrNotRegularFile) {
+		return fmt.Sprintf("%v; leave out %s to print the file to standard output", err, flag)
+	}
+	return fmt.Sprintf("write %s: %v", path, err)
+}
+
+// createTemp makes a private file in the folder of name. Its name is
+// ".meho-" and 16 random hex characters, so it is short whatever the
+// length of name is.
 func createTemp(root *os.Root, name string) (string, *os.File, error) {
-	dir, base := filepath.Dir(name), filepath.Base(name)
+	dir := filepath.Dir(name)
 	for range 10 {
 		var suffix [8]byte
 		if _, err := rand.Read(suffix[:]); err != nil {
 			return "", nil, err
 		}
-		tmp := filepath.Join(dir, "."+base+"."+hex.EncodeToString(suffix[:]))
+		tmp := filepath.Join(dir, ".meho-"+hex.EncodeToString(suffix[:]))
 		f, err := createOwnerOnly(root, tmp)
 		if errors.Is(err, fs.ErrExist) {
 			continue

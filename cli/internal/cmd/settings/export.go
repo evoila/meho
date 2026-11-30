@@ -62,7 +62,7 @@ func writeFile(cmd *cobra.Command, path string, data []byte, jsonOut bool) error
 	}
 	if err := privatefile.Write(path, data); err != nil {
 		return output.RenderError(cmd.ErrOrStderr(),
-			output.Unexpected(fmt.Sprintf("write %s: %v", path, err)), jsonOut)
+			output.Unexpected(privatefile.StdoutHint(path, err, "--out")), jsonOut)
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(), "Wrote %s.\n", path)
 	return nil

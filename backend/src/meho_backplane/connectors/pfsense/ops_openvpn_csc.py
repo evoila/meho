@@ -978,6 +978,12 @@ OPENVPN_CSC_OPS: tuple[PfSenseOp, ...] = (
                 ),
             }
         ),
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id="pfsense.openvpn.csc.sync",
@@ -1009,6 +1015,7 @@ OPENVPN_CSC_OPS: tuple[PfSenseOp, ...] = (
         tags=("write", "vpn", "pfsense"),
         safety_level="caution",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions=_guidance(
             {
                 "when_to_call": (
@@ -1042,6 +1049,12 @@ OPENVPN_CSC_OPS: tuple[PfSenseOp, ...] = (
                 ),
             }
         ),
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )
 

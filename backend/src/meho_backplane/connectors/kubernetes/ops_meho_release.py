@@ -581,6 +581,12 @@ MEHO_RELEASE_OPS: tuple[KubernetesOp, ...] = (
         # (caution + approval, ``operations/caller_address.py``) either way.
         safety_level="caution",
         requires_approval=True,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=K8S_MEHO_RELEASE_INFO_LLM_INSTRUCTIONS,
     ),
 )

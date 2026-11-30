@@ -173,6 +173,7 @@ from meho_backplane.auth.jwt import (
     AUDIENCE_NOT_CONFIGURED_REMEDIATION,
     keycloak_readiness_probe,
 )
+from meho_backplane.auth.role_refusal import RoleRefusedError, role_refused_handler
 from meho_backplane.auth.vault import vault_readiness_probe
 from meho_backplane.broadcast import (
     broadcast_readiness_probe,
@@ -1143,13 +1144,17 @@ app.add_middleware(RequestBodyLimitMiddleware)
 # P2.8: a wrong *web* address gets a branded page; every machine
 # surface keeps its JSON, decided by route rather than by ``Accept``
 # so a browser pointed at ``/api/v1/...`` still gets JSON. The handler
-# wraps the session one above -- the two act on disjoint statuses
+# wraps the session one -- the two act on disjoint statuses
 # (401/400/409 there, 403/404 here), so neither can swallow the other.
 app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
 # An unhandled exception never becomes an HTTPException: Starlette's
 # ServerErrorMiddleware catches it, calls the handler registered for
 # ``Exception``, then re-raises so the server still logs the traceback.
 app.add_exception_handler(Exception, web_server_error_handler)
+# A Reader who asks for a change gets the code and a plain sentence.
+# Its own exception type, so it is matched before the two above and
+# keeps the wording this handler was added for.
+app.add_exception_handler(RoleRefusedError, role_refused_handler)
 # A 422 for a bad request body that encodes even when the refused input
 # holds a lone surrogate (FastAPI's stock handler answers that with a 500).
 app.add_exception_handler(RequestValidationError, request_validation_exception_handler)

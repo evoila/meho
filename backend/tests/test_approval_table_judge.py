@@ -16,6 +16,8 @@ from typing import Any
 
 import pytest
 
+from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
+
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "approval_table_judge.py"
 _spec = importlib.util.spec_from_file_location("approval_table_judge_script", _SCRIPT)
 assert _spec is not None and _spec.loader is not None
@@ -88,6 +90,20 @@ def test_each_kind_fails_and_names_the_row(
     out = capfd.readouterr().out
     assert f"vault.kv.put (vault-1.x): {kind}" in out
     assert "1 change(s), 1 not approved" in out
+
+
+def test_a_credential_use_row_that_becomes_a_read_left_credential(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    base = _row("standin.notes.fetch", **{"class": "credential_use"})
+    head = _row("standin.notes.fetch", **{"class": "read"})
+
+    assert _judge(tmp_path, [base], [head]) == 1
+    assert "standin.notes.fetch (vault-1.x): left_credential" in capfd.readouterr().out
+
+
+def test_the_judge_knows_every_credential_class() -> None:
+    assert judge_module.CREDENTIAL_CLASSES == CREDENTIAL_OP_CLASSES
 
 
 def test_a_removed_row_fails(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
@@ -268,3 +284,168 @@ def test_a_tab_before_a_comment_ends_the_value() -> None:
 def test_a_broken_quoted_value_is_refused(text: str) -> None:
     with pytest.raises(SystemExit):
         judge_module._value(text)
+
+
+def _answers(
+    personal_agent: str = "wait", rule: str = "model:agent_waits", **row: Any
+) -> dict[str, Any]:
+    return _row(
+        answer={"person": "run", "personal_agent": personal_agent, "service_agent": "wait"},
+        rule={"person": "model:person_runs", "personal_agent": rule, "service_agent": "model:wait"},
+        **row,
+    )
+
+
+def _runs_more_entry(rule: str = "model:safe_runs", reason: str = "the reason") -> str:
+    return f"approved:\n  - change: runs_more\n    rule: {rule}\n    reason: {reason}\n"
+
+
+def test_a_caller_that_runs_more_fails_without_an_entry_and_passes_with_one(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    base, head = [_answers()], [_answers("run", "model:safe_runs")]
+
+    assert _judge(tmp_path, base, head) == 1
+    out = capfd.readouterr().out
+    assert "vault.kv.put (vault-1.x): runs_more for personal_agent by rule model:safe_runs" in out
+    assert "1 change(s), 1 not approved" in out
+    assert _judge(tmp_path, base, head, _runs_more_entry()) == 0
+
+
+def test_a_refused_caller_that_runs_now_runs_more(tmp_path: Path) -> None:
+    base, head = [_answers("refuse")], [_answers("run", "model:safe_runs")]
+    assert _judge(tmp_path, base, head) == 1
+    assert _judge(tmp_path, base, head, _runs_more_entry()) == 0
+
+
+def test_one_entry_covers_every_row_that_runs_more_by_its_rule(tmp_path: Path) -> None:
+    base = [_answers(), _answers(op_id="vault.kv.get")]
+    head = [
+        _answers("run", "model:safe_runs"),
+        _answers("run", "model:safe_runs", op_id="vault.kv.get"),
+    ]
+    assert _judge(tmp_path, base, head) == 1
+    assert _judge(tmp_path, base, head, _runs_more_entry()) == 0
+
+
+def test_a_runs_more_entry_for_another_rule_does_not_cover(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    base, head = [_answers()], [_answers("run", "model:safe_runs")]
+    assert _judge(tmp_path, base, head, _runs_more_entry("model:other")) == 1
+    out = capfd.readouterr().out
+    assert "runs_more for personal_agent by rule model:safe_runs" in out
+    assert "matches no change (stale)" in out
+
+
+def test_a_runs_more_entry_that_matches_no_change_is_stale(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    base, head = [_answers()], [_answers("run", "model:safe_runs")]
+    approved = _runs_more_entry() + _runs_more_entry("model:other").removeprefix("approved:\n")
+    assert _judge(tmp_path, base, head, approved) == 1
+    out = capfd.readouterr().out
+    assert "1 change(s), 1 not approved" in out
+    (stale,) = [line for line in out.splitlines() if "matches no change (stale)" in line]
+    assert "model:other" in stale
+    assert "model:safe_runs" not in stale
+
+
+def test_a_runs_more_entry_without_a_rule_is_refused(tmp_path: Path) -> None:
+    approved = "approved:\n  - change: runs_more\n    reason: the reason\n"
+    with pytest.raises(SystemExit, match="has no rule"):
+        _judge(tmp_path, [_answers()], [_answers("run", "model:safe_runs")], approved)
+
+
+def test_a_head_row_that_names_no_rule_cannot_be_approved(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    head = _answers("run")
+    del head["rule"]
+    assert _judge(tmp_path, [_answers()], [head], _runs_more_entry()) == 1
+    out = capfd.readouterr().out
+    assert "vault.kv.put (vault-1.x): runs_more for personal_agent by rule None" in out
+    assert "1 change(s)" in out
+
+
+def test_a_caller_that_runs_less_passes(tmp_path: Path) -> None:
+    base, head = [_answers("run", "model:safe_runs")], [_answers("wait")]
+    assert _judge(tmp_path, base, head) == 0
+
+
+def test_a_base_row_without_answers_does_not_count(tmp_path: Path) -> None:
+    assert _judge(tmp_path, [_row()], [_answers("run", "model:safe_runs")]) == 0
+
+
+def test_a_head_row_without_answers_where_the_base_has_them_fails(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    head = _answers()
+    del head["answer"]
+    assert _judge(tmp_path, [_answers()], [head]) == 1
+    out = capfd.readouterr().out
+    for caller in ("person", "personal_agent", "service_agent"):
+        assert f"vault.kv.put (vault-1.x): lost_answer for {caller}" in out
+    assert "3 change(s), 3 not approved" in out
+
+
+def test_a_head_row_with_a_null_answer_is_refused(tmp_path: Path) -> None:
+    head = _answers()
+    head["answer"] = None
+    with pytest.raises(SystemExit, match=r"answer is not a map for vault\.kv\.put"):
+        _judge(tmp_path, [_answers()], [head])
+
+
+def test_one_caller_column_dropped_in_the_head_fails(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    head = _answers()
+    del head["answer"]["personal_agent"]
+    assert _judge(tmp_path, [_answers()], [head]) == 1
+    out = capfd.readouterr().out
+    assert "vault.kv.put (vault-1.x): lost_answer for personal_agent" in out
+    assert "1 change(s), 1 not approved" in out
+
+
+def test_a_lost_answer_passes_with_an_entry(tmp_path: Path) -> None:
+    head = _answers()
+    del head["answer"]["personal_agent"]
+    assert _judge(tmp_path, [_answers()], [head], _entry("lost_answer")) == 0
+
+
+def test_one_lost_answer_entry_covers_every_lost_column_of_its_row(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    head = _answers()
+    del head["answer"]["personal_agent"]
+    del head["answer"]["service_agent"]
+    entry = _entry("lost_answer")
+    assert _judge(tmp_path, [_answers()], [head], entry) == 0
+    twice = entry + entry.removeprefix("approved:\n")
+    assert _judge(tmp_path, [_answers()], [head], twice) == 1
+    assert "matches no change (stale)" in capfd.readouterr().out
+
+
+@pytest.mark.parametrize("side", ["base", "head"])
+@pytest.mark.parametrize("word", ["allow", "RUN", "", None, 1, ["run"], {"run": "run"}])
+def test_an_unknown_answer_word_is_refused(tmp_path: Path, side: str, word: Any) -> None:
+    odd = _answers()
+    odd["answer"]["personal_agent"] = word
+    base, head = ([odd], [_answers("run")]) if side == "base" else ([_answers()], [odd])
+    with pytest.raises(SystemExit, match=r"unknown answer .* for personal_agent of vault\.kv\.put"):
+        _judge(tmp_path, base, head)
+
+
+def test_an_unknown_answer_word_in_a_new_row_is_refused(tmp_path: Path) -> None:
+    new = _answers(op_id="vault.kv.new")
+    new["answer"]["service_agent"] = "maybe"
+    with pytest.raises(SystemExit, match="unknown answer 'maybe' for service_agent"):
+        _judge(tmp_path, [_row()], [_row(), new])
+
+
+@pytest.mark.parametrize("answer", [["run"], [], "", 0, False])
+def test_an_answer_that_is_not_a_map_is_refused(tmp_path: Path, answer: Any) -> None:
+    head = _answers()
+    head["answer"] = answer
+    with pytest.raises(SystemExit, match="answer is not a map"):
+        _judge(tmp_path, [_answers()], [head])

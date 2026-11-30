@@ -267,6 +267,12 @@ async def register_harbor_artifact_copy_operation(
         tags=["write", "harbor", "artifact"],
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=_ARTIFACT_COPY_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )

@@ -672,6 +672,54 @@ async def test_a_kit_package_sets_hard_to_undo_and_changes_rights_on_its_op() ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("_dispatch_env")
+async def test_a_kit_package_sets_the_declared_facts_on_its_op() -> None:
+    from sqlalchemy import select
+
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import EndpointDescriptor
+
+    embedding = AsyncMock()
+    embedding.encode_one.return_value = [0.1] * 384
+    embedding.encode.return_value = [[0.1] * 384]
+    embedding.dimension = 384
+    await kit.register_typed_operation(
+        product="kitdemo",
+        version="1.x",
+        impl_id="kitdemo",
+        op_id="kitdemo.widget.wipe",
+        handler=_list_widgets,
+        summary="Wipe a widget.",
+        description="Wipes one widget of a made-up product.",
+        parameter_schema={"type": "object", "properties": {}},
+        when_to_use=None,
+        safety_level="dangerous",
+        requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
+        embedding_service=embedding,
+    )
+    async with get_sessionmaker()() as session:
+        row = (
+            await session.execute(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == "kitdemo.widget.wipe")
+            )
+        ).scalar_one()
+    assert (
+        row.effect,
+        row.deletes,
+        row.cannot_be_undone,
+        row.runs_caller_code,
+        row.turns_off_safeguard,
+        row.interrupts_service,
+    ) == ("change", True, True, False, True, False)
+
+
+@pytest.mark.asyncio
 async def test_default_execute_says_to_use_a_registered_operation() -> None:
     with pytest.raises(NotImplementedError, match="register_typed_operation"):
         await _KitOnlyConnector().execute(_FakeTarget(), "kitdemo.widget.list", {})

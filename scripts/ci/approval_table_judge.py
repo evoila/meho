@@ -15,16 +15,32 @@ A row is one operation of one connector. A change is one of:
   lowered_level  the risk level is lower (destructive > dangerous > caution > safe)
   lost_approval  "needs approval" went from true to false
   lost_never     no grant could cover the call before, and one can now
-  left_credential  the class was credential_read, credential_write or
-                 credential_mint, and is now another class
+  left_credential  the class was credential_read, credential_write,
+                 credential_mint or credential_use, and is now another class
   removed        the base has the row, the head does not
+  runs_more      a caller column of ``answer`` went from "wait" or "refuse"
+                 to "run" (a base row with no ``answer`` key does not count)
+  lost_answer    a caller column of the base ``answer`` has no answer in the
+                 head (the head row has no ``answer``, or not that column)
 A new row passes, and so does a change toward more approval or a higher level.
+
+``answer`` maps each caller column (``person``, ``personal_agent``,
+``service_agent``) to "run", "wait" or "refuse". Any other answer stops the
+judge, in every row of both tables. ``rule`` maps each caller column to the
+id of the rule that gave the answer.
 
 An approved entry names one change (the shape of the file's header):
 
   - op_id: vault.kv.put
     connector_id: vault-1.x
     change: lowered_level
+    reason: one line that says why the change is wanted
+
+A runs_more entry names a rule id instead of an operation. It approves every
+runs_more change whose head row names that rule for that caller column:
+
+  - change: runs_more
+    rule: model:safe_runs
     reason: one line that says why the change is wanted
 """
 
@@ -35,18 +51,37 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 LEVELS = {"safe": 0, "caution": 1, "dangerous": 2, "destructive": 3}
-CREDENTIAL_CLASSES = {"credential_read", "credential_write", "credential_mint"}
+CREDENTIAL_CLASSES = {"credential_read", "credential_write", "credential_mint", "credential_use"}
 # The first character of a YAML value that the judge does not read.
 _UNSUPPORTED_START = set("|>&*!%@`[]{},?")
+# The answers of a caller column that stop short of running the call.
+NOT_RUN = {"wait", "refuse"}
+ANSWERS = NOT_RUN | {"run"}
 # The plain values that YAML reads as null.
 _NULLS = {"~", "null", "Null", "NULL"}
 
 
 def load(path: Path) -> dict[tuple[str, str], dict]:
     rows = json.loads(path.read_text(encoding="utf-8"))
+    for row in rows:
+        answers(row)
     return {(row["connector_id"], row["op_id"]): row for row in rows}
+
+
+def answers(row: dict) -> dict:
+    """The ``answer`` map of a row (empty when it has none); stops on an unknown answer."""
+    answer = row.get("answer", {})
+    if not isinstance(answer, dict):
+        sys.exit(f"answer is not a map for {row['op_id']} ({row['connector_id']}): {answer!r}")
+    for caller, word in answer.items():
+        if not isinstance(word, str) or word not in ANSWERS:
+            sys.exit(
+                f"unknown answer {word!r} for {caller} of {row['op_id']} ({row['connector_id']})"
+            )
+    return answer
 
 
 def level(row: dict) -> int:
@@ -56,9 +91,44 @@ def level(row: dict) -> int:
     return LEVELS[name]
 
 
-def differences(base: dict, head: dict) -> list[tuple[str, str, str]]:
-    """The changes as (op_id, connector_id, kind). New rows are not compared."""
-    found = [(key[1], key[0], "removed") for key in sorted(base.keys() - head.keys())]
+class Change(NamedTuple):
+    op_id: str
+    connector_id: str
+    kind: str
+    caller: str | None = None
+    rule: str | None = None
+
+    def __str__(self) -> str:
+        text = f"{self.op_id} ({self.connector_id}): {self.kind}"
+        if self.kind == "runs_more":
+            text += f" for {self.caller} by rule {self.rule}"
+        elif self.kind == "lost_answer":
+            text += f" for {self.caller}"
+        return text
+
+
+def runs_more(old: dict, new: dict) -> list[tuple[str, str | None]]:
+    """The caller columns that run now and did not before, with the rule of each."""
+    if "answer" not in old:
+        return []
+    old_answer, new_answer = answers(old), answers(new)
+    rules = new.get("rule") or {}
+    return [
+        (caller, rules.get(caller))
+        for caller in sorted(new_answer)
+        if new_answer[caller] == "run" and old_answer.get(caller) in NOT_RUN
+    ]
+
+
+def lost_answers(old: dict, new: dict) -> list[str]:
+    """The caller columns that have an answer in the base row and none in the head row."""
+    new_answer = answers(new)
+    return [caller for caller in sorted(answers(old)) if caller not in new_answer]
+
+
+def differences(base: dict, head: dict) -> list[Change]:
+    """The changes, sorted by row. New rows are not compared."""
+    found = [Change(key[1], key[0], "removed") for key in sorted(base.keys() - head.keys())]
     for key in sorted(base.keys() & head.keys()):
         old, new = base[key], head[key]
         kinds = []
@@ -70,8 +140,23 @@ def differences(base: dict, head: dict) -> list[tuple[str, str, str]]:
             kinds.append("lost_never")
         if old["class"] in CREDENTIAL_CLASSES and new["class"] not in CREDENTIAL_CLASSES:
             kinds.append("left_credential")
-        found += [(key[1], key[0], kind) for kind in kinds]
+        found += [Change(key[1], key[0], kind) for kind in kinds]
+        found += [
+            Change(key[1], key[0], "runs_more", caller, rule)
+            for caller, rule in runs_more(old, new)
+        ]
+        found += [
+            Change(key[1], key[0], "lost_answer", caller) for caller in lost_answers(old, new)
+        ]
     return found
+
+
+def approves(entry: dict, change: Change) -> bool:
+    if entry.get("change") != change.kind:
+        return False
+    if change.kind == "runs_more":
+        return change.rule is not None and entry.get("rule") == change.rule
+    return entry.get("op_id") == change.op_id and entry.get("connector_id") == change.connector_id
 
 
 def _value(text: str) -> str | None:
@@ -159,22 +244,15 @@ def judge(
     for entry in approved:
         if not (entry.get("reason") or "").strip():
             sys.exit(f"approved entry {entry} has no reason")
+        if entry.get("change") == "runs_more" and not (entry.get("rule") or "").strip():
+            sys.exit(f"approved entry {entry} has no rule")
     found = differences(load(base_path), load(head_path))
     used = set()
     not_approved = 0
-    for op_id, connector_id, kind in found:
-        match = next(
-            (
-                i
-                for i, e in enumerate(approved)
-                if e.get("op_id") == op_id
-                and e.get("connector_id") == connector_id
-                and e.get("change") == kind
-            ),
-            None,
-        )
+    for change in found:
+        match = next((i for i, e in enumerate(approved) if approves(e, change)), None)
         if match is None:
-            print(f"{op_id} ({connector_id}): {kind}")
+            print(change)
             not_approved += 1
         else:
             used.add(match)

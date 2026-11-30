@@ -94,6 +94,8 @@
           invariant the CLI keeps). -#}
       <form
         class="mt-4 space-y-3"
+        method="post"
+        action="/ui/vault/move"
         hx-post="/ui/vault/move"
         hx-target="#vault-write-result-region"
         hx-swap="innerHTML"

@@ -153,7 +153,8 @@ meho sessions push
   `Authorization` headers, JWTs, secrets in links (the user part before
   `@`, and query values such as `token=` or `sig=`, also when the name is
   written with `%` codes), BIND key secrets (`secret "...";`),
-  `password=...` style pairs, GitHub tokens and AWS access keys. MEHO
+  `password=...` style pairs, and vendor access tokens with a clear prefix
+  (GitHub, GitLab, cloud access key ids, chat and payment tokens). MEHO
   checks every upload again.
 - When the check is not sure, the session **stays in the outbox**, and
   `push` says why. This happens when a file is not UTF-8 text, when a

@@ -190,6 +190,7 @@ from meho_backplane.operations.approval_resume_checks import (
     preview_changed_since_request,
     target_changed_since_request,
 )
+from meho_backplane.operations.approval_sign_in_writes import approval_sign_in_check
 from meho_backplane.operations.approval_state_pin import state_changed_since_request
 from meho_backplane.operations.approved_reveal import (
     is_secret_reveal,
@@ -2509,6 +2510,10 @@ async def rights_change_note(request: ApprovalRequest) -> str | None:
       missing realm fact counts as true). There the person who asked
       approves it only as a platform admin who asked in the web console.
 
+    For a change that can change the approval sign-in, the people behind
+    the agent, service or runner login that asked count like the person who
+    asked: the approve refuses them too.
+
     ``None`` for every other request, when another platform admin is found,
     and when MEHO cannot count the admins
     (:func:`~meho_backplane.auth.tenant_admins.only_admin_note`). The request
@@ -2526,6 +2531,9 @@ async def rights_change_note(request: ApprovalRequest) -> str | None:
             request.principal_sub,
             login_realm=facts is not None and facts.login_realm,
             asker_never_approves=asker_never_approves(request),
+            also_refused=(
+                behind_subs(request.people_behind) if approval_sign_in_check(request) else ()
+            ),
         )
     except Exception:
         _log().warning("rights_change_note_failed", request_id=str(request.id), exc_info=True)

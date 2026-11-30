@@ -49,13 +49,17 @@ The answer is ``None`` ("not known") when MEHO cannot count:
   asked is the only admin shows only for a change in MEHO's own login
   realm, in ``master`` or in the target's admin realm, or where MEHO could
   not make sure that it is not;
-* the doctor line of ``meho doctor`` (``approvals.rights_change_admins`` in
-  ``/api/v1/health``), which warns that some changes of rights in that realm
-  need a platform admin other than the person who asked.
+* the doctor line "second admin" of ``meho doctor``. It reads
+  :func:`platform_admin_count` from ``GET /api/v1/tenants/platform-admins``,
+  a route only an admin or a platform admin may call, and warns at zero or
+  one platform admin that some changes of rights in that realm need a
+  platform admin other than the person who asked.
 
-An answer is kept for :data:`_KEEP_S` seconds per tenant (a failed read for
-:data:`_KEEP_FAILED_S` seconds), so the health answer, which is called
-often, does not read Keycloak on every call.
+``/api/v1/health`` reports :func:`admin_count` in
+``approvals.rights_change_admins`` (tenant admins and platform admins
+together). An answer is kept for :data:`_KEEP_S` seconds per tenant (a
+failed read for :data:`_KEEP_FAILED_S` seconds), so the health answer, which
+is called often, does not read Keycloak on every call.
 """
 
 from __future__ import annotations
@@ -63,7 +67,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 from urllib.parse import quote
@@ -144,8 +148,9 @@ _MAX_GROUPS: Final[int] = 1000
 class _Admins:
     """The admins of one tenant: everyone, and the platform admins among them.
 
-    *every_id_read* is false when a group member had no id. The count skips
-    such a member, and the platform admins are then not known.
+    *every_id_read* is false when a group member had no id, or an id of only
+    spaces. The count skips such a member, and the platform admins are then
+    not known.
     """
 
     everyone: frozenset[str]
@@ -262,7 +267,7 @@ async def _admins(
         path = f"/groups/{quote(group_id, safe='')}/members"
         for user in await _read_list(kc, path, briefRepresentation="true"):
             user_id = user.get("id")
-            if not isinstance(user_id, str) or not user_id:
+            if not isinstance(user_id, str) or not user_id.strip():
                 every_id_read = False
                 continue
             if user.get("enabled") is not False and not _is_service_account(
@@ -343,6 +348,7 @@ async def only_admin_note(
     *,
     login_realm: bool = True,
     asker_never_approves: bool = False,
+    also_refused: Iterable[str] = (),
 ) -> str | None:
     """The note for a waiting change of rights no other admin could approve, else ``None``.
 
@@ -359,6 +365,10 @@ async def only_admin_note(
       :data:`ONLY_ONE_ADMIN`.
     * With *asker_never_approves* the note leaves out the sentence about
       approving it yourself: the person who asked is always refused.
+    * *also_refused* are the user ids that the approve refuses like the
+      requester: the people behind an agent, service or runner login that
+      asked for a change that can change the approval sign-in. They do not
+      count as another platform admin either.
     * ``None`` when another platform admin is found, when *login_realm* is
       false, and when the count is not known (also when a group member has
       no id): then MEHO says nothing new.
@@ -368,7 +378,8 @@ async def only_admin_note(
         return None
     if not admins.everyone:
         return f"{NO_ADMIN} See {RIGHTS_CHANGE_GUIDE_URL}"
-    if not login_realm or admins.platform - {requester_sub.casefold()}:
+    refused = {requester_sub.casefold(), *(sub.casefold() for sub in also_refused)}
+    if not login_realm or admins.platform - refused:
         return None
     who = LOGIN_REALM_APPROVER_BASE if asker_never_approves else LOGIN_REALM_APPROVER
     return f"{who} {ONLY_ONE_ADMIN} See {RIGHTS_CHANGE_GUIDE_URL}"

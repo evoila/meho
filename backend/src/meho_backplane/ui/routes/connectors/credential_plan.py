@@ -152,9 +152,7 @@ def _store_of(target: TargetORM) -> CredentialPlan:
         try:
             project, secret, _version, _field = _parse_gsm_ref(store_ref, target_name=target.name)
         except GcpSecretManagerReadError:
-            return CredentialPlan(
-                state="", store="gsm", store_name=store_ref, gsm_ref_invalid=True
-            )
+            return CredentialPlan(state="", store="gsm", store_name=store_ref, gsm_ref_invalid=True)
         return CredentialPlan(state="", store="gsm", store_name=secret, project=project)
     if kind != "vault":
         return CredentialPlan(state="", store=kind, store_name=kind)

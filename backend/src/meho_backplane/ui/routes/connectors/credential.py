@@ -69,6 +69,11 @@ _MAX_NAME_LENGTH: Final[int] = 200
 _GUIDE_URL: Final[str] = (
     "https://evoila.github.io/meho/guides/targets-and-secrets/#store-the-credential-through-meho"
 )
+#: The section "Google Secret Manager (`credentialBackend: gsm`)" of the same guide.
+_GSM_GUIDE_URL: Final[str] = (
+    "https://evoila.github.io/meho/guides/targets-and-secrets/"
+    "#google-secret-manager-credentialbackend-gsm"
+)
 
 _require_operator_dep = Depends(require_ui_operator)
 _get_raw_session_dep = Depends(get_raw_session)
@@ -109,6 +114,7 @@ async def _render_card(
         "errors": errors or {},
         "chosen_way": chosen_way or (plan.ways[0].key if plan.ways else ""),
         "guide_url": _GUIDE_URL,
+        "gsm_guide_url": _GSM_GUIDE_URL,
         "csrf_token": csrf_token,
         "chain": await parked_request_chain(operator.tenant_id, result),
     }

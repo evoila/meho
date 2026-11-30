@@ -26,8 +26,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 import structlog
-from structlog.testing import capture_logs
 from sqlalchemy import select
+from structlog.testing import capture_logs
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors._shared.vault_creds import load_basic_credentials
@@ -51,9 +51,9 @@ from tests.test_ui_vault_writes import (  # noqa: F401  (_bff_env is an autouse 
     _client_with_role_and_csrf,
     _csrf_headers,
     _make_stub,
+    _refusal_rows,
     _register_vault,
     _seed_tenant,
-    _refusal_rows,
     _seed_vault_descriptor,
 )
 
@@ -553,6 +553,8 @@ def test_no_declaration_with_a_gsm_reference_shows_the_gsm_text(
     assert "data-credential-gsm" in card.text
     assert "old-1-cred" in card.text
     assert "data-credential-path" not in card.text
+    assert "/guides/targets-and-secrets/#google-secret-manager-credentialbackend-gsm" in card.text
+    assert "#store-the-credential-through-meho" not in card.text
     assert calls == []
 
 

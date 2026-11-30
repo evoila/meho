@@ -20,7 +20,8 @@ from cluster_harness import ClusterTestCase
 from harness import (
     HOST_LOCK,
     LOCK_HELD_LINE,
-    LOCK_UNSAFE_LINE,
+    LOCK_NOT_A_FOLDER_LINE,
+    LOCK_UNSAFE_FOLDER_LINE,
     TENANT_ID,
     held_lock,
 )
@@ -341,7 +342,9 @@ class TargetNetworksFailureTests(TargetNetworksTestCase):
 
         result = self.run_command(LIST)
 
-        self.assert_one_fail_line(result, LOCK_UNSAFE_LINE.format(command="the command"))
+        self.assert_one_fail_line(
+            result, LOCK_UNSAFE_FOLDER_LINE.format(problem="has mode 755", command="the command")
+        )
         self.assert_nothing_changed(before)
         self.assertEqual(0o755, stat.S_IMODE(lock.stat().st_mode))
 
@@ -356,7 +359,9 @@ class TargetNetworksFailureTests(TargetNetworksTestCase):
 
         result = self.run_command(LIST)
 
-        self.assert_one_fail_line(result, LOCK_UNSAFE_LINE.format(command="the command"))
+        self.assert_one_fail_line(
+            result, LOCK_NOT_A_FOLDER_LINE.format(problem="is a link", command="the command")
+        )
         self.assert_nothing_changed(before)
         self.assertEqual([], os.listdir(other))
 

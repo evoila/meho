@@ -348,6 +348,7 @@ def _step_runs(job_name: str) -> list[str]:
     [
         ("python-unit-shard", "unit", "pytest-unit-shard.xml"),
         ("python-unit-shard-second-site", "unit", "pytest-unit-shard.xml"),
+        ("python-unit-shard-third-site", "unit", "pytest-unit-shard.xml"),
         ("python-integration-shard", "integration", "pytest-integration-shard.xml"),
     ],
 )
@@ -365,6 +366,7 @@ def test_the_shards_run_the_check_after_pytest(job_name: str, lane: str, junit_n
     [
         ("python-unit-shard", '"${SPEC_SHELF_READY:-}" != "true"'),
         ("python-unit-shard-second-site", '"${SPEC_SHELF_READY:-}" != "true"'),
+        ("python-unit-shard-third-site", '"${SPEC_SHELF_READY:-}" != "true"'),
         ("python-integration-shard", '-z "${MEHO_TEST_KEYCLOAK_IMAGE:-}"'),
     ],
 )

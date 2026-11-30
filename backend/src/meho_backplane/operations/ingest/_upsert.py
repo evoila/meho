@@ -23,7 +23,8 @@ are free to reshape the helpers.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import cast
 from uuid import UUID
@@ -37,7 +38,14 @@ from meho_backplane.operations.embed import (
     compute_embedding_text_hash,
     encode_endpoint_text,
 )
+from meho_backplane.operations.ingest.catalog import attributes_overlay_for
+from meho_backplane.operations.ingest.declared_attributes import AttributesOverlayEntry
 from meho_backplane.operations.ingest.exceptions import OpIdCollision
+from meho_backplane.operations.ingest.group_attributes import (
+    apply_overlay,
+    clear_attributes,
+    unconfirm_group,
+)
 from meho_backplane.operations.ingest.safety_floors import has_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto, SafetyLevel
 from meho_backplane.retrieval.embedding import EmbeddingService
@@ -92,6 +100,7 @@ class UpsertContext:
     incoming_text: str
     incoming_hash: str
     now: datetime
+    overlay: Mapping[tuple[str, str], AttributesOverlayEntry] = field(default_factory=dict)
 
 
 def build_upsert_context(
@@ -129,6 +138,7 @@ def build_upsert_context(
         incoming_text=incoming_text,
         incoming_hash=compute_embedding_text_hash(incoming_text),
         now=now,
+        overlay=attributes_overlay_for(product, version),
     )
 
 
@@ -362,20 +372,10 @@ def _apply_safety_metadata(existing: EndpointDescriptor, ctx: UpsertContext) -> 
     class stays, like the stored risk level: a re-ingest never weakens a row.
     A stored ``credential_read`` is never replaced by another class.
 
-    An imported operation has no ``hard_to_undo``, ``changes_rights``,
-    ``effect``, ``deletes``, ``cannot_be_undone``, ``runs_caller_code``,
-    ``turns_off_safeguard`` or ``interrupts_service``: only the code of a
-    typed operation sets them. So each re-import clears all of them, also a
-    value stored on the row before.
+    An imported operation has no ``hard_to_undo``: each re-import clears it.
+    Its nine attributes are kept or cleared by :func:`_apply_attributes`.
     """
     existing.hard_to_undo = None
-    existing.changes_rights = None
-    existing.effect = None
-    existing.deletes = None
-    existing.cannot_be_undone = None
-    existing.runs_caller_code = None
-    existing.turns_off_safeguard = None
-    existing.interrupts_service = None
     if ctx.proto.op_class is not None and existing.op_class != "credential_read":
         existing.op_class = ctx.proto.op_class
     if not _keeps_stored_policy(existing, ctx):
@@ -414,6 +414,39 @@ def _capture_safety_change(
     )
 
 
+def _same_shape(existing: EndpointDescriptor, ctx: UpsertContext) -> bool:
+    """True when the import brings the same method, path and parameter schema as stored."""
+    return (
+        existing.method == ctx.proto.method
+        and existing.path == ctx.proto.path
+        and existing.parameter_schema == ctx.proto.parameter_schema
+    )
+
+
+async def _apply_attributes(
+    session: AsyncSession,
+    row: EndpointDescriptor,
+    ctx: UpsertContext,
+    *,
+    same_shape: bool,
+) -> None:
+    """Keep, declare or clear the nine attributes of an imported row.
+
+    A row the pack's ``attributes_overlay`` names gets the overlay's
+    attributes. Otherwise a row whose method, path and parameter schema did
+    not change keeps the attributes a person confirmed. Any other row gets
+    "not declared". When the method, path or parameter schema changed, the
+    group is no longer confirmed, also when the overlay names the row: the
+    group is confirmed again only when the overlay names every imported
+    operation of it (:func:`refresh_group_marks`).
+    """
+    if not same_shape and row.group_id is not None:
+        await unconfirm_group(session, row.group_id)
+    if apply_overlay(row, ctx.overlay) or same_shape:
+        return
+    clear_attributes(row)
+
+
 async def upsert_one_operation(
     session: AsyncSession,
     ctx: UpsertContext,
@@ -448,6 +481,7 @@ async def upsert_one_operation(
         _check_cross_source_collision(existing, ctx)
 
         safety_change = _capture_safety_change(existing, ctx)
+        same_shape = _same_shape(existing, ctx)
 
         existing_text = build_embedding_text(
             summary=existing.summary or "",
@@ -455,18 +489,20 @@ async def upsert_one_operation(
             custom_description=existing.custom_description,
             tags=existing.tags,
         )
+        action = "skipped"
         if compute_embedding_text_hash(existing_text) == ctx.incoming_hash:
             _apply_skip_reembed(existing, ctx)
-            await session.flush()
-            return "skipped", safety_change
-
-        embedding = await encode_endpoint_text(ctx.incoming_text, service=embedding_service)
-        _apply_reembed_update(existing, ctx, embedding)
+        else:
+            embedding = await encode_endpoint_text(ctx.incoming_text, service=embedding_service)
+            _apply_reembed_update(existing, ctx, embedding)
+            action = "updated"
+        await _apply_attributes(session, existing, ctx, same_shape=same_shape)
         await session.flush()
-        return "updated", safety_change
+        return action, safety_change
 
     embedding = await encode_endpoint_text(ctx.incoming_text, service=embedding_service)
     descriptor = _build_new_descriptor(ctx, embedding)
+    apply_overlay(descriptor, ctx.overlay)
     session.add(descriptor)
     await session.flush()
     return "inserted", None

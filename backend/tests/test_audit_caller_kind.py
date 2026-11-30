@@ -55,9 +55,13 @@ from tests.test_ui_operations import (
     _seed_gh_target,
     _seed_ingested_op,
     _seed_tenant,
+    _wait_for_the_answer,
 )
 
-__all__ = ["_bff_env"]
+# Both fixtures are autouse. ``_wait_for_the_answer`` lets a console Run end
+# inside its own response: the console answers "running" when a run is not
+# done after one second, which a busy CI machine can need.
+__all__ = ["_bff_env", "_wait_for_the_answer"]
 
 _CONNECTOR = "gh-rest-3"
 _TARGET = "gh-prod"

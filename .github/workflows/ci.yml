@@ -60,6 +60,12 @@
 # own queue. The two sites do not depend on each other. See
 # `docs/codebase/devops.md`, "Third runner site".
 #
+# Extra shards: a picked site whose queue also has room for one more shard
+# takes it: the second site shard 3, the third site shard 2. With both sites
+# and both extra shards picked, our heavy pool runs only shard 1 of a pull
+# request. The table of where each shard runs is in
+# `docs/codebase/devops.md`, "Third runner site".
+#
 # GitHub-hosted unit shards: unit test shards 1-3 of a pull request can run
 # on GitHub-hosted `ubuntu-latest` runners, in the job
 # `python-unit-shard-hosted`, when a person sets the repository variable
@@ -326,6 +332,13 @@ jobs:
     #                API reads per pick). Every doubt gives empty (today's
     #                pool). The step `second-site` decides.
     #
+    #   second_site_more — `on` when the second site also runs unit test
+    #                shard 3, else empty. Only together with
+    #                `second_site=on`, and only when at most 1 job waits
+    #                there: its shards 5-6 count as jobs that wait in front
+    #                of shard 3, by the same limit of 3. The same step
+    #                decides, with no read of its own.
+    #
     #   third_site — `on` when unit test shard 4 runs on the third runner
     #                site, else empty. The same rules as `second_site`, with
     #                the switch MEHO_CI_THIRD_SITE, the smoke check
@@ -333,6 +346,11 @@ jobs:
     #                third site. The same step decides both, with one read of
     #                each open run's job list (at most 16 API reads per pick
     #                when both sites are switched on).
+    #
+    #   third_site_more — `on` when the third site also runs unit test
+    #                shard 2, else empty. The same rule as
+    #                `second_site_more`, with shard 4 in front: at most 2
+    #                jobs may wait there.
     #
     #   pr_hosted — `on` when unit test shards 1-3 run on GitHub-hosted
     #                runners, else empty. Only on a pull request from this
@@ -363,6 +381,9 @@ jobs:
       test_map: ${{ steps.map.outputs.test_map == 'true' && steps.upload-selection.outcome == 'success' && 'true' || 'false' }}
       second_site: ${{ steps.second-site.outputs.second_site }}
       third_site: ${{ steps.second-site.outputs.third_site }}
+      # `on` only together with `on` for the site itself.
+      second_site_more: ${{ steps.second-site.outputs.second_site == 'on' && steps.second-site.outputs.second_site_more == 'on' && 'on' || '' }}
+      third_site_more: ${{ steps.second-site.outputs.third_site == 'on' && steps.second-site.outputs.third_site_more == 'on' && 'on' || '' }}
       pr_hosted: ${{ steps.pr-hosted.outputs.pr_hosted }}
       integration_pr_legs: ${{ steps.integration-pr.outputs.integration_pr_legs }}
       integration_pr_files: ${{ steps.integration-pr.outputs.integration_pr_files }}
@@ -710,10 +731,11 @@ jobs:
             echo "::warning title=Old unit test map::${OLD_MAP}"
             echo "Old unit test map: ${OLD_MAP}" >> "${GITHUB_STEP_SUMMARY}"
           fi
-      - name: Pick the runner sites for unit shards 4-6
-        # The script decides for the second site (shards 5-6) and the
-        # third site (shard 4), and writes one notice per site that says
-        # why. A failure or a timeout here leaves the outputs empty,
+      - name: Pick the runner sites for unit shards 2-6
+        # The script decides for the second site (shards 5-6, and shard 3
+        # when its queue has room) and the third site (shard 4, and shard 2
+        # when its queue has room), and writes one notice per site that
+        # says why. A failure or a timeout here leaves the outputs empty,
         # which means today's pool, so this step can never fail or hold up
         # the job. `actions: read` above lets it read the smoke runs, and
         # the runs and jobs that wait for the sites.
@@ -936,8 +958,14 @@ jobs:
       # runs shards 2-3 and the second site runs shards 5-6.
       # Third runner site: when `changes` says `third_site=on`, shard 4 runs
       # in python-unit-shard-third-site and this job runs the rest of its
-      # shards (shard 1 alone when all three are on). Only this matrix
-      # changes for it; the hosted and second-site matrices stay as they are.
+      # shards.
+      # Extra shards: a picked site with a short queue also takes one more
+      # shard (`second_site_more=on`: shard 3 on the second site;
+      # `third_site_more=on`: shard 2 on the third site), from this job or
+      # from python-unit-shard-hosted. With both sites and both extra shards
+      # picked, this job runs shard 1 alone. Each row of this list, and of
+      # the matrices of the other three jobs, is one row of the shard table
+      # in docs/codebase/devops.md ("Third runner site").
       fail-fast: false
       # The nightly run's limit on heavy runners (#7304). On a `schedule`
       # run and on a run started by hand (`workflow_dispatch`), each of the
@@ -949,7 +977,22 @@ jobs:
       # once. tests/test_ci_nightly_heavy_cap.py checks this.
       max-parallel: &nightly-heavy-max-parallel ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 3 || 256 }}
       matrix:
-        shard: ${{ fromJSON((needs.changes.outputs.single_connector != '' || needs.changes.outputs.test_map == 'true') && '[1]' || (needs.changes.outputs.second_site == 'on' && needs.changes.outputs.pr_hosted == 'on' && needs.changes.outputs.third_site == 'on') && '[1]' || (needs.changes.outputs.second_site == 'on' && needs.changes.outputs.pr_hosted == 'on') && '[1, 4]' || (needs.changes.outputs.second_site == 'on' && needs.changes.outputs.third_site == 'on') && '[1, 2, 3]' || needs.changes.outputs.second_site == 'on' && '[1, 2, 3, 4]' || (needs.changes.outputs.pr_hosted == 'on' && needs.changes.outputs.third_site == 'on') && '[5, 6]' || needs.changes.outputs.pr_hosted == 'on' && '[4, 5, 6]' || needs.changes.outputs.third_site == 'on' && '[1, 2, 3, 5, 6]' || '[1, 2, 3, 4, 5, 6]') }}
+        shard: >-
+          ${{ fromJSON(
+          (needs.changes.outputs.single_connector != '' || needs.changes.outputs.test_map == 'true') && '[1]'
+          || needs.changes.outputs.pr_hosted == 'on' && needs.changes.outputs.second_site == 'on' && needs.changes.outputs.third_site == 'on' && '[1]'
+          || needs.changes.outputs.pr_hosted == 'on' && needs.changes.outputs.second_site == 'on' && '[1, 4]'
+          || needs.changes.outputs.pr_hosted == 'on' && needs.changes.outputs.third_site == 'on' && '[5, 6]'
+          || needs.changes.outputs.pr_hosted == 'on' && '[4, 5, 6]'
+          || needs.changes.outputs.second_site_more == 'on' && needs.changes.outputs.third_site_more == 'on' && '[1]'
+          || needs.changes.outputs.second_site_more == 'on' && needs.changes.outputs.third_site == 'on' && '[1, 2]'
+          || needs.changes.outputs.second_site_more == 'on' && '[1, 2, 4]'
+          || needs.changes.outputs.second_site == 'on' && needs.changes.outputs.third_site_more == 'on' && '[1, 3]'
+          || needs.changes.outputs.second_site == 'on' && needs.changes.outputs.third_site == 'on' && '[1, 2, 3]'
+          || needs.changes.outputs.second_site == 'on' && '[1, 2, 3, 4]'
+          || needs.changes.outputs.third_site_more == 'on' && '[1, 3, 5, 6]'
+          || needs.changes.outputs.third_site == 'on' && '[1, 2, 3, 5, 6]'
+          || '[1, 2, 3, 4, 5, 6]') }}
     # 35-min cap: hang backstop only. Expected job wall is ~17-21 min (setup
     # ~2-3 min + pytest ~15-19 min). Setup plus the 1500 s budget stays under
     # the cap. So a shard whose pytest ends after 1500 s but before the cap
@@ -1885,7 +1928,8 @@ jobs:
     # (second-site-smoke.yml) passed in the last 45 minutes, and at most 3
     # jobs already waited for a runner there (counted in the 8 newest open
     # runs that can use the site). Then python-unit-shard runs
-    # only shards 1-4. In every other case this job
+    # only shards 1-4. When at most 1 job waited there
+    # (`second_site_more=on`), this job runs shard 3 too. In every other case this job
     # is skipped and python-unit-shard runs all six shards, with its own
     # runner, secrets and steps.
     #
@@ -1924,8 +1968,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # second_site_watchdog.sh watches these shards (`site_shards`).
-        shard: [5, 6]
+        # second_site_watchdog.sh watches these shards (`site2_shards`, and
+        # `site2_more` with the extra shard).
+        shard: ${{ fromJSON(needs.changes.outputs.second_site_more == 'on' && '[3, 5, 6]' || '[5, 6]') }}
     # Same cap as python-unit-shard. A job that waits for a runner is not
     # stopped by it: the job `second-site-watchdog` covers that.
     timeout-minutes: 35
@@ -2044,8 +2089,10 @@ jobs:
     # variable MEHO_CI_THIRD_SITE), its smoke check (third-site-smoke.yml)
     # passed in the last 45 minutes, and at most 3 jobs already waited for a
     # runner there (counted in the 8 newest open runs that can use a site).
-    # Then python-unit-shard does not run shard 4. In every other case this
-    # job is skipped and shard 4 runs where it runs today.
+    # Then python-unit-shard does not run shard 4. When at most 2 jobs
+    # waited there (`third_site_more=on`), this job runs shard 2 too. In
+    # every other case this job is skipped and shard 4 runs where it runs
+    # today.
     #
     # The same safety shape as python-unit-shard-second-site: the text of
     # this job names no secret, no `environment` and no `id-token`, its
@@ -2076,8 +2123,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # second_site_watchdog.sh watches these shards (`site3_shards`).
-        shard: [4]
+        # second_site_watchdog.sh watches these shards (`site3_shards`, and
+        # `site3_more` with the extra shard).
+        shard: ${{ fromJSON(needs.changes.outputs.third_site_more == 'on' && '[2, 4]' || '[4]') }}
     # Same cap as python-unit-shard. A job that waits for a runner is not
     # stopped by it: the job `second-site-watchdog` covers that.
     timeout-minutes: 35
@@ -2137,6 +2185,9 @@ jobs:
     # - second site off: shards 4-6; this job runs shards 1-3;
     # - second site on: shards 1 and 4; this job runs shards 2-3, and the
     #   second site runs shards 5-6.
+    # A shard that a runner site takes as its extra shard (shard 3 for the
+    # second site, shard 2 for the third) does not run here. When both sites
+    # take theirs, no shard is left for this job, and it is skipped.
     # python-unit-shard always keeps a shard, because only it checks the
     # pinned vendor API files of the spec shelf. In every other case this
     # job is skipped and the shards run as before: all six on our heavy
@@ -2162,7 +2213,8 @@ jobs:
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      needs.changes.outputs.pr_hosted == 'on'
+      needs.changes.outputs.pr_hosted == 'on' &&
+      (needs.changes.outputs.second_site_more != 'on' || needs.changes.outputs.third_site_more != 'on')
     # A re-run (run_attempt above 1) always uses today's pool, so one click
     # gets a run off a GitHub outage, also with "re-run failed jobs", which
     # keeps the old `changes` output. The job still names no secret there.
@@ -2176,7 +2228,8 @@ jobs:
       fail-fast: false
       matrix:
         # Shard 1 stays in python-unit-shard when the second site is on too.
-        shard: ${{ fromJSON(needs.changes.outputs.second_site == 'on' && '[2, 3]' || '[1, 2, 3]') }}
+        # The extra shards of the sites leave out shard 3 or shard 2.
+        shard: ${{ fromJSON(needs.changes.outputs.second_site_more == 'on' && '[2]' || needs.changes.outputs.second_site == 'on' && needs.changes.outputs.third_site_more == 'on' && '[3]' || needs.changes.outputs.second_site == 'on' && '[2, 3]' || needs.changes.outputs.third_site_more == 'on' && '[1, 3]' || '[1, 2, 3]') }}
     # Same cap as python-unit-shard.
     timeout-minutes: 35
     env:
@@ -2718,7 +2771,11 @@ jobs:
     #     python-unit-shard-third-site and must succeed. When it is empty,
     #     the third-site job must be skipped. Any other result fails the
     #     check closed, as for the second site.
-    #  9. Integration tests of a pull request. When `changes` picked
+    #  9. Extra shards. A site job may also run shard 3 (second site) or
+    #     shard 2 (third site); its result covers them. When both sites took
+    #     their extra shard, the hosted job has no shard left and must be
+    #     skipped, also when `pr_hosted` is `on`.
+    # 10. Integration tests of a pull request. When `changes` picked
     #     integration tests (`integration_pr_legs` is set), the job
     #     python-integration-pr must succeed. When it picked none, that job
     #     must be skipped. Any other result fails the check closed.
@@ -2750,6 +2807,8 @@ jobs:
           SECOND_SITE_RESULT: ${{ needs.python-unit-shard-second-site.result }}
           CHANGES_THIRD_SITE: ${{ needs.changes.outputs.third_site }}
           THIRD_SITE_RESULT: ${{ needs.python-unit-shard-third-site.result }}
+          CHANGES_SECOND_SITE_MORE: ${{ needs.changes.outputs.second_site_more }}
+          CHANGES_THIRD_SITE_MORE: ${{ needs.changes.outputs.third_site_more }}
           CHANGES_PR_HOSTED: ${{ needs.changes.outputs.pr_hosted }}
           HOSTED_RESULT: ${{ needs.python-unit-shard-hosted.result }}
           OUTSIDE_RESULT: ${{ needs.python-outside-backend.result }}
@@ -2773,6 +2832,7 @@ jobs:
           third_site="${CHANGES_THIRD_SITE}"
           site3="${THIRD_SITE_RESULT}"
           echo "third_site='${third_site}' (on = shard 4 ran on the third runner site); python-unit-shard-third-site: ${site3}"
+          echo "second_site_more='${CHANGES_SECOND_SITE_MORE}' (on = shard 3 ran on the second site too); third_site_more='${CHANGES_THIRD_SITE_MORE}' (on = shard 2 ran on the third site too)"
           pr_hosted="${CHANGES_PR_HOSTED}"
           hosted="${HOSTED_RESULT}"
           echo "pr_hosted='${pr_hosted}' (on = shards 1-3 ran on GitHub-hosted runners); python-unit-shard-hosted: ${hosted}"
@@ -2792,8 +2852,15 @@ jobs:
           # and python-unit-shard ran the rest of shards 1-6 that the second
           # site did not run. When they are off, the hosted job must be
           # skipped, and any other result fails the lane closed.
+          # When both sites also took their extra shard (shards 3 and 2),
+          # no shard is left for the hosted job, and it must be skipped.
           pool="${shards}"
-          if [ "${pr_hosted}" = "on" ]; then
+          if [ "${pr_hosted}" = "on" ] && [ "${CHANGES_SECOND_SITE_MORE}" = "on" ] && [ "${CHANGES_THIRD_SITE_MORE}" = "on" ]; then
+            if [ "${hosted}" != "skipped" ]; then
+              echo "::error title=Python unit lane red::both runner sites took their extra shard, so no shard was left for GitHub-hosted runners, but python-unit-shard-hosted reports '${hosted}' instead of 'skipped'. Failing the required unit lane closed."
+              exit 1
+            fi
+          elif [ "${pr_hosted}" = "on" ]; then
             if [ "${shards}" != "success" ] || [ "${hosted}" != "success" ]; then
               shards="failure (python-unit-shard: ${shards}, shards 1-3 on GitHub-hosted runners: ${hosted})"
             fi
@@ -4940,4 +5007,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SITE: ${{ matrix.site }}
-        run: bash scripts/ci/second_site_watchdog.sh "${SITE}"
+          # `on` when the site also runs its extra shard.
+          MORE: ${{ (matrix.site == 'site2' && needs.changes.outputs.second_site_more == 'on' || matrix.site == 'site3' && needs.changes.outputs.third_site_more == 'on') && 'on' || '' }}
+        run: bash scripts/ci/second_site_watchdog.sh "${SITE}" "${MORE}"

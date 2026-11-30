@@ -2951,10 +2951,12 @@ every run sent three shards there, more jobs came in than the site could
 finish, and jobs waited up to 70 minutes. GitHub does not hand out waiting
 jobs in the order they came in, so one run can wait much longer than the
 queue length suggests. So a run sends two shards, and none when the site
-already has a queue (see the last rule below).
+already has a queue (see the last rule below). A run sends a third shard
+(shard 3) only when at most 1 job waits there (see "Extra shards" under
+"Third runner site").
 
-**When shards 5-6 go there.** The step "Pick the runner site for unit
-shards 5-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
+**When shards 5-6 go there.** The step "Pick the runner sites for unit
+shards 2-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
 `second_site=on` only when all of these hold:
 
 - the repository variable `MEHO_CI_SECOND_SITE` is exactly `on` (lower
@@ -2975,7 +2977,10 @@ shards 5-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
   passed on GitHub, but no runner of the site took a job in it;
 - at most 3 jobs already wait for a runner of the site (`max_waiting` at
   the top of the script). A job counts when its labels hold the site label
-  and its status is queued, waiting, requested or pending. The script reads
+  and its status is queued, waiting, requested or pending. A job that waits
+  must have a list of labels in which every entry is a text. When one does
+  not, the script cannot tell which site it waits for, so the site stays on
+  today's pool. The script reads
   the runs that are not completed of `ci.yml` and `second-site-smoke.yml`,
   created in the last 3 hours, and their jobs. The job token cannot list
   the runners of the site (GitHub answers 403), so the jobs are the only way
@@ -2994,10 +2999,14 @@ pass, at most 2 pages of 100 pull request runs of `ci.yml`, open and
 finished (`run_pages`), 1 page of smoke runs, and at most 8 job list pages.
 A job list of 100 or more jobs is read on a second page, and that page is
 one of the 8. A list that goes on after its last allowed page is a doubt,
-and the notice then says that a list was longer than the reads allow. At
-30 pull request runs per hour that is at most 390 reads per hour, under
-half of the limit. With the third site switched on too, see "Third runner
-site".
+and the notice then says that the reads of one pick ran out before every
+list was read. At 30 pull request runs per hour that is at most 390 reads
+per hour. The watchdog job of the site (see "When the site dies") reads too:
+once a minute, this run's job list, until every shard of the site has a
+runner. A site is picked only when its queue is short, so we expect about 3
+reads per watchdog: about 90 reads per hour at 30 runs. So the second site
+makes about 480 reads per hour, under half of the limit. With the third
+site switched on too, see "Third runner site".
 
 Every doubt (an API error, an odd answer, no smoke run, a queue that
 cannot be counted) gives empty, which
@@ -3051,9 +3060,9 @@ the exit code of each address, never the address. The smoke job sets
 
 **When the site dies.** The job `second-site-watchdog` runs on a
 GitHub-hosted runner when the site was picked. It watches only the shards
-of the second-site job (5 and 6, the list `site_shards` in
+of the second-site job (5 and 6, the list `site2_shards` in
 `scripts/ci/second_site_watchdog.sh`, which a test ties to the job's
-matrix). It finds them by name, so shard 4, which waits for our own
+matrix, and shard 3 from `site2_more` when the site runs it too). It finds them by name, so shard 4, which waits for our own
 runners, is not watched. It stops the run only when a
 shard of the second-site job waited 30 minutes for a runner and the site
 started no job at all in those 30 minutes, in any run of the workflows that
@@ -3127,8 +3136,25 @@ same reads.
 each open run's job list once and counts the waiting jobs of both labels
 from it. The third site adds 3 reads: its list of smoke passes, the jobs of
 its newest pass, and 1 page of its smoke runs. So one pick makes at most 16
-reads, and at 30 pull request runs per hour at most 480 reads per hour,
-under half of the 1,000 reads per hour of the job token.
+reads, and at 30 pull request runs per hour at most 480 reads per hour.
+The extra shards (below) need no read of their own.
+
+The two sites share the 8 job list reads of one pick. The order of the
+reads gives each site a fair share: first the runs that both sites need
+(one read counts for both), then the runs of the site with the most waiting
+jobs so far, so a site that is nearly full can finish its count. When both
+have the same count, the site with fewer runs left to read goes first. A
+site that cannot read all its runs is a doubt and stays on today's pool;
+its notice then says that the reads of one pick ran out.
+
+Each picked site also starts one watchdog job, which reads this run's job
+list once a minute until every shard of its site has a runner. We expect
+about 3 reads per watchdog, because a site is picked only when its queue is
+short. With both sites at 30 pull request runs per hour that is about 180
+reads per hour. So the picks and the two watchdogs together make about 660
+of the 1,000 reads per hour of the job token. A watchdog whose site makes
+shards wait reads more: once a minute for up to 30 minutes, and then the
+job lists of the site's other runs.
 
 **The job.** `python-unit-shard-third-site` runs shard 4 (check name
 `Python unit shard 4/6`). It has the same safety shape as the second-site
@@ -3145,23 +3171,54 @@ to pass when `third_site` is `on`, and to be skipped when it is empty.
 site (a matrix of `site2` and `site3`). `scripts/ci/second_site_watchdog.sh
 site3` watches only shard 4, the label of the third site and the runs of
 `ci.yml` and `third-site-smoke.yml`, and its messages name
-`MEHO_CI_THIRD_SITE`. It is still the only job with `actions: write`.
+`MEHO_CI_THIRD_SITE`. It is still the only job with `actions: write`. When
+a site runs its extra shard, the job passes `on` as the second value, and
+the watchdog watches that shard too (`site2_more`, `site3_more`).
 
-**Which shard runs where** (first = `python-unit-shard`, our heavy pool):
+**Extra shards.** A picked site also takes one more shard when its queue
+has room for it: the second site shard 3, the third site shard 2. The rule
+is the same as for its first shards (at most 3 waiting jobs), but its first
+shards count as jobs that wait in front of the extra shard. So the second
+site takes shard 3 only when at most 1 job waits there (1 + shards 5-6 = 3),
+and the third site takes shard 2 only when at most 2 wait (2 + shard 4 =
+3). A site that is fuller keeps only its first shards. The pick writes
+`second_site_more=on` and `third_site_more=on` for this; the `changes` job
+passes each on only together with `on` for its site. Every doubt means
+empty. A shard that a site takes does not run in `python-unit-shard` or in
+`python-unit-shard-hosted`. When both sites take theirs while the
+GitHub-hosted runners are on, no shard is left for the hosted job: it is
+skipped, and the required check expects it to be skipped. A re-run puts
+every shard back on our heavy pool, as before. The merge queue, pushes and
+the nightly run never use a site.
+
+**Which shard runs where** (first = `python-unit-shard`, our heavy pool;
+"on + extra" = the site also takes its extra shard):
 
 | GitHub-hosted / second site / third site | first | GitHub-hosted | second site | third site |
 | --- | --- | --- | --- | --- |
-| off / off / off | 1-6 | - | - | - |
-| off / on / off | 1-4 | - | 5, 6 | - |
-| on / off / off | 4, 5, 6 | 1, 2, 3 | - | - |
-| on / on / off | 1, 4 | 2, 3 | 5, 6 | - |
+| off / off / off | 1, 2, 3, 4, 5, 6 | - | - | - |
 | off / off / on | 1, 2, 3, 5, 6 | - | - | 4 |
+| off / off / on + extra | 1, 3, 5, 6 | - | - | 2, 4 |
+| off / on / off | 1, 2, 3, 4 | - | 5, 6 | - |
 | off / on / on | 1, 2, 3 | - | 5, 6 | 4 |
+| off / on / on + extra | 1, 3 | - | 5, 6 | 2, 4 |
+| off / on + extra / off | 1, 2, 4 | - | 3, 5, 6 | - |
+| off / on + extra / on | 1, 2 | - | 3, 5, 6 | 4 |
+| off / on + extra / on + extra | 1 | - | 3, 5, 6 | 2, 4 |
+| on / off / off | 4, 5, 6 | 1, 2, 3 | - | - |
 | on / off / on | 5, 6 | 1, 2, 3 | - | 4 |
+| on / off / on + extra | 5, 6 | 1, 3 | - | 2, 4 |
+| on / on / off | 1, 4 | 2, 3 | 5, 6 | - |
 | on / on / on | 1 | 2, 3 | 5, 6 | 4 |
+| on / on / on + extra | 1 | 3 | 5, 6 | 2, 4 |
+| on / on + extra / off | 1, 4 | 2 | 3, 5, 6 | - |
+| on / on + extra / on | 1 | 2 | 3, 5, 6 | 4 |
+| on / on + extra / on + extra | 1 | - | 3, 5, 6 | 2, 4 |
 
 "On" means that the pick of the run said `on`. `python-unit-shard` keeps at
 least one shard in every row, because only it checks the spec shelf.
+`tests/test_ci_runner_site_extra_shards.py` checks this table against the
+jobs in `ci.yml`.
 
 **Switch on.** First, outside this repository: register the runner set of
 the third site for this repository with the label
@@ -3173,7 +3230,8 @@ repository off the site. Then start "Third runner site smoke" by hand on
 **Switch off.** Set `MEHO_CI_THIRD_SITE` to any other value, or delete it.
 Shard 4 then runs where it ran before.
 
-**Tests.** `tests/test_ci_third_runner_site.py`.
+**Tests.** `tests/test_ci_third_runner_site.py` and
+`tests/test_ci_runner_site_extra_shards.py`.
 
 ### GitHub-hosted unit shards
 
@@ -3217,7 +3275,10 @@ gives today's pool. Its notice says why.
 
 "Second site on" means that the pick of the run said `on`. When the site
 is switched on but the pick says today's pool (for example, more than 3
-jobs already wait there), the run is in the "second site off" row.
+jobs already wait there), the run is in the "second site off" row. The
+third site and the extra shards of the sites change this table: a shard
+that a site takes does not run here. The full table is under "Third runner
+site".
 
 "Re-run all jobs" picks again and gets today's pool. "Re-run failed jobs"
 keeps the old split, and the job's `runs-on` sends the failed shards 1-3 to

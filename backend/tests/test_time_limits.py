@@ -189,6 +189,7 @@ _FACTOR_FOR_EVENT = (
     [
         "python-unit-shard",
         "python-unit-shard-second-site",
+        "python-unit-shard-third-site",
         "python-unit-shard-hosted",
         "python-integration-shard",
     ],

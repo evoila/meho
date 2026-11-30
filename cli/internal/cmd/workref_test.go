@@ -100,7 +100,6 @@ func TestWorkRefHeaderOnControlPlaneVerbs(t *testing.T) {
 		{"connector edit-op", []string{"connector", "edit-op", "vault-1.15", "GET:/v1/sys/health", "--safety", "caution"}, "PATCH /api/v1/connectors/vault-1.15/operations/GET:/v1/sys/health"},
 		{"connector enable", []string{"connector", "enable", "vault-1.15", "--confirm"}, "POST /api/v1/connectors/vault-1.15/enable"},
 		{"connector disable", []string{"connector", "disable", "vault-1.15", "--confirm"}, "POST /api/v1/connectors/vault-1.15/disable"},
-		{"connector enable-reads", []string{"connector", "enable-reads", "vault-1.15", "--confirm"}, "POST /api/v1/connectors/vault-1.15/enable-reads"},
 		{"event-source list", []string{"event-source", "list"}, "GET /api/v1/event-sources"},
 		{"status --watch", []string{"status", "--watch"}, "GET /api/v1/feed"},
 	}

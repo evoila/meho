@@ -66,9 +66,11 @@
 # request. The table of where each shard runs is in
 # `docs/codebase/devops.md`, "Third runner site".
 #
-# Merge-queue runs: with its own switch for the merge queue on
-# (MEHO_CI_QUEUE_SECOND_SITE, MEHO_CI_QUEUE_THIRD_SITE), a site also runs
-# unit shards of a merge-queue run, by the same pick and the same rules: at
+# Merge-queue runs: a site also runs unit shards of a merge-queue run when
+# both of its switches are `on`: its own switch and its switch for the merge
+# queue (MEHO_CI_QUEUE_SECOND_SITE, MEHO_CI_QUEUE_THIRD_SITE). Switching off
+# the site's own switch stops the site for every run at once. The same pick
+# and the same rules hold: at
 # most QUEUE_SITE_SHARDS shards per site (set in the step `second-site` of
 # the `changes` job; 1 today: shard 6 on the second site, shard 4 on the
 # third site). Shard 1 always stays on our heavy pool. Both switches are off

@@ -20,9 +20,10 @@
 # two answers do not depend on each other: each site has its own switch,
 # smoke check and queue.
 #
-# A merge-queue run can use a site too, with its own switch per site
-# (MEHO_CI_QUEUE_SECOND_SITE, MEHO_CI_QUEUE_THIRD_SITE), and by the same
-# rules. It sends at most QUEUE_SITE_SHARDS shards to each site, in the
+# A merge-queue run can use a site too, by the same rules, but only when both
+# switches of the site are `on`: the site's own switch and its switch for
+# merge-queue runs (MEHO_CI_QUEUE_SECOND_SITE, MEHO_CI_QUEUE_THIRD_SITE).
+# Switching off the site's own switch stops the site for every run at once. It sends at most QUEUE_SITE_SHARDS shards to each site, in the
 # order of `queue_order` below. With 1, the second site runs shard 6
 # alone: then the script writes `second_site_one=on` after
 # `second_site=on`. The third site runs shard 4, its usual first shard.
@@ -208,6 +209,12 @@ shared_rule() {
 check_site() {
   local site="$1" name switch rule workflow runs newest run_id run_attempt age jobs
   name="$(value "${site}" name)"
+  # The site's own switch counts for every run, also a merge-queue run.
+  switch="$(value "${site}" switch)"
+  if [[ "${!switch:-}" != "on" ]]; then
+    answer "${site}" "" "today's pool: the ${name} runner site is not switched on"
+    return 1
+  fi
   if [[ "${EVENT_NAME:-}" == "merge_group" ]]; then
     switch="$(value "${site}" queue_switch)"
     if [[ "${!switch:-}" != "on" ]]; then
@@ -216,12 +223,6 @@ check_site() {
     fi
     if [[ ! "${QUEUE_SITE_SHARDS:-}" =~ ^[1-9][0-9]{0,2}$ ]]; then
       answer "${site}" "" "today's pool: the number of unit shards a merge-queue run may send to a site is not a whole number from 1 ('${QUEUE_SITE_SHARDS:-}')"
-      return 1
-    fi
-  else
-    switch="$(value "${site}" switch)"
-    if [[ "${!switch:-}" != "on" ]]; then
-      answer "${site}" "" "today's pool: the ${name} runner site is not switched on"
       return 1
     fi
   fi

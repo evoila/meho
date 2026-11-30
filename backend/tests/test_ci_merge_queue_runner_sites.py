@@ -40,7 +40,7 @@ from tests.test_ci_second_runner_site import (
     _watch,
 )
 from tests.test_ci_second_runner_site import _shards as _shard_answer
-from tests.test_ci_third_runner_site import _SMOKE2, _open_runs, _pick, _waiting
+from tests.test_ci_third_runner_site import _SMOKE2, _SMOKE3, _open_runs, _pick, _waiting
 
 # backend/tests/<this> -> parents[2] == repo root
 _DOCS = Path(__file__).resolve().parents[2] / "docs" / "codebase" / "devops.md"
@@ -181,7 +181,7 @@ def _pick_placement(tmp_path: Path) -> dict[int, str]:
 
 
 def test_both_switches_off_keep_a_merge_queue_run_as_before(tmp_path: Path) -> None:
-    # The switches for pull requests do not count for the merge queue.
+    # The site's own switch alone does not send shards of a merge-queue run.
     second, third, notices, calls = _pick(tmp_path, EVENT_NAME="merge_group", HEAD_REPO="")
     assert (second, third) == ("", "")
     assert set(_pick_outputs(tmp_path).values()) == {""}
@@ -211,6 +211,50 @@ def test_with_both_switches_on_each_site_gets_one_shard(tmp_path: Path) -> None:
     assert "merge queue: shard(s) 4 of this run use the third runner site" in notices[1]
     placement = _pick_placement(tmp_path)
     assert placement == {1: _QUEUE, 2: _QUEUE, 3: _QUEUE, 4: _SITE3, 5: _QUEUE, 6: _SITE2}
+
+
+@pytest.mark.parametrize(
+    ("own_off", "expected"),
+    [
+        (
+            "MEHO_CI_SECOND_SITE",
+            {"second_site": "", "second_site_more": "", "second_site_one": "", "third_site": "on"},
+        ),
+        (
+            "MEHO_CI_THIRD_SITE",
+            {
+                "second_site": "on",
+                "second_site_more": "",
+                "second_site_one": "on",
+                "third_site": "",
+            },
+        ),
+    ],
+    ids=["second-site-off", "third-site-off"],
+)
+def test_a_site_with_its_own_switch_off_gets_no_merge_queue_shard(
+    tmp_path: Path, own_off: str, expected: dict[str, str]
+) -> None:
+    # The site's own switch is the main switch, also for a merge-queue run.
+    fresh = {
+        _SMOKE2: json.dumps({"workflow_runs": [_smoke_run(300, run_id=4242)]}),
+        _SMOKE3: json.dumps({"workflow_runs": [_smoke_run(300, run_id=4343)]}),
+    }
+    overrides: dict[str, Any] = {own_off: ""}
+    _, _, notices, _ = _pick(
+        tmp_path,
+        EVENT_NAME="merge_group",
+        HEAD_REPO="",
+        smoke=fresh,
+        site_runs={"ci.yml": _open_runs(7, event="merge_group")},
+        **_QUEUE_ON,
+        **overrides,
+    )
+    outputs = _pick_outputs(tmp_path)
+    assert {key: outputs[key] for key in expected} == expected
+    off_notice = notices[0] if own_off == "MEHO_CI_SECOND_SITE" else notices[1]
+    assert "runner site is not switched on" in off_notice
+    assert "merge-queue" not in off_notice
 
 
 @pytest.mark.parametrize("count", ["1", "2", "3"])

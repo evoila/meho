@@ -3213,11 +3213,11 @@ repository variable that is off by default:
 - `MEHO_CI_QUEUE_THIRD_SITE` for the third site.
 
 Only the exact value `on` counts. With both off, a merge-queue run is as
-before: all six shards run on `meho-runners-ci-heavy-queue`. The switches
-for pull requests (`MEHO_CI_SECOND_SITE`, `MEHO_CI_THIRD_SITE`) do not count
-for the merge queue. The smoke check of a site runs only while the switch
-for pull requests is on, so a site serves the merge queue only when both of
-its switches are on.
+before: all six shards run on `meho-runners-ci-heavy-queue`. A site serves
+a merge-queue run only when both of its switches are `on`: its own switch
+(`MEHO_CI_SECOND_SITE`, `MEHO_CI_THIRD_SITE`) and its switch for the merge
+queue. The site's own switch is the main switch: switching it off stops the
+site for every run at once, pull request runs and merge-queue runs.
 
 **How it decides.** The same step and script as for a pull request
 (`scripts/ci/pick_second_site.sh`), with the same rules: the site's smoke

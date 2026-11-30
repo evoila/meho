@@ -604,9 +604,12 @@ def test_a_failed_read_of_one_sites_smoke_jobs_does_not_stop_the_other_site(
     ("site", "shard"),
     [("third", "Python unit shard 4/6"), ("second", "Python unit shard 5/6")],
 )
-def test_a_waiting_job_without_labels_is_a_doubt(tmp_path: Path, site: str, shard: str) -> None:
+@pytest.mark.parametrize("labels", [{}, {"labels": [None]}], ids=["no-list", "entry-not-text"])
+def test_a_waiting_job_without_labels_is_a_doubt(
+    tmp_path: Path, site: str, shard: str, labels: dict[str, list[None]]
+) -> None:
     switches = {"MEHO_CI_SECOND_SITE": None} if site == "third" else {"MEHO_CI_THIRD_SITE": None}
-    jobs = json.dumps({"jobs": [{"name": shard, "status": "queued"}] * 4})
+    jobs = json.dumps({"jobs": [{"name": shard, "status": "queued", **labels}] * 4})
     second, third, notices, _ = _pick(
         tmp_path, site_runs={"ci.yml": _open_runs(7)}, site_jobs={"7": jobs}, **switches
     )

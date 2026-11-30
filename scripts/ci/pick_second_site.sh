@@ -334,15 +334,16 @@ site_waiting() {
     used="$(jq -s length <<<"${jobs}" 2>/dev/null)" || used="${max_pages}"
     (( code == 1 )) && used=$(( used + 1 ))
     pages_left=$(( pages_left - used ))
-    # A job that waits must have a list of labels: without one, it could be
-    # waiting for any site.
+    # A job that waits must have a list of labels, each a text: without one,
+    # it could be waiting for any site.
     if (( code == 0 )) && ! counts="$(jq -ser --arg labels "${labels}" '
       ($labels | split(" ") | map(select(. != ""))) as $labels
       | if length == 0 then error("no answer") else . end
       | if all(.[]; (.jobs | type) == "array") then . else error("not a list") end
       | [.[].jobs[]
          | if (.status | IN("queued", "waiting", "requested", "pending"))
-              and (.labels | type) != "array"
+              and (if (.labels | type) == "array"
+                   then any(.labels[]; type != "string") else true end)
            then error("no labels") else . end] as $jobs
       | [$labels[] as $label
          | [$jobs[]

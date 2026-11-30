@@ -431,10 +431,15 @@ Two kinds of rows carry a keyed hash of a call's params:
       `operations/approval_queue.py`). The name rule is the one of the
       broadcast scrub (`password`, `licenseKey`, `client_secret`, ...). A
       string (also an empty one), an object or a list under such a name
-      counts. A number counts only when the last word of the name names
-      the secret (`password` yes, `password_max_age_days` no;
-      `name_ends_in_secret_word` in `broadcast/events.py`). `true`,
-      `false` and `null` never count.
+      counts. A number counts only when the name names the secret
+      itself (`number_name_is_secret` in `broadcast/events.py`): its
+      last word names the secret (`password` yes,
+      `password_max_age_days` no), also after a last word that only
+      marks another copy (`password_confirm`, `password_new`,
+      `password_1`), or it is a bare `community` in an SNMP place or the
+      name of a name/value pair. `true`, `false` and `null` never count.
+      The card of the waiting call uses the same rule, so a number that
+      keeps the params in the store is hidden on the card too.
 
     The row keeps no params (`params` is NULL), and the parent of a step
     keeps only `op_id` and `request_sent`, also when the request is
@@ -3845,12 +3850,15 @@ Three invariants make the hook safe to wire on the park path:
    name check as the broadcast params scrub, so any param the broadcast
    path flags as secret is also masked in the echo (#3808). It walks the
    same containers too: every mapping and every sequence other than a
-   string (a list or a tuple). It also uses the same value rule: only a
-   string, mapping or sequence value is masked.
-   A bare boolean, number or `null` under a secret-shaped name (for
-   example `bind_secret_id: false` or `secret_id_ttl: 600`) stays
-   visible, because it is a setting, not a secret, and the approver
-   needs to see it. Then
+   string (a list or a tuple). A string, mapping or sequence value is
+   masked. A number is masked when the name names the secret itself
+   (`broadcast.events.number_name_is_secret`: `password: 4711`, an SNMP
+   `community: 4711`). This is the rule that decides whether a waiting
+   call keeps its params only in the one-time store, so the card and the
+   stored params agree. A boolean, `null`, or a number under the name of
+   a setting (for example `bind_secret_id: false` or
+   `secret_id_ttl: 600`) stays visible, because it is a setting, not a
+   secret, and the approver needs to see it. Then
    `apply_connector_boundary_redaction` (the same per-`(connector_id,
    tenant, op)` pipeline the response path and the dispatch-request
    preview run) catches secret *value* shapes (JWTs, bearer tokens,

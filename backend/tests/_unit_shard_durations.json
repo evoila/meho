@@ -167,6 +167,7 @@
   "tests/test_approval_rights_change.py": 4.13,
   "tests/test_approval_same_call_reuse_steps.py": 0.95,
   "tests/test_approval_script_pages.py": 8.63,
+  "tests/test_approval_secret_numbers_hidden.py": 44.64,
   "tests/test_approval_stored_values_end.py": 2.76,
   "tests/test_approval_surfaces_reveal_secret.py": 8.71,
   "tests/test_approval_table_judge.py": 2.33,

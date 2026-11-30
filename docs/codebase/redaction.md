@@ -83,6 +83,7 @@ All types are Pydantic v2 frozen models, defined in
 | `RedactionPolicyError` | `policy.py` | One typed exception for any parse / validation failure |
 | `RedactionManifestEntry` | `engine.py` | One manifest row (rule, pattern, action, count, span, reason, path) |
 | `RedactionResult` | `engine.py` | Engine return value: `redacted` + `manifest` |
+| `CallSecrets` | `call_secrets.py` | The secret values of one call and one search for all their forms; see "Secret values of a call in its error text" |
 | `SecretFinder` | `patterns.py` | A named pattern written as code: `secret_spans(text)` returns the spans to replace. `patterns.secret_spans(pattern, text)` gives the spans of any named pattern, regex or finder |
 | `BindKeySecretFinder` | `bind_secret.py` | The `bind_key_secret` finder: reads BIND comments and quoted strings the way BIND does |
 | `UrlSecretFinder` | `url_secret.py` | The `url_secret` finder: reports the user part and the secret query values of each URL in a text |
@@ -475,6 +476,59 @@ The redaction fixtures (`backend/tests/redaction_fixtures/`) are not
 scanned: they hold made-up secret shapes on purpose. The check runs in the
 required unit test job, and its own tests prove that it fails on a planted
 capture.
+
+## Secret values of a call in its error text
+
+A vendor can repeat a value of the request in its error text, for example
+"the password <value> does not meet the rules". The name rules and the
+secret shapes find a secret by its name or its form. They do not know the
+value MEHO just sent. So MEHO also searches the error text of a call for the
+call's own secret values, and replaces each match with
+`[REDACTED:call_secret]`. The code is in `redaction/call_secrets.py`.
+
+**Which values.** A closed list:
+
+- a string or number in the call's params under a secret name
+  (`broadcast.events.is_secret_param_name`), at any depth;
+- a string that a connector reads from the secret store for this call,
+  under a secret name (`connectors/_shared/vault_creds.py`). The value counts
+  as stored and with its outer spaces removed, as sent.
+
+A value of 1 to 3 characters is not searched.
+
+**Which forms.** A closed list: the plain value, the value JSON-escaped,
+percent-encoded, and the base64 of the whole value. MEHO does not look for a
+part of a value or a value encoded twice.
+
+**Where and when.**
+
+- The dispatcher collects the values once per call, when the call starts
+  (`call_secrets_scope` in `_execute_and_audit`). A step of a multi-step
+  operation adds its values to the list of its parent.
+- `_sanitize_free_text` in `operations/_errors.py` searches each vendor text
+  first, as the vendor wrote it, before every other rule and before the cut.
+  So the cut or another rule cannot leave a part of the value.
+- The error cleanup in `operations/_vendor_text.py` searches every string
+  value of `extras`, `result` and a multi-step error once more, before the
+  name rules and the default policy. In the `error` summary it searches only
+  the vendor's part, after `Upstream said:` or `Vault said:`.
+- The longer value is found first, and matches that overlap become one
+  mark. So a value that is a part of another leaves no part.
+
+**What stays.**
+
+- All other text stays as it was. Only the matched characters change.
+- Keys never change.
+- MEHO's own fields keep their values, at any depth: `error_code`,
+  `execution_outcome`, `issues`, `message`, `exception_class` and
+  `message_source`. The text of the `error` summary that MEHO wrote stays.
+- A mark that an earlier rule wrote (`[REDACTED:...]`) stays, also when a
+  value is a part of it.
+- A call with no known value does no search and makes no copy.
+
+The tests are in `backend/tests/test_call_secret_values_in_errors.py`. They
+run the real dispatch against a stand-in vendor
+(`backend/tests/_call_secret_dispatch.py`).
 
 ## Action semantics
 

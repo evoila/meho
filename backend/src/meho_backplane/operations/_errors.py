@@ -97,6 +97,7 @@ from meho_backplane.operations.uncertain_outcome import (
     UNCERTAIN_OUTCOME,
     request_may_have_reached_vendor,
 )
+from meho_backplane.redaction.call_secrets import scrub_call_secrets
 from meho_backplane.redaction.engine import redact
 from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.redaction.secret_fields import scrub_secret_fields_in_text
@@ -236,10 +237,16 @@ def _sanitize_free_text(text: str, *, cap: int = _EXC_MESSAGE_CAP) -> str:
     replaced (``"password": "..."`` in a vendor's JSON error body, #5031):
     the Tier-1 patterns need the name right before the ``:`` and do not see
     it behind a quote.
+
+    First of all, each known secret value of the running call is replaced
+    (:func:`~meho_backplane.redaction.call_secrets.scrub_call_secrets`), on
+    the text as the vendor wrote it, so no other rule or the cut can leave a
+    part of the value.
     """
     try:
         redacted = redact(
-            hide_store_address(scrub_secret_fields_in_text(text)), get_default_policy()
+            hide_store_address(scrub_secret_fields_in_text(scrub_call_secrets(text))),
+            get_default_policy(),
         ).redacted
     except Exception:  # fail-closed: never leak, never raise on the error path
         return _TEXT_WITHHELD

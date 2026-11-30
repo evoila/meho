@@ -10,6 +10,7 @@ Docker daemon's error is in no output line, no traceback and no junit file.
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 
 from tests._container_ready import ContainerStartRetryWarning, start_test_container
+from tests._stand_in_docker_daemon import stand_in_docker_daemon  # noqa: F401 -- pytest fixture
 from tests._strategies import wait_for_log_message
 
 if TYPE_CHECKING:
@@ -350,3 +352,48 @@ def test_the_daemon_text_is_in_no_output_and_no_junit_file(tmp_path: Path, ci: b
     assert "failed on both tries" in output
     assert _MARKER not in output
     assert _MARKER not in junit.read_text()
+
+
+def _package_log_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name.split(".")[0] in {"testcontainers", "docker"}
+    ]
+
+
+@pytest.mark.usefixtures("stand_in_docker_daemon")
+def test_a_failed_pull_gives_the_fixed_message_and_no_registry_in_the_log(
+    under_ci: None,
+    caplog: pytest.LogCaptureFixture,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    from testcontainers.core.container import DockerContainer
+
+    caplog.set_level(logging.DEBUG)
+
+    with pytest.raises(pytest.fail.Exception) as excinfo:
+        start_test_container(lambda: DockerContainer(_IMAGE), image=_IMAGE, what="mongodb")
+
+    assert str(excinfo.value) == (
+        "container did not start: mongodb (image mongo:7): start failed (APIError)"
+    )
+    assert not [line for line in _package_log_lines(caplog) if _MARKER in line]
+    out, err = capfd.readouterr()
+    assert _MARKER not in out + err
+
+
+@pytest.mark.usefixtures("stand_in_docker_daemon")
+def test_the_package_writes_the_registry_when_its_logger_lets_it(
+    under_ci: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Shows why the helper sets the package loggers: at INFO the image's registry is in the log."""
+    from testcontainers.core.container import DockerContainer
+
+    caplog.set_level(logging.INFO, logger="testcontainers")
+
+    with pytest.raises(pytest.fail.Exception):
+        start_test_container(lambda: DockerContainer(_IMAGE), image=_IMAGE, what="mongodb")
+
+    assert [line for line in _package_log_lines(caplog) if _MARKER in line]

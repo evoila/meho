@@ -38,6 +38,12 @@ once. When the second start fails too, for any reason, the error names
 both tries with the wait time and the kind of error only. It holds no container log line and no
 error message: the CI logs of this repository are public.
 
+The ``testcontainers`` package writes the full image name (with its
+registry) and the Docker host as INFO lines, and the ``docker`` package
+writes the registry as DEBUG lines. This module sets both loggers to
+WARNING, so these lines stay out of a test's log also when a run or a
+test asks for more log lines. Every container start imports this module.
+
 Usage::
 
     container = start_test_container(
@@ -51,6 +57,7 @@ Usage::
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import re
 import time
@@ -59,6 +66,9 @@ from collections.abc import Callable
 from typing import NoReturn, Protocol
 
 import pytest
+
+for _name in ("testcontainers", "docker"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 
 
 class ContainerNotReadyError(RuntimeError):

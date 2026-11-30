@@ -12340,16 +12340,8 @@ type TargetFormClass struct {
 	SupportedVersionRange *string               `json:"supported_version_range"`
 	TargetFields          *[]TargetFieldModel   `json:"target_fields"`
 	TestOperation         *string               `json:"test_operation"`
-
-	// TestOperationRun Whether the caller can run the test read now, with no wait.
-	//
-	// ``code`` and ``reason`` are ``None`` when ``can_run`` is true. Otherwise
-	// ``code`` is one of ``not_enabled``, ``fails_input_check``,
-	// ``waits_for_approval``, ``needs_preview``, ``not_allowed``, ``no_target``
-	// and ``ambiguous_target``, and ``reason`` is the one fixed sentence of that
-	// code.
-	TestOperationRun RunNowModel `json:"test_operation_run"`
-	Version          string      `json:"version"`
+	TestOperationRun      *RunNowModel          `json:"test_operation_run"`
+	Version               string                `json:"version"`
 }
 
 // TargetFormResponse The declarations of every connector class of one product.

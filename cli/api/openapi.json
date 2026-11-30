@@ -47367,7 +47367,11 @@
             "title": "Test Operation"
           },
           "test_operation_run": {
-            "$ref": "#/components/schemas/RunNowModel",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RunNowModel"
+              }
+            ],
             "nullable": true
           }
         },

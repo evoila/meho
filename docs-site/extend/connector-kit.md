@@ -117,6 +117,7 @@ part that starts with an underscore is private by its name too.
 | Requests | `check_before_send` | The check of a caller's block right before a request goes out. Use it in every client your package builds itself. See "A client your package builds" below. Needs kit 1.8 or higher. |
 | Requests | `PrincipalBlockedStepError` | The refusal that `check_before_send` raises when the caller is blocked. Let it pass: do not retry it and do not turn it into a vendor error. Needs kit 1.8 or higher. |
 | Requests | `login_request` | Name the requests sent inside it as a login, so they follow a redirect on the same address. See "Logins and redirects" below. Needs kit 1.11 or higher. |
+| Requests | `send_login_request` | Send one login request for a target through the client of `HttpConnector`, named as a login. See "Logins and redirects" below. Needs kit 1.11 or higher. |
 | Audit | `compute_audit_digest_hash` | A hash made with a secret key of MEHO, for a value that lands in an audit or approval row. |
 
 Inside six classes, the kit also promises some parts:
@@ -217,23 +218,29 @@ the same query. Every other redirect after a change ends the call.
 Your package gets the change rule when its connector class declares
 `names_its_logins = True`. Set it only when MEHO can tell each of your
 logins. A login that you send inside `auth_headers` is named already. Send
-every other login inside a `with kit.login_request():` block, as in this
-example:
+every other login with `kit.send_login_request`, as in this example:
 
 ```python
 class WidgetConnector(kit.HttpConnector):
     names_its_logins = True
 
     async def _log_in(self, target: kit.Target) -> str:
-        client = await self._http_client(target)
-        with kit.login_request():
-            resp = await client.post("/api/session", json={"user": "..."})
+        resp = await kit.send_login_request(
+            self, target, "POST", "/api/session", json={"user": "..."}
+        )
+        resp.raise_for_status()
         return resp.json()["token"]
 ```
 
-`kit.login_request` names the requests that your code sends straight on
-the client of `HttpConnector`. A request through `_get_json` or
-`_post_json` is part of an operation, never a login.
+Check the answer before you read it: a redirect that MEHO does not follow
+comes back as the answer, for example a `307` to another host.
+
+`kit.send_login_request` sends the request on the client of
+`HttpConnector`, inside `kit.login_request`. A login that your package
+sends on a client it builds itself works as before: the rule above is the
+rule of MEHO's client. A request through `_get_json` or `_post_json` is
+part of an operation, never a login, also inside a
+`with kit.login_request():` block.
 
 Without `names_its_logins`, every request of your package keeps the rule
 of a read, so a login that is not named still follows a redirect on the

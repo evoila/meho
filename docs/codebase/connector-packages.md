@@ -838,8 +838,10 @@ straight on the pooled client of `HttpConnector`, is a login: it follows a
 redirect on the same origin. A connector package gets the change rule for its
 other requests that are not reads only when its class declares
 `names_its_logins = True` (`HttpConnector.uses_change_rule`). It may declare it
-when every login is sent inside `auth_headers` or inside `login_request`. The
-docs page for package authors explains it ("Logins and redirects"), and
+when every login is sent inside `auth_headers` or inside `login_request`. A
+package sends its own login with `send_login_request` (kit 1.11, in the kit
+module): it sends one request on the pooled client inside `login_request`, so a
+package never calls the private `_http_client`. The docs page for package authors explains it ("Logins and redirects"), and
 `tests/test_connector_kit_login_request.py` checks it with a made-up package.
 
 For three classes, the kit also promises some of their insides:

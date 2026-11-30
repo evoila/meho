@@ -4,7 +4,7 @@
 """A connector package names its logins with the kit's ``login_request``.
 
 The made-up package class imports MEHO only through the connector kit. It sends its
-login itself, outside ``auth_headers``, inside ``kit.login_request()``. Once
+login itself, outside ``auth_headers``, with ``kit.send_login_request``. Once
 it declares ``names_its_logins = True``:
 
 * the login follows a redirect on the same scheme, host and port, and no
@@ -25,6 +25,7 @@ import httpx
 import meho_connector_kit as kit
 import pytest
 import respx
+from scripts.write_connector_kit_names import build_names, compare
 
 from meho_backplane import connector_packages
 from meho_backplane.auth.operator import TenantRole
@@ -81,10 +82,10 @@ class _KitPackageConnector(kit.HttpConnector):
         raise NotImplementedError
 
     async def log_in(self, target: Any) -> httpx.Response:
-        """The package's own login, outside ``auth_headers``, named with the kit."""
-        client = await self._http_client(target)
-        with kit.login_request():
-            return await client.post("/api/session", json={"user": "made-up"})
+        """The package's own login, outside ``auth_headers``, sent with the kit."""
+        return await kit.send_login_request(
+            self, target, "POST", "/api/session", json={"user": "made-up"}
+        )
 
 
 _KitPackageConnector.__module__ = f"meho_backplane.connectors.{_FOLDER}.connector"
@@ -114,7 +115,20 @@ def _installed_package() -> Iterator[None]:
 
 def test_the_kit_exports_login_request() -> None:
     assert "login_request" in kit.__all__
+    assert "send_login_request" in kit.__all__
     assert _KitPackageConnector.uses_change_rule() is True
+
+
+def test_the_login_names_raise_only_the_second_kit_number() -> None:
+    names = build_names()
+    older = {
+        name: entry
+        for name, entry in names.items()
+        if name not in ("login_request", "send_login_request")
+    }
+    changes = compare(older, names)
+    assert changes.added == ["login_request", "send_login_request"]
+    assert changes.level == "second"
 
 
 @pytest.mark.asyncio

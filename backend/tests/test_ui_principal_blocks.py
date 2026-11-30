@@ -228,7 +228,7 @@ def test_tenant_admin_blocks_and_unblocks_in_their_own_tenant_with_one_audit_row
     try:
         blocked = client.post(
             _PAGE,
-            data={"sub": f" {_BLOCKED} ", "reason": "typed reason"},
+            data={"sub": _BLOCKED, "reason": " typed reason "},
             headers=_csrf_headers(csrf),
         )
         listed = client.get(_PAGE)

@@ -312,6 +312,7 @@ from meho_backplane.auth.caller_record import apply_caller_block, caller_columns
 from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.auth.permissions import agent_no_grant_log_scope
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError, raise_if_send_refused
+from meho_backplane.auth.principal_block_agents import agent_name_of_token
 from meho_backplane.auth.principal_block_run import (
     mark_request_sent,
     raise_if_step_was_refused,
@@ -4336,6 +4337,7 @@ async def dispatch(
                 operator.tenant_id,
                 # After an approval: what the run that waited had sent.
                 earlier_sent=earlier_run_sent_a_request(op_id),
+                agent_name=agent_name_of_token(operator),
             )
             if blocked_result is not None:
                 _log.info(

@@ -84,6 +84,7 @@ OUTSIDE_BACKEND_TESTS: tuple[str, ...] = (
     "tests/test_chart_safe_updates.py",
     "tests/test_chart_sandbox_mode.py",
     "tests/test_chart_session_store_values.py",
+    "tests/test_chart_target_ssrf_values.py",
     "tests/test_chart_update_strategy_job.py",
     "tests/test_chart_vault_addr_optional.py",
     "tests/test_check_install_secrets.py",

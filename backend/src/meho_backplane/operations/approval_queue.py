@@ -2376,10 +2376,11 @@ async def create_pending_request(
     stored_params: dict[str, Any] | None = params
     stored_resume_parent = resume_parent
     # A credential write or use, a step of a multi-step operation that is a
-    # credential write or use, and a call whose param a connector hides (the
-    # manifest of a k8s.apply of a Secret), keep their params and the
-    # parent's params only in the encrypted one-time handoff: the row never
-    # holds them, also not when the request is approved and never runs.
+    # credential write or use, a call whose param a connector hides (the
+    # manifest of a k8s.apply of a Secret), and a call whose params or
+    # parent's params hold a value under a secret name, keep their params and
+    # the parent's params only in the encrypted one-time handoff: the row
+    # never holds them, also not when the request is approved and never runs.
     parent_op_id = resume_parent.get("op_id") if resume_parent is not None else None
     if (
         classify_op(op_id) in SECRET_REQUEST_OP_CLASSES
@@ -2387,6 +2388,8 @@ async def create_pending_request(
             isinstance(parent_op_id, str) and classify_op(parent_op_id) in SECRET_REQUEST_OP_CLASSES
         )
         or (params is not None and hidden_stored_param(op_id, params) is not None)
+        or holds_secret_named_value(params)
+        or (resume_parent is not None and holds_secret_named_value(resume_parent.get("params")))
     ):
         handoff_payload = {"params": params, "resume_parent": resume_parent}
         stored_params = None
@@ -3051,6 +3054,22 @@ async def withdraw_request(
     )
     request._audit_id = withdraw_audit_id  # type: ignore[attr-defined]
     return request
+
+
+def holds_secret_named_value(params: Any) -> bool:
+    """True when *params* hold a value under a secret name, at any depth.
+
+    The name rule is the one of
+    :func:`~meho_backplane.broadcast.events.scrub_secret_named_values`. A
+    string (also an empty one), an object or a list under such a name
+    counts. A number counts only when the last word of the name names the
+    secret (``password``, not ``password_max_age_days``). ``true``,
+    ``false`` and ``null`` never count.
+    """
+    if not isinstance(params, Mapping):
+        return False
+    _, found = scrub_secret_named_values(params, hide_numbers=True, numbers_need_secret_word=True)
+    return bool(found)
 
 
 def params_with_secret_fields_hidden(

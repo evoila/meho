@@ -153,7 +153,12 @@ a connection opened with the secret reference and the other connection
 values its own target holds. When the pool keeps a connection with a
 newer change time, it closes every connection of the same target with an
 older one, for every caller. A call that holds older values does not log
-in then: it fails with `SshTargetChangedError`. These use it:
+in then: it fails with `SshTargetChangedError`. The pool remembers the
+newest change time of each target also after its connections are dropped.
+MEHO checks the change time before the secret read, again right before
+it opens the SSH connection, and again after the login; a login that has
+already started when a newer connection is kept is closed after it ends,
+and the pool keeps nothing from it. These use it:
 
 - **The nine connectors that subclass `SshConnector`**: `bind9`, `hyperv`,
   `linux`, `msad`, `pfsense`, `rke2`, `windows_dns`, `winsrv`, `wsfc`.

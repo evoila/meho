@@ -26,6 +26,7 @@ the target's values, and the server answer each state gives.
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -39,11 +40,12 @@ from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.secret_read_as import record_caller_secret_read
-from meho_backplane.connectors.adapters.ssh import SshConnector
+from meho_backplane.connectors.adapters.ssh import _POOL_TTL_S, SshConnector, SshTargetChangedError
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog
 from meho_backplane.operations import dispatch, register_typed_operation, reset_dispatcher_caches
+from meho_backplane.operations import dispatcher as dispatcher_module
 from meho_backplane.operations._handler_resolve import (
     forget_target_in_connectors,
     get_or_create_connector_instance,
@@ -601,3 +603,141 @@ async def test_a_held_call_with_earlier_values_does_not_log_in_after_a_newer_con
     assert result.error == "connector_error: SshTargetChangedError"
     assert harness.signins == [new_answer]
     assert old_answer not in harness.signins
+
+
+# T9
+@pytest.mark.asyncio
+async def test_a_call_held_before_the_dispatcher_check_does_not_log_in_with_earlier_values(
+    harness: _Harness, change: _Change
+) -> None:
+    alice = _person("alice")
+    old = harness.target()
+    old_answer, new_answer, _ = change.answers
+    new = _changed(harness, change, old, 1, minutes=5)
+    forget = dispatcher_module.forget_target_if_changed
+    before_check = asyncio.Event()
+    go_on = asyncio.Event()
+
+    async def _held_forget(target: Any) -> bool:
+        if target is old:
+            before_check.set()
+            await go_on.wait()
+        return await forget(target)
+
+    with patch.object(dispatcher_module, "forget_target_if_changed", _held_forget):
+        held = asyncio.create_task(_call(old, alice))
+        await asyncio.wait_for(before_check.wait(), timeout=5)
+        # The change ran on another server: this process sees only the new row.
+        assert await _login(new, alice) == new_answer
+        go_on.set()
+        result = await held
+
+    assert result.status == "error"
+    assert result.error == "connector_error: SshTargetChangedError"
+    assert harness.signins == [new_answer]
+    assert old_answer not in harness.signins
+
+
+# T9
+@pytest.mark.asyncio
+async def test_a_call_held_in_the_secret_read_does_not_log_in_with_earlier_values(
+    harness: _Harness, change: _Change
+) -> None:
+    alice = _person("alice")
+    old = harness.target()
+    old_answer, new_answer, _ = change.answers
+    new = _changed(harness, change, old, 1, minutes=5)
+    read_gate = asyncio.Event()
+    harness.read_gate = read_gate
+    held = asyncio.create_task(_call(old, alice))
+    await asyncio.wait_for(harness.read_started.wait(), timeout=5)
+
+    harness.read_gate = None
+    assert await _login(new, alice) == new_answer
+    read_gate.set()
+    result = await held
+
+    assert result.status == "error"
+    assert result.error == "connector_error: SshTargetChangedError"
+    assert harness.signins == [new_answer]
+    assert old_answer not in harness.signins
+
+
+# T8
+@pytest.mark.asyncio
+async def test_a_kept_connection_with_new_values_closes_the_earlier_one_of_another_caller(
+    harness: _Harness, change: _Change
+) -> None:
+    alice, bob = _person("alice"), _person("bob")
+    old = harness.target()
+    old_answer, new_answer, _ = change.answers
+    held = await _held_call(harness, old, bob, "held")
+
+    new = _changed(harness, change, old, 1, minutes=5)
+    await forget_target_in_connectors(new)
+    harness.gates["held"].set()
+    assert (await held).result["login"] == old_answer
+    assert len(_pool_keys_of(new, bob)) == 1
+
+    assert await _login(new, alice) == new_answer
+    await _wait_for_close(harness, old_answer)
+    assert harness.closes == [old_answer]
+    assert _pool_keys_of(new, bob) == []
+    assert len(_pool_keys_of(new, alice)) == 1
+
+
+# T8
+@pytest.mark.asyncio
+async def test_a_kept_connection_with_a_change_time_closes_one_with_no_change_time(
+    harness: _Harness, change: _Change
+) -> None:
+    alice = _person("alice")
+    old_answer, new_answer, _ = change.answers
+    no_time = replace(harness.target(), connection_changed_at=None, updated_at=None)
+    connector = _connector()
+    done = await connector._run_command(no_time, "whoami", operator=alice)
+    assert done.stdout == old_answer
+
+    new = _changed(harness, change, no_time, 1, minutes=5)
+    done = await connector._run_command(new, "whoami", operator=alice)
+    assert done.stdout == new_answer
+    await _wait_for_close(harness, old_answer)
+    assert harness.closes == [old_answer]
+    assert [key[5] for key in _pool_keys_of(new, alice)] != [""]
+    assert len(_pool_keys_of(new, alice)) == 1
+
+
+# T9
+@pytest.mark.asyncio
+async def test_a_call_that_evicts_its_idle_connection_while_a_newer_one_is_kept_is_refused(
+    harness: _Harness, change: _Change
+) -> None:
+    alice, bob = _person("alice"), _person("bob")
+    old = harness.target()
+    old_answer, new_answer, _ = change.answers
+    connector = _connector()
+    assert (await connector._run_command(old, "whoami", operator=alice)).stdout == old_answer
+    [key] = _pool_keys_of(old, alice)
+    idle_conn, _ = connector._connections[key]
+    connector._connections[key] = (idle_conn, time.monotonic() - _POOL_TTL_S - 1)
+
+    wait_closed = asyncssh.SSHClientConnection.wait_closed
+    evicting = asyncio.Event()
+    go_on = asyncio.Event()
+
+    async def _held_wait_closed(conn: asyncssh.SSHClientConnection) -> None:
+        if conn is idle_conn and not go_on.is_set():
+            evicting.set()
+            await go_on.wait()
+        await wait_closed(conn)
+
+    with patch.object(asyncssh.SSHClientConnection, "wait_closed", _held_wait_closed):
+        evict = asyncio.create_task(connector._run_command(old, "whoami", operator=alice))
+        await asyncio.wait_for(evicting.wait(), timeout=5)
+        new = _changed(harness, change, old, 1, minutes=5)
+        assert (await connector._run_command(new, "whoami", operator=bob)).stdout == new_answer
+        go_on.set()
+        with pytest.raises(SshTargetChangedError):
+            await evict
+
+    assert harness.signins == [old_answer, new_answer]

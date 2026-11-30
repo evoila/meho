@@ -3266,7 +3266,10 @@ merge-queue pool.
 **The queue counts for both.** While a switch for the merge queue is on,
 the pick also reads one page of the open merge-queue runs of `ci.yml` (one
 more read, 17 at most). Their jobs that wait for a site count for the pick
-of a pull request too, and the other way round.
+of a pull request too, and the other way round. While both switches for the
+merge queue are off, the pick of a pull request does not count the waiting
+jobs of merge-queue runs, so for a short time after the last of these
+switches goes off, more than 3 jobs can wait at a site.
 
 **The jobs.** The two site jobs and the watchdog run on a merge-queue run
 when `changes` picked their site. Nothing else changes: no secret, no new
@@ -3278,7 +3281,9 @@ second value and watches only shard 6 (`site2_one`). When the shard gets
 no runner in time, it stops the run with an error line that names the site
 and the switch for the merge queue. Stopping a merge-queue run takes the
 pull request out of the queue, so a site fault costs more here than on a
-pull request.
+pull request. When every read of the job list of a merge-queue run fails,
+the watchdog stops the run, also when the shard on the site has started,
+and that takes the pull request out of the queue.
 
 The required check `Python (ruff + mypy + pytest)` keeps its rules: with
 `on` for a site, the site job must succeed; without it, the site job must

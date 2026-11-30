@@ -63,6 +63,7 @@ from meho_backplane.db.models import (
     Tenant,
 )
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.no_store import mark_answer_holds_secret
 from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._handler_resolve import get_or_create_connector_instance
@@ -148,6 +149,7 @@ def _bff_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def _build_app() -> FastAPI:
     """Construct a minimal FastAPI app wired for the operations UI tests."""
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(

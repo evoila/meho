@@ -93,6 +93,7 @@ __all__ = [
     "SECRET_OP_CLASSES",
     "BodyExclusion",
     "classify_body_exclusion",
+    "has_no_trace_body_tag",
     "secret_tag_tokens",
 ]
 
@@ -219,7 +220,7 @@ def _tag_tokens(tag: str) -> set[str]:
     return {token for token in re.split(r"[^a-z0-9]+", tag.lower()) if token}
 
 
-def _has_no_trace_body_tag(tags: Iterable[str]) -> bool:
+def has_no_trace_body_tag(tags: Iterable[str]) -> bool:
     """Whether one of *tags* is :data:`NO_TRACE_BODY_TAG`, ignoring case and separators."""
     wanted = NO_TRACE_BODY_TAG.split("-")
     return any(re.split(r"[^a-z0-9]+", tag.lower().strip("-_ .")) == wanted for tag in tags)
@@ -366,7 +367,7 @@ def classify_body_exclusion(
             )
 
     # --- marked by the connector author: no body in the trace ----------
-    if _has_no_trace_body_tag(tag_set):
+    if has_no_trace_body_tag(tag_set):
         return BodyExclusion(
             excluded=True,
             family="marked-no-body",

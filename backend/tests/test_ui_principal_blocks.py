@@ -34,6 +34,7 @@ from meho_backplane.auth.principal_block import (
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, PrincipalBlock
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware, revalidation
 from meho_backplane.ui.auth.flow import TokenExchangeResult
@@ -72,6 +73,7 @@ def _build_app() -> FastAPI:
     """The console routes behind the production middleware, audit innermost."""
     app = FastAPI()
     app.add_middleware(AuditMiddleware)
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.include_router(build_ui_router())
@@ -226,7 +228,7 @@ def test_tenant_admin_blocks_and_unblocks_in_their_own_tenant_with_one_audit_row
     try:
         blocked = client.post(
             _PAGE,
-            data={"sub": f" {_BLOCKED} ", "reason": "typed reason"},
+            data={"sub": _BLOCKED, "reason": " typed reason "},
             headers=_csrf_headers(csrf),
         )
         listed = client.get(_PAGE)
@@ -808,9 +810,10 @@ def _store_token(session_id: uuid.UUID, keys: Any, role: TenantRole) -> None:
     ],
     ids=["admin-becomes-operator", "operator-becomes-admin"],
 )
-def test_after_a_role_change_the_page_follows_at_once_and_the_menu_after_the_check_time(
+def test_after_a_role_change_the_page_follows_at_once_and_the_menu_on_the_next_page(
     monkeypatch: pytest.MonkeyPatch, before: TenantRole, after: TenantRole
 ) -> None:
+    """The page checks the new token; the next page checks it too, as the stored token changed."""
     _tenants()
     now = [1_000.0]
     monkeypatch.setattr(revalidation, "time", SimpleNamespace(monotonic=lambda: now[0]))
@@ -833,7 +836,7 @@ def test_after_a_role_change_the_page_follows_at_once_and_the_menu_after_the_che
     assert page.status_code == (200 if after is TenantRole.TENANT_ADMIN else 403), page.text
     was_admin = before is TenantRole.TENANT_ADMIN
     assert (_PAGE in start.text) is was_admin
-    assert (_PAGE in early.text) is was_admin
+    assert (_PAGE in early.text) is (not was_admin)
     assert (_PAGE in late.text) is (not was_admin)
 
 
@@ -845,7 +848,9 @@ class _OtherTabSwitchesTenant:
             decrypted.id, tenant_id=_TENANT_B, tenant_chosen=True, can_switch=True
         )
         operator = SimpleNamespace(
-            tenant_role=TenantRole.TENANT_ADMIN, principal_kind=PrincipalKind.USER
+            tenant_role=TenantRole.TENANT_ADMIN,
+            principal_kind=PrincipalKind.USER,
+            role_from_platform_admin=False,
         )
         return dataclasses.replace(decrypted, tenant_id=_TENANT_B), operator
 
@@ -889,7 +894,9 @@ class _OtherTabChoosesTheSameTenant:
             decrypted.id, tenant_id=_TENANT_A, tenant_chosen=True, can_switch=True
         )
         operator = SimpleNamespace(
-            tenant_role=TenantRole.TENANT_ADMIN, principal_kind=PrincipalKind.USER
+            tenant_role=TenantRole.TENANT_ADMIN,
+            principal_kind=PrincipalKind.USER,
+            role_from_platform_admin=False,
         )
         return dataclasses.replace(decrypted, tenant_chosen=True), operator
 

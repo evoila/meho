@@ -295,6 +295,21 @@ def _reset_structlog_logger_cache() -> Iterator[None]:
     _drop_cached_structlog_loggers()
 
 
+@pytest.fixture(autouse=True)
+def _clear_structlog_contextvars() -> Iterator[None]:
+    """Start and end every test with an empty log context.
+
+    A sync test that binds log context keys (for example through
+    ``mark_session_relogin``) binds them in the worker's own context. A test
+    app without ``RequestContextMiddleware`` then carries them into the
+    audit row of a later test. The clear after the test also runs when the
+    test fails.
+    """
+    structlog.contextvars.clear_contextvars()
+    yield
+    structlog.contextvars.clear_contextvars()
+
+
 def _drop_cached_structlog_loggers() -> None:
     from structlog._config import BoundLoggerLazyProxy
 
@@ -1507,17 +1522,3 @@ def _no_similar_kb_entries(
 @pytest.fixture
 def real_similar_check() -> None:
     """Opt out of :func:`_no_similar_kb_entries`: run the real similar-entries search."""
-
-
-@pytest.fixture(autouse=True)
-def _clear_runner_refused_memory() -> Iterator[None]:
-    """Start every test with an empty memory of refused runner results.
-
-    The gateway remembers refused results for the whole process, so tests
-    that reuse a result id would otherwise depend on the order they run in.
-    """
-    from meho_backplane.gateway import runner_checks
-
-    runner_checks._refused_seen.clear()
-    yield
-    runner_checks._refused_seen.clear()

@@ -334,6 +334,12 @@ _USER_PASSWORD_STATUS_OP = LinuxOp(
             "account. This operation only reads."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 

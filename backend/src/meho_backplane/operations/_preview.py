@@ -84,6 +84,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 
 import structlog
 
+from meho_backplane.auth.store_errors import log_store_error, text_without_store_detail
 from meho_backplane.broadcast.events import (
     has_snmp_word,
     is_secret_name_value_pair,
@@ -110,6 +111,7 @@ __all__ = [
     "PREVIEW_REASON_CREDENTIAL_REDACTED",
     "PREVIEW_REASON_CREDENTIAL_USE_REDACTED",
     "PREVIEW_REASON_NOT_POPULATED",
+    "REQUESTER_RECORD_KEY",
     "SWITCHED_EFFECT_KEYS",
     "PreviewContext",
     "approved_preview",
@@ -124,6 +126,8 @@ __all__ = [
     "has_permission_preflight",
     "has_preview_builder",
     "preview_failure_reason",
+    "preview_reads_target",
+    "preview_target_read_audit_fields",
     "proposed_effect_for_agent",
     "register_agent_preview_filter",
     "register_card_warnings",
@@ -133,6 +137,7 @@ __all__ = [
     "register_preview_builder_switch",
     "register_preview_failure_keys",
     "register_preview_last_step",
+    "register_preview_target_read",
     "stored_requester_record",
     "without_internal_effect_keys",
     "without_person_only_effect_keys",
@@ -252,9 +257,10 @@ def preview_failure_reason(exc: Exception) -> str:
     so the cap cannot cut a secret into a fragment the patterns no
     longer match. If the redactor fails, the message is withheld. A null
     character becomes the two characters ``\\0``, as PostgreSQL cannot
-    store it in the row.
+    store it in the row. A secret store error shows a sentence MEHO wrote,
+    without the store's address.
     """
-    message = str(exc)
+    message = text_without_store_detail(exc)
     if message:
         message = _redact_preview_message(message).replace("\x00", "\\0")
     reason = f"{type(exc).__name__}: {message}" if message else type(exc).__name__
@@ -417,6 +423,9 @@ class PreviewContext:
             agent gets beyond that follows ``PREVIEW_TYPED_WRITES``. A
             builder switch (:func:`register_preview_builder_switch`)
             applies only to the agent's side.
+        reads_target: ``True`` only when the agent's own preview gave the
+            builder the target's connector to read the target
+            (:func:`register_preview_target_read`, while its switch is on).
     """
 
     descriptor: EndpointDescriptor
@@ -426,6 +435,7 @@ class PreviewContext:
     params: dict[str, Any]
     connector_id: str | None = None
     agent_preview: bool = False
+    reads_target: bool = False
 
 
 class PreviewBuilder(Protocol):
@@ -498,6 +508,13 @@ _PREVIEW_LAST_STEPS: dict[str, PreviewLastStep] = {}
 #: preview the caller gets back is the one of an op with no builder; the
 #: approval request a person reads always uses the builder.
 _PREVIEW_BUILDER_SWITCHES: dict[str, Callable[[], bool]] = {}
+
+#: ``op_id`` -> the switch that lets the builder read the target for the
+#: caller's own preview (:func:`register_preview_target_read`).
+_PREVIEW_TARGET_READ_SWITCHES: dict[str, Callable[[], bool]] = {}
+
+#: ``op_id`` -> what the audit row of such a read adds, from the params.
+_PREVIEW_TARGET_READ_AUDIT: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {}
 
 #: ``op_id`` -> the switch, and the keys its builder adds to the preview for
 #: the person only. Off, a caller reads the stored preview without them.
@@ -583,6 +600,37 @@ def register_preview_builder_switch(op_id: str, enabled: Callable[[], bool]) -> 
     _PREVIEW_BUILDER_SWITCHES[op_id] = enabled
 
 
+def register_preview_target_read(
+    op_id: str,
+    enabled: Callable[[], bool],
+    *,
+    audit_fields: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+) -> None:
+    """Let the builder of *op_id* read the target for the caller's preview while ``enabled()``.
+
+    Off, ``preview_operation`` builds the plan with no connector, so it never
+    contacts the target. On, it gives the builder the target's connector
+    (``operations._composite_preview``), and records the read in one audit
+    row. *audit_fields* adds fields from the params to that row. The builder
+    must send no change.
+    """
+    _PREVIEW_TARGET_READ_SWITCHES[op_id] = enabled
+    if audit_fields is not None:
+        _PREVIEW_TARGET_READ_AUDIT[op_id] = audit_fields
+
+
+def preview_target_read_audit_fields(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    """What the audit row of the preview's read of the target adds for *op_id*."""
+    fields = _PREVIEW_TARGET_READ_AUDIT.get(op_id)
+    return {} if fields is None else fields(params)
+
+
+def preview_reads_target(op_id: str) -> bool:
+    """True when the caller's preview of *op_id* may read the target now."""
+    switch = _PREVIEW_TARGET_READ_SWITCHES.get(op_id)
+    return switch is not None and switch()
+
+
 def register_person_only_preview_keys(
     op_id: str, enabled: Callable[[], bool], keys: frozenset[str]
 ) -> None:
@@ -655,13 +703,19 @@ SWITCHED_OBJECT_FIELDS: Final[dict[str, tuple[str, str]]] = {
 #: (:mod:`~meho_backplane.operations.approved_run_rights`).
 AGENT_REQUESTER_RECORD_KEY: Final[str] = "agent_requester_record"
 
+#: The key of the record of a person or a service login that asked. A re-run
+#: of the approved call reads it, so a call that waits during the re-run is
+#: checked as the caller who started the run
+#: (:func:`~meho_backplane.operations.approval_queue.requester_of`).
+REQUESTER_RECORD_KEY: Final[str] = "requester_record"
+
 #: Top-level keys of a stored ``proposed_effect`` that MEHO keeps for its own
 #: checks: where a change of rights was asked
 #: (:data:`~meho_backplane.operations.grant_approval.ASKED_IN_WEB_CONSOLE`),
-#: and the record of the agent that asked. The REST and MCP approval tools
+#: and the record of the caller that asked. The REST and MCP approval tools
 #: leave them out.
 INTERNAL_EFFECT_KEYS: Final[frozenset[str]] = frozenset(
-    {"asked_in_web_console", AGENT_REQUESTER_RECORD_KEY}
+    {"asked_in_web_console", AGENT_REQUESTER_RECORD_KEY, REQUESTER_RECORD_KEY}
 )
 
 
@@ -966,7 +1020,10 @@ def _preview_unavailable_marker(
 
     The log line carries the same redacted reason as the row, not the
     raw exception: a builder fault can echo an upstream body (#3876).
+    A secret store failure also writes ``vault_request_failed``, with the
+    store's cleaned text and request id.
     """
+    log_store_error(exc, op_id=op_id)
     reason = preview_failure_reason(exc)
     _log.warning(
         "proposed_effect_preview_failed",
@@ -996,6 +1053,7 @@ def _preview_failure_keys(
     try:
         keys = build(ctx, error)
     except Exception as exc:
+        log_store_error(exc, op_id=op_id)
         _log.warning(
             "proposed_effect_failure_keys_failed",
             op_id=op_id,
@@ -1180,12 +1238,20 @@ async def _k8s_apply_preview(ctx: PreviewContext) -> dict[str, Any] | None:
     ``resourceVersion`` and no ``uid`` (#3876). For a person, that marker
     still holds the manifest, the subject line, the document the dry run
     stopped at and what each container runs (:func:`_k8s_apply_failure_keys`).
+
+    The caller's own preview (``agent_preview``) gets a connector only while
+    ``K8S_APPLY_PREVIEW_DRY_RUN`` is on. It then gets the dry run of every
+    document instead, which does not stop at a refused one
+    (``connectors/kubernetes/ops_write_apply_dry_run.py``).
     """
     if ctx.connector_instance is None or ctx.target is None:
         return None
 
     from meho_backplane.auth.operator import TenantRole
     from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
+    from meho_backplane.connectors.kubernetes.ops_write_apply_dry_run import (
+        k8s_apply_agent_dry_run,
+    )
     from meho_backplane.connectors.kubernetes.ops_write_apply_summary import (
         ApplySummaries,
         apply_summaries_var,
@@ -1195,6 +1261,9 @@ async def _k8s_apply_preview(ctx: PreviewContext) -> dict[str, Any] | None:
 
     if not isinstance(ctx.connector_instance, KubernetesConnector):
         return None
+    if ctx.agent_preview and ctx.reads_target:
+        # The caller's own preview gets the dry run of every document.
+        return await k8s_apply_agent_dry_run(ctx)
 
     # Force the dry-run flag on regardless of what the caller passed:
     # the preview must never persist, even if the parked call itself was
@@ -1362,11 +1431,19 @@ def _k8s_apply_redactor(
 
 
 def _text_entries(docs: list[dict[str, Any]]) -> list[tuple[dict[Any, Any], Any]]:
-    """Each ``(mapping, key)`` of *docs*, at any depth, whose value is a text not yet hidden."""
+    """Each ``(mapping, key)`` of *docs*, at any depth, whose value is a text not yet hidden.
+
+    A list or mapping that YAML aliases name many times is read once.
+    """
     entries: list[tuple[dict[Any, Any], Any]] = []
     stack: list[Any] = list(docs)
+    seen: set[int] = set()
     while stack:
         node = stack.pop()
+        if isinstance(node, list | dict):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
         if isinstance(node, list):
             stack.extend(node)
         elif isinstance(node, dict):

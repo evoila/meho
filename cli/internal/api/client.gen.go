@@ -2208,7 +2208,7 @@ type ApprovalSignInStatus struct {
 // ApprovalSignInStatusState defines model for ApprovalSignInStatus.State.
 type ApprovalSignInStatusState string
 
-// ApprovalsStatus The approval settings in force (#4830).
+// ApprovalsStatus The approval settings in force.
 //
 // “custody“ is the state of the approval key: “configured“,
 // “missing“ or “malformed“. “effective_posture“ says whether a
@@ -2218,24 +2218,23 @@ type ApprovalSignInStatusState string
 // someone else's instruction is allowed. The three values come from
 // :func:`meho_backplane.features.build_features_block`; they are state
 // words only, never a key value. “sign_in“ is the state of the
-// approval client's own login flow in Keycloak (#6280,
-// :mod:`meho_backplane.auth.approval_sign_in_flow`). “sign_in_level“
-// is the value of “APPROVAL_SIGN_IN_LEVEL“ (#6281): “off“,
+// approval client's own login flow in Keycloak
+// (:mod:`meho_backplane.auth.approval_sign_in_flow`). “sign_in_level“
+// is the value of “APPROVAL_SIGN_IN_LEVEL“: “off“,
 // “observe“, “auto“ or “required“. “sign_in_level_in_force“ is
 // what MEHO does now with an approval sign-in that lacks the approval
 // level: “off“, “observe“ or “required“ (“auto“ is “observe“
 // only while “sign_in“ shows for sure that the realm does not give the
 // level, and “required“ when it is “ok“ or its read failed).
 // “web_sign_in“ and “web_sign_in_level_in_force“ are the same for the
-// console's approval client (#6282): “auto“ reads each client's
+// console's approval client: “auto“ reads each client's
 // binding, so the two can differ. “sign_in_level_warning“ is a short
 // sentence whenever the level is not required in practice for either
 // client or a read failed, else “None“.
-// “rights_change_admins“ is how many admins of the caller's tenant could
-// approve a change of rights (#6641,
-// :mod:`meho_backplane.auth.tenant_admins`), or “None“ when MEHO cannot
-// count them. With one admin, some changes of rights in MEHO's own login
-// realm cannot be approved.
+// “rights_change_admins“ is the number of tenant admins and platform
+// admins of the caller's tenant together
+// (:mod:`meho_backplane.auth.tenant_admins`), or “None“ when MEHO cannot
+// count them.
 type ApprovalsStatus struct {
 	Custody                  string `json:"custody"`
 	DelegatedDecisionPosture string `json:"delegated_decision_posture"`
@@ -2445,6 +2444,8 @@ type AuditClassCountsRequest struct {
 //     “None“ when nobody acted for another login.
 //   - “actor_name“ — the agent's name, read from “actor_sub“
 //     (“agent:<name>“). “None“ when “actor_sub“ is not of that form.
+//   - “caller_kind“ ← “audit_log.caller_kind“ (the kind of caller,
+//     “CUSTOM_POLICY“). Left out of the answer when the row has none.
 //   - “broadcast_event_id“ — v0.2 placeholder, always None (FK direction
 //     is reversed: “BroadcastEvent.audit_id“ points at the audit row).
 type AuditEntry struct {
@@ -2452,6 +2453,7 @@ type AuditEntry struct {
 	ActorSub         *string                `json:"actor_sub"`
 	AgentSessionId   *openapi_types.UUID    `json:"agent_session_id"`
 	BroadcastEventId *openapi_types.UUID    `json:"broadcast_event_id"`
+	CallerKind       *string                `json:"caller_kind"`
 	DurationMs       *string                `json:"duration_ms"`
 	EventClass       string                 `json:"event_class"`
 	Id               openapi_types.UUID     `json:"id"`
@@ -2488,6 +2490,7 @@ type AuditEntryDetail struct {
 	ActorSub         *string                `json:"actor_sub"`
 	AgentSessionId   *openapi_types.UUID    `json:"agent_session_id"`
 	BroadcastEventId *openapi_types.UUID    `json:"broadcast_event_id"`
+	CallerKind       *string                `json:"caller_kind"`
 	DurationMs       *string                `json:"duration_ms"`
 	EventClass       string                 `json:"event_class"`
 	Id               openapi_types.UUID     `json:"id"`
@@ -2841,7 +2844,23 @@ type BackendReadiness struct {
 // BlockCreate Body of “POST /api/v1/principals/blocked“.
 type BlockCreate struct {
 	Reason string `json:"reason"`
-	Sub    string `json:"sub"`
+
+	// Sub The login id (sub), or the agent name agent:<name> from the agent list.
+	Sub string `json:"sub"`
+}
+
+// BlockCreated Response of “POST /api/v1/principals/blocked“.
+type BlockCreated struct {
+	// Agent The agent name (agent:<name>) the block names, or null for a login id.
+	Agent        *string   `json:"agent"`
+	BlockedAt    time.Time `json:"blocked_at"`
+	BlockedBySub string    `json:"blocked_by_sub"`
+
+	// Message One sentence that says the block is stored.
+	Message string `json:"message"`
+	Reason  string `json:"reason"`
+	Scope   string `json:"scope"`
+	Sub     string `json:"sub"`
 }
 
 // BlockListResponse Response of “GET /api/v1/principals/blocked“.
@@ -2851,6 +2870,8 @@ type BlockListResponse struct {
 
 // BlockRead One block of the list.
 type BlockRead struct {
+	// Agent The agent name (agent:<name>) the block names, or null for a login id.
+	Agent        *string   `json:"agent"`
 	BlockedAt    time.Time `json:"blocked_at"`
 	BlockedBySub string    `json:"blocked_by_sub"`
 	Reason       string    `json:"reason"`
@@ -2939,6 +2960,7 @@ type BodyApprovalsInOrderRunUiApprovalsInOrderPost struct {
 
 // BodyBlockPersonUiBlockedPeoplePost defines model for Body_block_person_ui_blocked_people_post.
 type BodyBlockPersonUiBlockedPeoplePost struct {
+	Agent  *string `json:"agent,omitempty"`
 	Reason *string `json:"reason,omitempty"`
 	Sub    *string `json:"sub,omitempty"`
 }
@@ -7339,7 +7361,7 @@ type HealthResponse struct {
 	// the spend limit per login does not limit it.
 	AgentModelSpend *AgentModelSpend `json:"agent_model_spend,omitempty"`
 
-	// Approvals The approval settings in force (#4830).
+	// Approvals The approval settings in force.
 	//
 	// ``custody`` is the state of the approval key: ``configured``,
 	// ``missing`` or ``malformed``. ``effective_posture`` says whether a
@@ -7349,24 +7371,23 @@ type HealthResponse struct {
 	// someone else's instruction is allowed. The three values come from
 	// :func:`meho_backplane.features.build_features_block`; they are state
 	// words only, never a key value. ``sign_in`` is the state of the
-	// approval client's own login flow in Keycloak (#6280,
-	// :mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``
-	// is the value of ``APPROVAL_SIGN_IN_LEVEL`` (#6281): ``off``,
+	// approval client's own login flow in Keycloak
+	// (:mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``
+	// is the value of ``APPROVAL_SIGN_IN_LEVEL``: ``off``,
 	// ``observe``, ``auto`` or ``required``. ``sign_in_level_in_force`` is
 	// what MEHO does now with an approval sign-in that lacks the approval
 	// level: ``off``, ``observe`` or ``required`` (``auto`` is ``observe``
 	// only while ``sign_in`` shows for sure that the realm does not give the
 	// level, and ``required`` when it is ``ok`` or its read failed).
 	// ``web_sign_in`` and ``web_sign_in_level_in_force`` are the same for the
-	// console's approval client (#6282): ``auto`` reads each client's
+	// console's approval client: ``auto`` reads each client's
 	// binding, so the two can differ. ``sign_in_level_warning`` is a short
 	// sentence whenever the level is not required in practice for either
 	// client or a read failed, else ``None``.
-	// ``rights_change_admins`` is how many admins of the caller's tenant could
-	// approve a change of rights (#6641,
-	// :mod:`meho_backplane.auth.tenant_admins`), or ``None`` when MEHO cannot
-	// count them. With one admin, some changes of rights in MEHO's own login
-	// realm cannot be approved.
+	// ``rights_change_admins`` is the number of tenant admins and platform
+	// admins of the caller's tenant together
+	// (:mod:`meho_backplane.auth.tenant_admins`), or ``None`` when MEHO cannot
+	// count them.
 	Approvals         *ApprovalsStatus    `json:"approvals,omitempty"`
 	ConnectorPackages *[]ConnectorPackage `json:"connector_packages,omitempty"`
 
@@ -7844,9 +7865,12 @@ type IngestionResultModel struct {
 	// LoginSetup What happened to the login setup of an ingest with a login type. registered: the scope's calls use it now. replaced: it replaced a different login setup of the same scope (audited with the old and the new login type). unchanged: the same login setup was already in place. served_by_connector_code / served_by_builtin_login_setup: hand-written connector code or a shipped or built-in login setup serves this connector for every tenant, so this login setup is saved but not used. A tenant's login setup applies only to that tenant's calls. Null for an ingest without a login type.
 	LoginSetup        *IngestionResultModelLoginSetup `json:"login_setup"`
 	OperationsGrouped bool                            `json:"operations_grouped"`
-	SafetyChanges     *[]SafetyChangeModel            `json:"safety_changes,omitempty"`
-	SkippedCount      int                             `json:"skipped_count"`
-	UpdatedCount      int                             `json:"updated_count"`
+
+	// RefusedOps Operations of the spec that were not written, because a typed operation of this connector already has the same id. The typed operation is left as it is. Empty in the common case.
+	RefusedOps    *[]RefusedOpModel    `json:"refused_ops,omitempty"`
+	SafetyChanges *[]SafetyChangeModel `json:"safety_changes,omitempty"`
+	SkippedCount  int                  `json:"skipped_count"`
+	UpdatedCount  int                  `json:"updated_count"`
 }
 
 // IngestionResultModelLoginSetup What happened to the login setup of an ingest with a login type. registered: the scope's calls use it now. replaced: it replaced a different login setup of the same scope (audited with the old and the new login type). unchanged: the same login setup was already in place. served_by_connector_code / served_by_builtin_login_setup: hand-written connector code or a shipped or built-in login setup serves this connector for every tenant, so this login setup is saved but not used. A tenant's login setup applies only to that tenant's calls. Null for an ingest without a login type.
@@ -9764,6 +9788,16 @@ type RefreshResult struct {
 	UpdatedNodes      int                `json:"updated_nodes"`
 }
 
+// RefusedOpModel Pydantic projection of
+// :class:`~meho_backplane.operations.ingest.register_ingested.RefusedOp`.
+//
+// One imported operation that was not written, because a typed operation
+// of the connector already has its id.
+type RefusedOpModel struct {
+	OpId   string `json:"op_id"`
+	Reason string `json:"reason"`
+}
+
 // RefusedResult A result MEHO refused, named in the answer to a result batch.
 //
 // “reason“ is “future_time“: the runner time of the result is later
@@ -9856,6 +9890,7 @@ type ReplayNode struct {
 	ActorSub         *string                `json:"actor_sub"`
 	AgentSessionId   *openapi_types.UUID    `json:"agent_session_id"`
 	BroadcastEventId *openapi_types.UUID    `json:"broadcast_event_id"`
+	CallerKind       *string                `json:"caller_kind"`
 	Children         *[]ReplayNode          `json:"children,omitempty"`
 	Depth            int                    `json:"depth"`
 	DurationMs       *string                `json:"duration_ms"`
@@ -10595,12 +10630,17 @@ type RunnerResult_Result struct {
 // “set_aside“ names the results of batches the runner set aside since its
 // last notice. “set_aside_total“ and “set_aside_last_at“ say how many
 // batches are in the runner's set-aside folder and when the newest one was
-// set aside. All three stay empty on a batch without a notice. MEHO reads at
+// set aside. All three stay empty on a batch without a notice, with one
+// exception: after a start, the runner's first notice post sets
+// “set_aside_total“ and “set_aside_last_at“ also when it carries no
+// notice, so MEHO has the count of the folder again. MEHO reads at
 // most the first 1,000 entries of “set_aside“ and skips the rest before it
-// checks any entry. It keeps a “set_aside_total“ that is a whole number from
-// 0 to 2147483647 and a “set_aside_last_at“ that is a date-time text with a
-// time zone; it drops any other value of these two (also “true“ or a
-// number) and still takes the batch.
+// checks any entry. Then it checks the entries one by one and skips each
+// entry that is not a valid notice; the other entries are kept. It keeps a
+// “set_aside_total“ that is a whole number from 0 to 2147483647 and a
+// “set_aside_last_at“ that is a date-time text with a time zone; it drops
+// any other value of these two (also “true“ or a number) and still takes
+// the batch.
 type RunnerResultBatch struct {
 	Results        *[]RunnerResult   `json:"results,omitempty"`
 	RunnerId       string            `json:"runner_id"`
@@ -60254,6 +60294,7 @@ func (r EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchResponse) 
 type RemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOpIdDeleteResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	JSON202      *ClassificationRequestResponse
 	JSON422      *HTTPValidationError
 }
 
@@ -61721,7 +61762,7 @@ func (r ListBlockedPrincipalsApiV1PrincipalsBlockedGetResponse) StatusCode() int
 type BlockPrincipalRouteApiV1PrincipalsBlockedPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON201      *BlockRead
+	JSON201      *BlockCreated
 	JSON422      *HTTPValidationError
 }
 
@@ -78132,6 +78173,13 @@ func ParseRemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOp
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest ClassificationRequestResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -80198,7 +80246,7 @@ func ParseBlockPrincipalRouteApiV1PrincipalsBlockedPostResponse(rsp *http.Respon
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
-		var dest BlockRead
+		var dest BlockCreated
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

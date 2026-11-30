@@ -814,7 +814,7 @@ start (see "The kit range at start").
   new inputs. A package keeps working.
 
 The kit also has `check_before_send` and `PrincipalBlockedStepError` (kit
-1.8), and `build_http_client` (kit 1.9). `check_before_send` is the check of
+1.8), and `build_http_client` (kit 1.12). `check_before_send` is the check of
 the caller's block that the core's own clients run before each request
 (`auth/principal_block.py`); it also notes that the call sends a request.
 `build_http_client` (`connectors/_shared/http_client.py`) returns an

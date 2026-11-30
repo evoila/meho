@@ -18,11 +18,9 @@ The approval-gated write ops land in
 :mod:`meho_backplane.connectors.rke2.ops_write` and are composed onto
 :data:`RKE2_OPS` here via :data:`WRITE_OPS`: ``rke2.token.rotate`` (T2 #2429)
 plus ``rke2.node.service.restart`` / ``rke2.node.config.update`` (T3 #2430).
-The safe, non-gated snapshot ops ``rke2.etcd-snapshot.save`` (T4 #2431)
-and ``rke2.etcd-snapshot.list`` (#2853) are composed in from
-:mod:`~meho_backplane.connectors.rke2.ops_snapshot` via
-:data:`SNAPSHOT_OPS` -- the two safe / no-approval ops in the surface
-(``.save`` is active, ``.list`` is read-only).
+The snapshot ops ``rke2.etcd-snapshot.save`` (caution, waits for approval)
+and ``rke2.etcd-snapshot.list`` (safe, read-only) are composed in from
+:mod:`~meho_backplane.connectors.rke2.ops_snapshot` via :data:`SNAPSHOT_OPS`.
 
 The dataclass + tuple shape mirrors
 :mod:`~meho_backplane.connectors.bind9.ops` and
@@ -79,6 +77,13 @@ class Rke2Op:
     #: stop or overwrite something, and whether it gives or takes rights.
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
     changes_rights: bool = False
+    #: What a call does (``register_typed_operation``). None means "not declared".
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 #: The identity canary. ``rke2.about`` wraps :meth:`fingerprint`.
@@ -116,6 +121,12 @@ _RKE2_ABOUT_OP = Rke2Op(
     tags=("read-only", "identity", "rke2"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator wants to identify the RKE2 node "
@@ -141,8 +152,8 @@ def _rke2_ops() -> tuple[Rke2Op, ...]:
     read-only posture tier: ``rke2.posture.show``) + ``WRITE_OPS`` (the
     approval-gated write tier: ``rke2.token.rotate`` (T2 #2429) plus
     ``rke2.node.service.restart`` / ``rke2.node.config.update`` (T3 #2430))
-    + ``SNAPSHOT_OPS`` (the safe, non-gated ``rke2.etcd-snapshot.save``
-    (T4 #2431) + ``rke2.etcd-snapshot.list`` (#2853)). This layers the
+    + ``SNAPSHOT_OPS`` (``rke2.etcd-snapshot.save``, which waits for
+    approval, + the read-only ``rke2.etcd-snapshot.list``). This layers the
     write + snapshot tiers onto the read surface.
 
     Implemented as a function call rather than a module-level literal so

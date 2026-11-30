@@ -66,7 +66,7 @@ Your package imports MEHO only through one module:
 import meho_connector_kit as kit
 ```
 
-The kit version this page describes: **1.9**.
+The kit version this page describes: **1.12**.
 
 The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
@@ -96,6 +96,7 @@ part that starts with an underscore is private by its name too.
 | Answers | `AuthModel` | How a target logs in. |
 | Errors | `ConnectorUpstreamError` | The vendor answered with an error status. |
 | Errors | `ConnectorAuthError` | The vendor refused the credential. |
+| Errors | `AUTH_REASON_MISSING_RIGHT` | The `reason` of a `ConnectorAuthError` at sign-in when the vendor accepted the credential, but the account lacks a right. Needs kit 1.11 or higher. |
 | Errors | `ConnectorOwnMessage` | Mark an error type whose message the connector wrote itself, so MEHO shows it also for an operation that sends a secret. |
 | Errors | `CredentialsReadError` | MEHO could not read the target's secret. |
 | Errors | `VaultCredentialsReadError` | MEHO could not read the target's secret from Vault. |
@@ -114,7 +115,7 @@ part that starts with an underscore is private by its name too.
 | Approvals | `PermissionPreflight` | The type of a check that runs while a change waits: may the caller make it? |
 | Approvals | `register_permission_preflight` | Register such a check for one operation. |
 | Approvals | `declare_root_shell` | Mark the operations that change a host by running a command or script as root, for example over SSH with `sudo`. A run approval of an automation run never covers them: a person approves each call. |
-| Requests | `build_http_client` | Build an `httpx.AsyncClient` that checks the caller's block before each request. The one way your package builds an `httpx` client. See "A client your package builds" below. Needs kit 1.9 or higher. |
+| Requests | `build_http_client` | Build an `httpx.AsyncClient` that checks the caller's block before each request. The one way your package builds an `httpx` client. See "A client your package builds" below. Needs kit 1.12 or higher. |
 | Requests | `check_before_send` | The check of a caller's block right before a request goes out. Call it right before each call of a client that is not `httpx`. See "A client your package builds" below. Needs kit 1.8 or higher. |
 | Requests | `PrincipalBlockedStepError` | The refusal that `check_before_send` raises when the caller is blocked. Let it pass: do not retry it and do not turn it into a vendor error. Needs kit 1.8 or higher. |
 | Audit | `compute_audit_digest_hash` | A hash made with a secret key of MEHO, for a value that lands in an audit or approval row. |
@@ -151,7 +152,12 @@ operations you register, not `execute`.
   hold. Never write a secret into an answer, an error text or a log line.
 - **Errors.** Raise `kit.ConnectorUpstreamError` when the vendor answers
   with an error, and `kit.ConnectorAuthError` when it refuses the
-  credential. A failed read must never look like an empty answer.
+  credential. When the sign-in fails because the vendor accepted the
+  credential but the account lacks a right, pass
+  `reason=kit.AUTH_REASON_MISSING_RIGHT`. MEHO then tells the reader to
+  give the account the missing right, not that the credential was
+  refused. This needs kit 1.11 or higher: `meho-connector-kit>=1.11,<2`.
+  A failed read must never look like an empty answer.
   For an operation that sends a secret, MEHO hides every error text,
   because vendor text may hold the secret. When your error message is a
   fixed sentence you wrote yourself, add `kit.ConnectorOwnMessage` as a
@@ -215,7 +221,7 @@ For a client your package builds itself:
   (`httpx.AsyncHTTPTransport(retries=3)`, or a transport of another class),
   because such a retry goes out without the check. To retry, send the
   request again through the client.
-  Needs kit 1.9 or higher: `meho-connector-kit>=1.9,<2`.
+  Needs kit 1.12 or higher: `meho-connector-kit>=1.12,<2`.
 - **The template's test** `tests/test_httpx_clients_have_the_check.py`
   reports every other way to build an `httpx` client: `httpx.AsyncClient`
   or `httpx.Client` under any import name, a class that inherits from one of
@@ -261,8 +267,9 @@ The inputs of `register_typed_operation`:
     call can delete, stop or overwrite something, and no later call of
     your connector brings it back. Leave it out (`None`) otherwise. MEHO
     refuses any other word.
-    MEHO leaves an operation whose mark does not fit its risk level out at
-    registration, and the log line names it. Every other operation
+    MEHO leaves an operation out at registration when a mark in its code
+    is not allowed: a mark that does not fit its risk level, or a delete
+    with no `cannot_be_undone` answer. The log line names it. Every other operation
     registers, and the start goes on. For example, an operation with
     `hard_to_undo` on a `safe` level is left out: look for the log line
     `operation_left_out`. MEHO writes and deletes no row for it, and a
@@ -277,6 +284,37 @@ The inputs of `register_typed_operation`:
 
   MEHO stores both on the operation. Set them from what the call does,
   not from its name.
+- **Does a call read or change, and does it delete** (kit 1.9 or higher):
+  - `effect` is `"read"` or `"change"`. `read` means that with any
+    parameters the call changes nothing in the target system and nothing
+    in MEHO's stores. MEHO's own record of the call (audit row, stored
+    result, cache) does not count. Anything else is `change`. MEHO
+    refuses any other word.
+  - `deletes` is `True` when the call removes an object, an entry or a
+    membership, in the target system or in a MEHO store, and `False`
+    when it does not.
+
+  Both are optional: leave one out (`None`) and it is "not declared".
+  MEHO stores both on the operation. No rule of MEHO reads them yet.
+- **Four more yes/no facts** (kit 1.10 or higher). Each is `True`,
+  `False`, or left out (`None`, "not declared"). MEHO refuses any other
+  value.
+  - `cannot_be_undone`: after the call, no later call of your connector
+    brings the old state back with nothing lost (an overwrite that keeps
+    no copy, a wipe, a delete that loses data).
+  - `runs_caller_code`: a parameter is code, a command or a query that
+    the target runs as given (a shell command, a script, SQL). A host or
+    web address is not code.
+  - `turns_off_safeguard`: the call can turn off a protection, such as
+    logging, audit, a backup, a lock or a password rule. Who may reach
+    what is not a safeguard here (that is `changes_rights`).
+  - `interrupts_service`: the call stops, restarts or moves running work,
+    and a later call of your connector brings it back.
+
+  An operation with `deletes=True` must also set `cannot_be_undone` to
+  `True` or `False`. Without it, MEHO leaves the operation out at
+  registration, and the log line names it. MEHO stores all four on the
+  operation. No rule of MEHO reads them yet.
 - **Texts for agents:** `summary`, `description`, `group_key`,
   `when_to_use` and `llm_instructions`. An agent picks your operation
   from these texts, so write them with care.

@@ -101,7 +101,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.cache_key import target_cache_key
 from meho_backplane.connectors._shared.log_host import host_for_log
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
-from meho_backplane.connectors.adapters.http import HttpConnector
+from meho_backplane.connectors.adapters.http import HttpConnector, last_send_of_a_change
 from meho_backplane.connectors.gcloud.backup_bucket import BackupBucketOps
 from meho_backplane.connectors.gcloud.session import (
     GcloudCredentialsLoader,
@@ -111,7 +111,12 @@ from meho_backplane.connectors.gcloud.session import (
     gcp_project,
     load_credentials_from_vault,
 )
-from meho_backplane.connectors.gcloud.workload_identity import WorkloadIdentityOps
+from meho_backplane.connectors.gcloud.workload_identity import (
+    LOCATION_PATTERN,
+    SERVICE_ACCOUNT_PATTERN,
+    WorkloadIdentityOps,
+    _checked,
+)
 from meho_backplane.connectors.gcloud.workload_identity_write import WorkloadIdentityWriteOps
 from meho_backplane.connectors.schemas import (
     AuthModel,
@@ -775,25 +780,54 @@ class GcloudConnector(
         the SA-JSON-key refusal gate runs (under the operator's identity)
         before any token is built or GCP request issued (#985).
 
-        On a 401 response, the token is refreshed once and the request retried.
-        Any subsequent non-2xx raises ``httpx.HTTPStatusError``.
+        On a 401 response, the token is refreshed once and the request retried
+        (:meth:`_send_change_abs`). Any subsequent non-2xx raises
+        ``httpx.HTTPStatusError``.
+        """
+        resp = await self._send_change_abs(
+            target, "POST", abs_url, operator=operator, json_body=json_body or {}
+        )
+        resp.raise_for_status()
+        return resp.json()  # type: ignore[no-any-return]
+
+    async def _send_change_abs(
+        self,
+        target: GcloudTargetLike,
+        method: str,
+        abs_url: str,
+        *,
+        operator: Operator,
+        json_body: dict[str, Any] | None,
+    ) -> httpx.Response:
+        """Send a change to an absolute GCP API URL; on a 401, send it once more.
+
+        The change reaches the target at most twice. Every request counts:
+        the first send, a followed redirect and the send after the token
+        refresh. So after a 401 MEHO sends the change again only when the
+        first send was one request, and that second send follows no
+        redirect. Each send goes through :meth:`_send_traced`, so the trace
+        holds every request. The answer is returned as it is; the caller
+        checks it.
         """
         token = await self._ensure_token(target, operator)
         client = await self._http_client(target)
-        headers = {"Authorization": f"Bearer {token}"}
-
-        resp = await client.post(abs_url, json=json_body or {}, headers=headers)
-
-        if resp.status_code == 401:
+        resp = await self._send_traced(
+            client, method, abs_url, json=json_body, headers={"Authorization": f"Bearer {token}"}
+        )
+        if resp.status_code == 401 and not resp.history:
             _log.info(
                 "gcloud_401_token_refresh_post", target=target.name, url=host_for_log(abs_url)
             )
             new_token = await self.refresh_token(target)
-            headers = {"Authorization": f"Bearer {new_token}"}
-            resp = await client.post(abs_url, json=json_body or {}, headers=headers)
-
-        resp.raise_for_status()
-        return resp.json()  # type: ignore[no-any-return]
+            with last_send_of_a_change():
+                resp = await self._send_traced(
+                    client,
+                    method,
+                    abs_url,
+                    json=json_body,
+                    headers={"Authorization": f"Bearer {new_token}"},
+                )
+        return resp
 
     # ------------------------------------------------------------------
     # Typed-op registration (G3.7-T5 #848)
@@ -1039,12 +1073,12 @@ class GcloudConnector(
         set in one response (unlike the ``serviceAccounts.list`` sibling), so
         this is a single GET rather than a pagination loop.
         """
-        email = params.get("service_account_email")
-        if not isinstance(email, str) or not email.strip():
-            raise ValueError(
-                "gcloud.iam.service_account_keys.list requires a non-empty "
-                "'service_account_email' param (the service account to inspect)."
-            )
+        email = _checked(
+            params,
+            "service_account_email",
+            SERVICE_ACCOUNT_PATTERN,
+            "a service account e-mail (...gserviceaccount.com) or numeric ID",
+        )
 
         query_params: dict[str, Any] = {}
         key_types = params.get("key_types")
@@ -1089,7 +1123,11 @@ class GcloudConnector(
         The response envelope (``rows`` + ``total``) is compatible with
         the JSONFlux reducer.
         """
-        zone: str | None = params.get("zone")
+        zone: str | None = None
+        if params.get("zone"):
+            zone = _checked(
+                params, "zone", LOCATION_PATTERN, "a zone name such as 'europe-west3-a'"
+            )
         rows: list[dict[str, Any]] = []
         page_token: str | None = None
 
@@ -1191,7 +1229,11 @@ class GcloudConnector(
         when no region is specified, or the per-region API when
         ``params.region`` is set. Follows ``nextPageToken`` pagination.
         """
-        region: str | None = params.get("region")
+        region: str | None = None
+        if params.get("region"):
+            region = _checked(
+                params, "region", LOCATION_PATTERN, "a region name such as 'europe-west3'"
+            )
         rows: list[dict[str, Any]] = []
         page_token: str | None = None
 

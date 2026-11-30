@@ -41,6 +41,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     strip_credential_value,
 )
 from meho_backplane.connectors._shared.vcf_auth import (
+    AUTH_REASON_MISSING_RIGHT,
     ConnectorAuthError,
     is_acceptable_auth_model,
 )
@@ -138,6 +139,7 @@ def target_cache_key(target: Target) -> tuple[str, str]:
 
 
 __all__ = [
+    "AUTH_REASON_MISSING_RIGHT",
     "CALLER_ADDRESS_MARKER",
     "FILE_REF_PARAMS_SWITCH",
     "SWITCH_MARKER",

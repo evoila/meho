@@ -71,6 +71,7 @@ from meho_backplane.db.models import (
     Tenant,
     TenantOperationSetting,
 )
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations.change_reason import REASON_HOLDS_SECRET
 from meho_backplane.operations.ingest import ensure_connector_class_registered
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
@@ -257,6 +258,7 @@ def _seed_connector(
 
 def _build_app() -> FastAPI:
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(

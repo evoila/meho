@@ -64,6 +64,7 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import AuditLog, RunbookRun, Tenant
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.runbooks.run_service import RunbookRunService
 from meho_backplane.runbooks.runs_schemas import (
     CurrentStepResponse,
@@ -179,6 +180,7 @@ def _bff_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def _build_app() -> FastAPI:
     """Minimal FastAPI app wired for runbook-driver UI tests."""
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(

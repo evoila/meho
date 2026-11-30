@@ -28,7 +28,10 @@ positionally. A sequence whose items are all strings (the rows of
 the rows joined with newlines, so a secret that spans rows -- a PEM
 key is a ``BEGIN`` row, body rows and an ``END`` row -- is found as a
 whole; every row keeps its place and loses only its part of the match
-(see :func:`_apply_to_rows`). Anything that is not a str / Mapping /
+(see :func:`_apply_to_rows`). A sequence of mappings (the entries of
+``linux.journal.tail``) is matched the same way per text column: the
+values of one key in every entry, joined in order (see
+:func:`_apply_to_objects`). Anything that is not a str / Mapping /
 Sequence (numbers, booleans, None, bytes) is passed through verbatim
 -- regex redaction on numerics is nonsensical and bytes are not
 expected at the JSONFlux boundary.
@@ -251,6 +254,8 @@ def _walk_and_apply(
             for rule, manifest in zip(rules, manifests, strict=True):
                 rows = _apply_to_rows(rows, rule, manifest, path=path, mutate=mutate)
             return rows
+        if len(node) > 1 and all(isinstance(item, Mapping) for item in node):
+            return _apply_to_objects(node, rules, manifests, path=path, mutate=mutate)
         return [
             _walk_and_apply(
                 item,
@@ -322,30 +327,142 @@ def _apply_to_rows(
     A list of strings is usually the lines of one text. Matched row by
     row, a secret that spans rows shows the pattern only its first row
     (the ``BEGIN`` line of a PEM key), and the rest stays readable. So
-    the rows are joined with newlines and matched once. The list keeps
-    its length and every row keeps its place: a row inside a match is
-    rewritten for exactly the part of the match that falls into it, a
-    row outside every match is returned as is. A match inside one row
-    gives the same result as matching that row alone.
+    the rows are joined with newlines and matched once
+    (:func:`_row_hits`). The list keeps its length and every row keeps
+    its place: a row inside a match is rewritten for exactly the part of
+    the match that falls into it, a row outside every match is returned
+    as is. A match inside one row gives the same result as matching that
+    row alone.
 
     The manifest gets one entry per rewritten row, with the row's own
     path and offsets, so the audit row reads the same as for a string
     leaf. *mutate* works as in :func:`_apply_to_str`.
+    """
+    out = list(rows)
+    for index, row_spans in _row_hits(rows, rule):
+        manifest.append(_row_entry(rule, row_spans, _join_path(path, str(index))))
+        if mutate:
+            out[index] = _replace_spans(rule, rows[index], row_spans)
+    return out
 
-    The spans come sorted and never overlap, so rows and spans are
-    walked together, each once, by index: a span that ends before the
-    current row is left behind, and a span that starts after the row's
-    end waits for a later row. The span list is never sliced or copied
-    per row. The cost grows with the number of rows plus the number of
-    matches, not their product, so a long log tail with many secrets in
-    every row is handled in about the time its rows take one by one.
+
+def _apply_to_objects(
+    items: Sequence[Mapping[object, object]],
+    rules: tuple[RedactionRule, ...],
+    manifests: list[list[RedactionManifestEntry]],
+    *,
+    path: str,
+    mutate: bool,
+) -> list[object]:
+    """Walk a list of objects; match each text column as one text.
+
+    A log read often returns one object per entry, with the text of the
+    entry in one field (``message`` of ``linux.journal.tail``, ``line``
+    of ``pfsense.openvpn.log``). A service that prints a PEM key gives
+    one entry per line, so the key is spread over the objects. A *text
+    column* is a key that every object has, with a string (or ``None``)
+    in each and a string in at least one. Each text column is matched
+    like a list of strings (:func:`_row_hits`): the values joined with
+    newlines, in list order. ``None`` stays ``None``. Every other field
+    is walked as usual, so the time and the unit of an entry stay as
+    they are.
+
+    The manifest of each rule keeps the walk order: the entries of a
+    text column are put in at the place of their object and field.
+    """
+    column_entries: list[dict[tuple[int, object], RedactionManifestEntry]] = [{} for _ in rules]
+    values = {
+        key: _apply_to_column(items, key, rules, column_entries, path=path, mutate=mutate)
+        for key in _text_columns(items)
+    }
+
+    out: list[object] = []
+    for index, item in enumerate(items):
+        item_path = _join_path(path, str(index))
+        walked: dict[object, object] = {}
+        for key, value in item.items():
+            if key in values:
+                for entries, manifest in zip(column_entries, manifests, strict=True):
+                    entry = entries.get((index, key))
+                    if entry is not None:
+                        manifest.append(entry)
+                walked[key] = values[key][index]
+            else:
+                walked[key] = _walk_and_apply(
+                    value,
+                    rules,
+                    manifests,
+                    path=_join_path(item_path, str(key)),
+                    mutate=mutate,
+                )
+        out.append(walked)
+    return out
+
+
+def _apply_to_column(
+    items: Sequence[Mapping[object, object]],
+    key: object,
+    rules: tuple[RedactionRule, ...],
+    column_entries: list[dict[tuple[int, object], RedactionManifestEntry]],
+    *,
+    path: str,
+    mutate: bool,
+) -> list[str | None]:
+    """Match every rule against the values of *key* as one text; return the new values.
+
+    Rule ``i`` puts its manifest entries into ``column_entries[i]``, by
+    ``(object index, key)``.
+    """
+    raw = [value if isinstance(value, str) else None for value in (item[key] for item in items)]
+    texts = [value or "" for value in raw]
+    for rule, entries in zip(rules, column_entries, strict=True):
+        for index, row_spans in _row_hits(texts, rule):
+            if raw[index] is None:
+                continue
+            entry_path = _join_path(_join_path(path, str(index)), str(key))
+            entries[(index, key)] = _row_entry(rule, row_spans, entry_path)
+            if mutate:
+                texts[index] = _replace_spans(rule, texts[index], row_spans)
+    return [None if value is None else text for value, text in zip(raw, texts, strict=True)]
+
+
+def _text_columns(items: Sequence[Mapping[object, object]]) -> list[object]:
+    """Return the keys every object has with a string or ``None``, a string at least once."""
+    columns: list[object] = []
+    for key in items[0]:
+        has_text = False
+        for item in items:
+            if key not in item:
+                break
+            value = item[key]
+            if isinstance(value, str):
+                has_text = True
+            elif value is not None:
+                break
+        else:
+            if has_text:
+                columns.append(key)
+    return columns
+
+
+def _row_hits(rows: list[str], rule: RedactionRule) -> list[tuple[int, list[tuple[int, int]]]]:
+    """Return ``(row index, spans in that row)`` for each row a match of *rule* touches.
+
+    The rows are joined with newlines and matched once. The spans come
+    sorted and never overlap, so rows and spans are walked together,
+    each once, by index: a span that ends before the current row is left
+    behind, and a span that starts after the row's end waits for a later
+    row. The span list is never sliced or copied per row. The cost grows
+    with the number of rows plus the number of matches, not their
+    product, so a long log tail with many secrets in every row is
+    handled in about the time its rows take one by one.
     """
     pattern = get_pattern(rule.pattern)
     spans = secret_spans(pattern, "\n".join(rows))
     if not spans:
-        return rows
+        return []
 
-    out: list[str] = []
+    hits: list[tuple[int, list[tuple[int, int]]]] = []
     offset = 0
     first = 0
     total = len(spans)
@@ -361,22 +478,24 @@ def _apply_to_rows(
                 row_spans.append((max(start, offset) - offset, min(stop, end) - offset))
             probe += 1
         if row_spans:
-            manifest.append(
-                RedactionManifestEntry(
-                    rule=rule.name,
-                    pattern=rule.pattern,
-                    action=rule.action,
-                    count=len(row_spans),
-                    span=row_spans[0],
-                    reason=rule.reason,
-                    path=_join_path(path, str(index)),
-                ),
-            )
-            out.append(_replace_spans(rule, row, row_spans) if mutate else row)
-        else:
-            out.append(row)
+            hits.append((index, row_spans))
         offset = end + 1
-    return out
+    return hits
+
+
+def _row_entry(
+    rule: RedactionRule, row_spans: list[tuple[int, int]], path: str
+) -> RedactionManifestEntry:
+    """Build the manifest entry for one row that a match of *rule* touches."""
+    return RedactionManifestEntry(
+        rule=rule.name,
+        pattern=rule.pattern,
+        action=rule.action,
+        count=len(row_spans),
+        span=row_spans[0],
+        reason=rule.reason,
+        path=path,
+    )
 
 
 def _replace_spans(rule: RedactionRule, leaf: str, spans: list[tuple[int, int]]) -> str:

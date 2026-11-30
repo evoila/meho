@@ -1,0 +1,5 @@
+## Note
+The `meho doctor` line "second admin" counts the platform admins of the tenant. It reads them from the new route `GET /api/v1/tenants/platform-admins`, which only an Admin or a platform admin may call. With no platform admin or one, it warns "Some changes of rights in MEHO's own login realm need a platform admin other than the person who asked." Its fix says "add a platform admin other than the person who asks". With two or more, it is ok. A caller who is not an admin gets "not checked: needs an admin login", and the doctor does not fail. `/api/v1/health`, `meho status --json` and `meho_status` do not change: `approvals.rights_change_admins` keeps counting tenant admins and platform admins together. The note on a waiting change that can change the approval sign-in counts the people behind an agent, service or runner login like the person who asked. Who may approve does not change.
+
+## Action
+Run `meho doctor` with an admin login. When the line "second admin" warns, add a platform admin other than the person who asks in Keycloak (in `MEHO-Platform-Admins`). A script that reads the text of the doctor line reads the new text. No schema action.

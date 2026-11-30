@@ -172,28 +172,30 @@ def _close_test_engines(engines: list[Any], *, limit_s: float = ENGINE_CLOSE_LIM
 
     A connection whose aiosqlite worker thread has stopped never closes. The
     close of aiosqlite also waits again in its own ``finally`` after a cancel,
-    so ``asyncio.wait_for`` cannot end it. So this waits at most *limit_s*
-    seconds and then leaves the close unfinished, with a warning that names it.
+    so ``asyncio.wait_for`` cannot end it. So each engine closes in its own
+    task, and all of them get at most *limit_s* seconds together. A close that
+    is not done by then is left unfinished, with a warning that names the
+    engine. One engine that hangs does not keep the others open.
     """
-
-    async def _close_all() -> None:
-        for engine in engines:
-            await engine.dispose()
-
     try:
         loop = asyncio.new_event_loop()
         try:
-            closing = loop.create_task(_close_all())
-            loop.run_until_complete(asyncio.wait({closing}, timeout=limit_s))
-            if closing.done():
-                closing.result()
-            else:
-                warnings.warn(
-                    f"closing the test database engines did not finish in {limit_s:g} s: "
-                    "engine.dispose() waits for an aiosqlite worker thread that has "
-                    "stopped. The close is left unfinished.",
-                    stacklevel=1,
-                )
+            closings = [(engine, loop.create_task(engine.dispose())) for engine in engines]
+            loop.run_until_complete(asyncio.wait([task for _, task in closings], timeout=limit_s))
+            for engine, task in closings:
+                name = getattr(engine, "url", engine)
+                if not task.done():
+                    warnings.warn(
+                        f"closing the test database engine {name} did not finish in "
+                        f"{limit_s:g} s: engine.dispose() waits for an aiosqlite worker "
+                        "thread that has stopped. The close is left unfinished.",
+                        stacklevel=1,
+                    )
+                elif (exc := task.exception()) is not None:
+                    warnings.warn(
+                        f"closing the test database engine {name} failed: {exc!r}",
+                        stacklevel=1,
+                    )
         finally:
             loop.close()
     except Exception as exc:

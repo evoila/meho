@@ -141,5 +141,33 @@ class _BrokenEngine:
 
 
 def test_failed_close_gives_a_warning() -> None:
-    with pytest.warns(UserWarning, match="closing the test database engines failed"):
+    with pytest.warns(UserWarning, match="closing the test database engine .* failed"):
         _close_test_engines([_BrokenEngine()])
+
+
+class _FakeEngine:
+    """An engine whose close waits forever, or closes at once."""
+
+    def __init__(self, url: str, *, hangs: bool) -> None:
+        self.url = url
+        self.hangs = hangs
+        self.closed = False
+
+    async def dispose(self) -> None:
+        if self.hangs:
+            await asyncio.get_running_loop().create_future()
+        self.closed = True
+
+
+def test_a_hanging_close_does_not_keep_the_next_engine_open() -> None:
+    hanging = _FakeEngine("sqlite:///hanging.db", hangs=True)
+    healthy = _FakeEngine("sqlite:///healthy.db", hangs=False)
+
+    with pytest.warns(UserWarning) as warned:
+        _close_test_engines([hanging, healthy], limit_s=0.2)
+
+    assert healthy.closed
+    assert not hanging.closed
+    messages = [str(w.message) for w in warned]
+    assert len(messages) == 1
+    assert "sqlite:///hanging.db did not finish in 0.2 s" in messages[0]

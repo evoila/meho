@@ -80,6 +80,19 @@ The kit names and the kit version of a MEHO release are in
 `backend/connector-kit/` of that release. The kit is not on a public
 package index: it ships only with MEHO.
 
+## Logins and redirects
+
+MEHO's client follows a redirect only on the same scheme, host and port.
+A read and a login follow it. Set `names_its_logins = True` on your
+connector class, and MEHO gives every other request the change rule: it
+sends a change at most twice, and a second time only after a `307` or
+`308` to the same path. Set it only when MEHO can tell each of your
+logins: a login inside `auth_headers` is named already, and every other
+login is sent with `kit.send_login_request`. This needs kit 1.13 or
+higher: `meho-connector-kit>=1.13,<2`. The steps are in
+[Write a connector package](../../docs-site/extend/connector-kit.md),
+"Logins and redirects".
+
 ## Tier 1 and tier 2
 
 - **Tier 1, open source.** You build connectors against the kit and add

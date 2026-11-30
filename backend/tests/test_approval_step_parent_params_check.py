@@ -11,9 +11,10 @@ the step runs, both resume paths (the approval surfaces and the agent's own
 waiter) check the parent params against it:
 
 * the same params: the parent operation runs once;
-* other params, no params, or a request with no hash: nothing runs, the
-  answer is ``approval_resume_params_unavailable``, and one audit row
-  records the refusal.
+* other params, no params, no parent, a hash that is not the keyed one, or
+  a request with no hash: nothing runs, the answer is
+  ``approval_resume_params_unavailable``, and one audit row records the
+  refusal.
 
 A call refused because the one-time store has no key writes its ``denied``
 audit row, for a direct call and for a step.
@@ -41,6 +42,7 @@ from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
+from meho_backplane.operations._validate import _unkeyed_params_hash, compute_params_hash
 from meho_backplane.operations.approval_queue import (
     approval_result_state,
     resume_dispatch_after_approval,
@@ -214,6 +216,29 @@ async def test_a_step_request_with_no_parent_hash_never_runs(ops: AsyncSession) 
     await _assert_refused(await _run(request), request.id)
 
 
+async def test_a_step_with_a_plain_sha256_parent_hash_never_runs(ops: AsyncSession) -> None:
+    request = await _step_waits(_PLAIN_PARENT)
+    changed = {**_PLAIN_PARENT, "vm": "vm-2"}
+    request = await _set_row(
+        request.id,
+        resume_parent={"op_id": d.PARENT_OP_ID, "params": changed},
+        resume_parent_params_hash=_unkeyed_params_hash(changed),
+    )
+
+    await _assert_refused(await _run(request), request.id)
+
+
+async def test_a_step_request_with_a_parent_hash_but_no_parent_never_runs(
+    ops: AsyncSession,
+) -> None:
+    request = await _step_waits(_PLAIN_PARENT)
+    request = await _set_row(request.id, resume_parent=None)
+    assert request.resume_parent is None
+    assert request.resume_parent_params_hash
+
+    await _assert_refused(await _run(request), request.id)
+
+
 async def test_a_step_with_the_stored_parent_params_from_the_store_runs_once(
     ops: AsyncSession,
 ) -> None:
@@ -262,6 +287,7 @@ async def test_the_agent_waiter_runs_a_step_with_the_stored_parent_params_once(
     ops: AsyncSession,
 ) -> None:
     request = await _step_waits(_PLAIN_PARENT)
+    assert request.resume_parent_params_hash == compute_params_hash(_PLAIN_PARENT)
 
     envelope = await _agent_resume(request)
 
@@ -269,16 +295,17 @@ async def test_the_agent_waiter_runs_a_step_with_the_stored_parent_params_once(
     assert d.received == [(d.PARENT_OP_ID, _PLAIN_PARENT)] * 2
 
 
-@pytest.mark.parametrize("where", ["row", "store"])
+@pytest.mark.parametrize("where", ["row", "row-with-plain-sha256", "store"])
 async def test_the_agent_waiter_never_runs_a_step_whose_parent_params_changed(
     ops: AsyncSession, monkeypatch: pytest.MonkeyPatch, where: str
 ) -> None:
-    if where == "row":
+    if where.startswith("row"):
         request = await _step_waits(_PLAIN_PARENT)
         changed = {**_PLAIN_PARENT, "vm": "vm-2"}
-        request = await _set_row(
-            request.id, resume_parent={"op_id": d.PARENT_OP_ID, "params": changed}
-        )
+        values: dict[str, Any] = {"resume_parent": {"op_id": d.PARENT_OP_ID, "params": changed}}
+        if where == "row-with-plain-sha256":
+            values["resume_parent_params_hash"] = _unkeyed_params_hash(changed)
+        request = await _set_row(request.id, **values)
     else:
         request = await _step_waits(_SECRET_PARENT)
         import meho_backplane.operations.approval_handoff as handoff_module

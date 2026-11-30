@@ -478,9 +478,11 @@ Two kinds of rows carry a keyed hash of a call's params:
     `approval_request.resume_parent_params_hash` (migration `0197`).
     Before the step runs after approval, MEHO checks the parent's params
     it is about to run against that hash, on both resume paths, after the
-    run claim (`refuse_resume_if_parent_params_changed`). Params that do
-    not match, a parent with no params, and a step request with no hash
-    (a request stored before migration `0197`) never run: the resume ends
+    run claim (`refuse_resume_if_parent_params_changed`). Only the keyed
+    hash counts; a plain SHA-256 in this column does not match. Params
+    that do not match, a parent with no params, a request that has the
+    hash but no parent, and a step request with no hash (a request stored
+    before migration `0197`) never run: the resume ends
     with `approval_resume_params_unavailable`, one audit row records the
     refusal, and nothing reaches the vendor. The log line
     `approval_parent_params_do_not_match` holds the request id, the op

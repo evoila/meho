@@ -3640,7 +3640,9 @@ Where it shows:
   The CLI prints `Run: a step asked for its own approval` (the list's
   `RUN` column `step asked`) and names `meho approvals list`. The in-order
   approve, in the console and the CLI, stops at such a step and says the
-  same, not "send it again".
+  same, not "send it again". The console's stopped card also links that
+  request when its id is a UUID. Every link to that request opens it in
+  the approvals dialog (`hx-get`), not as a page load.
 
 **Decision: reads of an approval request stay as they are here.** A client
 that polls `GET /api/v1/approvals/{id}` until the run ends makes one

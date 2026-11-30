@@ -610,6 +610,14 @@ def test_a_step_whose_run_waits_for_its_own_approval_names_the_new_request() -> 
         assert "earlier. Approved." not in response.text
         assert "run ended with" not in response.text
         assert "send it again" not in response.text
+        stopped_card = stopped.split("</div>", 1)[0]
+        for attribute in (
+            f'href="/ui/approvals/{step_request}"',
+            f'hx-get="/ui/approvals/{step_request}"',
+            'hx-target="#meho-approvals-modal-container"',
+            'hx-swap="innerHTML"',
+        ):
+            assert attribute in stopped_card
     assert "Approved earlier." in again.text
     assert _request_status(s1) == "approved"
     assert _request_status(s2) == "pending"
@@ -632,6 +640,7 @@ def test_a_step_request_id_that_is_not_a_uuid_is_not_shown() -> None:
         assert "A step of this operation asked for its own approval." in response.text
         assert "Find that request in the list of all requests." in response.text
         assert "not-a-uuid" not in response.text
+        assert 'data-testid="approval-in-order-step-request"' not in response.text
 
 
 def test_no_stored_result_in_time_stops_the_run_and_the_rerun() -> None:

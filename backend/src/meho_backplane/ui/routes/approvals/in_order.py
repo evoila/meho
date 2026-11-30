@@ -201,6 +201,8 @@ class _Step:
     right: ApproveRight | None = None
     #: The confirmation line when this run approved the step as a self-approval.
     self_approval: str | None = None
+    #: The id of the request a step of this step's run made, when MEHO knows it.
+    step_request_id: uuid.UUID | None = None
 
     @property
     def safety_level(self) -> str | None:
@@ -456,8 +458,9 @@ def _settle_approved_step(step: _Step) -> None:
         )
     elif (step.row.resume_result or {}).get("status") == AWAITING_APPROVAL:
         stored = step.row.resume_result or {}
+        step.step_request_id = _step_request_id(stored.get("extras"))
         step.outcome = "stopped"
-        step.detail = f"Approved earlier. {_waits_for_step_detail(stored.get('extras'))}"
+        step.detail = f"Approved earlier. {_waits_for_step_detail(step.step_request_id)}"
     else:
         step.outcome = "stopped"
         step.detail = f"Approved earlier, but its run did not end OK. {_ONE_USE}"
@@ -552,16 +555,22 @@ async def _approve_step(
         return None
 
 
-def _waits_for_step_detail(extras: object) -> str:
+def _step_request_id(extras: object) -> uuid.UUID | None:
+    """The id of the request a step of the run made, from the run's *extras*.
+
+    ``None`` when ``approval_request_id`` is missing or is not a UUID.
+    """
+    raw = extras.get("approval_request_id") if isinstance(extras, dict) else None
+    return _uuid_or_none(raw)
+
+
+def _waits_for_step_detail(request_id: uuid.UUID | None) -> str:
     """What a step says when a step of its run asked for its own approval.
 
     Nothing failed, so the sentence does not say so. It says what happened,
-    so it stays true after that request is decided. *extras* is the
-    ``extras`` of the run's result; its ``approval_request_id`` names the
-    new request, when MEHO knows it.
+    so it stays true after that request is decided. *request_id* names the
+    new request, when MEHO knows it (:func:`_step_request_id`).
     """
-    raw = extras.get("approval_request_id") if isinstance(extras, dict) else None
-    request_id = _uuid_or_none(raw)
     where = (
         f"Its request is {request_id}."
         if request_id is not None
@@ -572,7 +581,9 @@ def _waits_for_step_detail(extras: object) -> str:
 
 def _stop_on_run_status(step: _Step, status: object, error: object, extras: object = None) -> None:
     if status == AWAITING_APPROVAL:
-        step.outcome, step.detail = "stopped", f"Approved. {_waits_for_step_detail(extras)}"
+        step.step_request_id = _step_request_id(extras)
+        step.outcome = "stopped"
+        step.detail = f"Approved. {_waits_for_step_detail(step.step_request_id)}"
         return
     ended = f"Approved, but the run ended with '{status}'"
     if error:
@@ -675,4 +686,5 @@ def _project_step(step: _Step) -> dict[str, Any]:
         "detail": step.detail,
         "right": step.right,
         "self_approval": step.self_approval,
+        "step_request_id": str(step.step_request_id) if step.step_request_id else None,
     }

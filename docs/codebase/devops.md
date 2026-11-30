@@ -3108,7 +3108,8 @@ about five jobs per merge-queue run to that limit.
 
 **Switch on.** Set the repository variable `MEHO_CI_QUEUE_LIGHT_HOSTED` to
 `on`. GitHub compares text without looking at upper and lower case, so
-`ON` works too. Any other value means off.
+the switch is on for `on` in any case of letters (`on`, `ON`, `On`,
+`oN`). Any other value means off.
 
 **Switch off (the way back).** Set it to any other value, or delete it.
 Do this when merge-queue jobs wait for GitHub-hosted runners (for example
@@ -3761,8 +3762,19 @@ their isolation posture:
 
   Pull requests, pushes and schedules get `ubuntu-latest`. A merge-queue
   run gets the own pool. Jobs that need Docker or testcontainers name
-  `meho-runners-ci-heavy-queue` instead. Only this exact expression with
-  a known pool label passes `test_ci_fork_runner_isolation.py`.
+  `meho-runners-ci-heavy-queue` instead.
+
+  The five light jobs of "Light merge-queue jobs on GitHub-hosted
+  runners" use the same route with the switch:
+
+  ```yaml
+  runs-on: ${{ github.event_name == 'merge_group' && vars.MEHO_CI_QUEUE_LIGHT_HOSTED != 'on' && 'meho-runners-ci' || 'ubuntu-latest' }}
+  ```
+
+  The switch only adds a condition before the own pool, so the own pool
+  is still used only in a merge-queue run. `test_ci_fork_runner_isolation.py`
+  accepts these two expressions, each with a known pool label, and no
+  other form of the route.
 
 ### The rule for the merge queue
 
@@ -3797,10 +3809,18 @@ for a pool that is full. Three rules:
    hosted limit. The two kind installs of `chart.yml` (`helm-test` and
    `helm-test-byo`) are hosted too, for a different reason: they need
    more CPU than the heavy queue pool has today (#6347).
+   With the switch `MEHO_CI_QUEUE_LIGHT_HOSTED` on, five more jobs use a
+   hosted runner in the queue: `ci.yml` `python-lint`,
+   `connector-package-template`, `go-lint-test` and
+   `cli-api-snapshot-freshness`, and `chart.yml` `validate`. They are on
+   `_SWITCHED_HOSTED_ON_MERGE_GROUP_ALLOWED` in the same file, with their
+   reasons, and pass only with the switched route. See "Light merge-queue
+   jobs on GitHub-hosted runners".
 
 `test_no_merge_group_job_uses_a_hosted_label` fails when a job that can
 run on `merge_group` resolves to a hosted label and is not on the
-allowlist. It reads only the `runs-on` routes it knows. Any other
+allowlist (or, for a switched route, not on the list of the five light
+jobs). It reads only the `runs-on` routes it knows. Any other
 expression fails the test, also when it names an own pool.
 
 A pull request from a fork never runs on an own runner. It runs on the

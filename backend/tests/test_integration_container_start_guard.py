@@ -71,9 +71,16 @@ def direct_starts(source: str) -> list[int]:
         if isinstance(node, ast.With | ast.AsyncWith)
         for item in node.items
         if isinstance(item.context_expr, ast.Call)
-        and _called_name(item.context_expr).endswith("Container")
+        and _called_name(_first_call(item.context_expr)).endswith("Container")
     ]
     return sorted(calls + blocks)
+
+
+def _first_call(call: ast.Call) -> ast.Call:
+    # ``A(x).with_env(...).with_exposed_ports(22)`` leads back to ``A(x)``.
+    while isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Call):
+        call = call.func.value
+    return call
 
 
 def _called_name(call: ast.Call) -> str:
@@ -216,8 +223,12 @@ def test_the_guard_finds_a_with_block_that_starts_a_container() -> None:
         "        yield c\n"
         "    with open(path) as f:\n"
         "        pass\n"
+        "    with DockerContainer(tag).with_env(k, v).with_exposed_ports(22) as c:\n"
+        "        yield c\n"
+        "    with lock.acquire():\n"
+        "        pass\n"
     )
-    assert direct_starts(source) == [2]
+    assert direct_starts(source) == [2, 6]
 
 
 def test_the_guard_lets_the_helpers_run_docker_steps() -> None:

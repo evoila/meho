@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 #
-# Decides, in the `changes` job of ci.yml, whether unit test shards 4-6 run
+# Decides, in the `changes` job of ci.yml, whether unit test shards 5-6 run
 # on the second runner site. Writes `second_site=on` to $GITHUB_OUTPUT, or
 # `second_site=` for today's pool, and one notice that says why.
 #
@@ -31,17 +31,40 @@
 # run_started_at, not updated_at: a run can only look older than it is, never
 # newer. A smoke run that waited long for a runner counts as old, and then
 # the shards stay on today's pool.
+#
+# How it knows the site is full: it counts the jobs that already wait for a
+# runner of the site, with the same reads as scripts/ci/second_site_watchdog.sh
+# (the runs of the workflows that use the site, then their jobs). When more
+# than max_waiting jobs wait, this run stays on today's pool. GitHub does not
+# hand out waiting jobs in the order they came in, so a long queue can mean a
+# much longer wait than its length suggests. It reads only the open
+# pull request runs of ci.yml (no other ci.yml run uses the site), and when
+# more than max_open_runs of them are open it reads no job list and stays on
+# today's pool, so the picks do not use up the read limit of the job token.
 set -uo pipefail
+
+# More waiting jobs at the site than this keep the run on today's pool.
+max_waiting=3
+# More open pull request runs of ci.yml than this keep the run on today's pool.
+max_open_runs=8
 
 smoke_workflow="second-site-smoke.yml"
 # The `name:` of the smoke job in that workflow.
 smoke_job="Smoke check of the second runner site"
 max_age_seconds=$((45 * 60))
+# The runner label of the second site, and the workflows that name it: the
+# same values as in second_site_watchdog.sh (a test checks this).
+site_label="meho-runners-ci-heavy-site2"
+site_workflows=(ci.yml second-site-smoke.yml)
+# Only runs created in the last 3 hours are read. A run of ci.yml uses the
+# site only on its first attempt, a few hours after it was created at most
+# (see second_site_watchdog.sh), and the smoke check runs twice an hour.
+lookback_hours=3
 
 decide() {
   # $1 = `on` or empty. $2 = why, for the log.
   echo "second_site=${1}" >> "${GITHUB_OUTPUT}"
-  echo "::notice title=Unit shards 4-6::${2}"
+  echo "::notice title=Unit shards 5-6::${2}"
   exit 0
 }
 
@@ -111,4 +134,72 @@ if ! jq -e --arg name "${smoke_job}" \
   <<<"${jobs}" >/dev/null 2>&1; then
   decide "" "today's pool: the smoke job did not pass in the newest smoke pass"
 fi
-decide "on" "shards 4-6 use the second runner site: a smoke check passed there ${age} s ago"
+
+# Prints the number of jobs that wait for a runner of the site, in the runs
+# that are not completed of the workflows that use it. Stops counting once
+# the count is above max_waiting, so then the real number can be higher.
+# Returns 1 when a read fails or its answer is odd. Returns 2, and prints
+# the number of open pull request runs of ci.yml, when it is above
+# max_open_runs.
+site_waiting() {
+  local since workflow event runs ids open run jobs count total=0
+  since="$(jq -nr --argjson h "${lookback_hours}" \
+    'now - $h * 3600 | floor | strftime("%Y-%m-%dT%H:%M:%SZ")')" || return 1
+  for workflow in "${site_workflows[@]}"; do
+    runs="$(gh api --paginate \
+      "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs?per_page=100&created=%3E%3D${since}" \
+      2>/dev/null)" || return 1
+    event=""
+    [[ "${workflow}" == "ci.yml" ]] && event="pull_request"
+    ids="$(jq -ser --arg event "${event}" '
+      if length == 0 then error("no answer") else . end
+      | if all(.[]; (.workflow_runs | type) == "array") then . else error("not a list") end
+      | [.[].workflow_runs[] | select(.status != "completed")
+         | if $event == "" or ((.event | type) == "string" and .event != "") then .
+           else error("no event") end
+         | select($event == "" or .event == $event) | .id | tostring] | join(" ")' \
+      <<<"${runs}" 2>/dev/null)" || return 1
+    if [[ -n "${event}" ]]; then
+      open="$(wc -w <<<"${ids}")"
+      if (( open > max_open_runs )); then
+        printf '%d\n' "${open}"
+        return 2
+      fi
+    fi
+    for run in ${ids}; do
+      [[ "${run}" =~ ^[0-9]+$ ]] || return 1
+      jobs="$(gh api --paginate \
+        "repos/${GITHUB_REPOSITORY}/actions/runs/${run}/jobs?per_page=100&filter=all" \
+        2>/dev/null)" || return 1
+      count="$(jq -ser --arg label "${site_label}" '
+        if length == 0 then error("no answer") else . end
+        | if all(.[]; (.jobs | type) == "array") then . else error("not a list") end
+        | [.[].jobs[]
+         | select((.labels // []) | any(. == $label))
+         | if (.status | IN("queued", "in_progress", "completed", "waiting",
+                            "requested", "pending")) then . else error("unknown status") end
+         | select(.status == "queued" or .status == "waiting"
+                  or .status == "requested" or .status == "pending")]
+        | length' <<<"${jobs}" 2>/dev/null)" || return 1
+      [[ "${count}" =~ ^[0-9]+$ ]] || return 1
+      total=$(( total + count ))
+      if (( total > max_waiting )); then
+        break 2
+      fi
+    done
+  done
+  printf '%s\n' "${total}"
+}
+
+waiting="$(site_waiting)"
+counted=$?
+if (( counted == 2 )) && [[ "${waiting}" =~ ^[0-9]+$ ]]; then
+  decide "" "today's pool: the second site is not used because ${waiting} pull request runs of ci.yml are open (limit ${max_open_runs})"
+fi
+if (( counted != 0 )) || [[ ! "${waiting}" =~ ^[0-9]+$ ]]; then
+  decide "" "today's pool: could not count the jobs that wait for the second runner site"
+fi
+if (( waiting > max_waiting )); then
+  decide "" "today's pool: at least ${waiting} jobs already wait for a runner of the second site (limit ${max_waiting})"
+fi
+decide "on" "shards 5-6 use the second runner site: a smoke check passed there ${age} s ago, and ${waiting} jobs wait there"

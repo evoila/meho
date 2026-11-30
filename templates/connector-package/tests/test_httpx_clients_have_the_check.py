@@ -78,8 +78,12 @@ def _package_folder() -> Path:
 
 
 #: Rounds of the name lookup over the whole package. Each round follows one
-#: more step of a name that comes from another name.
+#: more step of a name that is set from another name.
 _MAX_ROUNDS = 10
+
+#: The longest full name the lookup builds, in parts. Names that files set
+#: from each other can grow without end; the lookup stops there.
+_MAX_PARTS = 30
 
 Names = dict[str, set[str]]
 
@@ -137,11 +141,24 @@ class _Package:
         for module, (tree, is_init) in trees.items():
             self.tables[module], stars[module] = _imports(tree, module, is_init)
         for _ in range(_MAX_ROUNDS):
-            if not any(
-                [self._take_stars(module, stars[module]) for module in self.tables]
-                + [self._take_assignments(module) for module in self.tables]
-            ):
+            while self._take_all_stars(stars):
+                pass
+            if not self._take_all_assignments():
                 break
+
+    def _take_all_stars(self, stars: dict[str, set[str]]) -> bool:
+        """One star step for every file; True when it added a meaning."""
+        changed = False
+        for module in self.tables:
+            changed |= self._take_stars(module, stars[module])
+        return changed
+
+    def _take_all_assignments(self) -> bool:
+        """One assignment step for every file; True when it added a meaning."""
+        changed = False
+        for module in self.tables:
+            changed |= self._take_assignments(module)
+        return changed
 
     def _take_stars(self, module: str, stars: set[str]) -> bool:
         """Add the names of each package file that *module* star-imports."""
@@ -167,16 +184,19 @@ class _Package:
                     changed |= _add(self.tables[module], target.id, meanings)
         return changed
 
-    def expand(self, full: str, seen: frozenset[str] = frozenset()) -> set[str]:
+    def expand(self, full: str) -> set[str]:
         """*full*, and what it means when it starts with a name of a package file."""
         found = {full}
-        parts = full.split(".")
-        for cut in range(1, len(parts)):
-            source, name = ".".join(parts[:cut]), parts[cut]
-            for meaning in self.tables.get(source, {}).get(name, ()):
-                target = ".".join([meaning, *parts[cut + 1 :]])
-                if target not in seen:
-                    found |= self.expand(target, seen | {full})
+        todo = [full]
+        while todo:
+            parts = todo.pop().split(".")
+            for cut in range(1, len(parts)):
+                source, name = ".".join(parts[:cut]), parts[cut]
+                for meaning in self.tables.get(source, {}).get(name, ()):
+                    target = ".".join([meaning, *parts[cut + 1 :]])
+                    if target not in found and target.count(".") < _MAX_PARTS:
+                        found.add(target)
+                        todo.append(target)
         return found
 
     def full_name(self, node: ast.AST, module: str) -> list[list[str]]:
@@ -194,7 +214,8 @@ class _Package:
     def _called_name(self, call: ast.Call, module: str) -> set[str]:
         """The full name of ``getattr(x, "a")``, ``import_module("m")`` or ``__import__("m")``."""
         kind = self._dynamic_kind(call, module)
-        text = _fixed_text(call.args[1] if kind == "getattr" else call.args[0]) if kind else None
+        argument = _name_argument(call, kind) if kind else None
+        text = _fixed_text(argument) if argument is not None else None
         if text is None:
             return set()
         if kind == "getattr":
@@ -211,19 +232,34 @@ class _Package:
             kind = "import_module"
         else:
             return None
-        return kind if len(call.args) >= (2 if kind == "getattr" else 1) else None
+        return kind
 
     def unknown_name(self, call: ast.Call, module: str) -> bool:
         """True for ``getattr`` on ``httpx`` or an import, with a name that is not a fixed text."""
         kind = self._dynamic_kind(call, module)
-        if kind == "getattr":
-            return _fixed_text(call.args[1]) is None and any(
-                parts[0] == "httpx" for parts in self.full_name(call.args[0], module)
-            )
         if kind is None:
             return False
-        text = _fixed_text(call.args[0])
+        argument = _name_argument(call, kind)
+        if kind == "getattr":
+            return (
+                argument is not None
+                and _fixed_text(argument) is None
+                and any(parts[0] == "httpx" for parts in self.full_name(call.args[0], module))
+            )
+        text = _fixed_text(argument) if argument is not None else None
         return text is None or text.startswith(".")
+
+
+def _name_argument(call: ast.Call, kind: str) -> ast.expr | None:
+    """The name argument of a ``getattr`` or import call; None when the call does not show it.
+
+    An import call takes the module name first, or as the ``name`` keyword.
+    """
+    if kind == "getattr":
+        return call.args[1] if len(call.args) >= 2 else None
+    if call.args:
+        return call.args[0]
+    return next((keyword.value for keyword in call.keywords if keyword.arg == "name"), None)
 
 
 def _add(names: Names, name: str, meanings: set[str]) -> bool:
@@ -614,3 +650,63 @@ def test_a_package_class_with_a_client_name_passes(tmp_path: Path) -> None:
         "b.py": "from .a import AsyncClient\nAsyncClient()\n",
     }
     assert _package_findings(tmp_path, files) == {}
+
+
+def test_names_that_two_files_set_from_each_other_end_the_lookup(tmp_path: Path) -> None:
+    """Two files that set a name from each other end the lookup, with no finding."""
+    files = {
+        "__init__.py": "from .client import config\n",
+        "client.py": "from . import config\nconfig = config.defaults\n",
+    }
+    assert _package_findings(tmp_path, files) == {}
+
+
+def test_a_client_in_files_that_set_names_from_each_other_is_found(tmp_path: Path) -> None:
+    """A client in a file that sets a name from another file is still found."""
+    files = {
+        "__init__.py": "from .client import config\n",
+        "client.py": (
+            "from . import config\nconfig = config.defaults\nimport httpx\nhttpx.AsyncClient()\n"
+        ),
+    }
+    assert _package_findings(tmp_path, files) == {"client.py": [4]}
+
+
+def test_import_module_with_the_name_keyword_is_found() -> None:
+    """``importlib.import_module(name="httpx")`` means ``httpx``."""
+    source = 'import importlib\nimportlib.import_module(name="httpx").AsyncClient()\n'
+    assert clients_found(source) == [2]
+
+
+def test_dunder_import_with_the_name_keyword_is_found() -> None:
+    """``__import__(name="httpx")`` means ``httpx``."""
+    assert clients_found('__import__(name="httpx").AsyncClient()\n') == [1]
+
+
+def test_import_module_with_a_name_keyword_that_is_not_fixed_is_found() -> None:
+    """``importlib.import_module(name=mod)`` is found."""
+    assert clients_found("import importlib\nimportlib.import_module(name=mod)\n") == [2]
+
+
+def test_import_module_with_a_spread_is_found() -> None:
+    """``importlib.import_module(**options)`` is found."""
+    assert clients_found("import importlib\nimportlib.import_module(**options)\n") == [2]
+
+
+def test_dunder_import_with_a_spread_is_found() -> None:
+    """``__import__(**options)`` is found."""
+    assert clients_found("__import__(**options)\n") == [1]
+
+
+def test_import_module_of_another_module_by_keyword_passes() -> None:
+    """``importlib.import_module(name="json")`` passes."""
+    assert clients_found('import importlib\nimportlib.import_module(name="json")\n') == []
+
+
+def test_a_long_chain_of_star_imports_is_followed(tmp_path: Path) -> None:
+    """A client name that comes through many star imports of package files is found."""
+    files = {"__init__.py": "", "a01.py": "from .a02 import *\nAsyncClient()\n"}
+    for number in range(2, 12):
+        files[f"a{number:02d}.py"] = f"from .a{number + 1:02d} import *\n"
+    files["a12.py"] = "from httpx import AsyncClient\n"
+    assert _package_findings(tmp_path, files) == {"a01.py": [2]}

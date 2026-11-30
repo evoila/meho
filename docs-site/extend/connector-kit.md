@@ -232,8 +232,10 @@ class WidgetConnector(kit.HttpConnector):
         return resp.json()["token"]
 ```
 
-Check the answer before you read it: a redirect that MEHO does not follow
-comes back as the answer, for example a `307` to another host.
+Check the answer before you read it. A redirect that MEHO does not follow,
+for example a `307` to another host, comes back as the answer when the
+setting `REDIRECT_ON_CHANGE_RESULT` is off (the default); when it is on,
+MEHO ends the login itself with a login error.
 
 `kit.send_login_request` sends the request on the client of
 `HttpConnector`, inside `kit.login_request`. A login that your package

@@ -62,7 +62,9 @@ version. It is not the MEHO release number. A package that uses
 `meho-connector-kit>=1.9,<2` in `pyproject.toml`. A package that uses
 `cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard` or
 `interrupts_service` needs kit 1.10 or higher: set
-`meho-connector-kit>=1.10,<2`.
+`meho-connector-kit>=1.10,<2`. A package that uses
+`AUTH_REASON_MISSING_RIGHT` needs kit 1.11 or higher: set
+`meho-connector-kit>=1.11,<2`.
 
 - The first number goes up when a change can break a package: a name
   is removed, a function gets a new input that can be given by its place
@@ -86,8 +88,8 @@ connector class, and MEHO gives every other request the change rule: it
 sends a change at most twice, and a second time only after a `307` or
 `308` to the same path. Set it only when MEHO can tell each of your
 logins: a login inside `auth_headers` is named already, and every other
-login is sent with `kit.send_login_request`. This needs kit 1.11 or
-higher: `meho-connector-kit>=1.11,<2`. The steps are in
+login is sent with `kit.send_login_request`. This needs kit 1.13 or
+higher: `meho-connector-kit>=1.13,<2`. The steps are in
 [Write a connector package](../../docs-site/extend/connector-kit.md),
 "Logins and redirects".
 

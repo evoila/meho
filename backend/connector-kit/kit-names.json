@@ -1,6 +1,10 @@
 {
-  "kit_version": "1.11",
+  "kit_version": "1.13",
   "names": {
+    "AUTH_REASON_MISSING_RIGHT": {
+      "kind": "value",
+      "type": "str"
+    },
     "AuthModel": {
       "kind": "class"
     },
@@ -261,6 +265,17 @@
     },
     "VaultCredentialsReadError": {
       "kind": "class"
+    },
+    "build_http_client": {
+      "inputs": [
+        "*",
+        "event_hooks: Mapping[str, list[Any]] | None = None",
+        "transport: httpx.AsyncBaseTransport | None = None",
+        "mounts: Mapping[str, httpx.AsyncBaseTransport | None] | None = None",
+        "**options: Any"
+      ],
+      "kind": "function",
+      "returns": "httpx.AsyncClient"
     },
     "check_before_send": {
       "inputs": [

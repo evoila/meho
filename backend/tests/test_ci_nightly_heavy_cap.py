@@ -6,8 +6,9 @@
 The nightly run (the `schedule` trigger of ci.yml) shares the heavy runner
 pool with pull request runs. When it started all its heavy jobs at once,
 pull request jobs waited about 40 minutes for a runner. So on a `schedule`
-run each heavy matrix carries a `max-parallel` cap, and the caps add up to
-at most 6 runners. Pull request and merge queue runs carry no cap.
+run, and on the same run started by hand (`workflow_dispatch`), each heavy
+matrix carries a `max-parallel` cap, and the caps add up to at most 6
+runners. Pull request and merge queue runs carry no cap.
 """
 
 from __future__ import annotations
@@ -26,8 +27,10 @@ _NIGHTLY_HEAVY_RUNNERS = 6
 _NO_CAP = 256
 _HEAVY_MATRIX_JOBS = ("python-unit-shard", "python-coverage")
 _CAP_EXPRESSION = re.compile(
-    r"^\$\{\{\s*github\.event_name\s*==\s*'schedule'\s*&&\s*(\d+)\s*\|\|\s*(\d+)\s*\}\}$"
+    r"^\$\{\{\s*\(github\.event_name\s*==\s*'schedule'\s*\|\|\s*"
+    r"github\.event_name\s*==\s*'workflow_dispatch'\)\s*&&\s*(\d+)\s*\|\|\s*(\d+)\s*\}\}$"
 )
+_CAPPED_EVENTS = ("schedule", "workflow_dispatch")
 
 
 def _jobs() -> dict[str, Any]:
@@ -41,7 +44,7 @@ def _max_parallel(job: dict[str, Any], event: str) -> int:
     match = _CAP_EXPRESSION.match(raw)
     assert match, f"max-parallel must have the form of the nightly cap, got {raw!r}"
     on_schedule, otherwise = (int(group) for group in match.groups())
-    return on_schedule if event == "schedule" else otherwise
+    return on_schedule if event in _CAPPED_EVENTS else otherwise
 
 
 def test_the_heavy_matrices_together_use_at_most_six_runners_at_night() -> None:
@@ -52,6 +55,14 @@ def test_the_heavy_matrices_together_use_at_most_six_runners_at_night() -> None:
         f"the nightly run may use {_NIGHTLY_HEAVY_RUNNERS} heavy runners at a time, "
         f"the caps add up to {sum(caps)}"
     )
+
+
+def test_a_run_started_by_hand_has_the_nightly_cap() -> None:
+    jobs = _jobs()
+    for name in _HEAVY_MATRIX_JOBS:
+        assert _max_parallel(jobs[name], "workflow_dispatch") == 3, (
+            f"{name} must keep the nightly cap on a run started by hand"
+        )
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])

@@ -2,7 +2,8 @@
 # One entry for each change, with a one-line reason. Only the entries that a
 # pull request adds count: each must match a change of that pull request, or
 # the job fails. Entries that are already on the base branch approve nothing
-# and never fail the job, so they can stay after the merge.
+# and never fail the job, so they can stay after the merge. A new entry needs
+# a reason that no entry on the base branch has for the same change.
 # The file is read by a small script without a YAML library, so keep this shape:
 #
 # approved:

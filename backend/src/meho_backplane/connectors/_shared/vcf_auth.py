@@ -66,7 +66,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections.abc import Awaitable, Callable
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Any, Final, Literal, Protocol, runtime_checkable
 
 import httpx
 import structlog
@@ -451,6 +451,16 @@ class SessionLoginError(RuntimeError):
 #: :exc:`RuntimeError` / :class:`SessionLoginError` shape.
 _SESSION_ESTABLISH_AUTH_STATUSES: frozenset[int] = frozenset({401, 403})
 
+#: The ``reason`` of a sign-in fault (:class:`ConnectorAuthError`) when the
+#: system accepted the credential, but the account lacks a right it needs. The
+#: error text then tells the reader to give the account that right, and does
+#: not say the credential was refused. The default reason is
+#: ``credential_refused``.
+AUTH_REASON_MISSING_RIGHT: Final = "missing_right"
+
+type AuthFailureReason = Literal["credential_refused", "missing_right"]
+_AUTH_FAILURE_REASONS: frozenset[str] = frozenset({"credential_refused", AUTH_REASON_MISSING_RIGHT})
+
 
 class ConnectorAuthError(SessionLoginError):
     """A session **establish** failed because the credential was rejected (#2329).
@@ -482,6 +492,11 @@ class ConnectorAuthError(SessionLoginError):
     :func:`vcf_session_login` helper only knows the ``target_name``, so the
     builder falls back to the live dispatch ``target`` the dispatcher threads
     in for those two fields.
+
+    ``reason`` says why a sign-in (stage ``establish``) failed:
+    ``credential_refused`` (the default) when the system refused the
+    credential, or :data:`AUTH_REASON_MISSING_RIGHT` when it accepted the
+    credential but the account lacks a right it needs.
     """
 
     def __init__(
@@ -496,7 +511,13 @@ class ConnectorAuthError(SessionLoginError):
         remediation: str | None = None,
         stage: Literal["establish", "call", "after_relogin"] = "establish",
         over_http: bool = True,
+        reason: AuthFailureReason = "credential_refused",
     ) -> None:
+        if reason not in _AUTH_FAILURE_REASONS:
+            raise ValueError(
+                f"ConnectorAuthError reason must be one of {sorted(_AUTH_FAILURE_REASONS)}, "
+                f"not {reason!r}"
+            )
         super().__init__(message)
         self.status_code = status_code
         self.cause = cause
@@ -520,6 +541,11 @@ class ConnectorAuthError(SessionLoginError):
         # example), so ``status_code`` only names the kind of failure, and
         # the error text must not say "HTTP <status>".
         self.over_http = over_http
+        # Why the sign-in failed, read only at the ``establish`` stage.
+        # ``credential_refused`` (the default): the system refused the
+        # credential. ``missing_right``: the system accepted the credential,
+        # but the account lacks a right it needs.
+        self.reason = reason
 
 
 def session_establish_auth_error(

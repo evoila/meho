@@ -78,6 +78,7 @@ connector at this Task's stage.
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -92,6 +93,7 @@ from meho_backplane.connectors._shared.cache_key import (
 )
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors.adapters.http import HttpConnector
+from meho_backplane.connectors.argocd import trace_mask
 from meho_backplane.connectors.argocd.redaction import redact_argocd_credentials
 from meho_backplane.connectors.argocd.routes import (
     APP_GET_ROUTE,
@@ -116,6 +118,9 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay
+from meho_backplane.flight_recorder._capture_util import MAX_SPAN_BODY_BYTES
+from meho_backplane.redaction.flight_recorder import redact_body
 
 __all__ = ["ArgoCdConnector"]
 
@@ -225,6 +230,19 @@ class ArgoCdConnector(HttpConnector):
     impl_id = "argocd-api"
     supported_version_range = ">=3.0,<4.0"
     priority = 1
+    default_port = 443
+    credential_ways = (
+        CredentialWay(
+            key="token",
+            label="API token",
+            fields=(
+                CredentialField(
+                    name="token", label="API token", help="An ArgoCD account or project token."
+                ),
+            ),
+        ),
+    )
+    test_operation = "argocd.app.list"
     # This class serves the operations of its ingested catalog.
     accepts_ingested_operations = True
 
@@ -420,6 +438,46 @@ class ArgoCdConnector(HttpConnector):
             reason=str(fp.extras.get("error")) if fp.extras.get("error") else "unreachable",
             probed_at=probed_at,
         )
+
+    def trace_response_body(self, response: httpx.Response) -> Any:
+        """Record argocd-server's answer with the free-form source values masked.
+
+        Every read goes through the shared JSON reader, so this hook sees the
+        answer of each recorded call: the curated reads, the reads inside the
+        write operations and the ingested operations alike. The trace gets
+        Argo CD's JSON with the Helm values and parameter values, the plugin
+        env and parameter values, the Kustomize patches and the Jsonnet
+        variables replaced
+        (:func:`~meho_backplane.connectors.argocd.trace_mask.mask_answer`).
+        The caller's answer is parsed on its own and stays as it is.
+
+        An empty answer gives ``None``. An answer that the shared filter keeps
+        for operators only when it reads the bytes as sent (a content type
+        that is not JSON, text that does not parse, or a body over the size
+        limit of the trace) is not masked, so none of its body goes to the
+        recorder: the fixed sentence
+        (:data:`~meho_backplane.connectors.argocd.trace_mask.TRACE_BODY_WITHHELD`)
+        goes as plain text, and the shared filter keeps the trace for
+        operators only. A masked string goes out as JSON text, the form the
+        shared filter reads, with its letters as they are. An answer the mask
+        cannot walk is left out with the same fixed sentence. Never raises.
+        """
+        try:
+            content = response.content
+            if not content:
+                return None
+            content_type = response.headers.get("content-type")
+            if (
+                len(content) > MAX_SPAN_BODY_BYTES
+                or redact_body(content, content_type=content_type).uncertain
+            ):
+                return trace_mask.TRACE_BODY_WITHHELD
+            masked = trace_mask.mask_answer(response.json())
+            if isinstance(masked, str):
+                return json.dumps(masked, ensure_ascii=False)
+            return masked
+        except Exception:  # a trace must never break the call, and never hold a secret
+            return json.dumps(trace_mask.TRACE_BODY_WITHHELD, ensure_ascii=False)
 
     async def execute(
         self,

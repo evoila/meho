@@ -197,6 +197,10 @@ cli/
     │   ├── store_test.go      # file-fallback round-trip + 0600-mode test.
     │   ├── config.go          # config file ($XDG/meho/config.json): backplane URL + the tenant from `meho tenants use` (#5241).
     │   └── config_test.go     # roundtrip + 0600/0700 mode test.
+    ├── privatefile/
+    │   ├── privatefile.go     # Write / WriteIn: the one way the CLI writes a private file (new file, then rename).
+    │   ├── create_other.go    # Linux and macOS: the file is made with mode 0600.
+    │   └── create_windows.go  # Windows: the file is made with one access entry, full rights for the current user, and no entries from its folder.
     ├── cmd/
     │   ├── root.go            # cobra root + dynamic-discovery hook + global --work-ref pre-run (#3804).
     │   ├── tenant_header.go   # root pre-run that picks the tenant (MEHO_TENANT, else the stored choice) for the Meho-Tenant header (#5241).
@@ -712,10 +716,43 @@ implementations. `NewTokenStore` picks the backend at runtime:
   runners, sshed hosts without a D-Bus session, operators who set
   the `MEHO_KEYRING_DISABLE` escape hatch), the CLI writes to
   `$XDG_CONFIG_HOME/meho/credentials.json` (default:
-  `~/.config/meho/credentials.json`). The file is created mode
-  `0600` and its parent directory mode `0700` via an atomic
-  tmpfile-then-rename so a partial flush can never truncate
+  `~/.config/meho/credentials.json`). The file is written by
+  `privatefile.Write` (see "Private files" below), and its parent
+  directory has mode `0700`. The write goes to a new file first and
+  then replaces the old one, so a partial flush can never truncate
   existing credentials.
+
+### Private files
+
+Every file the CLI writes for one person only goes through
+`internal/privatefile`: the token file, the config file, the
+migration marker, `settings export --out`, `targets export --out`,
+`dashboard export`, `policy export`, `sessions get`, the receipt of
+`sessions push` (`meho-receipt.json`) and
+`connector ingest --save-converted`.
+
+- `privatefile.Write(path, data)` makes a new file with a random name
+  next to `path`, writes and syncs the data, and renames the file over
+  `path`. `privatefile.WriteIn(root, name, data)` does the same inside
+  an `os.Root`, so every step stays inside that folder.
+- The new file is owner-only from the moment it exists, before any
+  data is in it. On Linux and macOS it has mode `0600` (set exactly,
+  whatever the umask is). On Windows the CLI gives `NtCreateFile` a
+  security descriptor: the current user is the owner, the access list
+  has one entry with full rights for that user, and it is protected,
+  so the file takes no entries from its folder.
+- If the rights cannot be set, the write fails with an error and no
+  new file is left behind. An existing file at `path` stays as it was.
+- `path` must be a regular file, a link, or a missing name. An empty
+  path, a path that ends with a separator, or a path that is another
+  kind of file (a named pipe, or a device such as `/dev/stdout`) gives
+  an error and nothing is changed. The export commands then say that
+  leaving out `--out` (or `--output`) prints the file to standard output.
+- Files that are meant to be shared (for example `kb export`, mode
+  `0644`) do not use it.
+- The tests in `privatefile_windows_test.go` build only for Windows:
+  they give a folder read rights for everyone and check that a written
+  file names only the current user.
 * **Profiles.** The global `--profile` flag (or `MEHO_PROFILE`; flag
   wins) picks a named login. `applyProfile` (`internal/cmd/profile.go`)
   puts the name on the command context; `auth.KeyForContext` turns it
@@ -1412,8 +1449,8 @@ things are specific to the CLI:
   decoded with `json.Number`, so a large integer prints exactly. The rows are
   the rows of the console page (`render.go`, tested against the same files in
   `testdata/` as the backend's `diff_rows`).
-- `--out` of both exports goes through `settings.WriteOwnerOnly`: a new file
-  with mode 0600 in the same folder, renamed over the old one.
+- `--out` of both exports goes through `privatefile.Write` (see "Private
+  files"): a new owner-only file in the same folder, renamed over the old one.
 - `targets export` imports this package and cuts `targets:` out of the settings
   export on YAML nodes, so key order and the quoting of `version: "8.0"` survive.
   An exported `version: null` and `extras: {}` read back through `targets import`.

@@ -56,6 +56,8 @@ from meho_backplane.operations.ingest import (
     build_upstream_not_spec_detail,
     build_version_mismatch_detail,
 )
+from meho_backplane.operations.ingest.error_envelopes import build_attributes_not_confirmable_detail
+from meho_backplane.operations.ingest.group_attributes import AttributesNotConfirmableError
 
 # Op-class strings keep parity with the audit table conventions used
 # by :mod:`meho_backplane.broadcast.classify` for the credential /
@@ -91,8 +93,9 @@ _TENANT_ID_PROPERTY: Final[dict[str, Any]] = {
 }
 
 
-#: Optional closed-set scope selector shared by the two scope-resolving
-#: read/write tools (``review`` / ``enable_reads``). Disambiguates a
+#: Optional closed-set scope selector of the one scope-resolving tool
+#: (``review``); the retired "switch on all reads" tool still declares it in
+#: its input schema and does not use it. Disambiguates a
 #: ``connector_id`` that maps to BOTH a tenant-curated row and a built-in
 #: row (G0.26-T? #2029): ``"tenant"`` targets the operator's tenant row,
 #: ``"builtin"`` the built-in scope, ``"legacy"`` the tenant's old copy
@@ -190,6 +193,7 @@ SPEC_ERROR_TYPES: Final = (
     LlmOutputInvalid,
     ProductImplIdMismatch,
     ImplIdEndsInDigitsError,
+    AttributesNotConfirmableError,
 )
 
 
@@ -237,6 +241,8 @@ def raise_invalid_params_for_spec_error(exc: Exception) -> None:
         data = build_llm_output_invalid_detail(exc)
     elif isinstance(exc, ProductImplIdMismatch | ImplIdEndsInDigitsError):
         data = build_connector_name_detail(exc)
+    elif isinstance(exc, AttributesNotConfirmableError):
+        data = build_attributes_not_confirmable_detail(exc)
     else:  # pragma: no cover — defensive; caller funnels only SPEC_ERROR_TYPES
         raise exc
     raise McpInvalidParamsError(str(exc), data=data) from exc
@@ -247,8 +253,7 @@ def raise_invalid_params_for_ambiguous_scope(
 ) -> NoReturn:
     """Map :class:`AmbiguousConnectorScopeError` onto :class:`McpInvalidParamsError`.
 
-    The two scope-resolving curation tools (``meho_connector_review`` /
-    ``meho_connector_enable_reads``) raise this when one ``connector_id``
+    Only ``meho_connector_review`` raises this, when one ``connector_id``
     maps to **both** a tenant-curated row and a built-in row, so the
     shared resolver cannot pick one without guessing (G0.26-T1 #1801).
     The REST siblings already render it as a structured ``409 Conflict``
@@ -275,7 +280,7 @@ def raise_invalid_params_for_legacy_tenant_copy(
 ) -> NoReturn:
     """Map :class:`LegacyTenantConnectorCopyError` onto :class:`McpInvalidParamsError`.
 
-    The review / enable / enable_reads / disable / edit tools raise this
+    The review / enable / disable / edit tools raise this
     when the operator's tenant holds rows for the ``connector_id`` only
     under a former product name (#4889). The REST siblings render it as a
     structured ``409``; MCP's only structured handler-error channel is
@@ -336,8 +341,8 @@ def raise_invalid_params_for_connector_not_found(
     """Map :class:`ConnectorNotFoundError` onto :class:`McpInvalidParamsError`.
 
     Every ``meho_connector_*`` tool that takes a ``connector_id``
-    (``review`` / ``edit_group`` / ``edit_op`` / ``enable`` /
-    ``enable_reads`` / ``disable`` / ``delete``) resolves the label to a
+    and resolves a scope (``review`` / ``edit_group`` / ``edit_op`` /
+    ``enable`` / ``disable`` / ``delete``) resolves the label to a
     row-scope before acting; an unknown or cross-tenant label raises
     :class:`ConnectorNotFoundError` from the shared resolver. Without a
     handler-level ``except`` arm it falls through the dispatcher's
@@ -372,8 +377,7 @@ def raise_invalid_params_for_builtin_write_forbidden(
     """Map :class:`BuiltinConnectorWriteForbiddenError` onto -32602.
 
     The mutating curation tools (``meho_connector_enable`` /
-    ``enable_reads`` / ``disable`` / ``edit_group`` / ``edit_op`` /
-    ``delete``) resolve
+    ``disable`` / ``edit_group`` / ``edit_op`` / ``delete``) resolve
     ``connector_id`` to a row-scope before acting; when that scope is a
     built-in (``tenant_id IS NULL``) row and the caller is a
     ``tenant_admin`` without ``platform_admin``, the service refuses with

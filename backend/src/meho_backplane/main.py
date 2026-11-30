@@ -96,6 +96,9 @@ from meho_backplane.api.v1.checks_dashboards import (
 from meho_backplane.api.v1.connector_tenant_settings import (
     router as api_v1_connector_tenant_settings_router,
 )
+from meho_backplane.api.v1.connectors_group_attributes import (
+    router as api_v1_connectors_group_attributes_router,
+)
 from meho_backplane.api.v1.connectors_ingest import (
     router as api_v1_connectors_ingest_router,
 )
@@ -1288,6 +1291,8 @@ app.include_router(api_v1_operations_router)
 # connector id by the ``/{connector_id}`` routes of the ingest router.
 app.include_router(api_v1_connectors_target_form_router)
 app.include_router(api_v1_connectors_ingest_router)
+# #7327 -- a person confirms the attributes of an imported operation group.
+app.include_router(api_v1_connectors_group_attributes_router)
 # #4711 -- the override report: operator overrides of risk levels and
 # approval flags, and the "operations running with reduced approval" list.
 app.include_router(api_v1_operation_overrides_router)

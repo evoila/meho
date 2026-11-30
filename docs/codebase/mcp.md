@@ -1721,7 +1721,7 @@ session (on top of the Role + Extra-gate columns).
 | `meho_connector_edit_group` | tenant_admin | — | Edit an operation group's `when_to_use` prose or name; with `CUSTOM_POLICY` or `POLICY_CLASSIFICATION` on, ask for its category or labels. |
 | `meho_connector_edit_op` | tenant_admin | — | Edit one operation's per-op overrides; with `CUSTOM_POLICY` or `POLICY_CLASSIFICATION` on, ask for its category or labels. |
 | `meho_connector_enable` | tenant_admin | — | Enable every group of a connector. |
-| `meho_connector_enable_reads` | tenant_admin | — | Bulk-enable a connector's read-class operations. |
+| `meho_connector_enable_reads` | tenant_admin | — | Refused on every call: MEHO no longer switches on reads by the HTTP verb (confirm the group with `meho connector confirm-group`). |
 | `meho_connector_ingest` | tenant_admin | — | Ingest one or more OpenAPI specs into a connector. |
 | `meho_connector_ingest_status` | operator | — | Poll an async connector-ingest job's status. |
 | `meho_connector_review` | operator | — | Get a connector's full review payload (groups + per-op flags). |

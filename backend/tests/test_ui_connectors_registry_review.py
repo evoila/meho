@@ -41,7 +41,7 @@ Harness mirrors :mod:`backend.tests.test_ui_connectors_registry_list`
 (a real Keycloak-minted token so ``resolve_role_probe`` /
 ``resolve_operator_or_403`` re-verify the role; rows seeded into the
 autouse SQLite engine via ``OperationGroup`` / ``EndpointDescriptor`` --
-the same resolvable triple the enable-reads REST suite uses).
+the same resolvable triple the registry list tests use).
 """
 
 from __future__ import annotations
@@ -109,7 +109,7 @@ _TENANT_A = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 _OP_OPERATOR = "op-operator"
 _OP_ADMIN = "op-admin"
 
-#: The hand-rolled connector triple the enable-reads REST suite uses; it
+#: The hand-rolled connector triple of the registry tests; it
 #: resolves to ``VmwareRestConnector`` (priority 1) so enabling stays
 #: advisory-free -- the round-trip + RBAC + lazy tests use it.
 _PRODUCT = "harbor"
@@ -1368,6 +1368,213 @@ def test_classify_page_dry_run_then_request(monkeypatch: pytest.MonkeyPatch) -> 
     assert _approval_request_count() == 0
     assert "data-classify-error" in bad.text
     assert "key=value" in bad.text
+
+
+# ---------------------------------------------------------------------------
+# #7327: the attributes of the group's imported operations
+# ---------------------------------------------------------------------------
+
+
+def _read_attributes(
+    tenant_id: uuid.UUID | None = _TENANT_A,
+) -> tuple[str | None, str | None]:
+    """Return ``(effect of _OP_ID, attributes_confirmed_by of its group)``."""
+
+    async def _do() -> tuple[str | None, str | None]:
+        async with get_sessionmaker()() as session:
+            row = (
+                await session.execute(
+                    select(EndpointDescriptor).where(
+                        EndpointDescriptor.tenant_id.is_(None)
+                        if tenant_id is None
+                        else EndpointDescriptor.tenant_id == tenant_id,
+                        EndpointDescriptor.op_id == _OP_ID,
+                    )
+                )
+            ).scalar_one()
+            group = await session.get(OperationGroup, row.group_id)
+            assert group is not None
+            return row.effect, group.attributes_confirmed_by
+
+    return asyncio.run(_do())
+
+
+def _confirm_click(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fresh: bool,
+    role: TenantRole = TenantRole.TENANT_ADMIN,
+    group_key: str = "resources",
+    platform_admin: bool | None = None,
+) -> Any:
+    import meho_backplane.ui.routes.connectors.review_attributes as attrs_mod
+
+    async def _sign_in(_operator: Any) -> object | None:
+        return object() if fresh else None
+
+    monkeypatch.setattr(attrs_mod, "console_run_auth", _sign_in)
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=role,
+        platform_admin=platform_admin,
+    )
+    try:
+        return client.post(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/{group_key}/confirm-attributes",
+            headers=_edit_headers(csrf),
+        )
+    finally:
+        mock.stop()
+
+
+def test_group_body_shows_not_confirmed_and_the_suggestion() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    try:
+        response = client.get(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/resources",
+            headers={"HX-Request": "true"},
+        )
+    finally:
+        mock.stop()
+
+    assert response.status_code == 200, response.text
+    assert "data-attributes-not-confirmed" in response.text
+    assert (
+        "Not confirmed. With the new risk rules, a call of these operations waits for an Admin."
+        in response.text
+    )
+    assert "Suggested: read" in response.text
+    assert 'data-action="confirm-attributes"' in response.text
+
+
+def test_confirm_as_suggested_with_a_fresh_sign_in_stores_the_attributes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    response = _confirm_click(monkeypatch, fresh=True)
+
+    assert response.status_code == 200, response.text
+    assert "data-attributes-confirmed" in response.text
+    assert _OP_ADMIN in response.text
+    assert _read_attributes() == ("read", _OP_ADMIN)
+
+
+def test_confirm_without_a_fresh_sign_in_asks_to_sign_in_and_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    response = _confirm_click(monkeypatch, fresh=False)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
+    assert "Sign in again" in response.text
+    assert 'data-action="sign-in-to-confirm"' in response.text
+    assert _read_attributes() == (None, None)
+
+
+def test_confirm_with_a_group_key_outside_latin_1_asks_to_sign_in_and_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    response = _confirm_click(monkeypatch, fresh=False, group_key="r\u2713")
+
+    assert response.status_code == 200, response.text
+    assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
+    assert "Sign in again" in response.text
+    assert _read_attributes() == (None, None)
+
+
+def test_platform_admin_with_the_reader_role_confirms_an_install_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=None)
+
+    response = _confirm_click(
+        monkeypatch, fresh=True, role=TenantRole.READ_ONLY, platform_admin=True
+    )
+
+    assert response.status_code == 200, response.text
+    assert "data-attributes-confirmed" in response.text
+    assert _read_attributes(None) == ("read", _OP_ADMIN)
+
+
+def _get_review(path: str, *, role: TenantRole, platform_admin: bool | None) -> Any:
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=role,
+        platform_admin=platform_admin,
+    )
+    try:
+        return client.get(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review{path}",
+            headers={"HX-Request": "true"},
+        )
+    finally:
+        mock.stop()
+
+
+def test_platform_admin_with_the_reader_role_opens_the_install_drawer_and_confirms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=None)
+
+    drawer = _get_review("", role=TenantRole.READ_ONLY, platform_admin=True)
+    body = _get_review("/groups/resources", role=TenantRole.READ_ONLY, platform_admin=True)
+    confirmed = _confirm_click(
+        monkeypatch, fresh=True, role=TenantRole.READ_ONLY, platform_admin=True
+    )
+
+    assert drawer.status_code == 200, drawer.text
+    assert body.status_code == 200, body.text
+    assert 'data-action="confirm-attributes"' in body.text
+    assert confirmed.status_code == 200, confirmed.text
+    assert _read_attributes(None) == ("read", _OP_ADMIN)
+
+
+@pytest.mark.parametrize(
+    ("install", "platform_admin"),
+    [(True, None), (False, True)],
+    ids=["install-import-reader", "tenant-import-platform-admin-reader"],
+)
+def test_review_drawer_refuses_a_reader_outside_an_install_import_platform_admin(
+    install: bool, platform_admin: bool | None
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=None if install else _TENANT_A)
+
+    drawer = _get_review("", role=TenantRole.READ_ONLY, platform_admin=platform_admin)
+
+    assert drawer.status_code == 403
+
+
+def test_confirm_click_by_an_operator_on_a_tenant_import_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    response = _confirm_click(monkeypatch, fresh=True, role=TenantRole.OPERATOR)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
+    assert "Admin role" in response.text
+    assert _read_attributes() == (None, None)
 
 
 # ---------------------------------------------------------------------------

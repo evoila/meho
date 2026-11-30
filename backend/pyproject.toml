@@ -638,6 +638,7 @@ markers = [
     "slow: opt-in network/IO-heavy tests; gate via MEHO_RUN_SLOW_TESTS=1.",
     "load: opt-in resolver/cache microbenchmarks; gate via MEHO_RUN_LOAD_TESTS=1.",
     "long_form: the long form of a test (many rounds); the default options leave it out, the non-required 'Python timing tests' job runs it.",
+    "fresh_console: the test gets its own console app build instead of the shared one (tests/_console_app.py).",
     "slow_runner_tolerant: compares real elapsed time with a wide fixed limit (tests/_time_limits.py); required CI jobs turn the limit off, the non-required 'Python timing tests' job checks it.",
 ]
 # Note: ``authlib.deprecate`` calls ``warnings.simplefilter("always",

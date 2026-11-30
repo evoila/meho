@@ -354,6 +354,18 @@ def test_the_daemon_text_is_in_no_output_and_no_junit_file(tmp_path: Path, ci: b
     assert _MARKER not in junit.read_text()
 
 
+@pytest.fixture
+def package_loggers_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turns on the package loggers that a log setup of another test turned off."""
+    import testcontainers.core.container  # noqa: F401 -- makes its loggers
+
+    for name, logger in list(logging.Logger.manager.loggerDict.items()):
+        if name.split(".")[0] in {"testcontainers", "docker", "urllib3"} and isinstance(
+            logger, logging.Logger
+        ):
+            monkeypatch.setattr(logger, "disabled", False)
+
+
 def _package_log_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [
         record.getMessage()
@@ -362,17 +374,14 @@ def _package_log_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
     ]
 
 
-@pytest.mark.usefixtures("stand_in_docker_daemon")
+@pytest.mark.usefixtures("stand_in_docker_daemon", "package_loggers_on")
 def test_a_failed_pull_gives_the_fixed_message_with_the_package_logger_setting(
     under_ci: None,
     caplog: pytest.LogCaptureFixture,
     capfd: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from testcontainers.core.container import DockerContainer
 
-    # The alembic log setup of other tests turns this logger off; the check needs it on.
-    monkeypatch.setattr(logging.getLogger("urllib3.connectionpool"), "disabled", False)
     caplog.set_level(logging.DEBUG)
 
     with pytest.raises(pytest.fail.Exception) as excinfo:
@@ -381,12 +390,12 @@ def test_a_failed_pull_gives_the_fixed_message_with_the_package_logger_setting(
     assert str(excinfo.value) == (
         "container did not start: mongodb (image mongo:7): start failed (APIError)"
     )
-    assert not [line for line in _package_log_lines(caplog) if _MARKER in line]
+    assert not [record for record in caplog.records if _MARKER in record.getMessage()]
     out, err = capfd.readouterr()
     assert _MARKER not in out + err
 
 
-@pytest.mark.usefixtures("stand_in_docker_daemon")
+@pytest.mark.usefixtures("stand_in_docker_daemon", "package_loggers_on")
 def test_the_check_above_needs_the_package_logger_setting(
     under_ci: None,
     caplog: pytest.LogCaptureFixture,

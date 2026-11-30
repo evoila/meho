@@ -190,6 +190,7 @@ from meho_backplane.connectors.registry import (
 )
 from meho_backplane.connectors.resolver import resolve_connector_or_label
 from meho_backplane.connectors.schemas import AuthModel, CandidateHint, FingerprintResult
+from meho_backplane.connectors.vault.target_auth import check_target_login_mount
 from meho_backplane.connectors.vault.tenant_paths import is_derived_secret_ref, tenant_secret_ref
 from meho_backplane.connectors.vault.tenant_scope import (
     effective_tenant_scope_template,
@@ -978,6 +979,20 @@ def _require_keycloak_managed_realm(
         ) from exc
 
 
+def _require_plain_vault_login_mount(product: str, extras: Any) -> None:
+    """Reject a Vault target whose login mount is not a plain mount path, with a 422.
+
+    Runs on create and on update, on the target as it will be after the
+    write. See :func:`~meho_backplane.connectors.vault.target_auth.check_target_login_mount`.
+    """
+    try:
+        check_target_login_mount(product, extras)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+
+
 def _with_warnings(target: Target) -> TargetWriteResult:
     """Add the warnings of a risky but allowed setting to a create or update answer."""
     warnings = keycloak_realm_warnings(target.product, target.extras)
@@ -1684,8 +1699,10 @@ def _validate_create_body_fields(body: TargetCreate, operator: Operator) -> str:
     * **preferred_impl_id** — G0.15-T6 (#1215). Reject an unknown
       ``preferred_impl_id`` at write time (the validated product token
       scopes the valid set). See :func:`_validate_preferred_impl_id`.
-    * **extras** — the Vault login role keys (``vault_role`` /
-      ``vault_mount``) need a platform admin. See
+    * **extras** — a Vault target's login mount (``vault_mount``) must be
+      a plain mount path (:func:`_require_plain_vault_login_mount`), and the
+      Vault login role keys (``vault_role`` / ``vault_mount``) need a
+      platform admin. See
       :func:`~meho_backplane.targets.vault_login_extras.enforce_vault_login_extras_platform_admin`.
     """
     product = _canonicalise_and_validate_product(body.product)
@@ -1694,6 +1711,7 @@ def _validate_create_body_fields(body: TargetCreate, operator: Operator) -> str:
     enforce_vault_login_extras_platform_admin(
         operator, before=None, after=body.extras, target_name=body.name
     )
+    _require_plain_vault_login_mount(product, body.extras)
     return product
 
 
@@ -1917,6 +1935,8 @@ def _validate_update_body_fields(
       ``extras`` (``null`` removes a key) and ``updates`` is rewritten to the
       merged ``extras``, so the three checks of ``extras`` below run on the
       merged map. See :func:`~meho_backplane.targets.extras_changes.merge_extras_changes`.
+    * **vault_mount** — a Vault target's login mount must be a plain mount
+      path, the same 422 as on POST. See :func:`_require_plain_vault_login_mount`.
     * **extras** — a sent ``extras`` that adds, changes or removes the
       Vault login role or auth mount (``vault_role`` / ``vault_mount``)
       is a 403 unless the operator is a platform admin. See
@@ -1942,6 +1962,7 @@ def _validate_update_body_fields(
         enforce_vault_login_extras_platform_admin(
             operator, before=t.extras, after=updates["extras"], target_name=t.name
         )
+    _require_plain_vault_login_mount(effective_product, updates.get("extras", t.extras))
     if "secret_field_map" in updates:
         updates["secret_field_map"] = merge_secret_field_map(
             t.secret_field_map, updates["secret_field_map"]

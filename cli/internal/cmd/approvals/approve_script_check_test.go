@@ -185,6 +185,37 @@ func TestOneIDApproveOfAScriptMEHOCouldNotCheckExplainsIt(t *testing.T) {
 	}
 }
 
+func TestOneIDApproveOfAScriptWithNoPreviewAsks(t *testing.T) {
+	view := scriptRunView(t, map[string]interface{}{"preview_unavailable": true})
+	run := runOneID(t, "approve", view, "yes\n", true)
+	if run.err != nil || run.decides != 1 {
+		t.Fatalf("yes from a terminal: err = %v, decides = %d", run.err, run.decides)
+	}
+	for _, want := range []string{
+		"This request runs a script.",
+		"SHA-256:          none. MEHO could not build the preview of this script",
+		scriptQuestion,
+	} {
+		if !strings.Contains(run.stderr, want) {
+			t.Errorf("stderr misses %q:\n%s", want, run.stderr)
+		}
+	}
+	for _, tc := range []struct {
+		stdin, why string
+	}{
+		{"yes\n", "this script has no SHA-256, and yes is only taken from a terminal"},
+		{"", "you did not type yes"},
+	} {
+		run := runOneID(t, "approve", view, tc.stdin, false)
+		if run.err == nil || run.decides != 0 {
+			t.Errorf("%q without a terminal: err = %v, decides = %d; want an error and no decision", tc.stdin, run.err, run.decides)
+		}
+		if !strings.Contains(run.stderr, tc.why) {
+			t.Errorf("%q without a terminal: stderr misses %q:\n%s", tc.stdin, tc.why, run.stderr)
+		}
+	}
+}
+
 func TestOneIDApproveWithoutAScriptAsksNothing(t *testing.T) {
 	run := runOneID(t, "approve", newApprovalView(t, "pending", ""), "", false)
 	if run.err != nil || run.decides != 1 {

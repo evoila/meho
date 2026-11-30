@@ -5142,7 +5142,9 @@ pending is skipped. It stops at the first refusal. `--json` prints one
 the command with a usage error (exit 1) before any request is read.
 
 One id asks no question, except when the request runs a script (#6630,
-`approve_script_check.go`). Then `approve` reads the request first and
+`approve_script_check.go`). A `linux.script.run` request whose preview
+MEHO could not build also counts as a script; its block says that no
+SHA-256 is available, and why. Then `approve` reads the request first and
 prints a short block on stderr: the script size, the SHA-256 (or one line
 saying why there is none: `script_values_hidden` or `script_unavailable`),
 the reviewed copy and the check result, and where to read the whole
@@ -5153,7 +5155,8 @@ matches the script's SHA-256 (any case, spaces around it ignored). When
 input is not a terminal, only the matching SHA-256 approves; `yes` from a
 pipe does not. A wrong SHA-256, any other answer, or no answer approves
 nothing: no decision call is sent and the command ends with a usage error
-(exit 1). When there is no SHA-256, only `yes` from a terminal approves.
+(exit 1). When there is no SHA-256, only `yes` from a terminal approves. This also
+holds when there is no preview; with no terminal, no decision is sent.
 There is no `--yes` flag. A person's own wrapper script passes the SHA-256
 of the copy it reviewed: `printf '%s\n' "$REVIEWED_SHA256" | meho approvals
 approve <id>`. The browser sign-in still asks the person. A request

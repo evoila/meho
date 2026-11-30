@@ -20,6 +20,14 @@ import (
 // scriptQuestion is the question before a one-id approve of a script.
 const scriptQuestion = "Type yes, or the script's SHA-256, to approve. Anything else stops: "
 
+// scriptOpID is the operation that runs a script. Its request is asked
+// about also when MEHO could not build its preview.
+const scriptOpID = "linux.script.run"
+
+// noPreviewReason says why a script request without a preview shows no
+// SHA-256.
+const noPreviewReason = "MEHO could not build the preview of this script, so it shows no script and no SHA-256."
+
 // inputIsTerminal reports whether a person is at the keyboard. Tests
 // override it.
 var inputIsTerminal = func(in io.Reader) bool {
@@ -64,6 +72,9 @@ func printScriptBlock(w io.Writer, idArg string, preview map[string]interface{})
 // returns "" when the person may approve, or the plain reason why not.
 func confirmScript(cmd *cobra.Command, idArg string, detail *api.ApprovalRequestView) string {
 	preview := scriptPreview(detail.ProposedEffect)
+	if preview == nil && detail.OpId == scriptOpID {
+		preview = map[string]interface{}{"script_unavailable": noPreviewReason}
+	}
 	if preview == nil {
 		return ""
 	}

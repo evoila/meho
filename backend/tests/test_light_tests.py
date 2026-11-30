@@ -123,6 +123,7 @@ def test_scan_keeps_only_outside_files_without_heavy_imports(tmp_path: Path) -> 
             "tests/test_container.py": _READS_ROOT
             + "def f():\n    from testcontainers.core.config import testcontainers_config\n",
             "tests/test_docker.py": _READS_ROOT + "import docker.errors\n",
+            "tests/test_two_names.py": _READS_ROOT + "import json, meho_backplane\n",
         },
     )
 
@@ -166,9 +167,7 @@ def test_light_job_runs_whenever_the_unit_shards_run() -> None:
     job = jobs["python-light-tests"]
     assert job["needs"] == "changes"
     assert " ".join(job["if"].split()) == " ".join(jobs["python-unit-shard"]["if"].split())
-    assert job["runs-on"] == (
-        "${{ github.event_name == 'merge_group' && 'meho-runners-ci' || 'ubuntu-latest' }}"
-    )
+    assert job["runs-on"] == jobs["python-lint"]["runs-on"]
     assert job["permissions"] == {"contents": "read"}
     assert "python-light-tests" in jobs["python-unit-lane"]["needs"]
 
@@ -202,6 +201,10 @@ def _fake_uv(tmp_path: Path, *, list_exit: int, list_output: str) -> Path:
     return tool_dir
 
 
+# Found on the PATH of the test run, before _run_step replaces PATH.
+_BASH = shutil.which("bash")
+
+
 def _run_step(
     tmp_path: Path, script: str, tool_dir: Path, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
@@ -213,7 +216,7 @@ def _run_step(
     path = tmp_path / "step.sh"
     path.write_text(script)
     return subprocess.run(
-        ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(path)],
+        [str(_BASH), "--noprofile", "--norc", "-eo", "pipefail", str(path)],
         cwd=work,
         env={
             "PATH": f"{tool_dir}:/usr/bin:/bin",
@@ -226,7 +229,7 @@ def _run_step(
     )
 
 
-pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="bash not installed")
+pytestmark = pytest.mark.skipif(_BASH is None, reason="bash not installed")
 
 
 @pytest.mark.parametrize(

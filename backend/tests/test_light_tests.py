@@ -201,8 +201,26 @@ def _fake_uv(tmp_path: Path, *, list_exit: int, list_output: str) -> Path:
     return tool_dir
 
 
-# Found on the PATH of the test run, before _run_step replaces PATH.
-_BASH = shutil.which("bash")
+def _bash_4_or_newer() -> str | None:
+    """The bash on the PATH of the test run, when its major version is 4 or more.
+
+    The shell steps use ``mapfile``, which bash 3.2 (the macOS default) lacks.
+    Found before _run_step replaces PATH.
+    """
+    bash = shutil.which("bash")
+    if bash is None:
+        return None
+    major = subprocess.run(
+        [bash, "--noprofile", "--norc", "-c", "echo ${BASH_VERSINFO[0]}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    return bash if major.isdigit() and int(major) >= 4 else None
+
+
+_BASH = _bash_4_or_newer()
+_NEEDS_BASH_4 = pytest.mark.skipif(_BASH is None, reason="needs bash 4 or newer")
 
 
 def _run_step(
@@ -229,9 +247,7 @@ def _run_step(
     )
 
 
-pytestmark = pytest.mark.skipif(_BASH is None, reason="bash not installed")
-
-
+@_NEEDS_BASH_4
 @pytest.mark.parametrize(
     ("list_exit", "list_output", "passes"),
     [
@@ -272,6 +288,7 @@ def test_shard_step_leaves_the_light_set_out_on_a_full_run_only() -> None:
         assert step["run"].replace("${{ matrix.shard }}", "1") == script
 
 
+@_NEEDS_BASH_4
 @pytest.mark.parametrize(("filter_exit", "passes"), [(0, True), (1, False)])
 def test_shard_step_fails_when_the_light_filter_fails(
     tmp_path: Path, filter_exit: int, passes: bool

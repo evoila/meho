@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -588,6 +589,23 @@ def test_a_deleted_version_counts_as_no_credential(monkeypatch: pytest.MonkeyPat
     with mock:
         card = client.get("/ui/connectors/web-1/credential")
     assert "No credential is stored yet." in card.text
+
+
+def test_a_deletion_set_for_tomorrow_still_counts_as_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "web-1")
+    later = _versions_ok()
+    tomorrow = datetime.now(UTC) + timedelta(days=1)
+    later["result"]["versions"]["3"]["deletion_time"] = tomorrow.isoformat()
+    _patch_ops(monkeypatch, versions=later)
+    client, mock, _csrf = _client()
+    with mock:
+        card = client.get("/ui/connectors/web-1/credential")
+    assert 'data-credential-status="stored"' in card.text
+    assert "version 3" in card.text
+    assert "No credential is stored yet." not in card.text
 
 
 def test_gsm_install_shows_the_secret_name_and_no_form(monkeypatch: pytest.MonkeyPatch) -> None:

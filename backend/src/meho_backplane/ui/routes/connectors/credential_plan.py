@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Final
 
 from meho_backplane.api.v1.connectors_target_form import _classes_for
@@ -31,6 +32,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.credential_backend import split_credential_ref
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.target_form import CredentialWay
+from meho_backplane.connectors.vault.ops_kv_folder import _deleted_at
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.routes.vault.routes import _DEFAULT_MOUNT, _OP_VERSIONS, _dispatch
@@ -161,7 +163,8 @@ def _stored_from_versions(result: Mapping[str, Any]) -> StoredStatus:
     meta = versions.get(str(current))
     if not isinstance(meta, dict):
         return StoredStatus(state="none")
-    if meta.get("destroyed") or meta.get("deletion_time"):
+    # A deletion that Vault has only scheduled leaves the version in use.
+    if _deleted_at(meta, datetime.now(UTC)):
         return StoredStatus(state="none")
     created = meta.get("created_time")
     return StoredStatus(

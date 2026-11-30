@@ -53,8 +53,8 @@ async def _find_operation_row(
     """Return the operation's row for the audit row, in any on/off state.
 
     Only the tenant's own row and the built-in row count; the tenant's own row
-    comes first. The row only names the operation on the audit row: it is
-    never used to run anything.
+    comes first. The row only names the operation on the audit row: nothing
+    runs from it.
     """
     async with get_sessionmaker()() as session:
         result = await session.execute(

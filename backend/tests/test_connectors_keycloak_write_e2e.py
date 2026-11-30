@@ -40,12 +40,14 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.broadcast.events import classify_op, redact_payload
 from meho_backplane.connectors.keycloak import KeycloakConnector
 from meho_backplane.connectors.keycloak.ops_write import WRITE_OPS
+from meho_backplane.connectors.keycloak.redaction import REDACTED
 from meho_backplane.connectors.keycloak.session import (
     KeycloakAdminCredentials,
     KeycloakClientCredentials,
     KeycloakTargetLike,
 )
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations.dispatcher import set_default_reducer
@@ -564,3 +566,44 @@ async def test_write_ops_visible_to_search_operations(
         surfaced |= {hit["op_id"] for hit in result["hits"]}
     missing = set(EXPECTED_WRITE_OP_IDS) - surfaced
     assert not missing, f"search_operations did not surface: {missing}"
+
+
+# ---------------------------------------------------------------------------
+# A number under a secret name on the realm card of a waiting call
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "representation",
+    [
+        {"realm": "example", "attributes": {"token_1": 4711}},
+        {"realm": "example", "password": 4711},
+    ],
+    ids=["attributes_token_1", "password"],
+)
+async def test_realm_create_card_hides_a_number_under_a_secret_name(
+    keycloak_write_e2e: KeycloakConnector, representation: dict[str, Any]
+) -> None:
+    """The realm card shows the mark, and 4711 is in no column of the row."""
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        resolved_target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        _mount_token(mock)
+        result = await dispatch(
+            operator=_OPERATOR,
+            connector_id=_CONNECTOR_ID,
+            op_id="keycloak.realm.create",
+            target=resolved_target,
+            params={"representation": representation},
+        )
+    assert result.status == "awaiting_approval", result.error
+    async with sessionmaker() as session:
+        row = await session.get(ApprovalRequest, uuid.UUID(result.extras["approval_request_id"]))
+    assert row is not None
+    assert row.params is None
+    assert isinstance(row.proposed_effect, dict)
+    assert REDACTED in repr(row.proposed_effect["preview"])
+    columns = ApprovalRequest.__table__.columns
+    assert "4711" not in "\n".join(f"{c.name}={getattr(row, c.name)!r}" for c in columns)

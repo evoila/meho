@@ -44,7 +44,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from meho_backplane.broadcast.events import is_secret_param_name
+from meho_backplane.broadcast.events import (
+    flag_name_is_secret,
+    is_secret_param_name,
+    number_name_is_secret,
+)
 
 __all__ = [
     "PASSWORD_POLICY_FIELD",
@@ -199,7 +203,17 @@ def _is_shared_secret(key: str, item: Any) -> bool:
 
     The rule every other place uses
     (:func:`~meho_backplane.broadcast.events.is_secret_param_name`), with
-    its value rule: a string, an object or a list is hidden; a flag or a
-    number (``resetPasswordAllowed``) stays.
+    its value rule: a string, an object or a list is hidden. A number is
+    hidden when the last word of the name names the secret
+    (:func:`~meho_backplane.broadcast.events.number_name_is_secret`), and
+    ``true`` or ``false`` when the single last word does
+    (:func:`~meho_backplane.broadcast.events.flag_name_is_secret`). A flag
+    or a number of a setting (``resetPasswordAllowed``) stays.
     """
-    return is_secret_param_name(key) and isinstance(item, (str, dict, list))
+    if not is_secret_param_name(key):
+        return False
+    if isinstance(item, bool):
+        return flag_name_is_secret(key)
+    if isinstance(item, (int, float)):
+        return number_name_is_secret(key)
+    return isinstance(item, (str, dict, list))

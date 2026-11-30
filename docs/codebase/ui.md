@@ -741,8 +741,25 @@ the `Meho-Tenant` header of every htmx request and as the hidden
 session's tenant, for read and write methods. A mismatch gives `409`
 with `{"detail": "The tenant changed. Reload the page."}` and the header
 `x-meho-tenant-changed`; nothing runs, and the script shows a reload
-banner. A request without the marker passes. The switch route is not
-checked.
+banner. A request without the marker passes, except a plain form: a
+POST form whose token is in the form body, with no `Meho-Tenant` header,
+must carry the `meho_tenant` field, or it gets the same `409`. The
+switch route is not checked.
+
+**Where a write comes from.** For POST, PUT, PATCH and DELETE under
+`/ui/`, `CSRFMiddleware` also checks the browser's own origin headers,
+before the token. `Sec-Fetch-Site` of `cross-site` or `same-site` gives
+`403 csrf_token_invalid`. Without `Sec-Fetch-Site`, an `Origin` header
+that is not MEHO's own origin gives the same `403`. With `BACKPLANE_URL`
+set, MEHO's own origin has the scheme, host and port of `BACKPLANE_URL`
+(a port that is not written is the default port of the scheme). With it
+empty, the `Origin` must name the host and port of the request's `Host`
+header, with no scheme check. There, a port that is not written, in the
+`Origin` or in `Host`, is the default port of the `Origin`'s scheme. The log line `ui_csrf_rejected` of such a
+refusal has an `origin_check` field that names the setting it was
+compared with. A request with neither header
+goes on to the token check. GET, HEAD and OPTIONS are not checked, so a
+link from another site and the sign-in callback keep working.
 
 The broadcast live feed connects with the browser's `EventSource`, which
 sends no header. So the feed page puts the marker on the stream URL as

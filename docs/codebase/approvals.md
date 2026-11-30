@@ -431,10 +431,15 @@ Two kinds of rows carry a keyed hash of a call's params:
       `operations/approval_queue.py`). The name rule is the one of the
       broadcast scrub (`password`, `licenseKey`, `client_secret`, ...). A
       string (also an empty one), an object or a list under such a name
-      counts. A number counts only when the last word of the name names
-      the secret (`password` yes, `password_max_age_days` no;
-      `name_ends_in_secret_word` in `broadcast/events.py`). `true`,
-      `false` and `null` never count.
+      counts. A number counts only when the name names the secret
+      itself (`number_name_is_secret` in `broadcast/events.py`): its
+      last word names the secret (`password` yes,
+      `password_max_age_days` no), also after a last word that only
+      marks another copy (`password_confirm`, `password_new`,
+      `password_1`), or it is a bare `community` in an SNMP place or the
+      name of a name/value pair. `true`, `false` and `null` never count.
+      The card of the waiting call uses the same rule, so a number that
+      keeps the params in the store is hidden on the card too.
 
     The row keeps no params (`params` is NULL), and the parent of a step
     keeps only `op_id` and `request_sent`, also when the request is
@@ -1918,13 +1923,34 @@ there.
   the parked hint. The web console shows it in the waiting answer of the
   Keycloak pages, the operation run window, and the classify page.
 - `/api/v1/health` and `meho_status` report the number of tenant admins and
-  platform admins together in `approvals.rights_change_admins`. `meho doctor`
-  shows the line "second admin". For one admin it warns "This tenant has only
-  one admin. Some changes of rights in MEHO's own login realm need a platform
-  admin other than the person who asked." Its fix says "add a second platform
-  admin in Keycloak (in MEHO-Platform-Admins)" with the guide link. Two or
-  more admins give an ok line. When the count is not known or the backplane
-  is older, there is no line.
+  platform admins together in `approvals.rights_change_admins`. The number
+  of platform admins on their own is not in them.
+- `GET /api/v1/tenants/platform-admins` gives the number of platform admins
+  of the caller's tenant (`platform_admin_count`), or `null` when MEHO
+  cannot count them. Only an Admin of the tenant or a platform admin (also
+  one with a lower role group in the tenant) may call it; anyone else gets
+  403 `insufficient_role`.
+- `meho doctor` reads that route for its line "second admin"
+  (`cli/internal/cmd/doctor_approval.go`). With zero or one platform admin it
+  warns "Some changes of rights in MEHO's own login realm need a platform
+  admin other than the person who asked." Its fix says "add a platform admin
+  other than the person who asks". Two or more platform admins give an ok
+  line. A caller who may not call the route (403) gets a skipped line "not
+  checked: needs an admin login", and the doctor does not fail. A count that
+  is not known, and a backplane without the route (404), give no line.
+- For a change that can change the approval sign-in, the approve refuses the
+  people behind the agent, service or runner login that asked, like the
+  person who asked. So the note counts them like the asker too
+  (`also_refused` of `only_admin_note`): when they are the only platform
+  admins, the note shows.
+- The count skips a group member with no id, an empty id or an id of only
+  spaces. The platform admins are then not known.
+- A member of a group that gives `platform_admin` counts as a platform
+  admin, unless their own `platform_admin` value is not `true`. Such a
+  member still counts in `approvals.rights_change_admins`, but not as a
+  platform admin. A person who has the rights only from their own value is
+  not counted, in line with the guard for the last platform admin, which
+  also counts only the people who have the rights from a group.
 - The fix of the `meho doctor` line "approval sign-in" says who runs
   `keycloak.authflow.ensure_approval_flow`: a platform admin in the web
   console runs it at once; asked with a token, it waits and a second
@@ -3866,12 +3892,17 @@ Three invariants make the hook safe to wire on the park path:
    name check as the broadcast params scrub, so any param the broadcast
    path flags as secret is also masked in the echo (#3808). It walks the
    same containers too: every mapping and every sequence other than a
-   string (a list or a tuple). It also uses the same value rule: only a
-   string, mapping or sequence value is masked.
-   A bare boolean, number or `null` under a secret-shaped name (for
-   example `bind_secret_id: false` or `secret_id_ttl: 600`) stays
-   visible, because it is a setting, not a secret, and the approver
-   needs to see it. Then
+   string (a list or a tuple). A string, mapping or sequence value is
+   masked. A number is masked when the name names the secret itself
+   (`broadcast.events.number_name_is_secret`: `password: 4711`, an SNMP
+   `community: 4711`). This is the rule that decides whether a waiting
+   call keeps its params only in the one-time store, so the card and the
+   stored params agree. `true` and `false` stay readable under every
+   name. `null`, or a number under the name of a setting (for example
+   `secret_id_ttl: 600`), stays visible too, because it is a setting,
+   not a secret, and the approver needs to see it. The Keycloak cards
+   (`connectors/keycloak/redaction.py`, `redact_preview_fields`) use the
+   same name, SNMP and number rules. Then
    `apply_connector_boundary_redaction` (the same per-`(connector_id,
    tenant, op)` pipeline the response path and the dispatch-request
    preview run) catches secret *value* shapes (JWTs, bearer tokens,
@@ -5156,8 +5187,42 @@ does, operation, connector with its version, target, risk level,
 requester, and the parameters and preview from `proposed_effect`) and
 asks for `yes`; anything else skips that request. A request that is not
 pending is skipped. It stops at the first refusal. `--json` prints one
-`{id, outcome, detail, request}` entry per id. One id alone asks no
-question, as before.
+`{id, outcome, detail, request}` entry per id. An id given twice stops
+the command with a usage error (exit 1) before any request is read.
+
+One id asks no question, except when the request runs a script (#6630,
+`approve_script_check.go`). A `linux.script.run` request whose preview
+MEHO could not build also counts as a script; its block says that no
+SHA-256 is available, and why. Then `approve` reads the request first and
+prints a short block on stderr: the script size, the SHA-256 (or one line
+saying why there is none: `script_values_hidden` or `script_unavailable`),
+the reviewed copy and the check result, and where to read the whole
+script (`meho approvals show <id>` and the approvals page of the console).
+It asks: "Type yes, or the script's SHA-256, to approve. Anything else
+stops." From a terminal, `yes` approves. The full SHA-256 approves when it
+matches the script's SHA-256 (any case, spaces around it ignored). When
+input is not a terminal, only the matching SHA-256 approves; `yes` from a
+pipe does not. A wrong SHA-256, any other answer, or no answer approves
+nothing: no decision call is sent and the command ends with a usage error
+(exit 1). When there is no SHA-256, only `yes` from a terminal approves. This also
+holds when there is no preview; with no terminal, no decision is sent.
+There is no `--yes` flag. A person's own wrapper script passes the SHA-256
+of the copy it reviewed: `printf '%s\n' "$REVIEWED_SHA256" | meho approvals
+approve <id>`. The browser sign-in still asks the person. A request
+without a script, and `reject`, ask nothing. If the read of the request
+fails, or MEHO answers with something that is not a request (for example
+an HTML page), the command stops with an error and sends no decision. The
+same holds when the answer does not carry the asked id or a known status
+(for example `{}`).
+
+The same rule holds on the two other approve paths (`askScript` in
+`approve_script_check.go`). With several ids, and at each step of
+`--in-order`, a request that runs a script is shown with its SHA-256 and
+the question "Type yes, or the script's SHA-256, to approve request N of
+M" (or "step N"). `yes` counts only from a terminal; the matching SHA-256
+counts from a terminal or a pipe. A refused answer skips that request
+(several ids) or stops the run (`--in-order`), with the reason. A request
+without a script still takes a plain `yes`, also from a pipe.
 
 The Keycloak side — the public client `meho-cli-approve` with standard
 flow, PKCE and `http://127.0.0.1:*` only, no device flow, no

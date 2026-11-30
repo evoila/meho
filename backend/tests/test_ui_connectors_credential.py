@@ -654,10 +654,26 @@ def test_gsm_install_shows_the_secret_name_and_no_form(monkeypatch: pytest.Monke
             data=_PASSWORD_FORM,
         )
     assert "MEHO cannot store credentials yet" in card.text
-    assert "proj-x/web-1-cred" in card.text
+    assert "data-credential-gsm-project>proj-x</code>" in card.text
+    assert "data-credential-gsm-secret>web-1-cred</code>" in card.text
     assert "<form" not in card.text
     assert post.status_code == 409
     assert calls == []
+
+
+def test_gsm_secret_name_leaves_out_the_version_and_the_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "web-1", secret_ref="gsm:my-project/db-creds/versions/3#password")
+    _patch_ops(monkeypatch)
+    client, mock, _csrf = _client()
+    with mock:
+        card = client.get("/ui/connectors/web-1/credential")
+    assert "data-credential-gsm-project>my-project</code>" in card.text
+    assert "data-credential-gsm-secret>db-creds</code>" in card.text
+    assert "versions/3" not in card.text
+    assert "#password" not in card.text
 
 
 def test_gsm_default_backend_with_a_plain_ref(monkeypatch: pytest.MonkeyPatch) -> None:

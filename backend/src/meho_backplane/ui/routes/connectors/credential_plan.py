@@ -30,6 +30,7 @@ from typing import Any, Final
 from meho_backplane.api.v1.connectors_target_form import _classes_for
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.credential_backend import split_credential_ref
+from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerReadError, _parse_gsm_ref
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.target_form import CredentialWay
 from meho_backplane.connectors.vault.ops_kv_folder import _deleted_at
@@ -75,6 +76,9 @@ class CredentialPlan:
     path: str = ""
     #: The name of the secret to create by hand (store ``gsm``) or the store kind.
     store_name: str = ""
+    #: The Google Cloud project of that secret (store ``gsm``), when the
+    #: reference names one the loader can read.
+    project: str = ""
 
 
 @dataclass(frozen=True)
@@ -140,7 +144,13 @@ def _store_of(target: TargetORM) -> CredentialPlan:
         secret_ref, default_backend=get_settings().credential_backend
     )
     if kind == "gsm":
-        return CredentialPlan(state="", store="gsm", store_name=store_ref)
+        # The loader's own parser, so a version or a field part never shows
+        # as part of the secret name.
+        try:
+            project, secret, _version, _field = _parse_gsm_ref(store_ref, target_name=target.name)
+        except GcpSecretManagerReadError:
+            return CredentialPlan(state="", store="gsm", store_name=store_ref)
+        return CredentialPlan(state="", store="gsm", store_name=secret, project=project)
     if kind != "vault":
         return CredentialPlan(state="", store=kind, store_name=kind)
     return CredentialPlan(

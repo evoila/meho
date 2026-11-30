@@ -46,8 +46,8 @@ guard is therefore overridable via a single env var,
 :data:`TARGET_SSRF_ALLOWLIST_ENV` (``MEHO_TARGET_SSRF_ALLOWLIST``): a
 comma-separated list of CIDR ranges, bare IPs, and/or hostname literals.
 An address inside an allowlisted range (or an address of a hostname named
-verbatim, see "Protected ranges" below) is accepted even though it is
-non-public; everything else stays blocked, so
+verbatim, unless it is in a protected range, see "Protected ranges" below)
+is accepted even though it is non-public; everything else stays blocked, so
 a deployment can opt its LAN back in without disabling the guard
 globally. There is deliberately no weighting/DSL beyond this — the
 simplest override that preserves the security property.
@@ -68,10 +68,12 @@ forms), plus the ranges in :data:`TARGET_SSRF_PROTECTED_RANGES_ENV` (the
 pod range and the service range of MEHO's own cluster). Inside a
 Kubernetes pod a short name is looked up in the cluster's DNS first, so
 a listed name could otherwise point to MEHO's own database, password
-safe or Kubernetes API. The connection then uses the checked addresses,
-as it does for a name that is not listed. A listed range or address
-works as before: it admits every address inside it, also through a
-name.
+safe or Kubernetes API. The protected check of a listed name comes
+first: a listed range that holds the address, or a public address, does
+not admit it. The connection then uses the checked addresses, as it does
+for a name that is not listed. For an address entered directly and for
+a name that is not listed, ranges and addresses in the list work as
+before.
 
 **Fail-open on unresolvable hostnames — by design.** A hostname that
 does not resolve is allowed through at both layers: at create time the
@@ -479,19 +481,13 @@ def _reject_blocked(
     addrs: list[ipaddress.IPv4Address | ipaddress.IPv6Address],
     allow: _Allowlist,
     port: int | None,
-    listed_name_protected: _ProtectedRanges | None = None,
 ) -> None:
     """Raise when any address in *addrs* is blocked and not allowlisted.
 
     A range listed with a port admits an address only when *port* is that
-    port; with no known port it admits nothing.
-
-    *listed_name_protected* is given when *addrs* are the answers for a
-    host name that is itself on the allowlist: the protected ranges (see
-    :func:`_parse_protected_ranges`). The name admits each blocked address
-    that no listed range admits, unless the address is in a protected
-    range. Then the whole set is refused, and the message names the range
-    (never the address).
+    port; with no known port it admits nothing. The answers of a host name
+    that is itself on the allowlist go through :func:`_reject_protected`
+    instead.
 
     The single screening loop shared by :func:`assert_public_destination`
     and :func:`screen_and_resolve`, so the assert-only and
@@ -509,14 +505,29 @@ def _reject_blocked(
             for network, pinned_port in allow.pinned_networks
         ):
             continue
-        if listed_name_protected is None:
-            raise TargetDestinationBlockedError(
-                "target destination is not a public address; refusing it as a "
-                f"server-side request forgery risk ({_REMEDIATION})"
-            )
-        protected = _protected_range_of(addr, listed_name_protected)
-        if protected is not None:
-            network, label = protected
+        raise TargetDestinationBlockedError(
+            "target destination is not a public address; refusing it as a "
+            f"server-side request forgery risk ({_REMEDIATION})"
+        )
+
+
+def _reject_protected(
+    addrs: list[ipaddress.IPv4Address | ipaddress.IPv6Address],
+    protected: _ProtectedRanges,
+) -> None:
+    """Raise when an answer of a listed host name is in a protected range.
+
+    A host name on the allowlist admits every address it resolves to,
+    public or private, except one in a protected range (see
+    :func:`_parse_protected_ranges`). This check comes first and alone: a
+    listed range that holds the address, or a public address, does not
+    admit it through a listed name. Any protected answer refuses the whole
+    set, and the message names the range, never the address.
+    """
+    for addr in addrs:
+        hit = _protected_range_of(addr, protected)
+        if hit is not None:
+            network, label = hit
             raise TargetDestinationBlockedError(
                 f"target host name is on {TARGET_SSRF_ALLOWLIST_ENV}, but it points "
                 f"into the protected range {network} ({label}); a listed name never "
@@ -541,8 +552,8 @@ def _screen(
     embedded-port form like ``<ip>:<port>`` normalizes back to a
     screenable literal), and otherwise resolved via :func:`_resolve_addrs`,
     with **every** resolved address screened. A name on the allowlist is
-    resolved too: it admits its non-public addresses, except one in a
-    protected range (see :func:`_reject_blocked`).
+    resolved too: it admits every address it resolves to, except one in a
+    protected range (see :func:`_reject_protected`).
 
     Returns the concrete IP-literal address set a connection may dial, or
     ``None`` when the destination is dialed by name unchanged: an empty
@@ -570,7 +581,6 @@ def _screen(
     literal = (
         candidate[1:-1] if candidate.startswith("[") and candidate.endswith("]") else candidate
     )
-    listed_name_protected = None
     try:
         addrs = [ipaddress.ip_address(literal)]
     except ValueError:
@@ -578,13 +588,14 @@ def _screen(
         try:
             addrs = [ipaddress.ip_address(dialed)]
         except ValueError:
+            addrs = _resolve_addrs(dialed)
             name = dialed.rstrip(".").lower()
             if name in allow.hostnames or (
                 port is not None and (name, port) in allow.pinned_hostnames
             ):
-                listed_name_protected = protected
-            addrs = _resolve_addrs(dialed)
-    _reject_blocked(addrs, allow, port, listed_name_protected)
+                _reject_protected(addrs, protected)
+                return [str(addr) for addr in addrs] if addrs else None
+    _reject_blocked(addrs, allow, port)
     return [str(addr) for addr in addrs] if addrs else None
 
 

@@ -213,6 +213,30 @@ async def test_connect_checked_refuses_a_listed_name_before_connecting(host: str
     connect.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "answer"),
+    [("service.example.test", "10.43.0.10"), ("public.example.test", _PUBLIC_IP)],
+)
+async def test_connect_checked_checks_a_listed_name_against_protected_ranges_first(
+    _live: pytest.MonkeyPatch, host: str, answer: str
+) -> None:
+    # A listed range admits 10.43.0.10, and the other answer is public. Through
+    # the listed name both are refused before any connection; through a name
+    # that is not listed the old rules admit them.
+    _live.setenv(TARGET_SSRF_ALLOWLIST_ENV, f"10.43.0.0/16,{host}")
+    _live.setenv(TARGET_SSRF_PROTECTED_RANGES_ENV, f"{_CLUSTER_RANGES},93.184.216.0/24")
+    connect = AsyncMock(return_value="conn")
+
+    with pytest.raises(TargetDestinationBlockedError, match="protected range"):
+        await connect_checked(host, connect, port=22)
+    connect.assert_not_awaited()
+
+    _live.setenv(TARGET_SSRF_ALLOWLIST_ENV, "10.43.0.0/16")
+    assert await connect_checked(host, connect, port=22) == "conn"
+    connect.assert_awaited_once_with(answer)
+
+
 def _answers_then(monkeypatch: pytest.MonkeyPatch, *answers: list[str]) -> list[str]:
     """Make the DNS answer change after each lookup; record the lookups.
 

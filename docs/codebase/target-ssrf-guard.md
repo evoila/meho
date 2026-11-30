@@ -187,15 +187,15 @@ Design choices:
   name such as `meho-postgres` or `kubernetes.default` points to MEHO's
   own services. A listed name is therefore not trusted as written: it is
   resolved like any other name, and the connection uses the checked
-  addresses (the same pinning as above). Per address, in
-  `_reject_blocked`: a public address passes; an address inside a listed
-  range or address passes, as before; any other address passes because
-  the name is listed, unless it is in a protected range. Then the whole
-  answer is refused with "target host name is on
-  MEHO_TARGET_SSRF_ALLOWLIST, but it points into the protected range
-  <range> (<label>)". So listing a name never makes it stricter than not
-  listing it, and ranges and addresses in the list work exactly as
-  before. A listed name that does not resolve stays a passthrough: the
+  addresses (the same pinning as above). `_reject_protected` checks every
+  answer of a listed name against the protected ranges first, and alone:
+  a listed range that holds the address, or a public address, does not
+  admit it. One protected answer refuses the whole answer with "target
+  host name is on MEHO_TARGET_SSRF_ALLOWLIST, but it points into the
+  protected range <range> (<label>)". Every other answer is admitted,
+  because the name is listed. An address entered directly and a name that
+  is not listed still go through `_reject_blocked` with the old rules, so
+  ranges and addresses in the list work for them as before. A listed name that does not resolve stays a passthrough: the
   driver, or a proxy in front of it, looks it up (the Kubernetes client
   behind a proxy needs this).
 

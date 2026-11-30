@@ -645,7 +645,10 @@ config:
   # comma-separated, for example `"10.42.0.0/16,10.43.0.0/16"` on k3s or
   # RKE2. A listed name of a service in this cluster, such as an
   # in-cluster docs corpus, is then refused too: list its address instead.
-  # Ranges and addresses in `targetSsrfAllowlist` work as before. Default
+  # The check of a listed name comes first: a listed range does not admit a
+  # protected address through it. For an address entered directly and a
+  # name that is not listed, ranges and addresses in `targetSsrfAllowlist`
+  # work as before. Default
   # `""` protects only the fixed ranges. A malformed entry fails loudly at
   # runtime naming the offending token. On a Linux server (install form
   # 2), install.sh sets it to the two ranges of the install.

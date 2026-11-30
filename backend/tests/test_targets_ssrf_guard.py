@@ -514,16 +514,42 @@ def test_a_name_that_is_not_listed_keeps_its_refusal(_listed_name: pytest.Monkey
         screen_and_resolve("other.example.test")
 
 
-def test_a_listed_range_still_admits_its_addresses_through_a_listed_name(
-    _guard_live: pytest.MonkeyPatch,
-) -> None:
-    # Ranges and addresses in the list work as before: a listed range admits
-    # every address inside it, whatever name points there.
-    _guard_live.setenv(TARGET_SSRF_ALLOWLIST_ENV, f"10.43.0.0/16,{_LISTED_NAME}")
-    _guard_live.setenv(TARGET_SSRF_PROTECTED_RANGES_ENV, _CLUSTER_RANGES)
-    _patch_resolver(_guard_live, "10.43.0.10")
+# A protected address that the list admits as a range (10.43.0.10) or that is
+# public (93.184.216.34 in a protected public range).
+_ADMITTED_ELSEWHERE = ["10.43.0.10", _PUBLIC_IP]
 
-    assert screen_and_resolve(_LISTED_NAME) == ["10.43.0.10"]
+
+@pytest.fixture
+def _protected_but_admitted(_guard_live: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """A listed range and a protected public range overlap the protected ranges."""
+    _guard_live.setenv(TARGET_SSRF_ALLOWLIST_ENV, f"10.43.0.0/16,{_LISTED_NAME}")
+    _guard_live.setenv(TARGET_SSRF_PROTECTED_RANGES_ENV, f"{_CLUSTER_RANGES},93.184.216.0/24")
+    return _guard_live
+
+
+@pytest.mark.parametrize("answer", _ADMITTED_ELSEWHERE)
+def test_protected_check_of_a_listed_name_comes_before_the_list_and_the_internet(
+    _protected_but_admitted: pytest.MonkeyPatch, answer: str
+) -> None:
+    _patch_resolver(_protected_but_admitted, answer)
+
+    with pytest.raises(ValidationError, match="protected range"):
+        TargetCreate(**_create_kwargs(host=_LISTED_NAME))
+    with pytest.raises(TargetDestinationBlockedError, match="protected range"):
+        screen_and_resolve(_LISTED_NAME)
+
+
+@pytest.mark.parametrize("answer", _ADMITTED_ELSEWHERE)
+def test_address_entries_and_unlisted_names_keep_the_old_rules(
+    _protected_but_admitted: pytest.MonkeyPatch, answer: str
+) -> None:
+    # The listed range admits 10.43.0.10, and a public address passes, for an
+    # address entered directly and for a name that is not listed.
+    _patch_resolver(_protected_but_admitted, answer)
+
+    assert TargetCreate(**_create_kwargs(host=answer)).host == answer
+    assert TargetCreate(**_create_kwargs(host="other.example.test")).host == "other.example.test"
+    assert screen_and_resolve("other.example.test") == [answer]
 
 
 def test_a_listed_name_that_does_not_resolve_passes_at_registration(
@@ -657,6 +683,23 @@ async def test_connect_refuses_a_listed_name_pointing_into_a_protected_range(
     with pytest.raises(SsrfBlockedError, match=r"169\.254\.0\.0/16 \(link-local\)"):
         await connector._http_client(_make_target(_LISTED_NAME))
     assert connector._clients == {}
+
+
+@pytest.mark.parametrize("answer", _ADMITTED_ELSEWHERE)
+async def test_connect_checks_a_listed_name_against_protected_ranges_first(
+    _protected_but_admitted: pytest.MonkeyPatch, answer: str
+) -> None:
+    _patch_resolver(_protected_but_admitted, answer)
+    connector = _GuardProbeConnector()
+    try:
+        with pytest.raises(SsrfBlockedError, match="protected range"):
+            await connector._http_client(_make_target(_LISTED_NAME))
+        assert connector._clients == {}
+        # The same answer through a name that is not listed keeps the old rules.
+        client = await connector._http_client(_make_target("other.example.test"))
+        assert isinstance(client, httpx.AsyncClient)
+    finally:
+        await connector.aclose()
 
 
 async def test_connect_admits_a_listed_name_with_another_private_address(

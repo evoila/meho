@@ -60,11 +60,10 @@ FREEIPA_TYPED_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
     GROUP_HOSTS: (
         "Use to read and change the hosts and host groups of a FreeIPA domain. Reads: find "
         "hosts, list the hosts of one host group (freeipa.host.list with hostgroup), and read "
-        "one host or host group with its members. Changes: add a new host with a one-time join "
-        "password that MEHO keeps in Vault (the answer holds only where it is stored), create a "
-        "host group, add existing hosts or host groups to it, create an automember rule that "
-        "puts new hosts into a host group by their name, and delete a host or a host group. "
-        "Every change waits until a second person approves."
+        "one host or host group with its members. Changes: create a host group, add existing "
+        "hosts or host groups to it, create an automember rule that puts new hosts into a host "
+        "group by their name, and delete a host or a host group. Every change waits until a "
+        "second person approves."
     ),
     GROUP_IDENTITY: (
         "Use to read the users, user groups and roles of a FreeIPA domain, and its password "

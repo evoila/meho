@@ -85,13 +85,16 @@ func scriptRequest(d *api.ApprovalRequestView) (map[string]interface{}, bool) {
 // --in-order path, after showRequest printed the request and its script.
 // isScript is false for a request that does not run a script; the caller
 // then asks its own question. A script request whose script text MEHO did
-// not send is never approved here.
+// not send is never approved here; it reads its one answer line and is
+// skipped.
 func askListedScript(in *bufio.Reader, terminal bool, w io.Writer, d *api.ApprovalRequestView, question string) (why string, isScript bool) {
 	preview, isScript := scriptRequest(d)
 	if !isScript {
 		return "", false
 	}
 	if _, ok := preview["script"].(string); !ok {
+		// Read this request's answer line, so the next request gets its own.
+		_, _ = in.ReadString('\n')
 		return scriptNotShown, true
 	}
 	return askScript(in, terminal, w, preview, question), true

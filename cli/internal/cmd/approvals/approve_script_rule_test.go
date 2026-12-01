@@ -84,6 +84,21 @@ func TestSeveralIDsApproveSkipsAScriptMEHODidNotSend(t *testing.T) {
 	}
 }
 
+// A skipped script request reads its own answer line, so the answer
+// meant for it never reaches the next request.
+func TestSeveralIDsApproveSkippedScriptUsesUpItsOwnAnswer(t *testing.T) {
+	first := noScriptViews(t)["no preview"]
+	second := shaScriptView(t)
+	second.Id = uuid.MustParse(secondID)
+	run := runMany(t, []api.ApprovalRequestView{first, second}, []string{stubID, secondID}, testScriptSHA+"\n\n", false)
+	if len(run.decided) != 0 {
+		t.Fatalf("decided = %v; want nothing approved\nstdout:\n%s", run.decided, run.stdout)
+	}
+	if !strings.Contains(run.stdout, "you did not type yes or the script's SHA-256") {
+		t.Errorf("stdout:\n%s", run.stdout)
+	}
+}
+
 func TestSeveralIDsApproveOfAScriptRefusesAnEmptyAnswer(t *testing.T) {
 	run := runMany(t, []api.ApprovalRequestView{shaScriptView(t), plainSecond(t)}, []string{stubID, secondID}, "", true)
 	if len(run.decided) != 0 {

@@ -97,6 +97,7 @@ from tests._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
 from tests._oidc_jwt_helpers import mint_token as _mint_token
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
 from tests._oidc_jwt_helpers import public_jwks as _public_jwks
+from tests._time_limits import coverage_time_limit
 from tests.fixtures.catalog import (
     FIXTURE_PROFILE_RESOURCE,
     FIXTURE_SPEC_RESOURCE,
@@ -5558,7 +5559,7 @@ async def test_ingest_async_default_returns_202_with_job_handle(
     # "Async ingest mode"). The budget gives us a clean
     # "the route did NOT serially-wait on the 30-second pipeline"
     # signal without false-positives on shared-CI machine load.
-    assert request_duration_seconds < 3.0, (
+    assert request_duration_seconds < coverage_time_limit(3.0), (
         f"async ingest request blocked the event loop for "
         f"{request_duration_seconds:.2f} s; the route is supposed to "
         "fire the pipeline off the request thread and return 202 + "

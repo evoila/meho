@@ -732,6 +732,31 @@ def test_the_command_preview_hides_a_cookie_secret() -> None:
     assert _command(script) == script.replace(f'"{value}"', HIDDEN)
 
 
+#: A made-up value of 24 bytes in base64: no key size of BIND, so only the
+#: place of the value (its key block or ``cookie-secret``) decides.
+_VALUE_OF_ANOTHER_SIZE = "xQzmRxtLzQkavNbusYzbaHcgeFgjJoau"
+#: A made-up hex cookie secret: no base64 of a key size of BIND either.
+_HEX_COOKIE = "0123456789abcdef0123456789abcdef"
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        pytest.param(f'options {{ cookie-secret /* c */ "{_HEX_COOKIE}"; }};', id="cookie-block"),
+        pytest.param(f'options {{ cookie-secret // c\n"{_HEX_COOKIE}"; }};', id="cookie-line"),
+        pytest.param(f'options {{ cookie-secret # c\n"{_HEX_COOKIE}"; }};', id="cookie-hash"),
+        pytest.param(f'key "k" /* c */ {{ secret "{_VALUE_OF_ANOTHER_SIZE}"; }};', id="key-block"),
+        pytest.param(f'key "k" // c\n{{ secret "{_VALUE_OF_ANOTHER_SIZE}"; }};', id="key-line"),
+        pytest.param(f'key "k" # c\n{{ secret "{_VALUE_OF_ANOTHER_SIZE}"; }};', id="key-hash"),
+        pytest.param(f'key a/b {{ secret "{_VALUE_OF_ANOTHER_SIZE}"; }};', id="name-with-slash"),
+        pytest.param(f'key a#b {{ secret "{_VALUE_OF_ANOTHER_SIZE}"; }};', id="name-with-hash"),
+    ],
+)
+def test_the_command_preview_finds_the_place_of_a_value_of_another_size(script: str) -> None:
+    value = _HEX_COOKIE if "cookie-secret" in script else _VALUE_OF_ANOTHER_SIZE
+    assert _command(script) == script.replace(f'"{value}"', HIDDEN)
+
+
 def test_the_command_preview_hides_a_bind_key_in_a_kubernetes_command() -> None:
     value = _SCRIPT_KEYS["Pwd"]
     script = (

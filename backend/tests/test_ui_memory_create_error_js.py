@@ -63,7 +63,10 @@ class _ScriptBlockExtractor(HTMLParser):
         self._current: list[str] = []
         self.blocks: list[str] = []
 
-    def handle_starttag(self, tag: str, attrs) -> None:  # noqa: ARG002
+    def handle_starttag(self, tag: str, attrs: object) -> None:
+        # ``attrs`` is unused: the handler block is found by name below,
+        # not by an attribute on the tag.
+        del attrs
         if tag.lower() == "script":
             self._in_script = True
             self._current = []

@@ -67,7 +67,7 @@ The plan approval is a second kind of the run approval of #4126. It is not a new
 | Part | Comes from | What changes |
 |---|---|---|
 | Who asks, how the run is named, the call-time check | the run approval (#4126): the add-on's login (`sub`) plus the run reference (`work_ref`, header `Meho-Work-Ref`), `consult_and_record_run_approval` | A plan line holds exact values, not only an operation. It has no end time. |
-| What a step may never skip | the policy model of 29 November, decisions 3 and 4 | A plan line waits for its own approval only when it is `destructive` or a change in MEHO's own login realm. Every other line up to `dangerous` runs under the plan, also a line that reads or uses a credential (policy model of 29 November, decisions 3 and 4). |
+| What a step may never skip | the policy model of 29 November, decisions 3 and 4 | A plan line waits for its own approval only when it is `destructive` or a Keycloak write in MEHO's own login realm, in `master` or in the target's admin realm. Every other line up to `dangerous` runs under the plan, also a line that reads or uses a credential (policy model of 29 November, decisions 3 and 4). |
 | "Covers exactly what was shown" | the multi-step rule of the policy model (decision 5) | The check value per line makes it exact. |
 | The page, the summary, one touch for a hash | #6205 (lines, grouped summary, list hash, match code, touch bound to the hash) | The page shows plan lines instead of waiting requests. The touch signs the plan hash. |
 | Who may approve | the one approve rule (policy model, decision 4), approver routing, the people behind a service login (`_check_people_behind`) | Checked for every line, at approve time. |
@@ -184,7 +184,7 @@ Each case becomes a test in the build Tasks.
 | 3 | The target's connection settings changed since the plan was made | waits |
 | 4 | The level in force is higher than the level shown | waits |
 | 5 | A `destructive` line | shown as "waits for its own approval"; every call waits |
-| 6 | A change in MEHO's own login realm (a Keycloak write in that realm) | shown as "waits for its own approval"; every call waits |
+| 6 | A Keycloak write in MEHO's own login realm, in `master` or in the target's admin realm | shown as "waits for its own approval"; every call waits |
 | 7 | A line used once, the same call again | the second call waits |
 | 8 | A call after a failed step | waits; the plan has ended |
 | 9 | A change step after a stop of more than 24 hours | waits for its own approval; the plan goes on after it |

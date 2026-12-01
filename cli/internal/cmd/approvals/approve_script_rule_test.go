@@ -395,3 +395,23 @@ func TestSkippedScriptRequestReadsNothingFromATerminal(t *testing.T) {
 		t.Errorf("why = %q, isScript = %v; want the request skipped", why, isScript)
 	}
 }
+
+// With several ids on a pipe, a request that is not pending takes its own
+// answer line, so the next request never gets it. At a terminal the skip
+// reads nothing.
+func TestSeveralIDsApproveSkippedRequestTakesItsOwnAnswerLine(t *testing.T) {
+	first := shaScriptView(t)
+	first.Status = api.ApprovalRequestStatusApproved
+	second := shaScriptView(t)
+	second.Id = uuid.MustParse(secondID)
+	run := runMany(t, []api.ApprovalRequestView{first, second}, []string{stubID, secondID}, testScriptSHA+"\n\n", false)
+	if len(run.decided) != 0 {
+		t.Fatalf("decided = %v; want no decision sent\nstdout:\n%s", run.decided, run.stdout)
+	}
+
+	firstOnly := []api.ApprovalRequestView{first}
+	run = runManyFrom(t, firstOnly, nil, []string{stubID}, failingReader{t}, true, false)
+	if run.err != nil || len(run.decided) != 0 || !strings.Contains(run.stdout, "not pending") {
+		t.Errorf("err = %v, decided = %v; want the request skipped\nstdout:\n%s", run.err, run.decided, run.stdout)
+	}
+}

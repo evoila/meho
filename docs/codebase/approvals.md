@@ -5208,7 +5208,8 @@ the step that gave no request) is never approved: the tool says "Nothing
 was approved: MEHO did not send the script of this request, so it could
 not be shown." and asks nothing (`askListedScript`). On a pipe it reads
 that request's answer line, so the next request gets its own; at a
-terminal it reads nothing. A refused or not-shown script skips that
+terminal it reads nothing. With several ids, a request that is not pending
+also takes its answer line on a pipe. A refused or not-shown script skips that
 request (several ids) or stops the run (`--in-order`), with the reason.
 A failed read of a request stops the command on both paths, before
 anything is sent for it. A read counts only when it gives the asked id

@@ -89,6 +89,9 @@ func runApproveMany(cmd *cobra.Command, idArgs []string, reason string, jsonOut 
 		}
 		switch {
 		case detail.Status != api.ApprovalRequestStatusPending:
+			if !terminal {
+				_, _ = in.ReadString('\n')
+			}
 			res.Outcome, res.Detail = manySkipped, fmt.Sprintf("it is %s, not pending", detail.Status)
 		default:
 			showRequest(cmd.ErrOrStderr(), fmt.Sprintf("Request %d of %d:", i+1, len(ids)), detail)

@@ -77,6 +77,13 @@ once, however many rules the policy has. The engine returns:
   one text per position, and the line column is scanned as one text.
   Each stream of a Loki answer has its own `values` list, so a key in
   one stream hides no line of another stream.
+  The two key rules also read each inner list as one text, in position
+  order, as for a list of texts (`redaction/key_rows.py`), and a span
+  found either way is hidden. A whole key inside one inner list is
+  hidden there and is left out of the column scan, so a row with no
+  key below it stays as it is. Part of a key inside one inner list is
+  hidden there too, unless the column holds that key whole. The entry
+  time is left out of the row scan.
   A log read can return the newest entry first (Loki's default
   `direction=backward`). So an operation can say where the time of
   each entry is, with `declare_entry_time(key, op_ids)` in

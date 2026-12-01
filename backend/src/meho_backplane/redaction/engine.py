@@ -80,6 +80,7 @@ from typing import Final
 from pydantic import BaseModel, ConfigDict, Field
 
 from meho_backplane.redaction.entry_time import entry_time_key, time_order
+from meho_backplane.redaction.key_rows import cell_spans, merge_spans, row_key_spans
 from meho_backplane.redaction.patterns import get_pattern, secret_spans
 from meho_backplane.redaction.policy import RedactionPolicy, RedactionRule
 
@@ -274,7 +275,9 @@ def _walk_and_apply(
             return _apply_to_objects(node, rules, manifests, path=path, time_key=time_key)
         if rules and len(node) > 1 and _same_length_lists(node):
             columns: list[dict[object, object]] = [dict(enumerate(item)) for item in node]
-            objects = _apply_to_objects(columns, rules, manifests, path=path, time_key=time_key)
+            objects = _apply_to_objects(
+                columns, rules, manifests, path=path, time_key=time_key, rows=True
+            )
             return [list(item.values()) for item in objects]
         return [
             _walk_and_apply(
@@ -373,6 +376,7 @@ def _apply_to_objects(
     *,
     path: str,
     time_key: object = None,
+    rows: bool = False,
 ) -> list[dict[object, object]]:
     """Walk a list of objects; run each key block rule over each field of all entries.
 
@@ -395,13 +399,18 @@ def _apply_to_objects(
     later rule sees the output of the earlier ones, as at a string leaf.
 
     The manifest of each rule keeps the walk order of the objects and
-    their fields.
+    their fields. With *rows* (a list of lists, positions as keys) the
+    two key rules also run over each inner list (:mod:`.key_rows`).
     """
     out = [dict(item) for item in items]
     order = None if time_key is None else time_order(out, time_key)
     for start, stop in _rule_runs(rules):
         key_block = rules[start].pattern in _KEY_BLOCK_PATTERNS
-        joined = _scan_key_block(out, rules[start], path=path, order=order) if key_block else {}
+        joined = (
+            _scan_key_block(out, rules[start], path=path, order=order, rows=rows, time_key=time_key)
+            if key_block
+            else {}
+        )
         for index, item in enumerate(out):
             item_path = _join_path(path, str(index))
             for key, value in list(item.items()):
@@ -445,68 +454,53 @@ def _scan_key_block(
     *,
     path: str,
     order: list[int] | None,
+    rows: bool = False,
+    time_key: object = None,
 ) -> dict[tuple[int, object], tuple[str, RedactionManifestEntry]]:
     """Run one key block rule over the joined text values of each field.
 
     The values are joined in *order* (object indexes, oldest entry first),
-    or in list order when *order* is ``None``. Returns, for each
+    or in list order when *order* is ``None``. With *rows* the rule also
+    runs over the texts of each object, and a span found either way is
+    hidden (:func:`.key_rows.row_key_spans`). Returns, for each
     ``(object index, key)`` that a key block touches, the new text and the
     manifest entry.
     """
+    found: dict[tuple[int, object], list[tuple[int, int]]] = {}
+    whole: set[tuple[int, object]] = set()
+    if rows:
+        scan_order = range(len(items)) if order is None else order
+        found, whole = row_key_spans(items, rule.pattern, time_key=time_key, order=scan_order)
     fields: dict[object, list[tuple[int, str]]] = {}
     for index in range(len(items)) if order is None else order:
         for key, value in items[index].items():
             if isinstance(value, str):
-                fields.setdefault(key, []).append((index, value))
-    touched: dict[tuple[int, object], tuple[str, RedactionManifestEntry]] = {}
+                text = "" if (index, key) in whole else value
+                fields.setdefault(key, []).append((index, text))
     for key, cells in fields.items():
-        texts = [text for _, text in cells]
-        for row, row_spans in _row_hits(texts, rule):
-            index = cells[row][0]
-            entry_path = _join_path(_join_path(path, str(index)), str(key))
-            touched[(index, key)] = (
-                _replace_spans(rule, texts[row], row_spans),
-                _row_entry(rule, row_spans, entry_path),
-            )
+        for row, row_spans in _row_hits([text for _, text in cells], rule):
+            cell = (cells[row][0], key)
+            found[cell] = merge_spans(found[cell], row_spans) if cell in found else row_spans
+    touched: dict[tuple[int, object], tuple[str, RedactionManifestEntry]] = {}
+    for (index, key), spans in found.items():
+        entry_path = _join_path(_join_path(path, str(index)), str(key))
+        touched[(index, key)] = (
+            _replace_spans(rule, str(items[index][key]), spans),
+            _row_entry(rule, spans, entry_path),
+        )
     return touched
 
 
 def _row_hits(rows: list[str], rule: RedactionRule) -> list[tuple[int, list[tuple[int, int]]]]:
     """Return ``(row index, spans in that row)`` for each row a match of *rule* touches.
 
-    The rows are joined with newlines and matched once. The spans come
-    sorted and never overlap, so rows and spans are walked together,
-    each once, by index: a span that ends before the current row is left
-    behind, and a span that starts after the row's end waits for a later
-    row. The span list is never sliced or copied per row. The cost grows
-    with the number of rows plus the number of matches, not their
-    product, so a long log tail with many secrets in every row is
-    handled in about the time its rows take one by one.
+    The rows are joined with newlines and matched once, and the spans are
+    mapped back to the rows in one walk (:func:`.key_rows.cell_spans`), so
+    a long log tail with many secrets in every row is handled in about the
+    time its rows take one by one.
     """
     pattern = get_pattern(rule.pattern)
-    spans = secret_spans(pattern, "\n".join(rows))
-    if not spans:
-        return []
-
-    hits: list[tuple[int, list[tuple[int, int]]]] = []
-    offset = 0
-    first = 0
-    total = len(spans)
-    for index, row in enumerate(rows):
-        end = offset + len(row)
-        while first < total and spans[first][1] <= offset:
-            first += 1
-        row_spans: list[tuple[int, int]] = []
-        probe = first
-        while probe < total and spans[probe][0] < end:
-            start, stop = spans[probe]
-            if start < stop:
-                row_spans.append((max(start, offset) - offset, min(stop, end) - offset))
-            probe += 1
-        if row_spans:
-            hits.append((index, row_spans))
-        offset = end + 1
-    return hits
+    return cell_spans(rows, secret_spans(pattern, "\n".join(rows)))
 
 
 def _row_entry(

@@ -61,6 +61,7 @@ __all__ = [
     "PATTERN_NAMES",
     "VENDOR_TOKEN_SHAPES",
     "SecretFinder",
+    "ends_with_key_end",
     "get_pattern",
     "secret_spans",
 ]
@@ -293,6 +294,12 @@ _VENDOR_TOKEN = re.compile(
 
 #: The ``BEGIN`` or ``END`` line of a private key.
 _PEM_PRIVATE_KEY_MARK = re.compile(r"-----(BEGIN|END) ((?:[A-Z0-9]+ +)*)PRIVATE KEY-----")
+
+
+def ends_with_key_end(text: str, stop: int) -> bool:
+    """Return whether ``text[:stop]`` ends with the ``END`` line of a private key."""
+    start = text.rfind("-----END ", 0, stop)
+    return start >= 0 and _PEM_PRIVATE_KEY_MARK.fullmatch(text, start, stop) is not None
 
 
 def _pem_key_marks(text: str) -> tuple[int, list[tuple[int, int]]]:

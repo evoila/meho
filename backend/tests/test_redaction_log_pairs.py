@@ -133,6 +133,34 @@ def test_list_of_pairs_without_a_declared_time_is_joined_in_list_order() -> None
     assert [pair[1] for pair in redacted["values"]] == _EXPECTED_OLDEST_FIRST  # type: ignore[index]
 
 
+def test_key_inside_one_inner_list_is_hidden_and_a_plain_row_stays() -> None:
+    rows = [[_key_line("BEGIN"), "madeupbody", _key_line("END")], ["plainA", "plainB", "plainC"]]
+    redacted = apply_connector_boundary_redaction(
+        {"rows": rows}, connector_id="loki", tenant=None, op=None
+    ).redacted
+    assert redacted["rows"] == [[_BLOCK, _BLOCK, _BLOCK], ["plainA", "plainB", "plainC"]]
+
+
+def test_key_inside_one_inner_list_and_down_a_column_are_both_hidden() -> None:
+    rows = [
+        [_key_line("BEGIN"), "madeupbodyone", _key_line("END")],
+        [_key_line("BEGIN"), "x0", "y0"],
+        ["madeupbodytwo", "x1", "y1"],
+        [_key_line("END"), "x2", "y2"],
+    ]
+    redacted = redact({"rows": rows}, get_default_policy()).redacted
+    text = json.dumps(redacted)
+    assert "madeupbodyone" not in text
+    assert "madeupbodytwo" not in text
+    assert [row[0] for row in redacted["rows"]] == [_BLOCK] * 4  # type: ignore[index]
+
+
+def test_key_that_ends_inside_one_inner_list_hides_the_lines_before_its_end() -> None:
+    rows = [["madeupbody", "madeupbodytwo", _key_line("END")], ["plainA", "plainB", "plainC"]]
+    redacted = redact({"rows": rows}, get_default_policy()).redacted
+    assert redacted["rows"] == [[_TAIL, _TAIL, _TAIL], ["plainA", "plainB", "plainC"]]  # type: ignore[index]
+
+
 def test_report_only_mode_names_the_same_rows_as_enforce_mode() -> None:
     answer = _answer(_pairs(_key_lines(), newest_first=True))
     policy = get_default_policy()

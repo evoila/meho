@@ -502,32 +502,25 @@ async def _assign_single_batch(
 def _apply_assignments_to_rows(
     *,
     operations: Sequence[EndpointDescriptor],
-    assignment_map: dict[str, str],
-    group_key_to_id: dict[str, UUID],
+    notes: dict[str, tuple[str, UUID]],
     totals: _PhaseTotals,
 ) -> None:
-    """Set each :class:`EndpointDescriptor`'s ``group_id`` per *assignment_map*.
+    """Set each :class:`EndpointDescriptor`'s ``group_id`` per *notes*.
 
-    Counts every assigned op in *totals.added_by_key*. Ops the LLM
-    omitted, mapped to :data:`NONE_GROUP_KEY`, or mapped to a key not in
-    *group_key_to_id* keep ``group_id=NULL``. The orchestrator derives
-    ``operations_assigned`` / ``operations_unassigned`` from the final
-    row state, so an op is counted exactly once even when it goes
-    through two assignment rounds.
+    *notes* maps an op id to the group key and group id the model gave
+    it. Counts every assigned op in *totals.added_by_key*. Ops with no
+    note keep ``group_id=NULL``.
     """
     for op_row in operations:
-        assigned_key = assignment_map.get(op_row.op_id)
-        if assigned_key is None or assigned_key == NONE_GROUP_KEY:
+        note = notes.get(op_row.op_id)
+        if note is None:
             continue
-        group_uuid = group_key_to_id.get(assigned_key)
-        if group_uuid is None:  # pragma: no cover -- guarded by parser
-            continue
+        group_key, group_uuid = note
         op_row.group_id = group_uuid
-        totals.added_by_key[assigned_key] += 1
+        totals.added_by_key[group_key] += 1
 
 
 async def _assign_and_apply(
-    session: AsyncSession,
     llm_client: LlmClient,
     *,
     triple: _ConnectorTriple,
@@ -536,13 +529,15 @@ async def _assign_and_apply(
     group_key_to_id: dict[str, UUID],
     config: GroupingConfig,
     totals: _PhaseTotals,
+    notes: dict[str, tuple[str, UUID]],
 ) -> None:
-    """Run Pass 2 for *operations* against *groups* and apply the result.
+    """Run Pass 2 for *operations* against *groups* and note the answer.
 
-    Before it gives an operation a group, it locks the groups of the
-    connector in the order an import locks them. So the grouping step
-    waits for an import that runs at the same moment, and the import
-    never waits for the grouping step.
+    For each op the model puts into a known group, it adds
+    ``op_id -> (group_key, group_id)`` to *notes*. It writes no row and
+    takes no lock: the grouping step locks the groups of the connector
+    once, after its last model call, and only then writes the groups of
+    the operations (:func:`_drive_two_pass_grouping`).
     """
     assignment_map = await _assign_ops_in_batches(
         llm_client,
@@ -552,19 +547,14 @@ async def _assign_and_apply(
         config=config,
         totals=totals,
     )
-    await lock_connector_groups(
-        session,
-        product=triple.product,
-        version=triple.version,
-        impl_id=triple.impl_id,
-        tenant_id=triple.tenant_id,
-    )
-    _apply_assignments_to_rows(
-        operations=operations,
-        assignment_map=assignment_map,
-        group_key_to_id=group_key_to_id,
-        totals=totals,
-    )
+    for op_row in operations:
+        assigned_key = assignment_map.get(op_row.op_id)
+        if assigned_key is None or assigned_key == NONE_GROUP_KEY:
+            continue
+        group_uuid = group_key_to_id.get(assigned_key)
+        if group_uuid is None:  # pragma: no cover -- guarded by parser
+            continue
+        notes[op_row.op_id] = (assigned_key, group_uuid)
 
 
 # ---------------------------------------------------------------------------
@@ -645,7 +635,8 @@ async def _create_groups_and_assign(
     reserved_keys: set[str],
     config: GroupingConfig,
     totals: _PhaseTotals,
-) -> list[GroupProposal]:
+    notes: dict[str, tuple[str, UUID]],
+) -> tuple[list[GroupProposal], list[OperationGroup]]:
     """Propose new groups for *operations* (Pass 1), persist them, then assign (Pass 2).
 
     *existing_groups* empty -- a full grouping run. Otherwise an
@@ -658,7 +649,9 @@ async def _create_groups_and_assign(
     leftovers stay ungrouped and the assignments already made into the
     existing groups still commit. On a full run the error propagates.
 
-    Returns the new groups it persisted (empty when it created none).
+    The Pass-2 answers go into *notes*; no operation row is written here.
+    Returns the new groups it persisted, as proposals and as rows (both
+    empty when it created none).
     """
     _log.info(
         "llm_grouping_pass1_start",
@@ -686,7 +679,7 @@ async def _create_groups_and_assign(
             leftover_op_count=len(operations),
             error=str(exc),
         )
-        return []
+        return [], []
     clashing = [p.group_key for p in proposals if p.group_key in reserved_keys]
     if clashing:
         _log.warning(
@@ -701,13 +694,12 @@ async def _create_groups_and_assign(
         proposed_group_count=len(proposals),
     )
     if not proposals:
-        return []
+        return [], []
     persisted_rows = _persist_proposed_groups(session, triple=triple, proposals=proposals)
     await session.flush()
     totals.groups_created += len(persisted_rows)
     totals.created_keys.update(row.group_key for row in persisted_rows)
     await _assign_and_apply(
-        session,
         llm_client,
         triple=triple,
         operations=operations,
@@ -715,9 +707,9 @@ async def _create_groups_and_assign(
         group_key_to_id={row.group_key: row.id for row in persisted_rows},
         config=config,
         totals=totals,
+        notes=notes,
     )
-    _check_new_group_texts(triple=triple, rows=persisted_rows, operations=operations)
-    return proposals
+    return proposals, persisted_rows
 
 
 async def _extend_until_grouped(
@@ -730,7 +722,8 @@ async def _extend_until_grouped(
     reserved_keys: set[str],
     config: GroupingConfig,
     totals: _PhaseTotals,
-) -> None:
+    notes: dict[str, tuple[str, UUID]],
+) -> list[OperationGroup]:
     """Run "extend" rounds until every op in *operations* has a group (#4972).
 
     *groups* are the groups the ops were already offered. Each round
@@ -739,13 +732,17 @@ async def _extend_until_grouped(
     that already has a group is never moved, and no group is renamed.
     The rounds stop early when the model proposes no new group or when
     a round files no op; the round limit is logged as a warning.
+
+    An op "has a group" when *notes* holds one for it. Returns the new
+    group rows of all rounds.
     """
     offered = list(groups)
+    new_rows: list[OperationGroup] = []
     for round_index in range(DEFAULT_MAX_EXTEND_ROUNDS):
-        leftovers = [op for op in operations if op.group_id is None]
+        leftovers = [op for op in operations if op.op_id not in notes]
         if not leftovers:
-            return
-        new_groups = await _create_groups_and_assign(
+            return new_rows
+        new_groups, rows = await _create_groups_and_assign(
             session,
             llm_client,
             triple=triple,
@@ -754,8 +751,10 @@ async def _extend_until_grouped(
             reserved_keys=reserved_keys,
             config=config,
             totals=totals,
+            notes=notes,
         )
-        still_left = sum(1 for op in leftovers if op.group_id is None)
+        new_rows.extend(rows)
+        still_left = sum(1 for op in leftovers if op.op_id not in notes)
         if not new_groups or still_left == len(leftovers):
             _log.info(
                 "llm_grouping_extend_stopped",
@@ -764,10 +763,10 @@ async def _extend_until_grouped(
                 leftover_op_count=still_left,
                 reason="no_new_groups" if not new_groups else "no_op_filed",
             )
-            return
+            return new_rows
         offered.extend(new_groups)
         reserved_keys.update(g.group_key for g in new_groups)
-    still_left = sum(1 for op in operations if op.group_id is None)
+    still_left = sum(1 for op in operations if op.op_id not in notes)
     if still_left:
         _log.warning(
             "llm_grouping_extend_round_limit_reached",
@@ -775,6 +774,7 @@ async def _extend_until_grouped(
             max_extend_rounds=DEFAULT_MAX_EXTEND_ROUNDS,
             leftover_op_count=still_left,
         )
+    return new_rows
 
 
 async def _summarise_groups(
@@ -872,6 +872,12 @@ async def _drive_two_pass_grouping(
     updates *totals* in place. The orchestrator commits after this
     returns so the entire pass is atomic. See the module docstring for
     the branch rules.
+
+    The model rounds only note their answers. After the last model call
+    it locks the groups of the connector once, in the order an import
+    locks them, and only then writes the groups of the operations. So no
+    group lock is held while the model runs, and the grouping step waits
+    for an import that runs at the same moment, never the other way.
     """
     existing_groups = await load_existing_groups(
         session,
@@ -883,9 +889,11 @@ async def _drive_two_pass_grouping(
     membership = await load_group_membership(session, group_ids=[g.id for g in existing_groups])
     candidates = [g for g in existing_groups if membership.get(g.id, GroupMembership()).typed == 0]
     reserved_keys = {g.group_key for g in existing_groups}
+    notes: dict[str, tuple[str, UUID]] = {}
+    new_rows: list[OperationGroup] = []
 
     if not candidates:
-        offered = await _create_groups_and_assign(
+        offered, rows = await _create_groups_and_assign(
             session,
             llm_client,
             triple=triple,
@@ -894,7 +902,9 @@ async def _drive_two_pass_grouping(
             reserved_keys=reserved_keys,
             config=config,
             totals=totals,
+            notes=notes,
         )
+        new_rows.extend(rows)
     else:
         _log.info(
             "llm_grouping_partial_regrouping",
@@ -905,7 +915,6 @@ async def _drive_two_pass_grouping(
         )
         offered = _project_persisted_groups(candidates)
         await _assign_and_apply(
-            session,
             llm_client,
             triple=triple,
             operations=unassigned_ops,
@@ -913,18 +922,32 @@ async def _drive_two_pass_grouping(
             group_key_to_id={g.group_key: g.id for g in candidates},
             config=config,
             totals=totals,
+            notes=notes,
         )
     if offered:
-        await _extend_until_grouped(
-            session,
-            llm_client,
-            triple=triple,
-            operations=unassigned_ops,
-            groups=offered,
-            reserved_keys=reserved_keys | totals.created_keys,
-            config=config,
-            totals=totals,
+        new_rows.extend(
+            await _extend_until_grouped(
+                session,
+                llm_client,
+                triple=triple,
+                operations=unassigned_ops,
+                groups=offered,
+                reserved_keys=reserved_keys | totals.created_keys,
+                config=config,
+                totals=totals,
+                notes=notes,
+            )
         )
+
+    await lock_connector_groups(
+        session,
+        product=triple.product,
+        version=triple.version,
+        impl_id=triple.impl_id,
+        tenant_id=triple.tenant_id,
+    )
+    _apply_assignments_to_rows(operations=unassigned_ops, notes=notes, totals=totals)
+    _check_new_group_texts(triple=triple, rows=new_rows, operations=unassigned_ops)
 
     totals.operations_assigned = sum(totals.added_by_key.values())
     totals.operations_unassigned = len(unassigned_ops) - totals.operations_assigned

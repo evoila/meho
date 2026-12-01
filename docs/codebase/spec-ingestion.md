@@ -1643,9 +1643,10 @@ one order, never in a circle. In detail:
   imports of one connector, for example one per spec file, also finish.
 - A confirmation locks the group, then writes the answers of its rows.
 - The grouping step (`run_llm_grouping` in `ingest/llm_groups.py`) locks
-  every group of the connector in the same order before it puts an
-  operation into a group. So it waits for an import that runs at the
-  same moment, and the import never waits for it.
+  every group of the connector in the same order once, after its last
+  model call, before it puts an operation into a group. So it waits for
+  an import that runs at the same moment, the import never waits for it,
+  and a confirmation never waits for the model.
 - The import locks the group of an existing row before it writes the row
   (`upsert_one_operation` in `ingest/_upsert.py`), then reads the row
   again. So it sees the answers a confirmation stored while the import

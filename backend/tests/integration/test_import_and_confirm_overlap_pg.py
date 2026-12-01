@@ -39,6 +39,10 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGroup
 from meho_backplane.operations.ingest import register_ingested as register_ingested_module
+from meho_backplane.operations.ingest._llm_grouping_internals import (
+    ASSIGN_OPS_SYSTEM_PROMPT,
+    PROPOSE_GROUPS_SYSTEM_PROMPT,
+)
 from meho_backplane.operations.ingest._upsert import build_upsert_context, upsert_one_operation
 from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
 from meho_backplane.operations.ingest.group_attributes import (
@@ -603,3 +607,73 @@ async def test_import_and_grouping_step_both_finish(
     assert added is not None
     assert added.group_id == group_id
     assert added.parameter_schema == changed_add.parameter_schema
+
+
+class _BlockingStubLlm:
+    """Puts the operation into no group, then blocks in the extra round's model call."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def generate_json(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        max_output_tokens: int,
+    ) -> str:
+        if system_prompt == ASSIGN_OPS_SYSTEM_PROMPT:
+            return json.dumps({_ADD: "none"})
+        assert system_prompt == PROPOSE_GROUPS_SYSTEM_PROMPT
+        self.started.set()
+        await self.release.wait()
+        return "[]"
+
+
+async def test_confirmation_does_not_wait_for_the_grouping_model(
+    pg_engine: None,  # noqa: F811 — fixture
+) -> None:
+    """While the grouping step waits for the model, a person can confirm a group.
+
+    The grouping step holds no group lock during its model calls, so the
+    confirmation finishes before the model answers.
+    """
+    product = f"example-{uuid.uuid4().hex[:8]}"
+    group_id = await _seed(product, confirmed_by="person-a")
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(EndpointDescriptor)
+            .where(EndpointDescriptor.product == product, EndpointDescriptor.op_id == _ADD)
+            .values(group_id=None)
+        )
+        await session.commit()
+
+    llm = _BlockingStubLlm()
+    grouping = asyncio.create_task(
+        run_llm_grouping(
+            llm_client=llm,
+            operator_sub="importer",
+            operator_tenant_id=_TENANT,
+            product=product,
+            version=_VERSION,
+            impl_id=_IMPL_ID,
+        )
+    )
+    try:
+        await asyncio.wait_for(llm.started.wait(), timeout=10)
+
+        async def confirm() -> None:
+            async with get_sessionmaker()() as session:
+                await _confirm_as(session, group_id, "person-b")
+                await session.commit()
+
+        await asyncio.wait_for(confirm(), timeout=5)
+        assert not llm.release.is_set()
+    finally:
+        llm.release.set()
+        result = await grouping
+
+    assert result.operations_assigned == 0
+    group = await _group(product)
+    assert group.attributes_confirmed_by == "person-b"

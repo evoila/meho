@@ -5,16 +5,16 @@
 
 The TLS settings of a target (``verify_tls``, ``tls_ca_pin``,
 ``tls_server_name``) hold only for the target's own host and port. MEHO
-checks every ``https`` request to another host, for example a sign-in host,
-with its own trust store. When that check fails, the answer names the other
-host and the reason the TLS library gave. It does not read the certificate
-of the target's own host.
+checks every ``https`` request to another host or port, for example a
+sign-in host, with its own trust store. When that check fails, the answer
+names that host and port and the reason the TLS library gave. It does not
+read the certificate of the target's own host.
 """
 
 from __future__ import annotations
 
 import ssl
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 
@@ -22,11 +22,27 @@ from meho_backplane.connectors import OperationResult
 from meho_backplane.connectors._shared.cache_key import DEFAULT_PORTS
 from meho_backplane.operations._errors import _sanitize_free_text
 
-__all__ = ["other_host_of_failure", "result_other_host_tls_verify_failed"]
+__all__ = ["OtherOrigin", "other_host_of_failure", "result_other_host_tls_verify_failed"]
 
 
-def other_host_of_failure(exc: httpx.ConnectError, connector: Any, target: Any) -> str | None:
-    """The host of the failed request, when it is not the target's own host and port.
+class OtherOrigin(NamedTuple):
+    """The host and port of a failed request that is not the target's own."""
+
+    host: str
+    port: int | None
+    same_host: bool
+
+    @property
+    def address(self) -> str:
+        """``host:port``, with an IPv6 host in brackets."""
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return host if self.port is None else f"{host}:{self.port}"
+
+
+def other_host_of_failure(
+    exc: httpx.ConnectError, connector: Any, target: Any
+) -> OtherOrigin | None:
+    """The host and port of the failed request, when they are not the target's own.
 
     The own host and port come from the connector's ``_own_origin``, the same
     rule the transport uses to pick the TLS setting. ``None`` means the
@@ -48,7 +64,7 @@ def other_host_of_failure(exc: httpx.ConnectError, connector: Any, target: Any) 
     port = url.port if url.port is not None else DEFAULT_PORTS.get(url.scheme)
     if (host, port) == own:
         return None
-    return host
+    return OtherOrigin(host=host, port=port, same_host=host == own[0])
 
 
 def _verify_reason(exc: BaseException) -> str:
@@ -73,16 +89,20 @@ def _verify_reason(exc: BaseException) -> str:
 def result_other_host_tls_verify_failed(
     op_id: str,
     exc: BaseException,
-    host: str,
+    other: OtherOrigin,
     duration_ms: float,
 ) -> OperationResult:
-    """Build the answer for a failed certificate check on another host."""
-    remediation = f"Fix the certificate of {host}, or MEHO's trust store, so that the check passes."
+    """Build the answer for a failed certificate check on another host or port."""
+    where = other.address
+    which = "another port of the target's host" if other.same_host else "not the target's own host"
+    remediation = (
+        f"Fix the certificate of {where}, or MEHO's trust store, so that the check passes."
+    )
     summary = (
-        f"connector_tls_verify_failed: the certificate of {host} did not pass "
-        f"MEHO's check: {_verify_reason(exc)}. {host} is not the target's own "
-        f"host, so the TLS settings of the target do not apply there; MEHO "
-        f"checks it with its own trust store. {remediation} See "
+        f"connector_tls_verify_failed: the certificate of {where} did not pass "
+        f"MEHO's check: {_verify_reason(exc)}. {where} is {which}, so the TLS "
+        f"settings of the target do not apply there; MEHO checks it with its "
+        f"own trust store. {remediation} See "
         f"docs/codebase/error-message-shape.md for the dispatch error convention."
     )
     return OperationResult(
@@ -92,7 +112,8 @@ def result_other_host_tls_verify_failed(
         duration_ms=duration_ms,
         extras={
             "error_code": "connector_tls_verify_failed",
-            "host": host,
+            "host": other.host,
+            "port": other.port,
             "exception_class": type(exc).__name__,
             "exception_message": _sanitize_free_text(str(exc)),
             "remediation_secure": remediation,

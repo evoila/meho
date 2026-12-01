@@ -829,12 +829,16 @@ async def test_dispatch_unpinned_target_does_not_probe(
     assert "pin_stale" not in result.extras
 
 
-def _other_host_text(reason: str) -> str:
+def _other_host_text(
+    reason: str,
+    where: str = "login.example.test:443",
+    which: str = "not the target's own host",
+) -> str:
     return (
-        "connector_tls_verify_failed: the certificate of login.example.test did not pass "
-        f"MEHO's check: {reason}. login.example.test is not the target's own host, so the "
+        f"connector_tls_verify_failed: the certificate of {where} did not pass "
+        f"MEHO's check: {reason}. {where} is {which}, so the "
         "TLS settings of the target do not apply there; MEHO checks it with its own trust "
-        "store. Fix the certificate of login.example.test, or MEHO's trust store, so that "
+        f"store. Fix the certificate of {where}, or MEHO's trust store, so that "
         "the check passes. See docs/codebase/error-message-shape.md for the dispatch error "
         "convention."
     )
@@ -889,6 +893,7 @@ class _UnverifiedTarget(_FakeTarget):
             "Hostname mismatch, certificate is not valid for 'login.example.test'.",
             "Hostname mismatch, certificate is not valid for 'login.example.test'",
         ),
+        (10, "certificate has expired", "certificate has expired"),
     ],
 )
 async def test_dispatch_failure_on_another_host_names_that_host_and_its_one_remedy(
@@ -936,7 +941,7 @@ async def test_dispatch_failure_on_another_host_names_that_host_and_its_one_reme
     assert other.error == _other_host_text(reason)
     assert "Add the CA" not in other.error
     assert other.extras["remediation_secure"] == (
-        "Fix the certificate of login.example.test, or MEHO's trust store, so that the "
+        "Fix the certificate of login.example.test:443, or MEHO's trust store, so that the "
         "check passes."
     )
     for word in ("tls_ca_pin", "verify_tls", "stale"):
@@ -944,12 +949,14 @@ async def test_dispatch_failure_on_another_host_names_that_host_and_its_one_reme
     assert set(other.extras) == {
         "error_code",
         "host",
+        "port",
         "exception_class",
         "exception_message",
         "remediation_secure",
     }
     assert other.extras["error_code"] == "connector_tls_verify_failed"
     assert other.extras["host"] == "login.example.test"
+    assert other.extras["port"] == 443
     assert probed == []
 
     monkeypatch.setattr(_FailsOnUrlConnector, "failing_url", "https://esx01.example.test/version")
@@ -964,6 +971,67 @@ async def test_dispatch_failure_on_another_host_names_that_host_and_its_one_reme
         assert "verify_tls=false" in own.error
         assert "tls_ca_pin" in own.error
         assert probed == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("verify_code", "verify_message", "reason"),
+    [
+        (20, "unable to get local issuer certificate", "unable to get local issuer certificate"),
+        (10, "certificate has expired", "certificate has expired"),
+    ],
+)
+async def test_dispatch_failure_on_another_port_of_the_target_host_names_that_port(
+    verify_code: int,
+    verify_message: str,
+    reason: str,
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The target is on port 443; the failed request goes to port 8443 of the same host."""
+    probed: list[str] = []
+
+    async def _fake_probe(host: str, port: int | None, server_name: str | None) -> dict[str, str]:
+        probed.append(host)
+        return _PRESENTED
+
+    monkeypatch.setattr("meho_backplane.operations.dispatcher.probe_presented_leaf", _fake_probe)
+    register_connector_v2(
+        product="vcfops", version="9", impl_id="vcfops-rest-url", cls=_FailsOnUrlConnector
+    )
+    await _insert_ingested_descriptor(
+        session=session,
+        product="vcfops",
+        version="9",
+        impl_id="vcfops-rest-url",
+        op_id="GET:/version",
+        embedding=stub_embedding_service.encode_one.return_value,
+    )
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_code", verify_code)
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_message", verify_message)
+    monkeypatch.setattr(
+        _FailsOnUrlConnector, "failing_url", "https://esx01.example.test:8443/token"
+    )
+
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id="vcfops-rest-url-9",
+        op_id="GET:/version",
+        target=_PinnedTarget(host="esx01.example.test"),
+        params={},
+    )
+
+    assert result.error == _other_host_text(
+        reason,
+        where="esx01.example.test:8443",
+        which="another port of the target's host",
+    )
+    assert "not the target's own host" not in result.error
+    assert result.extras["host"] == "esx01.example.test"
+    assert result.extras["port"] == 8443
+    assert "pin_stale" not in result.extras
+    assert probed == []
 
 
 class _SignInFailsAfterSessionEndConnector(_TlsVerifyFailConnector):

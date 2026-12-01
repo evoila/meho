@@ -2831,9 +2831,9 @@ async def _connect_error_result(
     )
     if not is_tls_verify_failure:
         return result_connector_error(op_id, conn_exc, duration_ms)
-    other_host = other_host_of_failure(conn_exc, connector_instance, target)
-    if other_host is not None:
-        return result_other_host_tls_verify_failed(op_id, conn_exc, other_host, duration_ms)
+    other_origin = other_host_of_failure(conn_exc, connector_instance, target)
+    if other_origin is not None:
+        return result_other_host_tls_verify_failed(op_id, conn_exc, other_origin, duration_ms)
     presented = (
         await probe_presented_leaf(
             getattr(target, "host", None) or "",

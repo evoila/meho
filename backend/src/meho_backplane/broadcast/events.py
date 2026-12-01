@@ -1016,10 +1016,13 @@ _SECRET_NAME_TOKENS_FINAL: Final[frozenset[str]] = frozenset(
 #: A ``pin`` after one of these words is the fingerprint of a certificate
 #: or a public key that a connection checks (``tls_ca_pin``, ``cert_pin``),
 #: not a secret code. It stays readable, so the approver sees which
-#: certificate a target trusts.
+#: certificate a target trusts. A ``key`` before the ``pin`` counts only
+#: after ``public`` or ``pub`` (``public_key_pin``): ``ssh_key_pin`` or
+#: ``secret_key_pin`` is the PIN that guards a key, a secret.
 _CERTIFICATE_PIN_WORDS: Final[frozenset[str]] = frozenset(
-    {"ca", "cert", "certificate", "tls", "spki", "key", "pubkey"}
+    {"ca", "cert", "certificate", "tls", "spki", "pubkey"}
 )
+_PUBLIC_KEY_WORDS: Final[frozenset[str]] = frozenset({"public", "pub"})
 
 #: Endings of a last word that make it a password name: the environment
 #: variables of database clients write the program and the word as one
@@ -1212,7 +1215,11 @@ def _tokens_are_secret(normalised: str) -> bool:
 
 def _is_certificate_pin(tokens: list[str]) -> bool:
     """True for a name that ends in ``pin`` after a certificate word (``tls_ca_pin``)."""
-    return len(tokens) > 1 and tokens[-1] == "pin" and tokens[-2] in _CERTIFICATE_PIN_WORDS
+    if len(tokens) < 2 or tokens[-1] != "pin":
+        return False
+    if tokens[-2] == "key":
+        return len(tokens) > 2 and tokens[-3] in _PUBLIC_KEY_WORDS
+    return tokens[-2] in _CERTIFICATE_PIN_WORDS
 
 
 def is_secret_param_name(name: str) -> bool:

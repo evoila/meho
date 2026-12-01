@@ -99,6 +99,12 @@ var (
 			`|[th]?otp|pin|psk|preshared` +
 			`|(?:read|write|ro|rw|readonly|readwrite|only|trap)[_-]?communit(?:y|ies))` +
 			`|password|passwd|passphrase|pw|cookies?|^rediscli_auth)$`)
+	// A certificate pin: a pin after a certificate word, or after a key of
+	// public or pub (tls_ca_pin, cert_pin, public_key_pin). It is the
+	// fingerprint a connection checks, not a secret, as in the server's
+	// name rule. Every other key_pin (ssh_key_pin) stays a secret name.
+	certificatePin = regexp.MustCompile(
+		`(?i)(?:^|[_-])(?:ca|cert|certificate|tls|spki|pubkey|pub[_-]key|public[_-]key)[_-]pin$`)
 	notAValue = regexp.MustCompile(`^(?:\[REDACTED|\$|<|\{|\*{3})`)
 	// A quoted BIND value that runs to the end of the text: its closing
 	// quote is not there yet. See bindValueOpen.
@@ -272,7 +278,7 @@ func (c *lineCheck) walk(node any) any {
 		for key, value := range v {
 			checked := c.walk(value)
 			if s, ok := checked.(string); ok && secretName.MatchString(key) &&
-				len(s) >= 6 && !notAValue.MatchString(s) {
+				!certificatePin.MatchString(key) && len(s) >= 6 && !notAValue.MatchString(s) {
 				c.unsure = true
 			}
 			v[key] = checked

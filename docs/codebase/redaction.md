@@ -275,7 +275,9 @@ one list of secret shapes. These places use it:
   their names, so an open session keeps its bytes after an upgrade. Its
   `secretName` (a JSON key that names a secret) follows the last words of
   the shared name rule (also `pw`, `cookie`, `otp`, `pin`, `psk`,
-  `preshared`, `read_community`, `PGPASSWORD`, `REDISCLI_AUTH`), and its
+  `preshared`, `read_community`, `PGPASSWORD`, `REDISCLI_AUTH`). A
+  certificate pin stays clear there too (`certificatePin`: `tls_ca_pin`,
+  `cert_pin`, `ca_pin`, `spki_pin`, `public_key_pin`). Its
   `unsureSecret` reads the label `pw:` too. A value there holds the session
   back as unsure; the bytes that the check replaces stay the same.
 
@@ -459,10 +461,11 @@ broadcast scrub and the approval echo use. The full word list:
   and stay plain (`cookie_policy`, `pw_length`, `otp_enabled`,
   `pin_count`). A word that only holds these letters is another word
   (`pinned`, `opinion`, `spinner`). A `pin` after a certificate word
-  (`ca`, `cert`, `certificate`, `tls`, `spki`, `key`, `pubkey`) is the
-  fingerprint of a certificate that a connection checks (`tls_ca_pin`),
-  so it stays plain. A name with a secret pair before the `pin` is hidden
-  by that pair (`private_key_pin`, `api_key_pin`). On the approval card
+  (`ca`, `cert`, `certificate`, `tls`, `spki`, `pubkey`, or `key` after
+  `public` or `pub`) is the fingerprint of a certificate that a connection
+  checks (`tls_ca_pin`, `public_key_pin`), so it stays plain. Every other
+  name that ends in `key_pin` is hidden (`key_pin`, `ssh_key_pin`,
+  `secret_key_pin`, `private_key_pin`). On the approval card
   and in the stored request of a waiting call this holds for a number
   value too;
 - a last word that ends in `password`, `passwords`, `passphrase`, `pw`,

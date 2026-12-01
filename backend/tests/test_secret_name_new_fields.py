@@ -159,6 +159,10 @@ _PLAIN_NAMES = [
     "pgpassfile",
     "tls_ca_pin",
     "cert_pin",
+    "ca_pin",
+    "spki_pin",
+    "public_key_pin",
+    "pubkey_pin",
 ]
 
 
@@ -390,12 +394,27 @@ def test_uploaded_list_or_object_without_a_value_stays_clear(node: Any) -> None:
     assert check_part(json.dumps(node).encode()).unclear is False
 
 
-#: A ``pin`` after a key pair that is a secret on its own (``private_key``,
-#: ``api_key``) is hidden by that pair. Only a certificate pin is plain.
-@pytest.mark.parametrize(
-    "name",
-    ["private_key_pin", "privateKeyPin", "PRIVATE_KEY_PIN", "api_key_pin", "license_key_pin"],
-)
+#: Every name that ends in ``key_pin`` is hidden, unless ``public`` or
+#: ``pub`` stands before the ``key``. Only a certificate pin is plain.
+_KEY_PIN_NAMES = [
+    "private_key_pin",
+    "privateKeyPin",
+    "PRIVATE_KEY_PIN",
+    "api_key_pin",
+    "license_key_pin",
+    "key_pin",
+    "ssh_key_pin",
+    "sshKeyPin",
+    "SSH_KEY_PIN",
+    "secret_key_pin",
+    "shared_key_pin",
+    "auth_key_pin",
+    "signing_key_pin",
+    "hmac_key_pin",
+]
+
+
+@pytest.mark.parametrize("name", _KEY_PIN_NAMES)
 def test_pin_after_a_secret_key_pair_stays_hidden(name: str) -> None:
     node = {name: _VALUE}
     assert is_secret_param_name(name) is True
@@ -403,12 +422,9 @@ def test_pin_after_a_secret_key_pair_stays_hidden(name: str) -> None:
     assert _scrub_secret_param_keys(node) == {name: _PARAM_REDACTED}
 
 
-#: A PIN sent as a number under a private-key pin name is hidden too: on the
-#: card, in the stored request and in the secret-name check.
-@pytest.mark.parametrize(
-    "name",
-    ["private_key_pin", "privateKeyPin", "PRIVATE_KEY_PIN", "api_key_pin", "license_key_pin"],
-)
+#: A PIN sent as a number under a key pin name is hidden too: on the card,
+#: in the stored request and in the secret-name check.
+@pytest.mark.parametrize("name", _KEY_PIN_NAMES)
 def test_pin_number_after_a_secret_key_pair_stays_hidden(name: str) -> None:
     pin = 123456
     assert number_name_is_secret(name) is True
@@ -425,7 +441,9 @@ def test_pin_number_after_a_secret_key_pair_stays_hidden(name: str) -> None:
 
 
 #: A public certificate pin stays readable, also as a number.
-@pytest.mark.parametrize("name", ["tls_ca_pin", "cert_pin", "ca_pin", "spki_pin", "key_pin"])
+@pytest.mark.parametrize(
+    "name", ["tls_ca_pin", "cert_pin", "ca_pin", "spki_pin", "public_key_pin", "pubkey_pin"]
+)
 def test_certificate_pin_number_stays_readable(name: str) -> None:
     pin = 123456
     assert number_name_is_secret(name) is False

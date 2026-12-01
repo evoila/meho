@@ -53,10 +53,20 @@ treats it purely as a cache key — it never parses it.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ModelWrapValidatorHandler,
+    PrivateAttr,
+    Strict,
+    ValidationError,
+    model_validator,
+)
 
 from meho_backplane.auth.operator import PrincipalKind, TenantRole
 
@@ -64,6 +74,7 @@ __all__ = [
     "FEATURES_HEADER",
     "FEATURE_SCHEDULED_CHECKS",
     "SCHEMA_VERSION",
+    "SET_ASIDE_NOTICES_MAX",
     "WIRE_VERSION_HEADER",
     "WIRE_VERSION_MISMATCH",
     "WIRE_VERSION_WHEN_MISSING",
@@ -339,10 +350,127 @@ class RefusedResult(BaseModel):
     reason: str
 
 
+#: The most set-aside notices of one post: 1,000. The runner sends no more in
+#: one post, and MEHO reads only the first 1,000.
+SET_ASIDE_NOTICES_MAX = 1000
+
+
+def _count_or_none(value: object) -> object:
+    """*value* when it is a whole number, else ``None``. ``true`` and ``1.5`` are no count."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _time_or_none(value: object) -> datetime | None:
+    """*value* when it is a date-time text or a ``datetime``, else ``None``.
+
+    A number, or a text of digits, is no time: it is never read as seconds
+    since 1970.
+    """
+    if isinstance(value, datetime):
+        return value
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _date_time_text(value: object) -> object:
+    """*value* if left out or a ``datetime``; a text read as a date-time; else a ``ValueError``.
+
+    A text is read once, without regard to upper or lower case, and that value
+    is kept. A date alone means midnight of that day. A number is no time, so
+    a notice with one is not a valid notice.
+    """
+    if value is None or isinstance(value, datetime):
+        return value
+    if not isinstance(value, str):
+        raise ValueError("produced_at must be a date-time text")
+    return datetime.fromisoformat(value.upper())
+
+
+class SetAsideNotice(BaseModel):
+    """A result of a batch that MEHO refused every time, so the runner set it aside.
+
+    The runner keeps the batch in its set-aside folder and sends only this
+    notice: which check, which result, the status and the code MEHO answered
+    with (never the free text of the answer), and the runner time of the result.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    check_ref: str
+    result_uid: str
+    #: Only a JSON number: a text such as ``"400"`` makes the notice invalid.
+    status: Annotated[int, Strict()]
+    code: str | None = None
+    produced_at: Annotated[datetime | None, BeforeValidator(_date_time_text)] = None
+
+
+def _valid_notices(entries: list[Any]) -> tuple[list[SetAsideNotice], int]:
+    """The entries of *entries* that are valid notices, and how many are not.
+
+    An entry that is not an object, misses a field or has a field of another
+    type is not a valid notice.
+    """
+    valid: list[SetAsideNotice] = []
+    for entry in entries:
+        try:
+            valid.append(SetAsideNotice.model_validate(entry))
+        except ValidationError:
+            continue
+    return valid, len(entries) - len(valid)
+
+
 class RunnerResultBatch(BaseModel):
-    """A batch of results the runner reports (or spools) in one POST."""
+    """A batch of results the runner reports (or spools) in one POST.
+
+    ``set_aside`` names the results of batches the runner set aside since its
+    last notice. ``set_aside_total`` and ``set_aside_last_at`` say how many
+    batches are in the runner's set-aside folder and when the newest one was
+    set aside. All three stay empty on a batch without a notice, with one
+    exception: after a start, the runner's first notice post sets
+    ``set_aside_total`` and ``set_aside_last_at`` also when it carries no
+    notice, so MEHO has the count of the folder again. MEHO reads at
+    most the first 1,000 entries of ``set_aside`` and skips the rest before it
+    checks any entry. Then it checks the entries one by one and skips each
+    entry that is not a valid notice; the other entries are kept. It keeps a
+    ``set_aside_total`` that is a whole number from 0 to 2147483647 and a
+    ``set_aside_last_at`` that is a date-time text with a time zone; it drops
+    any other value of these two (also ``true`` or a number) and still takes
+    the batch.
+    """
 
     model_config = ConfigDict(frozen=True)
 
     runner_id: str
     results: list[RunnerResult] = Field(default_factory=list)
+    set_aside: list[SetAsideNotice] = Field(default_factory=list)
+    set_aside_total: Annotated[int | None, BeforeValidator(_count_or_none)] = None
+    set_aside_last_at: Annotated[datetime | None, BeforeValidator(_time_or_none)] = None
+    _set_aside_skipped: int = PrivateAttr(default=0)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _read_first_notices(
+        cls, data: Any, read: ModelWrapValidatorHandler[RunnerResultBatch]
+    ) -> RunnerResultBatch:
+        """Keep the first 1,000 entries of ``set_aside``, then the valid notices among them."""
+        notices = data.get("set_aside") if isinstance(data, dict) else None
+        skipped = 0
+        if isinstance(notices, list):
+            skipped = max(0, len(notices) - SET_ASIDE_NOTICES_MAX)
+            valid, invalid = _valid_notices(notices[:SET_ASIDE_NOTICES_MAX])
+            skipped += invalid
+            data = {**data, "set_aside": valid}
+        batch = read(data)
+        batch._set_aside_skipped = skipped
+        return batch
+
+    @property
+    def set_aside_skipped(self) -> int:
+        """How many entries of ``set_aside`` were skipped: after the first 1,000, or not valid."""
+        return self._set_aside_skipped

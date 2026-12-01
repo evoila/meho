@@ -3,7 +3,7 @@
 
 """Tests of the operation contract checker, with small fake operations.
 
-The live check is in :mod:`tests.test_operation_contracts`. These tests prove
+The live check is in :mod:`tests.cross.test_operation_contracts`. These tests prove
 each rule fails with a message that names the problem, without a database.
 """
 
@@ -22,7 +22,7 @@ from tests._operation_contract_addresses import (
     unmarked_address_fields,
 )
 from tests._operation_contract_placeholders import REAL_TOP_LEVEL_DOMAINS, load_top_level_domains
-from tests.test_operation_contracts import (
+from tests.cross.test_operation_contracts import (
     DESCRIPTION_MAX,
     GAPS_FILE,
     NOT_OPERATION_IDS,

@@ -3273,7 +3273,7 @@ func TestPatchOpEscapesOpID(t *testing.T) {
 	primeToken(t, srv.URL)
 
 	safety := api.EditOpBodySafetyLevelDangerous
-	resp, err := patchOp(context.Background(), srv.URL, "vmware-rest-9.0", "GET:/api/vcenter/cluster", api.EditOpBody{SafetyLevel: &safety})
+	resp, _, err := patchOp(context.Background(), srv.URL, "vmware-rest-9.0", "GET:/api/vcenter/cluster", api.EditOpBody{SafetyLevel: &safety})
 	if err != nil {
 		t.Fatalf("patchOp: %v", err)
 	}
@@ -3307,7 +3307,7 @@ func TestPatchOpSurfacesEnableTimeWarnings(t *testing.T) {
 	primeToken(t, srv.URL)
 
 	enabled := true
-	resp, err := patchOp(context.Background(), srv.URL, "acme-rest-1.2", "GET:/api/v1/group-0/0", api.EditOpBody{IsEnabled: &enabled})
+	resp, _, err := patchOp(context.Background(), srv.URL, "acme-rest-1.2", "GET:/api/v1/group-0/0", api.EditOpBody{IsEnabled: &enabled})
 	if err != nil {
 		t.Fatalf("patchOp: %v", err)
 	}
@@ -3591,143 +3591,65 @@ func primeToken(t *testing.T, backplaneURL string) {
 	}
 }
 
-// ---------- enable-reads verb (G0.25-T7 #1749) ----------
+// ---------- enable-reads verb: refused ----------
 
-// TestRunEnableReadsRendersCount drives the happy path: the verb POSTs
-// the enable-reads route and renders the ops_enabled count the route
-// returned.
-func TestRunEnableReadsRendersCount(t *testing.T) {
+// TestRunEnableReadsSendsNoRequest pins that the verb shows the refusal,
+// exits with an error and sends no request: an older backplane would
+// still switch on the reads.
+func TestRunEnableReadsSendsNoRequest(t *testing.T) {
 	var hits int
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/connectors/vmware-rest-9.0/enable-reads": func(w http.ResponseWriter, _ *http.Request) {
-			hits++
-			writeJSON(t, w, 200, api.EnableReadsResponse{
-				ConnectorId: "vmware-rest-9.0",
-				OpsEnabled:  42,
-			})
-		},
-	})
-	defer srv.Close()
-	primeToken(t, srv.URL)
-
-	var out bytes.Buffer
-	cmd := &cobra.Command{}
-	cmd.SetContext(context.Background())
-	cmd.SetOut(&out)
-	cmd.SetErr(&bytes.Buffer{})
-
-	if err := runEnableReads(cmd, enableReadsOptions{
-		ConnectorID:       "vmware-rest-9.0",
-		Confirm:           true,
-		BackplaneOverride: srv.URL,
-	}); err != nil {
-		t.Fatalf("runEnableReads: %v", err)
-	}
-	if hits != 1 {
-		t.Fatalf("expected exactly one POST, got %d", hits)
-	}
-	if !strings.Contains(out.String(), "enabled 42 read operations") {
-		t.Fatalf("output missing count: %q", out.String())
-	}
-}
-
-// TestRunEnableReadsIdempotentZeroCount pins the operator-visible
-// rendering for the idempotent re-run: ops_enabled=0 reads as
-// "no read-class ops to enable", not "enabled 0 read operations".
-func TestRunEnableReadsIdempotentZeroCount(t *testing.T) {
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/connectors/vmware-rest-9.0/enable-reads": func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(t, w, 200, api.EnableReadsResponse{
-				ConnectorId: "vmware-rest-9.0",
-				OpsEnabled:  0,
-			})
-		},
-	})
-	defer srv.Close()
-	primeToken(t, srv.URL)
-
-	var out bytes.Buffer
-	cmd := &cobra.Command{}
-	cmd.SetContext(context.Background())
-	cmd.SetOut(&out)
-	cmd.SetErr(&bytes.Buffer{})
-
-	if err := runEnableReads(cmd, enableReadsOptions{
-		ConnectorID:       "vmware-rest-9.0",
-		Confirm:           true,
-		BackplaneOverride: srv.URL,
-	}); err != nil {
-		t.Fatalf("runEnableReads: %v", err)
-	}
-	if !strings.Contains(out.String(), "no read-class ops to enable") {
-		t.Fatalf("zero-count output not rendered: %q", out.String())
-	}
-}
-
-// TestRunEnableReadsJSONShape pins the --json envelope: it mirrors the
-// backplane's EnableReadsResponse (connector_id + ops_enabled).
-func TestRunEnableReadsJSONShape(t *testing.T) {
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/connectors/vmware-rest-9.0/enable-reads": func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(t, w, 200, api.EnableReadsResponse{
-				ConnectorId: "vmware-rest-9.0",
-				OpsEnabled:  7,
-			})
-		},
-	})
-	defer srv.Close()
-	primeToken(t, srv.URL)
-
-	var out bytes.Buffer
-	cmd := &cobra.Command{}
-	cmd.SetContext(context.Background())
-	cmd.SetOut(&out)
-	cmd.SetErr(&bytes.Buffer{})
-
-	if err := runEnableReads(cmd, enableReadsOptions{
-		ConnectorID:       "vmware-rest-9.0",
-		Confirm:           true,
-		JSONOut:           true,
-		BackplaneOverride: srv.URL,
-	}); err != nil {
-		t.Fatalf("runEnableReads --json: %v", err)
-	}
-	var decoded enableReadsResult
-	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
-		t.Fatalf("decode --json output %q: %v", out.String(), err)
-	}
-	if decoded.ConnectorID != "vmware-rest-9.0" || decoded.OpsEnabled != 7 {
-		t.Fatalf("unexpected --json shape: %+v", decoded)
-	}
-}
-
-// TestRunEnableReadsForbiddenRendersInsufficientRole pins the 403 →
-// insufficient-role mapping the shared renderHTTPStatus path provides
-// for the tenant_admin-gated verb.
-func TestRunEnableReadsForbiddenRendersInsufficientRole(t *testing.T) {
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/connectors/vmware-rest-9.0/enable-reads": func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(t, w, 403, map[string]string{"detail": "forbidden"})
-		},
-	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
 	defer srv.Close()
 	primeToken(t, srv.URL)
 
 	var errBuf bytes.Buffer
-	cmd := &cobra.Command{}
+	cmd := newEnableReadsCmd()
 	cmd.SetContext(context.Background())
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&errBuf)
+	cmd.SetArgs([]string{"vmware-rest-9.0", "--confirm", "--backplane", srv.URL})
 
-	err := runEnableReads(cmd, enableReadsOptions{
-		ConnectorID:       "vmware-rest-9.0",
-		Confirm:           true,
-		BackplaneOverride: srv.URL,
-	})
-	if err == nil {
-		t.Fatal("expected a non-nil error for HTTP 403")
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("expected an error for the refused enable-reads")
 	}
-	if !strings.Contains(errBuf.String(), "tenant_admin") {
-		t.Fatalf("403 output missing role hint: %q", errBuf.String())
+	if hits != 0 {
+		t.Fatalf("expected no request to the backplane, got %d", hits)
+	}
+	if !strings.Contains(errBuf.String(), "MEHO no longer decides by the HTTP verb") ||
+		!strings.Contains(errBuf.String(), "meho connector confirm-group") {
+		t.Fatalf("refusal text missing: %q", errBuf.String())
+	}
+}
+
+func TestRenderRequestErrorLeavesOutTheURLQuery(t *testing.T) {
+	cmd := &cobra.Command{}
+	var stderr bytes.Buffer
+	cmd.SetErr(&stderr)
+	err := &url.Error{
+		Op:  "Delete",
+		URL: "https://backplane.example/api/v1/connectors/c/ops/o/override?reason=zz-made-up-reason",
+		Err: errors.New("connection refused"),
+	}
+	_ = renderRequestError(cmd, "https://backplane.example", err, false)
+	out := stderr.String()
+	if strings.Contains(out, "zz-made-up-reason") || strings.Contains(out, "reason=") {
+		t.Fatalf("the shown error holds the query: %q", out)
+	}
+	if !strings.Contains(out, "/api/v1/connectors/c/ops/o/override") || !strings.Contains(out, "connection refused") {
+		t.Fatalf("the shown error lost the path or the cause: %q", out)
+	}
+}
+
+func TestWithoutURLQueryKeepsOtherErrors(t *testing.T) {
+	plain := errors.New("boom")
+	if got := withoutURLQuery(plain); got != plain {
+		t.Fatalf("a plain error changed: %v", got)
+	}
+	noQuery := &url.Error{Op: "Get", URL: "https://backplane.example/x", Err: plain}
+	if got := withoutURLQuery(noQuery); got != error(noQuery) {
+		t.Fatalf("an error with no query changed: %v", got)
 	}
 }

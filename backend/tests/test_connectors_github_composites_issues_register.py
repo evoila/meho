@@ -11,7 +11,7 @@ Checks, for ``gh.composite.issue_search``, ``gh.composite.issue_view``,
   repository);
 * the ``issues`` group with its text;
 * every operation meets the operation contract rules of
-  :mod:`tests.test_operation_contracts`;
+  :mod:`tests.cross.test_operation_contracts`;
 * a call through MEHO's dispatcher writes exactly one audit row, the
   writes run at once with no approval, and a write to another repository
   than the target's is refused with no call to GitHub.
@@ -41,7 +41,7 @@ from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGrou
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._preview import _PREVIEW_BUILDERS
 from meho_backplane.settings import get_settings
-from tests.test_operation_contracts import OperationContract, check_operation
+from tests.cross.test_operation_contracts import OperationContract, check_operation
 
 _EXPECTED_POSTURE: dict[str, tuple[str, bool]] = {
     "gh.composite.issue_search": ("safe", False),

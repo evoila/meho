@@ -36,6 +36,7 @@ handling.
 from __future__ import annotations
 
 import re
+import shlex
 import uuid
 from collections.abc import Mapping
 from functools import lru_cache
@@ -44,20 +45,51 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
+import jsonschema
+from pydantic import ValidationError
 
-from meho_backplane.auth.tenant_admins import NEEDS_SECOND_ADMIN
+from meho_backplane.auth.store_errors import (
+    STORE_REFUSED_TEXT,
+    hide_store_address,
+    log_store_error,
+    text_without_store_detail,
+)
+from meho_backplane.auth.tenant_admins import LOGIN_REALM_APPROVER, LOGIN_REALM_APPROVER_BASE
 from meho_backplane.connectors import OperationResult, ResultHandle
+from meho_backplane.connectors._shared.credential_backend import (
+    DEFAULT_CREDENTIAL_BACKEND,
+    parse_credential_scheme,
+    split_credential_ref,
+)
+from meho_backplane.connectors._shared.log_host import (
+    REDIRECT_TEXT_WITHHELD,
+    UNPARSEABLE_ADDRESS,
+    followed_redirect_status_text,
+    host_for_log,
+    redirect_status_text,
+    redirect_text_withheld,
+)
+from meho_backplane.connectors._shared.login_mark import is_login
 from meho_backplane.connectors._shared.soap_fault import parse_soap_fault, soap_fault_of
-from meho_backplane.connectors._shared.vault_creds import TargetSecretForbiddenError
-from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
+from meho_backplane.connectors._shared.vault_creds import (
+    DEFAULT_KV_MOUNT,
+    TargetSecretForbiddenError,
+)
+from meho_backplane.connectors._shared.vcf_auth import (
+    AUTH_REASON_MISSING_RIGHT,
+    ConnectorAuthError,
+)
 from meho_backplane.connectors.base import (
     ConnectorOwnMessage,
     ConnectorResourceNotFoundError,
     ConnectorUpstreamError,
 )
+from meho_backplane.input_refusal import refusal_text
+from meho_backplane.operations._left_out import left_out_op
 from meho_backplane.operations.deny_reasons import (
     AGENT_NO_GRANT,
     AGENT_STEPS_NOT_DECLARED,
+    INSUFFICIENT_ROLE,
     READ_SCOPE_DENIED,
     deny_reason_code,
     is_agent_no_grant,
@@ -71,6 +103,7 @@ from meho_backplane.operations.uncertain_outcome import (
 from meho_backplane.redaction.engine import redact
 from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.redaction.secret_fields import scrub_secret_fields_in_text
+from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     from meho_backplane.connectors._shared.vault_creds import SecretRefReadError
@@ -81,6 +114,9 @@ __all__ = [
     "READ_SCOPE_DENIED_CODE",
     "UPSTREAM_SAID",
     "VAULT_SAID",
+    "connector_failure_text",
+    "is_redirect_on_change",
+    "redirect_change_may_have_run",
     "result_already_resumed",
     "result_ambiguous_connector",
     "result_ambiguous_target",
@@ -99,6 +135,7 @@ __all__ = [
     "result_connector_not_found",
     "result_connector_package_not_installed",
     "result_connector_probe_refused",
+    "result_connector_redirect_on_change",
     "result_connector_tls_verify_failed",
     "result_connector_unsupported",
     "result_connector_vault_forbidden",
@@ -106,12 +143,14 @@ __all__ = [
     "result_denied",
     "result_handler_unreachable",
     "result_idempotency_key_conflict",
+    "result_if_left_out",
     "result_invalid_op_schema",
     "result_invalid_params",
     "result_license_read_off",
     "result_no_connector",
     "result_no_target",
     "result_object_changed_since_approval",
+    "result_operation_left_out",
     "result_park_check_refused",
     "result_preview_changed_since_approval",
     "result_probe_pool_busy",
@@ -193,13 +232,18 @@ def _sanitize_free_text(text: str, *, cap: int = _EXC_MESSAGE_CAP) -> str:
     *cap* defaults to :data:`_EXC_MESSAGE_CAP`; upstream body text passes
     the larger :data:`_UPSTREAM_MESSAGE_CAP` (#3567).
 
+    The configured secret store address (full address and host) is replaced
+    with a fixed mark, so no text of a store error shows where the store is.
+
     Before the Tier-1 pass, the value of each quoted secret-named pair is
     replaced (``"password": "..."`` in a vendor's JSON error body, #5031):
     the Tier-1 patterns need the name right before the ``:`` and do not see
     it behind a quote.
     """
     try:
-        redacted = redact(scrub_secret_fields_in_text(text), get_default_policy()).redacted
+        redacted = redact(
+            hide_store_address(scrub_secret_fields_in_text(text)), get_default_policy()
+        ).redacted
     except Exception:  # fail-closed: never leak, never raise on the error path
         return _TEXT_WITHHELD
     if not isinstance(redacted, str):  # pragma: no cover -- str in, str out
@@ -207,6 +251,16 @@ def _sanitize_free_text(text: str, *, cap: int = _EXC_MESSAGE_CAP) -> str:
     if len(redacted) > cap:
         return redacted[:cap] + "...<truncated>"
     return redacted
+
+
+def connector_failure_text(exc: BaseException, *, op_id: str, cap: int = _EXC_MESSAGE_CAP) -> str:
+    """Return what an answer may show of a connector's error, and log the store's part.
+
+    The dispatcher's ``connector_error``, the target probe and target
+    discovery use this, so a store error reads the same in all three.
+    """
+    log_store_error(exc, op_id=op_id)
+    return _sanitize_free_text(text_without_store_detail(exc), cap=cap)
 
 
 def result_unknown_op(
@@ -330,6 +384,50 @@ def result_connector_package_not_installed(
             "connector_id": connector_id,
             "package": package,
         },
+    )
+
+
+def result_operation_left_out(
+    op_id: str, connector_id: str, package: str | None, duration_ms: float
+) -> OperationResult:
+    """Registration left the op out at the start: a mark in its code is not allowed.
+
+    MEHO wrote and deleted nothing for the op, so a row an earlier start
+    stored stays, hidden, with the operator's settings on it. A later
+    start without the fault uses it again.
+    """
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=(
+            f"operation_left_out: operation {op_id!r} of connector {connector_id!r} was "
+            "left out at the start: a mark in its code is not allowed. The MEHO log "
+            "line 'operation_left_out' names the reason. A fix of the connector code "
+            "brings the operation back at the next start."
+        ),
+        duration_ms=duration_ms,
+        extras={
+            "error_code": "operation_left_out",
+            "connector_id": connector_id,
+            "package": package,
+        },
+    )
+
+
+def result_if_left_out(
+    *, product: str, version: str, impl_id: str, op_id: str, duration_ms: float
+) -> OperationResult | None:
+    """The ``operation_left_out`` answer when registration left *op_id* out, else ``None``.
+
+    For a path that finds no visible row to run: the connector shims call
+    it the way the dispatcher's miss answer does
+    (:mod:`meho_backplane.operations._op_miss`).
+    """
+    left_out = left_out_op(product=product, version=version, impl_id=impl_id, op_id=op_id)
+    if left_out is None:
+        return None
+    return result_operation_left_out(
+        op_id, f"{impl_id}-{version}", left_out.owner_package, duration_ms
     )
 
 
@@ -754,7 +852,9 @@ def result_denied(
     ``agent_no_grant`` when an agent has no grant and the
     ``AGENT_GRANT_REQUIRED`` switch is on (#6189), or
     ``agent_steps_not_declared`` when an agent calls a multi-step operation
-    whose steps are not declared and the switch is on (#6298).
+    whose steps are not declared and the switch is on (#6298), or
+    ``insufficient_role`` when a caller with the Reader role asks for a
+    change.
 
     ``reason_code`` says which rule refused the call
     (:mod:`~meho_backplane.operations.deny_reasons`). When the caller does
@@ -769,6 +869,8 @@ def result_denied(
         error_code = AGENT_NO_GRANT
     elif reason.startswith(f"{AGENT_STEPS_NOT_DECLARED}:"):
         error_code = AGENT_STEPS_NOT_DECLARED
+    elif reason.startswith(f"{INSUFFICIENT_ROLE}:"):
+        error_code = INSUFFICIENT_ROLE
     return OperationResult(
         status="denied",
         op_id=op_id,
@@ -1288,16 +1390,17 @@ def result_awaiting_approval(
     row. ``None`` when the caller has no row id.
 
     *note* (#6641) is a sentence the person must read about the wait, for
-    example that no other admin of the tenant could approve a change of
-    rights (:func:`~meho_backplane.auth.tenant_admins.only_admin_note`). It
+    example that a platform admin must approve a change of rights in MEHO's
+    own login realm and MEHO found no other platform admin in the tenant
+    (:func:`~meho_backplane.auth.tenant_admins.only_admin_note`). It
     is added to ``error`` and kept in ``extras["approval_note"]``; the key is
     absent without a note.
 
     *already_approved* is ``True`` when a retry with the same key got back a
     request that a person already approved. The ``error`` text then says
-    that the request is already approved. A *note* leaves out the sentence
-    :data:`~meho_backplane.auth.tenant_admins.NEEDS_SECOND_ADMIN`, which is
-    false for an approved request, and keeps the rest, in ``error`` and in
+    that the request is already approved. A *note* leaves out the part
+    :data:`~meho_backplane.auth.tenant_admins.LOGIN_REALM_APPROVER` (or its
+    shorter form), which is about who must approve, and keeps the rest, in ``error`` and in
     ``extras["approval_note"]``. ``status`` and the ``extras`` keys stay the
     same.
     """
@@ -1310,7 +1413,8 @@ def result_awaiting_approval(
     error = f"awaiting_approval: {op_id!r} requires approval before execution"
     if already_approved:
         error = f"awaiting_approval: the approval request {approval_request_id} is already approved"
-        note = note and note.removeprefix(NEEDS_SECOND_ADMIN).lstrip()
+        note = note and note.removeprefix(LOGIN_REALM_APPROVER).lstrip()
+        note = note and note.removeprefix(LOGIN_REALM_APPROVER_BASE).lstrip()
     if note:
         extras["approval_note"] = note
         error = f"{error}. {note}"
@@ -1630,6 +1734,9 @@ def result_connector_error(
 ) -> OperationResult:
     """Connector / handler raised. Class + redacted, capped message land in extras.
 
+    A secret store error shows a sentence MEHO wrote, and the store's text
+    goes to the server log (:func:`connector_failure_text`).
+
     ``str(exc)`` on a connector exception can embed a URL with inline
     credentials, a header dump, or a driver DSN, so the message runs
     through :func:`_sanitize_free_text` (Tier-1 redaction, then the
@@ -1660,8 +1767,27 @@ def result_connector_error(
     #3567: ``extras.upstream_fault`` is set from the response body as above,
     or from a SOAP fault the ESXi path attached to *exc* (see
     :func:`_add_attached_upstream_fault`).
+
+    A 3xx answer gets the text of :func:`redirect_status_text`, with
+    host names only. For a 3xx other than a 304, ``upstream_message`` is
+    :data:`REDIRECT_TEXT_WITHHELD` in place of the vendor's text, and the
+    answer has no ``upstream_fault``. An error answer after a followed
+    redirect gets the text of :func:`followed_redirect_status_text`, with the
+    host name only.
     """
-    msg = _sanitize_free_text(str(exc))
+    log_store_error(exc, op_id=op_id)
+    msg = _sanitize_free_text(
+        redirect_status_text(exc)
+        or followed_redirect_status_text(exc)
+        or (
+            refusal_text(exc)
+            if isinstance(exc, ValidationError | jsonschema.ValidationError)
+            else text_without_store_detail(exc)
+        )
+    )
+    withheld = isinstance(exc, httpx.HTTPStatusError) and redirect_text_withheld(
+        exc.response.status_code
+    )
     extras: dict[str, Any] = {
         "error_code": "connector_error",
         "exception_class": type(exc).__name__,
@@ -1674,8 +1800,11 @@ def result_connector_error(
         extras[MESSAGE_SOURCE_KEY] = MESSAGE_SOURCE_MEHO
     if isinstance(exc, httpx.HTTPStatusError):
         extras["http_status"] = exc.response.status_code
-        extras["upstream_message"] = _http_upstream_message(exc.response)
-        _add_upstream_fault(extras, exc.response)
+        if withheld:
+            extras["upstream_message"] = REDIRECT_TEXT_WITHHELD
+        else:
+            extras["upstream_message"] = _http_upstream_message(exc.response)
+            _add_upstream_fault(extras, exc.response)
     elif isinstance(exc, ConnectorUpstreamError):
         extras["http_status"] = exc.http_status
         extras["upstream_message"] = (
@@ -1683,7 +1812,8 @@ def result_connector_error(
             if exc.upstream_message
             else None
         )
-    _add_attached_upstream_fault(extras, exc)
+    if not withheld:
+        _add_attached_upstream_fault(extras, exc)
     remediation = getattr(exc, "remediation", None)
     if isinstance(remediation, str) and remediation:
         # MEHO's own next step, set by the raising connector. It stays when the
@@ -1695,6 +1825,123 @@ def result_connector_error(
         error=f"connector_error: {type(exc).__name__}",
         duration_ms=duration_ms,
         extras=extras,
+    )
+
+
+#: The redirect statuses that :func:`result_connector_redirect_on_change` words
+#: by what the code means.
+_REDIRECT_ON_CHANGE_STATUSES: Final[frozenset[int]] = frozenset({301, 302, 303, 307, 308})
+
+
+def is_redirect_on_change(exc: httpx.HTTPStatusError) -> bool:
+    """Whether *exc* is a redirect that MEHO did not follow after a change.
+
+    A change is a request whose method is not a read and that the pooled
+    client did not send as a login (:func:`is_login`). Its status must be one
+    of :data:`_REDIRECT_ON_CHANGE_STATUSES`, also when the answer names no
+    ``Location``: the target got the change all the same.
+    """
+    return (
+        exc.request.method.upper() not in {"GET", "HEAD", "OPTIONS"}
+        and not is_login(exc.request)
+        and exc.response.status_code in _REDIRECT_ON_CHANGE_STATUSES
+    )
+
+
+def redirect_change_may_have_run(exc: httpx.HTTPStatusError) -> bool:
+    """Whether the target may have run the change before it sent the redirect.
+
+    Yes for a 301, 302 or 303. A 307 or 308 asks for the same request at
+    another address.
+    """
+    return exc.response.status_code in (301, 302, 303)
+
+
+def _redirect_url(location: str, exc: httpx.HTTPStatusError) -> httpx.URL | None:
+    """The absolute address *location* names, or ``None`` when MEHO cannot read it."""
+    try:
+        return exc.request.url.join(location)
+    except (httpx.InvalidURL, UnicodeError):
+        return None
+
+
+def _redirect_address(exc: httpx.HTTPStatusError) -> str:
+    """The host name of the address a redirect names, or fixed words.
+
+    Only the host name is kept, so no path, query, fragment, user part or
+    port of the address (a one-time ticket, say) reaches an error text.
+    """
+    location = exc.response.headers.get("Location")
+    if not location:
+        return "an address it did not name"
+    url = _redirect_url(location, exc)
+    host = UNPARSEABLE_ADDRESS if url is None else host_for_log(url)
+    return "an address MEHO could not read" if host == UNPARSEABLE_ADDRESS else host
+
+
+#: Put in place of the redirect address for an operation that sends a secret.
+_ADDRESS_WITHHELD: Final = "an address that MEHO does not show, because this call sends a secret"
+
+
+def result_connector_redirect_on_change(
+    op_id: str,
+    exc: httpx.HTTPStatusError,
+    duration_ms: float,
+    *,
+    withhold_address: bool = False,
+) -> OperationResult:
+    """A change got a redirect that MEHO did not follow.
+
+    The answer while the switch ``redirect_on_change_result`` is on. The text
+    follows what the HTTP status code means: 307 / 308 ask for the same call
+    at another address; 303 directs MEHO to another resource; 301 / 302 are
+    unclear. After a 301, 302 or 303 the operator must check whether the
+    change ran. The result keeps the shape of a
+    ``connector_error`` and adds no field.
+
+    Every text is built here from the status, the method and the host names
+    of the two addresses. ``str(exc)`` is not used: httpx puts the full
+    ``Location`` there, and a one-time ticket in its query would reach the
+    caller and the audit row. The redirect body is not used either. With
+    *withhold_address* (the operation sends a secret) the redirect address is
+    left out with a fixed sentence. A 307 or 308 with no ``Location`` names
+    no address to approve, so it gets the plain answer of
+    :func:`result_connector_error`.
+    """
+    status_code = exc.response.status_code
+    if status_code in (307, 308) and not exc.response.headers.get("Location"):
+        # No address to go to, so nothing to approve: the plain refusal.
+        return result_connector_error(op_id, exc, duration_ms)
+    address = _ADDRESS_WITHHELD if withhold_address else _redirect_address(exc)
+    if status_code in (307, 308):
+        message = (
+            f"The target asked for this call to go to {address}. MEHO did not follow it: "
+            "that is not the approved call. Make a new preview and approval for that address."
+        )
+    elif status_code == 303:
+        message = (
+            f"The target directed MEHO to another resource at {address}. MEHO did not "
+            "follow it. Check on the target whether the change ran."
+        )
+    else:
+        message = (
+            f"The target answered with a redirect to {address}. MEHO did not follow it "
+            "and could not find out if the change ran. Check the target."
+        )
+    sent = f"{exc.request.method} {host_for_log(exc.request.url)}"
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=f"connector_error: {type(exc).__name__}. {message}",
+        duration_ms=duration_ms,
+        extras={
+            "error_code": "connector_error",
+            "exception_class": type(exc).__name__,
+            "exception_message": f"HTTP {status_code} redirect after {sent}",
+            MESSAGE_SOURCE_KEY: MESSAGE_SOURCE_MEHO,
+            "http_status": status_code,
+            "upstream_message": None,
+        },
     )
 
 
@@ -1710,6 +1957,7 @@ def result_vault_credentials_read_error(
     to its prefix and the class of the store error, so the caller and the
     audit row learn where the read failed without the full path.
     """
+    log_store_error(exc, op_id=op_id)
     return OperationResult(
         status="error",
         op_id=op_id,
@@ -2346,6 +2594,18 @@ def result_connector_http_403(
     (:data:`_HTTP_403_ECHOED_HEADERS`) that were present -- echoed,
     never required, so a non-GitHub 403 still yields the structured
     cause with an empty ``permission_headers``.
+
+    An error class with the
+    :class:`~meho_backplane.connectors.base.ConnectorOwnMessage` mark can
+    name a fixed sentence of the connector in its class attribute
+    ``OWN_TEXT``: which request was refused and which right is missing (for
+    example
+    :class:`~meho_backplane.connectors.keycloak.managed_realm_check.ManagedRealmReadRefusedError`).
+    The ``error`` text then gives that sentence instead of the general one.
+    The text of the error itself is never used: an HTTP error's text can
+    hold the request URL. The sentence stays in front of the vendor's text,
+    so an operation that sends a secret keeps it when the vendor's text is
+    hidden. The ``extras`` are the same.
     """
     response = exc.response
     upstream_message = _http_upstream_message(response)
@@ -2367,6 +2627,9 @@ def result_connector_http_403(
         "the upstream sent it). See docs/codebase/error-message-shape.md for "
         "the dispatch error convention."
     )
+    own_text = getattr(type(exc), "OWN_TEXT", None)
+    if isinstance(exc, ConnectorOwnMessage) and isinstance(own_text, str):
+        summary = f"connector_http_403: {own_text}"
     if upstream_message is not None:
         summary = f"{summary}{UPSTREAM_SAID}{upstream_message}"
     extras: dict[str, Any] = {
@@ -2547,6 +2810,182 @@ def is_auth_failed_status(
     return status_code in recognised
 
 
+#: The ``--data`` argument the restage hint names for ``meho vault kv put``.
+#: It is a file, so the credential never stands on the command line. The CLI
+#: reads it in ``loadJSONFlag`` (``cli/internal/cmd/vault/vault.go``); a Go
+#: test there reads this constant from this file and checks that the CLI
+#: accepts it. Keep the assignment on one line.
+RESTAGE_KV_PUT_DATA_ARG: Final = "@<file>"
+#: The JSON example of the restage hint: an empty value for each field, which
+#: the reader fills in. MEHO's hide step replaces any other value of a field
+#: named like ``password`` in the text a reader gets; an empty value stays.
+_RESTAGE_JSON_EXAMPLE: Final = '{"username": "", "password": ""}'
+
+
+#: The characters a stored value may hold to stand in a ready-to-paste
+#: command of a hint: letters, digits, ``-``, ``_``, ``.`` and ``/``.
+_SHELL_SAFE_RE: Final = re.compile(r"[A-Za-z0-9_./-]+")
+
+
+def _shell_arg(value: str) -> str | None:
+    """Return *value* quoted as one shell argument, or ``None``.
+
+    The one helper for a stored value (a path, a mount, a target name) that
+    a hint puts into a command line. ``None`` means the value holds a
+    character outside the safe set, or starts with ``-``: the hint then shows
+    the value on its own line and gives no ready-to-paste command. Quotes
+    alone keep a POSIX shell line safe, but not every shell, and a line break
+    inside quotes still splits the line.
+    """
+    if value.startswith("-") or _SHELL_SAFE_RE.fullmatch(value) is None:
+        return None
+    return shlex.quote(value)
+
+
+def _restage_store(secret_ref: str) -> tuple[str, str]:
+    """Split *secret_ref* into ``(store kind, store ref)`` as the credential read does.
+
+    An explicit ``<kind>:`` prefix names the store; a ref without one belongs
+    to the install's default store (``credential_backend``).
+    """
+    scheme = parse_credential_scheme(secret_ref)
+    default_backend = scheme if scheme is not None else _restage_default_store()
+    return split_credential_ref(secret_ref, default_backend=default_backend)
+
+
+def _own_line(what: str, value: str) -> str:
+    """Show a stored *value* that is not safe in a command on its own line."""
+    return (
+        f" The {what} holds characters a shell reads in its own way, so no "
+        f"ready-to-paste command is shown. The {what} is on the next line:\n{value}\n"
+    )
+
+
+def _restage_target_word(target_name: str | None) -> str:
+    """The target name as a command word, or the ``<target>`` placeholder."""
+    quoted = _shell_arg(target_name) if target_name else None
+    return quoted if quoted is not None else "<target>"
+
+
+def _restage_target_own_line(target_name: str | None) -> tuple[str, str]:
+    """``(own line, command word)`` for the target name in a hint command.
+
+    A name outside the safe set is shown on its own line, and the command
+    shows the ``<target>`` placeholder in its place.
+    """
+    word = _restage_target_word(target_name)
+    if target_name and word == "<target>":
+        return _own_line("target name", target_name), word
+    return "", word
+
+
+def _restage_find_ref(target_name: str | None) -> str:
+    """The step that names how to read an unknown ``secret_ref``, and how to set one."""
+    own_line, word = _restage_target_own_line(target_name)
+    if own_line:
+        lookup = "`meho targets describe <target>` with that name shows its secret_ref."
+    else:
+        lookup = f" `meho targets describe {word}` shows its secret_ref."
+    return (
+        f"{own_line}{lookup} When it shows none, set one with "
+        f"`meho targets update {word} --secret-ref <ref>`."
+    )
+
+
+def _restage_vault_put(path: str | None) -> tuple[str, str]:
+    """``(own line, command)`` of the ``meho vault kv put`` step for a Vault *path*.
+
+    *path* ``None`` means the ref is not known: the command shows the
+    ``<path>`` placeholder. A path outside the safe set is shown on its own
+    line, and the command shows the ``<path>`` placeholder too.
+    """
+    mount = _shell_arg(DEFAULT_KV_MOUNT) or DEFAULT_KV_MOUNT
+    quoted = _shell_arg(path) if path is not None else None
+    own_line = _own_line("path", path) if path is not None and quoted is None else ""
+    shown = quoted if quoted is not None else "<path>"
+    return own_line, f"`meho vault kv put {mount} {shown} --data {RESTAGE_KV_PUT_DATA_ARG}`"
+
+
+def _restage_vault_steps(put: str, *, path_note: str = "") -> str:
+    """The file steps of a Vault restage, around the ``kv put`` command *put*."""
+    return (
+        f"write the corrected credential as a JSON object (for example "
+        f"{_RESTAGE_JSON_EXAMPLE}, with each value filled in) into a file that "
+        f"only you can read, store it with {put}{path_note} (the write waits for "
+        f"a person's approval), delete the file, then retry."
+    )
+
+
+_RESTAGE_NEVER_ON_LINE: Final = "Never put the password on the command line."
+_RESTAGE_GUIDE: Final = (
+    "The steps are in docs-site/guides/targets-and-secrets.md (Store the credential through MEHO)."
+)
+
+
+#: A GSM version number. Any other version segment (``latest``, or an alias
+#: such as ``stable``) follows the secret, so a new version needs no ref change.
+_GSM_VERSION_NUMBER_RE: Final = re.compile(r"[0-9]+")
+
+
+def _gsm_ref_pins_a_version(store_ref: str) -> bool:
+    """Whether a GSM *store_ref* (``<project>/<secret>/versions/<n>``) pins a numbered version.
+
+    Parsed as the GSM credential read does: the ``#<field>`` part is cut at
+    the last ``#``, and the path is trimmed.
+    """
+    body, sep, _field = store_ref.rpartition("#")
+    parts = (body if sep else store_ref).strip().split("/")
+    return (
+        len(parts) == 4
+        and parts[2] == "versions"
+        and _GSM_VERSION_NUMBER_RE.fullmatch(parts[3]) is not None
+    )
+
+
+def _restage_other_store(kind: str, store_ref: str, target_name: str | None) -> str:
+    """The restage step for a ref of a store other than Vault."""
+    if kind == "gsm" and _gsm_ref_pins_a_version(store_ref):
+        own_line, word = _restage_target_own_line(target_name)
+        with_name = " with that name" if own_line else ""
+        space = "" if own_line else " "
+        return (
+            f"{own_line}{space}The secret_ref pins one version of the secret, so MEHO "
+            f"reads only that version. Add the corrected credential as a new version "
+            f"of that secret, set the target's secret_ref to the new version with "
+            f"`meho targets update {word} --secret-ref <ref>`{with_name}, then retry."
+        )
+    return f" Store the corrected credential in the {kind!r} store at that ref, then retry."
+
+
+def _restage_unknown_store(target_name: str | None, default_kind: str) -> str:
+    """The restage steps when the target's ``secret_ref`` is not known."""
+    _, put = _restage_vault_put(None)
+    if default_kind == "vault":
+        vault_ref = "a `vault:` ref, or a ref with no `<kind>:` prefix on this install"
+    else:
+        vault_ref = (
+            f"a `vault:` ref; on this install a ref with no `<kind>:` prefix "
+            f"is in the {default_kind!r} store"
+        )
+    return (
+        f"{_restage_find_ref(target_name)} For a Vault ref ({vault_ref}), restage "
+        f"it through MEHO: "
+        + _restage_vault_steps(
+            put, path_note=", where <path> is the ref without its `vault:` prefix"
+        )
+        + " For a ref of another store, store the corrected credential in that "
+        "store at that ref, then retry."
+    )
+
+
+def _restage_default_store() -> str:
+    """The install's default credential store; the settings default when they cannot load."""
+    try:
+        return get_settings().credential_backend
+    except Exception:  # the error path never raises
+        return DEFAULT_CREDENTIAL_BACKEND
+
+
 def _auth_restage_remediation(target_name: str | None, secret_ref: str | None) -> str:
     """The restage-the-stale-credential remediation clause (#2329).
 
@@ -2554,24 +2993,43 @@ def _auth_restage_remediation(target_name: str | None, secret_ref: str | None) -
     ``connector_vault_forbidden`` remediation shape (state the likely cause,
     name the exact thing to fix, give the command). The credential is most
     likely stale because the target's service-account password was rotated
-    upstream while the backplane-side Vault copy lagged -- the routine event
+    upstream while the backplane-side copy lagged -- the routine event
     the filing (#2329) documents -- so the fix is to restage the credential,
     not to widen a policy.
 
-    #2400: names the **real** staging surface. The prior text pointed at
-    ``meho target credential set <name>``, which does not exist in the CLI --
-    it sent both MFC 401 reporters (#2395, #2396) down a credential rabbit
-    hole citing a phantom command. A target's credential is staged by writing
-    it back to its Vault ``secret_ref`` with ``meho vault kv put``.
+    The ref is read as the credential read reads it: trimmed, then split by
+    :func:`_restage_store`. A Vault ref gives
+    ``meho vault kv put secret <path> --data @<file>``, with the path without
+    its ``vault:`` prefix: the JSON object comes from a file that only the
+    reader can read, so no credential value stands on the command line. A
+    ref of another store gives no Vault command: the hint says to store the
+    credential in that store at that ref, or, for a GSM ref that pins one
+    version, to add a new version and point the ref at it. Without a ref the
+    hint names how to read and set one, and the steps for each store. A
+    stored value goes into a command only through :func:`_shell_arg`.
     """
+    ref = (secret_ref or "").strip()
     who = f"target {target_name!r}" if target_name else "this target"
-    ref_clause = f" (secret_ref {secret_ref!r})" if secret_ref else ""
-    return (
+    ref_clause = f" (secret_ref {ref!r})" if ref else ""
+    lead = (
         f"the credential for {who}{ref_clause} appears stale or wrong -- most "
-        f"likely the upstream service-account password was rotated while the "
-        f"backplane-side Vault copy lagged. Restage it by writing the corrected "
-        f"secret back to its Vault path with "
-        f"`meho vault kv put <mount> <path> --data <field>=<value>`, then retry."
+        f"likely the upstream service-account password was rotated while the"
+    )
+    tail = f" {_RESTAGE_NEVER_ON_LINE} {_RESTAGE_GUIDE}"
+    if not ref:
+        steps = _restage_unknown_store(target_name, _restage_default_store())
+        return f"{lead} stored copy lagged.{steps}{tail}"
+    kind, path = _restage_store(ref)
+    if kind != "vault":
+        steps = _restage_other_store(kind, path, target_name)
+        return (
+            f"{lead} copy in the {kind!r} credential store lagged.{steps} {_RESTAGE_NEVER_ON_LINE}"
+        )
+    own_line, put = _restage_vault_put(path)
+    space = "" if own_line else " "
+    return (
+        f"{lead} backplane-side Vault copy lagged.{own_line}{space}Restage it "
+        f"through MEHO: {_restage_vault_steps(put)}{tail}"
     )
 
 
@@ -2593,6 +3051,21 @@ def _auth_scheme_remediation(target_name: str | None) -> str:
         f"stale credential -- do NOT restage. Verify the target's auth_model / "
         f"authorization scheme against what the connector and the appliance "
         f"expect."
+    )
+
+
+def _auth_missing_right_remediation(target_name: str | None) -> str:
+    """The give-the-account-the-right remediation clause.
+
+    For a sign-in that the system answered with "the account lacks a right":
+    the credential works, so restaging it is the wrong fix. Names no command:
+    the right is given in the product's own user and role settings.
+    """
+    who = f"target {target_name!r}" if target_name else "this target"
+    return (
+        f"In the product's own user and role settings, give the account of "
+        f"{who} the right this operation needs. The credential works, so do not "
+        f"change the stored credential."
     )
 
 
@@ -2636,6 +3109,7 @@ def _auth_failed_summary(
     relogin: Literal["not_available", "attempted_failed", "reestablished"],
     over_http: bool,
     session_ended: bool = False,
+    missing_right: bool = False,
 ) -> str:
     """Compose the stage-aware operator-facing ``connector_auth_failed`` summary (#2400).
 
@@ -2661,7 +3135,10 @@ def _auth_failed_summary(
     *status_label* is ``HTTP <status>`` when the connector got a real HTTP
     status, else ``cause <cause>``. With ``over_http=False`` (a database
     login, for example) the establish text says that the system refused
-    the login, not that an HTTP login was rejected (#6154).
+    the login, not that an HTTP login was rejected (#6154). With
+    *missing_right* the establish text says that the system accepted the
+    credential but the account lacks a right, not that it refused the
+    credential.
     """
     if stage == "call" and session_ended:
         return (
@@ -2676,7 +3153,14 @@ def _auth_failed_summary(
             f"{remediation} {_AUTH_FAILED_DOC_TAIL}"
         )
     if stage == "establish":
-        if over_http:
+        if missing_right:
+            lead = (
+                f"connector_auth_failed: the account lacks a right it needs "
+                f"({status_label}) -- the system at {host} accepted the "
+                f"credential, but the account may not do this. Give the account "
+                f"the missing right."
+            )
+        elif over_http:
             lead = (
                 f"connector_auth_failed: the login itself was rejected "
                 f"({status_label}) for {host} -- the credential was refused at "
@@ -2851,12 +3335,19 @@ def result_connector_auth_failed(
     upstream_message = (
         _http_upstream_message(upstream_response) if upstream_response is not None else None
     )
+    missing_right = (
+        stage == "establish"
+        and isinstance(exc, ConnectorAuthError)
+        and exc.reason == AUTH_REASON_MISSING_RIGHT
+    )
     if isinstance(exc, ConnectorAuthError) and exc.remediation:
         # The connector named a more specific fix than the stage default
         # (#3865, #3566).
         remediation = exc.remediation
     elif stage == "after_relogin":
         remediation = _auth_scheme_remediation(target_name)
+    elif missing_right:
+        remediation = _auth_missing_right_remediation(target_name)
     else:
         remediation = _auth_restage_remediation(target_name, secret_ref)
     uncertain = changes_target and stage != "establish"
@@ -2874,6 +3365,7 @@ def result_connector_auth_failed(
         relogin=relogin,
         over_http=over_http,
         session_ended=cause.startswith("session_ended_"),
+        missing_right=missing_right,
     )
     if uncertain:
         summary = _without_retry_advice(summary)
@@ -2961,9 +3453,11 @@ def result_connector_vault_forbidden(
       refused path (``extras.refused_path``, the path only, never the
       Vault address) and holds no hvac text either.
     * **no target / no ref** (a typed ``vault.*`` op denied by the Vault
-      ACL itself) — a generic Vault-authorization cause, tailed with
-      hvac's text as ``Vault said: ...`` and kept in
-      ``extras.exception_message`` (capped at :data:`_EXC_MESSAGE_CAP`).
+      ACL itself) — a generic Vault-authorization cause that names the
+      requested path in ``error``. ``extras.exception_message`` is a
+      sentence MEHO wrote.
+
+    Every shape logs the store's text as ``vault_request_failed``.
 
     ``target`` is typed :class:`typing.Any` because the dispatcher
     threads the live ORM/duck-typed target (or ``None``) through; only
@@ -2973,6 +3467,7 @@ def result_connector_vault_forbidden(
     ``secret_ref_derived`` / ``expected_secret_ref`` / ``exception_class``
     so an agent can branch without re-parsing the text.
     """
+    log_store_error(exc, op_id=op_id)
     own_ref = isinstance(exc, TargetSecretForbiddenError)
     if isinstance(exc, TargetSecretForbiddenError):
         secret_ref: Any = exc.secret_ref
@@ -3069,14 +3564,12 @@ def result_connector_vault_forbidden(
             "docs/codebase/error-message-shape.md for the dispatch error "
             "convention."
         )
-        # Target-less denial: the raw Vault text is the only detail.
-        msg = str(exc)
-        if len(msg) > _EXC_MESSAGE_CAP:
-            msg = msg[:_EXC_MESSAGE_CAP] + "...<truncated>"
-        if msg:
-            # hvac renders Forbidden as "permission denied, on GET <url>".
-            summary = f"{summary}{VAULT_SAID}{msg}"
-        extras["exception_message"] = msg
+        # Target-less denial: name only the requested path, never the store's
+        # text or address.
+        requested_path = _vault_path_of(exc)
+        if requested_path:
+            summary = f"{summary} The requested path is {requested_path!r}."
+        extras["exception_message"] = STORE_REFUSED_TEXT
     return OperationResult(
         status="error",
         op_id=op_id,
@@ -3158,13 +3651,10 @@ def result_connector_vault_write_forbidden(
     (``error_code`` / ``path`` / ``identity_hint`` / ``doc_ref`` /
     ``exception_class`` / ``exception_message``) so an agent can branch on
     the write-identity gap without re-parsing the text (#1141 convention).
-    The hvac ``Forbidden`` text names only the operator-supplied path — no
-    secret material — and tails the operator-facing string under the
-    :data:`_EXC_MESSAGE_CAP` discipline.
+    ``exception_message`` is a sentence MEHO wrote. The store's text goes
+    to the server log as ``vault_request_failed``.
     """
-    msg = str(exc)
-    if len(msg) > _EXC_MESSAGE_CAP:
-        msg = msg[:_EXC_MESSAGE_CAP] + "...<truncated>"
+    log_store_error(exc, op_id=op_id)
     path_clause = f" on {write_path!r}" if write_path else ""
     identity_clause = (
         f" The write dispatched under identity {identity_hint!r}." if identity_hint else ""
@@ -3201,10 +3691,6 @@ def result_connector_vault_write_forbidden(
         f"backplane's shared Vault policy — the write grant is per-operator "
         f"templated. See {_VAULT_WRITE_POLICY_DOC} §6 for the write-identity contract."
     )
-    if msg:
-        # hvac renders Forbidden as "permission denied, on POST <url>" — the
-        # URL is the operator-supplied data path, never secret material.
-        summary = f"{summary}{VAULT_SAID}{msg}"
     return OperationResult(
         status="error",
         op_id=op_id,
@@ -3216,7 +3702,7 @@ def result_connector_vault_write_forbidden(
             "identity_hint": identity_hint,
             "doc_ref": f"{_VAULT_WRITE_POLICY_DOC}#6-kv-v2-write-surface",
             "exception_class": type(exc).__name__,
-            "exception_message": msg,
+            "exception_message": STORE_REFUSED_TEXT,
         },
     )
 

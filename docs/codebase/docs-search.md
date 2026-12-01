@@ -206,9 +206,9 @@ deployment's own docs-service token:
   one the connector dial path uses, so a name that does not resolve at
   connect time is refused too: the pre-dial screen lets an unresolved
   name through, and without this check the transport would look the name
-  up again and connect to whatever it then answered. Only a host listed
-  verbatim on the target allowlist (see *Destination screen* above) is
-  dialed by name. A refused
+  up again and connect to whatever it then answered. A host listed
+  verbatim on the target allowlist (see *Destination screen* above) gets
+  no exception: when it does not resolve, it is refused too. A refused
   address or an unresolved name surfaces as `CorpusDialBlockedError`, an
   `httpx.ConnectError`, which `_dial_corpus` maps onto `CorpusUnavailable`
   like any other failed connect, and no socket is opened.
@@ -1420,7 +1420,7 @@ oracle.
 
 `read` is not in the sensitive op-class set
 (`credential_read` / `credential_mint` / `credential_write` /
-`audit_query`), so `redact_payload` publishes the **full** payload to
+`credential_use` / `audit_query`), so `redact_payload` publishes the **full** payload to
 the per-tenant broadcast feed. That is safe here because the bound
 payload is only the query *hash*, the binary product/version scope, the
 `collection`, `target` and `scope_source` values, and the hit count —

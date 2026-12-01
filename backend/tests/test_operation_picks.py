@@ -40,6 +40,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import OperationCallRecord, OperationSearchRecord
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.tools import operations as operation_tools
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operation_picks import recorder
 from meho_backplane.operation_picks.recorder import (
     LINK_WINDOW,
@@ -575,9 +576,13 @@ async def test_hosted_agent_tools_record_with_the_agent_session(operator: Operat
 
 def _rest_app(operator: Operator) -> FastAPI:
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.include_router(operations_api.router)
     app.include_router(picks_api.router)
     app.dependency_overrides[operations_api._require_operator.dependency] = lambda: operator
+    app.dependency_overrides[operations_api._require_operator_for_call.dependency] = lambda: (
+        operator
+    )
     app.dependency_overrides[picks_api._require_operator.dependency] = lambda: operator
     return app
 

@@ -126,7 +126,9 @@ async def _park(
     status: ApprovalRequestStatus = ApprovalRequestStatus.APPROVED,
     decided_ago: timedelta | None = None,
     release_id: str | None = None,
+    old_row: bool = False,
 ) -> uuid.UUID:
+    """Store a request; with *old_row* the row holds *params* as an older release stored them."""
     async with get_sessionmaker()() as s:
         request = await create_pending_request(
             s,
@@ -134,9 +136,11 @@ async def _park(
             connector_id="example-1.x",
             op_id=op_id,
             target=None,
-            params=params,
+            params={} if old_row else params,
             params_hash=compute_params_hash(params),
         )
+        if old_row:
+            request.params = params
         if status is not ApprovalRequestStatus.PENDING:
             request.status = status.value
             request.reviewed_by = "op:reviewer"
@@ -199,7 +203,9 @@ async def test_an_unstarted_approved_credential_write_expires_and_keeps_no_value
 @pytest.mark.asyncio
 async def test_an_unstarted_approved_request_keeps_no_secret_named_value() -> None:
     tenant_id = await _tenant()
-    request_id = await _park(tenant_id, _SPEC_OP, _SPEC_PARAMS, decided_ago=_past_ttl())
+    request_id = await _park(
+        tenant_id, _SPEC_OP, _SPEC_PARAMS, decided_ago=_past_ttl(), old_row=True
+    )
 
     assert await sweep_expired_approvals() == 1
 
@@ -535,9 +541,13 @@ async def test_the_clean_up_covers_ended_rows_and_leaves_rows_that_can_run(
     tenant_id = await _tenant()
     rejected = await _park(tenant_id, _SPEC_OP, _SPEC_PARAMS, status=ApprovalRequestStatus.REJECTED)
     await _store_the_old_way(tenant_id, rejected, _SPEC_PARAMS)
-    waiting = await _park(tenant_id, _SPEC_OP, _SPEC_PARAMS, status=ApprovalRequestStatus.PENDING)
-    approved_now = await _park(tenant_id, _SPEC_OP, _SPEC_PARAMS, release_id=running_release)
-    started = await _park(tenant_id, _SPEC_OP, _SPEC_PARAMS, release_id="release-a")
+    waiting = await _park(
+        tenant_id, _SPEC_OP, _SPEC_PARAMS, status=ApprovalRequestStatus.PENDING, old_row=True
+    )
+    approved_now = await _park(
+        tenant_id, _SPEC_OP, _SPEC_PARAMS, release_id=running_release, old_row=True
+    )
+    started = await _park(tenant_id, _SPEC_OP, _SPEC_PARAMS, release_id="release-a", old_row=True)
     async with get_sessionmaker()() as s:
         row = await get_request(s, tenant_id=tenant_id, request_id=started)
         row.resumed_at = datetime.now(UTC)
@@ -555,7 +565,9 @@ async def test_the_clean_up_covers_ended_rows_and_leaves_rows_that_can_run(
 @pytest.mark.asyncio
 async def test_without_a_release_identity_no_approved_row_is_cleaned() -> None:
     tenant_id = await _tenant()
-    request_id = await _park(tenant_id, _SPEC_OP, _SPEC_PARAMS, release_id="release-a")
+    request_id = await _park(
+        tenant_id, _SPEC_OP, _SPEC_PARAMS, release_id="release-a", old_row=True
+    )
 
     await hide_values_of_requests_that_cannot_run()
 

@@ -57,6 +57,7 @@ from meho_backplane.connectors.registry import (
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.settings import get_settings
 from tests._ssh_fakes import FakeSshConnection
+from tests.conftest import MehoLogs
 
 # ---------------------------------------------------------------------------
 # Environment + registry fixtures
@@ -361,14 +362,14 @@ async def test_remote_bash_with_sudo_rejects_multiline_password(
 
 async def test_remote_bash_with_sudo_does_not_log_password(
     _mock_ssh_conn: FakeSshConnection,
-    caplog: pytest.LogCaptureFixture,
+    meho_logs: MehoLogs,
 ) -> None:
     """The structured log event records cmd_len/exit_code, not the password."""
     connector = Bind9Connector()
     secret = "leak-detector-canary-1234"  # NOSONAR
     with (
         patch.object(connector, "_connect", AsyncMock(return_value=_mock_ssh_conn)),
-        caplog.at_level(logging.INFO),
+        meho_logs.caplog.at_level(logging.INFO),
     ):
         await connector._remote_bash_with_sudo(
             _TARGET,
@@ -376,29 +377,30 @@ async def test_remote_bash_with_sudo_does_not_log_password(
             sudo_password=secret,
         )
 
-    # No log record (formatted text or structured event KV) carries
-    # the canary. The structured-logger structlog routes through the
-    # stdlib logging machinery, so caplog's records are the union of
-    # both surfaces. Cover both the rendered ``message`` and the per-
-    # record attribute dict so a future log-shape refactor cannot
-    # accidentally route the password through a different field.
-    for record in caplog.records:
+    # The connector's ``ssh_sudo_command_executed`` event is written by
+    # structlog's print logger to stdout, so it is never in
+    # ``caplog.records``. ``meho_logs.text()`` holds that stdout line and
+    # the standard ``logging`` records. The record loop also checks each
+    # record's attribute dict, so a future log-shape change cannot hide
+    # the password in a field that ``getMessage()`` does not render.
+    for record in meho_logs.caplog.records:
         rendered = record.getMessage()
         assert secret not in rendered
         for key, value in record.__dict__.items():
             assert secret not in str(value), f"sudo password leaked into log record attr {key!r}"
+    assert secret not in meho_logs.text()
 
 
 async def test_remote_bash_with_sudo_does_not_log_script_body(
     _mock_ssh_conn: FakeSshConnection,
-    caplog: pytest.LogCaptureFixture,
+    meho_logs: MehoLogs,
 ) -> None:
     """The script body is not logged either -- only its length goes into the event."""
     connector = Bind9Connector()
     script = "rndc-reload-canary; cat /etc/bind/named.conf; echo done"
     with (
         patch.object(connector, "_connect", AsyncMock(return_value=_mock_ssh_conn)),
-        caplog.at_level(logging.INFO),
+        meho_logs.caplog.at_level(logging.INFO),
     ):
         await connector._remote_bash_with_sudo(
             _TARGET,
@@ -410,11 +412,12 @@ async def test_remote_bash_with_sudo_does_not_log_script_body(
     # log-shape refactor could surface the script body via a structured
     # event field (``cmd_body``, ``payload``, etc.) that ``getMessage()``
     # never renders, and the message-only check would silently regress.
-    for record in caplog.records:
+    for record in meho_logs.caplog.records:
         rendered = record.getMessage()
         assert script not in rendered
         for key, value in record.__dict__.items():
             assert script not in str(value), f"script body leaked into log record attr {key!r}"
+    assert script not in meho_logs.text()
 
 
 def test_remote_bash_with_sudo_signature_makes_misordering_unrepresentable() -> None:

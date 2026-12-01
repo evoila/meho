@@ -227,7 +227,7 @@ Cobra verb tree at [`cli/internal/cmd/connector/`](../../cli/internal/cmd/connec
 | `meho connector enable <connector_id> [--confirm]` | `tenant_admin` | `POST /api/v1/connectors/{id}/enable` |
 | `meho connector disable <connector_id> [--confirm]` | `tenant_admin` | `POST /api/v1/connectors/{id}/disable` |
 
-The tree has more verbs than this table: `ingest-status`, `enable-reads`, `overrides`, `remove-override`, `delete`, `catalog` and `tenant-setting` (see `meho connector --help` and [`docs-site/reference/cli.md`](../../docs-site/reference/cli.md)).
+The tree has more verbs than this table: `ingest-status`, `confirm-group` (a person confirms the attributes of a group of imported operations), `enable-reads` (always refused: MEHO no longer switches on reads by the HTTP verb), `overrides`, `remove-override`, `delete`, `catalog` and `tenant-setting` (see `meho connector --help` and [`docs-site/reference/cli.md`](../../docs-site/reference/cli.md)).
 
 Enable / disable are gated on an interactive confirmation prompt by default; `--confirm` skips it for CI / scripted use. `--json` on every read verb emits machine-readable JSON. The `@<file>` suffix on `--when-to-use` and `--custom-description` reads the value from a file so longer prose stays out of shell history.
 
@@ -245,7 +245,7 @@ Defined in [`api/v1/connectors_ingest.py`](../../backend/src/meho_backplane/api/
 | `/api/v1/connectors/{id}/enable` | `POST` | `tenant_admin` | 204 No Content |
 | `/api/v1/connectors/{id}/disable` | `POST` | `tenant_admin` | 204 No Content |
 
-The same router also serves `GET /api/v1/connectors/ingest/jobs/{job_id}` (job status), `GET /api/v1/connectors/catalog`, `POST /api/v1/connectors/{id}/enable-reads`, `DELETE /api/v1/connectors/{id}/operation-overrides/{op_id:path}` and `DELETE /api/v1/connectors/{id}`.
+The same router also serves `GET /api/v1/connectors/ingest/jobs/{job_id}` (job status), `GET /api/v1/connectors/catalog`, `POST /api/v1/connectors/{id}/enable-reads` (always refused with `410`), `DELETE /api/v1/connectors/{id}/operation-overrides/{op_id:path}` and `DELETE /api/v1/connectors/{id}`. A separate router serves `POST /api/v1/connectors/{id}/groups/{group_key}/confirm-attributes`: a person confirms the attributes of every imported operation of a group.
 
 Ingesting into the built-in scope (no tenant id) and deleting a built-in connector's rows also need the `platform_admin` flag (#5607). A running ingest job reports its step (`phase`: `parse`, `register` or `grouping`, with `phase_started_at`) in the job status route and in `meho_connector_ingest_status` (#5789).
 
@@ -267,7 +267,7 @@ Defined in [`mcp/tools/connector_admin.py`](../../backend/src/meho_backplane/mcp
 | `meho_connector_enable` | `tenant_admin` | `ReviewService.enable_connector()` |
 | `meho_connector_disable` | `tenant_admin` | `ReviewService.disable_connector()` |
 
-Three more ship with them: `meho_connector_ingest_status` (`operator`), `meho_connector_enable_reads` and `meho_connector_delete` (`tenant_admin`). `meho_connector_list` is on the default working surface. The others are **operator-plane** tools, listed only for a session with the `mcp:admin` scope ([`docs/codebase/mcp.md`](../codebase/mcp.md)). The registry's `all_tools_for(operator)` filter hides them from `tools/list` for operators whose role doesn't meet `required_role`, and the `handle_tools_call` dispatcher re-checks the rank at invocation so a client that guesses a hidden tool name is still rejected.
+Three more ship with them: `meho_connector_ingest_status` (`operator`), `meho_connector_enable_reads` (always refused) and `meho_connector_delete` (`tenant_admin`). `meho_connector_list` is on the default working surface. The others are **operator-plane** tools, listed only for a session with the `mcp:admin` scope ([`docs/codebase/mcp.md`](../codebase/mcp.md)). The registry's `all_tools_for(operator)` filter hides them from `tools/list` for operators whose role doesn't meet `required_role`, and the `handle_tools_call` dispatcher re-checks the rank at invocation so a client that guesses a hidden tool name is still rejected.
 
 There is **no parallel admin service class**; each handler converts the JSON-Schema-validated `arguments` dict into the canonical Pydantic model from `api_schemas` and calls the service directly. Responses are `model_dump(mode="json")`-ed onto the wire.
 

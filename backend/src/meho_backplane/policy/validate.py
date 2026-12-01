@@ -28,7 +28,17 @@ is refused by
 :func:`meho_backplane.policy.routing_floor.tenant_floor_mistakes`. The ``bindings`` are checked by
 :func:`~meho_backplane.policy.bindings.binding_mistakes`: no binding in the
 install's file, no runner, no agent or service with a kind that may
-approve, and no unknown category.
+approve, and no unknown category. The key ``limits`` is checked by
+:func:`~meho_backplane.policy.limits.limits_mistakes`: only in the
+install's file. The ``agents`` rules are checked by
+:func:`~meho_backplane.policy.agent_rules.agent_rules_mistakes`: only in a
+tenant's file, and never above the outer limit of the install's policy.
+The ``approvals`` part is checked by
+:func:`~meho_backplane.policy.approvals_part.approvals_mistakes`: never
+lower than the default, a tenant's entry never looser than the install's,
+and each operation entry names a known op id or a named action. The three
+parts are checked the same way with any state of the ``CUSTOM_POLICY``
+switch.
 """
 
 from __future__ import annotations
@@ -47,6 +57,8 @@ from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.operations.caller_address import has_caller_address
 from meho_backplane.operations.credential_read import has_credential_read_floor
 from meho_backplane.operations.role_floors import role_floor_for
+from meho_backplane.policy.agent_rules import RULE_CALLERS, agent_rules_mistakes
+from meho_backplane.policy.approvals_part import approvals_mistakes
 from meho_backplane.policy.bindings import binding_mistakes
 from meho_backplane.policy.classification import (
     RISK_LEVELS,
@@ -62,6 +74,7 @@ from meho_backplane.policy.classification import (
     taxonomy_from_documents,
 )
 from meho_backplane.policy.document import read_kind
+from meho_backplane.policy.limits import agent_limit, limits_mistakes
 from meho_backplane.policy.routing import group_names, routing_mistakes, today_kinds
 from meho_backplane.policy.routing_floor import tenant_floor_mistakes
 
@@ -99,6 +112,7 @@ async def load_known_ops(
         EndpointDescriptor.op_id,
         EndpointDescriptor.safety_level,
         EndpointDescriptor.parameter_schema,
+        EndpointDescriptor.op_class,
     ).outerjoin(group, EndpointDescriptor.group_id == group.id)
     if scope == "tenant":
         visible: ColumnElement[bool] = EndpointDescriptor.tenant_id.is_(None)
@@ -109,10 +123,10 @@ async def load_known_ops(
         KnownOp(
             coords=OpCoordinates(f"{impl_id}-{version}", group_key, op_id),
             safety_level=str(safety_level),
-            shows_secret=has_credential_read_floor(op_id),
+            shows_secret=has_credential_read_floor(op_id, stored_op_class=stored_op_class),
             caller_address=has_caller_address(parameter_schema),
         )
-        for impl_id, version, group_key, op_id, safety_level, parameter_schema in (
+        for impl_id, version, group_key, op_id, safety_level, parameter_schema, stored_op_class in (
             await session.execute(stmt)
         ).tuples()
     ]
@@ -306,6 +320,17 @@ def check_document(
     if scope == "tenant":
         mistakes.extend(tenant_floor_mistakes(document, install_document))
     mistakes.extend(binding_mistakes(document, scope=scope, taxonomy=taxonomy))
+    mistakes.extend(limits_mistakes(document, scope=scope))
+    limits = {caller: agent_limit(install_document, caller) for caller in RULE_CALLERS}
+    mistakes.extend(agent_rules_mistakes(document, scope=scope, limits=limits))
+    mistakes.extend(
+        approvals_mistakes(
+            document,
+            scope=scope,
+            install_document=install_document,
+            known_op_ids={op.coords.op_id for op in ops},
+        )
+    )
     if mistakes:
         return _capped(mistakes)
     entries = entries_from_document(document, scope=scope)

@@ -508,11 +508,13 @@ async def _resume_approved_or_already_resumed(
         get_request,
         persist_resume_result,
         refuse_resume_if_asker_blocked,
+        refuse_resume_if_parent_params_changed,
         refuse_resume_if_preview_changed,
         refuse_resume_if_release_changed,
         refuse_resume_if_target_changed,
     )
     from meho_backplane.operations.meta_tools import apply_target_fqdn_override
+    from meho_backplane.operations.op_class_of import request_op_class
     from meho_backplane.operations.shutdown_drain import is_draining, shutting_down_result
 
     # #5024: a stopping pod starts no new run. Refuse before the claim and
@@ -611,14 +613,19 @@ async def _resume_approved_or_already_resumed(
             await discard_handoff(session, approval_request_id, operator.tenant_id)
         await session.commit()
 
+    # The parent's params of a step must be the ones stored with the request.
+    parent_refusal = await refuse_resume_if_parent_params_changed(operator, request, resume_parent)
+    if parent_refusal is not None:
+        return parent_refusal.model_dump(mode="json")
+
     preview_refusal = await refuse_resume_if_preview_changed(
         operator, request, resolved_target, call_arguments.get("params") or {}
     )
     if preview_refusal is not None:
         return preview_refusal.model_dump(mode="json")
 
-    # The re-dispatch threads ``_approved=True`` through the policy gate, so
-    # the durable approval-decision row is the authorization.
+    # The re-dispatch threads ``_approved=True``: the approval is not asked
+    # for again, and the agent's rights are checked again for the run.
     envelope = await _redispatch_approved(
         operator=operator,
         request=request,
@@ -629,7 +636,12 @@ async def _resume_approved_or_already_resumed(
     # #3486: store the outcome, as the operator resume does, so the list and
     # show views move the request from ``started`` to ``executed`` or
     # ``failed``. Fail-soft: the dispatch's own audit row already committed.
-    await persist_resume_result(approval_request_id, envelope, parked_op_id=request.op_id)
+    await persist_resume_result(
+        approval_request_id,
+        envelope,
+        parked_op_id=request.op_id,
+        parked_op_class=request_op_class(request.op_id, request.proposed_effect),
+    )
     return envelope
 
 
@@ -660,6 +672,7 @@ async def _redispatch_approved(
     from meho_backplane.auth.principal_block import checking_logins_for_steps
     from meho_backplane.operations._audit import parent_audit_id_var
     from meho_backplane.operations.approval_queue import composite_resume_binding, requester_of
+    from meho_backplane.operations.approved_run_rights import bind_approved_run
     from meho_backplane.operations.meta_tools import call_operation_with_approval
 
     parent_token = parent_audit_id_var.set(request.request_audit_id)
@@ -667,6 +680,8 @@ async def _redispatch_approved(
         with (
             # Each step of the run also checks the person who asked.
             checking_logins_for_steps(request.principal_sub, request.tenant_id),
+            # The rights of who asked are checked again for the run.
+            bind_approved_run(request),
             composite_resume_binding(
                 subop_op_id=request.op_id,
                 subop_params_hash=request.params_hash,

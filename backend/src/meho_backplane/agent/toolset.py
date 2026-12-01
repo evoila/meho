@@ -188,15 +188,21 @@ from meho_backplane.agent.toolset_operations import (
 )
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.mcp.registry import capability_satisfied, role_at_least
+from meho_backplane.mcp.tools._preview_typed_writes_text import k8s_apply_dry_run_description
 from meho_backplane.mcp.tools.connector_admin import reduce_connector_list
 from meho_backplane.operation_picks.recorder import recorded_meta_tool
 from meho_backplane.operations._target_connector_limit import connector_limit
-from meho_backplane.operations.deny_reasons import CONNECTOR_NOT_ALLOWED, ROLE_INSUFFICIENT
+from meho_backplane.operations.deny_reasons import (
+    CONNECTOR_NOT_ALLOWED,
+    INSUFFICIENT_ROLE,
+    ROLE_INSUFFICIENT,
+)
 from meho_backplane.operations.meta_tools import (
     call_operation,
     list_operation_groups,
     search_operations,
 )
+from meho_backplane.operations.role_floors import reader_change_refusal
 from meho_backplane.settings import get_settings
 
 __all__ = [
@@ -423,8 +429,16 @@ _META_TOOL_CATALOG: tuple[MetaToolSpec, ...] = (
 )
 
 
+#: The hosted tool whose text follows ``K8S_APPLY_PREVIEW_DRY_RUN``.
+_PREVIEW_OPERATION = "preview_operation"
+
+
 def _active_catalog() -> tuple[MetaToolSpec, ...]:
     """Return the catalog for a run, with the operation tools the setting picks.
+
+    With ``K8S_APPLY_PREVIEW_DRY_RUN`` on, ``preview_operation`` gets the
+    text that names the dry run of ``k8s.apply``
+    (:func:`_preview_with_k8s_apply_dry_run`).
 
     Off (the default): :data:`_META_TOOL_CATALOG` as it is. On: the same
     catalog, with the three operation tools built from the MCP tools in the
@@ -436,13 +450,35 @@ def _active_catalog() -> tuple[MetaToolSpec, ...]:
     hand-written copies with the input take the place of the plain ones.
     """
     settings = get_settings()
+    swap: dict[str, MetaToolSpec]
     if settings.agent_operation_tools_from_mcp:
         swap = {spec.name: spec for spec in build_operation_meta_tools()}
     elif settings.search_typed_first:
-        swap = _OPERATIONS_META_TOOLS_WITH_RAW
+        swap = dict(_OPERATIONS_META_TOOLS_WITH_RAW)
     else:
+        swap = {}
+    if settings.k8s_apply_preview_dry_run:
+        swap[_PREVIEW_OPERATION] = _preview_with_k8s_apply_dry_run()
+    if not swap:
         return _META_TOOL_CATALOG
     return tuple(swap.get(m.name, m) for m in _META_TOOL_CATALOG)
+
+
+def _preview_with_k8s_apply_dry_run() -> MetaToolSpec:
+    """The hosted ``preview_operation`` whose text names the dry run of ``k8s.apply``.
+
+    Only while ``K8S_APPLY_PREVIEW_DRY_RUN`` is on: the preview then sends a
+    dry run to the cluster, and the registered text says it sends nothing.
+    """
+    spec = next(m for m in _META_TOOL_CATALOG if m.name == _PREVIEW_OPERATION)
+    return MetaToolSpec(
+        name=spec.name,
+        handler=spec.handler,
+        description=k8s_apply_dry_run_description(spec.description),
+        parameter_schema=spec.parameter_schema,
+        required_role=spec.required_role,
+        required_capability=spec.required_capability,
+    )
 
 
 #: Catalog tools a spec must name in ``meta_tools`` to get (#3759, #5852).
@@ -639,7 +675,11 @@ def _refuse_disallowed_connector(
 
 
 def _refuse_role_below_floor(meta: MetaToolSpec, operator: Operator) -> None:
-    """Raise :class:`ToolRefusedRetry` when *operator*'s role is below *meta*'s floor."""
+    """Raise :class:`ToolRefusedRetry` when *operator*'s role is below *meta*'s floor.
+
+    A Reader at a write tool (``add_to_memory``, ``add_to_knowledge``) gets
+    the code ``insufficient_role`` and the Reader sentence.
+    """
     if role_at_least(operator.tenant_role, meta.required_role):
         return
     _log.warning(
@@ -648,6 +688,15 @@ def _refuse_role_below_floor(meta: MetaToolSpec, operator: Operator) -> None:
         operator_sub=operator.sub,
         tenant_id=str(operator.tenant_id),
     )
+    sentence = reader_change_refusal(
+        operator.tenant_role, is_change=meta.name in WRITE_META_TOOL_NAMES
+    )
+    if sentence is not None:
+        raise ToolRefusedRetry(
+            f"{INSUFFICIENT_ROLE}: {sentence} Do not retry it.",
+            reason_code=INSUFFICIENT_ROLE,
+            reason=f"{INSUFFICIENT_ROLE}: {sentence}",
+        )
     raise ToolRefusedRetry(
         f"forbidden: {meta.name!r} requires a higher role. Do not retry it.",
         reason_code=ROLE_INSUFFICIENT,

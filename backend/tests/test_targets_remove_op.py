@@ -18,7 +18,8 @@
   own request; an agent login waits for a person (#3980), also in sandbox
   mode, where a delete grant does not cover an agent; a service
   principal waits and cannot get a standing grant (422); in sandbox mode a
-  delete grant lets a service principal run it at once.
+  delete grant lets a service principal run it at once, also with the
+  switch ``CUSTOM_POLICY`` on.
 * **Preview** -- names the target, its product and the ``graph_node`` count.
 * **Audit** -- every call writes a row with op id ``targets.remove``.
 """
@@ -62,6 +63,7 @@ from meho_backplane.operations.approval_queue import (
     resume_dispatch_after_approval,
 )
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
+from meho_backplane.operations.role_floors import READER_CHANGE_SENTENCE
 from meho_backplane.settings import get_settings
 from tests._sandbox_mode_helpers import (
     grant_use_rows,
@@ -325,7 +327,17 @@ async def _ask_and_approve(asker: Operator, approver: Operator, target_id: uuid.
     return await resume_dispatch_after_approval(operator=approver, request=request)
 
 
-@pytest.mark.parametrize("asker_role", [TenantRole.OPERATOR, TenantRole.READ_ONLY])
+async def test_a_reader_cannot_ask_to_remove_a_target() -> None:
+    row = await _seed("asked-by-read_only")
+
+    call = await call_operation(_operator("op-asker", role=TenantRole.READ_ONLY), _args(row.id))
+
+    assert call["status"] == "denied", call
+    assert READER_CHANGE_SENTENCE in str(call.get("error"))
+    assert await _is_removed(row.id) is False
+
+
+@pytest.mark.parametrize("asker_role", [TenantRole.OPERATOR])
 async def test_the_target_stays_when_an_operator_approves(asker_role: TenantRole) -> None:
     row = await _seed(f"asked-by-{asker_role.value}")
     asker = _operator("op-asker", role=asker_role)
@@ -478,6 +490,69 @@ async def test_sandbox_mode_runs_a_service_call_only_under_a_delete_grant(
         assert await _is_removed(row.id) is False
         assert await grant_use_rows() == []
     assert await _audit_rows()
+
+
+def _custom_policy_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CUSTOM_POLICY", "true")
+    get_settings.cache_clear()
+    reset_dispatcher_caches()
+
+
+async def test_with_custom_policy_on_a_delete_grant_still_runs_a_service_call_in_sandbox_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The op changes rights inside MEHO; the delete grant still covers it, and
+    # the service login's operator role passes by the handler's exception (#5480).
+    turn_sandbox_mode_on(monkeypatch)
+    _custom_policy_on(monkeypatch)
+    row = await _seed("sandbox-custom-policy")
+    grant_id = await seed_delete_grant(
+        tenant_id=_TENANT_ID,
+        principal_sub=_SERVICE_SUB,
+        op_id=TARGETS_REMOVE_OP_ID,
+        connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
+    )
+
+    call = await call_operation(
+        _operator(_SERVICE_SUB, kind=PrincipalKind.SERVICE, role=TenantRole.OPERATOR),
+        _args(row.id),
+    )
+
+    assert call["status"] == "ok", call
+    assert call["result"]["status"] == "removed"
+    assert await _is_removed(row.id) is True
+    (use,) = await grant_use_rows(grant_id)
+    assert use.payload["delete_grant"] is True
+
+
+@pytest.mark.parametrize(
+    ("sub", "kind", "with_grant"),
+    [
+        (_SERVICE_SUB, PrincipalKind.SERVICE, False),
+        ("person-1", PrincipalKind.USER, True),
+        ("agent-1", PrincipalKind.AGENT, True),
+    ],
+    ids=["service-without-grant", "person", "agent"],
+)
+async def test_with_custom_policy_on_other_calls_still_wait_in_sandbox_mode(
+    monkeypatch: pytest.MonkeyPatch, sub: str, kind: PrincipalKind, with_grant: bool
+) -> None:
+    turn_sandbox_mode_on(monkeypatch)
+    _custom_policy_on(monkeypatch)
+    row = await _seed(f"sandbox-waits-{kind.value}")
+    if with_grant:
+        await seed_delete_grant(
+            tenant_id=_TENANT_ID,
+            principal_sub=sub,
+            op_id=TARGETS_REMOVE_OP_ID,
+            connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
+        )
+
+    call = await call_operation(_operator(sub, kind=kind), _args(row.id))
+
+    assert call["status"] == "awaiting_approval", call
+    assert await _is_removed(row.id) is False
+    assert await grant_use_rows() == []
 
 
 # ---------------------------------------------------------------------------

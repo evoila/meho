@@ -113,7 +113,6 @@ from meho_backplane.audit_query import (
 )
 from meho_backplane.audit_query.approval_payload import approval_payload_view
 from meho_backplane.auth.client_identity import via_label
-from meho_backplane.broadcast import classify_op
 from meho_backplane.db.engine import get_raw_session, get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog, Tenant
 from meho_backplane.flight_recorder import load_trace
@@ -140,6 +139,7 @@ from meho_backplane.ui.routes.broadcast.aggregate_gate import (
     fetch_audit_row,
     is_aggregate_only,
     resolve_op_id,
+    resolve_row_op_class,
 )
 from meho_backplane.ui.routes.work_ref_form import (
     filter_work_ref,
@@ -447,8 +447,8 @@ async def _build_drawer_context(
 ) -> dict[str, object]:
     """Assemble the row-detail drawer context for one ``audit_log`` row.
 
-    Classifies the op via the same :func:`classify_op` chain the broadcast
-    drawer uses, applies the shared aggregate-only gate
+    Classifies the op with :func:`resolve_row_op_class` (the stored secret class
+    of the audit row, else the op id), applies the shared aggregate-only gate
     (:func:`is_aggregate_only`) so a ``credential_read`` / ``credential_mint``
     / ``audit_query`` row -- or any row whose ``broadcast_detail_effective``
     is ``"aggregate"`` -- renders the 🔒 placeholder and **no** payload, and
@@ -467,7 +467,7 @@ async def _build_drawer_context(
     *may_read_sessions* is true and the row belongs to a stored session.
     """
     op_id = resolve_op_id(row)
-    op_class = classify_op(op_id)
+    op_class = resolve_row_op_class(row, op_id)
     aggregate_only = is_aggregate_only(row, op_class)
     # Only the full-detail path projects the request payload; the
     # aggregate-only branch never renders it at all (decision #3).
@@ -587,7 +587,6 @@ async def _build_my_recent_context(session: UISessionContext) -> dict[str, objec
     result = await _run_query(filters, tenant_id=session.tenant_id)
     return {
         "rows": _project_rows(result, is_admin=is_admin),
-        "operator_sub": session.operator_sub,
     }
 
 

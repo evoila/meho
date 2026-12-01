@@ -21,7 +21,10 @@ Contract (frozen; lab-verified in PR
   role (``meho-teardown``) without widening the shared ``meho-mcp`` identity.
 * ``extras["vault_mount"]`` (string, optional) — the JWT auth-method mount
   path the role lives on (e.g. ``jwt-meho``); absent,
-  ``settings.vault_oidc_mount_path`` stands.
+  ``settings.vault_oidc_mount_path`` stands. It must be a plain mount path
+  (the mount rule of :mod:`~meho_backplane.connectors.vault.path_params`):
+  :func:`check_target_login_mount` refuses another value when the target is
+  saved, and the Vault login checks it again before it sends anything.
 * The Vault **address** stays global (``settings.vault_addr``) — there is one
   Vault. Only role + auth-mount are per-target.
 * ``version`` is **not** consulted here: the live teardown target ships
@@ -48,12 +51,14 @@ import hvac
 
 import meho_backplane.auth.vault as _auth_vault
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors.vault.path_params import MOUNT, path_part_problem
 from meho_backplane.targets.schemas import Target
 
 __all__ = [
     "VAULT_MOUNT_EXTRAS_KEY",
     "VAULT_ROLE_EXTRAS_KEY",
     "VaultTargetAuth",
+    "check_target_login_mount",
     "is_vault_target",
     "resolve_vault_target_auth",
     "vault_client_for_target",
@@ -104,6 +109,30 @@ def _extras_string(extras: Mapping[str, Any], key: str) -> str | None:
 def is_vault_target(target: Any) -> bool:
     """Whether *target* is a vault-family target (the vault connector's product)."""
     return getattr(target, "product", None) in _VAULT_PRODUCT_FAMILY
+
+
+def check_target_login_mount(product: str | None, extras: Any) -> None:
+    """Refuse a Vault target whose ``extras["vault_mount"]`` is not a plain mount path.
+
+    Runs when a target is created or updated, on the target as it will be
+    stored. Only a vault-family target logs in with the value, so another
+    product passes. A missing, ``None`` or blank value names no mount
+    (:func:`resolve_vault_target_auth`), so it passes too. A value that is
+    given and is not a string is refused. Raises :class:`ValueError` with a
+    text that names the key, never the value.
+    """
+    if product not in _VAULT_PRODUCT_FAMILY or not isinstance(extras, Mapping):
+        return
+    mount = extras.get(VAULT_MOUNT_EXTRAS_KEY)
+    if mount is None or (isinstance(mount, str) and not mount.strip()):
+        return
+    problem = path_part_problem(mount, MOUNT)
+    if problem is not None:
+        raise ValueError(
+            f"extras.{VAULT_MOUNT_EXTRAS_KEY} must be a plain Vault login mount path "
+            "such as 'jwt' or 'team-a/jwt': no empty, '.' or '..' part, no '?', '#', "
+            f"'%', '\\' or control character; {problem}."
+        )
 
 
 def resolve_vault_target_auth(target: Target | None) -> VaultTargetAuth:

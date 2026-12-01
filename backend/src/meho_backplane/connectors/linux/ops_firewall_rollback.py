@@ -642,6 +642,8 @@ _FIREWALL_CONFIRM_OP = LinuxOp(
     tags=("write", "firewall", "linux"),
     safety_level="caution",
     requires_approval=True,
+    hard_to_undo="overwrites",
+    changes_rights=True,
     llm_instructions={
         "when_to_call": (
             "Call after linux.firewall.load with rollback_after_seconds, once your "
@@ -670,6 +672,12 @@ _FIREWALL_CONFIRM_OP = LinuxOp(
             "rules again if you still want them."
         ),
     },
+    effect="change",
+    deletes=True,
+    cannot_be_undone=True,
+    runs_caller_code=False,
+    turns_off_safeguard=True,
+    interrupts_service=False,
 )
 
 

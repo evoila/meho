@@ -145,11 +145,17 @@ first two are always needed:
    `writes` module.
 4. **Declare the op classes**, if an operation needs an exact class for
    the broadcast feed, the approval queue and the flight recorder: a read
-   whose answer holds a secret (`credential_read`), a change that returns
-   a new secret (`credential_mint`), a change whose request carries or
-   sends a secret (`credential_write`), or a change whose op id does not
-   end in a write word (`write`). The package does this in its own
-   `op_classes.py`, imported from `__init__.py`:
+   whose answer holds a secret (`credential_read`), a change that makes
+   a new credential (`credential_mint`), a change that sets, changes or
+   stores a password, key, token or certificate (`credential_write`), a
+   call that carries or sends a secret but writes and makes no credential
+   (`credential_use`), or a change whose op id does not end in a write
+   word (`write`). A `credential_use` operation does not count as a
+   write for the announce gate, the announce reminder and the target
+   activity warning. An operation that changes the target keeps a class
+   that counts as a write (`write`, `credential_write` or
+   `credential_mint`) and is not declared `credential_use`. The package
+   does this in its own `op_classes.py`, imported from `__init__.py`:
 
    ```python
    # meho_backplane/connectors/example_widget/op_classes.py
@@ -244,7 +250,7 @@ of secrets from results, and a result handle (a link to the stored result)
 for a long list. The handler returns plain data.
 
 Before you build, run MEHO's operation contract check
-(`backend/tests/test_operation_contracts.py`) with the package's folder in
+(`backend/tests/cross/test_operation_contracts.py`) with the package's folder in
 a MEHO checkout. The review for tier 2 asks for it too.
 
 ### Bring catalog rows
@@ -533,7 +539,7 @@ The reviewer checks each point and confirms it in the record. The key in
 brackets is the name of the point in the record.
 
 - Every operation passes the operation contract check
-  (`backend/tests/test_operation_contracts.py`). (`operation_contracts`)
+  (`backend/tests/cross/test_operation_contracts.py`). (`operation_contracts`)
 - The risk levels and approval flags fit what each operation does. A write
   is not marked as a safe read. (`risk_levels`)
 - Secrets are removed from results, from errors and from test captures.
@@ -795,10 +801,41 @@ build refuses a connector package without a range, and uv refuses a range
 that the kit in the image does not fit. MEHO checks the range again at
 start (see "The kit range at start").
 
-- The **first** number goes up when a name is removed or its inputs change.
+- The **first** number goes up when a name is removed, or its inputs
+  change in a way that can break a package: a new input that can be given
+  by its place, a new input with no default, a changed default, type or
+  meaning of an input that exists, a new input on a function with a `**`
+  input, or any other change of the name (for example its answer type).
   A package may break.
-- The **second** number goes up when names are only added, or a name is
-  marked as old.
+- The **second** number goes up when names are only added, a name is
+  marked as old, or a function only gets new inputs that are given only by
+  name (after the `*` or after a `*args` input) and have a default. A
+  function with no such input before may get the `*` together with the
+  new inputs. A package keeps working.
+
+The kit also has `check_before_send` and `PrincipalBlockedStepError` (kit
+1.8), and `build_http_client` (kit 1.12). `check_before_send` is the check of
+the caller's block that the core's own clients run before each request
+(`auth/principal_block.py`); it also notes that the call sends a request.
+`build_http_client` (`connectors/_shared/http_client.py`) returns an
+`httpx.AsyncClient` with that check as its last request hook, and refuses a
+transport that retries by itself. It is the one way a package builds an
+`httpx` client. The template's `tests/test_httpx_clients_have_the_check.py`
+reports every other way, by what each name means in the file's imports. The
+rules for a package, also for blocking and non-`httpx` clients, are in
+[Write a connector package, "A client your package builds"](../../docs-site/extend/connector-kit.md#a-client-your-package-builds).
+
+The kit also has `login_request` (kit 1.13), from
+`connectors/_shared/login_mark.py`. A request that the code sends inside it,
+straight on the pooled client of `HttpConnector`, is a login: it follows a
+redirect on the same origin. A connector package gets the change rule for its
+other requests that are not reads only when its class declares
+`names_its_logins = True` (`HttpConnector.uses_change_rule`). It may declare it
+when every login is sent inside `auth_headers` or inside `login_request`. A
+package sends its own login with `send_login_request` (kit 1.13, in the kit
+module): it sends one request on the pooled client inside `login_request`, so a
+package never calls the private `_http_client`. The docs page for package authors explains it ("Logins and redirects"), and
+`tests/test_connector_kit_login_request.py` checks it with a made-up package.
 
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,
@@ -827,6 +864,16 @@ For every other class the kit promises only the name.
    `uv run python -m scripts.write_connector_kit_names`, then `uv lock`.
    The command writes the list file again, raises the right number of the
    kit version, and writes the version into the kit's `pyproject.toml`.
+   The first number goes up when a name is removed, or its inputs change
+   in a way that can break a package: a new input that can be given by its
+   place, a new input with no default, a changed default, type or meaning
+   of an input that exists, a new input on a function with a `**` input,
+   or any other change of the name (for example its answer type). The
+   second number goes up when names are only added, a name is marked as
+   old, or a function only gets new inputs that are given only by name
+   (after the `*` or after a `*args` input) and have a default. A function
+   with no such input before may get the `*` together with the new inputs.
+   `scripts/release/check_connector_kit_release.py` uses the same rule.
 4. **The owner.** `.github/CODEOWNERS` names the kit owner for
    `backend/connector-kit/`, so the pull request asks the kit owner to
    review the changed list file. It is a required review only when the
@@ -972,7 +1019,7 @@ tested on a real system. It is one small file for every connector family.
   imported by the walk, so the check does not look at them.
 - The check does not stop public code from importing a connector folder
   that left this repository in a package. A separate test does:
-  `backend/tests/test_split_ready_imports.py` reads every public module.
+  `backend/tests/cross/test_split_ready_imports.py` reads every public module.
   It fails when a module imports one of those folders, or when such a
   folder comes back.
 - MEHO must be installed, as a wheel or as an editable install of the same
@@ -986,7 +1033,7 @@ tested on a real system. It is one small file for every connector family.
 - `backend/src/meho_backplane/connectors/registry.py`
 - `backend/src/meho_backplane/operations/typed_register.py`
 - `backend/src/meho_backplane/connectors/phpipam/` — a small typed connector to copy from
-- `backend/tests/test_connector_packages.py`
+- `backend/tests/cross/test_connector_packages.py`
 - `backend/tests/test_connector_package_owner.py`
 - `backend/tests/test_connector_package_catalog.py` — the catalog rows a
   package brings

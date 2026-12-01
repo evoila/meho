@@ -18,9 +18,13 @@ You keep the policy as one file, `policy: v1`. You can:
 
 !!! note "Off by default"
 
-    The policy file needs the setting `POLICY_CLASSIFICATION` (Helm
-    `config.policy.classification`). While it is off, MEHO refuses an
-    import with one sentence.
+    The policy file needs the setting `CUSTOM_POLICY` (Helm
+    `config.policy.customPolicy`) or the setting `POLICY_CLASSIFICATION`
+    (Helm `config.policy.classification`). `CUSTOM_POLICY` turns on all
+    three policy parts: the policy file, routing and the policy evaluator.
+    Each older switch (`POLICY_CLASSIFICATION`, `POLICY_ENGINE_SHADOW`,
+    `POLICY_APPROVER_ROUTING`) still turns on its own part alone. While
+    both are off, MEHO refuses an import with one sentence.
 
 The policy file is not part of the [settings file](settings-file.md). It
 has its own command, `meho policy`.
@@ -99,9 +103,9 @@ classifications:
 ## Who approves: routing
 
 The `routing` section says which login groups may approve a change that
-waits. It needs the setting `POLICY_APPROVER_ROUTING` (Helm
-`config.policy.approverRouting`), off by default. This one setting turns on
-both parts: the bindings at sign-in (next section) and the routing at the
+waits. It needs the setting `CUSTOM_POLICY` or `POLICY_APPROVER_ROUTING`
+(Helm `config.policy.approverRouting`), both off by default.
+Either setting turns on both parts: the bindings at sign-in (next section) and the routing at the
 click.
 
 ```yaml
@@ -218,10 +222,10 @@ the operation one category in the install's file, reject the waiting
 request, and start the call again.
 
 MEHO also does not know the install's category of a waiting change that
-started to wait while `POLICY_CLASSIFICATION` was off, once you turn that
-switch on. The same rule holds: nobody may approve it if an install entry
+started to wait while `CUSTOM_POLICY` and `POLICY_CLASSIFICATION` were
+off, once you turn one of them on. The same rule holds: nobody may approve it if an install entry
 that matches on a category could fit it. Reject it and start the call
-again. While the switch stays off, an entry that matches on a category
+again. While both stay off, an entry that matches on a category
 fits no change, so the other install entries decide.
 
 MEHO ships a starting file, "separated duties"
@@ -266,7 +270,7 @@ bindings:
   by their full path. They count only for a person whose token has no
   tenant list (`meho_tenants`, the older login setup). With a tenant list,
   the person's entry for the tenant decides, as without bindings.
-  `meho policy export` shows them.
+  `meho policy export` shows them as a comment (see below).
 - A shipped binding counts only when it agrees with the login. MEHO does
   not read an `approver` claim, and no shipped group gives that right.
   So a shipped binding on its own gives or takes no right to approve.
@@ -282,20 +286,36 @@ bindings:
 - A binding in your file (a stored binding) is your own choice. There the
   group alone gives the flags of the kind: a group bound to `Readers`
   or `Operators` gives no right to approve, whatever the token says.
-- `meho policy export` with the setting on writes the shipped bindings into
-  your file. After an import they are stored bindings, and then they count
-  for every person, also for a person with a tenant list, whose groups may
-  belong to another tenant. In a setup with tenant lists, remove the
-  shipped bindings from the exported file before you import it.
+- What `meho policy export` writes for the bindings:
+    - Your tenant has stored bindings: the `bindings` part, as stored.
+    - Your tenant has no stored bindings and the setting is on: a comment
+      that lists the shipped bindings in force. The file has no `bindings`
+      part. An import reads no comment, so the import keeps the shipped
+      bindings.
+    - Your tenant has no stored bindings and the setting is off: nothing
+      about bindings.
+
+    When import is turned on, the exported file imports again with
+    "No change." in each case. A binding stored with an old kind
+    (`SA-Operators`, `Approvers`) is written as stored, and the import
+    reads it as the new kind, so it is no change. When the comment would
+    make the file larger than the import accepts (1 MiB), the comment is
+    a short list that names the shipped groups and their kinds.
+- To make the shipped bindings your own, remove the `# ` in front of the
+  listed lines and import the file. They are then stored bindings, and
+  they count for every person, also for a person with a tenant list,
+  whose groups may belong to another tenant. In a setup with tenant lists,
+  do not do this.
 - A shipped binding takes its kind from the **end** of the group name:
   `Corp-Operators` gives `Operators`. If your site renamed the groups,
   check that each name ends with its kind. Run `meho policy export` and
-  read `bindings`. A group whose name ends with no kind (for example
-  `Corp-Read-Only`) is not there: write its binding yourself.
+  read the comment about the shipped bindings. A group whose name ends
+  with no kind (for example `Corp-Read-Only`) is not there: write its
+  binding yourself.
 - `meho policy diff` and the import compare your file with the **stored**
-  bindings, not the shipped ones. So the first import of an exported file
-  lists the shipped bindings as added. A file without `bindings` removes
-  the stored ones, and the shipped bindings count again.
+  bindings, not the shipped ones. So a file with the shipped bindings
+  written out lists them as added. A file without `bindings` removes the
+  stored ones, and the shipped bindings count again.
 - A binding can name any group of the login setup, also a group of
   another tenant. Who is in that group is then decided by whoever manages
   it. Bind only groups that your tenant manages. An admin of the tenant
@@ -305,12 +325,255 @@ bindings:
 
 !!! note "Off by default"
 
-    Bindings count only while the setting `POLICY_APPROVER_ROUTING` (Helm
-    `config.policy.approverRouting`) is on. You can import a file with
-    `bindings` while the setting is off: the bindings take effect when the
-    setting goes on. The policy commands, and so
-    the import of bindings, also need the setting `POLICY_CLASSIFICATION`
-    (Helm `config.policy.classification`).
+    Bindings count only while the setting `CUSTOM_POLICY` or
+    `POLICY_APPROVER_ROUTING` (Helm `config.policy.approverRouting`) is on. You can
+    import a file with `bindings` while both are off: the bindings take
+    effect when one of them goes on. The policy commands, and so
+    the import of bindings, also need the setting `CUSTOM_POLICY` or
+    `POLICY_CLASSIFICATION` (Helm `config.policy.classification`).
+
+## The outer limit for agents
+
+The install's policy file can say how far a tenant's rule for agents may
+go, for the whole install. This is the outer limit, one for each kind of
+agent:
+
+```yaml
+policy: v1
+limits:
+  personal_agent: caution   # safe, caution or dangerous
+  service_agent: safe       # safe, caution or dangerous
+```
+
+- `personal_agent` is the highest risk level that a tenant's rule for
+  personal agents may let run at once, and `service_agent` the same for
+  service agents. A `destructive` operation always waits, so
+  `destructive` is not a value.
+- The old key `personal_agent_up_to` still works and means
+  `personal_agent`. A file with both keys is refused.
+- Without a key, the limit for that kind of agent is `safe`. An empty
+  part (`limits: {}`) means the same.
+- Only the install's file holds `limits`. A tenant's file with `limits`
+  is refused: "`limits` belongs to the install's policy file. Only a
+  platform admin sets the outer limit; a tenant's file stays inside it."
+- Only a platform admin imports the install's file:
+  `meho policy import FILE --scope install`. The import is a change of the
+  policy. In the web console it runs at once after a fresh sign-in. With
+  a token it waits until a platform admin approves it in the web console.
+  An agent, a service login or a hosted agent run cannot ask for it.
+- `meho policy export --scope install` writes the `limits` part. An
+  exported file imports again with "No change.".
+- If MEHO cannot read a stored limit, it uses `safe`, the strictest
+  limit, and logs one warning that names the place. Import the install's
+  file again to fix it.
+- No call decision reads the limit: every call gets the same answer as
+  without it.
+
+The `limits` part is accepted with the setting `CUSTOM_POLICY` on or off.
+
+## Rules for agents
+
+A tenant's policy file can hold rules for personal agents and for service
+agents. A personal agent is your own login used by a tool: the command
+line, REST or MCP. A call from the web console is not a personal agent. A
+service agent is an agent login, a service login or a hosted agent run.
+
+```yaml
+policy: v1
+agents:
+  - name: admins-assistant
+    caller: personal_agent
+    roles: [Admin]                  # Reader, Operator, Admin
+    up_to: dangerous                # safe, caution or dangerous
+    connectors: [vmware-rest-9.0]   # optional
+    rights_changes: allow           # optional, only with connectors
+```
+
+- `name` names the rule. Each rule has its own name. MEHO names the rule
+  as `tenant_rule:<name>`.
+- `caller` is `personal_agent` or `service_agent`. `person` is refused: a
+  person in the web console has no rules.
+- `roles` names the roles the rule is for (Reader, Operator, Admin), for
+  the kind of agent that `caller` names. A platform admin counts as
+  `Admin`.
+- `up_to` is the highest risk level the rule may let run at once. A
+  `destructive` operation always waits for a person, so `up_to:
+  destructive` is refused: "`agents[0].up_to` is destructive. A
+  destructive operation always waits for a person, and no rule lets it
+  run; use caution or dangerous."
+- `up_to` can never be above the outer limit of the install for its kind
+  of agent (see the part before). Such a rule is refused, and the message
+  names the rule.
+- A personal agent never gets more than its person. A Reader's agent
+  counts up to `safe`, an Operator's up to `caution`, an Admin's up to
+  `dangerous`. What counts is the lowest of the rule, the outer limit and
+  this limit by role.
+- A rule with `connectors` counts only for those connectors, and wins
+  over a rule without `connectors`. Between two rules that fit equally,
+  the stricter one wins.
+- An operation that gives or takes rights in a target system waits. It
+  runs at once only under a rule with `connectors` and
+  `rights_changes: allow`, and only for those connectors.
+- The part holds at most 200 rules. A file with more is refused.
+- With the setting `CUSTOM_POLICY` on, the import plan (the preview and
+  the approval card) shows, for each role, the operations that a personal
+  agent would start to run at once (`runs_at_once`).
+  The list holds each operation that waits under the tenant's stored
+  policy and runs at once under the file. MEHO reads the stored rules with
+  the stored classifications, and the file's rules with the file's
+  classifications. So a file that drops an "always wait" lists the
+  operation, also when the rules stay the same. A file that changes
+  neither the rules nor what waits lists no operation.
+- The list uses the same values as a call by a login of the tenant: the
+  operations the tenant turned on or off for itself, an admin's edit of
+  one operation (its risk level, or approval for each call), and the
+  tenant's own copy of a connector in place of the built-in one.
+- Operations that always wait are never in the list: a `destructive`
+  operation, a delete, an operation that is hard to undo, a credential
+  call, a call to an address the caller gives, a change of rights in
+  MEHO, a change of the policy, an operation that must be approved call
+  by call, an operation that a classification sets to "always wait", a
+  root shell, and a multi-step operation. An operation that waits only
+  because its code asks for approval counts as `dangerous`: it is in the
+  list only under a rule that allows `dangerous`.
+- A person reads each role's whole list over REST, in the history and in
+  the web console. Every MCP answer (`meho_approvals_get`,
+  `meho_approvals_list` and `preview_operation` of `policy.apply`), also
+  for a person, gives for each role the count, the first 50 operations,
+  and "N more" when there are more. So does every answer to a caller that
+  is not a person: the REST approvals answers and `meho policy history`.
+- With the setting `CUSTOM_POLICY` on, when a tenant's import waits for
+  approval, its card records the install's outer limit and
+  classifications. At the run, MEHO compares
+  the recorded value with the install's stored policy and refuses the run
+  when they differ: "The install's policy changed since this request was
+  planned. Ask again." Nothing is stored.
+- Setting the rules is a change of the policy. In the web console, an
+  Admin who signed in again just before runs the import in the Run
+  window, and it runs at once. With a token it waits until an Admin
+  approves it in the web console. An agent, a service login or a hosted
+  agent run cannot ask for it.
+- `meho policy export` writes the `agents` part. An exported file imports
+  again with "No change.", with or without stored bindings.
+- `meho policy diff` prints each rule the file adds, changes or removes,
+  by name, and for each role the operations that start to run at once.
+- The install's file never holds `agents`. When a platform admin lowers
+  the outer limit, the install's import plan lists each tenant with a rule
+  above the new limit (`agents_above_limit`). Only a platform admin who
+  reads as a person sees that list and its warnings; every other reader
+  gets the card without them. Such a tenant's file is then
+  refused on its next import, also when it did not change: lower the rule
+  first.
+- If MEHO cannot read the stored rules, no rule counts, and MEHO logs one
+  warning. Import the tenant's file again to fix it: the plan shows each
+  stored rule it cannot read as removed.
+- Every call gets the same answer with or without the rules. A personal
+  agent runs only `safe` operations at once.
+
+The `agents` part is accepted, shown in the plan and exported with the
+setting `CUSTOM_POLICY` on or off. The list of what runs at once needs the
+setting on. A click on a request asked with the setting in the other
+state stores nothing: ask again.
+
+## Stricter approvals
+
+The install's file and a tenant's file can make approval stricter, by
+risk level or for one operation:
+
+```yaml
+policy: v1
+approvals:
+  levels:
+    dangerous: Admin            # a dangerous request needs an Admin
+  operations:
+    - op_id: kb.create          # this operation always waits
+      approver: Admin           # an Admin or a Platform Admin approves
+      preview: true             # the approval card must show a preview
+```
+
+- In the new approve rule (`policy/approve_rule.py`), which no decision
+  uses in this version, an Operator may approve `safe`, `caution` and
+  `dangerous` by default, and an Admin or a Platform Admin every level. A
+  Reader approves nothing. A request with nobody known behind it needs the
+  higher of two roles: the role for its own level and the role for
+  `destructive`.
+- `levels` names, for a risk level, the lowest role that may approve it:
+  `Operator`, `Admin` or `Platform Admin`. A role lower than the default
+  is refused.
+- `operations` lists operations that always wait, for every caller. The
+  named role or a higher one approves. `op_id` is a registered operation
+  or one of MEHO's own named actions: `kb.create`, `kb.delete`,
+  `kb.ingest` and `kb.import` (the knowledge writes). Any other id is
+  refused, and the message names it.
+- A tenant's entry can only be stricter than the install's entry: a lower
+  role, or no preview where the install asks for one, is refused.
+- `meho policy diff` prints each entry the file adds, changes or removes,
+  and `meho policy export` writes the part.
+- The part is accepted with the setting `CUSTOM_POLICY` on or off.
+- No call decision reads the part yet: every call gets the same answer
+  with or without it.
+
+## Risk-level edits in the file
+
+An admin can raise the risk level of one operation, or make it ask for
+approval, in the web console or with `meho connector edit-op`. Each such
+change is a risk-level edit. With the setting `CUSTOM_POLICY` on,
+`meho policy export` also writes these edits, in the part `risk_levels`.
+So you keep them in the file, next to the rest of the policy.
+
+```yaml
+risk_levels:
+- rule: override:3c1f6a2e-5b7d-4e9a-8f10-2b3c4d5e6f70
+  operation:
+    product: inslim
+    version: 1.x
+    impl_id: inslim
+    op_id: inslim.vm.restart
+  scope: tenant
+  level: dangerous
+  reason: Restarts drop users.
+  set_by: admin-a
+  set_at: '2026-11-28T10:00:00+00:00'
+```
+
+- Each item is one edit: its rule id (`override:<id>`), the operation, the
+  scope, the risk level (`level`) or the approval flag
+  (`requires_approval`), the reason, who set it (`set_by`) and when
+  (`set_at`).
+- A tenant's file holds only the edits of that tenant. It holds no edit
+  for the whole install and no edit of another tenant.
+- The install's file (`--scope install`) holds only the edits for the
+  whole install. This includes a platform admin's "approval off"
+  (`requires_approval: false`).
+- An edit that sets only a category or labels is not in the part.
+- The file has no `risk_levels` part when there is no edit.
+- The export only reads. It changes no stored edit.
+
+The import does not change the edits in this version of MEHO:
+
+- A `risk_levels` part that is exactly what the export wrote changes
+  nothing. Export, then import of the same file, answers "No change.".
+- A part that differs is refused, with the line named, for example:
+  "Line 12: `risk_levels[1]` is not a stored risk-level edit. Changing
+  risk-level edits with a policy file is not in this version of MEHO. Keep
+  the part as `meho policy export` wrote it, or remove it." Nothing waits
+  and nothing is stored.
+- A file without the part leaves the edits as they are.
+- The reason must be the stored text, every character. The export writes
+  a reason in double quotes when it holds a character that YAML would
+  read back changed.
+- `requires_approval` must be `true` or `false`. A number or a text is
+  refused.
+- When the policy would make a file larger than 1024 KiB, the most the
+  import reads, the export writes no file and says so. Remove the edits
+  you no longer need, or shorten their reasons, then export again.
+
+!!! note "Off by default"
+
+    The part needs the setting `CUSTOM_POLICY` (Helm
+    `config.policy.customPolicy`). While it is off, the export has no
+    `risk_levels` part, and a file with the part is refused: "This version
+    of MEHO does not read `risk_levels` in a policy file; remove it."
 
 ## Rules that no file can loosen
 
@@ -391,11 +654,12 @@ meho policy explain --request <request-id>
   call with `--me`. Only a tenant admin or a platform admin may ask for
   other groups.
 - `--file` asks with a policy file that is not imported. The file takes
-  the place of your stored policy. It needs `POLICY_CLASSIFICATION`.
+  the place of your stored policy. It needs `CUSTOM_POLICY` or `POLICY_CLASSIFICATION`.
 - `--request` shows the rule stored on an approval request, and the
   groups that may approve it. The groups stored on the request count only
-  while `POLICY_APPROVER_ROUTING` is on. With it on, the install's routing
-  as it is now narrows them, as at the approve click. With it off, explain
+  while `CUSTOM_POLICY` or `POLICY_APPROVER_ROUTING` is on. With routing
+  on, the install's routing as it is now narrows them, as at the approve
+  click. With both off, explain
   shows today's groups, the same groups the approve check uses.
 - With routing on, "Who may approve" names the routing entries that fit,
   the install's first. "Install's floor" names the install's entry: a
@@ -433,7 +697,8 @@ Good to know:
 - Who may approve is a list of **MEHO group kinds** (`MEHO-Operators`,
   `MEHO-Admins`, ...). These are not the names of the login groups of
   your install. Each login group is bound to one of these kinds.
-- explain works with `POLICY_ENGINE_SHADOW` off. It then shows today's
+- explain works with `CUSTOM_POLICY` and `POLICY_ENGINE_SHADOW` off. It
+  then shows today's
   answer only.
 - Only a tenant admin or a platform admin sees the entries of the policy
   and their places in it. Everyone else gets the answer, the reason, the
@@ -461,15 +726,58 @@ Not checked: idempotency_key, connector_resolution
 
 !!! note "The policy evaluator is off by default"
 
-    The lines about the policy evaluator need the setting
-    `POLICY_ENGINE_SHADOW` (Helm `config.policy.engineShadow`). With it
-    on, the evaluator works out its own answer next to today's checks, and
+    The lines about the policy evaluator need the setting `CUSTOM_POLICY`
+    or `POLICY_ENGINE_SHADOW` (Helm `config.policy.engineShadow`). With either on, the evaluator works out its own answer next to today's checks, and
     explain lists every rule it matched, in order. Only the `always_wait`
     step carries a place in the policy file (for example
     `file:classifications[1]`). The other classification entries that
     match are listed under the classification (the `matched` lines).
     Today's checks still decide. With the setting off, explain shows
     today's answer only.
+
+## Before "always wait" becomes `destructive`: `meho policy carry-over --dry-run`
+
+"Always wait" makes an operation wait for approval on every call. It is
+saved in two places: an admin's override with approval on, or a policy
+file entry with `always_wait: true`.
+
+The dry run lists every saved "always wait" and what changes for each
+setting if MEHO reads it as `destructive`. It only reads: it changes no
+setting and no answer, and it reads no setting switch. It writes only its
+audit row.
+
+```bash
+meho policy carry-over --dry-run                   # your tenant's settings
+meho policy carry-over --dry-run --scope install   # the install's (platform admin)
+```
+
+For each setting it shows:
+
+- where it comes from: `override` or `policy_file`, the scope, and the
+  place (for example `tenant:classifications[2]`);
+- the operations it matches. A policy file entry is matched against the
+  operations a call of the tenant can use, and against every step of a
+  multi-step operation, with the group the step check finds for it, also
+  a step with no row a call can use. A policy file entry makes an
+  operation wait only with `POLICY_CLASSIFICATION` or `CUSTOM_POLICY` on;
+  the dry run lists its matches with every switch;
+- a warning when the setting makes a step of a multi-step operation
+  wait, with every multi-step operation that runs it, at every level. A
+  setting of the install counts when it makes the step wait for at least
+  one run, also the run of a tenant whose own row of the step is in
+  another group. A
+  policy file entry that makes only the direct call wait gives no such
+  warning. As
+  `destructive`, a step is refused, not held for approval, so such a run
+  stops at that step;
+- a warning when the install is in sandbox mode. There a delete grant of
+  a service login can cover some `destructive` operations, but not every
+  one;
+- that, as `destructive`, a call needs a matching preview first. A call
+  without one is refused.
+
+Who may run it: the same callers who may export the policy, except an
+agent login, which gets 403. There is no MCP tool for it.
 
 ## What an import does
 
@@ -507,6 +815,7 @@ Not checked: idempotency_key, connector_resolution
 | `GET /api/v1/policy/export` | the stored policy as a file |
 | `GET /api/v1/policy/history` | the imported files |
 | `POST /api/v1/policy/explain` | why a call runs, waits or is denied; runs nothing |
+| `GET /api/v1/policy/carry-over/dry-run` | every saved "always wait" and what changes if MEHO reads it as `destructive`; writes only its audit row |
 
 Send the file as the request body with `Content-Type: application/yaml`.
 Every file route takes `?scope=tenant` (the default) or `?scope=install`.

@@ -83,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           TAR="oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz"
-          curl -fsSL -o "/tmp/${TAR}" \
+          curl -fsSL --retry 3 --retry-all-errors --max-time 120 -o "/tmp/${TAR}" \
             "https://github.com/oasdiff/oasdiff/releases/download/v${OASDIFF_VERSION}/${TAR}"
           echo "${OASDIFF_SHA256}  /tmp/${TAR}" | sha256sum -c -
           mkdir -p /tmp/oasdiff

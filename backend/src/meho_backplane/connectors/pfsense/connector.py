@@ -74,6 +74,10 @@ from meho_backplane.connectors.adapters.ssh import (
     _known_hosts_from_secret,
     fingerprint_error_extras,
 )
+from meho_backplane.connectors.adapters.ssh_target_form import (
+    SSH_DEFAULT_PORT,
+    ssh_known_hosts_field,
+)
 from meho_backplane.connectors.pfsense.ops import PFSENSE_OPS
 from meho_backplane.connectors.schemas import (
     FingerprintResult,
@@ -81,6 +85,7 @@ from meho_backplane.connectors.schemas import (
     ProbeResult,
     TopologyHints,
 )
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay
 
 __all__ = ["PfSenseConnector"]
 
@@ -352,6 +357,37 @@ class PfSenseConnector(SshConnector):
     version = "2.7"
     impl_id = "pfsense-ssh"
     supported_version_range = ">=2.7,<2.10"
+    default_port = SSH_DEFAULT_PORT
+    target_fields = ()
+    # Key login only: ``_auth_config`` below refuses a password for SSH.
+    credential_ways = (
+        CredentialWay(
+            key="key",
+            label="SSH key",
+            fields=(
+                CredentialField(
+                    name="username",
+                    label="User name",
+                    help="The user to log in as. MEHO uses admin when you leave it out.",
+                    required=False,
+                    hidden=False,
+                ),
+                CredentialField(
+                    name="ssh_private_key",
+                    label="Private key",
+                    help=(
+                        "The private key of the user, as text. "
+                        "pfSense does not take a password for SSH."
+                    ),
+                    multiline=True,
+                ),
+                ssh_known_hosts_field(),
+            ),
+        ),
+    )
+    # pfsense.version answers a failed read as a normal result; user.list
+    # fails the call when config.xml cannot be read.
+    test_operation = "pfsense.user.list"
 
     def __init__(self) -> None:
         super().__init__()
@@ -1320,6 +1356,14 @@ class PfSenseConnector(SshConnector):
                 tags=list(op.tags),
                 safety_level=op.safety_level,
                 requires_approval=op.requires_approval,
+                hard_to_undo=op.hard_to_undo,
+                changes_rights=op.changes_rights,
+                effect=op.effect,
+                deletes=op.deletes,
+                cannot_be_undone=op.cannot_be_undone,
+                runs_caller_code=op.runs_caller_code,
+                turns_off_safeguard=op.turns_off_safeguard,
+                interrupts_service=op.interrupts_service,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(
@@ -1357,6 +1401,7 @@ class PfSenseConnector(SshConnector):
         from meho_backplane.db.models import EndpointDescriptor
         from meho_backplane.operations._errors import (
             result_connector_error,
+            result_if_left_out,
             result_invalid_params,
             result_unknown_op,
         )
@@ -1364,6 +1409,7 @@ class PfSenseConnector(SshConnector):
             import_handler,
             is_unbound_method,
         )
+        from meho_backplane.operations._left_out import left_out_row_clause
         from meho_backplane.operations._lookup import count_known_ops
         from meho_backplane.operations._validate import validate_params
 
@@ -1382,11 +1428,21 @@ class PfSenseConnector(SshConnector):
                     EndpointDescriptor.impl_id == self.impl_id,
                     EndpointDescriptor.op_id == op_id,
                     EndpointDescriptor.is_enabled.is_(True),
+                    left_out_row_clause(),
                 )
             )
             descriptor = result.scalar_one_or_none()
 
         if descriptor is None:
+            left_out = result_if_left_out(
+                product=self.product,
+                version=self.version,
+                impl_id=self.impl_id,
+                op_id=op_id,
+                duration_ms=_elapsed(),
+            )
+            if left_out is not None:
+                return left_out
             known_op_count = await count_known_ops(
                 tenant_id=None,  # operator-less chassis path: global rows only
                 product=self.product,

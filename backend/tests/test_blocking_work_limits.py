@@ -476,8 +476,9 @@ def test_normal_extras_are_accepted() -> None:
     extras = {"site": "a", "ports": [1, 2, 3], "nested": _nested(3)}
     assert TargetCreate(**_body(extras)).extras == extras
     assert TargetCreate(**{**_body({}), "extras": {}}).extras == {}
-    assert TargetUpdate(extras=None).extras is None
     assert TargetUpdate(extras=extras).extras == extras
+    with pytest.raises(ValidationError, match="extras may not be null"):
+        TargetUpdate(extras=None)
 
 
 # --- login flows -----------------------------------------------------------

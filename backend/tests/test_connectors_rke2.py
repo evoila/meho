@@ -35,13 +35,12 @@ Coverage matrix (per Task #2221 acceptance criteria):
   ``rke2.node.config.get``, the redacted config-content read #2854), three
   approval-gated write (``rke2.token.rotate`` T2 #2429,
   ``rke2.node.service.restart`` / ``rke2.node.config.update`` T3 #2430), and
-  two safe non-gated snapshot (``rke2.etcd-snapshot.save`` T4 #2431,
-  ``rke2.etcd-snapshot.list`` #2853). Read ops are safe / read-only /
-  no-approval; ``rke2.about`` / ``rke2.posture.show`` /
+  two snapshot (``rke2.etcd-snapshot.save``, ``rke2.etcd-snapshot.list``).
+  Read ops are safe / read-only / no-approval; ``rke2.about`` / ``rke2.posture.show`` /
   ``rke2.node.service.status`` take no params while ``rke2.node.config.get``
   takes an optional path-bounded ``path``; write ops are dangerous /
-  approval-gated; ``.save`` is safe / no-approval but active (neither
-  read-only nor write) and takes an optional charset-bounded ``name``;
+  approval-gated; ``.save`` is caution / waits for approval and is active
+  (not read-only) and takes an optional charset-bounded ``name``;
   ``.list`` is safe / no-approval / read-only and takes no params. Every op
   has ``additionalProperties=False`` on its parameter schema, a non-empty
   SSH-transport ``when_to_use``, and a ``rke2.`` op_id with a handler method
@@ -108,6 +107,7 @@ from meho_backplane.connectors.rke2.ops_write import (
 )
 from meho_backplane.settings import get_settings
 from tests._ssh_vault_stub import stub_ssh_vault_secrets
+from tests.conftest import MehoLogs
 
 # ---------------------------------------------------------------------------
 # Environment fixture (settings cache requires the env vars to resolve)
@@ -604,6 +604,7 @@ async def test_posture_show_propagates_ssh_failure() -> None:
 @pytest.mark.asyncio
 async def test_posture_show_never_leaks_secret_material(
     caplog: pytest.LogCaptureFixture,
+    meho_logs: MehoLogs,
 ) -> None:
     """The posture envelope + logs carry no credential or token-value material."""
     connector = Rke2SshConnector()
@@ -614,7 +615,7 @@ async def test_posture_show_never_leaks_secret_material(
     rendered = repr(result)
     for canary in (_CANARY_PASSWORD, _CANARY_SSH_KEY, _CANARY_TOKEN_VALUE):
         assert canary not in rendered
-        assert canary not in caplog.text
+        assert canary not in meho_logs.text()
 
 
 # ---------------------------------------------------------------------------
@@ -1016,6 +1017,7 @@ async def test_config_get_read_failure_returns_structured_error() -> None:
 @pytest.mark.asyncio
 async def test_config_get_never_leaks_secret_material(
     caplog: pytest.LogCaptureFixture,
+    meho_logs: MehoLogs,
 ) -> None:
     """The config-get envelope + logs carry no credential material."""
     connector = Rke2SshConnector()
@@ -1031,7 +1033,7 @@ async def test_config_get_never_leaks_secret_material(
         _CONFIG_DSN_PASS_CANARY,
     ):
         assert canary not in rendered
-        assert canary not in caplog.text
+        assert canary not in meho_logs.text()
 
 
 # ---------------------------------------------------------------------------
@@ -1066,13 +1068,13 @@ _WRITE_OP_IDS: frozenset[str] = frozenset(
     {"rke2.token.rotate", "rke2.node.service.restart", "rke2.node.config.update"}
 )
 
-#: The safe, non-gated snapshot tier: ``.save`` (T4 #2431) + ``.list``
-#: (#2853). Both are safe-tier / no-approval like the read ops.
+#: The snapshot tier: ``.save`` (caution, waits for approval) + ``.list``
+#: (safe, no approval, like the read ops).
 _SNAPSHOT_OP_IDS: frozenset[str] = frozenset({"rke2.etcd-snapshot.save", "rke2.etcd-snapshot.list"})
 
-#: The *active* snapshot op: ``.save`` copies etcd to disk, so it carries
-#: NEITHER the read-only tag NOR the dangerous/write tier -- it belongs to
-#: neither sweep set. (``.list``, by contrast, is a genuine read.)
+#: The *active* snapshot op: ``.save`` copies etcd to disk as root, so it
+#: carries no read-only tag and waits for approval. (``.list``, by contrast,
+#: is a genuine read.)
 _SNAPSHOT_ACTIVE_OP_IDS: frozenset[str] = frozenset({"rke2.etcd-snapshot.save"})
 
 #: Every op that must carry the ``read-only`` tag: the identity/posture read
@@ -1085,8 +1087,8 @@ _EXPECTED_OP_IDS: frozenset[str] = _READ_OP_IDS | _WRITE_OP_IDS | _SNAPSHOT_OP_I
 
 def test_rke2_ops_count_matches_expected() -> None:
     # Four read ops (#2221 posture/about + #2852 service.status + #2854
-    # config.get) + three approval-gated write ops (#2429 / #2430) + two safe
-    # non-gated snapshot ops (.save #2431, .list #2853) = nine.
+    # config.get) + three approval-gated write ops + two snapshot ops
+    # (.save, .list) = nine.
     assert len(RKE2_OPS) == len(_EXPECTED_OP_IDS)
 
 
@@ -1123,23 +1125,39 @@ def test_rke2_read_ops_tagged_read_only() -> None:
         assert "read-only" not in by_id[op_id].tags, f"{op_id!r} must not be read-only"
 
 
-def test_rke2_snapshot_op_safe_active_not_gated() -> None:
-    """AC: the active snapshot op is safe-tier / no-approval, neither read nor write.
+def test_rke2_snapshot_save_is_caution_and_waits_for_approval() -> None:
+    """The active snapshot op is caution-tier and waits for approval.
 
-    ``rke2.etcd-snapshot.save`` copies etcd to disk -- it is active on the node
-    filesystem yet does not mutate running cluster state, so it is deliberately
-    safe-tier and non-gated. It must sit in NEITHER sweep set: not read-only
-    (no ``read-only`` tag) and not the dangerous/approval write tier. (``.list``
-    is a genuine read and IS read-only -- covered separately.)
+    ``rke2.etcd-snapshot.save`` runs as root and writes a new file on the
+    node that holds all cluster data, Secrets too. So a person approves each
+    call. It carries no ``read-only`` tag. (``.list`` is a genuine read and
+    IS read-only -- covered separately.)
     """
     by_id = {op.op_id: op for op in RKE2_OPS}
     for op_id in _SNAPSHOT_ACTIVE_OP_IDS:
         op = by_id[op_id]
-        assert op.safety_level == "safe", f"{op_id!r} is not safe-tier"
-        assert op.requires_approval is False, f"{op_id!r} requires approval"
+        assert op.safety_level == "caution", f"{op_id!r} is not caution-tier"
+        assert op.requires_approval is True, f"{op_id!r} does not wait for approval"
         assert "read-only" not in op.tags, f"{op_id!r} must not be read-only-tagged"
         assert op_id not in _READ_OP_IDS
         assert op_id not in _WRITE_OP_IDS
+
+
+def test_snapshot_save_texts_name_the_wait_and_the_standing_grant() -> None:
+    """The texts of ``.save`` say it waits for approval unless a standing grant covers it."""
+    from meho_backplane.connectors.rke2.connector import _WHEN_TO_USE_BY_GROUP
+
+    op = {op.op_id: op for op in RKE2_OPS}["rke2.etcd-snapshot.save"]
+    for text in (op.description, op.llm_instructions["when_to_use"]):
+        flat = " ".join(text.split())
+        assert "waits for" in flat
+        assert "standing grant of a service login" in flat
+
+    group = " ".join(_WHEN_TO_USE_BY_GROUP["rke2-etcd-snapshot"].split())
+    assert "The save waits for a person to approve it" in group
+    assert "standing grant of a service login" in group
+    assert "Both refuse" in group
+    assert "are safe" not in group
 
 
 def test_rke2_snapshot_list_is_read_only_safe_no_approval() -> None:
@@ -1358,6 +1376,7 @@ async def test_etcd_snapshot_save_nonzero_exit_raises() -> None:
 @pytest.mark.asyncio
 async def test_etcd_snapshot_save_never_leaks_credentials(
     caplog: pytest.LogCaptureFixture,
+    meho_logs: MehoLogs,
 ) -> None:
     """No SSH/sudo credential material appears in the result or logs."""
     connector = Rke2SshConnector()
@@ -1372,7 +1391,7 @@ async def test_etcd_snapshot_save_never_leaks_credentials(
     rendered = repr(result)
     for canary in (_CANARY_PASSWORD, _CANARY_SSH_KEY, _CANARY_TOKEN_VALUE):
         assert canary not in rendered
-        assert canary not in caplog.text
+        assert canary not in meho_logs.text()
 
 
 # ---------------------------------------------------------------------------
@@ -1521,6 +1540,7 @@ async def test_etcd_snapshot_list_nonzero_exit_raises() -> None:
 @pytest.mark.asyncio
 async def test_etcd_snapshot_list_never_leaks_credentials(
     caplog: pytest.LogCaptureFixture,
+    meho_logs: MehoLogs,
 ) -> None:
     """No SSH/sudo credential material appears in the result or logs."""
     connector = Rke2SshConnector()
@@ -1535,7 +1555,7 @@ async def test_etcd_snapshot_list_never_leaks_credentials(
     rendered = repr(result)
     for canary in (_CANARY_PASSWORD, _CANARY_SSH_KEY, _CANARY_TOKEN_VALUE):
         assert canary not in rendered
-        assert canary not in caplog.text
+        assert canary not in meho_logs.text()
 
 
 _SUDO_RUN = "meho_backplane.connectors.rke2.ops_snapshot.run_remote_bash_with_sudo"

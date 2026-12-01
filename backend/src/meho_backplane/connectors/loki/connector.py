@@ -73,6 +73,7 @@ from meho_backplane.connectors.adapters.http import (
     ResponseTooLargeError,
     _read_capped_json_response,
 )
+from meho_backplane.connectors.azure._http import NoRedirectClient
 from meho_backplane.connectors.loki.ops import LOKI_OPS, LOKI_WHEN_TO_USE_BY_GROUP
 from meho_backplane.connectors.loki.read_only import assert_loki_read_only
 from meho_backplane.connectors.schemas import (
@@ -80,6 +81,7 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
 
 __all__ = ["LokiConnector", "LokiTenantRequiredError"]
 
@@ -136,6 +138,40 @@ class LokiConnector(HttpConnector):
     impl_id = "loki-api"
     supported_version_range = ">=2.9,<4.0"
     priority = 1
+    default_port = 3100
+    target_fields = (
+        TargetField(
+            key="scheme",
+            label="Scheme",
+            help="How MEHO reaches Loki. Loki speaks plain http by default.",
+            kind="choice",
+            choices=(
+                "http",
+                "https",
+            ),
+            default="http",
+        ),
+    )
+    # Both ways are optional: a target with no stored secret is called without a login.
+    credential_ways = (
+        CredentialWay(
+            key="token",
+            label="Bearer token",
+            fields=(CredentialField(name="token", label="Token", help="A bearer token."),),
+        ),
+        CredentialWay(
+            key="basic",
+            label="User name and password",
+            fields=(
+                CredentialField(name="username", label="User name", hidden=False),
+                CredentialField(name="password", label="Password"),
+            ),
+        ),
+    )
+    test_operation = "loki.labels"
+    # Loki answers its read paths directly. A redirect answer fails the call,
+    # so no second request goes to a path the read-only gate did not check.
+    _client_class = NoRedirectClient
 
     # ------------------------------------------------------------------
     # Transport plumbing
@@ -481,6 +517,12 @@ class LokiConnector(HttpConnector):
                 tags=list(op.tags),
                 safety_level=op.safety_level,
                 requires_approval=op.requires_approval,
+                effect=op.effect,
+                deletes=op.deletes,
+                cannot_be_undone=op.cannot_be_undone,
+                runs_caller_code=op.runs_caller_code,
+                turns_off_safeguard=op.turns_off_safeguard,
+                interrupts_service=op.interrupts_service,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(
@@ -512,6 +554,7 @@ class LokiConnector(HttpConnector):
             raw_jwt="",
             tenant_id=UUID(int=0),
             tenant_role=TenantRole.OPERATOR,
+            in_code_kind="system",
         )
         connector_id = f"{self.impl_id}-{self.version}"
         return await dispatch(

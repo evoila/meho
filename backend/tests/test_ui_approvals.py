@@ -57,6 +57,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import respx
 from cryptography.fernet import Fernet
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -96,7 +97,11 @@ from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes.approvals import routes as approvals_routes
 from meho_backplane.ui.routes.work_ref_form import WORK_REF_REFUSED_HEADER
 from meho_backplane.ui.templating import reset_templating_for_testing
-from tests._console_app import console_app, console_app_guard  # noqa: F401 -- autouse guard
+from tests._console_app import (  # noqa: F401 -- autouse guard
+    build_console_app,
+    console_app,
+    console_app_guard,
+)
 from tests.conftest import DEFAULT_AUDIENCE, DEFAULT_ISSUER
 
 # ---------------------------------------------------------------------------
@@ -161,6 +166,11 @@ def _bff_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _build_app() -> FastAPI:
+    """A new console app for other test files that import this helper."""
+    return build_console_app()
 
 
 def _seed_tenant(tenant_id: uuid.UUID, slug: str) -> None:

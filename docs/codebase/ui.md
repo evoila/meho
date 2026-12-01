@@ -734,6 +734,16 @@ handler that does not read `detail.elt` reports a failed preview as a
 failed save and tells the operator to retry a Create they have not
 clicked.
 
+*Keep the warning that matters in front of them.* The operator's text
+survives a failed Create, so they carry on typing — and every keystroke
+posts a preview from inside the form. Neither a failed preview nor the
+`before-request` that precedes a successful one may clear or replace a
+standing "the save was not confirmed" warning: that warning is the only
+thing stopping a second Create, and losing it on the next keystroke is
+quieter than any error. The form marks itself `data-create-unconfirmed`
+after an unknown outcome and clears it only on a fresh submit, or when an
+HTTP status says the server answered.
+
 *Do not claim an outcome the page cannot know.* `POST /ui/memory/create`
 persists and **then** answers. So a send error or a timeout leaves the
 result genuinely unknown in the browser: the memory may well exist.
@@ -757,6 +767,12 @@ answers for itself must hold the bar back by attribute, must answer every
 kind of failure it thereby silences, and none may try to do it by
 cancelling; and a `before-swap` handler that swaps a 4xx body
 must clear `isError`.
+
+`tests/test_ui_memory_create_error_js.py` runs the create form's **own
+handler, lifted out of the template**, through those sequences: a lost
+Create, then typing, then a failed preview. Reading the real code matters
+here — a stand-in for its branching would agree with whatever the handler
+decided.
 
 `tests/test_ui_error_bar_js.py` runs the real `meho-error-bar.js` under
 node against both of htmx's dispatches, and shows the difference directly:

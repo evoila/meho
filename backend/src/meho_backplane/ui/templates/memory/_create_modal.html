@@ -87,7 +87,12 @@
             acted on. The attribute is read from the requesting element and
             needs no event at all. -#}
         data-meho-error-bar="off"
-        hx-on::before-request="this.querySelector('[data-create-error]').classList.add('hidden')"
+        {#- Only a submit clears the banner. The body textarea posts a
+            preview from inside this form on every keystroke, and clearing
+            on those would wipe a standing "the save was not confirmed"
+            warning the moment the operator carries on typing -- which is
+            the one warning they must not lose. -#}
+        hx-on::before-request="window.memoryCreateBeforeRequest(this, event)"
         {#- All three ways a submit can fail without reaching the page, not
             just the first. The attribute above silences the shared bar for
             every one of them, so a kind this form does not answer is a kind
@@ -268,6 +273,23 @@ Markdown body. Bare URLs (https://example.com) are linkified."
    ``403 {"detail":"csrf_token_invalid"}`` and, before this handler,
    htmx dropped that response on the floor. #}
 <script>
+  // True while a Create was sent and its outcome is unknown: the save runs
+  // before the answer, so a lost connection or a timeout may well have
+  // created the memory. Nothing from the preview may clear or replace that
+  // warning -- retrying with a blank slug auto-generates another one and
+  // makes a duplicate, which is exactly what the warning is there to stop.
+  window.memoryCreateIsSubmit = window.memoryCreateIsSubmit || function (form, event) {
+    var from = event && event.detail ? event.detail.elt : null;
+    return !from || from === form;
+  };
+
+  window.memoryCreateBeforeRequest = window.memoryCreateBeforeRequest || function (form, event) {
+    if (!form || !window.memoryCreateIsSubmit(form, event)) return;
+    var banner = form.querySelector('[data-create-error]');
+    if (banner) banner.classList.add('hidden');
+    form.removeAttribute('data-create-unconfirmed');
+  };
+
   window.memoryCreateShowError = window.memoryCreateShowError || function (form, event) {
     if (!form) return;
     var banner = form.querySelector('[data-create-error]');
@@ -284,13 +306,16 @@ Markdown body. Bare URLs (https://example.com) are linkified."
     // on every keystroke, from inside this form, so its failures bubble
     // here too -- and telling someone to try Create again before they
     // have clicked it is both wrong and alarming.
-    var from = event && event.detail ? event.detail.elt : null;
-    var isSubmit = !from || from === form;
+    var isSubmit = window.memoryCreateIsSubmit(form, event);
     var text;
     if (!isSubmit) {
-      text =
-        'The preview could not be updated. What you typed is still here, ' +
-        'and nothing has been saved yet.';
+      // A standing unconfirmed-save warning outranks this. The preview is
+      // a nicety; whether the memory exists is not, and the operator needs
+      // that warning in front of them when they decide whether to retry.
+      if (form.hasAttribute('data-create-unconfirmed')) return;
+      // Says nothing about saving: after an unconfirmed Create it would be
+      // a guess, and before one there is nothing to report.
+      text = 'The preview could not be updated. What you typed is still here.';
     } else if (kind === 'htmx:timeout' || kind === 'htmx:sendError') {
       // The submit is a write, and it saves before it answers. A request
       // that never arrived and one that arrived and did not answer in
@@ -324,6 +349,15 @@ Markdown body. Bare URLs (https://example.com) are linkified."
         'The memory could not be created (error ' + status + ').' +
         (detail ? ' ' + detail : '') +
         ' No changes were saved.';
+    }
+    // Remember an unknown outcome so a later preview cannot talk over it.
+    if (isSubmit) {
+      if (kind === 'htmx:timeout' || kind === 'htmx:sendError') {
+        form.setAttribute('data-create-unconfirmed', '');
+      } else {
+        // An HTTP status means the server answered: the outcome is known.
+        form.removeAttribute('data-create-unconfirmed');
+      }
     }
     message.textContent = text;
     banner.classList.remove('hidden');

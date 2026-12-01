@@ -171,14 +171,8 @@ const sender = from === "preview" ? textarea : form;
 // What the form's own hx-on:: attributes do: it answers all three kinds
 // now, because the attribute silences the bar for all of them.
 let formMessages = 0;
-let lastMessage = "";
 for (const name of ["htmx:response-error", "htmx:send-error", "htmx:timeout"]) {
-  form.addEventListener(name, function (event) {
-    formMessages += 1;
-    // Stand-in for memoryCreateShowError's branching: what it keys on.
-    const elt = event.detail ? event.detail.elt : null;
-    lastMessage = elt === form ? "submit" : "preview";
-  });
+  form.addEventListener(name, function () { formMessages += 1; });
 }
 
 // htmx's triggerEvent, as vendored: camelCase first, hyphenated second,
@@ -200,11 +194,7 @@ function countBars(node, found) {
 }
 
 process.stdout.write(
-  JSON.stringify({
-    bar: countBars(body, []).length,
-    form: formMessages,
-    said: lastMessage,
-  })
+  JSON.stringify({ bar: countBars(body, []).length, form: formMessages })
 );
 """
 
@@ -289,24 +279,17 @@ def test_a_timeout_still_says_something() -> None:
 
 
 @requires_node
-def test_a_failed_preview_is_not_reported_as_a_failed_save() -> None:
-    """The body textarea posts a preview from inside the form, every keystroke.
+def test_the_opt_out_covers_a_request_from_inside_the_form() -> None:
+    """The body textarea posts its preview from inside the opted-out form.
 
-    Its failures bubble to the form's handlers. Telling someone to try
-    Create again, before they have clicked it, is both wrong and
-    alarming -- and it implies a save that was never attempted.
+    The bar reads the attribute off the requesting element *or any
+    ancestor*, so a descendant's request is covered too. That is what
+    makes the form responsible for answering those failures itself --
+    which `test_ui_memory_create_error_js` checks against the real
+    handler, rather than against a stand-in that would agree with
+    whatever the handler did.
     """
     counts = _run(opted_out=True, event="htmx:sendError", status=0, sent_by="preview")
 
-    assert counts["form"] == 1, "a failed preview says nothing at all"
-    assert counts["bar"] == 0
-    assert counts["said"] == "preview", "a failed preview is being reported as a failed save"
-
-
-@requires_node
-def test_a_failed_submit_is_still_reported_as_one() -> None:
-    """The discrimination must not swallow the case it was added for."""
-    counts = _run(opted_out=True, event="htmx:sendError", status=0, sent_by="form")
-
+    assert counts["bar"] == 0, "the bar spoke for a request inside an opted-out form"
     assert counts["form"] == 1
-    assert counts["said"] == "submit"

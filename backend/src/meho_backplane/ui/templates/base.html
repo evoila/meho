@@ -293,6 +293,9 @@
 
       {# ---------- Main pane ---------- #}
       <div class="drawer-content flex min-h-[calc(100dvh-var(--meho-topbar-height))] flex-col">
+        {# ---------- Test mode banner (YOLO_MODE) ---------- #}
+        {% include "_yolo_banner.html" %}
+
         {# ---------- Sandbox mode banner (#4622) ---------- #}
         {% if sandbox_mode_active() %}
         <div class="alert alert-warning rounded-none" role="status" data-sandbox-banner>

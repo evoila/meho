@@ -321,8 +321,8 @@ One module builds every refusal of an input: `input_refusal.py`.
   (`validate_params(..., stored=True)`) the `path` and an undeclared
   property in `expected` name each sent map key by its place
   (`$.extras.<key 2>`, `undeclared property: <key 2>`). Only a top-level
-  name that the schema declares keeps its text. The answer to a new call,
-  which is not stored, keeps the cut key.
+  name that the schema declares keeps its text. The answer to a new call
+  keeps the cut key.
 - The target operations name the field and the kind for a `target_id`
   that is not a UUID (`target_id: the value is not a UUID (uuid_parsing)`)
   and for a machine login's credential path that is not the new target's

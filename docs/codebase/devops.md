@@ -4041,7 +4041,7 @@ A job must not fail because a download failed once. The rules:
     `TRIVY_VER` and `TRIVY_SHA` too.
   - `sigstore/cosign-installer` needs no step: its own `curl` calls try
     six times. The QEMU action pulls an image with Docker, and the Buildx
-    action uses the Buildx of the runner (it has no `version` input).
+    action uses the Buildx of the runner (the workflow sets no `version` input for the Buildx action).
   - `backend/tests/test_ci_image_tool_downloads.py` checks these steps and
     runs the Syft step with a stand-in download.
 - Release-time workflows that cannot rely on the script (they check out a

@@ -166,15 +166,15 @@ class _OtherHostTlsStream(httpcore.AsyncNetworkStream):
 
     Its TLS handshake checks the certificate against the host it dials,
     never against the target's ``tls_server_name``. With *ssl_context*, the
-    handshake uses that context, not the context of the pool, which holds
-    the TLS setting of the target.
+    handshake uses the context it returns, not the context of the pool,
+    which holds the TLS setting of the target.
     """
 
     def __init__(
         self,
         inner: httpcore.AsyncNetworkStream,
         host: str,
-        ssl_context: ssl.SSLContext | None,
+        ssl_context: Callable[[], ssl.SSLContext] | None,
     ) -> None:
         self._inner = inner
         self._host = host
@@ -196,9 +196,9 @@ class _OtherHostTlsStream(httpcore.AsyncNetworkStream):
         timeout: float | None = None,
     ) -> httpcore.AsyncNetworkStream:
         del server_hostname
-        return await self._inner.start_tls(
-            self._ssl_context or ssl_context, server_hostname=self._host, timeout=timeout
-        )
+        if self._ssl_context is not None:
+            ssl_context = self._ssl_context()
+        return await self._inner.start_tls(ssl_context, server_hostname=self._host, timeout=timeout)
 
     def get_extra_info(self, info: str) -> object:
         return self._inner.get_extra_info(info)
@@ -208,8 +208,11 @@ class _PortPinnedAsyncBackend(_PinnedAsyncBackend):
     """:class:`_PinnedAsyncBackend` whose resolver also gets the dialed port.
 
     With *own_origin*, a connection to any other host and port than
-    *own_origin* checks the certificate against the host it dials, with
-    *other_host_tls* when it is set.
+    *own_origin* checks the certificate against the host it dials. With
+    *system_trust_for_other_hosts*, its handshake uses the system trust
+    store. The store is loaded at the first such handshake, once for the
+    backend. When it cannot be loaded, only that handshake fails, as a
+    connect error.
     """
 
     def __init__(
@@ -218,12 +221,23 @@ class _PortPinnedAsyncBackend(_PinnedAsyncBackend):
         inner: httpcore.AsyncNetworkBackend,
         *,
         own_origin: tuple[str, int] | None = None,
-        other_host_tls: ssl.SSLContext | None = None,
+        system_trust_for_other_hosts: bool = False,
     ) -> None:
         super().__init__(_port_required, inner)
         self._port_resolver = resolver
         self._own_origin = own_origin
-        self._other_host_tls = other_host_tls
+        self._system_trust_for_other_hosts = system_trust_for_other_hosts
+        self._other_host_tls: ssl.SSLContext | None = None
+
+    def _other_host_context(self) -> ssl.SSLContext:
+        if self._other_host_tls is None:
+            try:
+                self._other_host_tls = _system_trust_context()
+            except OSError as exc:
+                raise httpcore.ConnectError(
+                    f"cannot load the trust store for other hosts: {exc}"
+                ) from exc
+        return self._other_host_tls
 
     def _screen(self, host: str, port: int) -> Sequence[str] | None:
         return self._port_resolver(host, port)
@@ -245,7 +259,8 @@ class _PortPinnedAsyncBackend(_PinnedAsyncBackend):
         )
         if self._own_origin is None or (host.lower(), port) == self._own_origin:
             return stream
-        return _OtherHostTlsStream(stream, host, self._other_host_tls)
+        context = self._other_host_context if self._system_trust_for_other_hosts else None
+        return _OtherHostTlsStream(stream, host, context)
 
 
 class _PinnedSyncBackend(httpcore.NetworkBackend):
@@ -352,18 +367,16 @@ def build_port_pinned_async_transport(
     in lower case as httpx dials it. When it is set, a connection to any
     other host, or to the same host on another port, gets the normal
     certificate check of the system trust store, whatever *verify* says,
-    against the host it dials.
+    against the host it dials. The trust store is loaded at the first TLS
+    handshake with such a host, not when the transport is built.
     """
     transport = httpx.AsyncHTTPTransport(verify=verify)
     pool = transport._pool
-    other_host_tls = None
-    if own_origin is not None and verify is not True:
-        other_host_tls = _system_trust_context()
     pool._network_backend = _PortPinnedAsyncBackend(
         resolver,
         pool._network_backend,
         own_origin=own_origin,
-        other_host_tls=other_host_tls,
+        system_trust_for_other_hosts=own_origin is not None and verify is not True,
     )
     return transport
 

@@ -378,3 +378,29 @@ async def test_another_host_with_a_certificate_for_the_tls_server_name_gets_noth
         await _run(_get_json, target, f"https://{_LOGIN_HOST}:{login.port}/token")
 
     assert login.bodies == []
+
+
+@_WAYS
+async def test_a_trust_store_that_cannot_load_refuses_only_the_other_host(
+    send: _Send,
+    unknown_ca: _Ca,
+    servers: list[asyncio.Server],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "missing-ca.pem"))
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    own = await _start_server(_server_context(unknown_ca, _TARGET_HOST, tmp_path), servers)
+    login = await _start_server(_server_context(unknown_ca, _LOGIN_HOST, tmp_path), servers)
+    target = _target(own.port, verify_tls=False)
+    conn = _Connector()
+    try:
+        await send(conn, target, "/token")
+        with pytest.raises(httpx.ConnectError, match="trust store"):
+            await send(conn, target, f"https://{_LOGIN_HOST}:{login.port}/token")
+        await send(conn, target, f"https://{_TARGET_HOST}:{own.port}/token")
+    finally:
+        await conn.aclose()
+
+    assert len(own.bodies) == 2
+    assert login.bodies == []

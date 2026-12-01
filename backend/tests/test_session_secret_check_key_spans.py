@@ -7,8 +7,13 @@ The rows are in ``cli/internal/cmd/sessions/testdata/private_key_spans.json``.
 This test runs every row. The Go check of ``meho sessions push`` runs the
 same rows but the server rows (``secretcheck_keys_test.go``), and both
 checks give the same answer for them. A server row has an END line with no
-BEGIN line: the laptop sends the text before that line, and the server
-hides it before it stores it.
+BEGIN line, and this test checks the server's answer for its text as it is.
+In the rows "an END line with no BEGIN line" and "an END line with no BEGIN
+line after a whole key", the laptop sends that text as it is, and the server
+hides the text before the END line before it stores it. In the row "an END
+line with no BEGIN line inside another key", that END line is in the block
+of the EC key: the laptop hides the block with it, so the server gets no END
+line with no BEGIN line in that upload.
 """
 
 from __future__ import annotations

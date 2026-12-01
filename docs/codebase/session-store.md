@@ -211,8 +211,11 @@ replacement never breaks the JSON. Other lines are checked as text.
   Go test and in the Python test. An `END` line with no `BEGIN` line is the
   server's rule: the laptop sends that text as it is, and the server hides
   the text from the start of the new part up to that line before it stores
-  it. The rows of this case are server rows, and only the Python test runs
-  them. A key can start in one upload and end in the next. The upload
+  it. This holds for an `END` line outside a key block. An `END` line with
+  no `BEGIN` line inside the block of another key is part of that block:
+  the laptop hides the block with it, so the server gets no such line in
+  that upload. The rows of this case are server rows, and only the Python
+  test runs them. A key can start in one upload and end in the next. The upload
   always holds the whole file, so MEHO reads the stored part before the new
   tail and knows which keys are open where the tail starts
   (`open_private_keys`).

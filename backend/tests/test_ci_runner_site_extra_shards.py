@@ -1,0 +1,446 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""Tests for the extra unit shard of each runner site in CI.
+
+A picked runner site with a short queue takes one more unit shard of a pull
+request: the second site shard 3 (with shards 5-6), the third site shard 2
+(with shard 4). With both sites and both extra shards picked, only shard 1
+stays on our heavy pool. The promises these tests check:
+
+* the full table: for each state of the three switches and of the two extra
+  shards, where each of the six shards runs, each shard once;
+* a site takes its extra shard only when its queue has room for it too:
+  its first shards count as jobs that wait in front of it;
+* a re-run, a site that is off and a full site keep today's split;
+* the hosted job gets no shard that a site took, and is skipped when no
+  shard is left for it, and the required check expects that;
+* the watchdog watches the extra shard of the site;
+* the reads of one pick give each site a fair share.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.test_ci_pr_hosted_unit_shards import (
+    _SHARD_JOB,
+    _context,
+    _placement,
+    _runs,
+    _shard_matrix,
+)
+from tests.test_ci_second_runner_site import (
+    _bash_step,
+    _cancels,
+    _ci_jobs,
+    _expression,
+    _step,
+    _watch,
+)
+from tests.test_ci_third_runner_site import (
+    _SMOKE2,
+    _SMOKE3,
+    _job_reads,
+    _open_runs,
+    _pick,
+    _waiting,
+)
+
+# backend/tests/<this> -> parents[2] == repo root
+_DOCS = Path(__file__).resolve().parents[2] / "docs" / "codebase" / "devops.md"
+_HEAVY = "meho-runners-ci-heavy"
+_HOSTED = "ubuntu-latest"
+_SITE2 = "meho-runners-ci-heavy-site2"
+_SITE3 = "meho-runners-ci-heavy-site3"
+_HOSTED_JOB = "python-unit-shard-hosted"
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="the scripts need bash and jq",
+)
+
+
+# --- The full table ----------------------------------------------------------------
+
+# (hosted, second site, third site) -> (first, hosted, second site, third site).
+# "more" means that the site was picked and also takes its extra shard.
+_TABLE: dict[tuple[str, str, str], tuple[list[int], list[int], list[int], list[int]]] = {
+    ("off", "off", "off"): ([1, 2, 3, 4, 5, 6], [], [], []),
+    ("off", "off", "on"): ([1, 2, 3, 5, 6], [], [], [4]),
+    ("off", "off", "more"): ([1, 3, 5, 6], [], [], [2, 4]),
+    ("off", "on", "off"): ([1, 2, 3, 4], [], [5, 6], []),
+    ("off", "on", "on"): ([1, 2, 3], [], [5, 6], [4]),
+    ("off", "on", "more"): ([1, 3], [], [5, 6], [2, 4]),
+    ("off", "more", "off"): ([1, 2, 4], [], [3, 5, 6], []),
+    ("off", "more", "on"): ([1, 2], [], [3, 5, 6], [4]),
+    ("off", "more", "more"): ([1], [], [3, 5, 6], [2, 4]),
+    ("on", "off", "off"): ([4, 5, 6], [1, 2, 3], [], []),
+    ("on", "off", "on"): ([5, 6], [1, 2, 3], [], [4]),
+    ("on", "off", "more"): ([5, 6], [1, 3], [], [2, 4]),
+    ("on", "on", "off"): ([1, 4], [2, 3], [5, 6], []),
+    ("on", "on", "on"): ([1], [2, 3], [5, 6], [4]),
+    ("on", "on", "more"): ([1], [3], [5, 6], [2, 4]),
+    ("on", "more", "off"): ([1, 4], [2], [3, 5, 6], []),
+    ("on", "more", "on"): ([1], [2], [3, 5, 6], [4]),
+    ("on", "more", "more"): ([1], [], [3, 5, 6], [2, 4]),
+}
+
+
+def _state_context(hosted: str, second: str, third: str, attempt: str = "1") -> dict[str, Any]:
+    return _context(
+        attempt=attempt,
+        pr_hosted="on" if hosted == "on" else "",
+        second_site="on" if second != "off" else "",
+        second_site_more="on" if second == "more" else "",
+        third_site="on" if third != "off" else "",
+        third_site_more="on" if third == "more" else "",
+    )
+
+
+@pytest.mark.parametrize("state", list(_TABLE), ids="-".join)
+def test_each_shard_runs_once_where_the_table_says(state: tuple[str, str, str]) -> None:
+    first, hosted, second, third = _TABLE[state]
+    expected = {
+        **dict.fromkeys(first, _HEAVY),
+        **dict.fromkeys(hosted, _HOSTED),
+        **dict.fromkeys(second, _SITE2),
+        **dict.fromkeys(third, _SITE3),
+    }
+    assert sorted(expected) == [1, 2, 3, 4, 5, 6], "the table itself must place each shard once"
+    context = _state_context(*state)
+    assert _placement(context) == expected
+    assert _shard_matrix(_SHARD_JOB, context) == first
+    # The hosted job runs only when a shard is left for it.
+    assert _runs(_HOSTED_JOB, context) is bool(hosted)
+
+
+def _cell(text: str) -> list[int]:
+    return [] if text == "-" else [int(part) for part in text.split(", ")]
+
+
+def test_the_docs_show_the_same_table() -> None:
+    text = _DOCS.read_text()
+    start = text.index("**Which shard runs where** (first = `python-unit-shard`")
+    words = {"off": "off", "on": "on", "on + extra": "more"}
+    rows: dict[tuple[str, ...], tuple[list[int], ...]] = {}
+    for line in text[start:].splitlines()[5:]:
+        if not line.startswith("| "):
+            break
+        state, *cells = [cell.strip() for cell in line.strip("|").split("|")]
+        key = tuple(words[word.strip()] for word in state.split(" / "))
+        rows[key] = tuple(_cell(cell) for cell in cells)
+    assert rows == _TABLE
+
+
+@pytest.mark.parametrize("state", list(_TABLE), ids="-".join)
+def test_a_re_run_puts_every_shard_on_today_s_pool(state: tuple[str, str, str]) -> None:
+    # "Re-run failed jobs" keeps the old `changes` output.
+    placement = _placement(_state_context(*state, attempt="2"))
+    assert placement == dict.fromkeys(range(1, 7), _HEAVY)
+
+
+@pytest.mark.parametrize("event", ["merge_group", "schedule", "push", "workflow_dispatch"])
+def test_other_events_never_use_an_extra_shard(event: str) -> None:
+    context = _context(
+        event=event,
+        pr_hosted="on",
+        second_site="on",
+        second_site_more="on",
+        third_site="on",
+        third_site_more="on",
+    )
+    for job in (_HOSTED_JOB, "python-unit-shard-second-site", "python-unit-shard-third-site"):
+        assert not _runs(job, context)
+
+
+def _job_output(name: str, step_outputs: dict[str, str]) -> Any:
+    text = _ci_jobs()["changes"]["outputs"][name].replace("steps.second-site.outputs.", "pick.")
+    return _expression(text, {f"pick.{key}": value for key, value in step_outputs.items()})
+
+
+@pytest.mark.parametrize("site", ["second_site", "third_site"])
+@pytest.mark.parametrize(
+    ("answer", "more", "expected"),
+    [("on", "on", "on"), ("on", "", ""), ("", "on", ""), ("ON", "on", ""), ("on", "ON", "")],
+)
+def test_the_extra_shard_is_on_only_together_with_its_site(
+    site: str, answer: str, more: str, expected: str
+) -> None:
+    value = _job_output(f"{site}_more", {site: answer, f"{site}_more": more})
+    assert value == expected
+
+
+# --- The pick: room for the extra shard --------------------------------------------
+
+
+def _outputs(tmp_path: Path) -> dict[str, str]:
+    lines = (tmp_path / "output.txt").read_text().splitlines()
+    return dict(line.split("=", 1) for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("waiting", "site", "more"),
+    [(0, "on", "on"), (1, "on", "on"), (2, "on", ""), (3, "on", ""), (4, "", "")],
+)
+def test_second_site_takes_shard_3_only_when_at_most_one_job_waits(
+    tmp_path: Path, waiting: int, site: str, more: str
+) -> None:
+    second, _, notices, calls = _pick(
+        tmp_path,
+        MEHO_CI_THIRD_SITE=None,
+        site_runs={"ci.yml": _open_runs(7)},
+        site_jobs={"7": _waiting(site2=waiting)},
+    )
+    outputs = _outputs(tmp_path)
+    assert (second, outputs["second_site_more"]) == (site, more)
+    assert outputs["third_site_more"] == ""
+    if more:
+        assert "Shard 3 goes there too" in notices[0]
+    elif site:
+        assert "Shard 3 stays where it runs today" in notices[0]
+    # The extra shard needs no read of its own: 2 smoke reads, 1 page of
+    # ci.yml runs, 1 page of smoke runs and 1 job list.
+    assert len(calls) == 5
+
+
+@pytest.mark.parametrize(
+    ("waiting", "site", "more"),
+    [(0, "on", "on"), (2, "on", "on"), (3, "on", ""), (4, "", "")],
+)
+def test_third_site_takes_shard_2_only_when_at_most_two_jobs_wait(
+    tmp_path: Path, waiting: int, site: str, more: str
+) -> None:
+    _, third, notices, _ = _pick(
+        tmp_path,
+        MEHO_CI_SECOND_SITE=None,
+        site_runs={"ci.yml": _open_runs(7)},
+        site_jobs={"7": _waiting(site3=waiting)},
+    )
+    outputs = _outputs(tmp_path)
+    assert (third, outputs["third_site_more"]) == (site, more)
+    assert outputs["second_site_more"] == ""
+    if more:
+        assert "Shard 2 goes there too" in notices[1]
+    elif site:
+        assert "Shard 2 stays where it runs today" in notices[1]
+
+
+def test_each_site_decides_its_extra_shard_on_its_own(tmp_path: Path) -> None:
+    second, third, _, _ = _pick(
+        tmp_path,
+        site_runs={"ci.yml": _open_runs(7)},
+        site_jobs={"7": _waiting(site2=3, site3=0)},
+    )
+    outputs = _outputs(tmp_path)
+    assert (second, outputs["second_site_more"]) == ("on", "")
+    assert (third, outputs["third_site_more"]) == ("on", "on")
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"MEHO_CI_SECOND_SITE": None, "MEHO_CI_THIRD_SITE": None},
+        {"RUN_ATTEMPT": "2"},
+        {"EVENT_NAME": "merge_group"},
+        {"COVERAGE_LABEL": "true"},
+    ],
+    ids=["switches-off", "re-run", "merge-queue", "coverage-label"],
+)
+def test_no_extra_shard_when_the_site_is_not_picked(
+    tmp_path: Path, overrides: dict[str, str | None]
+) -> None:
+    second, third, _, _ = _pick(tmp_path, site_runs={"ci.yml": _open_runs(7)}, **overrides)
+    assert (second, third) == ("", "")
+    outputs = _outputs(tmp_path)
+    assert (outputs["second_site_more"], outputs["third_site_more"]) == ("", "")
+
+
+# --- The pick: a fair share of the reads -------------------------------------------
+
+
+def test_the_fuller_site_gets_the_last_read(tmp_path: Path) -> None:
+    """7 runs both sites need and one smoke run of each site: 9 job lists, 8 reads.
+
+    Two jobs already wait for the third site, so it reads its own smoke run
+    first and can finish its count. The second site runs out of reads.
+    """
+    shared = list(range(11, 18))
+    jobs = {str(run): _waiting() for run in shared}
+    jobs["11"] = _waiting(site3=2)
+    second, third, notices, calls = _pick(
+        tmp_path,
+        site_runs={
+            "ci.yml": _open_runs(*shared),
+            _SMOKE2: _open_runs(20),
+            _SMOKE3: _open_runs(30),
+        },
+        site_jobs=jobs,
+    )
+    assert _job_reads(calls) == [*shared, 30]
+    assert third == "on"
+    assert "and 2 jobs wait there" in notices[1]
+    assert second == ""
+    assert "the reads of one pick ran out before every list was read" in notices[0]
+
+
+def test_on_the_same_count_the_site_with_fewer_runs_left_goes_first(tmp_path: Path) -> None:
+    """6 shared runs, two smoke runs of the second site and one of the third."""
+    shared = list(range(11, 17))
+    second, third, _, calls = _pick(
+        tmp_path,
+        site_runs={
+            "ci.yml": _open_runs(*shared),
+            _SMOKE2: _open_runs(20, 21),
+            _SMOKE3: _open_runs(30),
+        },
+        site_jobs={str(run): _waiting() for run in shared},
+    )
+    assert _job_reads(calls) == [*shared, 30, 20]
+    assert (second, third) == ("", "on")
+
+
+def test_on_a_full_tie_both_sites_get_a_turn_across_picks(tmp_path: Path) -> None:
+    """7 shared runs and one smoke run of each site: the last read is a full tie.
+
+    Each shared run has a job that waits for a runner of our own heavy pool,
+    so both sites count 0 waiting jobs and have one run left. The run number
+    decides which site gets the last read.
+    """
+    shared = list(range(11, 18))
+    heavy_job = json.dumps({"jobs": [{"name": "x", "status": "queued", "labels": [_HEAVY]}]})
+    winners: list[str] = []
+    for number in ("100", "101"):
+        folder = tmp_path / number
+        folder.mkdir()
+        second, third, _, calls = _pick(
+            folder,
+            site_runs={
+                "ci.yml": _open_runs(*shared),
+                _SMOKE2: _open_runs(20),
+                _SMOKE3: _open_runs(30),
+            },
+            site_jobs={str(run): heavy_job for run in shared},
+            GITHUB_RUN_NUMBER=number,
+        )
+        assert len(_job_reads(calls)) == 8
+        assert [second, third].count("on") == 1
+        winners.append("second" if second == "on" else "third")
+    assert sorted(winners) == ["second", "third"]
+
+
+def test_runs_that_both_sites_need_are_read_first(tmp_path: Path) -> None:
+    second, third, _, calls = _pick(
+        tmp_path,
+        site_runs={
+            "ci.yml": _open_runs(11, 12),
+            _SMOKE2: _open_runs(20),
+            _SMOKE3: _open_runs(30),
+        },
+    )
+    assert _job_reads(calls)[:2] == [11, 12]
+    assert sorted(_job_reads(calls)) == [11, 12, 20, 30]
+    assert (second, third) == ("on", "on")
+
+
+# --- The required check ------------------------------------------------------------
+
+
+def _fan_in(tmp_path: Path, *, hosted: str, second_more: str, third_more: str) -> bool:
+    script = _step("python-unit-lane", "Assert lint + typecheck + every pytest shard passed")["run"]
+    values = {
+        "IS_FORK_PR": "false",
+        "CHANGES_RESULT": "success",
+        "CHANGES_DOCS_ONLY": "false",
+        "CHANGES_BACKEND_PYTHON": "true",
+        "CHANGES_SINGLE_CONNECTOR": "",
+        "LINT_RESULT": "success",
+        "SHARDS_RESULT": "success",
+        "CHANGES_SECOND_SITE": "on",
+        "SECOND_SITE_RESULT": "success",
+        "CHANGES_THIRD_SITE": "on",
+        "THIRD_SITE_RESULT": "success",
+        "CHANGES_SECOND_SITE_MORE": second_more,
+        "CHANGES_THIRD_SITE_MORE": third_more,
+        "CHANGES_PR_HOSTED": "on",
+        "HOSTED_RESULT": hosted,
+        "OUTSIDE_RESULT": "skipped",
+        "LIGHT_RESULT": "success",
+        "CHANGES_INTEGRATION_PR_LEGS": "",
+        "INTEGRATION_PR_RESULT": "skipped",
+    }
+    result: subprocess.CompletedProcess[str] = _bash_step(script, tmp_path, values)
+    return result.returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("second_more", "third_more", "hosted", "passes"),
+    [
+        # Both extra shards taken: no shard is left for the hosted job.
+        ("on", "on", "skipped", True),
+        ("on", "on", "success", False),
+        ("on", "on", "failure", False),
+        ("on", "on", "cancelled", False),
+        # One extra shard: the hosted job still runs a shard and must pass.
+        ("on", "", "success", True),
+        ("on", "", "skipped", False),
+        ("", "on", "success", True),
+        ("", "on", "failure", False),
+    ],
+)
+def test_the_required_check_expects_the_hosted_job_only_with_a_shard_left(
+    tmp_path: Path, second_more: str, third_more: str, hosted: str, passes: bool
+) -> None:
+    assert (
+        _fan_in(tmp_path, hosted=hosted, second_more=second_more, third_more=third_more) is passes
+    )
+
+
+def test_the_required_check_gets_the_extra_shard_outputs() -> None:
+    env = _step("python-unit-lane", "Assert lint + typecheck + every pytest shard passed")["env"]
+    assert env["CHANGES_SECOND_SITE_MORE"] == "${{ needs.changes.outputs.second_site_more }}"
+    assert env["CHANGES_THIRD_SITE_MORE"] == "${{ needs.changes.outputs.third_site_more }}"
+
+
+# --- The watchdog ------------------------------------------------------------------
+
+
+def _shard_jobs(**statuses: str) -> str:
+    return json.dumps(
+        {
+            "jobs": [
+                {"name": f"Python unit shard {key[1:]}/6", "status": status}
+                for key, status in statuses.items()
+            ]
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("site", "waits", "started"),
+    [("site2", "s3", ("s5", "s6")), ("site3", "s2", ("s4",))],
+)
+def test_watchdog_waits_for_the_extra_shard(
+    tmp_path: Path, site: str, waits: str, started: tuple[str, ...]
+) -> None:
+    waiting = _shard_jobs(**{waits: "queued"}, **dict.fromkeys(started, "in_progress"))
+    done = _shard_jobs(**{waits: "in_progress"}, **dict.fromkeys(started, "in_progress"))
+    result, calls = _watch(tmp_path, [waiting, done], site=site, more="on")
+    assert result.returncode == 0, result.stdout
+    assert f"shards found: {len(started) + 1}/{len(started) + 1}" in result.stdout
+    assert "has a runner" in result.stdout
+    assert _cancels(calls) == []
+
+
+def test_watchdog_without_the_extra_shard_leaves_it_out(tmp_path: Path) -> None:
+    answer = _shard_jobs(s3="queued", s5="in_progress", s6="in_progress")
+    result, calls = _watch(tmp_path, [answer], site="site2")
+    assert result.returncode == 0, result.stdout
+    assert "Nothing left to watch." in result.stdout
+    assert len(calls) == 1

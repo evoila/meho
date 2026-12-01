@@ -38,6 +38,9 @@ once. When the second start fails too, for any reason, the error names
 both tries with the wait time and the kind of error only. It holds no container log line and no
 error message: the CI logs of this repository are public.
 
+This module sets the testcontainers, docker and urllib3 loggers to WARNING.
+Every container start imports this module.
+
 Usage::
 
     container = start_test_container(
@@ -51,6 +54,7 @@ Usage::
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import re
 import time
@@ -59,6 +63,9 @@ from collections.abc import Callable
 from typing import NoReturn, Protocol
 
 import pytest
+
+for _name in ("testcontainers", "docker", "urllib3"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 
 
 class ContainerNotReadyError(RuntimeError):

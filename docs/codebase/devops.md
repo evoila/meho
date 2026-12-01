@@ -1914,7 +1914,7 @@ request run is lighter.
 
 | Run | What runs |
 | --- | --- |
-| Pull request | Lint and type checks, the unit shards (or the one-connector run, or the tests the test map picked), the timing tests, Go, Helm, the snapshot check, the template check, the compare job, and the migration tests when migrations change. The four integration shards do **not** run. The required check `Python (integration testcontainers)` still reports and passes, and its summary says: "The integration tests run in the merge queue." |
+| Pull request | Lint and type checks, the unit shards (or the one-connector run, or the tests the test map picked), the timing tests, Go, Helm, the snapshot check, the template check, the compare job, and the migration tests when migrations change. The four integration shards do **not** run. The required check `Python (integration testcontainers)` still reports and passes, and its summary says: "The integration tests run in the merge queue." When the pull request adds or changes integration test files, those files run (see the next section). |
 | Merge queue group | Everything, with the four integration shards, for every group: a docs-only group and a group with no backend change too. The `changes` job reads no diff in the queue. |
 | Nightly run | Everything, always. The detector never reads a diff. |
 
@@ -1926,6 +1926,46 @@ for a pull request whose own run did not run them. The goal is under 1 in
 
 Tests: `backend/tests/test_ci_integration_in_merge_queue.py` checks the job
 gates for each event and runs the real fan-in step and the real detect step.
+
+### Integration tests of a pull request
+
+A pull request from a branch of this repo that adds or changes a file
+under `backend/tests/integration/` runs that file before the merge queue.
+Before this, such a test ran for the first time in the merge queue, and a
+mistake in the test took the pull request out of the queue.
+
+- The step "Pick the integration tests of this pull request" in the
+  `changes` job runs `backend/tests/_integration_pr_select.py` on the
+  changed files. It writes the outputs `integration_pr_legs` and
+  `integration_pr_files`.
+- No changed file there: nothing runs, and the job
+  `python-integration-pr` is skipped.
+- 1 to 5 changed test files (`test_*.py`): one job runs exactly those
+  files (`Python integration tests of the changed files`). It takes about
+  4 minutes of set-up (most of it the image pull) plus the time of the
+  files; most files take under 30 seconds.
+- More than 5 changed test files: the shards of the merge-queue split that
+  hold them run (`Python integration shard N/4 for this pull request`).
+- A changed shared helper there (a file whose name does not start with
+  `test_`, whatever its ending, for example `conftest.py`, a file in
+  `_fixtures/` or a `.md` file): all four shards run.
+- A deleted test file runs nothing. A path that is not plain (letters,
+  digits, `_`, `-`, `.`, `/`) runs all four shards. When the diff or the
+  tool fails, all four shards run too.
+- The job uses the steps, the images and the settings of
+  `python-integration-shard` (YAML anchors `integration-*` in `ci.yml`),
+  on `meho-runners-ci-heavy`, the pool of the pull request's unit shards.
+  It reads the same repository secrets as those shards; it adds no secret,
+  no trigger and no permission.
+- The required check `Python (ruff + mypy + pytest)` (`python-unit-lane`)
+  needs the job. When files were picked, the job must pass. When nothing
+  was picked, the job must be skipped. Any other result is red.
+- A pull request from a fork never starts it: the pick step and the job
+  both check that the branch is in this repo.
+- The merge queue and the nightly run do not run this job. They run the
+  four integration shards as before.
+
+Tests: `backend/tests/test_ci_integration_on_pull_request.py`.
 
 ### When a test runner dies (memory lines in the job log)
 
@@ -2103,9 +2143,11 @@ changed by a maintainer, never by a pull request.
 | `python-lint` (`Python lint + typecheck (ruff + mypy)`) | `backend/src/` + `backend/tests/` | `uv sync --locked --all-groups` -> `ruff check` -> `ruff format --check` -> `mypy --strict`. Non-required; whole-tree, unshardable-by-file, runs once on a GitHub-hosted runner (#3251, #4626). |
 | `python-unit-shard` (`Python unit shard N/6`) | `backend/` unit + acceptance subtree, split 6 ways | `pytest -n 3 --dist loadscope --maxfail=1 --timeout=180 --timeout-method=signal` over a deterministic file set split by measured time (excludes `tests/integration/` and `tests/migrations/`; `-n 3` per shard for CPU/memory headroom — see [runner-CPU rule](#runner-cpu-rule)). Non-required matrix (#3251). A pull request that changes one connector runs one leg instead (`Python unit tests for connector <name>`, see [One-connector unit run](#one-connector-unit-run-5297)). Another pull request may run one leg with the tests the test map picked (`Python unit tests picked by the test map`, see [Test map run](#test-map-run-5642)). |
 | `python-outside-backend` (`Python tests that read files outside backend`) | the backend tests that read files outside `backend/` | Runs only on a PR with no `backend/` change (`backend_python=false`) that is not docs-only. `pytest -n 3` over the fixed list in `backend/tests/_outside_backend_tests.py`, on a GitHub-hosted runner. Non-required; the fan-in requires it on that path (#5296). See [No-backend path (#5296)](#no-backend-path-5296). |
-| `python-unit-lane` (`Python (ruff + mypy + pytest)`) | fan-in | `needs: [changes, python-lint, python-unit-shard, python-outside-backend]`; **required check** — fails iff lint or any shard failed (or the detector is not green). Carries the exact branch-protection required context so the ruleset is untouched (#3251); reports success-by-skip on a docs-only diff (#3252); on a no-backend diff it requires `python-outside-backend` to pass (#5296). |
+| `python-light-tests` (`Python light tests (CI files, chart, docs)`) | the unit test files that read only CI files, the chart or the docs | Runs whenever the unit shards run (backend change, merge queue, nightly run). `pytest -n 3` over the fixed list in `backend/tests/_light_tests.py`, then the skip check. The six shards leave these files out on a full run. GitHub-hosted runner, `meho-runners-ci` in the merge queue (GitHub-hosted there too when `MEHO_CI_QUEUE_LIGHT_HOSTED` is `on`). Non-required; the fan-in requires it on a backend change. See [Light tests](#light-tests). |
+| `python-unit-lane` (`Python (ruff + mypy + pytest)`) | fan-in | `needs: [changes, python-lint, python-unit-shard, python-unit-shard-second-site, python-unit-shard-third-site, python-unit-shard-hosted, python-outside-backend, python-light-tests]`; **required check** — fails iff lint, any shard or the light tests failed (or the detector is not green). Carries the exact branch-protection required context so the ruleset is untouched; reports success-by-skip on a docs-only diff; on a no-backend diff it requires `python-outside-backend` to pass. |
 | `python-integration-shard` (`Python integration shard N/4`) | `backend/tests/integration/`, split 4 ways | `uv sync --locked --all-groups` -> `pytest -x -rs` over a file set split by measured time, against pgvector / valkey / k3d / vcsim / vault testcontainers via DinD. No xdist inside a shard. Non-required matrix (#5384). Runs only in the merge queue and in the nightly run, never on a pull request. |
 | `python-integration` (`Python (integration testcontainers)`) | fan-in | `needs: [changes, python-integration-shard]`; **required check (#698)** so the lane that exercises real connector dispatch can no longer ship red. Runs on every event, also on a fork PR. On a pull request it passes with the summary line "The integration tests run in the merge queue." In the merge queue and at night it fails when any shard failed, was cancelled or skipped, or the detector is not green. |
+| `python-integration-pr` (`Python integration tests of the changed files`, or `Python integration shard N/4 for this pull request`) | the integration test files a pull request adds or changes | Same steps and settings as `python-integration-shard`, on `meho-runners-ci-heavy`. Only on a pull request from this repo that changed integration test files; see [Integration tests of a pull request](#integration-tests-of-a-pull-request). `python-unit-lane` needs it. |
 | `python-timing-tests` (`Python timing tests (non-blocking)`) | test files with a `slow_runner_tolerant` test | Runs only the tests that compare real elapsed time with a wide fixed limit (`tests/_time_limits.py`). The required unit and integration shards set `MEHO_SKIP_TIME_LIMITS=1`: those tests still run there, but their time limit does not fail the job. Not a required check, and `continue-on-error`, so a busy runner cannot block a merge with a time limit (#6270). |
 | `python-migration-tests` (`Python (database migrations)`) | `backend/tests/migrations/` | `pytest` over the migration suite, with a pgvector testcontainer. **Required check.** Runs in the merge queue and in the nightly run. On a pull request it runs only when the `changes` job gives `migrations=true`, else it skips and reports success. See [Migration test path rule](#migration-test-path-rule). |
 | `go-lint-test` (`Go (golangci-lint + go test)`) | `cli/` | `golangci-lint` (v9 action, golangci-lint v2) -> `go build ./...` -> `go test -race -cover ./...` |
@@ -2394,7 +2436,9 @@ shape (deterministic file-level matrix + fan-in):
   (one connector, test map).
 - **`python-unit-lane`** — the **fan-in** carrying the exact
   branch-protection required context `Python (ruff + mypy + pytest)`. It
-  `needs: [changes, python-lint, python-unit-shard, python-outside-backend]`
+  `needs: [changes, python-lint, python-unit-shard, python-unit-shard-second-site,
+  python-unit-shard-third-site, python-unit-shard-hosted, python-outside-backend,
+  python-light-tests]`
   and, via `if: always()`, runs regardless of upstream results, then inspects
   `needs.*.result`. `always()` is load-bearing: a plain `needs:` gate would
   be *skipped* when a shard fails, and a skipped required check counts as
@@ -2416,8 +2460,9 @@ shape (deterministic file-level matrix + fan-in):
   the skipped lint/shards and passes only if `python-outside-backend` passes
   (see [No-backend path (#5296)](#no-backend-path-5296)). On a **full run**
   it requires strict `success` from lint and shards (a `skipped` lint/shard
-  there is anomalous and fails the gate), and `python-outside-backend` must
-  be skipped or passed. See [Docs-only fast path
+  there is anomalous and fails the gate), `python-outside-backend` must
+  be skipped or passed, and `python-light-tests` must pass (see
+  [Light tests](#light-tests)). See [Docs-only fast path
   (#3252)](#docs-only-fast-path-3252).
 
 Because the required context string is unchanged and stays on a job, the
@@ -2651,6 +2696,46 @@ runs one short job instead.
   no-backend PR only the merge queue runs them.
 - **Tests.** `backend/tests/test_ci_backend_python_skip.py` runs the real
   detect script and the real fan-in script from `ci.yml` for each case.
+
+### Light tests
+
+Many unit test files only read CI workflow files, the Helm chart or the
+docs. They do not need the heavy runners. The job `python-light-tests`
+runs them on a light runner, and the six unit shards leave them out.
+
+- **Which files.** A file is light when it is in
+  `backend/tests/_outside_backend_tests.py` and imports no `meho_backplane`
+  module and no container library (`testcontainers`, `docker`). Imports
+  through a module in `backend/tests/` or `backend/scripts/` count too,
+  also through several modules. So the job needs no test image. The rule is
+  a fixed scan of the source, not the test map: the map changes from night
+  to night. The list lives in `backend/tests/_light_tests.py`;
+  `uv run python tests/_light_tests.py` prints it.
+- **The shards.** On a full run the step "Pytest (unit shard N/6)" gives
+  the file list to `tests/_light_tests.py --exclude` before the shard split.
+  The test map run and the one-connector run pick their own files and do
+  not change. The same step is used by `python-unit-shard`,
+  `python-unit-shard-second-site`, `python-unit-shard-third-site` and
+  `python-unit-shard-hosted`.
+- **When it runs.** Whenever the unit shards run: a pull request from this
+  repository that changes backend Python, the merge queue and the nightly
+  run. It runs on a GitHub-hosted runner, and on `meho-runners-ci` in the
+  merge queue. When `MEHO_CI_QUEUE_LIGHT_HOSTED` is `on`, the merge queue
+  uses a GitHub-hosted runner too. It installs Helm and Node, and jq and git when they are
+  missing (`scripts/ci/apt_install.sh`). It sets `MEHO_REQUIRE_HELM=1` and
+  `MEHO_REQUIRE_NODE=1`, and runs the skip check with the numbers of a run
+  with the secrets.
+- **Fail closed.** The job fails when the list command fails or prints
+  nothing. The shard step fails when the filter fails. On a backend change
+  the fan-in `python-unit-lane` fails unless the light job reports
+  `success`: a failed, cancelled or skipped light job fails the required
+  check.
+- **Tests.** `backend/tests/cross/test_light_tests.py` checks that the list and
+  the scan agree, that the six shards plus the light set hold every unit
+  test file exactly once, and that the list step and the shard filter fail
+  closed. `backend/tests/test_ci_backend_python_skip.py` runs the fan-in
+  with each result of the light job. Add a new light file to both lists in
+  the same pull request that adds it.
 
 ### One-connector unit run (#5297)
 
@@ -2916,10 +3001,12 @@ every run sent three shards there, more jobs came in than the site could
 finish, and jobs waited up to 70 minutes. GitHub does not hand out waiting
 jobs in the order they came in, so one run can wait much longer than the
 queue length suggests. So a run sends two shards, and none when the site
-already has a queue (see the last rule below).
+already has a queue (see the last rule below). A run sends a third shard
+(shard 3) only when at most 1 job waits there (see "Extra shards" under
+"Third runner site").
 
-**When shards 5-6 go there.** The step "Pick the runner site for unit
-shards 5-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
+**When shards 5-6 go there.** The step "Pick the runner sites for unit
+shards 2-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
 `second_site=on` only when all of these hold:
 
 - the repository variable `MEHO_CI_SECOND_SITE` is exactly `on` (lower
@@ -2940,7 +3027,10 @@ shards 5-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
   passed on GitHub, but no runner of the site took a job in it;
 - at most 3 jobs already wait for a runner of the site (`max_waiting` at
   the top of the script). A job counts when its labels hold the site label
-  and its status is queued, waiting, requested or pending. The script reads
+  and its status is queued, waiting, requested or pending. A job that waits
+  must have a list of labels in which every entry is a text. When one does
+  not, the script cannot tell which site it waits for, so the site stays on
+  today's pool. The script reads
   the runs that are not completed of `ci.yml` and `second-site-smoke.yml`,
   created in the last 3 hours, and their jobs. The job token cannot list
   the runners of the site (GitHub answers 403), so the jobs are the only way
@@ -2959,10 +3049,14 @@ pass, at most 2 pages of 100 pull request runs of `ci.yml`, open and
 finished (`run_pages`), 1 page of smoke runs, and at most 8 job list pages.
 A job list of 100 or more jobs is read on a second page, and that page is
 one of the 8. A list that goes on after its last allowed page is a doubt,
-and the notice then says that a list was longer than the reads allow. At
-30 pull request runs per hour that is at most 390 reads per hour, under
-half of the limit. With the third site switched on too, see "Third runner
-site".
+and the notice then says that the reads of one pick ran out before every
+list was read. At 30 pull request runs per hour that is at most 390 reads
+per hour. The watchdog job of the site (see "When the site dies") reads too:
+once a minute, this run's job list, until every shard of the site has a
+runner. A site is picked only when its queue is short, so we expect about 3
+reads per watchdog: about 90 reads per hour at 30 runs. So the second site
+makes about 480 reads per hour, under half of the limit. With the third
+site switched on too, see "Third runner site".
 
 Every doubt (an API error, an odd answer, no smoke run, a queue that
 cannot be counted) gives empty, which
@@ -3016,9 +3110,9 @@ the exit code of each address, never the address. The smoke job sets
 
 **When the site dies.** The job `second-site-watchdog` runs on a
 GitHub-hosted runner when the site was picked. It watches only the shards
-of the second-site job (5 and 6, the list `site_shards` in
+of the second-site job (5 and 6, the list `site2_shards` in
 `scripts/ci/second_site_watchdog.sh`, which a test ties to the job's
-matrix). It finds them by name, so shard 4, which waits for our own
+matrix, and shard 3 from `site2_more` when the site runs it too). It finds them by name, so shard 4, which waits for our own
 runners, is not watched. It stops the run only when a
 shard of the second-site job waited 30 minutes for a runner and the site
 started no job at all in those 30 minutes, in any run of the workflows that
@@ -3078,7 +3172,7 @@ of a full pull request run.
   `MEHO_CI_SITE=site3`;
 - at most 3 jobs may already wait for a runner with the site's label.
 
-The same step "Pick the runner sites for unit shards 4-6"
+The same step "Pick the runner sites for unit shards 2-6"
 (`scripts/ci/pick_second_site.sh`) decides both sites in one call. It
 writes `second_site=` and `third_site=` (each `on` or empty) and one notice
 per site. The shared rules (a pull request from this repository, no label
@@ -3092,8 +3186,25 @@ same reads.
 each open run's job list once and counts the waiting jobs of both labels
 from it. The third site adds 3 reads: its list of smoke passes, the jobs of
 its newest pass, and 1 page of its smoke runs. So one pick makes at most 16
-reads, and at 30 pull request runs per hour at most 480 reads per hour,
-under half of the 1,000 reads per hour of the job token.
+reads, and at 30 pull request runs per hour at most 480 reads per hour.
+The extra shards (below) need no read of their own.
+
+The two sites share the 8 job list reads of one pick. The order of the
+reads gives each site a fair share: first the runs that both sites need
+(one read counts for both), then the runs of the site with the most waiting
+jobs so far, so a site that is nearly full can finish its count. When both
+have the same count, the site with fewer runs left to read goes first. A
+site that cannot read all its runs is a doubt and stays on today's pool;
+its notice then says that the reads of one pick ran out.
+
+Each picked site also starts one watchdog job, which reads this run's job
+list once a minute until every shard of its site has a runner. We expect
+about 3 reads per watchdog, because a site is picked only when its queue is
+short. With both sites at 30 pull request runs per hour that is about 180
+reads per hour. So the picks and the two watchdogs together make about 660
+of the 1,000 reads per hour of the job token. A watchdog whose site makes
+shards wait reads more: once a minute for up to 30 minutes, and then the
+job lists of the site's other runs.
 
 **The job.** `python-unit-shard-third-site` runs shard 4 (check name
 `Python unit shard 4/6`). It has the same safety shape as the second-site
@@ -3110,23 +3221,54 @@ to pass when `third_site` is `on`, and to be skipped when it is empty.
 site (a matrix of `site2` and `site3`). `scripts/ci/second_site_watchdog.sh
 site3` watches only shard 4, the label of the third site and the runs of
 `ci.yml` and `third-site-smoke.yml`, and its messages name
-`MEHO_CI_THIRD_SITE`. It is still the only job with `actions: write`.
+`MEHO_CI_THIRD_SITE`. It is still the only job with `actions: write`. When
+a site runs its extra shard, the job passes `on` as the second value, and
+the watchdog watches that shard too (`site2_more`, `site3_more`).
 
-**Which shard runs where** (first = `python-unit-shard`, our heavy pool):
+**Extra shards.** A picked site also takes one more shard when its queue
+has room for it: the second site shard 3, the third site shard 2. The rule
+is the same as for its first shards (at most 3 waiting jobs), but its first
+shards count as jobs that wait in front of the extra shard. So the second
+site takes shard 3 only when at most 1 job waits there (1 + shards 5-6 = 3),
+and the third site takes shard 2 only when at most 2 wait (2 + shard 4 =
+3). A site that is fuller keeps only its first shards. The pick writes
+`second_site_more=on` and `third_site_more=on` for this; the `changes` job
+passes each on only together with `on` for its site. Every doubt means
+empty. A shard that a site takes does not run in `python-unit-shard` or in
+`python-unit-shard-hosted`. When both sites take theirs while the
+GitHub-hosted runners are on, no shard is left for the hosted job: it is
+skipped, and the required check expects it to be skipped. A re-run puts
+every shard back on our heavy pool, as before. The merge queue, pushes and
+the nightly run never use a site.
+
+**Which shard runs where** (first = `python-unit-shard`, our heavy pool;
+"on + extra" = the site also takes its extra shard):
 
 | GitHub-hosted / second site / third site | first | GitHub-hosted | second site | third site |
 | --- | --- | --- | --- | --- |
-| off / off / off | 1-6 | - | - | - |
-| off / on / off | 1-4 | - | 5, 6 | - |
-| on / off / off | 4, 5, 6 | 1, 2, 3 | - | - |
-| on / on / off | 1, 4 | 2, 3 | 5, 6 | - |
+| off / off / off | 1, 2, 3, 4, 5, 6 | - | - | - |
 | off / off / on | 1, 2, 3, 5, 6 | - | - | 4 |
+| off / off / on + extra | 1, 3, 5, 6 | - | - | 2, 4 |
+| off / on / off | 1, 2, 3, 4 | - | 5, 6 | - |
 | off / on / on | 1, 2, 3 | - | 5, 6 | 4 |
+| off / on / on + extra | 1, 3 | - | 5, 6 | 2, 4 |
+| off / on + extra / off | 1, 2, 4 | - | 3, 5, 6 | - |
+| off / on + extra / on | 1, 2 | - | 3, 5, 6 | 4 |
+| off / on + extra / on + extra | 1 | - | 3, 5, 6 | 2, 4 |
+| on / off / off | 4, 5, 6 | 1, 2, 3 | - | - |
 | on / off / on | 5, 6 | 1, 2, 3 | - | 4 |
+| on / off / on + extra | 5, 6 | 1, 3 | - | 2, 4 |
+| on / on / off | 1, 4 | 2, 3 | 5, 6 | - |
 | on / on / on | 1 | 2, 3 | 5, 6 | 4 |
+| on / on / on + extra | 1 | 3 | 5, 6 | 2, 4 |
+| on / on + extra / off | 1, 4 | 2 | 3, 5, 6 | - |
+| on / on + extra / on | 1 | 2 | 3, 5, 6 | 4 |
+| on / on + extra / on + extra | 1 | - | 3, 5, 6 | 2, 4 |
 
 "On" means that the pick of the run said `on`. `python-unit-shard` keeps at
 least one shard in every row, because only it checks the spec shelf.
+`tests/test_ci_runner_site_extra_shards.py` checks this table against the
+jobs in `ci.yml`.
 
 **Switch on.** First, outside this repository: register the runner set of
 the third site for this repository with the label
@@ -3138,7 +3280,42 @@ repository off the site. Then start "Third runner site smoke" by hand on
 **Switch off.** Set `MEHO_CI_THIRD_SITE` to any other value, or delete it.
 Shard 4 then runs where it ran before.
 
-**Tests.** `tests/test_ci_third_runner_site.py`.
+**Tests.** `tests/test_ci_third_runner_site.py` and
+`tests/test_ci_runner_site_extra_shards.py`.
+
+### A runner site can be slower
+
+The second and the third runner site run the same unit shard slower than
+our own pool. Measured on 30 November 2026: the third site about 40%
+slower, the second site 22 to 30% slower. So a shard there can pass every
+test and still run longer than the numbers made for our own pool.
+
+Three numbers follow the speed of a site. Each site job
+(`python-unit-shard-second-site` and `python-unit-shard-third-site` in
+`ci.yml`) sets them in its own block:
+
+- `MEHO_CI_SITE_TIME_FACTOR` in the job's `env` (start: `1.5` for both
+  sites). This is the one place of the factor.
+- **The time limit of one test.** The pytest step runs with
+  `--timeout` of 180 s times the factor (270 s at 1.5).
+- **The shard budget** (1500 s of pytest time) stays the same, but on a
+  site it only warns: the step prints the measured time and a warning
+  line, and does not fail the job. The budget is an early warning for our
+  own pool.
+- **The cap of the whole job** (`timeout-minutes`) is the cap of
+  `python-unit-shard` (35 minutes) times the factor, rounded up (53
+  minutes). Change it together with the factor.
+
+A later attempt of a site job (a re-run) runs on our own pool, so it has
+no factor: 180 s per test, a budget that fails the job, and a cap of 35
+minutes. The factor and the cap use the same attempt check as `runs-on`.
+
+Every other job has no factor: our own pool, the GitHub-hosted shards, the
+merge queue and the nightly run keep 180 s per test, fail on the budget,
+and keep 35 minutes. Tests that use `wallclock_limit` have their own factor
+(`MEHO_TIME_LIMIT_FACTOR`). The watchdog of the sites does not change.
+
+**Tests.** `tests/test_ci_runner_site_time_factor.py`.
 
 ### GitHub-hosted unit shards
 
@@ -3182,7 +3359,10 @@ gives today's pool. Its notice says why.
 
 "Second site on" means that the pick of the run said `on`. When the site
 is switched on but the pick says today's pool (for example, more than 3
-jobs already wait there), the run is in the "second site off" row.
+jobs already wait there), the run is in the "second site off" row. The
+third site and the extra shards of the sites change this table: a shard
+that a site takes does not run here. The full table is under "Third runner
+site".
 
 "Re-run all jobs" picks again and gets today's pool. "Re-run failed jobs"
 keeps the old split, and the job's `runs-on` sends the failed shards 1-3 to
@@ -3227,6 +3407,7 @@ set to `on`, these light jobs of a merge-queue run use GitHub-hosted
 | `ci.yml` | `connector-package-template` | Runs the sample connector's tests and builds its wheel with public Python packages; no secret, no image. |
 | `ci.yml` | `go-lint-test` (Go (golangci-lint + go test)) | Go and golangci-lint from public sources; no secret. |
 | `ci.yml` | `cli-api-snapshot-freshness` | Makes the API snapshot again with uv, Go and make from public sources; no secret. |
+| `ci.yml` | `python-light-tests` (Python light tests) | uv, Helm, Node, jq and git from public sources; no secret, no image. |
 | `chart.yml` | `validate` (Lint + template + kubeconform) | helm and kubeconform from public sources; no cluster, no secret. |
 
 Each of these jobs already runs on `ubuntu-latest` in every pull request
@@ -3250,7 +3431,7 @@ skipped or cancelled job still fails them.
 
 **Waits.** GitHub-hosted jobs of the organisation share one limit of 20
 jobs at the same time (see "GitHub-hosted unit shards"). The switch adds
-about five jobs per merge-queue run to that limit.
+about six jobs per merge-queue run to that limit.
 
 **Switch on.** Set the repository variable `MEHO_CI_QUEUE_LIGHT_HOSTED` to
 `on`. GitHub compares text without looking at upper and lower case, so
@@ -3449,7 +3630,8 @@ The rule:
   into the node (`tests/integration/_k3s_node_images.py`) and starts k3s
   with `--pause-image`. The node then pulls nothing for these pods. When a
   copy fails, the test run gives a warning, and a pod test that cannot
-  start skips with the pod's warning events.
+  start skips with the pod's warning events. The warning names the image
+  without its registry part and the exit code of the import.
 - Packages that a Dockerfile installs at build time (the bind9 test images
   run `apt-get`) come from the Debian package servers. They are a package
   download, not an image pull, and stay outside the proxy.
@@ -3783,6 +3965,13 @@ A job must not fail because a download failed once. The rules:
   last.
 - `scripts/ci/retry.sh` runs any download command (the language model
   warm-up) with the same three tries.
+- A `curl` call in a workflow file uses one form:
+  `--retry 3 --retry-all-errors --max-time 120`. That is three more tries,
+  also after an error answer, and at most two minutes for each try. The
+  `sha256sum -c` check after the download stays. A call that writes to
+  `/dev/null` is left out: it only checks that an address answers, in a
+  loop that already tries again. `backend/tests/test_ci_curl_retry.py`
+  reads the workflow files and names each call without the form.
 - `scripts/ci/apt_install.sh <package>...` installs Ubuntu packages. Every
   workflow step that runs `apt-get` uses it. The Ubuntu package mirror
   sometimes answers with an error (520 or 522) for a minute, and apt's
@@ -3812,8 +4001,10 @@ A job must not fail because a download failed once. The rules:
   (`GITHUB_ACTIONS` set) a container test whose container does not start
   fails instead of skipping. `tests/test_ci_pull_test_images.py` checks
   the step, the script and the fixtures.
-- Every fixture under `backend/tests/integration/` starts its containers
-  with `start_test_container` from `backend/tests/_container_ready.py`.
+- Every test under `backend/tests/` starts its containers with
+  `start_test_container` from `backend/tests/_container_ready.py`. This
+  holds for the integration fixtures and for the tests in other folders
+  (acceptance, migrations, the unit tests that use a real container).
   An image build or a network for a container goes through
   `run_docker_step` from the same file. The helper waits until the
   container answers, and starts a fresh container once when it gives no
@@ -3827,7 +4018,14 @@ A job must not fail because a download failed once. The rules:
   `tests/test_integration_container_start_guard.py` fails when a fixture
   calls `start()`, `build()` or `create()` itself, starts a container
   with a `with <...>Container(...)` block, or puts a Docker client error
-  into a text.
+  into a text. It reads every module under `tests/integration/` and every
+  other module under `tests/` that imports `docker` or `testcontainers`.
+  A module that may run a Docker step itself is in the guard's list
+  `_OWN_DOCKER_STEP_REASONS`, with the reason.
+- `_container_ready.py` sets the `testcontainers`, `docker` and `urllib3`
+  loggers to WARNING. `tests/_stand_in_docker_daemon.py` is a
+  stand-in Docker daemon on a loopback port whose pulls always fail; the
+  tests of a failed start use it.
 - `.github/actions/setup-kind` installs kind this way and starts the
   cluster. It replaces `helm/kind-action`, which downloaded kind on every
   run. It also installs kubectl (`azure/setup-kubectl`), yq (pinned in
@@ -3835,6 +4033,23 @@ A job must not fail because a download failed once. The rules:
   jobs need them, and the image of our own runner pools does not have
   them, so the merge-queue runs on `meho-runners-ci-heavy-queue` would
   fail without them.
+- In `image.yml`, two actions used to download their tool with one try.
+  Now a step of our own installs each tool first, at the version and
+  sha256 pinned in `tool-versions.env`, with three tries:
+  - Syft for `anchore/sbom-action`: the step "Install Syft for the SBOM
+    step" puts it in the runner's tool cache
+    (`RUNNER_TOOL_CACHE/syft/<version>/x64` and the marker file
+    `x64.complete`). The action looks there first for the version in its
+    `syft-version` input, so it downloads nothing.
+  - trivy for `aquasecurity/trivy-action`: `install_tool.sh` puts it on
+    the PATH, and the action runs with `skip-setup-trivy: true`. A bump
+    of the action no longer changes the trivy version: change
+    `TRIVY_VER` and `TRIVY_SHA` too.
+  - `sigstore/cosign-installer` needs no step: its own `curl` calls try
+    six times. The QEMU action pulls an image with Docker, and the Buildx
+    action uses the Buildx of the runner (the workflow sets no `version` input for the Buildx action).
+  - `backend/tests/test_ci_image_tool_downloads.py` checks these steps and
+    runs the Syft step with a stand-in download.
 - Release-time workflows that cannot rely on the script (they check out a
   tag) use `curl --retry 3 --retry-all-errors`.
 - `scripts/tests/test_ci_tool_scripts.py` tests these scripts with fake
@@ -3971,17 +4186,18 @@ for a pool that is full. Three rules:
    hosted limit. The two kind installs of `chart.yml` (`helm-test` and
    `helm-test-byo`) are hosted too, for a different reason: they need
    more CPU than the heavy queue pool has today (#6347).
-   With the switch `MEHO_CI_QUEUE_LIGHT_HOSTED` on, five more jobs use a
+   With the switch `MEHO_CI_QUEUE_LIGHT_HOSTED` on, six more jobs use a
    hosted runner in the queue: `ci.yml` `python-lint`,
-   `connector-package-template`, `go-lint-test` and
-   `cli-api-snapshot-freshness`, and `chart.yml` `validate`. They are on
+   `connector-package-template`, `go-lint-test`,
+   `cli-api-snapshot-freshness` and `python-light-tests`, and `chart.yml`
+   `validate`. They are on
    `_SWITCHED_HOSTED_ON_MERGE_GROUP_ALLOWED` in the same file, with their
    reasons, and pass only with the switched route. See "Light merge-queue
    jobs on GitHub-hosted runners".
 
 `test_no_merge_group_job_uses_a_hosted_label` fails when a job that can
 run on `merge_group` resolves to a hosted label and is not on the
-allowlist (or, for a switched route, not on the list of the five light
+allowlist (or, for a switched route, not on the list of the six light
 jobs). It reads only the `runs-on` routes it knows. Any other
 expression fails the test, also when it names an own pool.
 

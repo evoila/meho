@@ -25,10 +25,12 @@
 # `runs-on` of python-unit-shard-second-site and python-unit-shard-third-site).
 # GitHub has no way to stop one job in a run, only the run.
 #
-# Usage: second_site_watchdog.sh [site2|site3]
+# Usage: second_site_watchdog.sh [site2|site3] [on]
 #   The site to watch. No value means site2. Any other value is a mistake:
 #   then the watchdog cannot know the shards, and it stops the run after the
 #   limit, as when it cannot read the jobs of the other runs.
+#   `on` as the second value: the site runs its extra shard in this run too
+#   (the `changes` output second_site_more or third_site_more).
 set -uo pipefail
 
 interval_seconds=60
@@ -36,23 +38,25 @@ retry_seconds=15
 last_tries=3
 limit_minutes=30
 polls_left=$(( limit_minutes * 60 / interval_seconds ))
-# The time limit of python-unit-shard-second-site and
-# python-unit-shard-third-site. A shard on a busy site waits at most this
-# much longer.
+# The time limit of a unit shard on our own pool (python-unit-shard). A
+# shard on a busy site waits at most this much longer.
 busy_minutes=35
 busy_polls_left=$(( busy_minutes * 60 / interval_seconds ))
 
 # The values of each site. `shards`: the unit shards that run there, the
 # matrix of its job in ci.yml (the count and the job names come from it).
+# `more`: the extra shard it runs too when its queue was short.
 # `label`: its runner label. `workflows`: the only workflows that name that
 # label. `switch`: the repository variable that switches it on.
 site2_shards=(5 6)
+site2_more=(3)
 site2_label="meho-runners-ci-heavy-site2"
 site2_workflows=(ci.yml second-site-smoke.yml)
 site2_switch="MEHO_CI_SECOND_SITE"
 site2_title="Second runner site"
 site2_name="second"
 site3_shards=(4)
+site3_more=(2)
 site3_label="meho-runners-ci-heavy-site3"
 site3_workflows=(ci.yml third-site-smoke.yml)
 site3_switch="MEHO_CI_THIRD_SITE"
@@ -60,9 +64,11 @@ site3_title="Third runner site"
 site3_name="third"
 
 site="${1:-site2}"
+more="${2:-}"
 case "${site}" in
   site2)
     site_shards=("${site2_shards[@]}")
+    [[ "${more}" != "on" ]] || site_shards+=("${site2_more[@]}")
     site_label="${site2_label}"
     site_workflows=("${site2_workflows[@]}")
     site_switch="${site2_switch}"
@@ -71,6 +77,7 @@ case "${site}" in
     ;;
   site3)
     site_shards=("${site3_shards[@]}")
+    [[ "${more}" != "on" ]] || site_shards+=("${site3_more[@]}")
     site_label="${site3_label}"
     site_workflows=("${site3_workflows[@]}")
     site_switch="${site3_switch}"

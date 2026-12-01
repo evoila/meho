@@ -450,6 +450,7 @@ async def register_targets_registry_operations(
         safety_level="dangerous",
         requires_approval=True,
         hard_to_undo="deletes",
+        changes_rights=True,
         llm_instructions=_REMOVE_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )
@@ -482,6 +483,10 @@ async def register_targets_registry_operations(
 # delete grant made in the web console lets a service principal run it at
 # once. This is stricter than targets.register on purpose: a removal makes
 # every later call against the target fail.
+#
+# ``changes_rights=True``: like ``targets.update``, a removal changes what
+# MEHO may reach and with which login, so it is a change of rights inside
+# MEHO.
 #
 # The handler looks the row up by id in the caller's tenant and then calls
 # :func:`~meho_backplane.api.v1.targets.soft_delete_target`, the service

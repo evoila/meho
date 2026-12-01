@@ -2443,6 +2443,80 @@ paths:
     assert "LLM client" in response.json()["detail"]
 
 
+def test_ingest_refuses_an_overlay_that_differs_from_the_floors(
+    client: TestClient,
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pack overlay with another credential class than the floors is a 422 with the op id."""
+    from meho_backplane.operations.ingest import catalog as catalog_module
+
+    catalog = catalog_module.parse_catalog(
+        """
+entries:
+  - product: overlaytest
+    version: "1.0"
+    impl_id: overlaytest-impl
+    requires_connector_class: OverlayTestConnector
+    attributes_overlay:
+      - method: GET
+        path: /items
+        effect: read
+        credential: read
+        changes_rights: false
+        caller_address: false
+        cannot_be_undone: false
+        runs_caller_code: false
+        turns_off_safeguard: false
+        interrupts_service: false
+        deletes: false
+"""
+    )
+    monkeypatch.setattr(catalog_module, "load_catalog", lambda: catalog)
+    spec_path = tmp_path / "spec.yaml"
+    spec_path.write_text(
+        """openapi: 3.0.3
+info:
+  title: t
+  version: '1'
+paths:
+  /items:
+    get:
+      summary: list items
+      responses:
+        '200':
+          description: ok
+""",
+    )
+    key, token = _admin_token()
+    with (
+        respx.mock as mock_router,
+        patch(
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
+            AsyncMock(return_value=[0.25] * 384),
+        ),
+    ):
+        _mock_discovery_and_jwks(mock_router, _public_jwks(key))
+        spec_url = _register_spec_at_https(mock_router, spec_path, path="spec-overlay.yaml")
+        response = client.post(
+            "/api/v1/connectors/ingest",
+            json={
+                "product": "overlaytest",
+                "version": "1.0",
+                "impl_id": "overlaytest-impl",
+                "specs": [{"uri": spec_url}],
+                "async": False,
+            },
+            headers=_authed(token),
+        )
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail["detail"] == "attributes_not_confirmable"
+    assert detail["op_id"] == "GET:/items"
+    assert "GET:/items" in detail["message"]
+
+
 def test_ingest_dry_run_returns_parse_counts_without_writes(
     client: TestClient, tmp_path: Any
 ) -> None:

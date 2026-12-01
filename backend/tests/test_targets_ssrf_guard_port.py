@@ -45,13 +45,16 @@ from meho_backplane.targets.ssrf_guard import (
 )
 
 _HOST = "svc.lab.internal"
+# The answer of the stub resolver below. A listed name is looked up too, so
+# the guard returns this checked address and the drivers dial it (#6869).
+_ADDR = "10.20.30.40"
 
 
 @pytest.fixture(autouse=True)
 def _guard_live(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     """Run the guard unexempted, with the name resolving to private space."""
     monkeypatch.delenv(TARGET_SSRF_ALLOWLIST_ENV, raising=False)
-    addrs = [ipaddress.ip_address("10.20.30.40")]
+    addrs = [ipaddress.ip_address(_ADDR)]
     monkeypatch.setattr("meho_backplane.targets.ssrf_guard._resolve_addrs", lambda host: addrs)
     return monkeypatch
 
@@ -62,7 +65,7 @@ def _allow(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
 
 def test_host_port_entry_admits_only_that_port(_guard_live: pytest.MonkeyPatch) -> None:
     _allow(_guard_live, f"{_HOST}:8443")
-    assert screen_and_resolve(_HOST, 8443) is None
+    assert screen_and_resolve(_HOST, 8443) == [_ADDR]
     with pytest.raises(TargetDestinationBlockedError):
         assert_public_destination(_HOST, 9443)
 
@@ -70,7 +73,7 @@ def test_host_port_entry_admits_only_that_port(_guard_live: pytest.MonkeyPatch) 
 def test_bare_host_entry_still_admits_any_port(_guard_live: pytest.MonkeyPatch) -> None:
     _allow(_guard_live, _HOST)
     for port in (None, 22, 443, 8443):
-        assert screen_and_resolve(_HOST, port) is None
+        assert screen_and_resolve(_HOST, port) == [_ADDR]
 
 
 def test_host_port_entry_never_matches_an_unknown_port(_guard_live: pytest.MonkeyPatch) -> None:
@@ -83,14 +86,14 @@ def test_host_port_entry_is_case_insensitive_and_ignores_trailing_dot(
     _guard_live: pytest.MonkeyPatch,
 ) -> None:
     _allow(_guard_live, "Svc.Lab.Internal.:8443")
-    assert screen_and_resolve(_HOST, 8443) is None
+    assert screen_and_resolve(_HOST, 8443) == [_ADDR]
 
 
 def test_port_embedded_in_the_stored_host_is_the_dialed_port(
     _guard_live: pytest.MonkeyPatch,
 ) -> None:
     _allow(_guard_live, f"{_HOST}:8443")
-    assert screen_and_resolve(f"{_HOST}:8443") is None
+    assert screen_and_resolve(f"{_HOST}:8443") == [_ADDR]
     with pytest.raises(TargetDestinationBlockedError):
         assert_public_destination(f"{_HOST}:9443")
     # The embedded port wins over the caller's port.
@@ -233,9 +236,9 @@ def test_update_op_checks_a_port_only_change(_guard_live: pytest.MonkeyPatch) ->
 
 def test_explicit_https_port_in_the_host_is_kept(_guard_live: pytest.MonkeyPatch) -> None:
     _allow(_guard_live, f"{_HOST}:443")
-    assert screen_and_resolve(f"{_HOST}:443") is None
+    assert screen_and_resolve(f"{_HOST}:443") == [_ADDR]
     # The embedded port wins over another caller port.
-    assert screen_and_resolve(f"{_HOST}:443", 8443) is None
+    assert screen_and_resolve(f"{_HOST}:443", 8443) == [_ADDR]
     assert TargetCreate(name="t1", product="vcenter", host=f"{_HOST}:443").host == f"{_HOST}:443"
 
 
@@ -252,9 +255,9 @@ def test_explicit_https_port_in_the_host_is_not_another_port(
 # --- connect time -----------------------------------------------------------
 
 
-def test_dial_guard_passes_a_port_entry_through_by_name(_guard_live: pytest.MonkeyPatch) -> None:
+def test_dial_guard_admits_a_port_entry_on_its_port(_guard_live: pytest.MonkeyPatch) -> None:
     _allow(_guard_live, f"{_HOST}:8443")
-    assert screen_dial_addresses(_HOST, 8443) is None
+    assert screen_dial_addresses(_HOST, 8443) == [_ADDR]
     with pytest.raises(TargetDestinationBlockedError):
         screen_dial_addresses(_HOST, 9443)
     with pytest.raises(TargetDestinationBlockedError):
@@ -350,10 +353,10 @@ async def test_socket_guard_checks_the_port_the_socket_dials(
         inner = _RecordingBackend()
         backend._inner = inner
         await backend.connect_tcp(_HOST, 8443)
-        assert inner.dialed == [(_HOST, 8443)]
+        assert inner.dialed == [(_ADDR, 8443)]
         with pytest.raises(SsrfBlockedError):
             await backend.connect_tcp(_HOST, 80)
-        assert inner.dialed == [(_HOST, 8443)]
+        assert inner.dialed == [(_ADDR, 8443)]
     finally:
         await connector.aclose()
 
@@ -374,7 +377,7 @@ async def test_http_connect_admits_the_listed_port_only(_guard_live: pytest.Monk
 
 def test_pinned_resolver_gets_the_port(_guard_live: pytest.MonkeyPatch) -> None:
     _allow(_guard_live, f"{_HOST}:8443")
-    assert _pin_target_addresses(_HOST, port=8443) is None
+    assert _pin_target_addresses(_HOST, port=8443) == [_ADDR]
     with pytest.raises(SsrfBlockedError):
         _pin_target_addresses(_HOST, port=9443)
 
@@ -497,11 +500,12 @@ async def test_driver_port_that_matches_the_entry_is_admitted(
 
 
 # --- an allowlisted name with a port in it is dialed on the driver's port ---
+# The driver gets the checked address, never the name, and dials its own port.
 
 _NAME = "db.example.test"
 
 
-async def test_connect_checked_drops_the_port_from_an_allowlisted_name(
+async def test_connect_checked_dials_the_checked_address_of_an_allowlisted_name(
     _guard_live: pytest.MonkeyPatch,
 ) -> None:
     _allow(_guard_live, f"{_NAME}:27017")
@@ -511,9 +515,9 @@ async def test_connect_checked_drops_the_port_from_an_allowlisted_name(
         dialed.append(host)
         return host
 
-    assert await connect_checked(f"{_NAME}:9443", _connect, port=27017) == _NAME
-    assert await connect_checked(_NAME, _connect, port=27017) == _NAME
-    assert dialed == [_NAME, _NAME]
+    assert await connect_checked(f"{_NAME}:9443", _connect, port=27017) == _ADDR
+    assert await connect_checked(_NAME, _connect, port=27017) == _ADDR
+    assert dialed == [_ADDR, _ADDR]
 
 
 @pytest.mark.parametrize("port", [None, mongodb_session.DEFAULT_PORT])
@@ -525,7 +529,7 @@ async def test_mongodb_dials_its_own_port_for_an_allowlisted_name_with_a_port(
     target = types.SimpleNamespace(name="db", host=f"{_NAME}:9443", port=port, secret_ref=None)
     with pytest.raises(_DialedError):
         await mongodb_session.connect_client(target, None)
-    assert calls[0][1]["host"] == _NAME
+    assert calls[0][1]["host"] == _ADDR
     assert calls[0][1]["port"] == mongodb_session.DEFAULT_PORT
 
 
@@ -538,7 +542,7 @@ async def test_postgres_dials_its_own_port_for_an_allowlisted_name_with_a_port(
     target = types.SimpleNamespace(name="db", host=f"{_NAME}:9443", port=port, secret_ref=None)
     with pytest.raises(_DialedError):
         await postgres_session.connect_read_only(target, None)
-    assert calls[0][1]["host"] == _NAME
+    assert calls[0][1]["host"] == _ADDR
     assert calls[0][1]["port"] == postgres_session.DEFAULT_PORT
 
 
@@ -551,7 +555,7 @@ async def test_mssql_dials_its_own_port_for_an_allowlisted_name_with_a_port(
     target = types.SimpleNamespace(name="db", host=f"{_NAME}:9443", port=port, secret_ref=None)
     with pytest.raises(_DialedError):
         await mssql_session._connect(target, {}, database=None, query_timeout=5)
-    assert calls[0][1]["host"] == _NAME
+    assert calls[0][1]["host"] == _ADDR
     assert calls[0][1]["port"] == mssql_session.DEFAULT_PORT
 
 
@@ -564,11 +568,11 @@ async def test_ssh_dials_its_own_port_for_an_allowlisted_name_with_a_port(
     target = types.SimpleNamespace(name="db", host=f"{_NAME}:9443", port=port, secret_ref=None)
     with pytest.raises(_DialedError):
         await ssh_module._dial(target, {"username": "u", "known_hosts": None})
-    assert calls[0][0][0] == _NAME
+    assert calls[0][0][0] == _ADDR
     assert calls[0][1]["port"] == 22
 
 
-async def test_mongodb_passes_an_allowlisted_name_without_a_port_unchanged(
+async def test_mongodb_dials_the_checked_address_of_an_allowlisted_name(
     _guard_live: pytest.MonkeyPatch,
 ) -> None:
     _allow(_guard_live, _NAME)
@@ -576,5 +580,5 @@ async def test_mongodb_passes_an_allowlisted_name_without_a_port_unchanged(
     target = types.SimpleNamespace(name="db", host=_NAME, port=None, secret_ref=None)
     with pytest.raises(_DialedError):
         await mongodb_session.connect_client(target, None)
-    assert calls[0][1]["host"] == _NAME
+    assert calls[0][1]["host"] == _ADDR
     assert calls[0][1]["port"] == mongodb_session.DEFAULT_PORT

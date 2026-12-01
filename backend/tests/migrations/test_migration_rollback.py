@@ -86,6 +86,7 @@ from meho_backplane.db.engine import (
 from meho_backplane.db.migrations import alembic_config
 from meho_backplane.main import app
 from meho_backplane.settings import get_settings
+from tests._container_ready import start_test_container
 from tests._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from tests._oidc_jwt_helpers import ISSUER as _ISSUER
 from tests._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
@@ -372,7 +373,8 @@ class TestForwardCompatRollback:
         # mirror swap (GHCR cache, internal Harbor) does not require a
         # code change — same knob the integration conftest honours.
         image = pgvector_test_image()
-        with PostgresContainer(image) as pg:
+        pg = start_test_container(lambda: PostgresContainer(image), image=image, what="pgvector")
+        try:
             sync_url = pg.get_connection_url()
             async_url = _async_url_from(sync_url)
 
@@ -469,6 +471,8 @@ class TestForwardCompatRollback:
                 # container would leak warnings on event-loop shutdown.
                 asyncio.run(dispose_engine())
                 reset_engine_for_testing()
+        finally:
+            pg.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -529,7 +533,8 @@ class TestSeedRdcInternalConventionsPgIdempotency:
         from testcontainers.postgres import PostgresContainer
 
         image = pgvector_test_image()
-        with PostgresContainer(image) as pg:
+        pg = start_test_container(lambda: PostgresContainer(image), image=image, what="pgvector")
+        try:
             sync_url = pg.get_connection_url()
             async_url = _async_url_from(sync_url)
 
@@ -596,6 +601,8 @@ class TestSeedRdcInternalConventionsPgIdempotency:
 
             asyncio.run(dispose_engine())
             reset_engine_for_testing()
+        finally:
+            pg.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -631,7 +638,8 @@ class TestSupersedeDefaultConventionsPgIdempotency:
         from testcontainers.postgres import PostgresContainer
 
         image = pgvector_test_image()
-        with PostgresContainer(image) as pg:
+        pg = start_test_container(lambda: PostgresContainer(image), image=image, what="pgvector")
+        try:
             sync_url = pg.get_connection_url()
             async_url = _async_url_from(sync_url)
 
@@ -678,6 +686,8 @@ class TestSupersedeDefaultConventionsPgIdempotency:
 
             asyncio.run(dispose_engine())
             reset_engine_for_testing()
+        finally:
+            pg.stop()
 
 
 async def _fetch_default_seed_state(async_url: str) -> dict[str, int]:
@@ -909,7 +919,8 @@ class TestAuditLogAppendOnlyTrigger:
         from testcontainers.postgres import PostgresContainer
 
         image = pgvector_test_image()
-        with PostgresContainer(image) as pg:
+        pg = start_test_container(lambda: PostgresContainer(image), image=image, what="pgvector")
+        try:
             sync_url = pg.get_connection_url()
             async_url = _async_url_from(sync_url)
 
@@ -950,3 +961,5 @@ class TestAuditLogAppendOnlyTrigger:
 
             asyncio.run(dispose_engine())
             reset_engine_for_testing()
+        finally:
+            pg.stop()

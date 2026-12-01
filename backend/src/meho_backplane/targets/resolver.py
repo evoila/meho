@@ -56,6 +56,7 @@ and render human-readable output.
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID
 
 import structlog
@@ -64,6 +65,7 @@ from sqlalchemy import Select, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.targets.high_risk import MARK_KEYS, agent_sees_mark
 from meho_backplane.targets.schemas import TargetSummary, project_target_to_summary
 
 __all__ = [
@@ -97,12 +99,17 @@ class TargetNotFoundError(HTTPException):
         detail: dict[str, object] = {
             "error": "no_target",
             "query": query,
-            "matches": [m.model_dump(mode="json") for m in matches],
+            "matches": [_shown_match(m) for m in matches],
         }
         if message is not None:
             detail["message"] = message
         super().__init__(status_code=404, detail=detail)
         self.matches = matches
+
+
+def _shown_match(match: TargetSummary) -> dict[str, Any]:
+    """A near-miss row as an agent may read it: the high risk mark only behind its switch."""
+    return match.model_dump(mode="json", exclude=None if agent_sees_mark() else set(MARK_KEYS))
 
 
 class AmbiguousTargetError(HTTPException):
@@ -121,7 +128,7 @@ class AmbiguousTargetError(HTTPException):
             detail={
                 "error": "ambiguous_target",
                 "query": query,
-                "matches": [m.model_dump(mode="json") for m in matches],
+                "matches": [_shown_match(m) for m in matches],
             },
         )
 

@@ -14,18 +14,23 @@
   "variables_not_set": [
     {
       "variable": "MEHO_TEST_POSTGRES_IMAGE",
-      "jobs": ["python-integration-shard"],
+      "jobs": ["python-integration-shard", "python-integration-pr"],
       "reason": "It runs one PostgreSQL image by hand. CI sets one variable for each major version (MEHO_TEST_POSTGRES_16_IMAGE and so on)."
     },
     {
       "variable": "MEHO_TEST_MONGODB_IMAGE",
-      "jobs": ["python-integration-shard"],
+      "jobs": ["python-integration-shard", "python-integration-pr"],
       "reason": "It runs one MongoDB image by hand. CI sets one variable for each major version (MEHO_TEST_MONGODB_7_IMAGE and so on)."
     },
     {
       "variable": "MEHO_TEST_KEYCLOAK_IMAGE",
       "jobs": ["python-unit-shard", "python-coverage"],
       "reason": "The acceptance tests import build_integration_app from tests/integration/conftest.py, which also holds the live Keycloak fixture. No test of these jobs uses that fixture, so they never start Keycloak."
+    },
+    {
+      "variable": "MEHO_TEST_K3S_PAUSE_IMAGE",
+      "jobs": ["python-unit-shard", "python-coverage"],
+      "reason": "tests/test_container_image_tags.py imports tests/integration/_k3s_node_images.py to check its warning with stand-in objects. It never calls pause_image, so it pulls no image."
     }
   ],
   "workflow_jobs": [

@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Guard: every integration fixture starts its containers through ``start_test_container``.
+"""Guard: every test starts its containers through ``start_test_container``.
 
 The CI logs of this repository are public. ``start_test_container``
 (``tests/_container_ready.py``) gives a container that did not start a
 fixed message: the image without its registry part and the kind of
 error. This guard reads every module under ``tests/integration/`` and
-fails when one of them
+every other module under ``tests/`` that imports ``docker`` or
+``testcontainers``. It fails when one of them
 
 * calls ``<container>.start()``, ``<image>.build()`` or ``<network>.create()``
   itself, outside ``start_test_container`` and ``run_docker_step``,
@@ -19,11 +20,22 @@ fails when one of them
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
 
 import pytest
 
-_INTEGRATION = Path(__file__).resolve().parent / "integration"
+_TESTS = Path(__file__).resolve().parent
+_INTEGRATION = _TESTS / "integration"
+
+# A module outside ``tests/integration/`` that may run a Docker step itself,
+# with the reason. Keep each reason true.
+_OWN_DOCKER_STEP_REASONS = {
+    "_test_image_build.py": (
+        "builds a test image for fixtures that call it inside run_docker_step; "
+        "its own message holds only the tag and the error's class name"
+    ),
+}
 
 # Error classes of the Docker client (``docker.errors``) and of testcontainers.
 _DOCKER_ERRORS = frozenset(
@@ -142,12 +154,33 @@ def _formatted_uses(handler: ast.ExceptHandler, name: str) -> list[int]:
     return hits
 
 
+def imports_docker(source: str) -> bool:
+    """True when the module imports ``docker`` or ``testcontainers`` (also inside a function)."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names = [node.module]
+        else:
+            continue
+        if any(name.split(".")[0] in {"docker", "testcontainers"} for name in names):
+            return True
+    return False
+
+
 def _modules() -> list[Path]:
-    return sorted(_INTEGRATION.rglob("*.py"))
+    others = [
+        path
+        for path in _TESTS.rglob("*.py")
+        if not path.is_relative_to(_INTEGRATION)
+        and str(path.relative_to(_TESTS)) not in _OWN_DOCKER_STEP_REASONS
+        and imports_docker(path.read_text())
+    ]
+    return sorted([*_INTEGRATION.rglob("*.py"), *others])
 
 
-@pytest.mark.parametrize("path", _modules(), ids=lambda p: str(p.relative_to(_INTEGRATION)))
-def test_integration_module_starts_containers_only_through_the_helper(path: Path) -> None:
+@pytest.mark.parametrize("path", _modules(), ids=lambda p: str(p.relative_to(_TESTS)))
+def test_module_starts_containers_only_through_the_helper(path: Path) -> None:
     source = path.read_text()
     assert direct_starts(source) == [], (
         f"{path.name} starts a container itself; use start_test_container "
@@ -161,6 +194,46 @@ def test_integration_module_starts_containers_only_through_the_helper(path: Path
 
 def test_the_guard_reads_the_integration_modules() -> None:
     assert len(_modules()) > 20
+
+
+def test_the_guard_reads_the_test_modules_outside_the_integration_folder() -> None:
+    names = {str(path.relative_to(_TESTS)) for path in _modules()}
+    assert "test_db_engine.py" in names
+    assert "acceptance/test_g08_operations_call_vault_e2e.py" in names
+    assert "migrations/test_migration_rollback.py" in names
+
+
+def test_each_reason_names_a_module_that_still_runs_a_docker_step() -> None:
+    for name in _OWN_DOCKER_STEP_REASONS:
+        assert direct_starts((_TESTS / name).read_text()), name
+
+
+def test_the_guard_finds_a_planted_start_outside_the_integration_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "integration").mkdir()
+    (tmp_path / "migrations").mkdir()
+    planted = tmp_path / "migrations" / "test_planted.py"
+    planted.write_text(
+        "def test_x():\n"
+        "    from testcontainers.postgres import PostgresContainer\n"
+        "\n"
+        "    with PostgresContainer(image) as pg:\n"
+        "        pass\n"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "_TESTS", tmp_path)
+    monkeypatch.setattr(sys.modules[__name__], "_INTEGRATION", tmp_path / "integration")
+
+    assert _modules() == [planted]
+    with pytest.raises(AssertionError, match="starts a container itself"):
+        test_module_starts_containers_only_through_the_helper(planted)
+
+
+def test_a_module_without_docker_is_not_read() -> None:
+    assert imports_docker("import docker.errors\n")
+    assert imports_docker("def f():\n    from testcontainers.redis import RedisContainer\n")
+    assert not imports_docker("from tests._container_ready import start_test_container\n")
+    assert not imports_docker("import dockerfile_parse\n")
 
 
 # The shape a fixture had before it used the helper: the guard must catch it.

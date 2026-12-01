@@ -837,6 +837,14 @@ async def test_catalog_endpoint_returns_all_entries() -> None:
     assert returned == _EXPECTED_PRODUCT_VERSION
 
 
+async def test_catalog_answer_does_not_show_the_attributes_overlay() -> None:
+    response = await catalog_endpoint(operator=MagicMock())
+    for entry in response.model_dump(mode="json")["catalog"]:
+        assert "attributes_overlay" not in entry
+    schema = _build_app().openapi()["components"]["schemas"]
+    assert "attributes_overlay" not in schema["ConnectorSpecEntry"]["properties"]
+
+
 # ---------------------------------------------------------------------------
 # spec_info_versions_compatible (G0.16-T5 #1307 label-vs-spec decoupling opt-in)
 # ---------------------------------------------------------------------------

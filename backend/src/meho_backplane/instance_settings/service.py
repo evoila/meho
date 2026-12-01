@@ -50,13 +50,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.api.v1._wait_for_approval import runs_at_once
 from meho_backplane.api.v1.targets import (
-    _canonicalise_and_validate_product,
     _enforce_tls_trust_exclusion,
-    _require_keycloak_managed_realm,
-    _require_plain_vault_login_mount,
     _resolve_create_secret_ref,
     _to_full,
-    _validate_preferred_impl_id,
+    _validate_create_body_fields,
     _validate_update_body_fields,
     create_target,
     update_target,
@@ -591,10 +588,7 @@ def _plan_new_target(
         mistakes.extend(format_validation_errors(exc, loc_tuple))
         return None
     try:
-        product = _canonicalise_and_validate_product(body.product)
-        _require_keycloak_managed_realm(product, body.extras, body.name)
-        _require_plain_vault_login_mount(product, body.extras)
-        _validate_preferred_impl_id(body.preferred_impl_id, product)
+        product = _validate_create_body_fields(body, operator)
         secret_ref = _resolve_create_secret_ref(body, operator)
     except HTTPException as exc:
         mistakes.append(_detail_sentence(path, exc.detail))

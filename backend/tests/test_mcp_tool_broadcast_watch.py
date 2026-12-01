@@ -55,6 +55,7 @@ from meho_backplane.mcp.tools.broadcast import (
     _validate_timeout_ms,
 )
 from meho_backplane.settings import get_settings
+from tests._container_ready import start_test_container
 from tests.broadcast_admission_helpers import seed_announcement, trusted_event
 from tests.mcp_test_fixtures import (
     build_operator,
@@ -622,7 +623,8 @@ class TestBroadcastWatchIntegration:
         from testcontainers.redis import RedisContainer
 
         image = os.environ.get("MEHO_TEST_VALKEY_IMAGE", "valkey/valkey:8")
-        with RedisContainer(image) as container:
+        container = start_test_container(lambda: RedisContainer(image), image=image, what="valkey")
+        try:
             host = container.get_container_host_ip()
             port = container.get_exposed_port(6379)
             url = f"redis://{host}:{port}"
@@ -636,6 +638,8 @@ class TestBroadcastWatchIntegration:
                 await dispose_broadcast_client()
                 await dispose_broadcast_blocking_client()
                 get_settings.cache_clear()
+        finally:
+            container.stop()
 
     async def test_publish_during_the_wait_wakes_the_watcher(self, valkey_url: str) -> None:
         tenant_id = uuid4()

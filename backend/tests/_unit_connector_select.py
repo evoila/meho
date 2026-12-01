@@ -121,6 +121,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_split_ready_imports.py",
     # Error types that show their own message, read from every module in the package.
     "tests/cross/test_operations_own_message_of_secret_op.py",
+    # Class reads from the op id alone, found in every module in the package.
+    "tests/cross/test_op_class_readers.py",
     # Direct requests that are not a read, read from every connector module.
     "tests/cross/test_connectors_direct_requests_named.py",
     # Every function in the package that writes an approval decision.
@@ -143,6 +145,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_k8s_kubeconfig_loader_one_place.py",
     # Log calls that hold a web address, read from every module in the package.
     "tests/cross/test_log_lines_hold_scheme_and_host.py",
+    # The import lines of every module in tests/ and scripts/ (the light test list).
+    "tests/cross/test_light_tests.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

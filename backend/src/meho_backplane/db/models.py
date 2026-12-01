@@ -1563,6 +1563,17 @@ class Target(Base):
         nullable=True,
         default=None,
     )
+    # The "high risk" mark and who set it: ``meho`` (MEHO found its own
+    # component) or ``admin``. A target change never sets or clears it; the
+    # register and change paths only add it
+    # (:mod:`meho_backplane.targets.high_risk`). Added by migration ``0199``.
+    high_risk: Mapped[bool] = mapped_column(
+        sa.Boolean(),
+        nullable=False,
+        default=False,
+        server_default=sa.false(),
+    )
+    high_risk_source: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -1633,6 +1644,10 @@ class Target(Base):
             "auth_model IN ('impersonation', 'shared_service_account', 'per_user')",
             name="ck_targets_auth_model",
         ),
+        sa.CheckConstraint(
+            "high_risk_source IS NULL OR high_risk_source IN ('meho', 'admin')",
+            name="ck_targets_high_risk_source",
+        ),
     )
 
 
@@ -1700,6 +1715,14 @@ class OperationGroup(Base):
         Text,
         nullable=False,
         default="staged",
+    )
+    # Who confirmed the nine attributes of every imported operation of the
+    # group (a person's ``sub``, or ``pack:<product>/<version>`` for a pack's
+    # catalog entry), and when. NULL in both: nobody confirmed the group. No
+    # decision reads them. See ``docs/codebase/spec-ingestion.md``.
+    attributes_confirmed_by: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    attributes_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

@@ -7,6 +7,15 @@
 # site. Writes `second_site=on` or `second_site=` (today's pool), then
 # `third_site=on` or `third_site=`, and one notice per site that says why.
 #
+# A site that is picked can take one more shard: shard 3 for the second
+# site, shard 2 for the third site. It takes it only when its queue also has
+# room for it by the same rule: its first shards count as jobs that wait in
+# front of the extra shard, so the waiting jobs plus its first shards must
+# be at most max_waiting. Then it writes `second_site_more=on` (or
+# `third_site_more=on`) right after `second_site=on`, else
+# `second_site_more=`. So the second site takes its extra shard only when at
+# most 1 job waits there, the third site when at most 2 wait.
+#
 # Every doubt means today's pool, and this script never fails the job. The
 # two answers do not depend on each other: each site has its own switch,
 # smoke check and queue.
@@ -49,7 +58,11 @@
 # The reads have a fixed upper limit, so the picks do not use up the read
 # limit of the job token (1,000 reads per hour per repository). When more
 # than max_open_runs runs that can use a site are open, it reads the job
-# lists of only the max_open_runs newest of them (by created_at). A run list
+# lists of only the max_open_runs newest of them (by created_at). When both
+# sites count, the order of the reads gives each a fair share: first the
+# runs that both sites need (one read counts for both), then the runs of
+# the site with the most waiting jobs so far (on the same count, the site
+# with fewer runs left to read). A run list
 # is read in at most run_pages pages of 100 for ci.yml and one page for a
 # smoke workflow. A job list is read in pages of 100, and all job list pages
 # of one pick together are at most max_open_runs. A list that goes on after
@@ -83,6 +96,8 @@ run_pages=2
   site2_output="second_site"
   site2_title="Unit shards 5-6"
   site2_shards="shards 5-6 use"
+  site2_first=2
+  site2_more="shard 3"
   site2_name="second"
   site2_label="meho-runners-ci-heavy-site2"
   site2_smoke_workflow="second-site-smoke.yml"
@@ -91,6 +106,8 @@ run_pages=2
   site3_output="third_site"
   site3_title="Unit shard 4"
   site3_shards="shard 4 uses"
+  site3_first=1
+  site3_more="shard 2"
   site3_name="third"
   site3_label="meho-runners-ci-heavy-site3"
   site3_smoke_workflow="third-site-smoke.yml"
@@ -103,10 +120,12 @@ value() {
   printf '%s' "${!key}"
 }
 
-# Gives site $1 the answer $2 (`on` or empty) with the reason $3.
+# Gives site $1 the answer $2 (`on` or empty) with the reason $3. $4 is the
+# answer for its extra shard (`on` or empty), only with the answer `on`.
 answer() {
   printf -v "${1}_answer" '%s' "${2}"
   printf -v "${1}_reason" '%s' "${3}"
+  printf -v "${1}_more_answer" '%s' "${4:-}"
 }
 
 # Prints why a run may not use any site, or nothing when it may. $1 is the
@@ -235,25 +254,73 @@ open_runs() {
           created: .created_at}]' <<<"$1" 2>/dev/null
 }
 
+# Prints the run whose job list site_waiting reads next, or nothing when no
+# site that still counts needs one more. Uses the lists of site_waiting.
+# First a run that two sites still need: one read counts for both. Then a
+# run of the site with the most waiting jobs so far, so a site that is
+# nearly full gets the reads it needs to say so. When the sites have the same
+# count, the site with fewer runs left to read goes first, so that at least
+# one site can finish its count. On a full tie the run number decides: an
+# odd number tries the sites from the end of the list, an even number from
+# the start, so both sites get a turn across picks. Each site's runs are
+# read in the order of its list.
+next_run() {
+  local run site best="" best_total=-1 best_left=0 count number index
+  local -A first=() left=()
+  local -a sites_in_turn=("${counted[@]}")
+  number="${GITHUB_RUN_NUMBER:-}"
+  [[ "${number}" =~ ^[0-9]+$ ]] || number=0
+  if (( ${number: -1} % 2 == 1 )); then
+    sites_in_turn=()
+    for (( index = ${#counted[@]} - 1; index >= 0; index-- )); do
+      sites_in_turn+=("${counted[index]}")
+    done
+  fi
+  for run in "${order[@]}"; do
+    [[ -z "${taken[${run}]:-}" ]] || continue
+    count=0
+    for site in ${wanted[${run}]}; do
+      if [[ -z "${stopped[${site}]:-}" && -z "${failed[${site}]:-}" ]]; then
+        count=$(( count + 1 ))
+        left[${site}]=$(( ${left[${site}]:-0} + 1 ))
+        [[ -n "${first[${site}]:-}" ]] || first[${site}]="${run}"
+      fi
+    done
+    if (( count > 1 )); then
+      printf '%s' "${run}"
+      return 0
+    fi
+  done
+  for site in "${sites_in_turn[@]}"; do
+    [[ -n "${first[${site}]:-}" ]] || continue
+    if (( total[${site}] > best_total \
+      || (total[${site}] == best_total && left[${site}] < best_left) )); then
+      best="${site}"; best_total="${total[${site}]}"; best_left="${left[${site}]}"
+    fi
+  done
+  [[ -z "${best}" ]] || printf '%s' "${first[${best}]}"
+}
+
 # Counts the jobs that wait for a runner of each site in the list `counting`.
 # The runs of a site are the open pull request runs of ci.yml and the open
 # runs of the site's own smoke workflow; it reads the job lists of only the
 # max_open_runs newest of them. A job list that more sites need is read once.
+# The order of the reads (see next_run) gives each site a fair share of them.
 # Prints a line "<site> <waiting> <read> <open> <listed>" per site: the
 # waiting jobs, the runs whose job list it read for that site, the open runs
 # of that site and the runs among them whose job lists it may read. It stops
 # counting for a site once its count is above max_waiting, so then the real
 # number can be higher. A site it cannot count gets the line "<site> - 1"
-# when a read fails or its answer is odd, and "<site> - 2" when a list is
-# longer than the reads allow. Such a doubt is only for the sites that need
-# that list. Returns 1 or 2 the same way when the run list of ci.yml, which
-# every site needs, cannot be read.
+# when a read fails or its answer is odd, and "<site> - 2" when a list it
+# needs has more pages than the reads that are left. Such a doubt is only
+# for the sites that need that list. Returns 1 or 2 the same way when the
+# run list of ci.yml, which every site needs, cannot be read.
 site_waiting() {
   local since site workflow runs ci_runs picked open listed ids run jobs counts code
   local pages_left="${max_open_runs}" max_pages used labels="" index
   local -a numbers=() counted=() order=() needing=()
   local -A total=() read_runs=() stopped=() failed=() wanted=() position=() \
-    site_open=() site_listed=()
+    site_open=() site_listed=() taken=()
   since="$(jq -nr --argjson h "${lookback_hours}" \
     'now - $h * 3600 | floor | strftime("%Y-%m-%dT%H:%M:%SZ")')" || return 1
 
@@ -311,7 +378,8 @@ site_waiting() {
   done
   (( ${#counted[@]} > 0 )) || return 0
 
-  for run in "${order[@]}"; do
+  while run="$(next_run)" && [[ -n "${run}" ]]; do
+    taken[${run}]=1
     # The sites that still count and need this run.
     needing=()
     for site in ${wanted[${run}]}; do
@@ -319,7 +387,6 @@ site_waiting() {
         needing+=("${site}")
       fi
     done
-    (( ${#needing[@]} > 0 )) || continue
     # A job list of 100 or more jobs goes on to a second page. All pages of
     # all job lists together stay within max_open_runs reads.
     if (( pages_left <= 0 )); then
@@ -385,6 +452,7 @@ site_waiting() {
 counting=()
 for site in "${sites[@]}"; do
   printf -v "${site}_answer" '%s' ""
+  printf -v "${site}_more_answer" '%s' ""
   if check_site "${site}"; then
     counting+=("${site}")
   fi
@@ -415,7 +483,7 @@ if (( ${#counting[@]} > 0 )); then
       || ! "${open}" =~ ^[0-9]+$ || ! "${listed}" =~ ^[0-9]+$ ]]; then
       why=""
       if [[ "${failure}" == "2" ]]; then
-        why=" (a list was longer than the reads allow)"
+        why=" (the reads of one pick ran out before every list was read)"
       fi
       answer "${site}" "" "today's pool: could not count the jobs that wait for the ${name} runner site${why}"
       continue
@@ -430,12 +498,22 @@ if (( ${#counting[@]} > 0 )); then
       continue
     fi
     age="$(value "${site}" age)"
-    answer "${site}" "on" "$(value "${site}" shards) the ${name} runner site: a smoke check passed there ${age} s ago, and ${w} jobs wait there; ${seen}"
+    first="$(value "${site}" first)"
+    more="$(value "${site}" more)"
+    # The first shards of the site wait in front of its extra shard.
+    if (( w + first <= max_waiting )); then
+      answer "${site}" "on" "$(value "${site}" shards) the ${name} runner site: a smoke check passed there ${age} s ago, and ${w} jobs wait there; ${seen}. ${more^} goes there too: ${w} waiting jobs and the first ${first} shard(s) leave room for it (limit ${max_waiting})" "on"
+    else
+      answer "${site}" "on" "$(value "${site}" shards) the ${name} runner site: a smoke check passed there ${age} s ago, and ${w} jobs wait there; ${seen}. ${more^} stays where it runs today: ${w} waiting jobs and the first ${first} shard(s) leave no room for it (limit ${max_waiting})"
+    fi
   done
 fi
 
 for site in "${sites[@]}"; do
+  # The extra shard comes after the answer of the site, so a cut-off
+  # output never holds `_more=on` without `on` for the site.
   echo "$(value "${site}" output)=$(value "${site}" answer)" >> "${GITHUB_OUTPUT}"
+  echo "$(value "${site}" output)_more=$(value "${site}" more_answer)" >> "${GITHUB_OUTPUT}"
   echo "::notice title=$(value "${site}" title)::$(value "${site}" reason)"
 done
 exit 0

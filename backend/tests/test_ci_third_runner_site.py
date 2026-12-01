@@ -190,13 +190,18 @@ cat "$file"
     result = _run(_PICK, tmp_path, {k: v for k, v in env.items() if v is not None})
     assert result.returncode == 0, result.stderr
     lines = output.read_text().splitlines()
-    assert [line.split("=")[0] for line in lines] == ["second_site", "third_site"], lines
+    assert [line.split("=")[0] for line in lines] == [
+        "second_site",
+        "second_site_more",
+        "third_site",
+        "third_site_more",
+    ], lines
     notices = [line for line in result.stdout.splitlines() if line.startswith("::notice")]
     assert len(notices) == 2, result.stdout
     assert notices[0].startswith("::notice title=Unit shards 5-6::")
     assert notices[1].startswith("::notice title=Unit shard 4::")
     found = calls.read_text().splitlines() if calls.exists() else []
-    return lines[0].split("=", 1)[1], lines[1].split("=", 1)[1], notices, found
+    return lines[0].split("=", 1)[1], lines[2].split("=", 1)[1], notices, found
 
 
 def _open_runs(*run_ids: int | str | None, event: str = "pull_request") -> str:
@@ -549,7 +554,7 @@ def test_long_job_lists_that_need_more_reads_than_allowed_are_a_doubt(tmp_path: 
     )
     assert (second, third) == ("", "")
     for notice in notices:
-        assert "(a list was longer than the reads allow)" in notice
+        assert "(the reads of one pick ran out before every list was read)" in notice
     assert len(_job_reads(calls)) == 8
 
 
@@ -676,11 +681,11 @@ def test_the_pool_matrix_of_the_task_table() -> None:
     }
     for state, shards in rows.items():
         assert _shard_matrix(_SHARD_JOB, _state_context(*state)) == shards
-    # Only the pool matrix changes; the hosted and second-site matrices stay.
+    # Without the extra shards, the hosted and site matrices are as before.
     assert _shard_matrix(_HOSTED_JOB, _state_context(True, True, True)) == [2, 3]
     assert _shard_matrix(_HOSTED_JOB, _state_context(True, False, True)) == [1, 2, 3]
-    assert _ci_jobs()[_SECOND_JOB]["strategy"]["matrix"]["shard"] == [5, 6]
-    assert _ci_jobs()[_JOB]["strategy"]["matrix"]["shard"] == [4]
+    assert _shard_matrix(_SECOND_JOB, _state_context(True, True, True)) == [5, 6]
+    assert _shard_matrix(_JOB, _state_context(True, True, True)) == [4]
 
 
 @pytest.mark.parametrize("outputs", [{"single_connector": "vault"}, {"test_map": "true"}])
@@ -721,7 +726,11 @@ def test_job_has_the_safety_shape_of_the_second_site_job() -> None:
     _assert_ci_outside_jobs_names_no_secret(_CI.read_text())
     assert job["permissions"] == {"contents": "read"}
     assert job["cache-mode"] == "read"
-    assert set(job["env"]) == {"MEHO_CONSUMER_DOCS_ROOT"}
+    assert set(job["env"]) == {"MEHO_CONSUMER_DOCS_ROOT", "MEHO_CI_SITE_TIME_FACTOR"}
+    assert (
+        job["env"]["MEHO_CI_SITE_TIME_FACTOR"]
+        == jobs[_SECOND_JOB]["env"]["MEHO_CI_SITE_TIME_FACTOR"]
+    )
     assert job["timeout-minutes"] == jobs[_SECOND_JOB]["timeout-minutes"]
     assert job["strategy"]["fail-fast"] is False
     assert "HF_TOKEN" not in yaml.safe_dump(job)
@@ -807,6 +816,8 @@ def _fan_in(tmp_path: Path, *, third_site: str, shards: str, site3: str) -> bool
         "CHANGES_PR_HOSTED": "",
         "HOSTED_RESULT": "skipped",
         "OUTSIDE_RESULT": "skipped",
+        "LIGHT_RESULT": "success",
+        "INTEGRATION_PR_RESULT": "skipped",
     }
     return _bash_step(script, tmp_path, values).returncode == 0
 
@@ -863,10 +874,13 @@ def test_watchdog_runs_once_per_picked_site() -> None:
     assert _ci_jobs()["second-site-watchdog"]["strategy"]["fail-fast"] is False
 
 
-def test_watchdog_watches_the_shards_of_the_third_site_job() -> None:
-    shards = _ci_jobs()[_JOB]["strategy"]["matrix"]["shard"]
-    assert _script_value("site3_shards") == f"({' '.join(str(shard) for shard in shards)})"
-    pattern = _watchdog_shard_names("site3")
+@pytest.mark.parametrize("more", ["", "on"], ids=["first-shard", "with-extra-shard"])
+def test_watchdog_watches_the_shards_of_the_third_site_job(more: str) -> None:
+    context = _context(third_site="on", third_site_more=more)
+    shards = _shard_matrix(_JOB, context)
+    first = _shard_matrix(_JOB, _context(third_site="on"))
+    assert _script_value("site3_shards") == f"({' '.join(str(shard) for shard in first)})"
+    pattern = _watchdog_shard_names("site3", more)
     for shard in range(1, 7):
         assert bool(re.search(pattern, f"Python unit shard {shard}/6")) == (shard in shards)
 
@@ -961,7 +975,7 @@ def test_watchdog_with_an_unknown_site_stops_the_run_after_the_limit(
 
 def test_watchdog_busy_wait_matches_the_time_limit_of_the_third_site_job() -> None:
     jobs = _ci_jobs()
-    assert int(_script_value("busy_minutes")) == jobs[_JOB]["timeout-minutes"]
+    assert int(_script_value("busy_minutes")) == jobs[_SHARD_JOB]["timeout-minutes"]
 
 
 # --- The smoke check of the third site --------------------------------------------

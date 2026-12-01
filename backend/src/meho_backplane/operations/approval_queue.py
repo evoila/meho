@@ -210,6 +210,7 @@ from meho_backplane.operations.grant_approval import (
     grant_facts,
     is_rights_change,
 )
+from meho_backplane.operations.op_class_of import request_op_class
 from meho_backplane.operations.people_behind import (
     behind_subs,
     find_people_behind,
@@ -2123,6 +2124,7 @@ async def create_pending_request(
     wait_reason: str | None = None,
     install_category: str | None = None,
     allow_same_call_reuse: bool = True,
+    op_class: str | None = None,
 ) -> ApprovalRequest:
     """Insert a pending :class:`ApprovalRequest` row + one audit row.
 
@@ -2228,6 +2230,11 @@ async def create_pending_request(
             multi-step operation (``enforce_subop_policy``): the step then
             always gets its own request, whatever ``APPROVAL_SAME_CALL_REUSE``
             says.
+        op_class: The class of the run row of the operation
+            (:func:`~meho_backplane.operations.op_class_of.descriptor_op_class`).
+            Used when *proposed_effect* is ``None`` (the effect could not be
+            built), so a class stored on an ingested row still counts: the
+            request stores no plain parameters of a ``credential_write``.
 
     Returns:
         The flushed :class:`ApprovalRequest` row (new, or reused).
@@ -2327,6 +2334,8 @@ async def create_pending_request(
             "op_id": op_id,
             "connector_id": connector_id,
         }
+        if op_class is not None:
+            proposed_effect["op_class"] = op_class
         if target_id is not None:
             proposed_effect["target_id"] = str(target_id)
     # The requester's login client and channel (AUDIT_CLIENT_IDENTITY), so
@@ -2387,7 +2396,7 @@ async def create_pending_request(
     # never holds them, also not when the request is approved and never runs.
     parent_op_id = resume_parent.get("op_id") if resume_parent is not None else None
     if (
-        classify_op(op_id) in SECRET_REQUEST_OP_CLASSES
+        request_op_class(op_id, proposed_effect) in SECRET_REQUEST_OP_CLASSES
         or (
             isinstance(parent_op_id, str) and classify_op(parent_op_id) in SECRET_REQUEST_OP_CLASSES
         )
@@ -3815,7 +3824,12 @@ async def _refuse_resume(
     )
     if audit_id is not None:
         refusal = refusal.model_copy(update={"audit_id": audit_id})
-    await persist_resume_result(request.id, refusal, parked_op_id=request.op_id)
+    await persist_resume_result(
+        request.id,
+        refusal,
+        parked_op_id=request.op_id,
+        parked_op_class=request_op_class(request.op_id, request.proposed_effect),
+    )
     return refusal
 
 
@@ -3872,7 +3886,12 @@ async def refuse_resume_if_preview_changed(
         refusal = result_object_changed_since_approval(
             request.op_id, approval_request_id=request.id, reason=reason
         )
-    await persist_resume_result(request.id, refusal, parked_op_id=request.op_id)
+    await persist_resume_result(
+        request.id,
+        refusal,
+        parked_op_id=request.op_id,
+        parked_op_class=request_op_class(request.op_id, request.proposed_effect),
+    )
     return refusal
 
 
@@ -3940,7 +3959,25 @@ def _dump_result_envelope(result: Any) -> dict[str, Any] | None:
     return projection if isinstance(projection, dict) else None
 
 
-async def persist_resume_result(request_id: uuid.UUID, result: Any, *, parked_op_id: str) -> None:
+def _without_new_credential(dumped: dict[str, Any]) -> dict[str, Any]:
+    """*dumped* without its answer: the run made a new credential.
+
+    The person who approved gets the credential in the answer of the run,
+    once. The copy MEHO keeps on the request has the status, the error and
+    the audit id, and no answer and no handle.
+    """
+    extras = dumped.get("extras")
+    return {
+        **dumped,
+        "result": None,
+        "handle": None,
+        "extras": {**(extras if isinstance(extras, dict) else {}), "secret_value_withheld": True},
+    }
+
+
+async def persist_resume_result(
+    request_id: uuid.UUID, result: Any, *, parked_op_id: str, parked_op_class: str | None = None
+) -> None:
     """Store the approved re-dispatch's reduced result envelope on the row (#3209).
 
     Called on the exactly-one-resumer winning path only, so it runs at most
@@ -3958,7 +3995,10 @@ async def persist_resume_result(request_id: uuid.UUID, result: Any, *, parked_op
     :func:`~meho_backplane.operations.approval_outcome.with_approval_guidance`).
     The run summary on the list and show views reads only that stamp, so a
     row this code did not write shows no guidance. *parked_op_id* is the op
-    id of the request; a secret-class op gets no stamp.
+    id of the request and *parked_op_class* its class; a secret-class op
+    gets no stamp. A ``credential_mint`` op (its class stored on the row or
+    given by its op id) is stored without its answer: MEHO keeps no copy of
+    the new credential.
 
     Fail-soft: the dispatch's own synchronous audit row already committed
     inside :func:`~meho_backplane.operations.dispatcher.dispatch` (the
@@ -3971,7 +4011,11 @@ async def persist_resume_result(request_id: uuid.UUID, result: Any, *, parked_op
     dumped = _dump_result_envelope(result)
     if dumped is None:
         return
-    dumped = with_approval_guidance(dumped, parked_op_id=parked_op_id)
+    if (parked_op_class or request_op_class(parked_op_id, None)) == "credential_mint":
+        dumped = _without_new_credential(dumped)
+    dumped = with_approval_guidance(
+        dumped, parked_op_id=parked_op_id, parked_op_class=parked_op_class
+    )
     from meho_backplane.db.engine import get_sessionmaker
 
     try:
@@ -4391,7 +4435,12 @@ async def _dispatch_resume_with_bound_context(
     # approve path.
     # A reveal keeps its values only in the answer to the person who asked.
     stored = without_secret_values(result) if reveal_secret else result
-    await persist_resume_result(request.id, stored, parked_op_id=request.op_id)
+    await persist_resume_result(
+        request.id,
+        stored,
+        parked_op_id=request.op_id,
+        parked_op_class=request_op_class(request.op_id, request.proposed_effect),
+    )
     return result
 
 

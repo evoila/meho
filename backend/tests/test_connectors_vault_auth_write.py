@@ -91,6 +91,10 @@ async def _registered_vault_typed_ops(
     yield
 
 
+_KV_PATH = f"tenants/{UUID(int=0)}/ci/approle"
+_STORE = {"vault_kv": {"path": _KV_PATH}}
+
+
 def _make_operator(jwt: str = "fake.jwt.value") -> Operator:
     return Operator(
         sub="test-operator",
@@ -336,25 +340,36 @@ async def test_approle_delete_removes_role(
 # ---------------------------------------------------------------------------
 
 
-async def test_generate_secret_id_returns_minted_secret(
+async def test_generate_secret_id_stores_the_secret_id_and_answers_with_the_place(
     monkeypatch: pytest.MonkeyPatch,
     _registered_vault_typed_ops: None,
 ) -> None:
-    """The minted SecretID reaches the caller's OperationResult (the point of minting)."""
+    """The new SecretID goes to the Vault KV place; the answer has the place, never the value."""
     fake = install_fake_client(monkeypatch)
     sentinel = "minted-secret-id-sentinel-1411"
     fake.auth.approle.secret_id = sentinel
 
     result = await _dispatch_vault(
         "vault.auth.approle.generate_secret_id",
-        {"role_name": "deploy"},
+        {"role_name": "deploy", "store": _STORE},
     )
 
     assert result.status == "ok", result.error
-    assert result.result["secret_id"] == sentinel
-    assert result.result["role_name"] == "deploy"
+    assert sentinel not in str(result.model_dump())
+    assert "secret_id" not in result.result
+    assert result.result["status"] == "stored"
+    assert result.result["stored_to"] == {
+        "kind": "vault_kv",
+        "mount": "secret",
+        "path": _KV_PATH,
+        "field": "secret_id",
+        "version": fake.secrets.kv.v2.version + 1,
+    }
+    assert result.result["length"] == len(sentinel)
+    assert len(result.result["value_fingerprint"]) == 64
     assert result.result["secret_id_accessor"] == "fake-secret-id-accessor"
     assert result.result["secret_id_ttl"] == 600
+    assert fake.secrets.kv.v2.patch_calls[0]["secret"] == {"secret_id": sentinel}
     assert fake.auth.approle.generate_secret_id_calls[0]["role_name"] == "deploy"
 
 
@@ -364,9 +379,10 @@ async def test_generate_secret_id_is_non_idempotent(
 ) -> None:
     """Two calls hit hvac twice — the op mints a fresh SecretID each time."""
     fake = install_fake_client(monkeypatch)
+    params = {"role_name": "deploy", "store": _STORE}
 
-    await _dispatch_vault("vault.auth.approle.generate_secret_id", {"role_name": "deploy"})
-    await _dispatch_vault("vault.auth.approle.generate_secret_id", {"role_name": "deploy"})
+    await _dispatch_vault("vault.auth.approle.generate_secret_id", params)
+    await _dispatch_vault("vault.auth.approle.generate_secret_id", params)
 
     assert len(fake.auth.approle.generate_secret_id_calls) == 2
 
@@ -445,7 +461,7 @@ async def test_write_backend_not_mounted_surfaces_structured_error(
         ),
         (
             "vault.auth.approle.generate_secret_id",
-            {"role_name": "deploy"},
+            {"role_name": "deploy", "store": _STORE},
             "approle",
         ),
     ],
@@ -480,7 +496,7 @@ async def test_probe_reclassifies_backend_absent_on_404(
         ),
         (
             "vault.auth.approle.generate_secret_id",
-            {"role_name": "ghost"},
+            {"role_name": "ghost", "store": _STORE},
             "approle",
         ),
     ],
@@ -595,7 +611,15 @@ async def test_generate_secret_id_handler_omits_optional_response_keys(
     monkeypatch.setattr(fake.auth.approle, "generate_secret_id", _minimal)
 
     result = await vault_auth_approle_generate_secret_id(
-        _make_operator(), None, {"role_name": "deploy"}
+        _make_operator(), None, {"role_name": "deploy", "store": _STORE}
     )
 
-    assert result == {"secret_id": "only-the-id", "role_name": "deploy", "mount": "approle"}
+    assert set(result) == {
+        "role_name",
+        "mount",
+        "status",
+        "stored_to",
+        "value_fingerprint",
+        "length",
+    }
+    assert "only-the-id" not in str(result)

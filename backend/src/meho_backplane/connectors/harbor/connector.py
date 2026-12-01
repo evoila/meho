@@ -547,16 +547,15 @@ class HarborConnector(HttpConnector):
         params
             Schema-validated: ``name`` (str), ``project`` (str),
             ``duration`` (int, -1 for never-expire); optional ``access``
-            (list of ``push`` / ``pull``, default both) and optional
+            (list of ``push`` / ``pull``, default both); required
             ``vault_target`` (``vault:<path>#<field>``).
 
         Returns
         -------
         dict[str, Any] | OperationResult
-            ``{id: int, name: str, secret: str}`` — the secret is the
-            minted credential, returned ONLY on creation by Harbor.
-            With ``vault_target`` the secret is written to Vault and the
-            answer holds a fingerprint and the length instead
+            The secret Harbor returns is written to ``vault_target``;
+            the answer holds the robot id and name, the place, a
+            fingerprint and the length, never the secret
             (:mod:`~meho_backplane.connectors.harbor.ops_robot_vault`).
             When that write fails, an error result says whether the new
             robot was deleted.
@@ -594,13 +593,7 @@ class HarborConnector(HttpConnector):
             ],
         }
         result = await self._post_json(target, _ROBOTS_PATH, operator=operator, json=body)
-        if vault_dest is not None:
-            return await store_new_robot_secret(self, operator, target, params, vault_dest, result)
-        return {
-            "id": result["id"],
-            "name": result["name"],
-            "secret": result["secret"],
-        }
+        return await store_new_robot_secret(self, operator, target, params, vault_dest, result)
 
     async def artifact_copy(
         self,

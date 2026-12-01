@@ -35,6 +35,7 @@ from tests.test_ui_approvals import (
 
 _OP_ID = "harbor.robot.create"
 _CONNECTOR_ID = "harbor-rest-2.x"
+_DEST_PATH = "tenants/00000000-0000-0000-0000-00000000a0a4/ci/harbor"
 
 
 def _ctx(params: dict[str, Any]) -> PreviewContext:
@@ -67,7 +68,12 @@ def test_robot_create_has_its_own_preview() -> None:
 async def test_card_preview_shows_the_effective_access(
     access: list[str] | None, expected: list[str]
 ) -> None:
-    params: dict[str, Any] = {"name": "puller", "project": "alpha", "duration": 90}
+    params: dict[str, Any] = {
+        "name": "puller",
+        "project": "alpha",
+        "duration": 90,
+        "vault_target": f"vault:{_DEST_PATH}#secret",
+    }
     if access is not None:
         params["access"] = access
     effect = await build_proposed_effect(_ctx(params))
@@ -81,8 +87,14 @@ async def test_card_preview_shows_the_effective_access(
             "duration": 90,
             "access": expected,
             "secret_goes_to": {
-                "kind": "answer",
-                "note": "The new secret is returned in the answer to the caller.",
+                "kind": "vault",
+                "mount": "secret",
+                "path": _DEST_PATH,
+                "field": "secret",
+                "note": (
+                    "An existing value in this field is replaced. "
+                    "The other fields of the Vault item stay."
+                ),
             },
         },
     }

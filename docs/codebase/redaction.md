@@ -882,8 +882,11 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   are not rewritten; they age off with the 90-day `raw_payload` retention.
 - **Credential mints.** An op that makes a new credential
   (`classify_op(op_id) == "credential_mint"`, for example
-  `vault.auth.approle.generate_secret_id` or `harbor.robot.create`) is
-  the other way round. The caller gets the new secret, but
+  `vault.auth.approle.generate_secret_id` or `harbor.robot.create`)
+  stores the new secret in Vault and answers with the place. Its answer
+  goes through the same default view as every other answer, so a
+  secret-named field is hidden from the caller too. A `reveal_secret: true`
+  does not change that view for such an op. In addition,
   `dispatcher._apply_redaction_middleware` runs the key-name walk over
   `redaction.raw`, so the audit `raw_payload` keeps only the other fields
   (`[REDACTED:param_name]` in place of the secret).

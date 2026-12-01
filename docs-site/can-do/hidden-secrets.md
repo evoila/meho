@@ -49,8 +49,10 @@ More rules:
       switch `MCP_REVEAL_FETCH`, which is off by default. With it off, a
       person who works through MCP uses the command line or the console.
     - A second try is refused, and it shows no value.
-- An operation that makes a new credential still gives it to the
-  caller once.
+- An operation that makes a new credential stores it in Vault and
+  answers with the place, a fingerprint and the length, never the value.
+  Its answer hides secret fields like every other answer, also when a
+  person asks with `reveal_secret: true`.
 - A connector can mark a field that only looks secret, such as a date
   or a count, so that it stays whole.
 

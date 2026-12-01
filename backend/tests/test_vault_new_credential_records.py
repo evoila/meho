@@ -3,13 +3,17 @@
 
 """Where the new credential of a Vault mint op ends up.
 
-* ``vault.token.create`` returns the accessor and the policies, never the
-  token. The token is in none of these: the result (which is also the
-  answer of the approve call), the audit row (``payload`` and
-  ``raw_payload``), the stored approval result (``resume_result``) and the
-  run record of an async approve (``operation_run.result``).
-* ``vault.auth.approle.generate_secret_id`` returns the SecretID to the
-  caller, but the audit row's raw copy has it replaced.
+* ``vault.token.create`` refuses every call before Vault is asked, and the
+  refusal names ``vault.token.create_and_store``. No approval request is made.
+* ``vault.auth.approle.generate_secret_id`` writes the new SecretID to the
+  Vault KV place in ``store.vault_kv`` and answers with the place, a
+  fingerprint and the length. The SecretID is in none of these: the answer
+  (also the answer of the approve call), the audit row (``payload`` and
+  ``raw_payload``), the approval request and its stored result
+  (``resume_result``), and the run record of an async approve
+  (``operation_run.result``). An agent gets the same answer as a person.
+  Without ``store.vault_kv`` the call is refused before Vault is asked.
+  When the Vault write fails, MEHO destroys the new SecretID.
 
 Vault is faked in-process (``tests/_vault_fakes.py``).
 """
@@ -22,10 +26,11 @@ from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from unittest.mock import AsyncMock
 
+import hvac.exceptions
 import pytest
 from sqlalchemy import select
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.connectors.vault import (
     register_vault_identity_token_operations,
@@ -91,19 +96,40 @@ def _operator(sub: str) -> Operator:
     )
 
 
+_KV_PATH = f"tenants/{_TENANT_ID}/ci/approle"
+_SECRET_ID_PARAMS: dict[str, Any] = {
+    "role_name": "ci",
+    "store": {"vault_kv": {"path": _KV_PATH, "field": "sid"}},
+}
+
+
 async def _audit_blob() -> str:
     async with get_sessionmaker()() as session:
         rows = (await session.execute(select(AuditLog))).scalars().all()
     return json.dumps([[row.payload, row.raw_payload] for row in rows], default=str)
 
 
-async def _park_token_create() -> ApprovalRequest:
+async def _approval_blob() -> str:
+    async with get_sessionmaker()() as session:
+        rows = (await session.execute(select(ApprovalRequest))).scalars().all()
+    return json.dumps(
+        [{c.key: getattr(r, c.key) for c in ApprovalRequest.__mapper__.column_attrs} for r in rows],
+        default=str,
+    )
+
+
+async def _approval_count() -> int:
+    async with get_sessionmaker()() as session:
+        return len((await session.execute(select(ApprovalRequest))).scalars().all())
+
+
+async def _park_and_approve(op_id: str, params: dict[str, Any]) -> ApprovalRequest:
     parked = await dispatch(
         operator=_operator("requester"),
         connector_id="vault-1.x",
-        op_id=_TOKEN_OP,
+        op_id=op_id,
         target=None,
-        params={"policies": ["default"], "ttl": "1h"},
+        params=params,
     )
     assert parked.status == "awaiting_approval", parked
     request_id = uuid.UUID(parked.extras["approval_request_id"])
@@ -113,58 +139,79 @@ async def _park_token_create() -> ApprovalRequest:
     return request
 
 
-async def _stored_resume_result(request_id: uuid.UUID) -> Any:
-    async with get_sessionmaker()() as session:
-        row = await session.get(ApprovalRequest, request_id)
-        assert row is not None
-        return row.resume_result
+def _assert_stored_answer(result: dict[str, Any], secret: str) -> None:
+    assert result["status"] == "stored"
+    assert result["stored_to"]["path"] == _KV_PATH
+    assert result["stored_to"]["field"] == "sid"
+    assert result["length"] == len(secret)
+    assert len(result["value_fingerprint"]) == 64
+    assert "secret_id" not in result
 
 
-async def test_token_create_returns_the_accessor_and_no_token(
-    fake: _FakeClient, _registered: None
+@pytest.mark.parametrize("approved", [False, True])
+async def test_token_create_is_refused_before_vault_is_asked(
+    fake: _FakeClient, _registered: None, approved: bool
 ) -> None:
-    fake.auth.token.minted_accessor = "fake-accessor-one"
-
     result = await dispatch(
         operator=_operator("requester"),
         connector_id="vault-1.x",
         op_id=_TOKEN_OP,
         target=None,
-        params={"policies": ["default"]},
-        _approved=True,
+        params={"policies": ["default"], "ttl": "1h"},
+        _approved=approved,
     )
 
-    assert result.status == "ok", result.error
-    assert result.result == {"accessor": "fake-accessor-one", "policies": ["default"]}
-    token = fake.auth.token.minted_client_token
-    assert token not in json.dumps(result.model_dump(mode="json"))
-    blob = await _audit_blob()
-    assert token not in blob
-    assert "fake-accessor-one" in blob
+    assert result.status == "error"
+    assert result.extras["error_code"] == "invalid_params"
+    assert "vault.token.create_and_store" in json.dumps(result.extras["validation_errors"])
+    assert fake.auth.token.create_calls == []
+    assert await _approval_count() == 0
 
 
-async def test_an_approved_token_create_stores_no_token(
+async def test_a_secret_id_call_without_a_place_is_refused_before_vault_is_asked(
     fake: _FakeClient, _registered: None
 ) -> None:
-    """The approve answer and the stored approval result hold no token."""
-    request = await _park_token_create()
+    result = await dispatch(
+        operator=_operator("requester"),
+        connector_id="vault-1.x",
+        op_id=_SECRET_ID_OP,
+        target=None,
+        params={"role_name": "ci"},
+    )
+
+    assert result.status == "error"
+    assert result.extras["error_code"] == "invalid_params"
+    (problem,) = result.extras["validation_errors"]
+    assert problem["path"] == "store.vault_kv.path"
+    assert "store.vault_kv.path" in problem["remediation"]
+    assert fake.auth.approle.generate_secret_id_calls == []
+    assert await _approval_count() == 0
+
+
+async def test_an_approved_secret_id_is_stored_in_vault_and_kept_nowhere_else(
+    fake: _FakeClient, _registered: None
+) -> None:
+    """The approve answer, the request, the run record and the audit rows hold no SecretID."""
+    fake.auth.approle.secret_id = "fake-secret-id-new"
+    request = await _park_and_approve(_SECRET_ID_OP, _SECRET_ID_PARAMS)
 
     answer: OperationResult = await resume_dispatch_after_approval(
         operator=_operator("approver"), request=request, params=None
     )
 
     assert answer.status == "ok", answer
-    token = fake.auth.token.minted_client_token
-    assert token not in json.dumps(answer.model_dump(mode="json"))
-    assert token not in json.dumps(await _stored_resume_result(request.id), default=str)
-    assert token not in await _audit_blob()
+    _assert_stored_answer(answer.result, "fake-secret-id-new")
+    assert fake.secrets.kv.v2.patch_calls[0]["secret"] == {"sid": "fake-secret-id-new"}
+    assert "fake-secret-id-new" not in json.dumps(answer.model_dump(mode="json"))
+    assert "fake-secret-id-new" not in await _approval_blob()
+    assert "fake-secret-id-new" not in await _audit_blob()
 
 
-async def test_an_async_approved_token_create_keeps_no_token_in_the_run(
+async def test_an_async_approved_secret_id_keeps_no_secret_id_in_the_run(
     fake: _FakeClient, _registered: None
 ) -> None:
-    """With ``async: true`` on the approve call, the run record holds no token."""
-    request = await _park_token_create()
+    fake.auth.approle.secret_id = "fake-secret-id-run"
+    request = await _park_and_approve(_SECRET_ID_OP, _SECRET_ID_PARAMS)
     service = OperationRunService()
 
     run_id = await service.submit_approval_resume(_operator("approver"), request, params=None)
@@ -176,34 +223,74 @@ async def test_an_async_approved_token_create_keeps_no_token_in_the_run(
         run_result = run.result
     assert isinstance(run_result, dict)
     assert run_result["status"] == "ok", run_result
-    assert run_result["result"]["accessor"] == fake.auth.token.minted_accessor
-    token = fake.auth.token.minted_client_token
-    assert token not in json.dumps(run_result)
-    assert token not in json.dumps(await _stored_resume_result(request.id), default=str)
-    assert token not in await _audit_blob()
+    _assert_stored_answer(run_result["result"], "fake-secret-id-run")
+    assert "fake-secret-id-run" not in json.dumps(run_result)
+    assert "fake-secret-id-run" not in await _approval_blob()
+    assert "fake-secret-id-run" not in await _audit_blob()
 
 
-async def test_a_new_secret_id_reaches_the_caller_but_not_the_audit_row(
+async def test_an_agent_gets_the_same_secret_id_answer_as_a_person(
     fake: _FakeClient, _registered: None
 ) -> None:
-    fake.auth.approle.secret_id = "fake-secret-id-new"
+    fake.auth.approle.secret_id = "fake-secret-id-agent"
+    agent = Operator(
+        sub="agent-caller",
+        name=None,
+        email=None,
+        raw_jwt="fake.jwt.value",
+        tenant_id=_TENANT_ID,
+        tenant_role=TenantRole.OPERATOR,
+        principal_kind=PrincipalKind.AGENT,
+        client_id="agent-client",
+    )
+    answers = []
+    for caller in (agent, _operator("requester")):
+        result = await dispatch(
+            operator=caller,
+            connector_id="vault-1.x",
+            op_id=_SECRET_ID_OP,
+            target=None,
+            params=_SECRET_ID_PARAMS,
+            _approved=True,
+        )
+        assert result.status == "ok", result.error
+        answers.append(result.result)
+
+    agent_answer, person_answer = answers
+    _assert_stored_answer(agent_answer, "fake-secret-id-agent")
+    assert {k: v for k, v in agent_answer.items() if k != "stored_to"} == {
+        k: v for k, v in person_answer.items() if k != "stored_to"
+    }
+    assert "fake-secret-id-agent" not in json.dumps(answers)
+
+
+@pytest.mark.parametrize("destroy_fails", [False, True])
+async def test_a_failed_vault_write_destroys_the_new_secret_id(
+    fake: _FakeClient, _registered: None, destroy_fails: bool
+) -> None:
+    fake.auth.approle.secret_id = "fake-secret-id-lost"
+    fake.secrets.kv.v2.patch_exc = hvac.exceptions.Forbidden("denied")
+    if destroy_fails:
+        fake.auth.approle.destroy_exc = hvac.exceptions.Forbidden("denied")
 
     result = await dispatch(
         operator=_operator("requester"),
         connector_id="vault-1.x",
         op_id=_SECRET_ID_OP,
         target=None,
-        params={"role_name": "ci"},
+        params=_SECRET_ID_PARAMS,
         _approved=True,
     )
 
-    assert result.status == "ok", result.error
-    assert result.result["secret_id"] == "fake-secret-id-new"
-    async with get_sessionmaker()() as session:
-        rows = (await session.execute(select(AuditLog))).scalars().all()
-    executed = [row for row in rows if row.payload.get("result_status") == "ok"]
-    assert len(executed) == 1
-    assert executed[0].raw_payload is not None
-    assert "fake-secret-id-new" not in json.dumps(
-        [executed[0].payload, executed[0].raw_payload], default=str
-    )
+    assert result.status == "error"
+    assert fake.auth.approle.destroy_calls == [
+        {
+            "role_name": "ci",
+            "secret_id_accessor": "fake-secret-id-accessor",
+            "mount_point": "approle",
+        }
+    ]
+    text = json.dumps(result.model_dump(mode="json"))
+    assert ("could NOT destroy" in text) is destroy_fails
+    assert "fake-secret-id-lost" not in text
+    assert "fake-secret-id-lost" not in await _audit_blob()

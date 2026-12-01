@@ -9,9 +9,10 @@ Pure data only -- JSON Schema 2020-12 ``parameter_schema`` /
 ``response_schema`` documents and the structured ``llm_instructions``
 payload the meta-tools (G0.6-T8) inline verbatim.
 
-Secret-material discipline: the ``vault.token.create`` handler drops the
-new client token from Vault's answer, so its response schema has only the
-accessor and the policies. A token **accessor** (``revoke_accessor`` / ``lookup_accessor``
+Secret-material discipline: ``vault.token.create`` makes no token. Every
+call is refused before Vault is asked, and the refusal names
+``vault.token.create_and_store``, which stores the new token and answers
+with the place. A token **accessor** (``revoke_accessor`` / ``lookup_accessor``
 param, ``list_accessors`` response) is a reference handle, not the token
 secret -- deliberately not redacted. Vault also blanks the token ``id``
 in a ``lookup-accessor`` response, so the metadata read (#2844) exposes
@@ -121,20 +122,18 @@ VAULT_TOKEN_CREATE_RESPONSE_SCHEMA: dict[str, Any] = {
     },
     "required": ["accessor"],
     "description": (
-        "The new token's accessor and policies. MEHO never returns the new token itself."
+        "Not returned: every call is refused. Use vault.token.create_and_store, "
+        "which stores the new token and answers with the place."
     ),
 }
 
 VAULT_TOKEN_CREATE_LLM_INSTRUCTIONS: dict[str, Any] = {
     "when_to_use": (
-        "Make a Vault client token with explicit policies/TTL and get "
-        "back only its accessor. DANGEROUS, requires approval, and "
-        "NON-IDEMPOTENT: every call makes a new token. MEHO never shows "
-        "the new token. To get a token you can use, call "
-        "vault.token.create_and_store instead: it makes an orphan token "
-        "and writes it to a Vault KV path or a Kubernetes Secret. The "
-        "accessor is a non-secret handle for vault.token.lookup_accessor "
-        "and vault.token.revoke_accessor."
+        "Do not call: MEHO refuses every call of this operation before "
+        "Vault is asked, because the new token would have no place to go. "
+        "To make a Vault token, call vault.token.create_and_store: it "
+        "makes an orphan token, writes it to a Vault KV path or a "
+        "Kubernetes Secret, and answers with the place, never the token."
     ),
     "parameter_hints": {
         "policies": "Optional. Policy names attached to the token (the privilege grant).",
@@ -147,10 +146,7 @@ VAULT_TOKEN_CREATE_LLM_INSTRUCTIONS: dict[str, Any] = {
         "ttl_period": "Optional. Period for a periodic token (forwarded as hvac period=).",
         "entity_alias": "Optional. Entity alias name to associate.",
     },
-    "output_shape": (
-        "On success: {'accessor': ..., 'policies': [...]} -- no token. "
-        "On failure: a connector_error OperationResult."
-    ),
+    "output_shape": ("Always an invalid_params refusal that names vault.token.create_and_store."),
 }
 
 

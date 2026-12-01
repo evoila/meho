@@ -19,10 +19,11 @@ live on :class:`~meho_backplane.connectors.harbor.connector.HarborConnector`
 Robot ops — registers two scoped-write ops against ``connector_id="harbor-rest-2.x"``:
 
 * ``harbor.robot.create`` — create a project-scoped robot account.
-  Returns the minted secret in its response payload; classified
-  ``credential_mint`` by :func:`~meho_backplane.broadcast.events.classify_op`
-  so the broadcast collapses to aggregate-only and the secret never
-  appears in the SSE stream.
+  Writes the new secret to the Vault place in ``vault_target`` (required)
+  and answers with the place, a fingerprint and the length, never the
+  secret. Classified ``credential_mint`` by
+  :func:`~meho_backplane.broadcast.events.classify_op`, so the broadcast
+  collapses to aggregate-only.
 
 * ``harbor.robot.delete`` — delete a project-scoped robot account by
   numeric ID. Classified ``write`` (suffix-based) for broadcast; no secret
@@ -158,13 +159,12 @@ _HARBOR_ROBOT_CREATE_PARAMETER_SCHEMA: dict[str, Any] = {
             "minLength": 1,
             "pattern": "^vault:.+#.+$",
             "description": (
-                "Optional. Where MEHO stores the new robot secret, as "
+                "Required. Where MEHO stores the new robot secret, as "
                 "'vault:<path>#<field>' (a Vault KV path and the field that gets "
                 "the secret). An existing value in that field is replaced; the "
-                "other fields of that Vault item stay. When set, the "
-                "secret is never returned: the answer has only its fingerprint "
-                "and length. Agents must set it, because an agent cannot see the "
-                "secret."
+                "other fields of that Vault item stay. The secret is never "
+                "returned: the answer has the place, its fingerprint and length. "
+                "A call without it is refused before Harbor is asked."
             ),
         },
     },
@@ -186,34 +186,25 @@ _HARBOR_ROBOT_CREATE_RESPONSE_SCHEMA: dict[str, Any] = {
                 "Use this as the username when authenticating with Harbor."
             ),
         },
-        "secret": {
-            "type": "string",
-            "description": (
-                "Minted robot credential. Returned ONLY on creation — "
-                "Harbor does not expose it again after this call. "
-                "Store it immediately and treat it as a password. "
-                "Absent when vault_target is set."
-            ),
-        },
         "status": {
             "type": "string",
             "const": "stored",
-            "description": "Only with vault_target: the secret was written to Vault.",
+            "description": "The secret was written to Vault.",
         },
         "stored_to": {
             "type": "object",
-            "description": "Only with vault_target: the Vault item that holds the secret.",
+            "description": "The Vault item that holds the secret.",
         },
         "value_fingerprint": {
             "type": "string",
-            "description": "Only with vault_target: keyed fingerprint of the secret.",
+            "description": "Keyed fingerprint of the secret, never the secret.",
         },
         "length": {
             "type": "integer",
-            "description": "Only with vault_target: length of the secret in bytes.",
+            "description": "Length of the secret in bytes.",
         },
     },
-    "required": ["id", "name"],
+    "required": ["id", "name", "status", "stored_to", "value_fingerprint", "length"],
 }
 
 _HARBOR_ROBOT_CREATE_LLM_INSTRUCTIONS: dict[str, Any] = {
@@ -221,15 +212,10 @@ _HARBOR_ROBOT_CREATE_LLM_INSTRUCTIONS: dict[str, Any] = {
         "Create a project-scoped robot account in Harbor. Use when the operator "
         "needs a machine credential (CI/CD push/pull token, automated deployment "
         "credential) for a specific Harbor project. "
-        "IMPORTANT: The response payload contains a freshly-minted secret credential "
-        "that is returned ONLY once and cannot be retrieved later. The caller receives "
-        "the full response including the secret; the broadcast feed does NOT "
-        "(credential_mint classification keeps it aggregate-only). "
-        "Store the secret immediately after this call. "
-        "AN AGENT MUST SET vault_target ('vault:<path>#<field>'): MEHO then writes "
-        "the secret to Vault itself and returns only its fingerprint and length, "
-        "so nobody sees the secret. Without it an agent cannot read the secret and "
-        "the robot is useless. If the Vault write would be denied, the call is "
+        "vault_target ('vault:<path>#<field>') is required: MEHO writes the new "
+        "secret to Vault itself and returns only the place, its fingerprint and "
+        "length, so nobody sees the secret. A call without it is refused before "
+        "Harbor is asked. If the Vault write would be denied, the call is "
         "refused before it waits for approval. If the write fails, MEHO deletes "
         "the new robot again. A person approves each call."
     ),
@@ -252,17 +238,16 @@ _HARBOR_ROBOT_CREATE_LLM_INSTRUCTIONS: dict[str, Any] = {
             "shows this value."
         ),
         "vault_target": (
-            "Optional but required for an agent. 'vault:<path>#<field>', for example "
+            "Required. 'vault:<path>#<field>', for example "
             "'vault:tenants/<tenant_id>/ci/harbor#secret'. The path must be inside "
             "the tenant's Vault path. The field is written to that Vault item: an "
             "existing value in it is replaced, the other fields stay."
         ),
     },
     "output_shape": (
-        "On success: {id: <int>, name: 'robot$<project>+<name>', secret: '<minted-secret>'}. "
-        "The secret is a one-time value — save it immediately. "
-        "With vault_target: {id, name, status: 'stored', stored_to: {kind, mount, path, "
-        "field, version}, value_fingerprint, length} and no secret. "
+        "On success: {id, name: 'robot$<project>+<name>', status: 'stored', "
+        "stored_to: {kind, mount, path, field, version}, value_fingerprint, length}. "
+        "Never the secret. "
         "When the Vault write fails: error_code 'robot_secret_not_stored' with "
         "robot_id and robot_deleted (true when MEHO deleted the new robot). "
         "On another failure: a connector_error OperationResult with "
@@ -384,10 +369,10 @@ async def _register_harbor_robot_create(embedding_service: EmbeddingService | No
         description=(
             "Creates a project-scoped robot account via "
             "POST /api/v2.0/robots (Harbor v2 robot API, level=project). "
-            "The response payload contains a freshly-minted secret credential "
-            "returned ONLY on creation — Harbor does not expose it again. "
-            "Classified credential_mint: the broadcast collapses to aggregate-only "
-            "so the secret never appears in the SSE feed. "
+            "Harbor returns the new secret only on creation; MEHO writes it to "
+            "the Vault place in vault_target (required) and answers with the "
+            "place, a fingerprint and the length, never the secret. "
+            "Classified credential_mint: the broadcast collapses to aggregate-only. "
             "Non-idempotent — never auto-retried by the HttpConnector "
             "tenacity decorator. safety_level=caution. "
             "requires_approval=True: minting a robot credential is privilege "

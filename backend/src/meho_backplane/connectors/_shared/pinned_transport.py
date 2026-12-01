@@ -164,12 +164,20 @@ def _port_required(host: str) -> Sequence[str] | None:
 class _OtherHostTlsStream(httpcore.AsyncNetworkStream):
     """A stream to a host that is not the target's own host.
 
-    Its TLS handshake uses the context given here, not the context of the
-    pool, which holds the TLS setting of the target.
+    Its TLS handshake checks the certificate against the host it dials,
+    never against the target's ``tls_server_name``. With *ssl_context*, the
+    handshake uses that context, not the context of the pool, which holds
+    the TLS setting of the target.
     """
 
-    def __init__(self, inner: httpcore.AsyncNetworkStream, ssl_context: ssl.SSLContext) -> None:
+    def __init__(
+        self,
+        inner: httpcore.AsyncNetworkStream,
+        host: str,
+        ssl_context: ssl.SSLContext | None,
+    ) -> None:
         self._inner = inner
+        self._host = host
         self._ssl_context = ssl_context
 
     async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
@@ -187,9 +195,9 @@ class _OtherHostTlsStream(httpcore.AsyncNetworkStream):
         server_hostname: str | None = None,
         timeout: float | None = None,
     ) -> httpcore.AsyncNetworkStream:
-        del ssl_context
+        del server_hostname
         return await self._inner.start_tls(
-            self._ssl_context, server_hostname=server_hostname, timeout=timeout
+            self._ssl_context or ssl_context, server_hostname=self._host, timeout=timeout
         )
 
     def get_extra_info(self, info: str) -> object:
@@ -199,8 +207,9 @@ class _OtherHostTlsStream(httpcore.AsyncNetworkStream):
 class _PortPinnedAsyncBackend(_PinnedAsyncBackend):
     """:class:`_PinnedAsyncBackend` whose resolver also gets the dialed port.
 
-    With *own_origin* and *other_host_tls*, a connection to any other host
-    and port than *own_origin* does its TLS handshake with *other_host_tls*.
+    With *own_origin*, a connection to any other host and port than
+    *own_origin* checks the certificate against the host it dials, with
+    *other_host_tls* when it is set.
     """
 
     def __init__(
@@ -234,9 +243,9 @@ class _PortPinnedAsyncBackend(_PinnedAsyncBackend):
             local_address=local_address,
             socket_options=socket_options,
         )
-        if self._other_host_tls is None or (host.lower(), port) == self._own_origin:
+        if self._own_origin is None or (host.lower(), port) == self._own_origin:
             return stream
-        return _OtherHostTlsStream(stream, self._other_host_tls)
+        return _OtherHostTlsStream(stream, host, self._other_host_tls)
 
 
 class _PinnedSyncBackend(httpcore.NetworkBackend):
@@ -342,7 +351,8 @@ def build_port_pinned_async_transport(
     *own_origin* is the ``(host, port)`` that *verify* is for, with the host
     in lower case as httpx dials it. When it is set, a connection to any
     other host, or to the same host on another port, gets the normal
-    certificate check of the system trust store, whatever *verify* says.
+    certificate check of the system trust store, whatever *verify* says,
+    against the host it dials.
     """
     transport = httpx.AsyncHTTPTransport(verify=verify)
     pool = transport._pool

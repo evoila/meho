@@ -41,6 +41,7 @@ from meho_backplane.connectors.adapters.http import HttpConnector
 
 _TARGET_HOST = "target.example.test"
 _LOGIN_HOST = "login.example.test"
+_SERVER_NAME = "name.example.test"
 
 
 @dataclass
@@ -224,7 +225,13 @@ class _Connector(kit.HttpConnector):
         raise NotImplementedError
 
 
-def _target(port: int, *, verify_tls: bool = True, tls_ca_pin: str | None = None) -> Any:
+def _target(
+    port: int,
+    *,
+    verify_tls: bool = True,
+    tls_ca_pin: str | None = None,
+    tls_server_name: str | None = None,
+) -> Any:
     return types.SimpleNamespace(
         name="other-host-tls",
         host=_TARGET_HOST,
@@ -234,7 +241,7 @@ def _target(port: int, *, verify_tls: bool = True, tls_ca_pin: str | None = None
         auth_model="impersonation",
         verify_tls=verify_tls,
         tls_ca_pin=tls_ca_pin,
-        tls_server_name=None,
+        tls_server_name=tls_server_name,
         extras={},
         secret_ref=None,
     )
@@ -348,3 +355,26 @@ async def test_the_ca_pin_holds_for_the_target_host_only(
     assert len(own.bodies) == 1
     assert pinned_login.bodies == []
     assert len(trusted_login.bodies) == 1
+
+
+async def test_another_host_is_checked_against_its_own_name_not_the_tls_server_name(
+    trusted_ca: _Ca, servers: list[asyncio.Server], tmp_path: Path
+) -> None:
+    login = await _start_server(_server_context(trusted_ca, _LOGIN_HOST, tmp_path), servers)
+    target = _target(443, tls_server_name=_SERVER_NAME)
+
+    await _run(_get_json, target, f"https://{_LOGIN_HOST}:{login.port}/token")
+
+    assert len(login.bodies) == 1
+
+
+async def test_another_host_with_a_certificate_for_the_tls_server_name_gets_nothing(
+    trusted_ca: _Ca, servers: list[asyncio.Server], tmp_path: Path
+) -> None:
+    login = await _start_server(_server_context(trusted_ca, _SERVER_NAME, tmp_path), servers)
+    target = _target(443, tls_server_name=_SERVER_NAME)
+
+    with pytest.raises(httpx.ConnectError, match="CERTIFICATE_VERIFY_FAILED"):
+        await _run(_get_json, target, f"https://{_LOGIN_HOST}:{login.port}/token")
+
+    assert login.bodies == []

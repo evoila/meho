@@ -638,8 +638,9 @@ def test_detail_humanises_one_off_and_skip_timestamps() -> None:
     assert "2026-06-18 08:00 UTC</time>" in body  # last_skipped_at
     # The ISO instant stays machine-readable in the attribute.
     assert f'datetime="{fire_at.isoformat()}"' in body
-    # Microsecond precision never reaches the visible text.
-    assert "483920" not in body.replace(fire_at.isoformat(), "")
+    # Microsecond precision never reaches the visible text. The random trigger
+    # id comes out too: six digits can turn up in it by chance.
+    assert "483920" not in body.replace(fire_at.isoformat(), "").replace(str(tid), "")
     assert "+00:00</" not in body
 
 

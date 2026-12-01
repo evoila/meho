@@ -61,6 +61,7 @@ __all__ = [
     "clear_marks_of_changed_answers",
     "confirm_group",
     "facts_from_declared",
+    "lock_group",
     "pack_confirmer",
     "person_marks",
     "refresh_group_marks",
@@ -293,6 +294,19 @@ async def _imported_rows(
     return list((await session.execute(stmt)).scalars())
 
 
+async def lock_group(session: AsyncSession, group_id: UUID) -> None:
+    """Lock the row of the group *group_id* until the transaction ends.
+
+    Every step that writes a group's mark or the answers of its operations
+    takes this lock first, before it writes an operation row of the group.
+    One lock order means an import and a confirmation never wait for each
+    other in a circle. On SQLite the call does nothing.
+    """
+    await session.execute(
+        select(OperationGroup.id).where(OperationGroup.id == group_id).with_for_update()
+    )
+
+
 async def confirm_group(
     session: AsyncSession,
     group: OperationGroup,
@@ -312,9 +326,7 @@ async def confirm_group(
     first, and each row gets all of its attributes written, also the ones
     that did not change. So the group holds one person's answers.
     """
-    await session.execute(
-        select(OperationGroup.id).where(OperationGroup.id == group.id).with_for_update()
-    )
+    await lock_group(session, group.id)
     rows = await _imported_rows(session, group, fresh=True)
     if not rows:
         raise AttributesNotConfirmableError("the group has no imported operation to confirm.")
@@ -336,9 +348,12 @@ async def unconfirm_group(session: AsyncSession, group_id: UUID) -> str | None:
     """Clear the confirmation of the group *group_id*.
 
     Returns who held the mark it cleared, or ``None`` when the group had none.
+    The read and the clearing are one step: the read locks the group row.
     """
     held: str | None = await session.scalar(
-        select(OperationGroup.attributes_confirmed_by).where(OperationGroup.id == group_id)
+        select(OperationGroup.attributes_confirmed_by)
+        .where(OperationGroup.id == group_id)
+        .with_for_update()
     )
     await session.execute(
         update(OperationGroup)
@@ -435,11 +450,12 @@ async def clear_marks_of_changed_answers(
     *marks_cleared* holds who held the mark of each group that a changed
     operation cleared while the import wrote its rows (``{id: confirmed_by}``).
     This step reads the marks again, so a mark a person set while the import
-    ran counts too. A group with a person's mark loses it when the import
-    changed one of its stored answers, or when a changed operation already
-    cleared the mark. Each such group gets one audit row in the import's
-    transaction: it names each changed row and fact with the value before
-    and after, and that the mark was cleared. A group the pack confirmed
+    ran counts too. This read locks the groups, so a confirmation cannot
+    land between the read and the clearing. A group with a person's mark
+    loses it when the import changed one of its stored answers, or when a
+    changed operation already cleared the mark. Each such group gets one
+    audit row in the import's transaction: it names each changed row and
+    fact with the value before and after, and that the mark was cleared. A group the pack confirmed
     (*pack_confirmer_id*) keeps its mark.
 
     Raises :class:`ImportNeedsOperatorError` before the first write of this
@@ -457,9 +473,10 @@ async def clear_marks_of_changed_answers(
     if not marks_before and not by_group and not held:
         return
     found = await session.execute(
-        select(
-            OperationGroup.id, OperationGroup.group_key, OperationGroup.attributes_confirmed_by
-        ).where(OperationGroup.id.in_(set(marks_before) | set(by_group) | set(held)))
+        select(OperationGroup.id, OperationGroup.group_key, OperationGroup.attributes_confirmed_by)
+        .where(OperationGroup.id.in_(set(marks_before) | set(by_group) | set(held)))
+        .order_by(OperationGroup.id)
+        .with_for_update()
     )
     marks = dict(marks_before)
     marks_now: dict[UUID, str | None] = {}
@@ -551,22 +568,27 @@ async def refresh_group_marks(
     operator who runs the import. The row names the operations that
     joined the group in this import (*joined_op_ids*, the operations that
     had no group before the grouping step) with their stored answers. The
-    caller commits.
+    groups are locked before their mark is read, so a confirmation that
+    lands just before is seen and gets its audit row. The caller commits.
     """
     named = set(overlay_keys)
     confirmer = pack_confirmer(product, version)
-    groups_stmt = select(OperationGroup).where(
-        OperationGroup.product == product,
-        OperationGroup.version == version,
-        OperationGroup.impl_id == impl_id,
-    )
-    groups_stmt = groups_stmt.where(
-        OperationGroup.tenant_id.is_(None)
-        if tenant_id is None
-        else OperationGroup.tenant_id == tenant_id
+    groups_stmt = (
+        select(OperationGroup)
+        .where(
+            OperationGroup.product == product,
+            OperationGroup.version == version,
+            OperationGroup.impl_id == impl_id,
+            OperationGroup.tenant_id.is_(None)
+            if tenant_id is None
+            else OperationGroup.tenant_id == tenant_id,
+        )
+        .order_by(OperationGroup.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     for group in (await session.execute(groups_stmt)).scalars():
-        rows = await _imported_rows(session, group)
+        rows = await _imported_rows(session, group, fresh=True)
         if not rows:
             continue
         before = group.attributes_confirmed_by

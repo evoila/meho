@@ -46,6 +46,7 @@ from meho_backplane.operations.ingest.group_attributes import (
     answer_changes,
     apply_overlay,
     clear_attributes,
+    lock_group,
     stored_answers,
     unconfirm_group,
 )
@@ -226,12 +227,15 @@ def _check_cross_source_collision(existing: EndpointDescriptor, ctx: UpsertConte
 async def _lookup_existing_descriptor(
     session: AsyncSession,
     ctx: UpsertContext,
+    *,
+    fresh: bool = False,
 ) -> EndpointDescriptor | None:
     """Find an existing row matching the natural key + tenant partial index.
 
     The natural key is unique across every ``source_kind``, so this returns
     a typed or composite row too. :func:`upsert_one_operation` updates only
-    a row an import made and refuses the operation otherwise.
+    a row an import made and refuses the operation otherwise. *fresh* reads
+    the stored values again.
     """
     stmt = select(EndpointDescriptor).where(
         EndpointDescriptor.product == ctx.product,
@@ -243,7 +247,34 @@ async def _lookup_existing_descriptor(
         stmt = stmt.where(EndpointDescriptor.tenant_id.is_(None))
     else:
         stmt = stmt.where(EndpointDescriptor.tenant_id == ctx.tenant_id)
+    if fresh:
+        stmt = stmt.execution_options(populate_existing=True)
     return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def _lookup_under_group_lock(
+    session: AsyncSession,
+    ctx: UpsertContext,
+) -> EndpointDescriptor | None:
+    """Find the existing row, lock its group, then read the row again.
+
+    The group is locked before the import writes the row, the same order a
+    confirmation takes (:func:`~.group_attributes.confirm_group`), so the
+    two never wait for each other in a circle. The second read sees the
+    answers a confirmation stored while the import ran.
+    """
+    existing = await _lookup_existing_descriptor(session, ctx)
+    locked: set[UUID] = set()
+    while (
+        existing is not None
+        and existing.source_kind == "ingested"
+        and existing.group_id is not None
+        and existing.group_id not in locked
+    ):
+        await lock_group(session, existing.group_id)
+        locked.add(existing.group_id)
+        existing = await _lookup_existing_descriptor(session, ctx, fresh=True)
+    return existing
 
 
 def _apply_skip_reembed(existing: EndpointDescriptor, ctx: UpsertContext) -> None:
@@ -484,7 +515,7 @@ async def upsert_one_operation(
     operation) already has this natural key. Nothing is written for the
     operation: an import never changes the row of a hand-written operation.
     """
-    existing = await _lookup_existing_descriptor(session, ctx)
+    existing = await _lookup_under_group_lock(session, ctx)
 
     if existing is not None and existing.source_kind != "ingested":
         return "refused", None, [], None

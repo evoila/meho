@@ -1630,6 +1630,27 @@ the connector, the group, the person whose mark was cleared
   ones that had no group before the grouping; each is listed with its
   stored answers as `value_after` and `value_before: null`.
 
+**An import and a confirmation at the same moment.** Both finish, and
+neither ends with a database error. Every step that writes a group's mark
+or the answers of its operations locks the group row first
+(`lock_group` in `ingest/group_attributes.py`), and only then writes an
+operation row of the group. So the two requests wait for each other in
+one order, never in a circle. In detail:
+
+- A confirmation locks the group, then writes the answers of its rows.
+- The import locks the group of an existing row before it writes the row
+  (`upsert_one_operation` in `ingest/_upsert.py`), then reads the row
+  again. So it sees the answers a confirmation stored while the import
+  ran, and its audit row names the right value before.
+- `unconfirm_group` reads who held the mark under the lock, so the read
+  and the clearing are one step.
+- `clear_marks_of_changed_answers` and `refresh_group_marks` lock the
+  groups when they read the marks. A confirmation that lands just before
+  is seen, and gets its audit row when the import clears or replaces it.
+
+On SQLite the lock does nothing. The two-session tests run on PostgreSQL
+(`tests/integration/test_import_and_confirm_overlap_pg.py`).
+
 ### What survives a start for a typed operation (#5321)
 
 Typed and composite operations are registered from code at every start

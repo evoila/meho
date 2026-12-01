@@ -3,10 +3,10 @@
 
 """The ``agents`` part of a tenant's policy file: the pure functions.
 
-* The checks: the switch, the install's file, the shape of a rule, the
-  callers of later versions, ``rights_changes`` only with ``connectors``,
-  a repeated name, and a rule above the outer limit. Each mistake names its
-  place.
+* The checks: any state of the switch, the install's file, the shape of
+  a rule, the two kinds of agent, ``destructive`` refused,
+  ``rights_changes`` only with ``connectors``, a repeated name, and a
+  rule above the outer limit. Each mistake names its place.
 * The stored form, the diff, and a stored part MEHO cannot read.
 * How a rule is read: a rule that names the connector wins; between equal
   rules the stricter one wins; the lowest of rule, limit and role counts.
@@ -23,7 +23,6 @@ import structlog
 
 from meho_backplane.policy.agent_rules import (
     AGENTS_IN_INSTALL_FILE,
-    AGENTS_NEED_CUSTOM_POLICY,
     AgentRule,
     RuleOp,
     agent_rules_mistakes,
@@ -57,8 +56,12 @@ def _document(agents: str) -> dict[str, Any]:
     return document_of(parsed.model)
 
 
+def _limits(limit: str) -> dict[str, str]:
+    return {"personal_agent": limit, "service_agent": limit}
+
+
 def _mistakes(agents: str, *, limit: str = "dangerous", scope: Any = "tenant") -> list[str]:
-    return agent_rules_mistakes(_document(agents), scope=scope, custom_policy=True, limit=limit)
+    return agent_rules_mistakes(_document(agents), scope=scope, limits=_limits(limit))
 
 
 def _rule(name: str = "r", **kwargs: Any) -> AgentRule:
@@ -88,22 +91,15 @@ def _op(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "value", ["{example-name: example-value-7}", "[example-value-7]", "example-value-7", "null"]
-)
-def test_with_the_switch_off_agents_is_one_sentence_whatever_its_value(value: str) -> None:
-    content = f"policy: v1\nagents: {value}\n".encode()
-    assert parse_policy_file(content, custom_policy=False).mistakes == [AGENTS_NEED_CUSTOM_POLICY]
-
-
-@pytest.mark.parametrize("value", ["[example-value-7]", "null"])
-def test_the_rule_check_refuses_agents_with_the_switch_off(value: str) -> None:
-    parsed = parse_policy_file(f"policy: v1\nagents: {value}\n".encode())
+@pytest.mark.parametrize("part", ["agents: []", "agents: null", f"agents:\n{_RULE}"])
+def test_agents_is_accepted_with_any_state_of_the_switch(part: str) -> None:
+    parsed = parse_policy_file(f"policy: v1\n{part}\n".encode())
+    assert parsed.mistakes == []
     assert parsed.model is not None
-    document = document_of(parsed.model)
-    for scope in ("tenant", "install"):
-        mistakes = agent_rules_mistakes(document, scope=scope, custom_policy=False, limit="safe")
-        assert mistakes == [AGENTS_NEED_CUSTOM_POLICY]
+    assert (
+        agent_rules_mistakes(document_of(parsed.model), scope="tenant", limits=_limits("dangerous"))
+        == []
+    )
 
 
 def test_the_install_file_never_holds_agents() -> None:
@@ -129,10 +125,30 @@ def test_a_valid_rule_has_no_mistake_and_is_stored_with_only_the_keys_set() -> N
     assert _document(_RULE)["agents"][0].keys() == {"name", "caller", "roles", "up_to"}
 
 
-@pytest.mark.parametrize("caller", ["person", "service_agent"])
-def test_a_caller_of_a_later_version_is_not_in_this_version(caller: str) -> None:
-    (mistake,) = _mistakes(f"  - {{name: r, caller: {caller}, roles: [Admin], up_to: safe}}\n")
-    assert mistake.startswith(f"`agents[0].caller` is `{caller}`, which is not in this version")
+def test_a_person_has_no_rules() -> None:
+    (mistake,) = _mistakes("  - {name: r, caller: person, roles: [Admin], up_to: safe}\n")
+    assert mistake.startswith("`agents[0].caller` is `person`, which has no rules")
+
+
+def test_a_service_agent_rule_at_dangerous_is_accepted_and_exported() -> None:
+    agents = "  - {name: robots, caller: service_agent, roles: [Admin], up_to: dangerous}\n"
+    assert _mistakes(agents) == []
+    assert _document(agents)["agents"] == [
+        {"name": "robots", "caller": "service_agent", "roles": ["Admin"], "up_to": "dangerous"}
+    ]
+    (rule,) = rules_from_document(_document(agents))
+    assert rule.caller == "service_agent"
+
+
+def test_each_kind_of_agent_has_its_own_outer_limit() -> None:
+    agents = "  - {name: robots, caller: service_agent, roles: [Admin], up_to: caution}\n"
+    document = _document(agents)
+    limits = {"personal_agent": "dangerous", "service_agent": "safe"}
+    assert agent_rules_mistakes(document, scope="tenant", limits=limits) == [
+        "`agents[0].up_to` is above the outer limit for service agents: the rule `robots` "
+        "allows caution, the limit is safe. Only a platform admin raises the limit, in the "
+        "install's policy file."
+    ]
 
 
 @pytest.mark.parametrize(
@@ -140,7 +156,7 @@ def test_a_caller_of_a_later_version_is_not_in_this_version(caller: str) -> None
     [
         (
             "{name: r, caller: robot, roles: [Admin], up_to: safe}",
-            "`agents[0].caller` is not a kind of caller; use personal_agent.",
+            "`agents[0].caller` is not a kind of caller; use personal_agent or service_agent.",
         ),
         (
             "{name: r, caller: personal_agent, roles: [Owner], up_to: safe}",
@@ -153,8 +169,8 @@ def test_a_caller_of_a_later_version_is_not_in_this_version(caller: str) -> None
         ),
         (
             "{name: r, caller: personal_agent, roles: [Admin], up_to: destructive}",
-            "`agents[0].up_to` is not a level a rule can allow; use safe, caution or "
-            "dangerous. A destructive operation always waits.",
+            "`agents[0].up_to` is destructive. A destructive operation always waits for a "
+            "person, and no rule lets it run; use caution or dangerous.",
         ),
         (
             "{name: r, caller: personal_agent, roles: [Admin], up_to: safe, rights_changes: allow}",
@@ -186,7 +202,7 @@ def test_a_part_that_is_not_a_list_and_a_repeated_name_are_mistakes() -> None:
     parsed = parse_policy_file(b"policy: v1\nagents: {name: r}\n")
     assert parsed.mistakes == ["`agents` must be a list."]
     stored = {"agents": {"name": "r"}}
-    assert agent_rules_mistakes(stored, scope="tenant", custom_policy=True, limit="safe") == [
+    assert agent_rules_mistakes(stored, scope="tenant", limits=_limits("safe")) == [
         "`agents` must be a list of rules."
     ]
     assert _mistakes(_RULE + _RULE) == [
@@ -200,7 +216,7 @@ def test_an_empty_part_keeps_the_key_and_means_no_rule(form: str) -> None:
     assert parsed.model is not None
     document = document_of(parsed.model)
     assert document["agents"] == []
-    assert agent_rules_mistakes(document, scope="tenant", custom_policy=True, limit="safe") == []
+    assert agent_rules_mistakes(document, scope="tenant", limits=_limits("safe")) == []
     assert canonical_sha256(document) == canonical_sha256({"classifications": []})
 
 

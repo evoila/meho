@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import is_human_principal
+from meho_backplane.operations._preview import card_with_params_echo_hidden
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -91,10 +92,14 @@ def card_for_reader(op_id: str, effect: Any, *, reader: Operator | None, whole: 
     """The stored ``proposed_effect`` *effect* of *op_id*, as *reader* may read it.
 
     *whole* is passed to the op's view (:func:`register_card_view`). A
-    *effect* that is not a dict comes back as it is.
+    *effect* that is not a dict comes back as it is. The ``params_echo``
+    of the card hides each secret value by the rule of today, also on a
+    card stored earlier
+    (:func:`~meho_backplane.operations._preview.card_with_params_echo_hidden`).
     """
     if not isinstance(effect, dict):
         return effect
+    effect = card_with_params_echo_hidden(effect)
     view = _VIEWS.get(op_id)
     if view is not None:
         effect = view(effect, whole)

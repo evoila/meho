@@ -1,12 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The admin block list: people MEHO refuses on every request.
+"""The admin block list: logins MEHO refuses on every request.
 
 MEHO checks sign-in tokens itself, so a person disabled in the login
 server keeps working until the token ends. An admin can also block a
-person in MEHO. A blocked login is refused within
+login in MEHO. A blocked login is refused within
 :data:`BLOCK_CACHE_SECONDS` on every MEHO process.
+
+What a block names (:mod:`meho_backplane.auth.principal_block_agents`):
+
+* A text that starts with ``agent:`` names an agent: the
+  ``keycloak_client_id`` of the agent list. It must name an agent
+  registered in the admin's reach, else MEHO refuses it
+  (:class:`UnknownLoginError`). The token check and the hosted agent run
+  refuse every token of that agent: they compare the token's client id
+  when the login is not a person and the client id starts with ``agent:``.
+* Every other text is a login id (the token's ``sub``). It stops only
+  the login with that id.
 
 Scope of a block:
 
@@ -66,7 +77,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.principal_block_agents import (
+    UnknownLoginError,
+    agent_name_of_token,
+    is_agent_name,
+    raise_if_unknown_agent,
+)
 from meho_backplane.auth.principal_block_run import (
+    in_cleanup,
     mark_request_sent,
     mark_step_refused,
     run_login,
@@ -90,10 +108,12 @@ __all__ = [
     "PrincipalBlockedStepError",
     "PrincipalNotBlockedError",
     "SignInAlreadyUsedError",
+    "UnknownLoginError",
     "block_principal",
     "check_before_send",
     "checking_logins_for_steps",
     "first_blocked_step_login",
+    "is_operator_blocked",
     "is_principal_blocked",
     "list_blocked",
     "raise_if_send_refused",
@@ -110,8 +130,8 @@ BLOCK_CACHE_SECONDS: Final[float] = 5.0
 #: ``scope`` of a block that holds in every tenant.
 BLOCK_SCOPE_ALL: Final[str] = "*"
 
-#: What a blocked person reads. It names no admin and no reason.
-PRINCIPAL_BLOCKED_MESSAGE: Final[str] = "This person is blocked in MEHO. Ask an admin."
+#: What a blocked login reads. It names no admin and no reason.
+PRINCIPAL_BLOCKED_MESSAGE: Final[str] = "This login is blocked in MEHO. Ask an admin."
 
 #: The path of the REST routes of the block list.
 _REST_ROUTE: Final[str] = "/api/v1/principals/blocked"
@@ -178,6 +198,11 @@ class BlockedPerson:
     reason: str
     blocked_by_sub: str
     blocked_at: datetime
+
+    @property
+    def agent(self) -> str | None:
+        """The agent name (``agent:<name>``) the block names, or ``None`` for a login id."""
+        return self.sub if is_agent_name(self.sub) else None
 
 
 @dataclass
@@ -278,19 +303,42 @@ async def _entries(max_age: float = BLOCK_CACHE_SECONDS) -> frozenset[tuple[str,
 
 
 async def is_principal_blocked(
-    sub: str, tenant_id: uuid.UUID | None, *, max_age: float = BLOCK_CACHE_SECONDS
+    sub: str,
+    tenant_id: uuid.UUID | None,
+    *,
+    agent_name: str | None = None,
+    max_age: float = BLOCK_CACHE_SECONDS,
 ) -> bool:
-    """True when *sub* is blocked everywhere or in *tenant_id*.
+    """True when *sub*, or the agent name *agent_name*, is blocked everywhere or in *tenant_id*.
 
-    The list copy may be *max_age* seconds old at most (default
-    :data:`BLOCK_CACHE_SECONDS`).
+    Pass :func:`~meho_backplane.auth.principal_block_agents.agent_name_of_token`
+    as *agent_name*, or use :func:`is_operator_blocked`. An *agent_name*
+    that does not start with ``agent:`` is not compared. The list copy may
+    be *max_age* seconds old at most (default :data:`BLOCK_CACHE_SECONDS`).
 
     Raises :class:`PrincipalBlockUnavailableError` when the list cannot be read.
     """
     entries = await _entries(max_age)
-    if (sub, BLOCK_SCOPE_ALL) in entries:
-        return True
-    return tenant_id is not None and (sub, str(tenant_id)) in entries
+    scopes = [BLOCK_SCOPE_ALL] if tenant_id is None else [BLOCK_SCOPE_ALL, str(tenant_id)]
+    logins = [sub, agent_name] if is_agent_name(agent_name) else [sub]
+    return any((login, scope) in entries for login in logins for scope in scopes)
+
+
+async def is_operator_blocked(
+    operator: Operator, tenant_id: uuid.UUID | None, *, max_age: float = BLOCK_CACHE_SECONDS
+) -> bool:
+    """True when the login of *operator* is blocked everywhere or in *tenant_id*.
+
+    The login is blocked when its ``sub`` is on the list, or when it is
+    not a person, its token's client id starts with ``agent:``, and that
+    exact text is on the list. The token check and the hosted agent run use
+    this one rule.
+
+    Raises :class:`PrincipalBlockUnavailableError` when the list cannot be read.
+    """
+    return await is_principal_blocked(
+        operator.sub, tenant_id, agent_name=agent_name_of_token(operator), max_age=max_age
+    )
 
 
 #: The logins each step of the running multi-step operation checks, besides
@@ -382,7 +430,9 @@ async def raise_if_send_refused() -> None:
     refusal. A request that is already on its way to a system runs to its
     end. The login is the one the dispatcher noted for the running call
     (:func:`~meho_backplane.auth.principal_block_run.tracking_run`), plus
-    every login bound with :func:`checking_logins_for_steps`.
+    every login bound with :func:`checking_logins_for_steps`. A clean-up
+    (:func:`~meho_backplane.auth.principal_block_run.cleanup_without_block_check`)
+    is not checked.
 
     Raises :class:`PrincipalBlockedStepError` when an earlier step of the
     run was refused, when a login is blocked, or when the list cannot be
@@ -391,7 +441,7 @@ async def raise_if_send_refused() -> None:
     in that time.
     """
     login = run_login()
-    if login is None:
+    if login is None or in_cleanup():
         return
     refusal = await _refusal_for_login(login[0], login[1], only_in_steps=False)
     if refusal is not None:
@@ -430,7 +480,11 @@ async def block_principal(
     *,
     route: tuple[str, str] = ("POST", _REST_ROUTE),
 ) -> BlockedPerson:
-    """Block *sub*. The block row and its audit row commit together.
+    """Block *sub*: a login id or an agent name. The block row and its audit row commit together.
+
+    A text that starts with ``agent:`` must name an agent in the admin's
+    reach, else :class:`UnknownLoginError` and nothing is written. Every
+    other text is a login id and is stored with no check.
 
     *route* is the method and path the audit row names. The default is the
     REST route; the console page passes its own route.
@@ -464,6 +518,7 @@ async def block_principal(
         operation="block",
         error=PrincipalBlockUnavailableError,
         other_error=PrincipalBlockWriteError,
+        keep=(UnknownLoginError,),
     )
     reset_block_cache()
     return BlockedPerson(sub, scope, reason, operator.sub, now)
@@ -473,6 +528,7 @@ async def _write_block(operator: Operator, values: dict[str, Any], route: tuple[
     """Write the block row (insert, or update the row that is there) and its audit row."""
     changed = {k: v for k, v in values.items() if k not in ("sub", "scope")}
     async with get_sessionmaker()() as session:
+        await raise_if_unknown_agent(session, operator, values["sub"])
         conn = await session.connection()
         stmt: Insert
         if conn.dialect.name == "postgresql":

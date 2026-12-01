@@ -190,8 +190,7 @@ This login follows RFC 7523, a signed JWT as the proof of a client's login
 Keycloak's "Signed JWT" client authenticator
 ([Keycloak: Confidential client credentials](https://www.keycloak.org/docs/latest/server_admin/index.html#_client-credentials)).
 MEHO's live test of this login runs in CI against the Keycloak image
-`keycloak/keycloak:26.0`. It was proven on the Keycloak image
-`keycloak/keycloak:26.0` of the CI live test.
+`keycloak/keycloak:26.0`.
 
 ```bash
 MEHO_RUNNER_CENTRAL_URL=https://meho.example.com \
@@ -227,7 +226,11 @@ central refuses it under the new name.
 
 *A fixed token.* Set `MEHO_RUNNER_TOKEN` to a bearer token of the runner's
 Keycloak client instead. The runner sends it as it is and does not renew
-it; give it a new one by hand when it ends.
+it; give it a new one by hand when it ends. The runner uses the fixed token
+only when its `MEHO_RUNNER_KEY_DIR` holds no login record and no
+`MEHO_RUNNER_ENROLLMENT_CODE` is set. A saved login record wins over
+`MEHO_RUNNER_TOKEN`. To use a fixed token for a runner that used the key
+login, give it an empty key folder.
 
 ```bash
 MEHO_RUNNER_CENTRAL_URL=https://meho.example.com \
@@ -289,8 +292,17 @@ and is marked revoked, and its enrollment code is cleared:
 `meho runner-principal list --include-revoked` shows it, and `show` shows it
 as revoked. The name stays taken: a new register of the same name gets `409`.
 A revoked runner cannot be brought back, because the deleted client cannot be
-turned on again. A new runner needs a new name and a new enrollment code. A
-token the runner already has works until it ends.
+turned on again. A new runner needs a new name and a new enrollment code.
+A token the runner already has works until it ends, plus a short grace time.
+Two settings decide how long:
+
+- The access token life of the realm: 300 seconds in the realm MEHO ships.
+- `KEYCLOAK_JWT_LEEWAY_SECONDS` on central: MEHO still accepts a token this
+  many seconds after it ends, so small clock differences do no harm. The
+  default is 30 seconds.
+
+With both defaults, a token issued just before the revoke works for about
+330 seconds.
 
 ## Satellite vs. the in-process check runner
 

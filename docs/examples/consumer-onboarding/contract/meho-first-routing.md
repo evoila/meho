@@ -23,7 +23,7 @@ to re-render every vehicle. A pinned drift test
 (backend/tests/test_consumer_routing_render.py) byte-compares the rendered
 files against this source and fails CI if a rendering was hand-edited —
 the same "single authoritative snapshot, pinned so it cannot silently
-drift" shape as backend/tests/test_mcp_surface_conformance.py, applied to
+drift" shape as backend/tests/cross/test_mcp_surface_conformance.py, applied to
 generated files instead of the MCP wire listing.
 
 Authoring rules:

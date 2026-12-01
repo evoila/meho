@@ -1190,6 +1190,12 @@ READ_OPS: tuple[PfSenseOp, ...] = (
                 "``error`` is set when the command failed."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id="pfsense.firewall.rules",
@@ -1237,6 +1243,12 @@ READ_OPS: tuple[PfSenseOp, ...] = (
                 "directive is absent. ``rule`` is the full unparsed line."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id="pfsense.firewall.state",
@@ -1289,6 +1301,12 @@ READ_OPS: tuple[PfSenseOp, ...] = (
                 "filter to act on more than the sample."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id="pfsense.nat.rules",
@@ -1335,6 +1353,12 @@ READ_OPS: tuple[PfSenseOp, ...] = (
                 "``rule`` is the full unparsed pfctl NAT rule line."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id="pfsense.interface.list",
@@ -1388,6 +1412,12 @@ READ_OPS: tuple[PfSenseOp, ...] = (
                 "``no carrier`` / ``null``."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id="pfsense.gateway.list",
@@ -1462,6 +1492,12 @@ READ_OPS: tuple[PfSenseOp, ...] = (
                 "interface name (e.g. ``wan``, ``lan``)."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id="pfsense.config.show",
@@ -1521,6 +1557,12 @@ READ_OPS: tuple[PfSenseOp, ...] = (
                 "never returned."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id="pfsense.dhcp.leases",
@@ -1580,5 +1622,11 @@ READ_OPS: tuple[PfSenseOp, ...] = (
                 "bounded inline sample plus a ``fetch_more`` envelope."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

@@ -48,6 +48,7 @@ from tests.test_ci_second_runner_site import (
 _JOB = "python-unit-shard-hosted"
 _SHARD_JOB = "python-unit-shard"
 _SECOND_SITE = "python-unit-shard-second-site"
+_THIRD_SITE = "python-unit-shard-third-site"
 # backend/tests/<this> -> parents[2] == repo root
 _PICK = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "pick_pr_hosted.sh"
 _REPO = "example-org/example-repo"
@@ -71,6 +72,9 @@ def _context(
         "single_connector": "",
         "test_map": "false",
         "second_site": "",
+        "third_site": "",
+        "second_site_more": "",
+        "third_site_more": "",
         "pr_hosted": "",
         **outputs,
     }
@@ -104,7 +108,7 @@ def _shard_matrix(job: str, context: dict[str, Any]) -> list[int]:
 def _placement(context: dict[str, Any]) -> dict[int, str]:
     """Which runner each of the six shards gets in this case."""
     placed: dict[int, str] = {}
-    for job in (_SHARD_JOB, _JOB, _SECOND_SITE):
+    for job in (_SHARD_JOB, _JOB, _SECOND_SITE, _THIRD_SITE):
         if _runs(job, context):
             for shard in _shard_matrix(job, context):
                 assert shard not in placed, f"shard {shard} runs twice"
@@ -122,10 +126,10 @@ _SITE2 = "meho-runners-ci-heavy-site2"
     [
         (_context(), _POOL),
         (_context(pr_hosted="on"), _HOSTED_1_3),
-        (_context(second_site="on"), {**_POOL, 4: _SITE2, 5: _SITE2, 6: _SITE2}),
+        (_context(second_site="on"), {**_POOL, 5: _SITE2, 6: _SITE2}),
         (
             _context(pr_hosted="on", second_site="on"),
-            {**_HOSTED_1_3, 1: _HEAVY, 4: _SITE2, 5: _SITE2, 6: _SITE2},
+            {**_HOSTED_1_3, 1: _HEAVY, 5: _SITE2, 6: _SITE2},
         ),
         (_context(event="merge_group"), dict.fromkeys(range(1, 7), "meho-runners-ci-heavy-queue")),
         (_context(event="schedule"), _POOL),
@@ -178,7 +182,7 @@ def test_the_pool_job_runs_the_spec_shelf_check_in_every_switch_state(
         if any(s.get("name") == _VERIFY for s in job.get("steps", []))
     ]
     assert _SHARD_JOB in holders
-    assert not {_JOB, _SECOND_SITE} & set(holders)
+    assert not {_JOB, _SECOND_SITE, _THIRD_SITE} & set(holders)
 
 
 @pytest.mark.parametrize("event", ["merge_group", "schedule", "push", "workflow_dispatch"])
@@ -212,11 +216,20 @@ def test_job_shape() -> None:
     assert set(job["strategy"]["matrix"]) == {"shard"}
     assert _shard_matrix(_JOB, _context(pr_hosted="on")) == [1, 2, 3]
     assert _shard_matrix(_JOB, _context(pr_hosted="on", second_site="on")) == [2, 3]
+
     assert job["needs"] == "changes"
     assert job["permissions"] == {"contents": "read"}
     assert job["cache-mode"] == "read"
     assert "continue-on-error" not in job
     assert job["timeout-minutes"] == jobs[_SHARD_JOB]["timeout-minutes"]
+
+
+def test_split_when_both_switches_are_on() -> None:
+    context = _context(pr_hosted="on", second_site="on")
+    assert _shard_matrix(_SHARD_JOB, context) == [1, 4]
+    assert _shard_matrix(_JOB, context) == [2, 3]
+    assert _shard_matrix(_SECOND_SITE, context) == [5, 6]
+    assert sorted(_placement(context)) == [1, 2, 3, 4, 5, 6]
 
 
 def test_job_names_no_secret_environment_or_id_token() -> None:
@@ -272,9 +285,13 @@ def _fan_in(
         "SHARDS_RESULT": shards,
         "CHANGES_SECOND_SITE": second_site,
         "SECOND_SITE_RESULT": site2,
+        "CHANGES_THIRD_SITE": "",
+        "THIRD_SITE_RESULT": "skipped",
         "CHANGES_PR_HOSTED": pr_hosted,
         "HOSTED_RESULT": hosted,
         "OUTSIDE_RESULT": "skipped",
+        "LIGHT_RESULT": "success",
+        "INTEGRATION_PR_RESULT": "skipped",
     }
     return _bash_step(script, tmp_path, values)
 
@@ -290,7 +307,7 @@ def _fan_in(
         ("on", "", "failure", "skipped", "success", False),
         ("on", "", "skipped", "skipped", "success", False),
         ("on", "", "success", "success", "success", False),
-        # Switch on, site on: python-unit-shard runs shard 1 and must pass.
+        # Switch on, site on: python-unit-shard runs shards 1 and 4 and must pass.
         ("on", "on", "success", "success", "success", True),
         ("on", "on", "success", "failure", "success", False),
         ("on", "on", "success", "success", "failure", False),
@@ -433,5 +450,4 @@ def test_a_change_of_only_the_pick_script_runs_these_tests(tmp_path: Path) -> No
     # No backend change: only python-outside-backend runs, with this list.
     assert outputs["backend_python"] == "false"
     this_file = "tests/test_ci_pr_hosted_unit_shards.py"
-    assert this_file in outside.OUTSIDE_BACKEND_TESTS
     assert this_file in outside.scan()

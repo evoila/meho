@@ -847,6 +847,26 @@
                   },
                   "type": "array"
                 },
+                "high_risk": {
+                  "type": "boolean"
+                },
+                "high_risk_source": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "meho",
+                        "admin"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "host": {
                   "type": "string"
                 },

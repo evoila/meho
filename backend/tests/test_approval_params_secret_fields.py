@@ -174,7 +174,15 @@ async def _park(
     target_id: uuid.UUID | None = None,
     connector_id: str = _CONNECTOR_ID,
     op_id: str = _OP_ID,
+    old_row: bool = True,
 ) -> uuid.UUID:
+    """Store a request for *params*.
+
+    With *old_row* the row holds *params* in plain form, as an older
+    release stored them; such a row still runs and is cleaned at its end.
+    A request stored now keeps params with a secret-named value only in the
+    one-time store (``test_approval_secret_values_one_time_store.py``).
+    """
     target = SimpleNamespace(id=target_id, fqdn=None) if target_id is not None else None
     async with get_sessionmaker()() as s:
         request = await create_pending_request(
@@ -183,9 +191,11 @@ async def _park(
             connector_id=connector_id,
             op_id=op_id,
             target=target,
-            params=params,
+            params={} if old_row else params,
             params_hash=compute_params_hash(params),
         )
+        if old_row:
+            request.params = params
         if approved:
             request.status = ApprovalRequestStatus.APPROVED.value
             request.reviewed_by = _REVIEWER_SUB
@@ -596,7 +606,9 @@ def k8s_rules() -> None:
 
 
 async def _park_apply(params: dict[str, Any], **kwargs: Any) -> uuid.UUID:
-    return await _park(params, connector_id=_K8S_CONNECTOR_ID, op_id=_K8S_OP_ID, **kwargs)
+    return await _park(
+        params, connector_id=_K8S_CONNECTOR_ID, op_id=_K8S_OP_ID, old_row=False, **kwargs
+    )
 
 
 async def _row_text(request_id: uuid.UUID) -> str:

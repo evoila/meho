@@ -83,6 +83,7 @@ from __future__ import annotations
 
 import shlex
 import uuid
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
@@ -102,12 +103,13 @@ from meho_backplane.connectors.targets.schemas import (
     TARGETS_REMOVE_PARAMETER_SCHEMA,
     TARGETS_REMOVE_RESPONSE_SCHEMA,
 )
+from meho_backplane.connectors.targets.service_refusal import service_refusal_text
 from meho_backplane.connectors.vault.tenant_paths import tenant_secret_ref
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import PermissionVerdict
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.input_refusal import placed_path, refusal_entries, refusal_text
 from meho_backplane.operations._audit import policy_decision_var
-from meho_backplane.operations._errors import validation_error_text
 from meho_backplane.operations._preview import _redact_echoed_params
 from meho_backplane.operations._validate import params_problem, register_params_check
 from meho_backplane.operations.role_floors import register_role_floor
@@ -202,29 +204,34 @@ _LLM_INSTRUCTIONS: dict[str, Any] = {
 }
 
 
-def model_refusal(exc: ValidationError) -> str:
+def model_refusal(exc: ValidationError, sent: Mapping[str, Any]) -> str:
     """The text of a refused model check: each field, message and kind, never the input.
 
     The text reaches the answer, the stored result and the audit row, and
-    the input can hold a value of ``extras``.
+    the input can hold a value of ``extras``. A map key in *sent* (the
+    checked fields) is named by its place, not by its text.
     """
-    return f"invalid target parameters: {validation_error_text(exc)}"
+    return f"invalid target parameters: {refusal_text(exc, sent=sent)}"
 
 
 def model_params_problem(model: type[BaseModel], fields: dict[str, Any]) -> dict[str, Any] | None:
     """Check *fields* with *model* before a call can wait for approval.
 
     Returns the :func:`params_problem` entry of the first error, without
-    the input, or ``None``. The destination screen with the port is skipped
+    the input, or ``None``. The check runs again when an approved call
+    starts, and its answer is then stored, so the path names a sent map
+    key by its place (:func:`~meho_backplane.input_refusal.placed_path`).
+    The destination screen with the port is skipped
     (:data:`~meho_backplane.targets.schemas.NO_DESTINATION_SCREEN`), because
     it can do a DNS lookup; the handler runs it.
     """
     try:
         model.model_validate(fields, context={NO_DESTINATION_SCREEN: True})
     except ValidationError as exc:
-        first = exc.errors(include_input=False, include_url=False)[0]
+        error = exc.errors(include_input=False, include_url=False)[0]
+        first = refusal_entries([error])[0]
         return params_problem(
-            ".".join(map(str, first["loc"])) or "params",
+            placed_path(error["loc"], fields, kind=str(first["type"])),
             f"{first['msg']} ({first['type']})",
             "Fix this field and send the call again. Nothing was stored.",
         )
@@ -265,7 +272,7 @@ async def targets_register(
     try:
         body = TargetCreate(**params)
     except ValidationError as exc:
-        raise ValueError(model_refusal(exc)) from None
+        raise ValueError(model_refusal(exc, params)) from None
 
     sessionmaker = get_sessionmaker()
     try:
@@ -275,7 +282,7 @@ async def targets_register(
                 raise ValueError(refusal)
             created = await create_target(body=body, operator=operator, session=session)
     except HTTPException as exc:
-        raise ValueError(_http_exception_message(exc)) from exc
+        raise ValueError(service_refusal_text(exc)) from exc
 
     return {
         "target_id": str(created.id),
@@ -355,21 +362,6 @@ def _probe_next_step(name: str) -> str:
     )
 
 
-def _http_exception_message(exc: HTTPException) -> str:
-    """Flatten a service ``HTTPException`` to a single operator-facing line.
-
-    ``create_target`` raises structured 422s (``detail`` is a dict for the
-    unknown-product and out-of-scope-``secret_ref`` cases) and plain-string
-    409/422s. Return the string detail verbatim; render a structured detail
-    prefixed with its status so the cause is still legible in the ``-32602``
-    message.
-    """
-    detail = exc.detail
-    if isinstance(detail, str):
-        return detail
-    return f"{exc.status_code}: {detail}"
-
-
 async def register_targets_registry_operations(
     *,
     embedding_service: EmbeddingService | None = None,
@@ -393,6 +385,12 @@ async def register_targets_registry_operations(
         version="1.x",
         impl_id="targets-registry",
         op_id=TARGETS_REGISTER_OP_ID,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=targets_register,
         group_key=_GROUP_KEY,
         when_to_use=_GROUP_WHEN_TO_USE,
@@ -411,6 +409,12 @@ async def register_targets_registry_operations(
         version="1.x",
         impl_id="targets-registry",
         op_id=TARGETS_REMOVE_OP_ID,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=targets_remove,
         group_key=_GROUP_KEY,
         when_to_use=_GROUP_WHEN_TO_USE,
@@ -422,6 +426,7 @@ async def register_targets_registry_operations(
         safety_level="dangerous",
         requires_approval=True,
         hard_to_undo="deletes",
+        changes_rights=True,
         llm_instructions=_REMOVE_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )
@@ -454,6 +459,10 @@ async def register_targets_registry_operations(
 # delete grant made in the web console lets a service principal run it at
 # once. This is stricter than targets.register on purpose: a removal makes
 # every later call against the target fail.
+#
+# ``changes_rights=True``: like ``targets.update``, a removal changes what
+# MEHO may reach and with which login, so it is a change of rights inside
+# MEHO.
 #
 # The handler looks the row up by id in the caller's tenant and then calls
 # :func:`~meho_backplane.api.v1.targets.soft_delete_target`, the service
@@ -560,7 +569,7 @@ async def targets_remove(operator: Operator, target: Any, params: dict[str, Any]
             name = row.name
             await soft_delete_target(session, row, operator=operator, force=force)
     except HTTPException as exc:
-        raise ValueError(_http_exception_message(exc)) from exc
+        raise ValueError(service_refusal_text(exc)) from exc
     return {"status": "removed", "target_id": str(target_id), "name": name}
 
 

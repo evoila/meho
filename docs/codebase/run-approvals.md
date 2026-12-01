@@ -29,6 +29,12 @@ approval and waits; a person decides in MEHO (CLI or REST today; a page in
 the web console can link to the same request later); the add-on reads the
 status. MEHO records the decision; there is no second-person step.
 
+**Planned: a plan with exact values.** A second kind of run approval, where
+the person approves every step with its exact values once in the web
+console and there is no end time, is designed in
+[One approval for a whole automation run](../decisions/2026-11-30-one-approval-for-a-whole-run.md).
+It is not built yet.
+
 ## Key types
 
 - `RunApproval` (`db/models.py`, table `run_approval`, migration `0143`):
@@ -143,9 +149,8 @@ separate from the op class, because an op id has only one class.
 - At call time the gate never lets a run approval clear a marked
   operation. The call waits for its own approval.
 - For a service principal a marked operation waits at every risk level,
-  also `safe` (`_service_safety_gate_reason` in `_validate.py`). Without
-  this, a `safe` one such as `rke2.etcd-snapshot.save` would run at once
-  and never reach the run approval check.
+  also `safe` (`_service_safety_gate_reason` in `_validate.py`). So a
+  marked `safe` operation reaches the run approval check too.
 - Standing grants and single approvals keep their rules: a standing grant
   can still cover a marked operation.
 
@@ -176,6 +181,9 @@ these holds (`operations/run_step_rules.py`):
   its own approval whoever approved the run;
 - a rule that no run approval covers (`never_covered_reason`, plus the
   root shell mark above, the same check as `_never_covered` here).
+- the call changes MEHO's own login realm (`grant_cover_refusal`, the
+  same check a direct call gets), and the person who approved the run is
+  not a platform admin.
 
 `fixed_rule_for` alone is not enough: it has no root-shell rule. A step
 with only the plain "always ask" mark goes ahead under the run's approval.

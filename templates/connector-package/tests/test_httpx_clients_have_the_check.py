@@ -1,19 +1,43 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Every ``httpx`` client the package builds itself carries the kit's check.
+"""The package builds every ``httpx`` client with ``kit.build_http_client``.
 
-The check of the caller's block runs right before each request. An
-``httpx.AsyncClient`` gets it as a request hook:
-``httpx.AsyncClient(..., event_hooks={"request": [kit.check_before_send]})``.
+``kit.build_http_client(...)`` returns an ``httpx.AsyncClient`` with the check
+of the caller's block as its request hook, so the check runs right before each
+request. It is the one supported way.
 
 The test reads every file of the package with :mod:`ast`. It does not run
-them. It finds a call of ``AsyncClient`` that does not name
-``check_before_send`` under the ``"request"`` key of its ``event_hooks``,
-and every call of the synchronous ``Client``. It cannot see the sends of a
-client that is not ``httpx`` (a vendor library, a database driver, an SSH
-connection): those call ``await kit.check_before_send()`` right before each
-call that sends, and each needs a test that runs it.
+them. It looks up what each name means, so another name does not hide a
+client:
+
+- the file's imports: ``import httpx as hx``, ``from httpx import AsyncClient
+  as C``, an import from a module under ``httpx`` (``from httpx._api import
+  get``);
+- the other files of the package: a name that a file brings in from another
+  file of the package (``from .client import AsyncClient``, or the package's
+  full path) means what it means in that file;
+- a plain name set from a name with a meaning (``h = httpx``);
+- ``getattr(httpx, "AsyncClient")``, ``importlib.import_module("httpx")`` and
+  ``__import__("httpx")``. When the name in such a call is not a fixed text,
+  the call is reported.
+
+It reports each use of a name that builds an ``httpx`` client:
+
+- ``httpx.AsyncClient`` and ``httpx.Client``: a call, a class that inherits
+  from it, or any other use such as ``factory = httpx.AsyncClient``. A type
+  annotation is fine.
+- the request functions of ``httpx`` (``httpx.get``, ``httpx.post``,
+  ``httpx.request``, ``httpx.stream``, ...), also under a module of ``httpx``
+  (``httpx._api.get``): each builds a client for one request;
+- ``from httpx import *``, also from a module of ``httpx``;
+- a transport that retries by itself (``httpx.AsyncHTTPTransport(retries=3)``):
+  its retries go out without the check.
+
+A file that must use a blocking client goes into ``EXCEPTIONS``. The test
+cannot see clients that are not ``httpx`` (a vendor library, a database
+driver, an SSH connection): those call ``await kit.check_before_send()``
+right before each call that sends, and each needs a test that runs it.
 """
 
 from __future__ import annotations
@@ -25,14 +49,26 @@ from pathlib import Path
 #: The package's own folder, as a module name. Rename it with the folder.
 PACKAGE = "meho_backplane.connectors.example_widget"
 
-#: Files that build another client than an ``httpx.AsyncClient`` with the request
-#: hook. The key is the file's path inside the package folder. The value is one
-#: line that says where the file calls ``await kit.check_before_send()``.
+#: Files that use the blocking ``httpx.Client``. The key is the file's path
+#: inside the package folder. The value is one line that says where the file
+#: calls ``await kit.check_before_send()``. An entry leaves out only the uses of
+#: ``httpx.Client`` in that file: every other client in it is still reported.
 EXCEPTIONS: dict[str, str] = {}
 
-_CLIENT_NAMES = {"AsyncClient", "Client"}
-#: ``httpx.Client`` calls a hook without ``await``, so the async check never runs.
-_SYNC_CLIENT = "Client"
+_CLIENTS = {"AsyncClient", "Client"}
+_BLOCKING_CLIENT = "Client"
+_REQUEST_FUNCTIONS = {
+    "request",
+    "stream",
+    "get",
+    "options",
+    "head",
+    "post",
+    "put",
+    "patch",
+    "delete",
+}
+_TRANSPORTS = {"AsyncHTTPTransport", "HTTPTransport"}
 
 
 def _package_folder() -> Path:
@@ -41,138 +77,636 @@ def _package_folder() -> Path:
     return Path(next(iter(spec.submodule_search_locations)))
 
 
-def _client_name(call: ast.Call) -> str | None:
-    """``AsyncClient`` or ``Client`` when *call* builds an ``httpx`` client."""
-    func = call.func
-    if isinstance(func, ast.Attribute):
-        is_client = (
-            func.attr in _CLIENT_NAMES
-            and isinstance(func.value, ast.Name)
-            and func.value.id == "httpx"
-        )
-        return func.attr if is_client else None
-    return func.id if isinstance(func, ast.Name) and func.id in _CLIENT_NAMES else None
+#: Rounds of the name lookup over the whole package. Each round follows one
+#: more step of a name that is set from another name.
+_MAX_ROUNDS = 10
+
+#: The longest full name the lookup builds, in parts. Names that files set
+#: from each other can grow without end; the lookup stops there.
+_MAX_PARTS = 30
+
+Names = dict[str, set[str]]
 
 
-def _has_the_check(node: ast.AST) -> bool:
-    return any(
-        (isinstance(part, ast.Attribute) and part.attr == "check_before_send")
-        or (isinstance(part, ast.Name) and part.id == "check_before_send")
-        for part in ast.walk(node)
-    )
+def _is_httpx(module: str | None) -> bool:
+    return module is not None and (module == "httpx" or module.startswith("httpx."))
 
 
-def _is_dict_call(call: ast.Call) -> bool:
-    return isinstance(call.func, ast.Name) and call.func.id == "dict"
+def _from_module(node: ast.ImportFrom, module: str, is_init: bool) -> str:
+    """The full module name of a ``from ... import`` line, also of a relative one."""
+    if not node.level:
+        return node.module or ""
+    base = module.split(".") if is_init else module.split(".")[:-1]
+    base = base[: len(base) - (node.level - 1)]
+    return ".".join([*base, node.module] if node.module else base)
 
 
-def _names_the_check(call: ast.Call) -> bool:
-    """Whether ``event_hooks`` has the check under its ``"request"`` key."""
-    for keyword in call.keywords:
-        if keyword.arg != "event_hooks":
-            continue
-        hooks = keyword.value
-        if isinstance(hooks, ast.Call) and _is_dict_call(hooks):
-            return any(
-                item.arg == "request" and _has_the_check(item.value) for item in hooks.keywords
-            )
-        if not isinstance(hooks, ast.Dict):
-            return False
-        return any(
-            isinstance(key, ast.Constant) and key.value == "request" and _has_the_check(value)
-            for key, value in zip(hooks.keys, hooks.values, strict=True)
-        )
-    return False
+def _imports(tree: ast.Module, module: str, is_init: bool) -> tuple[Names, set[str]]:
+    """Each name the file's imports bind, with every full name it stands for.
 
-
-def clients_without_the_check(source: str) -> list[int]:
-    """The line of every ``httpx`` client in *source* where the check does not run.
-
-    A synchronous ``Client`` is always on the list, also with the hook.
+    Also the modules of its ``from ... import *`` lines.
     """
-    return sorted(
-        node.lineno
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Call)
-        and (name := _client_name(node)) is not None
-        and (name == _SYNC_CLIENT or not _names_the_check(node))
+    names: Names = {}
+    stars: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    names.setdefault(alias.asname, set()).add(alias.name)
+                else:
+                    root = alias.name.split(".")[0]
+                    names.setdefault(root, set()).add(root)
+        elif isinstance(node, ast.ImportFrom):
+            source = _from_module(node, module, is_init)
+            for alias in node.names:
+                if alias.name == "*":
+                    stars.add(source)
+                else:
+                    full = f"{source}.{alias.name}"
+                    names.setdefault(alias.asname or alias.name, set()).add(full)
+    return names, stars
+
+
+class _Package:
+    """What each name means in each file of a package.
+
+    A name that a file brings in from another file of the package means what
+    it means in that file. A plain name set from another name means the same.
+    """
+
+    def __init__(self, trees: dict[str, tuple[ast.Module, bool]]) -> None:
+        self.trees = {module: tree for module, (tree, _) in trees.items()}
+        self.tables: dict[str, Names] = {}
+        stars: dict[str, set[str]] = {}
+        for module, (tree, is_init) in trees.items():
+            self.tables[module], stars[module] = _imports(tree, module, is_init)
+        for _ in range(_MAX_ROUNDS):
+            while self._take_all_stars(stars):
+                pass
+            if not self._take_all_assignments():
+                break
+
+    def _take_all_stars(self, stars: dict[str, set[str]]) -> bool:
+        """One star step for every file; True when it added a meaning."""
+        changed = False
+        for module in self.tables:
+            changed |= self._take_stars(module, stars[module])
+        return changed
+
+    def _take_all_assignments(self) -> bool:
+        """One assignment step for every file; True when it added a meaning."""
+        changed = False
+        for module in self.tables:
+            changed |= self._take_assignments(module)
+        return changed
+
+    def _take_stars(self, module: str, stars: set[str]) -> bool:
+        """Add the names of each package file that *module* star-imports."""
+        changed = False
+        for source in stars & self.tables.keys():
+            for name, meanings in self.tables[source].items():
+                changed |= _add(self.tables[module], name, meanings)
+        return changed
+
+    def _take_assignments(self, module: str) -> bool:
+        """Add what a plain name means when it is set from a name with a meaning."""
+        changed = False
+        for node in ast.walk(self.trees[module]):
+            if isinstance(node, ast.Assign):
+                targets, value = node.targets, node.value
+            elif isinstance(node, ast.AnnAssign | ast.NamedExpr) and node.value is not None:
+                targets, value = [node.target], node.value
+            else:
+                continue
+            meanings = {".".join(parts) for parts in self.full_name(value, module)}
+            for target in targets:
+                if isinstance(target, ast.Name) and meanings:
+                    changed |= _add(self.tables[module], target.id, meanings)
+        return changed
+
+    def expand(self, full: str) -> set[str]:
+        """*full*, and what it means when it starts with a name of a package file."""
+        found = {full}
+        todo = [full]
+        while todo:
+            parts = todo.pop().split(".")
+            for cut in range(1, len(parts)):
+                source, name = ".".join(parts[:cut]), parts[cut]
+                for meaning in self.tables.get(source, {}).get(name, ()):
+                    target = ".".join([meaning, *parts[cut + 1 :]])
+                    if target not in found and target.count(".") < _MAX_PARTS:
+                        found.add(target)
+                        todo.append(target)
+        return found
+
+    def full_name(self, node: ast.AST, module: str) -> list[list[str]]:
+        """The parts of each full name *node* may stand for, when it starts with an import."""
+        if isinstance(node, ast.Name):
+            bases = self.tables[module].get(node.id, set())
+        elif isinstance(node, ast.Attribute):
+            bases = {".".join([*base, node.attr]) for base in self.full_name(node.value, module)}
+        elif isinstance(node, ast.Call):
+            bases = self._called_name(node, module)
+        else:
+            return []
+        return [full.split(".") for full in sorted({e for b in bases for e in self.expand(b)})]
+
+    def _called_name(self, call: ast.Call, module: str) -> set[str]:
+        """The full name of ``getattr(x, "a")``, ``import_module("m")`` or ``__import__("m")``."""
+        kind = self._dynamic_kind(call, module)
+        argument = _name_argument(call, kind) if kind else None
+        text = _fixed_text(argument) if argument is not None else None
+        if text is None:
+            return set()
+        if kind == "getattr":
+            return {".".join([*base, text]) for base in self.full_name(call.args[0], module)}
+        if text.startswith("."):
+            return set()
+        return {text if kind == "import_module" else text.split(".")[0]}
+
+    def _dynamic_kind(self, call: ast.Call, module: str) -> str | None:
+        """``getattr``, ``import_module`` or ``__import__`` when *call* is one, else None."""
+        if isinstance(call.func, ast.Name) and call.func.id in {"getattr", "__import__"}:
+            kind = call.func.id
+        elif ["importlib", "import_module"] in self.full_name(call.func, module):
+            kind = "import_module"
+        else:
+            return None
+        return kind
+
+    def unknown_name(self, call: ast.Call, module: str) -> bool:
+        """True for ``getattr`` on ``httpx`` or an import, with a name that is not a fixed text."""
+        kind = self._dynamic_kind(call, module)
+        if kind is None:
+            return False
+        argument = _name_argument(call, kind)
+        if kind == "getattr":
+            return (
+                argument is not None
+                and _fixed_text(argument) is None
+                and any(parts[0] == "httpx" for parts in self.full_name(call.args[0], module))
+            )
+        text = _fixed_text(argument) if argument is not None else None
+        return text is None or text.startswith(".")
+
+
+def _name_argument(call: ast.Call, kind: str) -> ast.expr | None:
+    """The name argument of a ``getattr`` or import call; None when the call does not show it.
+
+    An import call takes the module name first, or as the ``name`` keyword.
+    """
+    if kind == "getattr":
+        return call.args[1] if len(call.args) >= 2 else None
+    if call.args:
+        return call.args[0]
+    return next((keyword.value for keyword in call.keywords if keyword.arg == "name"), None)
+
+
+def _add(names: Names, name: str, meanings: set[str]) -> bool:
+    known = names.setdefault(name, set())
+    if meanings <= known:
+        return False
+    known |= meanings
+    return True
+
+
+def _fixed_text(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _annotations(tree: ast.Module) -> set[int]:
+    """The ids of the nodes inside a type annotation."""
+    roots: list[ast.AST] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.arg | ast.AnnAssign) and node.annotation is not None:
+            roots.append(node.annotation)
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.returns:
+            roots.append(node.returns)
+        elif isinstance(node, ast.TypeAlias):
+            roots.append(node.value)
+    return {id(part) for root in roots for part in ast.walk(root)}
+
+
+def _retries_other_than_zero(call: ast.Call) -> bool:
+    """True unless the call shows 0 retries: only keywords, and ``retries`` is 0 or absent."""
+    if call.args or any(keyword.arg is None for keyword in call.keywords):
+        return True
+    return any(
+        keyword.arg == "retries"
+        and not (isinstance(keyword.value, ast.Constant) and keyword.value.value == 0)
+        for keyword in call.keywords
     )
 
 
-def files_without_the_check(folder: Path, exceptions: dict[str, str]) -> dict[str, list[int]]:
-    """The lines of each file in *folder*, not in *exceptions*, with a client without the check."""
-    files = sorted(folder.rglob("*.py"))
-    assert files, f"no Python files in {folder}"
-    return {
-        name: lines
-        for path in files
-        if (name := path.relative_to(folder).as_posix()) not in exceptions
-        and (lines := clients_without_the_check(path.read_text(encoding="utf-8")))
+def _builds_a_client(parts: list[str]) -> bool:
+    """A client class, or a request function at any depth under ``httpx``."""
+    return parts[0] == "httpx" and (
+        parts[-1] in _CLIENTS or (len(parts) >= 2 and parts[-1] in _REQUEST_FUNCTIONS)
+    )
+
+
+def _findings(node: ast.AST, package: _Package, module: str, skip: set[int]) -> set[str]:
+    """What *node* builds, under each meaning of its name; empty when it builds no client."""
+    if isinstance(node, ast.ImportFrom):
+        star = any(alias.name == "*" for alias in node.names)
+        return {"httpx.*"} if star and node.level == 0 and _is_httpx(node.module) else set()
+    found: set[str] = set()
+    if isinstance(node, ast.Call):
+        found |= {
+            "retries"
+            for parts in package.full_name(node.func, module)
+            if parts[0] == "httpx" and parts[-1] in _TRANSPORTS and _retries_other_than_zero(node)
+        }
+        if package.unknown_name(node, module):
+            found.add("unknown name")
+    elif not isinstance(node, ast.Name | ast.Attribute) or not isinstance(node.ctx, ast.Load):
+        return set()
+    if id(node) in skip:
+        return found
+    return found | {
+        parts[-1] for parts in package.full_name(node, module) if _builds_a_client(parts)
     }
 
 
-def test_every_httpx_client_of_the_package_has_the_check() -> None:
-    """No file of the package builds an ``httpx`` client without the request hook."""
-    found = files_without_the_check(_package_folder(), EXCEPTIONS)
+def _lines(package: _Package, module: str, *, blocking_client_allowed: bool) -> list[int]:
+    tree = package.trees[module]
+    skip = _annotations(tree)
+    allowed = {_BLOCKING_CLIENT} if blocking_client_allowed else set()
+    return sorted(
+        {node.lineno for node in ast.walk(tree) if _findings(node, package, module, skip) - allowed}
+    )
+
+
+def clients_found(source: str, *, blocking_client_allowed: bool = False) -> list[int]:
+    """The line of each way to build an ``httpx`` client in *source*, other than the kit's.
+
+    With *blocking_client_allowed*, the uses of ``httpx.Client`` are left out.
+    """
+    module = f"{PACKAGE}._source"
+    package = _Package({module: (ast.parse(source), False)})
+    return _lines(package, module, blocking_client_allowed=blocking_client_allowed)
+
+
+def _module_name(relative: Path, package: str) -> tuple[str, bool]:
+    """The module name of a file of the package, and whether it is an ``__init__.py``."""
+    parts = list(relative.with_suffix("").parts)
+    is_init = parts[-1] == "__init__"
+    return ".".join([package, *(parts[:-1] if is_init else parts)]), is_init
+
+
+def files_with_clients(
+    folder: Path, exceptions: dict[str, str], package: str = PACKAGE
+) -> dict[str, list[int]]:
+    """The lines of each file in *folder* that build an ``httpx`` client another way.
+
+    *package* is the module name of *folder*. The test reads all files first,
+    so a name from another file of the package means what it means there.
+    """
+    files = sorted(folder.rglob("*.py"))
+    assert files, f"no Python files in {folder}"
+    paths = {path.relative_to(folder).as_posix(): path for path in files}
+    missing = sorted(set(exceptions) - paths.keys())
+    assert not missing, f"EXCEPTIONS lists files that are not in the package: {missing}"
+    modules = {
+        name: _module_name(path.relative_to(folder), package) for name, path in paths.items()
+    }
+    parsed = _Package(
+        {
+            module: (ast.parse(paths[name].read_text(encoding="utf-8")), is_init)
+            for name, (module, is_init) in modules.items()
+        }
+    )
+    return {
+        name: lines
+        for name, (module, _) in modules.items()
+        if (lines := _lines(parsed, module, blocking_client_allowed=name in exceptions))
+    }
+
+
+def exceptions_text(exceptions: dict[str, str]) -> str:
+    """The list of exceptions, one file per line."""
+    if not exceptions:
+        return "EXCEPTIONS: none"
+    return "\n".join(
+        ["EXCEPTIONS (httpx.Client allowed):"]
+        + [f"- {name}: {where}" for name, where in sorted(exceptions.items())]
+    )
+
+
+def test_every_httpx_client_of_the_package_comes_from_the_kit() -> None:
+    """No file of the package builds an ``httpx`` client another way."""
+    print(exceptions_text(EXCEPTIONS))
+    found = files_with_clients(_package_folder(), EXCEPTIONS)
     assert found == {}, (
-        "These files build an httpx client without the check of the caller's block "
-        f"(file: lines): {found}. Use an httpx.AsyncClient with "
-        'event_hooks={"request": [kit.check_before_send]}, or list the file in EXCEPTIONS '
-        "with one line that says where it calls await kit.check_before_send()."
+        "These files build an httpx client another way than kit.build_http_client "
+        f"(file: lines): {found}. Use kit.build_http_client(...). A file that must use "
+        "the blocking httpx.Client goes into EXCEPTIONS, with one line that says where "
+        "it calls await kit.check_before_send()."
     )
 
 
-def test_a_file_in_exceptions_is_left_out(tmp_path: Path) -> None:
-    """A file with another client is found, and left out once it is in the exceptions."""
+_IMPORTS = "import httpx\nimport meho_connector_kit as kit\n"
+
+
+def test_the_kit_function_passes() -> None:
+    """A client from the kit, an annotation and other ``httpx`` names pass."""
+    source = _IMPORTS + (
+        "async def fetch(url: str, client: httpx.AsyncClient | None = None) -> httpx.Response:\n"
+        "    client = kit.build_http_client(base_url='https://t', follow_redirects=False,\n"
+        "        transport=httpx.AsyncHTTPTransport(retries=0))\n"
+        "    try:\n"
+        "        return await client.get(url)\n"
+        "    except httpx.HTTPError:\n"
+        "        raise\n"
+        "type Pool = dict[str, httpx.AsyncClient]\n"
+    )
+    assert clients_found(source) == []
+
+
+def test_every_other_way_is_found() -> None:
+    """Each way to build an ``httpx`` client other than the kit's is found."""
+    cases = {
+        "direct": "c = httpx.AsyncClient()\n",
+        "with the hook": (
+            'c = httpx.AsyncClient(event_hooks={"request": [kit.check_before_send]})\n'
+        ),
+        "blocking": 'c = httpx.Client(event_hooks={"request": [kit.check_before_send]})\n',
+        "hooks by name": "c = httpx.AsyncClient(event_hooks=hooks)\n",
+        "hook replaced by a spread": (
+            'c = httpx.AsyncClient(event_hooks={"request": [kit.check_before_send], **d})\n'
+        ),
+        "hook replaced by a second key": (
+            'c = httpx.AsyncClient(event_hooks={"request": [kit.check_before_send],'
+            ' "request": []})\n'
+        ),
+        "subclass": "class NoRedirects(httpx.AsyncClient): ...\n",
+        "alias": "factory = httpx.AsyncClient\n",
+        "partial": "import functools\nc = functools.partial(httpx.AsyncClient, timeout=5)\n",
+        "request function": "r = httpx.get('https://t')\n",
+        "transport retries": "t = httpx.AsyncHTTPTransport(retries=2)\n",
+        "transport retries by name": "t = httpx.AsyncHTTPTransport(retries=n)\n",
+        "blocking transport retries": "t = httpx.HTTPTransport(retries=1)\n",
+    }
+    for case, line in cases.items():
+        source = _IMPORTS + line
+        assert clients_found(source) == [source.count("\n")], case
+
+
+def test_a_client_under_another_import_name_is_found() -> None:
+    """The name is looked up in the imports, so renaming it hides nothing."""
+    assert clients_found("import httpx as hx\nc = hx.AsyncClient()\n") == [2]
+    assert clients_found("from httpx import AsyncClient as C\nc = C()\n") == [2]
+    assert clients_found("from httpx import Client\nclass S(Client):\n    pass\n") == [2]
+    assert clients_found("import httpx._client as m\nc = m.AsyncClient()\n") == [2]
+    assert clients_found("from httpx import post as send\nsend('https://t')\n") == [2]
+    assert clients_found("from httpx import *\n") == [1]
+    assert clients_found("AsyncClient = object\nc = AsyncClient()\n") == []
+
+
+def test_a_name_that_two_imports_bind_keeps_every_meaning() -> None:
+    """An import of the same name in another function hides no client."""
+    source = (
+        "def sync_fetch():\n"
+        "    from httpx import Client\n"
+        "    return Client()\n"
+        "def other():\n"
+        "    from ftplib import FTP as Client\n"
+        "    return Client()\n"
+    )
+    assert 3 in clients_found(source)
+
+
+def test_a_transport_whose_retries_are_unknown_is_found() -> None:
+    """A ``**`` spread or positional arguments do not show 0 retries."""
+    for transport in ("AsyncHTTPTransport", "HTTPTransport"):
+        source = _IMPORTS + (
+            f"a = httpx.{transport}(**options)\n"
+            f"b = httpx.{transport}(True, None, None, None, None, 0, 2)\n"
+            f"c = httpx.{transport}(retries=0)\n"
+            f"d = httpx.{transport}()\n"
+        )
+        assert clients_found(source) == [3, 4], transport
+        assert clients_found(source, blocking_client_allowed=True) == [3, 4], transport
+
+
+def test_a_listed_file_leaves_out_only_its_blocking_client(tmp_path: Path) -> None:
+    """A listed file passes with ``httpx.Client``, and still reports any other client."""
     (tmp_path / "fetch.py").write_text(
-        "import httpx\nclient = httpx.Client(base_url='https://t')\n", encoding="utf-8"
+        "import httpx\nsync_client = httpx.Client(base_url='https://t', follow_redirects=False)\n",
+        encoding="utf-8",
     )
-    assert files_without_the_check(tmp_path, {}) == {"fetch.py": [2]}
     listed = {"fetch.py": "fetch() calls the check right before asyncio.to_thread"}
-    assert files_without_the_check(tmp_path, listed) == {}
+    assert files_with_clients(tmp_path, {}) == {"fetch.py": [2]}
+    assert files_with_clients(tmp_path, listed) == {}
+
+    (tmp_path / "fetch.py").write_text(
+        "import httpx\nsync_client = httpx.Client()\nasync_client = httpx.AsyncClient()\n",
+        encoding="utf-8",
+    )
+    assert files_with_clients(tmp_path, listed) == {"fetch.py": [3]}
 
 
-def test_check_finds_a_client_without_the_hook() -> None:
-    """A client with no hook, a hook of another name, or no request hook is found."""
-    assert clients_without_the_check("import httpx\nc = httpx.AsyncClient()\n") == [2]
-    assert clients_without_the_check("from httpx import AsyncClient\nc = AsyncClient()\n") == [2]
-    assert clients_without_the_check("import httpx\nc = httpx.Client(timeout=5)\n") == [2]
-    other = 'import httpx\nc = httpx.AsyncClient(event_hooks={"request": [log_it]})\n'
-    assert clients_without_the_check(other) == [2]
-    response_only = (
-        'import httpx\nc = httpx.AsyncClient(event_hooks={"response": [kit.check_before_send]})\n'
+def test_the_exceptions_are_printed_and_must_exist(tmp_path: Path) -> None:
+    """The list names each file and its line; an entry for a missing file fails."""
+    listed = {"fetch.py": "fetch() calls the check right before asyncio.to_thread"}
+    assert exceptions_text(listed) == (
+        "EXCEPTIONS (httpx.Client allowed):\n"
+        "- fetch.py: fetch() calls the check right before asyncio.to_thread"
     )
-    assert clients_without_the_check(response_only) == [2]
-    sync_client = (
-        'import httpx\nc = httpx.Client(event_hooks={"request": [kit.check_before_send]})\n'
-    )
-    assert clients_without_the_check(sync_client) == [2]
-    response_by_call = (
-        "import httpx\nc = httpx.AsyncClient(event_hooks=dict(response=[kit.check_before_send]))\n"
-    )
-    assert clients_without_the_check(response_by_call) == [2]
-    response_by_merge = (
-        "import httpx\nc = httpx.AsyncClient(event_hooks=default_hooks"
-        ' | {"response": [kit.check_before_send]})\n'
-    )
-    assert clients_without_the_check(response_by_merge) == [2]
-    response_by_helper = (
-        "import httpx\nc = httpx.AsyncClient("
-        "event_hooks=make_hooks(response=[kit.check_before_send]))\n"
-    )
-    assert clients_without_the_check(response_by_helper) == [2]
+    assert exceptions_text({}) == "EXCEPTIONS: none"
+    (tmp_path / "other.py").write_text("x = 1\n", encoding="utf-8")
+    try:
+        files_with_clients(tmp_path, listed)
+    except AssertionError as error:
+        assert "fetch.py" in str(error)
+    else:
+        raise AssertionError("a missing file in EXCEPTIONS must fail")
 
 
-def test_check_passes_a_client_with_the_hook() -> None:
-    """The kit function as a request hook, by attribute or by name, passes."""
-    attribute = (
-        "import httpx, meho_connector_kit as kit\n"
-        'c = httpx.AsyncClient(event_hooks={"request": [kit.check_before_send]})\n'
+_PACKAGE_FILES = {
+    "__init__.py": "",
+    "a.py": "from httpx import AsyncClient\n",
+}
+
+
+def _package_findings(
+    tmp_path: Path, files: dict[str, str], exceptions: dict[str, str] | None = None
+) -> dict[str, list[int]]:
+    """The findings of a package made of *files* (path: source) in *tmp_path*."""
+    for name, source in files.items():
+        (tmp_path / name).write_text(source, encoding="utf-8")
+    return files_with_clients(tmp_path, exceptions or {}, package=PACKAGE)
+
+
+def test_a_client_name_from_another_file_is_found(tmp_path: Path) -> None:
+    """A client class brought in from another file of the package is found."""
+    files = {**_PACKAGE_FILES, "b.py": "from .a import AsyncClient\nc = AsyncClient()\n"}
+    assert _package_findings(tmp_path, files) == {"b.py": [2]}
+
+
+def test_a_client_name_from_the_package_full_path_is_found(tmp_path: Path) -> None:
+    """The package's full path in an import means the same file."""
+    files = {
+        **_PACKAGE_FILES,
+        "b.py": f"from {PACKAGE}.a import AsyncClient\nAsyncClient()\n",
+    }
+    assert _package_findings(tmp_path, files) == {"b.py": [2]}
+
+
+def test_httpx_through_another_file_of_the_package_is_found(tmp_path: Path) -> None:
+    """``a.httpx.AsyncClient()`` after ``from . import a`` is found."""
+    files = {
+        "__init__.py": "",
+        "a.py": "import httpx\n",
+        "b.py": "from . import a\nc = a.httpx.AsyncClient()\n",
+    }
+    assert _package_findings(tmp_path, files) == {"b.py": [2]}
+
+
+def test_a_second_name_for_httpx_is_found() -> None:
+    """A plain name set from ``httpx`` means ``httpx``."""
+    assert clients_found("import httpx\nh = httpx\nh.AsyncClient()\n") == [3]
+
+
+def test_getattr_on_httpx_is_found() -> None:
+    """``getattr`` on ``httpx`` with a client name, or a name that is not fixed, is found."""
+    assert clients_found('import httpx\ngetattr(httpx, "AsyncClient")()\n') == [2]
+    assert clients_found('import httpx\ngetattr(httpx, "Client")()\n') == [2]
+    assert clients_found("import httpx\ngetattr(httpx, name)()\n") == [2]
+    assert clients_found('import httpx\ngetattr(httpx, "HTTPError")\n') == []
+
+
+def test_a_request_function_under_a_module_of_httpx_is_found() -> None:
+    """A request function counts at any depth under ``httpx``."""
+    assert clients_found('import httpx\nhttpx._api.get("https://x")\n') == [2]
+
+
+def test_a_transport_under_a_second_name_in_a_listed_file_is_found(tmp_path: Path) -> None:
+    """A listed file still reports a transport that retries, under a second name."""
+    files = {
+        "fetch.py": (
+            "import httpx\nmake_transport = httpx.HTTPTransport\nmake_transport(retries=2)\n"
+        ),
+    }
+    listed = {"fetch.py": "fetch() calls the check right before asyncio.to_thread"}
+    assert _package_findings(tmp_path, files, listed) == {"fetch.py": [3]}
+
+
+def test_a_star_import_from_a_module_of_httpx_is_found() -> None:
+    """``from httpx._client import *`` is found."""
+    assert clients_found("from httpx._client import *\nAsyncClient()\n") == [1]
+
+
+def test_a_request_function_from_a_module_of_httpx_is_found() -> None:
+    """``from httpx._api import get`` then ``get(...)`` is found."""
+    assert clients_found('from httpx._api import get\nget("https://x")\n') == [2]
+
+
+def test_the_httpx_module_from_another_file_is_found(tmp_path: Path) -> None:
+    """The name ``httpx`` brought in from another file of the package means ``httpx``."""
+    for line in ("from .a import httpx\n", f"from {PACKAGE}.a import httpx\n"):
+        files = {
+            "__init__.py": "",
+            "a.py": "import httpx\n",
+            "b.py": line + "c = httpx.AsyncClient()\n",
+        }
+        assert _package_findings(tmp_path, files) == {"b.py": [2]}, line
+
+
+def test_import_module_of_httpx_is_found() -> None:
+    """``importlib.import_module("httpx")`` means ``httpx``; a name that is not fixed is found."""
+    source = 'import importlib\nimportlib.import_module("httpx").AsyncClient()\n'
+    assert clients_found(source) == [2]
+    assert clients_found("import importlib\nimportlib.import_module(name)\n") == [2]
+
+
+def test_dunder_import_of_httpx_is_found() -> None:
+    """``__import__("httpx")`` means ``httpx``; a name that is not fixed is found."""
+    assert clients_found('__import__("httpx").AsyncClient()\n') == [1]
+    assert clients_found("__import__(name)\n") == [1]
+
+
+def test_the_kit_function_by_name_passes() -> None:
+    """``build_http_client`` imported by name passes."""
+    source = (
+        "from meho_connector_kit import build_http_client\n"
+        "client = build_http_client(base_url='https://t', follow_redirects=False)\n"
     )
-    by_name = (
-        "import httpx\n"
-        "from meho_connector_kit import check_before_send\n"
-        'c = httpx.AsyncClient(event_hooks={"request": [check_before_send]})\n'
-    )
-    assert clients_without_the_check(attribute) == []
-    assert clients_without_the_check(by_name) == []
+    assert clients_found(source) == []
+
+
+def test_a_type_hint_alone_passes() -> None:
+    """A client class in a type hint, with no call, passes."""
+    assert clients_found("import httpx\ndef f(c: httpx.AsyncClient) -> None: ...\n") == []
+
+
+def test_a_package_class_with_a_client_name_passes(tmp_path: Path) -> None:
+    """The package's own class named ``AsyncClient`` is not an ``httpx`` client."""
+    files = {
+        "__init__.py": "",
+        "a.py": "class AsyncClient: ...\n",
+        "b.py": "from .a import AsyncClient\nAsyncClient()\n",
+    }
+    assert _package_findings(tmp_path, files) == {}
+
+
+def test_names_that_two_files_set_from_each_other_end_the_lookup(tmp_path: Path) -> None:
+    """Two files that set a name from each other end the lookup, with no finding."""
+    files = {
+        "__init__.py": "from .client import config\n",
+        "client.py": "from . import config\nconfig = config.defaults\n",
+    }
+    assert _package_findings(tmp_path, files) == {}
+
+
+def test_a_client_in_files_that_set_names_from_each_other_is_found(tmp_path: Path) -> None:
+    """A client in a file that sets a name from another file is still found."""
+    files = {
+        "__init__.py": "from .client import config\n",
+        "client.py": (
+            "from . import config\nconfig = config.defaults\nimport httpx\nhttpx.AsyncClient()\n"
+        ),
+    }
+    assert _package_findings(tmp_path, files) == {"client.py": [4]}
+
+
+def test_import_module_with_the_name_keyword_is_found() -> None:
+    """``importlib.import_module(name="httpx")`` means ``httpx``."""
+    source = 'import importlib\nimportlib.import_module(name="httpx").AsyncClient()\n'
+    assert clients_found(source) == [2]
+
+
+def test_dunder_import_with_the_name_keyword_is_found() -> None:
+    """``__import__(name="httpx")`` means ``httpx``."""
+    assert clients_found('__import__(name="httpx").AsyncClient()\n') == [1]
+
+
+def test_import_module_with_a_name_keyword_that_is_not_fixed_is_found() -> None:
+    """``importlib.import_module(name=mod)`` is found."""
+    assert clients_found("import importlib\nimportlib.import_module(name=mod)\n") == [2]
+
+
+def test_import_module_with_a_spread_is_found() -> None:
+    """``importlib.import_module(**options)`` is found."""
+    assert clients_found("import importlib\nimportlib.import_module(**options)\n") == [2]
+
+
+def test_dunder_import_with_a_spread_is_found() -> None:
+    """``__import__(**options)`` is found."""
+    assert clients_found("__import__(**options)\n") == [1]
+
+
+def test_import_module_of_another_module_by_keyword_passes() -> None:
+    """``importlib.import_module(name="json")`` passes."""
+    assert clients_found('import importlib\nimportlib.import_module(name="json")\n') == []
+
+
+def test_a_long_chain_of_star_imports_is_followed(tmp_path: Path) -> None:
+    """A client name that comes through many star imports of package files is found."""
+    files = {"__init__.py": "", "a01.py": "from .a02 import *\nAsyncClient()\n"}
+    for number in range(2, 12):
+        files[f"a{number:02d}.py"] = f"from .a{number + 1:02d} import *\n"
+    files["a12.py"] = "from httpx import AsyncClient\n"
+    assert _package_findings(tmp_path, files) == {"a01.py": [2]}

@@ -763,6 +763,12 @@ On, a Sensor with `runner_name = <runner>` is a check of that runner:
   and the investigator also start when every check of the Dashboard runs on
   that runner. A Sensor that is resumed while its runner is marked stale
   (`checks/sensor_pause.py`) reads `unknown` with the reason `runner_stale`.
+  Every read of the check before the `unknown` reading filters by tenant,
+  and the members of a Dashboard are read after the tenant of the Dashboard
+  is checked. When that
+  `unknown` reading fails, the resume still answers with the saved state and
+  its audit values, and the warning `sensor_resume_stale_mark_failed` names
+  the check.
   A reader sees the state in `meho sensor get`, REST, MCP and the Dashboard;
   the evidence holds the reason. With the switch off none of this runs.
 - **Schedule.** A Sensor item carries `interval_seconds`, or `cron_expr` with
@@ -830,8 +836,17 @@ On, a Sensor with `runner_name = <runner>` is a check of that runner:
   difference of two clocks that are set by network time. When every result of
   a batch is refused, the answer is a 422 with `detail.code`
   `results_refused` and the same list. The counter rises for a refused result
-  after the rest of the batch is stored. A refused result is counted once in
-  each MEHO process, however often its batch is sent. A result
+  after the rest of the batch is stored. MEHO counts a refused result once,
+  whatever MEHO process takes its batch and however often the batch is sent:
+  in one transaction it adds a row (tenant, runner, result id) to
+  `runner_refused_results` (migration `0196`) and counts only the rows it
+  added, after the commit. Only a result id of 1 to 64 lowercase letters,
+  digits and underscores (the form the runner makes, the same form as in a
+  set-aside notice) gets a row and is counted. A refused result with another
+  id gets no row and is not counted; the answer is the same as for any
+  refused result. The clean-up job of the runner results removes
+  these rows after `RUNNER_CHECK_RESULTS_RETENTION_DAYS`, like the stored
+  results. A result
   without `produced_at` is stored and not counted (`no_time`): without it
   MEHO cannot tell a new result from a replay. A result at or before
   `runner_produced_at` is dropped (`old`), also after the clean-up job
@@ -863,12 +878,15 @@ On, a Sensor with `runner_name = <runner>` is a check of that runner:
   failure that can pass (no connection, a time-out, a 5xx answer, a rate
   limit 429, a login to renew 401 or 403) leaves the batch in its place. A
   client error that is none of these counts as a refusal. After
-  `SET_ASIDE_AFTER_TRIES` (3) refusals of the same batch, the runner moves
+  `SET_ASIDE_AFTER_TRIES` (3) refusals of the same batch that span at least
+  `SET_ASIDE_MIN_SPAN` (5 minutes, so a short deploy that answers a client
+  error for a few quick ticks sets nothing aside), the runner moves
   it to the `set-aside` folder inside its spool folder
   (`runner/spool.py::ResultSpool.set_aside`), together with the HTTP status,
-  the short code of the answer and the time (never the free text of the
-  answer), and goes on with the next batch. Nothing sends a set-aside batch
-  again. The `set-aside` folder keeps at most `spool_max_files` batches:
+  the short code of the answer, the time (never the free text of the
+  answer) and the mark `notice_done` (false until MEHO saved the notice of
+  the batch), and goes on with the next batch. Nothing sends a set-aside
+  batch again. The `set-aside` folder keeps at most `spool_max_files` batches:
   before one more is set aside past the limit, the runner removes the oldest
   set-aside batch and logs `runner_set_aside_overflow_drop` with its file
   name, status and code. In the same tick, also while other batches wait in the retry folder,
@@ -876,7 +894,32 @@ On, a Sensor with `runner_name = <runner>` is a check of that runner:
   `set_aside` (one `SetAsideNotice` for each result), `set_aside_total` and
   `set_aside_last_at`. One post holds at most 1,000 notices
   (`wire.SET_ASIDE_NOTICES_MAX`); the rest go out on the next tick. When that
-  post fails, the next tick sends it again.
+  post fails, the next tick sends it again. When MEHO answers it
+  `NOTICE_DROP_AFTER_TRIES` (3) times in a row with a client error that a
+  retry does not change, and those refusals span at least
+  `SET_ASIDE_MIN_SPAN` (5 minutes, the same minimum time as for a batch),
+  the runner drops those notices and logs one
+  `runner_set_aside_notices_dropped` warning with the status, the code and
+  the number; the count still goes with the next notice. A 5xx answer (also
+  the 503 `set_aside_not_saved`), no connection, a time-out, a rate limit and
+  a login to renew keep the notices, and so does a refusal that comes before
+  the minimum time. When new notices join the queue, the count of refusals
+  starts again. When the last notice of a set-aside file is saved or
+  dropped, the runner sets `notice_done` true in that file. When the runner cannot write
+  that mark (a full disk, a folder that cannot be written), it logs one
+  `runner_set_aside_mark_failed` warning with the file name and goes on
+  with its tick: it fetches the assignment and runs its due checks. The
+  notice may then go out again on a later tick; MEHO writes nothing twice
+  for it. At the start of a tick without
+  waiting notices, the runner reads the files without that mark
+  (`ResultSpool.waiting_notices`), so it sends the notices of batches it set
+  aside before a restart. When the runner restarts while part of a file
+  waits, it sends every notice of that file again, and MEHO writes each
+  notice once. After a
+  start, the runner sends `set_aside_total` and `set_aside_last_at` in its
+  first notice post, also without a notice. That post goes out in the first
+  tick, after any saved batches of the spool. So the stored count is right
+  again after a restart or after an operator emptied the folder.
   `runner_checks.record_set_aside` shows each such check
   as `unknown` with the reason `result_refused`, the status and the code,
   and stores the count and the time on the runner's assignment row
@@ -885,10 +928,13 @@ On, a Sensor with `runner_name = <runner>` is a check of that runner:
   and underscores (the runner keeps a code in the same form), and a status
   must be 400 to 499. A notice with another `result_uid` is skipped, another
   code is stored as no code, another status as 0, and the post still answers
-  200. MEHO reads the first 1,000 notices of a post and skips the rest
-  before it checks any notice, so a bad entry after them never changes the
-  answer; it logs `runner_set_aside_notices_skipped` with the runner and the
-  number. It keeps `set_aside_total` only as a whole number from 0 to
+  200. MEHO reads the first 1,000 entries of `set_aside` and skips the rest
+  before it checks any entry. Then it checks the entries one by one: an
+  entry that is not a valid notice (not an object, a field missing, or a
+  field of another type, also a `status` sent as text) is skipped, the other
+  entries are recorded, and the post answers 200. One log line
+  `runner_set_aside_notices_skipped` names the runner and the number of
+  skipped entries of both kinds. It keeps `set_aside_total` only as a whole number from 0 to
   2147483647 and `set_aside_last_at` only as a date-time text with a time
   zone; another value (also `true` or a number) leaves the stored one as it
   is, and the post still answers 200. A notice without `produced_at` never replaces a
@@ -949,8 +995,9 @@ A runner logs in in one of two modes. Which one runs is decided at start by
 
 - A login record (`runner-login.json`) in `MEHO_RUNNER_KEY_DIR`: key mode.
 - Else `MEHO_RUNNER_ENROLLMENT_CODE` set: enroll first, then key mode.
-- Else `MEHO_RUNNER_TOKEN` set: the fixed token mode (unchanged; no key,
-  no renewal).
+- Else `MEHO_RUNNER_TOKEN` set: the fixed token mode (no key, no renewal).
+  It runs only when the key folder holds no login record and no code is set;
+  a saved record wins over the token.
 - Else a `RunnerConfigError` that names the variables.
 
 In key mode `MEHO_RUNNER_CENTRAL_URL` and the token address (from central, or
@@ -1008,6 +1055,12 @@ says how to recover: put the files back, or register a new runner under a new
 name with a new, empty `MEHO_RUNNER_SPOOL_DIR` (the old spool's results carry
 the old name, and central refuses them under the new one). It never makes a
 new key for an old record without a code. The record is written in one step, so a stop leaves no half record.
+
+The runner reads only `ES256` as its signing type. It stops with a
+`RunnerLoginError` on another type in the enrollment answer or in the saved
+login record. The error text names the signing type or the client id only
+when the value is a short plain name; any other value is written as "an
+unknown signing type" or "an unknown client id".
 
 **Renewal.** `SignedJwtTokenProvider` signs a 60-second JWT (ES256, `kid`,
 `iss`=`sub`=client id, `aud`=issuer, unique `jti`) and posts it to the token
@@ -1072,8 +1125,7 @@ Three facts of the key login:
 The system it is proven on: the live test
 `backend/tests/integration/test_runner_key_login_keycloak.py` runs in CI
 against the Keycloak image `keycloak/keycloak:26.0` (the value of
-`MEHO_TEST_KEYCLOAK_IMAGE` in `.github/workflows/ci.yml`). It was proven on
-the Keycloak image `keycloak/keycloak:26.0` of the CI live test.
+`MEHO_TEST_KEYCLOAK_IMAGE` in `.github/workflows/ci.yml`).
 
 **The key file.** `runner/login.py::_read_key_file` checks the mode of the
 open key file before it reads the key. Any right for the group or for
@@ -1108,6 +1160,47 @@ while the enrollment waited) and the id of the offered key when the key can
 be read. It holds no code and no key. A code that matches no runner writes no
 audit row; the route writes a log line.
 
+**Request limits of the open route.** The route counts requests per source
+address on the shared Valkey, `meho:ratelimit:runner-enroll:<source>:<minute>`.
+The source is `request.client.host`. Uvicorn sets it to the client address
+when the connecting proxy is trusted (`FORWARDED_ALLOW_IPS`). Behind a proxy
+that is not trusted, all callers share the proxy address and one limit. With
+no client address the source is `unknown`. Over `RUNNER_ENROLL_RATE_PER_MINUTE`
+(default 60, `0` turns it off and makes no Valkey call) the route answers 429
+`enrollment_rate_limited` with `Retry-After`. When Valkey cannot be reached it
+answers 503 `enrollment_limit_unavailable`, as event intake does; the runner's
+login treats it as a failure and enrolls again at its next start. The limit
+comes before the body check. A code over 256 characters gets 403 before any
+database read. A code that is not valid UTF-8 (a lone surrogate sent as a
+JSON escape) matches no stored code and is refused like any wrong code. A
+runner gets at most one refusal row per reason and minute
+(`auth/runner_enrollment_limits.py`). The state is the database table
+`runner_enroll_refusal` (migration 0195): one row per runner and reason, with
+the time of the newest refusal row (`last_row_at`) and the refusals since then
+that got no row (`left_out`). A refusal less than a minute from `last_row_at`
+adds one to `left_out`. Any other refusal writes its audit row with
+`left_out_before` (the count, when it is not zero) and sets the count back to
+zero. The change of the count and the audit row are one database transaction,
+under an advisory lock per runner and reason on PostgreSQL, so a second
+refusal waits for this commit. A commit that fails saves neither, and a commit
+whose answer is lost has saved both, so each refusal is counted once: in the
+count or in its own row. On PostgreSQL the time of a refusal is the database
+clock (`clock_timestamp()`), read after the lock, so all workers use one clock;
+SQLite uses the clock of the process. Refusal rows use no Valkey. A body that fails the body check gets 422 without `input`,
+without the names of fields the sender added (an extra field is always
+`extra_field` in `loc`, also when it is named `body`), and with only numbers in
+`ctx`. When its code matches a runner that is not revoked, one refusal row
+records it (status 422, reason `request_body_invalid`, or `code_expired` for an
+ended code with no key). The route builds this 422 first and writes the row
+after it has left the body check error, so an audit error does not carry the
+sent body into the log. A Keycloak that cannot be reached or answers with an
+error gives 502 `keycloak_admin_error`; a Keycloak admin client that is not
+configured gives 503 `keycloak_admin_not_configured`. Keycloak is called only after an audit row
+`runner.principal.key_enrollment_started` is committed: with the claim of the
+key, and again in its own commit for each later attempt to store the key. When
+the row cannot be written, Keycloak is not called, and the same code and key
+work on a retry.
+
 **Revoke.** Revoke works the same for every runner, with a key or with a fixed
 token. `RunnerPrincipalService.revoke` turns the runner's Keycloak client off,
 then deletes the client. With the client, its public key and its Keycloak
@@ -1117,7 +1210,11 @@ revoked runners included; `show` shows it as revoked. The name stays taken: a
 new register of the same name gets 409. A revoked runner cannot be brought
 back: the deleted client cannot be turned on again. A new runner needs a new
 name and a new enrollment code. A token the runner already has works until it
-ends.
+ends, plus the grace time of `KEYCLOAK_JWT_LEEWAY_SECONDS` (default 30 seconds),
+which the token check adds to `exp`. The access token life of the realm MEHO
+ships is 300 seconds, so with both defaults a token issued just before the
+revoke works for about 330 seconds. Central does not read `revoked` on each
+request.
 
 ## Dependencies
 

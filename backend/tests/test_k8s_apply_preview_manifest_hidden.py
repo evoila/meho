@@ -45,6 +45,7 @@ from meho_backplane.operations import meta_tools
 from meho_backplane.operations._preview import card_param_echoes
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.settings import get_settings
+from tests._time_limits import coverage_time_limit
 from tests.mcp_test_fixtures import isolated_registry
 from tests.test_k8s_apply_card_through_dispatch import (
     _CONNECTOR_ID,
@@ -367,7 +368,7 @@ def test_an_alias_manifest_gives_its_preview_fast(
 
     (answer, _text), seconds, peak = _timed(lambda: _through_dispatch(manifest))
 
-    assert seconds < 5
+    assert seconds < coverage_time_limit(5)
     assert peak < 50 * 1024 * 1024
     assert answer["redacted_body"]["manifest"] == [
         {"kind": "ConfigMap", "metadata": {"namespace": "prod", "name": "a"}}

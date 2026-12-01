@@ -173,6 +173,12 @@ OU_OPS: tuple[MsadOp, ...] = (
         tags=("read-only", "ou", "inventory"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate the OU tree (find the DN of an OU to create "
@@ -231,6 +237,12 @@ OU_OPS: tuple[MsadOp, ...] = (
         tags=("write", "ou", "create"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Create an OU (optionally under a parent OU). Recoverable; "
@@ -284,6 +296,12 @@ OU_OPS: tuple[MsadOp, ...] = (
         tags=("write", "ou", "move"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Move an object or OU to a new parent OU (both given as "

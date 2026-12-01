@@ -978,6 +978,12 @@ OPENVPN_CSC_OPS: tuple[PfSenseOp, ...] = (
                 ),
             }
         ),
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id="pfsense.openvpn.csc.sync",
@@ -1043,6 +1049,12 @@ OPENVPN_CSC_OPS: tuple[PfSenseOp, ...] = (
                 ),
             }
         ),
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )
 

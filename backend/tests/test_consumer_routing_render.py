@@ -12,7 +12,7 @@ of a rendered file — the exact drift the single-source model exists to
 prevent — fails CI loudly instead of silently diverging.
 
 It is the generated-files sibling of
-``backend/tests/test_mcp_surface_conformance.py`` (which pins the MCP wire
+``backend/tests/cross/test_mcp_surface_conformance.py`` (which pins the MCP wire
 listing) and complements ``scripts/ci/check_consumer_tool_names.py`` (which
 checks the names a rendered file mentions *exist*; this checks the rendered
 files *match* the source).

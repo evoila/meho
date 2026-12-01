@@ -32,7 +32,13 @@ from typing import Any
 
 import yaml
 
-__all__ = ["NOT_SHOWN", "WRITTEN_OUT_LIMIT", "ApplyManifestError", "manifest_size_problem"]
+__all__ = [
+    "NOT_SHOWN",
+    "WRITTEN_OUT_LIMIT",
+    "ApplyManifestError",
+    "manifest_size_problem",
+    "parse_numbered_manifest",
+]
 
 #: The largest size of all documents of one manifest text, in characters,
 #: as JSON with each YAML alias and merge key written out. The Kubernetes
@@ -52,7 +58,7 @@ _SCALARS = yaml.constructor.SafeConstructor()
 
 #: The last manifest text parsed in this task and its documents, so the
 #: check before the wait and the preview copy share one parse.
-_LAST_PARSE: ContextVar[tuple[str, list[dict[str, Any]]] | None] = ContextVar(
+_LAST_PARSE: ContextVar[tuple[str, list[tuple[int, dict[str, Any]]]] | None] = ContextVar(
     "k8s_apply_last_parse", default=None
 )
 
@@ -340,6 +346,16 @@ def manifest_size_problem(manifest: str) -> ApplyManifestError | None:
 def _parse_manifest(manifest: str, *, shared: bool = True) -> list[dict[str, Any]]:
     """Parse a single- or multi-document YAML/JSON manifest into doc dicts.
 
+    The documents of :func:`parse_numbered_manifest`, without their numbers.
+    """
+    return [doc for _number, doc in parse_numbered_manifest(manifest, shared=shared)]
+
+
+def parse_numbered_manifest(
+    manifest: str, *, shared: bool = True
+) -> list[tuple[int, dict[str, Any]]]:
+    """Parse a manifest into ``(number, doc)`` pairs; *number* is the place in the text.
+
     ``yaml.safe_load_all`` handles both JSON (a subset of YAML) and
     multi-doc YAML separated by ``---``. Empty documents (a trailing
     ``---`` or blank stanza) are dropped, but still counted, so the
@@ -393,8 +409,8 @@ def _parse_manifest(manifest: str, *, shared: bool = True) -> list[dict[str, Any
     return list(parsed)
 
 
-def _parse_documents(manifest: str) -> list[dict[str, Any]]:
-    """The work of :func:`_parse_manifest`: each document is measured, then built."""
+def _parse_documents(manifest: str) -> list[tuple[int, dict[str, Any]]]:
+    """The work of :func:`parse_numbered_manifest`: each document is measured, then built."""
     try:
         loader = yaml.SafeLoader(manifest)
     except yaml.reader.ReaderError:
@@ -404,7 +420,7 @@ def _parse_documents(manifest: str) -> list[dict[str, Any]]:
             "the text has a character that YAML does not allow, for example a control character"
         ) from None
     try:
-        parsed: list[dict[str, Any]] = []
+        parsed: list[tuple[int, dict[str, Any]]] = []
         number = used = 0
         while True:
             number += 1
@@ -425,7 +441,7 @@ def _parse_documents(manifest: str) -> list[dict[str, Any]]:
             if doc is None:
                 continue
             _check_document(number, doc)
-            parsed.append(doc)
+            parsed.append((number, doc))
     finally:
         loader.dispose()
     if not parsed:

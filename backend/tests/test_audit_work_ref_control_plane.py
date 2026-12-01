@@ -236,7 +236,7 @@ class _StubLlmClient:
 def _install_shipped_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     """Point the ingest route at a one-entry catalog backed by the test catalog's spec.
 
-    Same shape as ``tests.test_api_v1_connectors_ingest._patch_catalog``:
+    Same shape as ``tests.cross.test_api_v1_connectors_ingest._patch_catalog``:
     the route resolves ``load_catalog`` through its own module attribute,
     and the cached loader is cleared so an earlier test cannot leave the
     on-disk catalog behind.

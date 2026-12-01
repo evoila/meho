@@ -5,9 +5,9 @@
 
 Two steps for each file part:
 
-1. **Known secrets are replaced.** The named patterns of the redaction
-   engine (:mod:`meho_backplane.redaction.patterns`) that find secrets
-   with a clear shape -- a bearer token, a JWT, a private key, a
+1. **Known secrets are replaced.** The shapes of the one list of secret
+   shapes (:func:`~meho_backplane.redaction.secret_shapes.listed_patterns`)
+   -- a bearer token, a JWT, a vendor access token, a private key, a
    ``password=...`` pair and so on -- are replaced with
    ``[REDACTED:<pattern>]``.
 2. **Unclear content goes to quarantine.** The check is not sure when:
@@ -48,23 +48,22 @@ from meho_backplane.broadcast.events import (
 )
 from meho_backplane.redaction.patterns import MASK_CHARS, get_pattern, secret_spans
 from meho_backplane.redaction.secret_fields import iter_quoted_secret_fields
+from meho_backplane.redaction.secret_shapes import listed_patterns
 
 __all__ = ["CheckedPart", "check_part", "ends_inside_private_key"]
 
-#: Patterns with a clear secret shape. ``uuid``, ``ipv4``, ``ipv6`` and
-#: ``fqdn`` are left out: they are not secrets, and a transcript needs
-#: them to make sense.
-KNOWN_SECRET_PATTERNS: Final[tuple[str, ...]] = (
-    "pem_private_key",
-    "kubeconfig",
-    "authorization_header",
-    "bearer_token",
-    "jwt",
-    "url_secret",
-    "password_hash",
-    "ceph_key",
-    "bind_key_secret",
-    "api_key",
+#: The patterns that are replaced: the one list of secret shapes, in its
+#: order, without the shapes named here.
+KNOWN_SECRET_PATTERNS: Final[tuple[str, ...]] = listed_patterns(
+    {
+        "pem_private_key_tail": (
+            "an upload sends the whole file, and this check follows the BEGIN and END"
+            " lines of a key over its parts itself (ends_inside_private_key)"
+        ),
+        "command_line_secret": (
+            "the command line client has a Go copy of this check, and this finder has no Go copy"
+        ),
+    }
 )
 
 # A secret-like name, maybe quoted or escaped, then ``:`` or ``=``, then a
@@ -193,8 +192,10 @@ class _JsonWalk:
         return node
 
 
-#: The ``BEGIN`` or ``END`` line of a private key block.
-_KEY_MARK: Final[re.Pattern[str]] = re.compile(r"-----(BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY-----")
+#: The ``BEGIN`` or ``END`` line of a private key block. Its label takes
+#: the same forms as the ``pem_private_key`` pattern, also more than one
+#: space between the words.
+_KEY_MARK: Final[re.Pattern[str]] = re.compile(r"-----(BEGIN|END) (?:[A-Z0-9]+ +)*PRIVATE KEY-----")
 _KEY_MARK_BYTES: Final[re.Pattern[bytes]] = re.compile(_KEY_MARK.pattern.encode())
 _KEY_MARKER: Final[str] = "[REDACTED:pem_private_key]"
 

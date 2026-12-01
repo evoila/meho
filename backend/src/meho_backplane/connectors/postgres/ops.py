@@ -62,6 +62,12 @@ class PostgresOp:
     safety_level: Literal["safe", "caution", "dangerous", "destructive"]
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 #: Curated ``when_to_use`` blurbs per group. ``register_typed_operation``
@@ -153,6 +159,12 @@ _DATABASES = PostgresOp(
     tags=("read-only", "postgres", "inventory", "databases"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call first to see the databases on a Postgres instance and their "
@@ -187,6 +199,12 @@ _SCHEMAS = PostgresOp(
     tags=("read-only", "postgres", "inventory", "schemas"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": "Call to enumerate the schemas in a database before listing its tables.",
         "parameter_hints": {"database": "Database to inspect; omit for the default."},
@@ -218,6 +236,12 @@ _TABLES = PostgresOp(
     tags=("read-only", "postgres", "inventory", "tables", "vacuum"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to find bloated or un-vacuumed tables, or to see which tables "
@@ -259,6 +283,12 @@ _INDEXES = PostgresOp(
     tags=("read-only", "postgres", "inventory", "indexes"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": "Call to find unused indexes (idx_scan = 0) or the largest indexes.",
         "parameter_hints": {
@@ -296,6 +326,12 @@ _ACTIVITY = PostgresOp(
     tags=("read-only", "postgres", "runtime", "activity"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to triage live activity: long-running or idle-in-transaction "
@@ -344,6 +380,12 @@ _SETTINGS = PostgresOp(
     tags=("read-only", "postgres", "runtime", "settings"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to read effective configuration (memory, connections, "
@@ -386,6 +428,12 @@ _REPLICATION = PostgresOp(
     tags=("read-only", "postgres", "runtime", "replication"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to check streaming replication health and standby lag before "
@@ -468,6 +516,14 @@ _QUERY = PostgresOp(
     tags=("read-only", "postgres", "query", "sql"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    # A SQL read that the connector checks to be read-only (a read-only
+    # session plus the query guard) is not code the caller gives.
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call only when no curated op fits. The statement must be a "

@@ -467,8 +467,8 @@ func TestDoctorDefaultProfilePrintsNoProfileLine(t *testing.T) {
 // or a first login prints nothing.
 func TestLoginSaysWhenTheSavedBackplaneChanges(t *testing.T) {
 	xdg := withTempXDG(t)
-	var out bytes.Buffer
-	printBackplaneChange(&out, "https://meho.example.test")
+	var out, warn bytes.Buffer
+	saveLoginConfig(&out, &warn, "https://meho.example.test", "")
 	if out.Len() != 0 {
 		t.Errorf("first login printed %q; want nothing", out.String())
 	}
@@ -478,14 +478,17 @@ func TestLoginSaysWhenTheSavedBackplaneChanges(t *testing.T) {
 		auth.Config{BackplaneURL: "https://meho.example.test", Tenant: chosen}); err != nil {
 		t.Fatal(err)
 	}
-	printBackplaneChange(&out, "https://meho.example.test/")
+	saveLoginConfig(&out, &warn, "https://meho.example.test/", "")
 	if out.Len() != 0 {
 		t.Errorf("same backplane printed %q; want nothing", out.String())
 	}
 
-	printBackplaneChange(&out, "https://other.example.test")
-	want := "The saved backplane URL changes from https://meho.example.test to https://other.example.test, for all profiles. The chosen tenant is cleared.\n"
+	saveLoginConfig(&out, &warn, "https://other.example.test", "")
+	want := "The saved backplane URL changes from https://meho.example.test/ to https://other.example.test, for all profiles. The chosen tenant is cleared.\n"
 	if out.String() != want {
 		t.Errorf("got %q; want %q", out.String(), want)
+	}
+	if warn.Len() != 0 {
+		t.Errorf("warnings: %q", warn.String())
 	}
 }

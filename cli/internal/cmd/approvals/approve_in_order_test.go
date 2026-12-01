@@ -31,6 +31,7 @@ type groupRow struct {
 	status   string
 	level    string
 	result   api.ApprovalResultState // only for approved rows
+	runEnded string                  // resume_outcome.result_status of an approved row
 	sub      string
 	created  string
 	dispatch string // dispatch_status the decide route answers
@@ -38,6 +39,19 @@ type groupRow struct {
 	decideHT int    // HTTP status the decide route answers (default 200)
 	reveal   bool   // the requester asked for the hidden values (reveal_secret)
 	change   bool   // the request changes something when it runs (reveal_changes_something)
+	script   bool   // the request runs a script whose SHA-256 is testScriptSHA
+	// scriptOp makes the operation linux.script.run; without script the
+	// request then has no preview.
+	scriptOp bool
+	// detailHT is the HTTP status the detail route answers (default 200);
+	// detailNoBody makes it answer 200 with no request in the body.
+	detailHT     int
+	detailNoBody bool
+	// detailBody, when set, is the raw JSON the detail route answers.
+	detailBody string
+	// detailScriptOp makes only the detail (not the list row) name the
+	// operation linux.script.run.
+	detailScriptOp bool
 	// results the detail route answers as result_state after the decide,
 	// one per read; the last one repeats. Plays the waiting requester
 	// whose run ends later (dispatch "already_resumed").
@@ -74,6 +88,10 @@ func groupViews(t *testing.T, rows []groupRow) []api.ApprovalRequestView {
 		if r.status == "approved" {
 			rs := r.result
 			v.ResultState = &rs
+			if r.runEnded != "" {
+				ended := r.runEnded
+				v.ResumeOutcome = &api.ApprovalResumeOutcomeView{ResultStatus: &ended}
+			}
 		}
 		if r.reveal {
 			reveal := true
@@ -82,6 +100,14 @@ func groupViews(t *testing.T, rows []groupRow) []api.ApprovalRequestView {
 		if r.change {
 			change := true
 			v.RevealChangesSomething = &change
+		}
+		if r.scriptOp {
+			v.OpId = scriptOpID
+		}
+		if r.script {
+			v.ProposedEffect["preview"] = map[string]interface{}{
+				"script": "echo hi\n", "script_bytes": float64(8), "script_sha256": testScriptSHA,
+			}
 		}
 		views = append(views, v)
 	}
@@ -114,9 +140,26 @@ func runInOrderWithMock(t *testing.T, rows []groupRow, stdin string, jsonOut boo
 		row := rows[i]
 		id := v.Id.String()
 		routes["GET /api/v1/approvals/"+id] = func(w http.ResponseWriter, _ *http.Request) {
+			if row.detailHT != 0 {
+				w.WriteHeader(row.detailHT)
+				return
+			}
+			if row.detailBody != "" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(row.detailBody))
+				return
+			}
+			if row.detailNoBody {
+				w.Header().Set("Content-Type", "text/plain")
+				_, _ = w.Write([]byte("ok"))
+				return
+			}
 			summary := "writes a file on the host"
 			detail := v
 			detail.ReviewerContext = &api.ReviewerContextView{Summary: &summary}
+			if row.detailScriptOp {
+				detail.OpId = scriptOpID
+			}
 			rec.mu.Lock()
 			decided := false
 			for _, d := range rec.decided {
@@ -301,6 +344,39 @@ func TestInOrderUncertainRunStopsWithoutSendItAgain(t *testing.T) {
 	}
 }
 
+// TestInOrderStepWaitingForItsOwnApprovalIsNotAFailure: a step whose run
+// made an approval request of its own stops the run, but its text does
+// not say that it failed or must be sent again.
+func TestInOrderStepWaitingForItsOwnApprovalIsNotAFailure(t *testing.T) {
+	rows := []groupRow{
+		{status: "pending", level: "caution", dispatch: "awaiting_approval"},
+		{status: "pending", level: "caution", dispatch: "ok"},
+	}
+	rec, stdout, _, err := runInOrderWithMock(t, rows, yesAll, true)
+	assertExitCode(t, err, 4)
+	if len(rec.decided) != 1 || rec.decided[0] != inOrderID(1) {
+		t.Fatalf("decided: got %v want only step 1", rec.decided)
+	}
+	var res inOrderResult
+	if jerr := json.Unmarshal([]byte(stdout), &res); jerr != nil {
+		t.Fatalf("stdout is not the JSON result: %v\n%s", jerr, stdout)
+	}
+	if res.Completed || res.StoppedAt != 1 || res.Steps[1].Outcome != stepNotRun {
+		t.Errorf("result: got %+v", res)
+	}
+	detail := res.Steps[0].Detail
+	if !strings.Contains(detail, "A step of this operation asked for its own approval") ||
+		!strings.Contains(detail, "meho approvals list") {
+		t.Errorf("stopped step does not say what happened: %q", detail)
+	}
+	if strings.Contains(detail, "waits for its own approval") || strings.Contains(detail, "wait until then") {
+		t.Errorf("stopped step goes untrue once the step's request is decided: %q", detail)
+	}
+	if strings.Contains(detail, "run ended with") || strings.Contains(detail, "send it again") {
+		t.Errorf("stopped step reads as a failure: %q", detail)
+	}
+}
+
 // TestInOrderOtherCallerResultUnknownStops checks that a run the waiting
 // requester claimed, with no stored result in time, stops the run: the
 // outcome is unknown, so the next step is not decided.
@@ -334,6 +410,26 @@ func TestInOrderRerunStopsAtUnfinishedPredecessor(t *testing.T) {
 		t.Fatalf("decided: got %v want none", rec.decided)
 	}
 	if !strings.Contains(stdout, "has not ended yet") || strings.Contains(stdout, "send it again") {
+		t.Errorf("stdout:\n%s", stdout)
+	}
+}
+
+// TestInOrderRerunAtAStepWaitingForItsOwnApproval: an earlier approved
+// step whose run waits for one of its own steps stops the run without
+// saying that it failed.
+func TestInOrderRerunAtAStepWaitingForItsOwnApproval(t *testing.T) {
+	rows := []groupRow{
+		{status: "approved", level: "caution", result: api.ApprovalResultStateFailed, runEnded: "awaiting_approval"},
+		{status: "pending", level: "caution", dispatch: "ok"},
+	}
+	rec, stdout, _, err := runInOrderWithMock(t, rows, yesAll, false)
+	assertExitCode(t, err, 4)
+	if len(rec.decided) != 0 {
+		t.Fatalf("decided: got %v want none", rec.decided)
+	}
+	if !strings.Contains(stdout, "approved earlier. A step of this operation asked for its own approval") ||
+		strings.Contains(stdout, "waits for its own approval") ||
+		strings.Contains(stdout, "did not end OK") || strings.Contains(stdout, "send it again") {
 		t.Errorf("stdout:\n%s", stdout)
 	}
 }

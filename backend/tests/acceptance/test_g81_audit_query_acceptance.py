@@ -91,6 +91,7 @@ from meho_backplane.mcp import eager_import_mcp_modules
 from meho_backplane.mcp import router as mcp_router
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.settings import get_settings
+from tests._container_ready import start_test_container
 from tests._oidc_jwt_helpers import (
     AUDIENCE,
     make_rsa_keypair,
@@ -151,7 +152,8 @@ async def valkey_url(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     from testcontainers.redis import RedisContainer  # type: ignore[import-untyped]
 
     image = os.environ.get("MEHO_TEST_VALKEY_IMAGE", "valkey/valkey:8")
-    with RedisContainer(image) as container:
+    container = start_test_container(lambda: RedisContainer(image), image=image, what="valkey")
+    try:
         host = container.get_container_host_ip()
         port = container.get_exposed_port(6379)
         url = f"redis://{host}:{port}/0"
@@ -165,6 +167,8 @@ async def valkey_url(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
             yield url
         finally:
             await broadcast_client_module.dispose_broadcast_client()
+    finally:
+        container.stop()
 
 
 # ---------------------------------------------------------------------------

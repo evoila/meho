@@ -53,6 +53,8 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from structlog.testing import capture_logs
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
@@ -65,12 +67,16 @@ from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import (
     ApprovalRequest,
     ApprovalRequestStatus,
+    AuditEventClass,
+    AuditLog,
     EndpointDescriptor,
     OperationGroup,
     Tenant,
+    TenantOperationSetting,
 )
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations import reset_dispatcher_caches
+from meho_backplane.operations._validate import compute_audit_params_hash
 from meho_backplane.operations.role_floors import READER_CHANGE_SENTENCE
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
@@ -104,8 +110,10 @@ _OP_READ_ONLY = "op-read-only"
 #: value-free response must never echo it.
 _SECRET_VALUE = "SUPER-SECRET-VALUE-do-not-leak-9f3a"
 
-_FROM_REF = "vault:secret/db/prod#password"
-_TO_REF = "vault:secret/db/replica#password"
+_FROM_REF = f"vault:tenants/{_TENANT_A}/db/prod#password"
+_TO_REF = f"vault:tenants/{_TENANT_A}/db/replica#password"
+#: A Vault reference outside tenant A's folder.
+_OTHER_REF = "vault:tenants/99999999-0000-0000-0000-000000000000/db/prod#password"
 
 
 @pytest.fixture(autouse=True)
@@ -448,6 +456,9 @@ def test_vault_put_confirm_renders_caution_requires_approval_banner(
     assert "data-vault-write-requires-approval" in body
     # The confirm POST carries its own CSRF header echo + disables itself.
     assert 'hx-post="/ui/vault/put"' in body
+    # A plain submit without htmx posts the fields in the body, never a query.
+    assert 'method="post"' in body
+    assert 'action="/ui/vault/put"' in body
     assert "X-CSRF-Token" in body
     assert "hx-disabled-elt" in body
     # The path defaulted from the supplied value (prefilled).
@@ -482,6 +493,8 @@ def test_vault_delete_confirm_renders_dangerous_requires_approval_banner(
     assert 'data-safety-level="dangerous"' in body
     assert "data-vault-write-requires-approval" in body
     assert 'hx-post="/ui/vault/delete"' in body
+    assert 'method="post"' in body
+    assert 'action="/ui/vault/delete"' in body
 
 
 def test_vault_move_confirm_renders_value_free_form_no_value_input(
@@ -504,6 +517,8 @@ def test_vault_move_confirm_renders_value_free_form_no_value_input(
     body = response.text
     assert 'data-safety-level="dangerous"' in body
     assert 'hx-post="/ui/vault/move"' in body
+    assert 'method="post"' in body
+    assert 'action="/ui/vault/move"' in body
     # Reference inputs + reason are present.
     assert 'name="from"' in body
     assert 'name="to"' in body
@@ -560,6 +575,8 @@ def test_vault_put_awaiting_approval_renders_banner_and_approvals_link() -> None
     assert "data-approval-deep-link" in body
     # The operator is NOT shown a silent success.
     assert 'data-vault-write-status="ok"' not in body
+    # A path inside the tenant folder still makes its approval request.
+    assert _approval_ops(_TENANT_A) == ["vault.kv.put"]
 
 
 def test_vault_move_awaiting_approval_renders_banner_and_approvals_link(
@@ -619,6 +636,19 @@ def _seed_pending_request(*, tenant_id: uuid.UUID, work_ref: str | None, minute:
 
     asyncio.run(_do())
     return request_id
+
+
+def _approval_ops(tenant_id: uuid.UUID) -> list[str]:
+    """The ``op_id`` of every ``ApprovalRequest`` row of *tenant_id*."""
+
+    async def _do() -> list[str]:
+        async with get_sessionmaker()() as session:
+            rows = await session.execute(
+                select(ApprovalRequest.op_id).where(ApprovalRequest.tenant_id == tenant_id)
+            )
+            return list(rows.scalars())
+
+    return asyncio.run(_do())
 
 
 def _put_with_parked_request(monkeypatch: pytest.MonkeyPatch, request_id: uuid.UUID) -> str:
@@ -1083,13 +1113,483 @@ def test_vault_put_tenant_scope_error_renders_friendly_message(
             headers=_csrf_headers(csrf),
             data={
                 "mount": "secret",
-                "path": "tenants/99999999-0000-0000-0000-000000000000/x",
+                "path": _tenant_path(_TENANT_A, "x"),
                 "data": '{"k": "v"}',
             },
         )
     assert response.status_code == 200, response.text
     assert 'data-vault-error="tenant_scope"' in response.text
     assert "Outside your tenant scope" in response.text
+
+
+def _real_dispatch_client(mp: pytest.MonkeyPatch) -> tuple[TestClient, respx.MockRouter, str]:
+    """A client whose writes reach the REAL dispatch and the in-process Vault fake."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_vault_descriptor()
+    fake = install_fake_client(mp, secret={"password": _SECRET_VALUE})
+    fake.sys.default_capabilities = ["create", "read", "update", "delete"]
+    _register_vault(_make_stub())
+    return _client_with_role_and_csrf(
+        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+    )
+
+
+@pytest.mark.parametrize(
+    ("url", "fields"),
+    [
+        ("/ui/vault/put", {"data": f'{{"password": "{_SECRET_VALUE}"}}'}),
+        ("/ui/vault/delete", {"versions": "1"}),
+    ],
+)
+def test_vault_write_outside_tenant_folder_shows_scope_message_and_makes_no_approval(
+    url: str, fields: dict[str, str]
+) -> None:
+    """A put or delete outside the tenant folder answers with the scope message at once.
+
+    The real dispatch runs, so an approval request would be made if the page
+    sent the write. The page checks the path first: the answer is the
+    "Outside your tenant scope" message and no approval row exists.
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        client, mock, csrf = _real_dispatch_client(mp)
+        with mock:
+            response = client.post(
+                url,
+                headers=_csrf_headers(csrf),
+                data={
+                    "mount": "secret",
+                    "path": "tenants/99999999-0000-0000-0000-000000000000/app/db",
+                    **fields,
+                },
+            )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="tenant_scope"' in response.text
+    assert "Outside your tenant scope" in response.text
+    assert "data-approval-request-id" not in response.text
+    assert _SECRET_VALUE not in response.text
+    assert _approval_ops(_TENANT_A) == []
+
+
+def test_vault_put_blank_mount_outside_tenant_folder_is_refused_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A blank mount is checked as the default mount, the one the handler uses."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_vault_descriptor()
+    _register_vault(_make_stub())
+    received = _patch_call_operation(monkeypatch, _awaiting_envelope("vault.kv.put"))
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+    )
+    with mock:
+        response = client.post(
+            "/ui/vault/put",
+            headers=_csrf_headers(csrf),
+            data={"mount": "", "path": "other/app", "data": '{"k": "v"}'},
+        )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="tenant_scope"' in response.text
+    assert received == []
+
+
+def test_vault_put_blank_mount_inside_tenant_folder_is_dispatched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A blank mount inside the tenant folder is sent, checked as the default mount.
+
+    The mount is spaces only: an empty field takes the form default, so only
+    spaces reach the page's own default-mount rule.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_vault_descriptor()
+    _register_vault(_make_stub())
+    received = _patch_call_operation(monkeypatch, _awaiting_envelope("vault.kv.put"))
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+    )
+    with mock:
+        response = client.post(
+            "/ui/vault/put",
+            headers=_csrf_headers(csrf),
+            data={"mount": "  ", "path": _tenant_path(_TENANT_A, "app"), "data": '{"k": "v"}'},
+        )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="tenant_scope"' not in response.text
+    assert len(received) == 1
+    assert "mount" not in received[0]["params"]
+
+
+def test_vault_write_outside_tenant_folder_lookup_error_still_shows_scope_message() -> None:
+    """When the operation lookup fails, the page still refuses and the log line still runs."""
+    from meho_backplane.ui.routes.vault import scope_refusal
+
+    async def _boom(**_: Any) -> None:
+        raise TimeoutError("database timeout")
+
+    with pytest.MonkeyPatch.context() as mp:
+        client, mock, csrf = _real_dispatch_client(mp)
+        mp.setattr(scope_refusal, "lookup_descriptor", _boom)
+        with mock, capture_logs() as logs:
+            response = client.post(
+                "/ui/vault/put",
+                headers=_csrf_headers(csrf),
+                data={
+                    "mount": "secret",
+                    "path": f"tenants/{_OTHER_TENANT}/app/db",
+                    "data": f'{{"password": "{_SECRET_VALUE}"}}',
+                },
+            )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="tenant_scope"' in response.text
+    lines = [entry for entry in logs if entry["event"] == "ui_vault_write_scope_refused"]
+    assert len(lines) == 1, logs
+    assert lines[0]["op_id"] == "vault.kv.put"
+    assert lines[0]["audit_id"] is None
+    assert _refusal_rows(_TENANT_A) == []
+
+
+@pytest.mark.parametrize(
+    ("from_ref", "to_ref"),
+    [(_OTHER_REF, _TO_REF), (_FROM_REF, _OTHER_REF)],
+    ids=["source-outside", "destination-outside"],
+)
+def test_vault_move_outside_tenant_folder_shows_scope_message_and_makes_no_approval(
+    _stub_embedding_service: AsyncMock, from_ref: str, to_ref: str
+) -> None:
+    """A move with a source or destination outside the tenant folder stops at once.
+
+    The real dispatch runs, so an approval request would be made if the page
+    sent the move. The page checks both references first: the answer is the
+    "Outside your tenant scope" message and no approval row exists.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_secret_broker_descriptor()
+    _register_secret_broker(_stub_embedding_service)
+    with pytest.MonkeyPatch.context() as mp:
+        install_fake_client(mp, secret={"password": _SECRET_VALUE})
+        client, mock, csrf = _client_with_role_and_csrf(
+            tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+        )
+        with mock:
+            response = client.post(
+                "/ui/vault/move",
+                headers=_csrf_headers(csrf),
+                data={"from": from_ref, "to": to_ref, "reason": "promote replica"},
+            )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="tenant_scope"' in response.text
+    assert "data-approval-request-id" not in response.text
+    assert _SECRET_VALUE not in response.text
+    assert _approval_ops(_TENANT_A) == []
+
+
+@pytest.mark.parametrize(
+    ("from_ref", "to_ref"),
+    [(_OTHER_REF, "vault:app/db"), ("vault:app/db", _OTHER_REF)],
+    ids=["source-outside", "destination-outside"],
+)
+def test_vault_move_unreadable_reference_does_not_skip_the_folder_check_of_the_other(
+    _stub_embedding_service: AsyncMock, from_ref: str, to_ref: str
+) -> None:
+    """A reference the check cannot parse does not skip the check of the other one.
+
+    ``vault:app/db`` has no ``#field``, so the check cannot use it. The other
+    reference is outside the tenant folder: the answer is the scope message
+    and no approval row exists.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_secret_broker_descriptor()
+    _register_secret_broker(_stub_embedding_service)
+    with pytest.MonkeyPatch.context() as mp:
+        install_fake_client(mp, secret={"password": _SECRET_VALUE})
+        client, mock, csrf = _client_with_role_and_csrf(
+            tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+        )
+        with mock:
+            response = client.post(
+                "/ui/vault/move",
+                headers=_csrf_headers(csrf),
+                data={"from": from_ref, "to": to_ref, "reason": "promote replica"},
+            )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="tenant_scope"' in response.text
+    assert "data-approval-request-id" not in response.text
+    assert _approval_ops(_TENANT_A) == []
+
+
+_OTHER_TENANT = "99999999-0000-0000-0000-000000000000"
+
+
+def _refusal_rows(tenant_id: uuid.UUID) -> list[dict[str, Any]]:
+    """Every ``denied`` audit row of *tenant_id*, each as a dict of all its columns."""
+
+    async def _do() -> list[dict[str, Any]]:
+        async with get_sessionmaker()() as session:
+            rows = await session.execute(
+                select(AuditLog).where(AuditLog.tenant_id == tenant_id, AuditLog.status_code == 403)
+            )
+            return [
+                {attr.key: getattr(row, attr.key) for attr in AuditLog.__mapper__.column_attrs}
+                for row in rows.scalars()
+            ]
+
+    return asyncio.run(_do())
+
+
+def _assert_one_valueless_refusal(
+    rows: list[dict[str, Any]], logs: list[dict[str, Any]], op_id: str, *forbidden: str
+) -> None:
+    """One ``denied`` row and one log line for *op_id*, neither holding a *forbidden* text."""
+    assert len(rows) == 1, rows
+    row = rows[0]
+    assert row["event_class"] == AuditEventClass.POLICY_DECISION.value
+    assert row["operator_sub"] == _OP_OPERATOR
+    assert row["path"] == op_id
+    assert row["occurred_at"] is not None
+    assert row["payload"]["result_status"] == "denied"
+    assert row["payload"]["error"]["exception_class"] == "VaultTenantScopeError"
+    assert row["payload"]["params_hash"] == compute_audit_params_hash({})
+    lines = [entry for entry in logs if entry["event"] == "ui_vault_write_scope_refused"]
+    assert len(lines) == 1, logs
+    assert lines[0]["op_id"] == op_id
+    assert lines[0]["operator_sub"] == _OP_OPERATOR
+    assert lines[0]["tenant_id"] == str(_TENANT_A)
+    assert lines[0]["audit_id"] == str(row["id"])
+    trace = repr(row) + repr(lines[0])
+    for text in (_OTHER_TENANT, _SECRET_VALUE, *forbidden):
+        assert text not in trace
+
+
+@pytest.mark.parametrize(
+    ("url", "op_id", "fields"),
+    [
+        ("/ui/vault/put", "vault.kv.put", {"data": f'{{"password": "{_SECRET_VALUE}"}}'}),
+        ("/ui/vault/delete", "vault.kv.delete", {"versions": "1"}),
+    ],
+)
+def test_vault_write_outside_tenant_folder_leaves_one_valueless_denied_row(
+    url: str, op_id: str, fields: dict[str, str]
+) -> None:
+    """A put or delete refused for the folder rule writes one ``denied`` row and one log line.
+
+    The row and the line name who, which operation and why. They hold no path
+    of the other tenant and no secret value.
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        client, mock, csrf = _real_dispatch_client(mp)
+        with mock, capture_logs() as logs:
+            response = client.post(
+                url,
+                headers=_csrf_headers(csrf),
+                data={"mount": "secret", "path": f"tenants/{_OTHER_TENANT}/app/db", **fields},
+            )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="tenant_scope"' in response.text
+    _assert_one_valueless_refusal(_refusal_rows(_TENANT_A), logs, op_id, "app/db")
+
+
+@pytest.mark.parametrize(
+    ("from_ref", "to_ref"),
+    [(_OTHER_REF, _TO_REF), (_FROM_REF, _OTHER_REF)],
+    ids=["source-outside", "destination-outside"],
+)
+def test_vault_move_outside_tenant_folder_leaves_one_valueless_denied_row(
+    _stub_embedding_service: AsyncMock, from_ref: str, to_ref: str
+) -> None:
+    """A move refused for the folder rule writes one ``denied`` row with no reference in it."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_secret_broker_descriptor()
+    _register_secret_broker(_stub_embedding_service)
+    with pytest.MonkeyPatch.context() as mp:
+        install_fake_client(mp, secret={"password": _SECRET_VALUE})
+        client, mock, csrf = _client_with_role_and_csrf(
+            tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+        )
+        with mock, capture_logs() as logs:
+            response = client.post(
+                "/ui/vault/move",
+                headers=_csrf_headers(csrf),
+                data={"from": from_ref, "to": to_ref, "reason": "promote replica"},
+            )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="tenant_scope"' in response.text
+    _assert_one_valueless_refusal(
+        _refusal_rows(_TENANT_A), logs, "secret.move", "db/prod", "db/replica", "promote replica"
+    )
+
+
+def _turn_off_for_tenant_a(product: str, impl_id: str, op_id: str) -> None:
+    """Tenant A turns the built-in operation off for itself."""
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            session.add(
+                TenantOperationSetting(
+                    tenant_id=_TENANT_A,
+                    product=product,
+                    version="1.x",
+                    impl_id=impl_id,
+                    op_id=op_id,
+                    enabled=False,
+                    set_by_sub="tenant-admin",
+                    set_at=datetime.now(UTC),
+                )
+            )
+
+    asyncio.run(_do())
+
+
+def _seed_tenant_vault_row(tenant_id: uuid.UUID, op_id: str) -> None:
+    """Give *tenant_id* its own ``vault-1.x`` connector row holding only *op_id*."""
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            session.add(
+                EndpointDescriptor(
+                    tenant_id=tenant_id,
+                    product="vault",
+                    version="1.x",
+                    impl_id="vault",
+                    op_id=op_id,
+                    source_kind="typed",
+                    method="GET",
+                    path=f"/{op_id}",
+                    summary="A tenant row.",
+                    description="a tenant row",
+                    parameter_schema={"type": "object"},
+                    safety_level="safe",
+                    is_enabled=True,
+                )
+            )
+
+    asyncio.run(_do())
+
+
+@pytest.mark.parametrize(
+    ("url", "op_id", "fields"),
+    [
+        ("/ui/vault/put", "vault.kv.put", {"data": f'{{"password": "{_SECRET_VALUE}"}}'}),
+        ("/ui/vault/delete", "vault.kv.delete", {"versions": "1"}),
+    ],
+)
+def test_vault_write_outside_tenant_folder_op_off_for_tenant_leaves_one_denied_row(
+    url: str, op_id: str, fields: dict[str, str]
+) -> None:
+    """A put or delete that is off for the tenant still leaves one ``denied`` row when refused."""
+    with pytest.MonkeyPatch.context() as mp:
+        client, mock, csrf = _real_dispatch_client(mp)
+        _turn_off_for_tenant_a("vault", "vault", op_id)
+        with mock, capture_logs() as logs:
+            response = client.post(
+                url,
+                headers=_csrf_headers(csrf),
+                data={"mount": "secret", "path": f"tenants/{_OTHER_TENANT}/app/db", **fields},
+            )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="tenant_scope"' in response.text
+    assert _approval_ops(_TENANT_A) == []
+    _assert_one_valueless_refusal(_refusal_rows(_TENANT_A), logs, op_id, "app/db")
+
+
+@pytest.mark.parametrize(
+    ("from_ref", "to_ref"),
+    [(_OTHER_REF, _TO_REF), (_FROM_REF, _OTHER_REF)],
+    ids=["source-outside", "destination-outside"],
+)
+def test_vault_move_outside_tenant_folder_op_off_for_tenant_leaves_one_denied_row(
+    _stub_embedding_service: AsyncMock, from_ref: str, to_ref: str
+) -> None:
+    """A move that is off for the tenant still leaves one ``denied`` row when refused."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_secret_broker_descriptor()
+    _register_secret_broker(_stub_embedding_service)
+    _turn_off_for_tenant_a("secret", "secret-broker", "secret.move")
+    with pytest.MonkeyPatch.context() as mp:
+        install_fake_client(mp, secret={"password": _SECRET_VALUE})
+        client, mock, csrf = _client_with_role_and_csrf(
+            tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+        )
+        with mock, capture_logs() as logs:
+            response = client.post(
+                "/ui/vault/move",
+                headers=_csrf_headers(csrf),
+                data={"from": from_ref, "to": to_ref, "reason": "promote replica"},
+            )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="tenant_scope"' in response.text
+    assert _approval_ops(_TENANT_A) == []
+    _assert_one_valueless_refusal(
+        _refusal_rows(_TENANT_A), logs, "secret.move", "db/prod", "db/replica", "promote replica"
+    )
+
+
+def test_vault_put_outside_tenant_folder_op_missing_in_tenant_row_leaves_one_denied_row() -> None:
+    """A put the tenant's own connector rows do not hold still leaves one ``denied`` row."""
+    with pytest.MonkeyPatch.context() as mp:
+        client, mock, csrf = _real_dispatch_client(mp)
+        _seed_tenant_vault_row(_TENANT_A, "vault.kv.get")
+        with mock, capture_logs() as logs:
+            response = client.post(
+                "/ui/vault/put",
+                headers=_csrf_headers(csrf),
+                data={
+                    "mount": "secret",
+                    "path": f"tenants/{_OTHER_TENANT}/app/db",
+                    "data": f'{{"password": "{_SECRET_VALUE}"}}',
+                },
+            )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="tenant_scope"' in response.text
+    assert _approval_ops(_TENANT_A) == []
+    _assert_one_valueless_refusal(_refusal_rows(_TENANT_A), logs, "vault.kv.put", "app/db")
+
+
+def test_scope_refusal_of_an_unknown_operation_writes_no_row_and_reads_no_other_tenant() -> None:
+    """With no row of the operation for the tenant, only the log line is left.
+
+    Another tenant's row of the same operation is never used for the row.
+    """
+    from meho_backplane.auth.operator import Operator
+    from meho_backplane.ui.routes.vault.scope_refusal import record_scope_refusal
+
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant_vault_row(uuid.UUID(_OTHER_TENANT), "vault.kv.only-other")
+    operator = Operator(
+        sub=_OP_OPERATOR, raw_jwt="x", tenant_id=_TENANT_A, tenant_role=TenantRole.OPERATOR
+    )
+    with capture_logs() as logs:
+        audit_id = asyncio.run(
+            record_scope_refusal(
+                operator, "vault-1.x", "vault.kv.only-other", {"error_code": "tenant_scope"}
+            )
+        )
+    assert audit_id is None
+    assert _refusal_rows(_TENANT_A) == []
+    lines = [entry for entry in logs if entry["event"] == "ui_vault_write_scope_refused"]
+    assert len(lines) == 1, logs
+    assert lines[0]["audit_id"] is None
+
+
+def test_vault_put_get_with_query_fields_stores_nothing_and_makes_no_approval() -> None:
+    """A GET to the form address with the fields in the query writes nothing.
+
+    The write route only answers POST, so the GET never reaches the dispatch:
+    no approval row is made and the answer does not echo the value.
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        client, mock, _csrf = _real_dispatch_client(mp)
+        with mock:
+            response = client.get(
+                "/ui/vault/put",
+                params={
+                    "mount": "secret",
+                    "path": _tenant_path(_TENANT_A, "app/db"),
+                    "data": f'{{"password": "{_SECRET_VALUE}"}}',
+                },
+            )
+    assert response.status_code == 405, response.text
+    assert _SECRET_VALUE not in response.text
+    assert _approval_ops(_TENANT_A) == []
 
 
 # ---------------------------------------------------------------------------

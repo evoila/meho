@@ -66,7 +66,7 @@ Your package imports MEHO only through one module:
 import meho_connector_kit as kit
 ```
 
-The kit version this page describes: **1.10**.
+The kit version this page describes: **1.13**.
 
 The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
@@ -96,6 +96,7 @@ part that starts with an underscore is private by its name too.
 | Answers | `AuthModel` | How a target logs in. |
 | Errors | `ConnectorUpstreamError` | The vendor answered with an error status. |
 | Errors | `ConnectorAuthError` | The vendor refused the credential. |
+| Errors | `AUTH_REASON_MISSING_RIGHT` | The `reason` of a `ConnectorAuthError` at sign-in when the vendor accepted the credential, but the account lacks a right. Needs kit 1.11 or higher. |
 | Errors | `ConnectorOwnMessage` | Mark an error type whose message the connector wrote itself, so MEHO shows it also for an operation that sends a secret. |
 | Errors | `CredentialsReadError` | MEHO could not read the target's secret. |
 | Errors | `VaultCredentialsReadError` | MEHO could not read the target's secret from Vault. |
@@ -114,8 +115,11 @@ part that starts with an underscore is private by its name too.
 | Approvals | `PermissionPreflight` | The type of a check that runs while a change waits: may the caller make it? |
 | Approvals | `register_permission_preflight` | Register such a check for one operation. |
 | Approvals | `declare_root_shell` | Mark the operations that change a host by running a command or script as root, for example over SSH with `sudo`. A run approval of an automation run never covers them: a person approves each call. |
-| Requests | `check_before_send` | The check of a caller's block right before a request goes out. Use it in every client your package builds itself. See "A client your package builds" below. Needs kit 1.8 or higher. |
+| Requests | `build_http_client` | Build an `httpx.AsyncClient` that checks the caller's block before each request. The one way your package builds an `httpx` client. See "A client your package builds" below. Needs kit 1.12 or higher. |
+| Requests | `check_before_send` | The check of a caller's block right before a request goes out. Call it right before each call of a client that is not `httpx`. See "A client your package builds" below. Needs kit 1.8 or higher. |
 | Requests | `PrincipalBlockedStepError` | The refusal that `check_before_send` raises when the caller is blocked. Let it pass: do not retry it and do not turn it into a vendor error. Needs kit 1.8 or higher. |
+| Requests | `login_request` | Name the requests sent inside it as a login, so they follow a redirect on the same address. See "Logins and redirects" below. Needs kit 1.13 or higher. |
+| Requests | `send_login_request` | Send one login request for a target through the client of `HttpConnector`, named as a login. See "Logins and redirects" below. Needs kit 1.13 or higher. |
 | Audit | `compute_audit_digest_hash` | A hash made with a secret key of MEHO, for a value that lands in an audit or approval row. |
 
 Inside six classes, the kit also promises some parts:
@@ -150,7 +154,12 @@ operations you register, not `execute`.
   hold. Never write a secret into an answer, an error text or a log line.
 - **Errors.** Raise `kit.ConnectorUpstreamError` when the vendor answers
   with an error, and `kit.ConnectorAuthError` when it refuses the
-  credential. A failed read must never look like an empty answer.
+  credential. When the sign-in fails because the vendor accepted the
+  credential but the account lacks a right, pass
+  `reason=kit.AUTH_REASON_MISSING_RIGHT`. MEHO then tells the reader to
+  give the account the missing right, not that the credential was
+  refused. This needs kit 1.11 or higher: `meho-connector-kit>=1.11,<2`.
+  A failed read must never look like an empty answer.
   For an operation that sends a secret, MEHO hides every error text,
   because vendor text may hold the secret. When your error message is a
   fixed sentence you wrote yourself, add `kit.ConnectorOwnMessage` as a
@@ -185,26 +194,50 @@ operations you register, not `execute`.
 - **Caches.** Key a cache you keep across calls, for example a login
   token, with `kit.target_cache_key(target)`.
 - **Clients your package builds.** Every client your package builds itself
-  carries the check of the caller's block. An `httpx.AsyncClient` gets it as
-  a request hook:
-  `httpx.AsyncClient(..., event_hooks={"request": [kit.check_before_send]})`.
-  `httpx` runs the hook before every request, also before each redirect hop
-  and each retry that your package sends again through the client. The kit
-  supports this way for `httpx`. The template's test
-  `tests/test_httpx_clients_have_the_check.py` reports every other `httpx`
-  client it finds, also a synchronous `httpx.Client`. A file that uses another
-  client goes into `EXCEPTIONS` in that test file, with one line that says
-  where the file calls `kit.check_before_send()`. Such a client (a vendor
-  library, a database driver, an SSH connection, an `httpx.Client`) calls
-  `await kit.check_before_send()` right before each call that sends something:
-  each statement, each command, each request. A blocking library that runs in
-  a thread (`asyncio.to_thread`) is checked in the event loop, right before the
-  thread starts, not inside the thread. A check before the thread starts does
-  not cover the redirects that the library follows by itself: turn them off
-  and check before each request, or use `httpx.AsyncClient` with the hook.
-  A client that MEHO builds (the one of `HttpConnector`) needs nothing. Outside
-  a running call the check does nothing. The template's test cannot see
-  clients that are not `httpx`: cover those with a test that runs them.
+  checks the caller's block before each request. See
+  [A client your package builds](#a-client-your-package-builds).
+
+**Logins and redirects.** MEHO's client (the one of `HttpConnector`)
+follows a redirect only on the same scheme, host and port. A read (GET,
+HEAD, OPTIONS) and a login follow such a redirect. A connector of MEHO
+itself gives every other request the change rule: MEHO sends it at most
+twice, and a second time only after a `307` or `308` to the same path with
+the same query. Every other redirect after a change ends the call.
+
+Your package gets the change rule when its connector class declares
+`names_its_logins = True`. Set it only when MEHO can tell each of your
+logins. A login that you send inside `auth_headers` is named already. Send
+every other login with `kit.send_login_request`, as in this example:
+
+```python
+class WidgetConnector(kit.HttpConnector):
+    names_its_logins = True
+
+    async def _log_in(self, target: kit.Target) -> str:
+        resp = await kit.send_login_request(
+            self, target, "POST", "/api/session", json={"user": "..."}
+        )
+        resp.raise_for_status()
+        return resp.json()["token"]
+```
+
+Check the answer before you read it. A redirect that MEHO does not follow,
+for example a `307` to another host, comes back as the answer when the
+setting `REDIRECT_ON_CHANGE_RESULT` is off (the default); when it is on,
+MEHO ends the login itself with a login error.
+
+`kit.send_login_request` sends the request on the client of
+`HttpConnector`, inside `kit.login_request`. A login that your package
+sends on a client it builds itself works as before: the rule above is the
+rule of MEHO's client. A request through `_get_json` or `_post_json` is
+part of an operation, never a login, also inside a
+`with kit.login_request():` block.
+
+Without `names_its_logins`, every request of your package keeps the rule
+of a read, so a login that is not named still follows a redirect on the
+same address. With it, such a login gets the change rule and can end on a
+redirect. A package that uses `kit.login_request` needs kit 1.13 or
+higher: `meho-connector-kit>=1.13,<2`.
 
 The steps, with code, are in
 [connector-packages.md, "Writing the connector"](https://github.com/evoila/meho/blob/main/docs/codebase/connector-packages.md#writing-the-connector).
@@ -214,6 +247,48 @@ More to read:
   [connectors-shared-vault-creds.md](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-shared-vault-creds.md);
 - error texts:
   [error-message-shape.md](https://github.com/evoila/meho/blob/main/docs/codebase/error-message-shape.md).
+
+### A client your package builds
+
+MEHO checks the caller's block right before each request that a client
+sends. A client that MEHO builds (the one of `HttpConnector`) needs nothing.
+For a client your package builds itself:
+
+- **`httpx`: use `kit.build_http_client(...)`.** It returns an
+  `httpx.AsyncClient` with `kit.check_before_send` as its last request hook.
+  It takes the options of `httpx.AsyncClient`, for example `base_url`,
+  `timeout`, `verify`, `auth`, `event_hooks` and `follow_redirects`. It
+  follows no redirects unless you ask; when it does, the check runs before
+  each redirect hop too. As a transport it takes only
+  `httpx.AsyncHTTPTransport(retries=0)` and `httpx.MockTransport`. It
+  refuses every other transport as one that retries by itself
+  (`httpx.AsyncHTTPTransport(retries=3)`, or a transport of another class),
+  because such a retry goes out without the check. A transport class with
+  its own send method (`handle_async_request`) is refused too. To retry, send the
+  request again through the client.
+  Needs kit 1.12 or higher: `meho-connector-kit>=1.12,<2`.
+- **The template's test** `tests/test_httpx_clients_have_the_check.py`
+  reports every other way to build an `httpx` client: `httpx.AsyncClient`
+  or `httpx.Client` under any import name, a class that inherits from one of
+  them, the request functions such as `httpx.get`, and a transport that
+  retries by itself. It follows a name into the other files of the package,
+  through a second name (`h = httpx`), and through `getattr`,
+  `importlib.import_module` and `__import__`. When the name in such a call
+  is not a fixed text, the test reports the call.
+- **A blocking library.** A file that must use the blocking `httpx.Client`
+  goes into `EXCEPTIONS` in that test, with one line that says where it calls
+  `await kit.check_before_send()`. The test prints the list. An entry leaves
+  out only the `httpx.Client` of that file: every other client in it is still
+  reported.
+- **A client that is not `httpx`** (a vendor library, a database driver, an
+  SSH connection) calls `await kit.check_before_send()` right before each
+  call that sends something. A library that runs in a thread
+  (`asyncio.to_thread`) is checked in the event loop, right before the
+  thread starts. Turn off the redirects that such a library follows by
+  itself. The template's test cannot see these clients: cover them with a
+  test that runs them.
+
+Outside a running call the check does nothing.
 
 ## 5. Add operations
 
@@ -433,7 +508,7 @@ Test against the MEHO release you build for:
    contract check:
 
    ```bash
-   uv run pytest tests/test_operation_contracts.py
+   uv run pytest tests/cross/test_operation_contracts.py
    ```
 
    The contract check reads every operation MEHO registers at start and

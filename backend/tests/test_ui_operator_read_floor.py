@@ -96,12 +96,9 @@ _OPERATOR_FLOOR_PAGES: tuple[tuple[str, str, str, str], ...] = (
     ("GET", "/ui/connectors", "GET", "/api/v1/targets"),
     ("GET", "/ui/connectors/{name}", "GET", "/api/v1/targets/{name}"),
     ("GET", "/ui/connectors/registry", "GET", "/api/v1/connectors"),
-    (
-        "GET",
-        "/ui/connectors/registry/{connector_id}/review",
-        "GET",
-        "/api/v1/connectors/{connector_id}/review",
-    ),
+    # The review drawer checks the role once it knows the scope of the
+    # import (a platform admin may open an install import), so it is not
+    # listed; the walk below still asks it for 403 to a Reader.
     ("GET", "/ui/corpus", "GET", "/api/v1/doc_collections"),
     ("GET", "/ui/corpus/collections", "GET", "/api/v1/doc_collections"),
     ("GET", "/ui/operations", "GET", "/api/v1/operations/groups"),

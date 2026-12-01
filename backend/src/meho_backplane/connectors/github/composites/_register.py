@@ -82,6 +82,7 @@ from meho_backplane.connectors.github.composites._issues import (
     issue_search_composite,
     issue_view_composite,
 )
+from meho_backplane.connectors.github.composites._names import owner_repo_params_problem
 from meho_backplane.connectors.github.composites._read import (
     pr_status_summary_composite,
     repo_view_composite,
@@ -133,6 +134,7 @@ from meho_backplane.connectors.github.composites.schemas_issues import (
     ISSUE_VIEW_PARAMETER_SCHEMA,
     ISSUE_VIEW_RESPONSE_SCHEMA,
 )
+from meho_backplane.operations._validate import register_params_check
 from meho_backplane.operations.governed_subops import declare_no_governed_subops
 from meho_backplane.operations.typed_register import register_composite_operation
 from meho_backplane.retrieval.embedding import EmbeddingService
@@ -230,6 +232,12 @@ class _CompositeSpec(NamedTuple):
     llm_instructions: dict[str, Any] | None = None
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
     changes_rights: bool = False
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 _COMPOSITES: tuple[_CompositeSpec, ...] = (
@@ -259,6 +267,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "read-only", "pulls", "status"],
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _CompositeSpec(
         op_id="gh.composite.project_view",
@@ -280,6 +294,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "read-only", "board", "projectv2", "graphql"],
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _CompositeSpec(
         op_id="gh.composite.project_item_add",
@@ -298,6 +318,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "write", "board", "projectv2", "graphql"],
         safety_level="safe",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _CompositeSpec(
         op_id="gh.composite.project_item_set_field",
@@ -318,6 +344,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "write", "board", "projectv2", "graphql"],
         safety_level="safe",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _CompositeSpec(
         op_id="gh.composite.sub_issue_add",
@@ -336,6 +368,15 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "write", "issues", "sub_issue"],
         safety_level="safe",
         requires_approval=False,
+        effect="change",
+        # replace_parent=true takes the child out of its old parent. That parent
+        # can be in another repository, and sub_issue_add links only inside one
+        # repository, so it cannot always link the child back.
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _CompositeSpec(
         op_id="gh.composite.issue_search",
@@ -353,6 +394,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "read-only", "issues", "search"],
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=ISSUE_SEARCH_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -371,6 +418,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "read-only", "issues"],
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=ISSUE_VIEW_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -389,6 +442,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "write", "issues"],
         safety_level="safe",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=ISSUE_CREATE_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -406,6 +465,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "write", "issues", "comment"],
         safety_level="safe",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=ISSUE_COMMENT_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -427,6 +492,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "read-only", "repos"],
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_call": (
                 "Call when you need the basic facts of one repository: whether it "
@@ -468,6 +539,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "write", "repos"],
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -510,6 +587,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "read-only", "git", "ref", "branch", "tag"],
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=GIT_REF_VIEW_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -528,6 +611,12 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "read-only", "git", "tree", "files"],
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=GIT_TREE_VIEW_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -547,6 +636,16 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         tags=["composite", "write", "git", "commit", "branch", "files"],
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        # A written file can be a workflow under .github/workflows/, which GitHub
+        # then runs as given.
+        runs_caller_code=True,
+        # The same file can replace a scheduled scan workflow with one that
+        # never runs on a schedule.
+        turns_off_safeguard=True,
+        interrupts_service=False,
         llm_instructions=BRANCH_COMMIT_FILES_LLM_INSTRUCTIONS,
     ),
 )
@@ -565,6 +664,18 @@ _WRITES_WITHOUT_CHECKED_STEPS: tuple[str, ...] = (
 )
 
 declare_no_governed_subops(_WRITES_WITHOUT_CHECKED_STEPS)
+
+#: The composites whose ``owner`` or ``repo`` parameter goes into a request.
+#: The dispatcher runs the one shared name check on each of them and refuses
+#: a bad name as ``invalid_params``, before anything is sent.
+NAME_CHECKED_OP_IDS: tuple[str, ...] = tuple(
+    spec.op_id
+    for spec in _COMPOSITES
+    if {"owner", "repo"} & set(spec.parameter_schema.get("properties", {}))
+)
+
+for _op_id in NAME_CHECKED_OP_IDS:
+    register_params_check(_op_id, owner_repo_params_problem)
 
 
 async def register_github_composite_operations(
@@ -608,6 +719,12 @@ async def register_github_composite_operations(
             tags=spec.tags,
             safety_level=spec.safety_level,
             requires_approval=spec.requires_approval,
+            effect=spec.effect,
+            deletes=spec.deletes,
+            cannot_be_undone=spec.cannot_be_undone,
+            runs_caller_code=spec.runs_caller_code,
+            turns_off_safeguard=spec.turns_off_safeguard,
+            interrupts_service=spec.interrupts_service,
             hard_to_undo=spec.hard_to_undo,
             changes_rights=spec.changes_rights,
             llm_instructions=spec.llm_instructions,

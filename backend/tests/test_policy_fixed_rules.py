@@ -475,7 +475,7 @@ async def test_each_approval_table_row_with_a_fixed_rule_gets_one(
 ) -> None:
     """A row gets a rule id exactly when no grant covers it, it is destructive,
     or it is a change of rights (``tests/snapshots/approval_table.json``)."""
-    from tests.test_approval_table_snapshot import _use_built_in_settings
+    from tests.cross.test_approval_table_snapshot import _use_built_in_settings
 
     _use_built_in_settings(monkeypatch)
     clear_typed_op_snapshot()
@@ -525,7 +525,7 @@ async def test_each_built_in_change_of_rights_carries_the_per_call_mark(
 ) -> None:
     """Every built-in operation that counts as a change of rights needs a
     person to approve each call, so no grant and no run approval covers it."""
-    from tests.test_approval_table_snapshot import _use_built_in_settings
+    from tests.cross.test_approval_table_snapshot import _use_built_in_settings
 
     _use_built_in_settings(monkeypatch)
     clear_typed_op_snapshot()

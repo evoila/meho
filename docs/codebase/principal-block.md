@@ -2,12 +2,47 @@
 
 ## Overview
 
-An admin can block a person in MEHO. MEHO then refuses every request of
-that login within 5 seconds, on every MEHO process.
+An admin can block a person or an agent in MEHO. MEHO then refuses every
+request of that login within 5 seconds, on every MEHO process.
 
 MEHO checks sign-in tokens itself, with no question to the login server
 for each request. A person who is disabled in the login server keeps
 working until the token ends. The block list closes that time.
+
+What a block text names:
+
+- A text that starts with `agent:` names an agent. It is the name MEHO
+  shows in the agent list (`keycloak_client_id`, for example
+  `agent:nightly-report`), and the console form offers these names to
+  pick. The block stops every token of that agent: the token in use, every
+  new one, and one of a client made again with the same name.
+  MEHO compares the token's client id with the block text, exactly. It
+  does this only for a login that is not a person: a person's token is
+  never refused by an agent name.
+- Such a text must be exactly the name of an agent in the admin's reach:
+  the own tenant for a tenant admin, every tenant for a platform admin. A
+  revoked agent counts. MEHO does not trim the text or change its letter
+  case. Any other text that starts with `agent:` gets 422, and no block is
+  stored. The answer has the shape of a body that is not valid: `detail`
+  is a list with one error of type `unknown_login`, `loc`
+  `["body", "sub"]`, and the `msg` "MEHO knows no agent with the login
+  name <text>."
+- Every other text is a login id (the token's `sub`). MEHO stores it with
+  no check. It stops only the login with that id, and MEHO never compares
+  it with a client id.
+
+How fast a block holds:
+
+- In the MEHO process that stored the block, the next request is refused,
+  unless a read of the list runs at the same time.
+- Every other MEHO process keeps its copy of the list for 5 seconds
+  (`BLOCK_CACHE_SECONDS`). So there the next request can pass for up to 5
+  seconds, plus the time of one read. The same holds for an unblock.
+  The block answer says it in one sentence (`message`): "The block is
+  stored. MEHO refuses this agent within a few seconds on every MEHO
+  process." For a login id it says "this login".
+- Test on PostgreSQL with two real processes:
+  `tests/integration/test_principal_block_two_processes_pg.py`.
 
 Who may block:
 
@@ -82,7 +117,7 @@ To stop a platform admin: another platform admin blocks the person in
 every tenant. In the login server, take the platform admin role away and
 end the person's sessions and long logins.
 
-A blocked person reads: "This person is blocked in MEHO. Ask an admin."
+A blocked login reads: "This login is blocked in MEHO. Ask an admin."
 The text names no admin and no reason.
 
 ## Key types
@@ -93,6 +128,9 @@ The text names no admin and no reason.
 - `meho_backplane/auth/principal_block.py`: the reader with its cache,
   and `block_principal`, `unblock_principal`, `list_blocked`,
   `block_set_digest`.
+- `meho_backplane/auth/principal_block_agents.py`: what a block text
+  names. `agent_name_of_token` gives the agent name of a token, and
+  `raise_if_unknown_agent` checks a block text that starts with `agent:`.
 - `meho_backplane/api/v1/principal_blocks.py`: the REST routes.
 - `meho_backplane/operations/_principal_block_gate.py`: the check for
   operation calls.
@@ -143,12 +181,12 @@ Where the list is checked:
 
 | Place | What happens |
 |---|---|
-| `verify_jwt_for_audience` (`auth/jwt.py`) | Every REST and MCP request. 403 `principal_blocked`. It runs after the current tenant is chosen. |
+| `verify_jwt_for_audience` (`auth/jwt.py`) | Every REST and MCP request. 403 `principal_blocked`. It runs after the current tenant is chosen. It checks the `sub` and, for a login that is not a person, the agent name of the token (`is_operator_blocked`). |
 | `UISessionMiddleware` (`ui/auth/middleware.py`) | Every console request, not only the 300-second token check. 403 with the plain text above. |
-| `dispatch()` (`operations/dispatcher.py`) | Every top-level operation call, also the calls of hosted agent runs and scheduled runs. Each step of a multi-step operation that runs through `dispatch()` checks again before it is sent. A `denied` result, and the vendor gets no call. |
+| `dispatch()` (`operations/dispatcher.py`) | Every top-level operation call, also the calls of hosted agent runs and scheduled runs. The top-level check reads the `sub` and the agent name of the caller's token. Each step of a multi-step operation that runs through `dispatch()` checks again before it is sent. A `denied` result, and the vendor gets no call. |
 | `enforce_subop_policy`, `run_governed_subop` (`operations/composite.py`) | Each governed direct step of a multi-step operation, also a step that is sent again on a resume. The step is refused before it is sent, and the operation returns the refusal. |
 | `raise_if_send_refused` (`auth/principal_block.py`) | A check that MEHO runs at fixed points while a call runs. A call that reaches it while its login is blocked ends with the block refusal; `dispatch()` returns it. |
-| `PrincipalBlockGate` (`agent/principal_block_gate.py`) | Every tool call and every model request of a hosted agent run and of its child runs (`invoke_agent`). The tool does not run, the model gets no further request, and the run ends failed with the refusal text. The audit row of the refused tool call has status 403 (503 when the list cannot be read). |
+| `PrincipalBlockGate` (`agent/principal_block_gate.py`) | Every tool call and every model request of a hosted agent run and of its child runs (`invoke_agent`). It checks the `sub` and the agent name of the run's token. The tool does not run, the model gets no further request, and the run ends failed with the refusal text. The audit row of the refused tool call has status 403 (503 when the list cannot be read). |
 | `invoke_agent` (`agent/invoke.py`) | A child run that is refused because its person is blocked ends failed with the refusal text, and its heartbeat stops. The refusal goes on to the parent run: the parent stops with no retry and ends failed with the same text. |
 | `refuse_resume_if_asker_blocked` (`operations/approval_queue.py`) | An approved call does not run while the person who asked is blocked. The request is refused like a release change: the claim is taken, one audit row is written, and the refusal is the stored result. The in-process agent waiter calls it too. |
 
@@ -160,6 +198,47 @@ reads the login that the dispatcher noted for the running call
 (`tracking_run` in `auth/principal_block_run.py`) and every login bound with
 `checking_logins_for_steps`. It reads a copy of the list that is at most 5
 seconds old, so it reads the database at most once in 5 seconds per process.
+
+The requests of the Vault and secret operations, the Vault login and the
+shared credential reader pass this check right before each is sent. These calls run a blocking
+library in a worker thread, so they go through `to_thread_checked`
+(`auth/send_check.py`). The worker runs the check on the event loop when it
+starts the call, so a call that waited for a free worker is checked when it
+can run. The Vault client then runs the check again right before each of its
+requests. This holds only for a request sent in a worker that
+`to_thread_checked` started. So a call that reads and then writes stops
+before the write when the caller was blocked during the read. The HTTP client that reaches another
+instance's store does the same. Outside an operation the check does nothing.
+
+Clean-up calls run with no block check: the end of MEHO's own Vault login,
+the removal of an account, user or token that the same run just made on
+a target and could not store, and the removal of the script that a VPN user
+create staged on the firewall. When such a clean-up fails, the answer and the
+audit row name what stays. One helper marks a clean-up
+(`cleanup_without_block_check` in `auth/principal_block_run.py`), and a test
+pins the places that use it (`tests/cross/test_principal_block_cleanup_guard.py`).
+The clean-up takes the id of what it removes only from the target's answer to
+the create.
+
+A run that has changed the target ends in step with the secret store. Where
+the operation has a clean-up that undoes its change, the clean-up runs. Where
+it cannot undo its change, the step that brings the target and the secret
+store in step runs to its end with no block check: the store of a token that
+the run rotated, and the setting of a password that the run stored for a
+login that exists. That request sets only the password. A change of the
+login's policies, and the create of a login that does not exist, keep the
+check. Every other request of the run keeps the check. A second helper marks
+such a step (`finish_without_block_check`), and the same test names each
+place with its rule (clean-up or finish).
+
+When a call needs approval, the op's own check before the wait, its preview,
+its permission check and, for a `destructive` call, the preview that the call
+binds to run with the same check. The block is checked once more right
+before the request is saved. A caller who is blocked before one of
+their Vault requests gets the block refusal, and no approval request is made.
+The answer says `uncertain` when a request of the preparation was sent, and
+`not_started` when none was sent. When the list cannot be read, the audit row
+has the status `error`, as for a call that runs.
 
 Once a check of a run refused, every later check of the same run refuses
 too, also when the list can be read again. The operation answers with the
@@ -175,9 +254,11 @@ The answer says what was sent (`execution_outcome`):
 - `uncertain`: an earlier step or request of the same operation was sent,
   also in the run before an approval. The text says that a part of the
   operation may have run, and not to run it again before the target is
-  checked. A request counts as sent when the HTTP connector base sends it.
-  A step on another kind of connector (SSH, a vendor library) counts from
-  its start.
+  checked. A request counts as sent when the HTTP connector base or the
+  Vault client sends it. A step on another kind of connector (SSH, another
+  vendor library) counts from its start.
+- When a clean-up could not remove what the run made, the text names it and
+  says that it stays, and `not_removed` lists it.
 
 When a target session ends and the dispatcher sends a step again, a refusal
 before the second try is the same answer as on the first try.
@@ -204,8 +285,9 @@ stream as well. A stream that waits for an announcement checks again after
 at most 2 seconds old. So a block ends the stream within 4 seconds.
 
 A hosted agent run acts as the person who started it, so it stops when
-that person is blocked. A scheduled run acts as the agent's own login, so
-it is refused only when that login is blocked.
+that person is blocked. A scheduled run acts as the agent's own login. It
+signs in with the agent's own token, so the token check refuses it when
+the agent's login id or its agent name is blocked.
 
 A block in one tenant holds only where the person works in that tenant.
 A person with several tenants who has not picked one yet is checked
@@ -226,9 +308,12 @@ REST routes (`/api/v1/principals/blocked`):
 
 - `GET`: the list. A platform admin sees every block, a tenant admin sees
   the blocks of their tenant.
-- `POST` with `{"sub", "reason"}`: block. The reason has 1 to 500
+- `POST` with `{"sub", "reason"}`: block. `sub` is a login id or an agent
+  name (see "What a block text names"). The reason has 1 to 500
   characters, with at least one that is not a blank, else 422. A second
-  block in the same scope updates the reason.
+  block in the same scope updates the reason. The 201 answer holds the
+  block, the sentence `message`, and `agent`: the agent name, or `null`
+  for a login id. Each entry of the `GET` list has `agent` too.
 - `DELETE /{sub}`: unblock. A platform admin with `tenant_admin` removes
   every block of the login, but on their own login only the block of the
   current tenant. A tenant admin removes the block of their tenant. 404
@@ -262,13 +347,17 @@ that token; the token stays in memory for this one run. This holds also
 when the challenge comes in the answer after the stored login was renewed.
 
 Console: the page `/ui/blocked-people` lists the blocks the admin may see
-(login id, tenant, reason, who blocked, when), blocks a login with a
+(login id, agent, tenant, reason, who blocked, when), blocks a login with a
 reason, and unblocks a login after a confirm step. It calls the same
 functions as the REST routes, so the rules are the same: only a person
 with `tenant_admin` may open the page or send a form (403 for anyone
 else), a tenant admin works in their own tenant, a platform admin in
 every tenant, and blocking your own login shows a refusal and writes no
-block. The admin check uses the signed-in session only. The unblock
+block. The form offers the agents in the admin's reach to pick, or takes a
+typed login id; a typed text that starts with `agent:` follows the same
+rule as the REST route. The agent list (`/ui/agents/principals`) shows the
+value a block takes in the column "Login name (a block takes it)". The
+admin check uses the signed-in session only. The unblock
 button of a row opens a confirm page; only its form (`confirm=yes`)
 removes blocks. The confirm page names the login, its blocks and the
 scope: for a platform admin the button reads "Unblock in all tenants",

@@ -58,6 +58,12 @@ class MongoOp:
     safety_level: Literal["safe", "caution", "dangerous", "destructive"]
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 #: Curated ``when_to_use`` blurbs per group. ``register_typed_operation``
@@ -153,6 +159,12 @@ _DATABASES = MongoOp(
     tags=("read-only", "mongodb", "inventory", "databases"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call first to see the databases on a MongoDB instance and their "
@@ -179,6 +191,12 @@ _COLLECTIONS = MongoOp(
     tags=("read-only", "mongodb", "inventory", "collections"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to enumerate the collections in a database before reading their stats/indexes."
@@ -205,6 +223,12 @@ _DB_STATS = MongoOp(
     tags=("read-only", "mongodb", "stats", "storage"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": "Call to see a database's data/storage/index sizes and object counts.",
         "parameter_hints": {"database": "The database to inspect."},
@@ -232,6 +256,12 @@ _COLLECTION_STATS = MongoOp(
     tags=("read-only", "mongodb", "stats", "storage"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": "Call to see a single collection's size, storage, and per-index sizes.",
         "parameter_hints": {
@@ -263,6 +293,12 @@ _INDEXES = MongoOp(
     tags=("read-only", "mongodb", "inventory", "indexes", "ttl"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to inspect a collection's indexes, including TTL 'expireAfterSeconds'."
@@ -294,6 +330,12 @@ _COUNT = MongoOp(
     tags=("read-only", "mongodb", "inventory", "count"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": "Call for a fast, metadata-based document count (not a full scan).",
         "parameter_hints": {
@@ -323,6 +365,12 @@ _SERVER_STATUS = MongoOp(
     tags=("read-only", "mongodb", "runtime", "server-status"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to triage live server health: connections, opcounters, memory, storage engine."
@@ -356,6 +404,12 @@ _REPLICA_STATUS = MongoOp(
     tags=("read-only", "mongodb", "runtime", "replica-set"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": "Call to check replica-set health, membership, and which member is primary.",
         "parameter_hints": {},
@@ -389,6 +443,12 @@ _CURRENT_OPS = MongoOp(
     tags=("read-only", "mongodb", "runtime", "activity"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to triage live activity: the long-running or lock-waiting "

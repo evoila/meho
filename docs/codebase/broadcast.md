@@ -111,8 +111,9 @@ was closed as not planned).
   2 seconds (`agent/approval_wait.py`); it no longer touches Valkey.
 - *Approvals bell.* One timer in `approvals-bell.js` dispatches
   `meho:approval-badge-poll` every 5 seconds while the page is visible;
-  both badges re-fetch `GET /ui/approvals/badge`. A decision dispatches
-  `meho:approval-bump` (badges plus the open history list).
+  the badge in the top bar re-fetches `GET /ui/approvals/badge`. A
+  decision dispatches `meho:approval-bump` (the badge plus the open
+  history list).
 - *Recent operations.* The dashboard tray (`GET /ui/dashboard/recent-operations`,
   newest 50 via the audit reader) and the connector card
   (`GET /ui/connectors/{name}/recent-operations`, newest 10) render on
@@ -245,7 +246,7 @@ CSP does not allow.
   its error texts hide the values). `broadcast/events.py` keeps lists
   only for the core connectors (`vault`, `keycloak`, `secret`,
   `targets`, `topology` and the checks plane);
-  `tests/test_op_classes.py` fails when another connector's op id lands
+  `tests/cross/test_op_classes.py` fails when another connector's op id lands
   there, and `tests/test_op_class_fixture.py` checks that no known
   operation changed its class in the move.
 
@@ -289,7 +290,7 @@ CSP does not allow.
   - Typed or multi-step operation with risk level `safe`: `read`, when
     `classify_op` has nothing better than `other`. The few `safe`
     operations that make the target do work
-    (`vmware.composite.datastore.refresh`, `rke2.etcd-snapshot.save`,
+    (`vmware.composite.datastore.refresh`,
     `vcfa.tenant.cloud_account.enumerate_images`,
     `hcx.service_mesh.diagnose`) are declared `write` in their
     connector's `op_classes.py`.
@@ -338,7 +339,7 @@ CSP does not allow.
   aggregate-only. Config scalars under secret-ish names
   (`bind_secret_id: true`, `secret_id_ttl: 3600`) are exempt so
   vetted Vault AppRole config writes keep their full mutation signal.
-  The static companion is `tests/test_broadcast_classifier_coverage.py`,
+  The static companion is `tests/cross/test_broadcast_classifier_coverage.py`,
   which enumerates every registered typed/composite op and fails CI
   when an op whose parameter schema declares a secret-shaped property
   still classifies to `write` / `other` — allowlist drift now breaks

@@ -22,7 +22,12 @@ import yaml
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
-_JOBS = ("python-unit-shard", "python-unit-shard-second-site", "python-outside-backend")
+_JOBS = (
+    "python-unit-shard",
+    "python-unit-shard-second-site",
+    "python-unit-shard-third-site",
+    "python-outside-backend",
+)
 _PINNED = re.compile(r"^actions/setup-node@[0-9a-f]{40}$")
 
 

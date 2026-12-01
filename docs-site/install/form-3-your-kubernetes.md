@@ -168,7 +168,16 @@ config:
   # List only the networks of the systems MEHO manages. Never 0.0.0.0/0.
   # Never the pod and service networks of your cluster.
   targetSsrfAllowlist: "192.0.2.0/24"
+  # The pod and service networks of your cluster (here the k3s defaults).
+  targetSsrfProtectedRanges: "10.42.0.0/16,10.43.0.0/16"
 ```
+
+The list can also hold host names. MEHO looks up a listed name and
+refuses it when it points into `config.targetSsrfProtectedRanges`, or to
+a loopback or link-local address. Inside the MEHO pod a short name is
+looked up in the cluster's own DNS first, so set the pod and service
+networks of your cluster there. Then a listed name cannot lead MEHO to
+its own database or password safe.
 
 This is a second rule, next to `networkPolicy.extraEgress` above. The
 network rule decides what the pod may reach. This list decides which
@@ -275,17 +284,18 @@ tar xzf ${TARBALL}
 sudo install -m 0755 meho /usr/local/bin/meho
 ```
 
-With the self-signed certificate, install its authority in your
-workstation's system trust store first. The CLI checks TLS against that
-store, and `meho login` has no option for a certificate file. Use the
-file `meho-ca.crt` from Step 5. How to add it to the store is in
-[TLS and ingress](tls-ingress.md#your-workstation-os-trust-store).
-
-Then log in:
+With the self-signed certificate, name its authority when you log in:
+the file `meho-ca.crt` from Step 5. Later commands against this
+backplane keep trusting it:
 
 ```bash
-meho login https://meho.example.com
+meho login https://meho.example.com --ca-file meho-ca.crt
 ```
+
+With a certificate your workstation already trusts, leave `--ca-file`
+out. To trust a private CA for every program on the workstation, add it
+to the system trust store instead; see
+[TLS and ingress](tls-ingress.md#your-workstation-os-trust-store).
 
 !!! warning "`meho login` changes your default backplane"
 

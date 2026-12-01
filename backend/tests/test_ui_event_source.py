@@ -682,3 +682,99 @@ def test_delete_soft_removes_source() -> None:
     assert resp.status_code == 303
     row = _get_row("prod-am")
     assert row is not None and row.deleted_at is not None
+
+
+def _hidden_fields(form: str) -> dict[str, str]:
+    """Return the hidden fields that a rendered form posts."""
+    return dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form))
+
+
+def _form_with_action(body: str, action: str) -> str:
+    start = body.index(f'<form method="post" action="{action}"')
+    return body[start : body.index("</form>", start)]
+
+
+def test_new_form_posts_as_a_plain_form_with_the_fields_it_renders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _store(operator: object, secret_ref: str, secret: object) -> None:
+        return None
+
+    monkeypatch.setattr("meho_backplane.api.v1.event_source.store_event_source_secret", _store)
+    _seed_tenant()
+    session_id, jwks = _role_session(TenantRole.TENANT_ADMIN)
+    client, mock = _client(session_id, jwks)
+    try:
+        page = client.get("/ui/event-sources/new")
+        hidden = _hidden_fields(_form_markup(page.text))
+        resp = client.post(
+            "/ui/event-sources",
+            data={
+                **hidden,
+                "name": "Prod Alertmanager",
+                "slug": "prod-am",
+                "kind": "alertmanager",
+                "auth_strategy": "hmac-sha256",
+                "status": "active",
+                "extras": "",
+                "secret": "hmac-signing-key",
+            },
+            cookies={CSRF_COOKIE_NAME: hidden["csrf_token"]},
+        )
+    finally:
+        mock.stop()
+    assert hidden["meho_tenant"] == str(_TENANT_A)
+    assert resp.status_code == 303, resp.text
+    assert _get_row("prod-am") is not None
+
+
+def test_delete_form_posts_as_a_plain_form_with_the_fields_it_renders() -> None:
+    _seed_tenant()
+    _seed_event_source(slug="prod-am")
+    session_id, jwks = _role_session(TenantRole.TENANT_ADMIN)
+    client, mock = _client(session_id, jwks)
+    try:
+        page = client.get("/ui/event-sources")
+        hidden = _hidden_fields(_form_with_action(page.text, "/ui/event-sources/prod-am/delete"))
+        resp = client.post(
+            "/ui/event-sources/prod-am/delete",
+            data=hidden,
+            cookies={CSRF_COOKIE_NAME: hidden["csrf_token"]},
+        )
+    finally:
+        mock.stop()
+    assert hidden["meho_tenant"] == str(_TENANT_A)
+    assert resp.status_code == 303, resp.text
+    row = _get_row("prod-am")
+    assert row is not None and row.deleted_at is not None
+
+
+def test_delete_form_without_the_page_tenant_field_is_refused_and_deletes_nothing() -> None:
+    _seed_tenant()
+    _seed_event_source(slug="prod-am")
+    session_id, jwks = _role_session(TenantRole.TENANT_ADMIN)
+    client, mock = _client(session_id, jwks)
+    try:
+        page = client.get("/ui/event-sources")
+        hidden = _hidden_fields(_form_with_action(page.text, "/ui/event-sources/prod-am/delete"))
+        without = {name: value for name, value in hidden.items() if name != "meho_tenant"}
+        refused = client.post(
+            "/ui/event-sources/prod-am/delete",
+            data=without,
+            cookies={CSRF_COOKIE_NAME: hidden["csrf_token"]},
+        )
+        row_after = _get_row("prod-am")
+        resp = client.post(
+            "/ui/event-sources/prod-am/delete",
+            data=hidden,
+            cookies={CSRF_COOKIE_NAME: hidden["csrf_token"]},
+        )
+    finally:
+        mock.stop()
+    assert "meho_tenant" in hidden
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == "The tenant changed. Reload the page."
+    assert row_after is not None and row_after.deleted_at is None
+    assert resp.status_code == 303, resp.text
+    row = _get_row("prod-am")
+    assert row is not None and row.deleted_at is not None

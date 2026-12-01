@@ -251,7 +251,9 @@ def test_policy_shadow_marks_a_stored_secret_class_as_never_granted(stored: str)
 # -- the call trace masks the path values of a stored credential_write -------------------
 
 
-@pytest.mark.parametrize(("stored", "masked"), [("credential_write", True), (None, False)])
+@pytest.mark.parametrize(
+    ("stored", "masked"), [("credential_use", True), ("credential_write", True), (None, False)]
+)
 def test_trace_address_masks_path_values_of_a_stored_credential_write(
     stored: str | None, masked: bool
 ) -> None:

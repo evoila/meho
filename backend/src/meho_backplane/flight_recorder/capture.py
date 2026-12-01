@@ -94,6 +94,7 @@ from meho_backplane.flight_recorder._capture_util import (
 )
 from meho_backplane.flight_recorder.config import should_capture
 from meho_backplane.flight_recorder.store import SpanInput, record_trace
+from meho_backplane.op_classes import SECRET_REQUEST_OP_CLASSES
 from meho_backplane.redaction.flight_recorder import redact_span
 from meho_backplane.redaction.flight_recorder.families import secret_tag_tokens
 
@@ -577,7 +578,7 @@ def _op_sends_secret(op: _OpContext) -> bool:
         return True
     return (
         op.op_id is not None
-        and resolve_op_class(op.op_id, op.stored_op_class) == "credential_write"
+        and resolve_op_class(op.op_id, op.stored_op_class) in SECRET_REQUEST_OP_CLASSES
     )
 
 

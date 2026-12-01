@@ -18,6 +18,7 @@ no row or stored class is available there.
 from __future__ import annotations
 
 import ast
+from dataclasses import dataclass
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "meho_backplane"
@@ -33,13 +34,29 @@ _ALLOWED: dict[str, str] = {
         "a count of write calls by audit row; the class the row stored counts first, "
         "the op id adds the older rows"
     ),
-    "operations/approval_queue.py": (
+}
+
+#: (file, function, call) -> why this one call on the op id alone is right. Any
+#: other such call in the same file fails the check.
+_ALLOWED_CALLS: dict[tuple[str, str, str], str] = {
+    (
+        "operations/approval_queue.py",
+        "create_pending_request",
+        "classify_op(parent_op_id)",
+    ): (
         "the parent of a waiting step is a multi-step operation, written in code; "
         "no floor stores a class on it, so its op id gives the class"
     ),
 }
 
 _CHECKED = {"classify_op", "resolve_op_class"}
+
+
+@dataclass(frozen=True)
+class _Call:
+    line: int
+    function: str
+    text: str
 
 
 def _called_name(node: ast.Call) -> str | None:
@@ -62,23 +79,43 @@ def _is_op_id_only(node: ast.Call, name: str) -> bool:
     return declared is None or (isinstance(declared, ast.Constant) and declared.value is None)
 
 
-def _op_id_only_calls() -> dict[str, list[int]]:
-    found: dict[str, list[int]] = {}
-    for path in sorted(SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
+def _calls_in(tree: ast.AST, function: str = "") -> list[_Call]:
+    """Every call on the op id alone in *tree*, with the function it is in."""
+    calls: list[_Call] = []
+    for node in ast.iter_child_nodes(tree):
+        inner = function
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            inner = node.name
+        if isinstance(node, ast.Call):
             name = _called_name(node)
             if name in _CHECKED and _is_op_id_only(node, name):
-                found.setdefault(str(path.relative_to(SRC)), []).append(node.lineno)
+                calls.append(_Call(node.lineno, function, ast.unparse(node)))
+        calls.extend(_calls_in(node, inner))
+    return calls
+
+
+def _op_id_only_calls() -> dict[str, list[_Call]]:
+    found: dict[str, list[_Call]] = {}
+    for path in sorted(SRC.rglob("*.py")):
+        calls = _calls_in(ast.parse(path.read_text(encoding="utf-8")))
+        if calls:
+            found[str(path.relative_to(SRC))] = calls
     return found
 
 
-def test_no_new_reader_of_the_class_looks_at_the_op_id_alone() -> None:
-    found = _op_id_only_calls()
+def _unexpected(found: dict[str, list[_Call]]) -> dict[str, list[int]]:
+    unexpected: dict[str, list[int]] = {}
+    for path, calls in found.items():
+        if path in _ALLOWED:
+            continue
+        lines = [c.line for c in calls if (path, c.function, c.text) not in _ALLOWED_CALLS]
+        if lines:
+            unexpected[path] = lines
+    return unexpected
 
-    unexpected = {path: lines for path, lines in found.items() if path not in _ALLOWED}
+
+def test_no_new_reader_of_the_class_looks_at_the_op_id_alone() -> None:
+    unexpected = _unexpected(_op_id_only_calls())
 
     assert not unexpected, (
         "These places read the class of an operation from the op id alone. Use the helpers "
@@ -92,12 +129,27 @@ def test_no_new_reader_of_the_class_looks_at_the_op_id_alone() -> None:
 
 def test_every_allowed_entry_still_has_such_a_call() -> None:
     found = _op_id_only_calls()
+    seen = {(path, c.function, c.text) for path, calls in found.items() for c in calls}
 
     stale = sorted(path for path in _ALLOWED if path not in found)
+    stale += sorted(" ".join(key) for key in _ALLOWED_CALLS if key not in seen)
 
     assert not stale, (
         f"Remove these entries from the list, they have no such call any more: {stale}"
     )
+
+
+def test_a_second_call_in_a_file_with_one_allowed_call_is_reported() -> None:
+    source = (
+        "async def create_pending_request(parent_op_id):\n"
+        "    return classify_op(parent_op_id)\n"
+        "\n"
+        "def another_reader(op_id):\n"
+        "    return classify_op(op_id)\n"
+    )
+    found = {"operations/approval_queue.py": _calls_in(ast.parse(source))}
+
+    assert _unexpected(found) == {"operations/approval_queue.py": [5]}
 
 
 def test_the_check_sees_a_call_on_the_op_id_alone() -> None:

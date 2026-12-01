@@ -4407,6 +4407,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>An operation answer and a trace now hide a password that stands as one plain word on a command line, for example in a log line or a process list: after an option such as <code>--password</code>, <code>sshpass -p</code>, <code>mysql -p</code>, <code>sqlcmd -P</code>, <code>ldapsearch -w</code>, <code>curl -u user:</code> or <code>smbclient -U user%</code>, or after a name such as <code>DB_PASS=</code>. The answer shows <code>[REDACTED:command_line_secret]</code> in place of the password; the option name and the other words stay. This is on for everyone, because it only replaces a secret value with a fixed mark. See https://github.com/evoila/meho/blob/main/docs/codebase/redaction.md.</td>
+<td>None.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>With <code>BACKPLANE_URL</code> set, a console write (POST, PUT, PATCH or DELETE under <code>/ui/</code>) from a browser that sends an <code>Origin</code> header and no <code>Sec-Fetch-Site</code> header counts as MEHO's own only when the scheme, host and port of the <code>Origin</code> equal those of <code>BACKPLANE_URL</code>; any other such write gets <code>403</code>. The log line <code>ui_csrf_rejected</code> of such a refusal names <code>BACKPLANE_URL</code>. The Helm chart sets <code>BACKPLANE_URL</code> from <code>config.backplaneUrl</code>, or else from <code>ingress.host</code> when the Ingress is on, with <code>https://</code> only when <code>ingress.tls.enabled</code> is true. MEHO has no setting for a second name of the console.</td>
 <td>Open MEHO under the address in <code>BACKPLANE_URL</code>, with the same scheme, host and port. When people open MEHO with <code>https://</code> but the chart builds <code>BACKPLANE_URL</code> with <code>http://</code> (an Ingress without TLS behind a load balancer that ends TLS), set <code>config.backplaneUrl</code> to the <code>https://</code> address people open. When MEHO is reached under more than one name, people use the name in <code>BACKPLANE_URL</code> for the console.</td>
 </tr>

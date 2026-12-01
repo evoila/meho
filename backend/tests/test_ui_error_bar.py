@@ -52,11 +52,10 @@ _OPT_OUT = 'data-meho-error-bar="off"'
 #: appear only once polling has stopped, so the opt-out goes inside the
 #: polling branch and both states are right. ``_CONDITIONAL`` holds those,
 #: and the rendering tests below check each state separately.
-_KEEPS_THE_BAR = {"memory/_cards.html"}
+_KEEPS_THE_BAR = {"memory/_cards.html", "approvals/_history_row.html"}
 
 #: Polled only while a run is live; the opt-out lives inside that branch.
 _CONDITIONAL = {
-    "approvals/_history_row.html",
     "approvals/_run_state.html",
     "operations/_run_state.html",
 }
@@ -67,7 +66,7 @@ _CONDITIONAL = {
 #: directly, and ``run-notices.js`` listens for the same event and asks
 #: ``GET /ui/runs/notices`` with the notices box as its source. A scan for
 #: ``every Ns`` alone does not see either of them.
-_TIMER_DRIVEN = ("{{ id_prefix }}-approvals-badge", "meho-run-notices")
+_TIMER_DRIVEN = ("{{ id_prefix }}-approvals-badge", "meho-run-notices-poll")
 
 
 @pytest.fixture(scope="module")
@@ -342,15 +341,105 @@ def test_a_polling_card_is_silent_and_a_finished_one_is_not(
     )
 
 
-def test_no_page_handles_htmx_error_events_itself() -> None:
-    """One answer to a failed update, not one per page.
+#: A page may answer a failed request itself only when it then cancels the
+#: event, so the operator is not told the same thing twice. The memory
+#: create form does: its banner names the status, sits beside the fields
+#: and keeps what was typed, which is more use than the shared bar.
+_ANSWERS_FOR_ITSELF = {"memory/_create_modal.html"}
 
-    ``session-expiry.js`` is the deliberate exception and lives in the
-    scripts, not a template: it cancels at ``htmx:beforeOnLoad``, which
-    stops htmx before any error event fires, so its 401 and CSRF banners
-    and this bar never both appear.
+#: Every spelling htmx accepts for an error handler in markup. The
+#: camelCase names are what a script listens for; the hyphenated ones are
+#: the ``hx-on::`` attribute form, and a scan for the first set alone walks
+#: straight past the second.
+_ERROR_HANDLER_SPELLINGS = (
+    "responseError",
+    "response-error",
+    "sendError",
+    "send-error",
+    "swapError",
+    "swap-error",
+    "onLoadError",
+    "load-error",
+    "htmx:timeout",
+    "htmx::timeout",
+)
+
+
+def test_no_page_answers_a_failed_request_without_cancelling_it() -> None:
+    """One message per failure, not two.
+
+    htmx accepts both ``hx-on::response-error`` and the camelCase event
+    name, and a scan for one spelling walks past the other -- which is how
+    the memory create form came to show its banner and the shared bar for
+    the same 422.
+
+    ``session-expiry.js`` is a separate, deliberate case and lives in the
+    scripts rather than a template: it cancels at ``htmx:beforeOnLoad``,
+    which stops htmx before any error event fires at all.
     """
     for path in _templates():
+        name = path.relative_to(_TEMPLATES).as_posix()
         markup = _markup(path)
-        for event in ("responseError", "sendError", "htmx:timeout", "swapError"):
-            assert event not in markup, f"{path.name} handles {event} itself"
+        handled = [s for s in _ERROR_HANDLER_SPELLINGS if s in markup]
+        if not handled:
+            continue
+        assert name in _ANSWERS_FOR_ITSELF, (
+            f"{name} answers a failed request itself ({', '.join(handled)}). "
+            "Either leave it to the shared bar, or cancel the event so the "
+            "operator is not told twice -- and say so here."
+        )
+
+
+@pytest.mark.parametrize("name", sorted(_ANSWERS_FOR_ITSELF))
+def test_a_page_that_answers_for_itself_cancels_the_event(name: str) -> None:
+    """Otherwise its own message and the shared bar both appear."""
+    markup = _markup(_TEMPLATES / name)
+    assert "preventDefault()" in markup, (
+        f"{name} shows its own message for a failed request but does not "
+        "cancel the event, so the shared bar says it again"
+    )
+
+
+def test_a_swapped_in_error_body_also_clears_the_error_flag() -> None:
+    """Eight forms swap their own 4xx body in. None may leave it an error.
+
+    ``hx-on::before-swap`` with ``shouldSwap = true`` renders the server's
+    validation message in place, which is the right answer for a form. But
+    htmx still fires ``htmx:responseError`` unless the same handler sets
+    ``isError = false`` -- and then the operator reads the field error and
+    the shared bar at once. Every handler today clears it; this fails the
+    day one does not.
+    """
+    offenders = []
+    for path in _templates():
+        markup = _markup(path)
+        for handler in re.findall(r'hx-on::before-swap="([^"]*)"', markup, re.S):
+            if "shouldSwap" in handler and "isError" not in handler:
+                offenders.append(path.relative_to(_TEMPLATES).as_posix())
+    assert not offenders, (
+        "these swap a 4xx body in without clearing isError, so the shared bar "
+        f"speaks over their own message: {sorted(set(offenders))}"
+    )
+
+
+def test_the_notices_box_itself_still_speaks() -> None:
+    """The opt-out is on the poll's source, not on the box it swaps into.
+
+    The notices appended there carry their own "View request" buttons. An
+    opt-out on the box would reach them, and a failed click would open no
+    modal and say nothing.
+    """
+    markup = _markup(_TEMPLATES / "base.html")
+    box = re.search(r'<div\b[^>]*id="meho-run-notices"[^>]*>', markup, re.S)
+    assert box, "the notices box is gone"
+    assert _OPT_OUT not in box.group(0), "the notices box silences the buttons inside it"
+    assert "meho-run-notices-poll" in _markup(_TEMPLATES / "base.html")
+
+
+def test_the_notices_poll_asks_from_its_own_source() -> None:
+    """The script has to use the opted-out span, or the split does nothing."""
+    script = (_TEMPLATES.parent / "static" / "src" / "app" / "run-notices.js").read_text(
+        encoding="utf-8"
+    )
+    assert "meho-run-notices-poll" in script
+    assert re.search(r"source:\s*source", script), "the poll still asks from the box"

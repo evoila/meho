@@ -654,33 +654,59 @@ each failed poll during an outage would bury an idle page in messages,
 which is worse than the dead control this fixes. All of them carry
 `data-meho-error-bar="off"` and go on reporting in place.
 
-**Where the opt-out goes matters as much as whether it is there.** The
-three run-state cards poll only while their run is live, and the links
-they show — "Review in approvals", the waiting-request link — appear
-only once polling has stopped. So the opt-out sits *inside* the
-`{% if ... polling %}` branch, not on the wrapper: silent while it
-refreshes itself, loud the moment there is something to click.
+**Where the opt-out goes matters as much as whether it is there**, because
+it reaches descendants. Two cards poll only while their run is live and
+show their links only once polling has stopped, so the opt-out sits
+*inside* the `{% if ... polling %}` branch: silent while it refreshes
+itself, loud the moment there is something to click.
 
 | Element | Polls while | Shows, once stopped |
 | ------- | ----------- | ------------------- |
 | `operations/_run_state.html` | `run.polling` | the approval links in `_result.html` |
 | `approvals/_run_state.html` | `run.polling` | the waiting-request link |
-| `approvals/_history_row.html` | `live.polling` | the row's own links |
 
-**One element genuinely cannot have it both ways.** `memory/_cards.html`
-polls every 60s unconditionally and holds the bulk form
-(`POST /ui/memory/bulk`) inside it the whole time, so there is no branch
-to hang the opt-out on. Silencing it would silence a failed bulk change,
-and a person who sees nothing happen does it again; it stays loud.
+**Two elements cannot have it both ways and stay loud.**
+`memory/_cards.html` polls every 60s and holds the bulk form the whole
+time; `approvals/_history_row.html` polls while its request is live and
+shows its Review/View button either way. There is no branch to hang an
+opt-out on without reaching a click, and a silenced click is the failure
+this whole thing exists to end, so both keep the bar.
 
-`tests/test_ui_error_bar.py` holds every half of that rule: each plain
-poll must carry the opt-out; each conditional one must carry it *inside*
-the branch and nowhere else, checked by rendering both states of the
-real template; the timer-driven elements must carry it, and a third
-listener on the timer event fails the test rather than quietly starting
-to raise bars; and `memory/_cards.html` must not carry it while
-something driven by a click is still inside it, so the exception cannot
-outlive its reason.
+**The run-notices box is the same problem solved differently.** The
+notices appended to it carry their own "View request" buttons, so the
+opt-out cannot go on the box. Instead the poll asks from a hidden sibling,
+`#meho-run-notices-poll`, which carries it: htmx reports the request's
+*source* as `detail.elt`, so the timer is quiet while every click inside
+the box still speaks. `run-notices.js` passes `source` and `target`
+separately for exactly this reason.
+
+### One message per failure
+
+A page may answer a failed request itself — the memory create form does,
+with a banner that names the status, sits beside the fields and keeps what
+was typed, which is more use than the shared bar. It then calls
+`event.preventDefault()`, which is the bar's second opt-out, so the
+operator is told once rather than twice.
+
+Two spellings matter here. htmx accepts `hx-on::response-error` in markup
+as well as the camelCase event name a script listens for, and a scan for
+one walks straight past the other — which is how that form came to show
+its banner *and* the bar for the same 422.
+
+The eight forms that swap their own 4xx body in with
+`hx-on::before-swap` are fine, and for a precise reason: each sets
+`event.detail.isError = false`, which stops htmx firing the error event at
+all. A handler that set `shouldSwap` without it would render the field
+error and the bar together.
+
+`tests/test_ui_error_bar.py` holds every half of this: each plain poll
+must carry the opt-out; each conditional one must carry it inside the
+branch and nowhere else, checked by rendering both states of the real
+template; the timer-driven elements must carry it, and a third listener on
+the timer event fails rather than quietly raising bars; the two loud
+exceptions must still contain something driven by a click; a template that
+answers for itself must cancel the event; and a `before-swap` handler that
+swaps a 4xx body must clear `isError`.
 
 **`session-expiry.js` does not collide with it.** It cancels at
 `htmx:beforeOnLoad`, which stops htmx's response processing before any

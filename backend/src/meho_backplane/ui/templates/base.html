@@ -430,9 +430,14 @@
     </div>
 
     {# "The run has ended" notices (#5110), added by ``run-notices.js``. #}
-    {# run-notices.js asks GET /ui/runs/notices from the same 5s timer, with
-       this box as the source. Another request nobody asked for. #}
-    <div id="meho-run-notices" data-meho-error-bar="off" class="toast toast-end toast-bottom z-50" aria-live="polite"></div>
+    {# run-notices.js asks GET /ui/runs/notices from the shell's 5s timer.
+       The opt-out cannot go on the box: the notices it appends carry their
+       own "View request" buttons, and an opt-out there would reach them, so
+       a failed click would open no modal and say nothing. So the poll gets
+       a source of its own -- this empty span, which holds the bar back for
+       the timer alone while every click inside the box still speaks. #}
+    <span id="meho-run-notices-poll" data-meho-error-bar="off" hidden></span>
+    <div id="meho-run-notices" class="toast toast-end toast-bottom z-50" aria-live="polite"></div>
 
     {# Per-surface deferred JS that does NOT register Alpine
        components -- plain-JS page scripts (topology) and heavy vendor

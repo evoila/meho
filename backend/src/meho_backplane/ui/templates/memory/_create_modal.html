@@ -279,6 +279,15 @@ Markdown body. Bare URLs (https://example.com) are linkified."
     }
     message.textContent = text;
     banner.classList.remove('hidden');
+    // This banner is the message for this failure: it names the status,
+    // sits beside the fields and keeps what was typed. Cancelling the
+    // event keeps the shared message bar from saying the same thing a
+    // second time, in a less useful place. Only after the banner is
+    // actually shown -- the early returns above leave the event alone,
+    // so the bar still speaks when this form cannot.
+    if (event && typeof event.preventDefault === 'function') {
+      event.preventDefault();
+    }
   };
 </script>
 

@@ -291,6 +291,23 @@ jobs:
           fi
           echo "Quarantine digest=${DIGEST}"
 
+      - name: Install trivy for the scan step
+        # The installer inside trivy-action downloads trivy with one try, so
+        # one error answer from the release site made the run red. This step
+        # downloads the pinned version with three tries and checks its
+        # sha256 (scripts/ci/install_tool.sh), and puts it on the PATH. The
+        # scan step below runs with skip-setup-trivy, so it uses this file.
+        # The version and the sha256 are in scripts/ci/tool-versions.env.
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source "${GITHUB_WORKSPACE}/scripts/ci/tool-versions.env"
+          "${GITHUB_WORKSPACE}/scripts/ci/install_tool.sh" trivy "${TRIVY_VER}" \
+            "https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VER}/trivy_${TRIVY_VER#v}_Linux-64bit.tar.gz" \
+            "${TRIVY_SHA}" trivy
+
       - name: Vulnerability scan (trivy — gates promotion on fixable CRITICAL/HIGH)
         id: trivy
         # trivy scans the quarantine digest (OS packages + language deps,
@@ -323,9 +340,14 @@ jobs:
         #     file at the repo root. Each line names one finding and the day
         #     its exception ends. From that day trivy stops ignoring it by
         #     itself. The file says why each exception exists.
+        #   - `skip-setup-trivy: true`: the action downloads no trivy. It runs
+        #     the trivy of the step before. Its vulnerability database comes
+        #     from the action's cache, and trivy tries a second registry
+        #     when the first one answers with an error.
         if: github.event_name != 'pull_request'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
+          skip-setup-trivy: true
           image-ref: ghcr.io/evoila/meho@${{ steps.build.outputs.digest }}
           format: sarif
           output: trivy-results.sarif
@@ -445,6 +467,43 @@ jobs:
         run: |
           cosign sign --yes "ghcr.io/evoila/meho@${DIGEST}"
 
+      - name: Install Syft for the SBOM step
+        id: syft
+        # The installer inside anchore/sbom-action downloads Syft with one
+        # try, so one error answer from the release site made the run red.
+        # This step downloads the pinned Syft with three tries and checks
+        # its sha256 (scripts/ci/fetch_with_retry.sh). Then it puts the file
+        # in the runner's tool cache, at RUNNER_TOOL_CACHE/syft/<version>/x64
+        # with an "x64.complete" marker. The action looks there first for
+        # the version in its `syft-version` input, and downloads nothing
+        # when the file is there. The version and the sha256 are in
+        # scripts/ci/tool-versions.env.
+        # When this step fails after three tries, the run fails: there is no
+        # SBOM without Syft.
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source "${GITHUB_WORKSPACE}/scripts/ci/tool-versions.env"
+          if [ "${RUNNER_ARCH}" != "X64" ]; then
+            echo "::error::The pinned Syft file is for x64 runners. This runner is ${RUNNER_ARCH}." >&2
+            exit 1
+          fi
+          work="$(mktemp -d)"
+          trap 'rm -rf "${work}"' EXIT
+          "${GITHUB_WORKSPACE}/scripts/ci/fetch_with_retry.sh" \
+            "https://github.com/anchore/syft/releases/download/${SYFT_VER}/syft_${SYFT_VER#v}_linux_amd64.tar.gz" \
+            "${work}/syft.tar.gz" "${SYFT_SHA}"
+          tar -xzf "${work}/syft.tar.gz" -C "${work}" syft
+          dir="${RUNNER_TOOL_CACHE}/syft/${SYFT_VER#v}/x64"
+          rm -rf "${dir}" "${dir}.complete"
+          mkdir -p "${dir}"
+          install -m 0755 "${work}/syft" "${dir}/syft"
+          touch "${dir}.complete"
+          "${dir}/syft" version
+          echo "version=${SYFT_VER}" >> "${GITHUB_OUTPUT}"
+
       - name: Generate SBOM (syft via anchore/sbom-action)
         # anchore/sbom-action wraps syft. It pulls the image by digest (the
         # `image:` input accepts `repo@sha256:...`) and emits the SBOM in the
@@ -457,9 +516,14 @@ jobs:
         # (named `sbom.spdx.json` by default) so it's downloadable for 90 days
         # even before the attest step runs. We *also* pass `output-file:` so
         # the file lives at a predictable path for the cosign attest step.
+        #
+        # `syft-version` is the version of the step before, so the action
+        # finds that Syft in the tool cache and downloads nothing. A failure
+        # of this step still fails the run.
         if: github.event_name != 'pull_request'
         uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c  # v0.24.3
         with:
+          syft-version: ${{ steps.syft.outputs.version }}
           image: ghcr.io/evoila/meho@${{ steps.build.outputs.digest }}
           format: spdx-json
           output-file: sbom.spdx.json

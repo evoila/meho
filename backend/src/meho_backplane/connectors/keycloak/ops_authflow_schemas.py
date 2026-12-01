@@ -176,7 +176,7 @@ APPROVAL_FLOW_OPS: tuple[KeycloakOp, ...] = (
         deletes=False,
         cannot_be_undone=False,
         runs_caller_code=False,
-        turns_off_safeguard=False,
+        turns_off_safeguard=True,
         interrupts_service=False,
     ),
 )

@@ -447,3 +447,12 @@ async def test_k8s_line_over_the_byte_cap_before_the_newest_lines() -> None:
         assert "text" not in json.dumps(answer["rows"])
         window = await _k8s(log, since=_stamp(1))
         assert window["total"] == 2 and "text" not in json.dumps(window["rows"])
+
+
+def test_k8s_key_mark_stays_when_the_next_chunk_has_none() -> None:
+    """The saved end of a chunk holds only the end of the mark: the full mark stays."""
+    buffer = logs_read_source._LineBuffer()
+    mark = _BEGIN.encode()
+    buffer.add(b"x" * logs_read_source.MAX_BODY_BYTES + mark + b"y" * 110)
+    buffer.add(b"z" * 10)
+    assert buffer.take().text.endswith(_BEGIN)

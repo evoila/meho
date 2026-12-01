@@ -127,11 +127,14 @@ class _LineBuffer:
             del self._kept[MAX_CONTEXT_LINE_CHARS:]
 
     def _watch(self, part: bytes) -> None:
-        """Remember the last key mark; it can be spread over two parts."""
+        """Remember the last key mark; it can be spread over two parts.
+
+        Only a mark that ends in *part* replaces the one found before.
+        """
         data = self._end + part
         at = data.rfind(_KEY_MARK_END)
-        if at >= 0:
-            stop = at + len(_KEY_MARK_END)
+        stop = at + len(_KEY_MARK_END)
+        if at >= 0 and stop > len(self._end):
             self._mark = data[max(0, stop - _KEY_MARK_BYTES) : stop]
         self._end = data[-_KEY_MARK_BYTES:]
 

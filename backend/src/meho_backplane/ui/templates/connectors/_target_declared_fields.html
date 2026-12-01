@@ -30,7 +30,8 @@
       hx-trigger="change"
       hx-target="#target-declared-fields"
       hx-swap="innerHTML"
-      hx-include="[name='product'],[name='port'],[name='declared_port']"
+      hx-include="closest form"
+      hx-params="product,preferred_impl_id,port,declared_port"
       class="select select-bordered select-sm w-full {% if declared.impl_error %}select-error{% endif %}"
       aria-label="Connector"
     >

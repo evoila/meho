@@ -46,6 +46,14 @@ class AzureTypedOp:
     #: stop or overwrite something, and whether it gives or takes rights.
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
     changes_rights: bool = False
+    #: The six facts of what a call does (``register_typed_operation``). None means
+    #: "not declared"; every operation here declares all six.
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 #: The parameter schema of an operation that takes no parameters.

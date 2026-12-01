@@ -62,6 +62,14 @@ class EntraTypedOp:
     safety_level: Literal["safe", "caution", "dangerous", "destructive"]
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
+    #: The six facts of what a call does (``register_typed_operation``). None means
+    #: "not declared"; every operation here declares all six.
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 #: The text of the group. The AI reads it through ``list_operation_groups``
@@ -106,6 +114,12 @@ def _read(
         tags=(*_READ_TAGS, *tags),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=ENTRA_LLM_INSTRUCTIONS[op_id],
     )
 
@@ -223,6 +237,12 @@ async def register_entra_typed_operations(
             tags=list(op.tags),
             safety_level=op.safety_level,
             requires_approval=op.requires_approval,
+            effect=op.effect,
+            deletes=op.deletes,
+            cannot_be_undone=op.cannot_be_undone,
+            runs_caller_code=op.runs_caller_code,
+            turns_off_safeguard=op.turns_off_safeguard,
+            interrupts_service=op.interrupts_service,
             llm_instructions=op.llm_instructions,
             embedding_service=embedding_service,
         )

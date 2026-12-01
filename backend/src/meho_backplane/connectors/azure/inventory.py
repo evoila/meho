@@ -114,6 +114,12 @@ def _read(
         tags=(*_READ, *tags),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=guidance,
     )
 
@@ -298,6 +304,12 @@ _TAG_UPDATE = AzureTypedOp(
     tags=(*_TAGS, "tag", "write"),
     safety_level="caution",
     requires_approval=True,
+    effect="change",
+    deletes=True,
+    cannot_be_undone=True,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_call": (
             "Call to add, change or remove tags on one resource or resource group of "

@@ -50,6 +50,7 @@ from aiohttp import ClientHttpProxyError
 from aiohttp.abc import ResolveResult
 
 from meho_backplane.targets.ssrf_guard import (
+    TARGET_NETWORKS_COMMAND,
     TARGET_SSRF_ALLOWLIST_ENV,
     TargetDestinationBlockedError,
     _dialed_host,
@@ -90,7 +91,8 @@ def _unresolved(host: str) -> list[str] | None:
         "target host name does not resolve, so MEHO cannot check its address; "
         "refusing to connect (fix the DNS record or use an IP address; for a "
         "Kubernetes target behind a proxy, list the exact host name in "
-        f"{TARGET_SSRF_ALLOWLIST_ENV})"
+        f"{TARGET_SSRF_ALLOWLIST_ENV}; on a Linux server install, "
+        f"{TARGET_NETWORKS_COMMAND} takes no host names, so use an IP address there)"
     )
 
 

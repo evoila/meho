@@ -547,7 +547,9 @@ the firewall with your SSH range, your certificate, the data, the
 passwords and the keys. It does not
 write the two first-login files again. From v0.47.0, it writes the CA file
 again and, as the install does, names where to read the first-start list
-at the end.
+at the end. From v0.50.0, its result also has the `Target networks` line
+of the install: the list, or that there is none and the command that sets
+it.
 
 **One minor version at a time.** RKE2 moves only one minor version at a
 time, for example from v1.37 to v1.38, but not from v1.37 to v1.39. When

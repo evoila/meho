@@ -298,6 +298,14 @@ the built-in Kubernetes or the pod itself (#6828; see
 ranges of the install record (`render_target_values` in
 `deploy/linux-server/lib/targets.sh`).
 
+The backend does not know its install form, so its refusals name both ways
+to set the list: the env var, and `sudo meho-host target-networks <list>`
+(`TARGET_NETWORKS_COMMAND` in `ssrf_guard.py`; #6859). The refusal of a
+non-public address says that the command replaces the whole list. The
+refusal of a name that does not resolve at connect time (`_unresolved` in
+`dial_guard.py`) says that the command takes no host names, so on a Linux
+server the admin uses an IP address.
+
 ## References
 
 - Socket-boundary pinning: binds the SSRF destination check to the

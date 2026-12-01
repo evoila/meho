@@ -177,6 +177,42 @@ def test_the_rest_422_keeps_the_destination_reason(
     assert any(reason in error["msg"] for error in response.json()["detail"]), response.text
 
 
+def test_the_refusal_names_the_env_var_and_the_linux_server_command(
+    _guard_live: pytest.MonkeyPatch,
+) -> None:
+    # The backend does not know its install form. A Linux server admin sets
+    # no env var, so the refusal also names meho-host, whose list takes only
+    # ranges and addresses and replaces the whole list.
+    with pytest.raises(TargetDestinationBlockedError) as excinfo:
+        assert_public_destination("10.0.0.1")
+
+    message = str(excinfo.value)
+    assert message.startswith("target destination is not a public address")
+    assert "MEHO_TARGET_SSRF_ALLOWLIST" in message
+    assert "on a Linux server install, add its address range with " in message
+    assert "sudo meho-host target-networks <list>, which replaces the whole list" in message
+
+
+def test_the_rest_422_keeps_the_linux_server_command(_guard_live: pytest.MonkeyPatch) -> None:
+    app = _build_app()
+    app.add_exception_handler(RequestValidationError, request_validation_exception_handler)
+    key = make_rsa_keypair("kid-A")
+    with respx.mock as mock_router:
+        mock_discovery_and_jwks(mock_router, public_jwks(key))
+        response = TestClient(app).post(
+            "/api/v1/targets",
+            json=_create_kwargs(host="10.0.0.1"),
+            headers={"Authorization": f"Bearer {_admin_token(key)}"},
+        )
+
+    assert response.status_code == 422, response.text
+    messages = [error["msg"] for error in response.json()["detail"]]
+    assert any(
+        "MEHO_TARGET_SSRF_ALLOWLIST" in msg and "sudo meho-host target-networks <list>" in msg
+        for msg in messages
+    ), response.text
+
+
 def _screened_update(**fields: Any) -> TargetUpdate:
     """Build a PATCH body, then run the route's screen with a stored row (no port).
 

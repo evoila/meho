@@ -71,6 +71,16 @@ def _blocks_bff_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     reset_block_cache()
 
 
+@pytest.fixture
+def _frozen_block_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop the clock of the block list, so the list in memory never runs out.
+
+    A test that writes a block straight into the table and expects the next
+    request not to see it yet must not depend on how long a request takes.
+    """
+    monkeypatch.setattr(principal_block, "time", SimpleNamespace(monotonic=lambda: 1_000.0))
+
+
 def _build_app() -> FastAPI:
     """The console routes behind the production middleware, audit innermost."""
     app = FastAPI()
@@ -445,6 +455,7 @@ def test_the_first_click_on_unblock_only_shows_the_confirm_page() -> None:
     assert _block_rows() == [("in-b", str(_TENANT_B), "reason b")]
 
 
+@pytest.mark.usefixtures("_frozen_block_clock")
 def test_the_page_never_unblocks_the_admins_own_login() -> None:
     _tenants()
     _seed_blocks((_OP_A, str(_TENANT_B), "own block in b"), ("in-b", str(_TENANT_B), "reason b"))
@@ -1160,6 +1171,7 @@ def test_the_menu_flag_is_not_part_of_the_request_schema() -> None:
     assert "is_tenant_admin" not in schemas.get("UISessionContext", {}).get("properties", {})
 
 
+@pytest.mark.usefixtures("_frozen_block_clock")
 def test_the_hint_of_a_block_in_every_tenant_names_who_removes_it() -> None:
     # Another process blocks the admin in every tenant. The cached list does
     # not show it yet, so the admin still opens the page, and the page reads
@@ -1181,6 +1193,7 @@ def test_the_hint_of_a_block_in_every_tenant_names_who_removes_it() -> None:
     assert refused.status_code == 200
 
 
+@pytest.mark.usefixtures("_frozen_block_clock")
 def test_the_hint_of_a_tenant_admin_says_another_admin_removes_the_block() -> None:
     _tenants()
     client, mock, csrf = _client()

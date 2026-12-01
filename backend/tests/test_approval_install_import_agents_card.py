@@ -11,7 +11,9 @@ stored. Every other reader gets the same keys without the other tenant's
 data, in every view: REST get and list, ``meho_approvals_get`` and
 ``meho_approvals_list``, the console detail page and the bell panel. The
 stored card stays whole, and the click runs the file. With
-``CUSTOM_POLICY`` off, no reader sees the part.
+``CUSTOM_POLICY`` off, no reader sees the part. With a slow write of the
+policy compare result, the REST views still answer at once: the shared test
+setup drops that write.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from meho_backplane.mcp.tools.approvals import _effect_for
 from meho_backplane.operations.platform_admin_card import card_for_reader
 from meho_backplane.settings import get_settings
 
+from ._compare_write_helpers import TEST_LIMIT_SECONDS, approval_compares, slow_compare_write
 from ._install_card_readers_helpers import (
     PLATFORM_ADMIN,
     as_reader_fixture,  # noqa: F401
@@ -185,6 +188,25 @@ async def test_every_other_reader_gets_the_keys_without_the_other_tenant(
         assert not _names_b(answer)
     (row,) = await requests()
     assert row.proposed_effect["preview"] == stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switches")
+@pytest.mark.timeout(TEST_LIMIT_SECONDS, func_only=True)
+async def test_the_rest_views_start_no_compare_write(
+    client: TestClient, embedding: AsyncMock, as_reader: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await setup_ops(embedding)
+    key = make_rsa_keypair("kid-agents-card-no-write")
+    request_id, _stored = await _ask(client, key)
+    as_reader(reader(TenantRole.TENANT_ADMIN))
+    started = slow_compare_write(monkeypatch)
+    compares = approval_compares()
+    (got_status, _g), (list_status, _l) = rest_cards(client, request_id)
+
+    assert (got_status, list_status) == (200, 200)
+    assert approval_compares() > compares
+    assert started == []
 
 
 @pytest.mark.asyncio

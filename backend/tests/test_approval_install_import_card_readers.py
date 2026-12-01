@@ -12,7 +12,8 @@ inside them, in every view: REST get and list, the MCP tools
 with the tool's role check), and the console detail page, bell panel and
 list. A card with no tenant data reads as stored for every reader. The
 stored card stays whole, and the run after a click in the console applies
-the full file.
+the full file. With a slow write of the policy compare result, the console
+pages still answer at once: the shared test setup drops that write.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from meho_backplane.db.models import AuditLog, EventOutbox
 from meho_backplane.operations.platform_admin_card import card_for_reader
 from meho_backplane.settings import get_settings
 
+from ._compare_write_helpers import TEST_LIMIT_SECONDS, approval_compares, slow_compare_write
 from ._install_card_readers_helpers import (
     INSTALL_FILE,
     PLATFORM_ADMIN,
@@ -179,6 +181,30 @@ async def test_the_console_shows_the_tenant_data_to_no_one_but_a_platform_admin(
         assert page.status_code == 200, (name, page.text)
         assert POLICY_APPLY_OP_ID in page.text, name
         assert not names_b(page.text), name
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switches")
+@pytest.mark.timeout(TEST_LIMIT_SECONDS, func_only=True)
+async def test_the_console_pages_start_no_compare_write(
+    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await setup_ops(embedding)
+    key, request_id, _stored = await _ask_as(client, "kid-card-no-write", tenant_data=True)
+    started = slow_compare_write(monkeypatch)
+    compares = approval_compares()
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        await console_session(
+            client, key, sub="person-a", role=TenantRole.TENANT_ADMIN, platform_admin=False
+        )
+        pages = console_pages(client, request_id)
+    client.cookies.clear()
+
+    for name, page in pages.items():
+        assert page.status_code == 200, (name, page.text)
+    assert approval_compares() > compares
+    assert started == []
 
 
 @pytest.mark.asyncio

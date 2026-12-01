@@ -170,6 +170,12 @@ _LOGS_READ_OP = LinuxOp(
             "lines, call linux.service.status for it."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 #: The ops of this module, composed onto ``LINUX_OPS``.

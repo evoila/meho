@@ -841,7 +841,14 @@ with a token becomes a call of this op.
   repeatable. To correct the realm of a Keycloak target:
   `meho targets update <target> --set-extra managed_realm=<realm>`.
 - **Fields.** Every field of `TargetUpdate` except `name`. Only the sent
-  fields change; an explicit `null` clears a nullable field. A call with
+  fields change; an explicit `null` clears a nullable field. A `null` for
+  a field that must have a value (`aliases`, `product`, `host`,
+  `auth_model`, `vpn_required`, `verify_tls`, `extras`, `extras_changes`)
+  is refused with 422 that names the field, and nothing changes. This holds
+  for `PATCH` too, before a call can wait for approval. The published
+  schema of `TargetUpdate` has `null` in the type of a field only when
+  `null` clears it (`_null_refused` in `targets/schemas.py`;
+  `tests/test_targets_update_null_fields.py` pins every field). A call with
   no field besides `target_id` is refused, and nothing changes.
 - **Role.** The role floor is `tenant_admin`, like `PATCH`. A person with
   the `operator` role is refused on every path, also through

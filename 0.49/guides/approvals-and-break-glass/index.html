@@ -3724,18 +3724,26 @@ other, approve them as a group, oldest first:</p>
 <p>Each step is an ordinary approval and runs at once. MEHO goes on to the
 next step only when the run was OK. It stops at the first step that fails
 or is refused, and names that step and the steps it did not run. At each
-step it shows what the step does and asks you to type <code>yes</code> first. In
-the console, filter the Pending tab to the change ticket and use
-<strong>Approve group in order</strong>. The sign-in rules hold for every step: when
-a step needs a new sign-in (your sign-in is too old, or the step is
-<code>destructive</code> and your sign-in already approved something), the run
-stops there and shows <strong>Sign in again</strong>. Sign in, then start the run
-again; the steps that ran OK are skipped.</p>
+step it shows what the step does and asks you to type <code>yes</code> first. On the
+command line, a step that runs a script gets no question: the run stops
+at it and says to approve that request on its own, with
+<code>meho approvals approve &lt;id&gt;</code>. In the console, filter the Pending tab to
+the change ticket and use <strong>Approve group in order</strong>. The sign-in rules
+hold for every step: when a step needs a new sign-in (your sign-in is too
+old, or the step is <code>destructive</code> and your sign-in already approved
+something), the run stops there and shows <strong>Sign in again</strong>. Sign in, then
+start the run again; the steps that ran OK are skipped.</p>
 <p>You can also approve several requests by id in one run:
 <code>meho approvals approve &lt;id&gt; &lt;id&gt; ...</code>. The command shows each request
 (what it does, the operation, the connector and its version, the target,
 the risk level and the parameters) and asks you to type <code>yes</code> for each
-one. Anything else skips that request.</p>
+one. Anything else skips that request. A request that runs a script gets
+no question here: the command says to approve it on its own, with
+<code>meho approvals approve &lt;id&gt;</code>. When you type the answers, the command
+skips that request, and a request that is not pending, and goes on.
+With answers from a pipe or a file, a run with several ids stops at the
+first request it cannot ask: it prints every result so far and sends no
+decision for that request or for the requests after it.</p>
 <h2 id="approve-on-the-command-line">Approve on the command line<a class="headerlink" href="#approve-on-the-command-line" title="Permanent link">&para;</a></h2>
 <p><strong>Approving asks you to sign in again.</strong> An approval must come from a
 person who is present, so MEHO checks the sign-in behind every approval.

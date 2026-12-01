@@ -4402,7 +4402,7 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
-<td><code>meho approvals approve &lt;id&gt;</code> for a request that runs a script now shows the script's SHA-256 and asks first. From a pipe it approves only when the matching SHA-256 is given. Several ids and <code>--in-order</code> follow the same rule, and an id given twice is refused.</td>
+<td><code>meho approvals approve &lt;id&gt;</code> for a request that runs a script now shows the script's SHA-256 and asks first. From a pipe it approves only when the matching SHA-256 is given. With several ids and with <code>--in-order</code>, approve does not approve a request that runs a script: approve it on its own, with its id. An id given twice is refused.</td>
 <td>Change any script that approves such a request: pass the reviewed SHA-256 on standard input, or approve in a terminal or on the console.</td>
 </tr>
 <tr>

@@ -9491,9 +9491,12 @@ type PolicyShadowDifferenceView struct {
 //
 // “since“ and “until“ are the counted range, in whole hours: the
 // request's “since“ moved back and “until“ moved forward to the start
-// of an hour. “calls“ and “approvals“ hold the counts of each kind.
-// “differences“ lists up to “limit“ differences of the range, newest
-// first; “calls.differed + approvals.differed“ is how many there are.
+// of an hour. “calls“ and “approvals“ hold the counts of each kind,
+// for the whole range. “differences“ lists one page of up to “limit“
+// differences of the range, newest first; “calls.differed +
+// approvals.differed“ is how many there are in all. “next_cursor“ is
+// “null“ on the last page; else send it back as “cursor“ to read the
+// next page. Every time carries its UTC offset.
 type PolicyShadowResult struct {
 	// Approvals The three counts of one kind.
 	//
@@ -9511,6 +9514,7 @@ type PolicyShadowResult struct {
 	// that broke before an answer.
 	Calls       PolicyShadowCounts           `json:"calls"`
 	Differences []PolicyShadowDifferenceView `json:"differences"`
+	NextCursor  *string                      `json:"next_cursor"`
 	Since       time.Time                    `json:"since"`
 	Until       time.Time                    `json:"until"`
 }
@@ -14012,6 +14016,7 @@ type PolicyShadowApiV1AuditPolicyShadowGetParams struct {
 	Since         *string `form:"since,omitempty" json:"since,omitempty"`
 	Until         *string `form:"until,omitempty" json:"until,omitempty"`
 	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -31882,6 +31887,22 @@ func NewPolicyShadowApiV1AuditPolicyShadowGetRequest(server string, params *Poli
 		if params.Limit != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "cursor", runtime.ParamLocationQuery, *params.Cursor); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err

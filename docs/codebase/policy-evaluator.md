@@ -623,6 +623,10 @@ not valid.
 
 ## How to read a shadow run
 
+The shadow run is on when `POLICY_ENGINE_SHADOW` is on. With
+`CUSTOM_POLICY` on, the compare runs too, also when `POLICY_ENGINE_SHADOW`
+is off.
+
 Ask MEHO for the result of a time range:
 
 ```
@@ -644,7 +648,8 @@ answer says which range it counted.
      "connector_id": "...", "op_id": "...",
      "today_answer": "wait", "shadow_answer": "run",
      "shadow_rule": "standing_grant:standing_grant"}
-  ]
+  ],
+  "next_cursor": "..."
 }
 ```
 
@@ -664,6 +669,15 @@ Read it in this order:
    `shadow_rule` is the evaluator's rule as `<source>:<rule id>`. To see
    the steps of the evaluator, find the `policy_shadow_mismatch` line of
    the same time and operation (next section).
+4. **`next_cursor`.** When it is not `null`, there are more differences.
+   Send the same request again with `cursor=<next_cursor>` to read the
+   next page. Keep doing so until `next_cursor` is `null`; then you have
+   read every difference of the range. The counts are always for the
+   whole range, on every page.
+
+During a live run, the counts and the list are read one after the
+other. So for a moment they can differ by a compare that was written
+between the two reads.
 
 What is stored:
 
@@ -674,12 +688,18 @@ What is stored:
   the evaluator's rule and the tenant. **No parameter value and no
   secret.**
 - MEHO writes both in one transaction of its own, after the compare. When
-  the write fails, the call goes on with today's answer and
-  `policy_shadow_store_failed_total{kind}` rises by one. An approval
+  the write fails, or takes longer than half a second
+  (`WRITE_LIMIT_SECONDS` in `policy/shadow_results.py`), MEHO stops it.
+  The call goes on with today's answer, only the shadow result is lost,
+  and `policy_shadow_store_failed_total{kind}` rises by one. An approval
   answer is written in the background, because the "may I approve?"
-  answer cannot wait.
+  answer cannot wait. When the answer is part of an approve or a reject,
+  the write starts only after the database transaction of that approve
+  or reject ends, so it never waits for the approve's own lock.
 - With the switch off, nothing is stored and nothing is counted.
-- The rows stay until someone removes them.
+- Rows older than 30 days are removed. The clean-up loop of the
+  flight-recorder traces does it once per hour
+  (`delete_older_than` in `policy/shadow_results.py`).
 
 Who may read: the same people as for the audit log. The `operator` role
 or higher, only the own tenant. A machine login (an agent, a service

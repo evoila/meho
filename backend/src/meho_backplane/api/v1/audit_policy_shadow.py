@@ -6,8 +6,9 @@
 With ``POLICY_ENGINE_SHADOW`` on, MEHO compares the policy evaluator's
 answer with the answer in force and keeps the result
 (:mod:`meho_backplane.policy.shadow_results`). This route answers, for a
-time range, the three counts per kind (compared, differed, failed) and the
-stored differences, newest first.
+time range, the three counts per kind (compared, differed, failed) and one
+page of the stored differences, newest first. ``next_cursor`` reads the
+next page.
 
 Same rights as the audit routes in :mod:`meho_backplane.api.v1.audit`:
 ``operator`` role minimum, tenant from the JWT, and a machine login reads
@@ -25,7 +26,14 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 
-from meho_backplane.audit_query import DurationParseError, own_rows_sub, parse_duration
+from meho_backplane.audit_query import (
+    DurationParseError,
+    InvalidCursorError,
+    decode_cursor,
+    encode_cursor,
+    own_rows_sub,
+    parse_duration,
+)
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import require_role
 from meho_backplane.policy.shadow_results import ShadowCounts, read_results
@@ -81,9 +89,12 @@ class PolicyShadowResult(BaseModel):
 
     ``since`` and ``until`` are the counted range, in whole hours: the
     request's ``since`` moved back and ``until`` moved forward to the start
-    of an hour. ``calls`` and ``approvals`` hold the counts of each kind.
-    ``differences`` lists up to ``limit`` differences of the range, newest
-    first; ``calls.differed + approvals.differed`` is how many there are.
+    of an hour. ``calls`` and ``approvals`` hold the counts of each kind,
+    for the whole range. ``differences`` lists one page of up to ``limit``
+    differences of the range, newest first; ``calls.differed +
+    approvals.differed`` is how many there are in all. ``next_cursor`` is
+    ``null`` on the last page; else send it back as ``cursor`` to read the
+    next page. Every time carries its UTC offset.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -93,6 +104,12 @@ class PolicyShadowResult(BaseModel):
     calls: PolicyShadowCounts
     approvals: PolicyShadowCounts
     differences: list[PolicyShadowDifferenceView]
+    next_cursor: str | None = None
+
+
+def _utc(moment: datetime) -> datetime:
+    """*moment* with its UTC offset; a time read back with no zone is UTC."""
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
 
 
 def _counts(counts: ShadowCounts | None) -> PolicyShadowCounts:
@@ -108,12 +125,13 @@ async def policy_shadow(
     since: str = Query(default="24h", max_length=32),
     until: str | None = Query(default=None, max_length=32),
     limit: int = Query(default=100, ge=1, le=1000),
+    cursor: str | None = Query(default=None, max_length=256),
     operator: Operator = _require_operator,
 ) -> PolicyShadowResult:
     """The counts and differences of a shadow run in a time range, tenant-scoped.
 
     *since* and *until* take ``24h`` / ``7d`` or an ISO-8601 time; *until*
-    is now when not set.
+    is now when not set. *cursor* is the ``next_cursor`` of the page before.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id="meho.audit.query",
@@ -127,23 +145,28 @@ async def policy_shadow(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if until_at < since_at:
         raise HTTPException(status_code=400, detail="until is before since")
+    try:
+        after = decode_cursor(cursor) if cursor is not None else None
+    except InvalidCursorError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     result = await read_results(
         tenant_id=operator.tenant_id,
         since=since_at,
         until=until_at,
         owner_sub=own_rows_sub(operator),
         limit=limit,
+        after=after,
     )
     structlog.contextvars.bind_contextvars(audit_row_count=len(result.differences))
     return PolicyShadowResult(
-        since=result.since,
-        until=result.until,
+        since=_utc(result.since),
+        until=_utc(result.until),
         calls=_counts(result.counts.get("call")),
         approvals=_counts(result.counts.get("approval")),
         differences=[
             PolicyShadowDifferenceView(
                 id=row.id,
-                occurred_at=row.occurred_at,
+                occurred_at=_utc(row.occurred_at),
                 kind=row.kind,
                 caller_kind=row.caller_kind,
                 connector_id=row.connector_id,
@@ -154,4 +177,5 @@ async def policy_shadow(
             )
             for row in result.differences
         ],
+        next_cursor=encode_cursor(result.next_page) if result.next_page is not None else None,
     )

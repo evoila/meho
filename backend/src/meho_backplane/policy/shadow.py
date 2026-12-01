@@ -41,6 +41,7 @@ from typing import Any
 
 import structlog
 from prometheus_client import Counter
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import Operator, PrincipalKind, is_human_principal
@@ -458,9 +459,17 @@ def approval_ask_of(operator: Operator, request: ApprovalRequest) -> ApprovalAsk
     )
 
 
-def shadow_approval(operator: Operator, request: ApprovalRequest, *, today: bool) -> None:
+def shadow_approval(
+    operator: Operator,
+    request: ApprovalRequest,
+    *,
+    today: bool,
+    after: AsyncSession | None = None,
+) -> None:
     """Compare the evaluator with today's answer *today* to "may approve?". Never raises.
 
+    With *after*, the result is stored only when the open transaction of
+    *after* ends (:func:`~meho_backplane.policy.shadow_results.record_soon`).
     Does nothing while the ``POLICY_ENGINE_SHADOW`` switch is off.
     """
     if not shadow_enabled():
@@ -470,11 +479,11 @@ def shadow_approval(operator: Operator, request: ApprovalRequest, *, today: bool
     except Exception:
         _log.exception("policy_shadow_failed", kind="approval", op_id=request.op_id)
         POLICY_SHADOW_FAILED_TOTAL.labels(kind="approval").inc()
-        record_soon(operator, kind="approval", outcome="failed")
+        record_soon(operator, kind="approval", outcome="failed", after=after)
         return
     POLICY_SHADOW_COMPARED_TOTAL.labels(kind="approval").inc()
     if allowed == today:
-        record_soon(operator, kind="approval", outcome="same")
+        record_soon(operator, kind="approval", outcome="same", after=after)
         return
     POLICY_SHADOW_MISMATCH_TOTAL.labels(kind="approval").inc()
     _log.warning(
@@ -502,6 +511,7 @@ def shadow_approval(operator: Operator, request: ApprovalRequest, *, today: bool
             shadow_answer=_approval_answer(allowed),
             shadow_rule=_rule_label(rule),
         ),
+        after=after,
     )
 
 

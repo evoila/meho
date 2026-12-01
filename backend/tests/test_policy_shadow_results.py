@@ -21,10 +21,13 @@ of a time range; a machine login reads only its own, as in the audit log.
 from __future__ import annotations
 
 import asyncio
+import re
+import time
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 import respx
@@ -396,3 +399,121 @@ async def test_the_limit_caps_the_list_but_not_the_counts(client: TestClient, st
 
     assert len(body["differences"]) == 1
     assert body["calls"]["differed"] == 2
+
+
+async def test_a_slow_write_is_cut_off_and_keeps_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def slow_write(*_args: Any, **_kwargs: Any) -> None:
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(shadow, "evaluate", _forced(Verdict.DENY))
+    monkeypatch.setattr(shadow_results, "_add_count", slow_write)
+    before = _metrics()
+
+    started = time.monotonic()
+    verdict = await _gate("person", _operator("person"), _descriptor("safe"))
+    took = time.monotonic() - started
+
+    assert verdict is PermissionVerdict.AUTO_EXECUTE
+    assert took < shadow_results.WRITE_LIMIT_SECONDS + 0.5
+    assert _grew(before, _metrics())["store_failed"] == 1
+    assert await _differences() == []
+
+
+async def test_an_approval_write_waits_until_the_transaction_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        shadow,
+        "may_approve",
+        lambda *_a, **_k: (False, RuleRef(source="default", rule_id="forced", text="x")),
+    )
+    request = _request(requester="other", level="caution")
+    async with get_sessionmaker()() as session:
+        await session.execute(select(PolicyShadowCount))
+        shadow.shadow_approval(_operator("person"), request, today=True, after=session)
+        assert set() == shadow_results._PENDING
+        await session.rollback()
+    await _pending_writes()
+
+    (row,) = await _differences()
+    assert row.kind == "approval"
+
+
+_RFC3339 = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
+
+
+async def test_every_time_in_the_answer_carries_its_utc_offset(
+    client: TestClient, stored: None
+) -> None:
+    body = _get(client, sub=_PERSON_SUB).json()
+
+    times = [body["since"], body["until"], *(row["occurred_at"] for row in body["differences"])]
+    assert len(times) == 4
+    for value in times:
+        assert _RFC3339.match(value), value
+        assert datetime.fromisoformat(value).utcoffset() is not None
+
+
+async def test_the_next_page_holds_the_rest_of_the_differences(client: TestClient) -> None:
+    person = _login(_PERSON_SUB, PrincipalKind.USER)
+    for name in ("first.op", "second.op", "third.op"):
+        await record(person, kind="call", outcome="differed", difference=_difference(name))
+
+    first = _get(client, sub=_PERSON_SUB, query="?limit=2").json()
+    assert len(first["differences"]) == 2
+    assert first["next_cursor"]
+    cursor = quote(first["next_cursor"])
+    second = _get(client, sub=_PERSON_SUB, query=f"?limit=2&cursor={cursor}").json()
+
+    assert len(second["differences"]) == 1
+    assert second["next_cursor"] is None
+    assert second["calls"]["differed"] == 3
+    read = [row["op_id"] for row in first["differences"] + second["differences"]]
+    assert sorted(read) == ["first.op", "second.op", "third.op"]
+
+
+async def test_a_bad_cursor_is_400(client: TestClient) -> None:
+    assert _get(client, sub=_PERSON_SUB, query="?cursor=not-a-cursor").status_code == 400
+
+
+async def test_the_clean_up_tick_removes_rows_older_than_30_days() -> None:
+    from meho_backplane.flight_recorder.reaper import _run_one_reap_tick
+
+    now = datetime.now(UTC)
+    old = now - timedelta(days=shadow_results.KEEP_DAYS + 1)
+    async with get_sessionmaker()() as session:
+        for moment, op_id in ((old, "old.op"), (now, "new.op")):
+            session.add(
+                PolicyShadowDifference(
+                    tenant_id=_TENANT,
+                    occurred_at=moment,
+                    kind="call",
+                    caller_sub=_PERSON_SUB,
+                    caller_kind="user",
+                    connector_id=None,
+                    op_id=op_id,
+                    today_answer="wait",
+                    shadow_answer="run",
+                    shadow_rule="default:x",
+                )
+            )
+            session.add(
+                PolicyShadowCount(
+                    tenant_id=_TENANT,
+                    hour=shadow_results.hour_of(moment),
+                    kind="call",
+                    caller_sub=_PERSON_SUB,
+                    compared=1,
+                    differed=1,
+                    failed=0,
+                )
+            )
+        await session.commit()
+
+    await _run_one_reap_tick()
+
+    assert [row.op_id for row in await _differences()] == ["new.op"]
+    (count,) = await _counts()
+    assert count.hour.replace(tzinfo=UTC) == shadow_results.hour_of(now)

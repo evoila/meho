@@ -9155,7 +9155,7 @@
           "audit"
         ],
         "summary": "Policy Shadow",
-        "description": "The counts and differences of a shadow run in a time range, tenant-scoped.\n\n*since* and *until* take ``24h`` / ``7d`` or an ISO-8601 time; *until*\nis now when not set.",
+        "description": "The counts and differences of a shadow run in a time range, tenant-scoped.\n\n*since* and *until* take ``24h`` / ``7d`` or an ISO-8601 time; *until*\nis now when not set. *cursor* is the ``next_cursor`` of the page before.",
         "operationId": "policy_shadow_api_v1_audit_policy_shadow_get",
         "parameters": [
           {
@@ -9190,6 +9190,17 @@
               "minimum": 1,
               "default": 100,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "nullable": true,
+              "title": "Cursor"
             }
           },
           {
@@ -42331,6 +42342,11 @@
             },
             "type": "array",
             "title": "Differences"
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "title": "Next Cursor"
           }
         },
         "type": "object",
@@ -42342,7 +42358,7 @@
           "differences"
         ],
         "title": "PolicyShadowResult",
-        "description": "200 body for ``GET /api/v1/audit/policy-shadow``.\n\n``since`` and ``until`` are the counted range, in whole hours: the\nrequest's ``since`` moved back and ``until`` moved forward to the start\nof an hour. ``calls`` and ``approvals`` hold the counts of each kind.\n``differences`` lists up to ``limit`` differences of the range, newest\nfirst; ``calls.differed + approvals.differed`` is how many there are."
+        "description": "200 body for ``GET /api/v1/audit/policy-shadow``.\n\n``since`` and ``until`` are the counted range, in whole hours: the\nrequest's ``since`` moved back and ``until`` moved forward to the start\nof an hour. ``calls`` and ``approvals`` hold the counts of each kind,\nfor the whole range. ``differences`` lists one page of up to ``limit``\ndifferences of the range, newest first; ``calls.differed +\napprovals.differed`` is how many there are in all. ``next_cursor`` is\n``null`` on the last page; else send it back as ``cursor`` to read the\nnext page. Every time carries its UTC offset."
       },
       "PolicyValidateResponse": {
         "properties": {

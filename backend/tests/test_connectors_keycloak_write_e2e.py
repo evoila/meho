@@ -572,20 +572,23 @@ async def test_write_ops_visible_to_search_operations(
 # A number under a secret name on the realm card of a waiting call
 # ---------------------------------------------------------------------------
 
+# Twelve digits, so the number cannot turn up by chance in a random id of the row.
+_SECRET_NUMBER = 471147114711
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "representation",
     [
-        {"realm": "example", "attributes": {"token_1": 4711}},
-        {"realm": "example", "password": 4711},
+        {"realm": "example", "attributes": {"token_1": _SECRET_NUMBER}},
+        {"realm": "example", "password": _SECRET_NUMBER},
     ],
     ids=["attributes_token_1", "password"],
 )
 async def test_realm_create_card_hides_a_number_under_a_secret_name(
     keycloak_write_e2e: KeycloakConnector, representation: dict[str, Any]
 ) -> None:
-    """The realm card shows the mark, and 4711 is in no column of the row."""
+    """The realm card shows the mark, and the number is in no column of the row."""
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
         resolved_target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
@@ -606,7 +609,9 @@ async def test_realm_create_card_hides_a_number_under_a_secret_name(
     assert isinstance(row.proposed_effect, dict)
     assert REDACTED in repr(row.proposed_effect["preview"])
     columns = ApprovalRequest.__table__.columns
-    assert "4711" not in "\n".join(f"{c.name}={getattr(row, c.name)!r}" for c in columns)
+    assert str(_SECRET_NUMBER) not in "\n".join(
+        f"{c.name}={getattr(row, c.name)!r}" for c in columns
+    )
 
 
 # ---------------------------------------------------------------------------

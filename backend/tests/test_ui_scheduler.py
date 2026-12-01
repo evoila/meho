@@ -28,6 +28,7 @@ engine.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -638,8 +639,15 @@ def test_detail_humanises_one_off_and_skip_timestamps() -> None:
     assert "2026-06-18 08:00 UTC</time>" in body  # last_skipped_at
     # The ISO instant stays machine-readable in the attribute.
     assert f'datetime="{fire_at.isoformat()}"' in body
-    # Microsecond precision never reaches the visible text.
-    assert "483920" not in body.replace(fire_at.isoformat(), "")
+    # Microsecond precision never reaches the visible text. The check reads
+    # only the text between the tags: script and style blocks go with their
+    # contents, and every tag goes with all its attributes, so a random
+    # value in an attribute cannot match. The random trigger id is shown as
+    # text, so it is taken out too.
+    text = re.sub(r"(?is)<(script|style)\b.*?</\1\s*>", "", body)
+    visible = re.sub(r"(?s)<[^>]*>", " ", text).replace(str(tid), "")
+    assert "483920" not in visible
+    assert not re.search(r":\d{2}\.\d{6}", visible)
     assert "+00:00</" not in body
 
 

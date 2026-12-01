@@ -107,6 +107,7 @@ from meho_backplane.operations.ingest._llm_grouping_internals import (
     DEFAULT_MIN_GROUPS,
     LlmClient,
     build_connector_id,
+    load_unassigned_ops,
 )
 from meho_backplane.operations.ingest.api_schemas import (
     AffectedSensorModel,
@@ -1272,6 +1273,7 @@ class IngestionPipelineService:
             tenant_id=tenant_id,
             embedding_service=self._embedding_service,
             register_shim=register_shim,
+            operator=self._operator,
         )
         await upsert_spec_provenance(
             sessionmaker,
@@ -1341,8 +1343,15 @@ class IngestionPipelineService:
         again (:func:`~meho_backplane.operations.ingest.group_attributes.refresh_group_marks`):
         a group that got an operation with no stored attributes is not
         confirmed any more, and a group the pack's overlay names in full is
-        confirmed by the pack.
+        confirmed by the pack. The operations with no group before the
+        grouping are the ones that can join a group; a person's mark that
+        this step clears or replaces gets one audit row that names them.
         """
+        async with sessionmaker() as session:
+            ungrouped = await load_unassigned_ops(
+                session, product=product, version=version, impl_id=impl_id, tenant_id=tenant_id
+            )
+        joined_op_ids = {row.op_id for row in ungrouped}
         llm_client = self._llm_client_factory()
         result = await run_llm_grouping(
             llm_client=llm_client,
@@ -1365,6 +1374,10 @@ class IngestionPipelineService:
                 impl_id=impl_id,
                 tenant_id=tenant_id,
                 overlay_keys=attributes_overlay_for(product, version),
+                joined_op_ids=joined_op_ids,
+                connector_id=build_connector_id(product, version, impl_id),
+                operator_sub=self._operator.sub,
+                operator_tenant_id=self._operator.tenant_id,
                 now=datetime.now(UTC),
             )
             await session.commit()

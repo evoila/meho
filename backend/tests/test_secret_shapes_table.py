@@ -193,6 +193,23 @@ def _cookie_part() -> str:
     return _word(19) + _RNG.choice(string.digits)
 
 
+#: The HMAC algorithms of a BIND key (``tsig-keygen -a``).
+_BIND_ALGORITHMS = (
+    "hmac-md5",
+    "hmac-sha1",
+    "hmac-sha224",
+    "hmac-sha256",
+    "hmac-sha384",
+    "hmac-sha512",
+)
+#: Made-up BIND key values, by their ``=`` padding.
+_BIND_VALUES = {"=": "keyQDwKWoxbmpQATtEAJLTNHx=", "==": "pWDqDwKWoxbmpQATtEAJLTNH=="}
+
+
+def _bind_key(algorithm: str, value: str) -> str:
+    return f'key "rndc-key" {{ algorithm {algorithm}; secret "{value}"; }};'
+
+
 _SURE = {"hidden": True, "refused": True}
 _HIDDEN_ONLY = {"hidden": True, "refused": False}
 _SHOWN = {"hidden": False, "refused": False}
@@ -411,8 +428,31 @@ SHAPES = (
             + '=="; };'
         ),
         **_HIDDEN_ONLY,
-        others=_PAGE_AND_SESSION,
+        others=_OTHERS,
         pattern="bind_key_secret",
+    ),
+    # Fixed BIND key commands. Each value holds a secret word right before
+    # its ``=`` padding, so the whole value must be hidden, not only the
+    # part after the first ``=``.
+    *(
+        Shape(
+            f"BIND key {algorithm} ends in {padding}",
+            lambda text=text: text,
+            **_HIDDEN_ONLY,
+            others=_OTHERS,
+        )
+        for algorithm in _BIND_ALGORITHMS
+        for padding, value in _BIND_VALUES.items()
+        for text in (_bind_key(algorithm, value),)
+    ),
+    # A password as one plain word after a short option of a known tool. The
+    # command preview has its own rule for options and leaves this one out;
+    # a knowledge page and a session file show example commands.
+    Shape(
+        "password on a command line",
+        lambda: "ldapsearch -x -w " + _word(12, string.ascii_letters),
+        **_HIDDEN_ONLY,
+        pattern="command_line_secret",
     ),
     # No clear prefix: shown unless a label stands in front of it.
     Shape("three random parts", lambda: f"{_word(20)}.{_word(30)}.{_word(30)}", **_SHOWN),
@@ -461,6 +501,58 @@ def test_a_shape_in_a_sentence(shape: Shape, place: Place) -> None:
 def test_a_chat_token_is_hidden_whole(shape: Shape, place: Place) -> None:
     left = place.run(_sentence(shape.make()))
     assert left == _sentence(_TOKEN_MARKERS[place.name])
+
+
+#: What a hiding place puts in place of a BIND key value.
+_BIND_MARKERS = {
+    "card": "[REDACTED:bind_key_secret]",
+    "stored": "[REDACTED:bind_key_secret]",
+    "session": "[REDACTED:bind_key_secret]",
+    "command": HIDDEN,
+}
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "padding", "place"),
+    [
+        pytest.param(algorithm, padding, place, id=f"{algorithm}-{padding}-{place.name}")
+        for algorithm in _BIND_ALGORITHMS
+        for padding in _BIND_VALUES
+        for place in PLACES
+        if place.name in _BIND_MARKERS
+    ],
+)
+def test_a_bind_key_is_hidden_whole(algorithm: str, padding: str, place: Place) -> None:
+    value = _BIND_VALUES[padding]
+    left = place.run(_sentence(_bind_key(algorithm, value)))
+    hidden = _bind_key(algorithm, value).replace(f'"{value}"', _BIND_MARKERS[place.name])
+    assert left == _sentence(hidden)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'kubectl delete secret "obsolete";',
+        "sh -c 'kubectl delete secret \"obsolete\";'",
+    ],
+)
+def test_the_command_preview_keeps_the_name_of_a_secret_object(command: str) -> None:
+    assert _command(command) == command
+
+
+#: A made-up BIND key value for the row with a closed key block.
+_BIND_VALUE_IN_SCRIPT = "pWDqDwKWoxbmpQATtEAJLTNH=="
+
+
+def test_the_command_preview_after_a_closed_key_block() -> None:
+    script = (
+        f'key "rndc-key" {{ algorithm hmac-sha256; secret "{_BIND_VALUE_IN_SCRIPT}"; }};\n'
+        'kubectl delete secret "obsolete";'
+    )
+    left = _command(script)
+    assert left == script.replace(f'"{_BIND_VALUE_IN_SCRIPT}"', HIDDEN)
+    assert left.count(HIDDEN) == 1
+    assert 'kubectl delete secret "obsolete";' in left
 
 
 @pytest.mark.parametrize(
@@ -515,10 +607,8 @@ _BIND_KEY_WITH_A_HIDDEN_WORD = (
 
 def test_a_bind_key_whose_secret_holds_a_word_another_rule_hides() -> None:
     value = _BIND_KEY_WITH_A_HIDDEN_WORD
-    # The command preview reads the secret as a name that holds "pwd", and
-    # hides only what comes after its "=". The rest of the secret stays.
-    # This pins what the preview does today; it does not say it is right.
-    assert _command(value) == value.replace('=="', "=" + HIDDEN + '"')
+    # The command preview hides the whole secret with one marker.
+    assert _command(value) == value.replace('"ltDUPXQfIxMPwdcBCRSysJWJ=="', HIDDEN)
     bind_key = next(shape for shape in SHAPES if shape.name == "BIND key")
     for place in PLACES:
         if place.name != "command":

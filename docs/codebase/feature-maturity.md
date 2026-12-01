@@ -85,7 +85,7 @@ in-process — there is deliberately no dedicated REST read surface):
   registry by `backend/scripts/generate_maturity_index.py` and
   **committed** (the docs-site CI job installs only the `docs`
   dependency group and must not import the backend), with a freshness
-  gate in `backend/tests/test_maturity_surface_drift.py` that turns a
+  gate in `backend/tests/cross/test_maturity_surface_drift.py` that turns a
   registry edit without regeneration into a red unit lane — the same
   committed-derived-artifact shape as `cli/api/openapi.json`. The
   same module is the **drift guard**: every MCP tool, public REST
@@ -142,7 +142,7 @@ expectations from the registry so a retier never requires a test edit.
 - `backend/tests/test_maturity_propagation.py` — #2675 surface tests;
   every expectation derives from the registry (a retier never
   requires a test edit).
-- `backend/tests/test_maturity_surface_drift.py` — #2678 drift guard
+- `backend/tests/cross/test_maturity_surface_drift.py` — #2678 drift guard
   (MCP / REST / CLI-manifest tripwire / UI classes) + the generated
   maturity-index page's freshness and anchor gates;
   `backend/tests/test_ui_maturity_badge.py` — #2677 badge chips,

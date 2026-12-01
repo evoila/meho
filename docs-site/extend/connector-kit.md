@@ -271,7 +271,10 @@ For a client your package builds itself:
   reports every other way to build an `httpx` client: `httpx.AsyncClient`
   or `httpx.Client` under any import name, a class that inherits from one of
   them, the request functions such as `httpx.get`, and a transport that
-  retries by itself.
+  retries by itself. It follows a name into the other files of the package,
+  through a second name (`h = httpx`), and through `getattr`,
+  `importlib.import_module` and `__import__`. When the name in such a call
+  is not a fixed text, the test reports the call.
 - **A blocking library.** A file that must use the blocking `httpx.Client`
   goes into `EXCEPTIONS` in that test, with one line that says where it calls
   `await kit.check_before_send()`. The test prints the list. An entry leaves
@@ -505,7 +508,7 @@ Test against the MEHO release you build for:
    contract check:
 
    ```bash
-   uv run pytest tests/test_operation_contracts.py
+   uv run pytest tests/cross/test_operation_contracts.py
    ```
 
    The contract check reads every operation MEHO registers at start and

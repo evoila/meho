@@ -231,12 +231,11 @@ async def _existing_role_target() -> Any:
         {"vault_role": "narrow-role", "vault_mount": "jwt-third"},
         {"vault_mount": "jwt-other"},
         {},
-        None,
     ],
-    ids=["change-role", "change-mount", "remove-role", "remove-both", "clear-extras"],
+    ids=["change-role", "change-mount", "remove-role", "remove-both"],
 )
 async def test_update_vault_login_keys_needs_platform_admin(
-    client: TestClient, extras: dict[str, Any] | None
+    client: TestClient, extras: dict[str, Any]
 ) -> None:
     await _existing_role_target()
     key = make_rsa_keypair("kid-A")
@@ -248,6 +247,26 @@ async def test_update_vault_login_keys_needs_platform_admin(
         )
         assert response.status_code == 403, response.text
         assert response.json()["detail"] == VAULT_LOGIN_ROLE_REQUIRES_PLATFORM_ADMIN
+        after = client.get("/api/v1/targets/vault-existing", headers=headers)
+    assert after.json()["extras"] == _ROLE_EXTRAS
+
+
+@pytest.mark.asyncio
+async def test_update_with_extras_null_is_refused_and_keeps_vault_login_keys(
+    client: TestClient,
+) -> None:
+    await _existing_role_target()
+    key = make_rsa_keypair("kid-A")
+    headers = {"Authorization": f"Bearer {_admin_token(key)}"}
+    with respx.mock as mock_router:
+        mock_discovery_and_jwks(mock_router, public_jwks(key))
+        response = client.patch(
+            "/api/v1/targets/vault-existing", json={"extras": None}, headers=headers
+        )
+        assert response.status_code == 422, response.text
+        [error] = response.json()["detail"]
+        assert error["loc"][-1] == "extras"
+        assert "extras may not be null" in error["msg"]
         after = client.get("/api/v1/targets/vault-existing", headers=headers)
     assert after.json()["extras"] == _ROLE_EXTRAS
 

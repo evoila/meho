@@ -314,12 +314,15 @@ The code is in `targets/high_risk.py`. No decision reads the mark yet.
   `tls_server_name` is the host of `KEYCLOAK_ISSUER_URL`,
   `KEYCLOAK_ADMIN_URL` or `KEYCLOAK_DISCOVERY_URL`.
 - `database`: a `postgres` target whose `host`, `fqdn` or
-  `tls_server_name` is the host of `DATABASE_URL`.
+  `tls_server_name` is a host of `DATABASE_URL`. Every host counts: each
+  host of a host list (`@db1:5432,db2:5432/meho`) and each value of a
+  `host` or `hostaddr` query parameter (`?host=db1:5432&host=db2:5432`,
+  or `?host=db1,db2`). A socket path is no host.
 
 Addresses are compared in lower case, without a trailing dot and
 without a port. A name is never resolved to an IP, or an IP to a name.
 When MEHO cannot read its settings, every Keycloak target counts as its
-login system (fail closed).
+login system, and every `postgres` target as its database (fail closed).
 
 **When MEHO checks.** `create_target` and `apply_target_update` call
 `mark_after_write` after the change. The REST routes, the web console,
@@ -329,8 +332,11 @@ through these two functions. `apply_target_update` also calls
 its `meho` mark when its address changes.
 
 - A `meho` mark is never taken off, also when the address changes later.
-- A target at the same `host` or `fqdn` as a marked live target of the
-  same tenant gets the mark with the source `admin`.
+- A target at the same `host` or `fqdn` as a high-risk live target of
+  the same tenant gets the mark with the source `admin`. A high-risk
+  target here has the stored mark, or is one of MEHO's own components by
+  the settings MEHO reads now, also when its row has no stored mark yet.
+  A fail-closed answer does not count here.
 - A fail-closed answer is not stored: a stored `meho` mark never goes
   away, and the reader gives the fail-closed answer by itself.
 
@@ -799,7 +805,10 @@ with a token becomes a call of this op.
   map from a key to a value. A value sets or replaces that key and keeps
   its JSON type (text, number, `true` or `false`, list, map). `null`
   removes the key. A key that is not named keeps its value and its type.
-  `extras` replaces the whole map, and a body with both is refused
+  `extras` replaces the whole map. A `null` for either field,
+  `{"extras": null}` or `{"extras_changes": null}`, is refused with 422
+  and changes nothing: send `{"extras": {}}` to remove every key. A body
+  with both fields is refused
   (`TargetUpdate`, and for `targets.update` a params check before the call
   can wait for approval, so no approval request is stored). The merge (`targets/extras_changes.py`) runs when the
   change runs, on the map stored then, so a key added while the call
@@ -832,7 +841,14 @@ with a token becomes a call of this op.
   repeatable. To correct the realm of a Keycloak target:
   `meho targets update <target> --set-extra managed_realm=<realm>`.
 - **Fields.** Every field of `TargetUpdate` except `name`. Only the sent
-  fields change; an explicit `null` clears a nullable field. A call with
+  fields change; an explicit `null` clears a nullable field. A `null` for
+  a field that must have a value (`aliases`, `product`, `host`,
+  `auth_model`, `vpn_required`, `verify_tls`, `extras`, `extras_changes`)
+  is refused with 422 that names the field, and nothing changes. This holds
+  for `PATCH` too, before a call can wait for approval. The published
+  schema of `TargetUpdate` has `null` in the type of a field only when
+  `null` clears it (`_null_refused` in `targets/schemas.py`;
+  `tests/test_targets_update_null_fields.py` pins every field). A call with
   no field besides `target_id` is refused, and nothing changes.
 - **Role.** The role floor is `tenant_admin`, like `PATCH`. A person with
   the `operator` role is refused on every path, also through

@@ -40,7 +40,7 @@ cutover, and those are written only when ``REQUEST_USAGE_RETENTION_DAYS``
 is set. :class:`~meho_backplane.settings.Settings` therefore refuses to
 start with the setting on and usage collection off. The code-side gates
 (every writer declares its class, readers moved to usage events, routine
-route lists match the app) are pinned by ``tests/test_audit_wrapper_cutover.py``.
+route lists match the app) are pinned by ``tests/cross/test_audit_wrapper_cutover.py``.
 
 How rule 1 knows
 ----------------
@@ -127,7 +127,7 @@ _SAFE_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD", "OPTIONS"})
 
 #: POST route templates that only read (searches, queries, previews) or are
 #: machine reports (a liveness heartbeat, a runner's check results).
-#: ``tests/test_audit_wrapper_cutover.py`` checks that each one exists.
+#: ``tests/cross/test_audit_wrapper_cutover.py`` checks that each one exists.
 ROUTINE_POST_ROUTES: Final[frozenset[str]] = frozenset(
     {
         "/api/v1/addons/pairings/{name}/heartbeat",

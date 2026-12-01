@@ -205,6 +205,12 @@ DOMAIN_OPS: tuple[MsadOp, ...] = (
         tags=("read-only", "domain", "fsmo"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call for domain topology — DNS root, functional level, and "
@@ -245,6 +251,12 @@ DOMAIN_OPS: tuple[MsadOp, ...] = (
         tags=("read-only", "forest", "fsmo"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call for forest topology — functional level and the "
@@ -273,6 +285,12 @@ DOMAIN_OPS: tuple[MsadOp, ...] = (
         tags=("read-only", "domain", "inventory"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate the domain controllers and which FSMO roles "
@@ -302,6 +320,12 @@ DOMAIN_OPS: tuple[MsadOp, ...] = (
         tags=("read-only", "domain", "replication"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to check AD replication health — the last replication "

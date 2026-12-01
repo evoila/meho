@@ -47,7 +47,6 @@ from meho_backplane.connectors.targets.ops import (
     _GROUP_KEY,
     _GROUP_WHEN_TO_USE,
     TARGETS_REGISTRY_CONNECTOR_ID,
-    _http_exception_message,
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations.secondary_target_policy import (
@@ -213,7 +212,10 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
             fp = await probe_and_store_fingerprint(session, row, operator=operator)
             target_id, name = str(row.id), row.name
     except HTTPException as exc:
-        raise ValueError(_http_exception_message(exc)) from exc
+        detail = exc.detail
+        raise ValueError(
+            detail if isinstance(detail, str) else f"{exc.status_code}: {detail}"
+        ) from exc
     return {
         "target_id": target_id,
         "name": name,
@@ -269,6 +271,12 @@ async def register_targets_probe_operation(
         version="1.x",
         impl_id="targets-registry",
         op_id=TARGETS_PROBE_OP_ID,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=targets_probe,
         group_key=_GROUP_KEY,
         when_to_use=_GROUP_WHEN_TO_USE,

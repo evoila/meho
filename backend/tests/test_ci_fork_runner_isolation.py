@@ -399,6 +399,9 @@ _SWITCHED_HOSTED_ON_MERGE_GROUP_ALLOWED: dict[tuple[str, str], str] = {
     ("ci.yml", "connector-package-template"): "public Python packages only; no secret, no image",
     ("ci.yml", "go-lint-test"): "Go and golangci-lint from public sources; no secret",
     ("ci.yml", "cli-api-snapshot-freshness"): "uv, Go and make from public sources; no secret",
+    ("ci.yml", "python-light-tests"): (
+        "uv, Helm, Node, jq and git from public sources; no secret, no image"
+    ),
     ("chart.yml", "validate"): "helm and kubeconform from public sources; no cluster, no secret",
 }
 

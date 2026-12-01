@@ -63,11 +63,14 @@ The rules of ``pick``. Any doubt means the full suite:
   the tests that looked it up as a Jinja template, the test files whose
   own code read it, the tests that started a program on it or on a
   folder above it, the tests that listed its folder or a folder above
-  it, and every test that started a program (:data:`PROGRAMS`: what a
-  program reads by itself is not known). A file with no record means the
-  full suite, and so does a file that other code read (a ``conftest.py``,
-  a helper, the source, at import), or whose folder or a folder above it
-  other code listed or started a program on. A file under a folder of
+  it (also the tests that listed the repository root), and every test
+  that started a program (:data:`PROGRAMS`: what a program reads by itself
+  is not known; a fixture shared by many tests counts for all of them). A
+  file with no record means the full suite, and so does a file that other
+  code read (a ``conftest.py``, a helper, the source, at import), or whose
+  folder or a folder above it other code listed or started a program on,
+  and every such file when a shared fixture started a program and the
+  tests that use it are not known. A file under a folder of
   :data:`NO_PROGRAM_FOLDERS` with no record picks only the tests that
   listed its folder or a folder above it, and means the full suite when
   there is no record of those folders either: no unit test starts a
@@ -95,9 +98,13 @@ The rules of ``pick``. Any doubt means the full suite:
   bare decorator name from another file (it may hold a parametrize mark).
 
 A test id from the map can be out of date: the map may be days old, and
-the pull request may rename a test. A test id whose file is gone is
-dropped. A test id that the file no longer defines picks the whole file
-instead, so pytest never gets an id it cannot find.
+the pull request may rename a test. A test file the map names can have
+moved to another folder: when its old path is gone and exactly one unit
+test file under ``tests/`` has the same name, its test ids use the new
+path (test file names are unique, ``tests/test_unit_test_map.py`` checks
+that). Otherwise a test id whose file is gone is dropped. A test id that
+the file no longer defines picks the whole file instead, so pytest never
+gets an id it cannot find.
 
 This is CI tooling, not a test (the leading underscore keeps pytest from
 collecting it). Its tests are in ``tests/test_unit_test_map.py``.
@@ -113,7 +120,7 @@ import sys
 import zipfile
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeGuard
@@ -796,7 +803,8 @@ def _read_by(path: str, test_map: TestMap) -> tuple[set[int], set[str]]:
     if entry is not None and "" in entry:
         raise FullSuiteError(f"{path} is read outside a test")
     parts = path.split("/")[:-1]
-    folders = {"/".join(parts[:depth]) + "/" for depth in range(1, len(parts) + 1)}
+    # Depth 0 is the repository root; the record stores its listing as "/".
+    folders = {"/".join(parts[:depth]) + "/" for depth in range(len(parts) + 1)}
     readers = list(entry or ())
     folder_known = False
     for key, more in reads.items():
@@ -807,7 +815,12 @@ def _read_by(path: str, test_map: TestMap) -> tuple[set[int], set[str]]:
             folder_known = True
     if entry is None and not folder_known:
         raise FullSuiteError(f"the test map has no record of {path} or a folder above it")
-    readers += reads.get(PROGRAMS, [])
+    programs = reads.get(PROGRAMS, [])
+    if "" in programs:
+        raise FullSuiteError(
+            f"a shared fixture started a program for tests that are not known ({path})"
+        )
+    readers += programs
     numbers = {r for r in readers if isinstance(r, int)}
     files = {r for r in readers if isinstance(r, str) and r}
     return numbers, files
@@ -889,8 +902,63 @@ def pick(changed: Iterable[str], map_path: Path, repo_root: Path, now: datetime)
     return picked
 
 
+def unit_test_files(backend: Path) -> list[str]:
+    """Return the unit test files (``test_*.py``), relative to ``backend``.
+
+    Leaves out the folders of :data:`OTHER_SUITES`.
+    """
+    return sorted(
+        rel
+        for path in (backend / "tests").rglob("test_*.py")
+        if not (rel := path.relative_to(backend).as_posix()).startswith(OTHER_SUITES)
+    )
+
+
+def follow_moved_tests(test_map: TestMap, backend: Path) -> TestMap:
+    """Return ``test_map`` with the moved test files on their new path.
+
+    This holds for the test ids and for the test files that the record of
+    read files (``reads``) names. A test file the map names is moved when
+    its old path is gone and exactly one unit test file has the same name.
+    No such file, or more than one, keeps the old path: :func:`_resolve`
+    and :func:`_pick` then drop it.
+    """
+    named = {test_id.split("::", 1)[0] for test_id, _ in test_map.tests}
+    for readers in (test_map.reads or {}).values():
+        named.update(r for r in readers if isinstance(r, str) and r and "::" not in r)
+    gone = {
+        file
+        for file in named
+        if not file.startswith(OTHER_SUITES) and not (backend / file).is_file()
+    }
+    if not gone:
+        return test_map
+    by_name: dict[str, list[str]] = defaultdict(list)
+    for rel in unit_test_files(backend):
+        by_name[PurePosixPath(rel).name].append(rel)
+    moved = {
+        file: by_name[name][0]
+        for file in gone
+        if len(by_name.get(name := PurePosixPath(file).name, [])) == 1
+    }
+    if not moved:
+        return test_map
+    tests = []
+    for test_id, count in test_map.tests:
+        file, sep, rest = test_id.partition("::")
+        tests.append((f"{moved.get(file, file)}{sep}{rest}", count))
+    reads = test_map.reads
+    if reads is not None:
+        reads = {
+            path: [moved.get(r, r) if isinstance(r, str) else r for r in readers]
+            for path, readers in reads.items()
+        }
+    return replace(test_map, tests=tests, reads=reads)
+
+
 def _pick(changed: Iterable[str], test_map: TestMap, repo_root: Path) -> Picked:
     backend = repo_root / "backend"
+    test_map = follow_moved_tests(test_map, backend)
     numbers: set[int] = set()
     files: set[str] = set()
     changed_tests: set[str] = set()

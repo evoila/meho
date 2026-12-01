@@ -310,10 +310,19 @@ One module builds every refusal of an input: `input_refusal.py`.
 - The field path keeps at most 40 characters of each part and 120 in all
   (`refusal_path`, `cut_key`), because a part can be a map key that the
   caller sent.
-- A message stays only when the library builds it from the schema alone.
-  A custom check (`value_error`, `assertion_error`) and a tagged union
-  (`union_tag_invalid`) get the fixed text `the value is not valid`, because
-  their message can quote the value. A check whose message is fixed text
+- A text that MEHO stores (the stored result of an approved call, an
+  audit row) names a map key that the caller sent by its place, not by its
+  text: `secret_field_map.<key 2>` is the second key the caller sent
+  (`placed_path`, or `refusal_text(exc, sent=...)`). The target operations
+  use it for their model check and for their check before a call can wait,
+  because that check runs again when an approved call starts.
+- A message stays only for a kind on a list that a person wrote
+  (`_KINDS_WITH_SAFE_MESSAGE`): kinds whose message the library builds from
+  the schema alone. Every other kind gets the fixed text
+  `the value is not valid`, also a kind that a later pydantic version adds.
+  Off the list are, for example, a custom check (`value_error`,
+  `assertion_error`), a tagged union (`union_tag_invalid`) and a bad UUID
+  (`uuid_parsing`), because their message can quote a part of the value. A check whose message is fixed text
   raises `FixedMessageError` (a `ValueError`); its message stays. The target
   model checks (`targets/field_rules.py`, `targets/extras_limits.py`,
   `targets/schemas.py`), the ticket id rule (`work_ref.py`), and some checks
@@ -325,9 +334,14 @@ The users: the MCP tool input check (`mcp/handlers.py`), the REST 422 body
 (`operations/_param_errors.py`), `result_connector_error`, the target
 operations, and every MCP tool, settings reader and catalog reader that
 turns a `ValidationError` into text. `str()` of a validation error is never
-used. A target operation that a service check refuses names the kind of
-error and the valid choices (`connectors/targets/ops.py`,
-`_http_exception_message`), not the sent product or `secret_ref`.
+used. A target operation (`targets.register`, `targets.update`,
+`targets.remove`) that a service check refuses keeps only text that is
+known to hold no sent value (`connectors/targets/service_refusal.py`):
+the safe keys of a structured detail (the kind of error, the field, the
+valid choices), the message of a kind whose message is fixed text, and a
+fixed text for a string detail. A refused Keycloak realm names the field
+and the reason, not the realm. The MCP runbook template tools word a
+refused request with `error_text`.
 
 **An operation that sends a secret keeps no vendor text (#4854).** Some
 operations send a secret: a licence key, a new password, a secret value.
@@ -376,11 +390,18 @@ text from the error result, in one shared place.
   vendor's words. When a handler returns an error result itself, the
   dispatcher drops `message_source` before the rule runs. A test lists
   every marked error type in the core (`_MARKED_TYPES` in
-  `tests/test_operations_own_message_of_secret_op.py`), so each new one
+  `tests/cross/test_operations_own_message_of_secret_op.py`), so each new one
   is seen in review. `LinuxWriteOwnMessageError` (no sudo credential in
   the target's secret) is the first use. The RKE2 connector marks the
   same case with `Rke2WriteOwnMessageError` (write operations) and
   `Rke2SnapshotNoSudoError` (snapshot operations).
+  A marked error type can also set two attributes. `answer_facts` is a
+  dict of plain facts that MEHO wrote (text or true/false, never a
+  secret); `result_connector_error` copies each one into `extras`, and a
+  key the builder set already wins. `message_in_summary = True` adds the
+  message to the `error` text after `connector_error: <type>`.
+  `PasswordStoredNotSetError` (`vault.auth.userpass.write`, the login was
+  removed before MEHO set the stored password) uses both.
 - **Own sentence of a 403.** `result_connector_http_403` also reads the
   mark. When the raised `httpx.HTTPStatusError` has it and its class names
   a fixed sentence in the class attribute `OWN_TEXT`, the `error` text is
@@ -565,6 +586,137 @@ v0.6.0):
 
 A non-compliant bare error is one that *should* have been
 shaped but wasn't. The audit table below distinguishes the two.
+
+## HTML or JSON: decided by route, never by `Accept`
+
+Everything above describes the *content* of an error body. This section
+is about its *format*, which is a separate decision and is made in
+`meho_backplane/ui/error_pages.py`.
+
+A browser that reaches a wrong console address gets a branded page. A
+client that reaches a wrong API address keeps whatever that address
+already answered — because something is parsing it: an agent, a script,
+a retry loop. Handing HTML to an API caller turns a clean 404 into a
+parse error, and the caller then reports something unrelated to what
+actually happened.
+
+"Whatever it already answered" is not uniformly JSON, and the difference
+matters when writing a test. A raised `HTTPException` is rendered by
+FastAPI as a JSON `detail` object. An **unhandled** exception has always
+come back as `PlainTextResponse("Internal Server Error")` from
+`ServerErrorMiddleware`, and that is left exactly as it was. Asserting
+JSON for a 500 pins a change to that contract rather than the contract.
+
+**The split cannot be made on the `Accept` header.** A browser sends
+`Accept: text/html` to every address it is pointed at, including an API
+one. Deciding on the header would hand a browser-shaped client an HTML
+body from `/api/v1/...` and break exactly the contract above. So the
+question asked is "is this path a web page?":
+
+```python
+WEB_PREFIXES: Final[tuple[str, ...]] = ("/ui",)
+```
+
+Matched on a segment boundary, so `/ui` and `/ui/agents` are web while
+`/uitest` is not. Listing the *web* prefixes rather than the machine ones
+is deliberate: a machine surface added tomorrow keeps its JSON by
+default, instead of silently inheriting HTML because nobody updated a
+deny-list.
+
+Three statuses get a page — 404, 403 and 500. Every other status, and
+every path outside the list, keeps the behaviour it had.
+
+**A console address is not by itself a page.** Many `/ui` routes answer
+htmx and `fetch` callers that read the JSON body: the run console's Stop
+button shows a 403's `detail` to say who may stop another person's run.
+So the page is rendered only for a *document navigation*, decided by
+`fragment_guard.is_document_navigation` — htmx is never a navigation,
+`Sec-Fetch-Dest` answers directly where it is sent, `Accept` is the
+fallback. Every other caller keeps its response untouched.
+
+**The page carries the route's own explanation.** A 403 is rarely just
+"no": the routes name the role required, or which account to sign in
+with. How that reaches the page depends on the shape of `detail`.
+
+**A structured refusal is read by its fields, not as prose.** The
+citations 403 carries `required_capability`, and the sentence on the
+page is built from it. Its own `message` names the capability last, so
+a long collection key and a UUID account id pushed it past the page's
+length cap — and a reader who cannot see which permission to ask for
+has been told nothing.
+
+**One bound, and it has to clear the longest real name.** What the page
+renders is bounded by `_REASON_MAX`, the capability sentence included.
+The bound is not a round number picked for comfort: the per-collection
+entitlement is `meho-docs:<collection_key>`, the citation route accepts
+a key of up to 128 characters, and the sentence around it adds 40 — 178
+in all, which `_REASON_MAX=200` clears. A second, smaller cap on the
+*name* used to sit beside it, and at 120 it withheld the permission for
+every key of 111 characters or upwards: the generic refusal came back
+at exactly the lengths where a reader is least likely to have the name
+to hand. `test_the_bound_clears_the_longest_collection_key` reads both
+halves of that arithmetic from where they are defined, so raising the
+route's key limit without raising the page's bound fails a test rather
+than blanking the permission again.
+
+Past the bound the page says nothing rather than half a name: a
+truncated permission is worse than none, because a reader copies what
+is shown and asks to be granted something that does not exist.
+
+The capability is not itself checked against the address, and for this
+route that is right: the collection is looked up before the 403, so the
+key naming it is one the caller may see. A route that built a
+capability out of an unchecked path value would put that value on the
+page, so a new structured refusal is worth a second look.
+
+**Prose is dropped when it repeats the address.** Several routes build
+a message by interpolating a path parameter — `f"target {name!r} not
+found"` — and the page is meant to explain the refusal, not echo what
+was typed.
+
+The comparison is **word by word** against the matched path parameters,
+not substring, and not against the whole path. Substring was wrong in
+both directions: a connector named `xy` slipped a length floor onto the
+page, while `admin` suppressed `agent_write_requires_tenant_admin`,
+which is one word. Words are Unicode (`[\w-]+`) — an ASCII-only class
+found nothing in a name written in another script, so there was nothing
+to compare and the address went onto the page. A value holding no word
+at all, such as pure punctuation, falls back to plain containment: a
+value that yields no word must not become a value that is never
+checked.
+
+The check errs toward silence. An agent named `requires`, on a route
+whose refusal contains the word `requires`, gets the generic page. A
+withheld explanation is recoverable; an address rendered back is not.
+
+Starlette fills `detail` with the status phrase when the raiser passed
+none, and those are dropped too — repeating "Forbidden" under "Not
+allowed" tells the reader nothing.
+
+### Two things that are easy to get wrong here
+
+**The 500 path is not an `HTTPException`.** An unhandled exception never
+becomes one. Starlette's `ServerErrorMiddleware` catches it, calls the
+handler registered for `Exception`, sends that response, and then
+**re-raises** so the server still logs the traceback. Two consequences:
+the handler must not raise (a failure there replaces the page with a
+bare 500), and a test must pass `raise_server_exceptions=False` to the
+test client or the re-raise surfaces in the test instead of the
+response under assertion.
+
+**The page is reached signed *in*, not signed out.** `UISessionMiddleware`
+runs in front of routing, so a signed-out visitor on any `/ui/*` address
+is redirected to the login before a 404 can be raised. The branded page
+therefore serves someone already in the console who followed a dead or
+renamed link. A test pins the login bounce as well, because registering
+a 404 handler on the app is precisely the change that could turn that
+bounce into a dead end.
+
+The handler wraps `ui_session_expired_exception_handler` rather than
+competing with it: only one handler can hold the `HTTPException` key.
+The two act on disjoint statuses — 401, 400 and 409 there, 403 and 404
+here — so neither can swallow the other and the order between them
+cannot change behaviour.
 
 ## Audit table (v0.6.0)
 

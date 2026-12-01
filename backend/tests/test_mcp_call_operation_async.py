@@ -37,6 +37,7 @@ from meho_backplane.operations.operation_run_service import (
 )
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE
 from meho_backplane.settings import get_settings
+from tests._time_limits import coverage_time_limit
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
     client_with_operator,  # noqa: F401 -- pytest-discovered fixture
@@ -371,7 +372,7 @@ def test_one_waiting_check_gets_the_result_of_a_run_that_ends_during_the_wait(
     assert final["status"] == "ok", final
     assert uuid.UUID(final["audit_id"])
     assert final["extras"]["run_status"] == OperationRunStatus.SUCCEEDED.value
-    assert time.monotonic() - before < 15
+    assert time.monotonic() - before < coverage_time_limit(15)
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)

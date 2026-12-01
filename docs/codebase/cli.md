@@ -183,6 +183,7 @@ cli/
     ├── api/
     │   ├── client.gen.go      # generated typed client (oapi-codegen v2.5).
     │   ├── client.go          # auth-aware wrapper; NewAuthedClient + GetHealth.
+    │   ├── redirect.go        # redirect rule of the MEHO API client: the Authorization header goes only to the scheme, host and port of the first request.
     │   ├── validation_error.go # HTTPValidationError.UnmarshalJSON: a 422 `detail` may be a string or a list (#5134).
     │   ├── workref.go         # Meho-Work-Ref header + MEHO_WORK_REF env names, work-ref shape check, context helpers (#3804).
     │   ├── tenant.go          # Meho-Tenant header + MEHO_TENANT env names, context helpers (#5241).
@@ -200,6 +201,9 @@ cli/
     │   └── config_test.go     # roundtrip + 0600/0700 mode test.
     ├── privatefile/
     │   ├── privatefile.go     # Write / WriteIn: the one way the CLI writes a private file (new file, then rename).
+    │   ├── lock.go            # Lock: one meho command at a time reads, changes and writes a file (lock file <path>.lock).
+    │   ├── lock_other.go      # Linux and macOS: flock on the lock file, which has mode 0600.
+    │   ├── lock_windows.go    # Windows: LockFileEx on the lock file, which has the owner-only access list.
     │   ├── create_other.go    # Linux and macOS: the file is made with mode 0600.
     │   └── create_windows.go  # Windows: the file is made with one access entry, full rights for the current user, and no entries from its folder.
     ├── cmd/
@@ -722,7 +726,9 @@ implementations. `NewTokenStore` picks the backend at runtime:
   `privatefile.Write` (see "Private files" below), and its parent
   directory has mode `0700`. The write goes to a new file first and
   then replaces the old one, so a partial flush can never truncate
-  existing credentials.
+  existing credentials. A save or delete holds the lock of the file
+  (`privatefile.Lock`) from the read to the write, so two commands
+  that save a login at the same time both keep their login.
 
 ### Private files
 
@@ -750,6 +756,25 @@ migration marker, `settings export --out`, `targets export --out`,
   kind of file (a named pipe, or a device such as `/dev/stdout`) gives
   an error and nothing is changed. The export commands then say that
   leaving out `--out` (or `--output`) prints the file to standard output.
+- A link at `path` is checked through to its target. The write goes on
+  when the target does not exist. Any other failure of that check (for
+  example a target in a folder the person may not search) gives an
+  error, and the link stays as it is.
+- `privatefile.Lock(path, wait)` takes the lock of `path`, for a
+  command that reads a file, changes it and writes it again. The lock
+  is on the lock file `<path>.lock`: `flock` on Linux and macOS,
+  `LockFileEx` on Windows. The lock file holds no data, is made
+  owner-only like a private file, and is not followed when it is a
+  link. Both kinds of lock end with the process, so a command that
+  stopped does not block the next one. A command that waits longer
+  than `wait` gets an error that wraps `privatefile.ErrLocked`, and
+  changes nothing. The credentials file and the config file use it,
+  with a wait of five seconds; `auth.UpdateConfig` is the locked read,
+  change and write of the config file (`meho login`, `meho tenants use`).
+  When `meho login` waits longer than that for the credentials file, it
+  stops with an error. When it waits longer for the config file, the
+  token is already stored: the login prints a warning, leaves the config
+  file as it is, and still ends with success.
 - Files that are meant to be shared (for example `kb export`, mode
   `0644`) do not use it.
 - The tests in `privatefile_windows_test.go` build only for Windows:
@@ -777,7 +802,13 @@ migration marker, `settings export --out`, `targets export --out`,
   reports a named profile as `Profile: <name>` (JSON: `profile`), and
   its hints follow the same rule. All profiles share the saved
   backplane URL; `meho login` prints one line when it replaces that URL
-  (`printBackplaneChange`).
+  (`saveLoginConfig`). It builds the line from the config it read under
+  the lock, and prints it only after the write worked. Only a missing
+  config file counts as an empty config: on any other read error the
+  login prints a warning and leaves the file as it is, so its settings
+  (tenant, CA file) are kept. The token is still stored. To repair such
+  a file, the person fixes or deletes it, then runs `meho login` again;
+  the hint of `meho tenants use` says the same (`configReadError`).
 
 The escape hatch (`MEHO_KEYRING_DISABLE=1`) is documented for
 shared dev hosts where the local keyring belongs to a different
@@ -1498,9 +1529,9 @@ With an older backplane there is no header: the text output has no
 receipt line and `audit_id` is `null`.
 
 `meho audit query --audit-id <id>` returns the row the receipt names.
-`backend/tests/test_audit_wrapper_cutover.py` proves this with the
+`backend/tests/cross/test_audit_wrapper_cutover.py` proves this with the
 wrapper-row cutover on and off, and
-`backend/tests/test_api_v1_connectors_ingest.py` for `edit-group` and
+`backend/tests/cross/test_api_v1_connectors_ingest.py` for `edit-group` and
 `enable`.
 
 ## Doctor flow (`meho doctor`, #3666)
@@ -1869,6 +1900,18 @@ the API surface re-run `make generate`.
 * **Persistence.** On a successful refresh the new token is written
   back to the same `TokenStore` the CLI loaded it from
   (best-effort: a save failure doesn't break the in-flight request).
+* **Redirects.** `NewAuthedClient` uses a copy of the given
+  `http.Client` (`withSameAddressRedirects` in `redirect.go`). The
+  `Authorization` header goes only to the scheme, host and port of
+  the first request of a call. When a redirect goes to another
+  scheme, host or port (also a sub-domain) and would carry the
+  header, the call stops with an error that names both addresses.
+  It does not go on without the token: that request would get a 401
+  and start a token refresh that cannot help. A redirect to the same
+  address keeps the token. A missing port counts as the default port
+  of the scheme. The caller's own redirect policy runs after this
+  check; without one, up to ten redirects are followed. Requests a
+  command builds by hand on `HTTPClient()` follow the same rule.
 
 The refresh path is exercised end to end in `status_test.go`'s
 401 scenarios (the no-refresh-token branch surfaces `auth_expired`;

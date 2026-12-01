@@ -36,7 +36,7 @@ from meho_backplane.runner.loop import SET_ASIDE_MIN_SPAN, RunnerState, run_one_
 from meho_backplane.runner.spool import ResultSpool
 from meho_backplane.settings import get_settings
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks, public_jwks
-from tests.test_gateway_assignment_api import (
+from tests.cross.test_gateway_assignment_api import (
     _OP_SAFE,
     _RUNNER_A_ID,
     _TENANT,

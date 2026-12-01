@@ -943,7 +943,7 @@ func Bootstrap(
 				Enabled:       boolPtr(true),
 				EmailVerified: boolPtr(true),
 			}, opts.AdminUserPassword,
-			[]string{res.AdminGroupUUID, groupUUIDs[platformAdminGroupName]},
+			[]string{res.AdminGroupUUID, groupUUIDs[PlatformAdminGroupName]},
 		)
 		if uerr != nil {
 			return nil, fmt.Errorf(
@@ -1063,7 +1063,7 @@ func dryRunSummary(opts BootstrapOptions, out io.Writer) {
 	}
 	if !opts.SkipUserProvisioning {
 		fmt.Fprintf(out, "==> admin user: %s (member of %s and %s)\n",
-			opts.AdminUserUsername, adminGroupName, platformAdminGroupName)
+			opts.AdminUserUsername, adminGroupName, PlatformAdminGroupName)
 	} else {
 		fmt.Fprintln(out, "==> admin user skipped")
 	}

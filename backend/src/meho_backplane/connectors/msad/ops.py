@@ -200,6 +200,12 @@ class MsadOp:
     llm_instructions: dict[str, Any] | None
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
     changes_rights: bool = False
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 def normalise_json_rows(payload: Any) -> list[dict[str, Any]]:
@@ -304,6 +310,12 @@ _MSAD_ABOUT_OP = MsadOp(
     tags=("read-only", "identity", "active-directory"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator wants to identify the AD domain behind a "

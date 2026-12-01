@@ -476,23 +476,34 @@ Two kinds of rows carry a keyed hash of a call's params:
     because the hash covers it. Example: an object read from MEHO and
     passed back unchanged, like the `expected_before` of a FortiGate
     interface update. Such params run as sent.
-  - A step of a multi-step operation also keeps the params of its parent
-    (`resume_parent["params"]`): on the row, or only in the one-time
-    handoff for the calls listed above. When the step's request is
-    stored, MEHO keeps a keyed hash of these params in
-    `approval_request.resume_parent_params_hash` (migration `0197`).
-    Before the step runs after approval, MEHO checks the parent's params
-    it is about to run against that hash, on both resume paths, after the
-    run claim (`refuse_resume_if_parent_params_changed`). Only the keyed
-    hash counts; a plain SHA-256 in this column does not match. Params
-    that do not match, a parent with no params, a request that has the
-    hash but no parent, and a step request with no hash (a request stored
-    before migration `0197`) never run: the resume ends
-    with `approval_resume_params_unavailable`, one audit row records the
-    refusal, and nothing reaches the vendor. The log line
-    `approval_parent_params_do_not_match` holds the request id, the op
-    ids and whether the row has a hash, no values.
-    The saved `state` of the parent is not part of this hash.
+  - A step of a multi-step operation also keeps its parent
+    (`resume_parent`): the parent's `op_id` and `params`, and when they
+    exist the saved `state`, the `after_main_effect` mark, the saved
+    `steps` and the `request_sent` mark. All of it is on the row, or only
+    `op_id` and `request_sent` are on the row and the rest is in the
+    one-time handoff for the calls listed above. When the step's request
+    is stored, MEHO keeps one keyed check value over the whole parent in
+    `approval_request.resume_parent_params_hash` (migration `0197`,
+    `operations/approval_parent_check.py`). The value is made from the
+    parent in the form a JSON column gives it back: a whole-number float
+    such as `1e20`, which PostgreSQL JSONB gives back as an int, gives the
+    same value. Before the step runs after approval, MEHO checks the parent
+    it is about to re-enter against that value, on both resume paths,
+    after the run claim (`refuse_resume_if_parent_changed`). When the
+    parent comes from the handoff, the `op_id` and `request_sent` on the
+    row must also be the ones of the parent from the handoff. Only the
+    keyed value counts; a plain SHA-256 in this column does not match, and
+    a value over the parent's params only (made by the version that added
+    the column) does not match either. A parent with any field changed,
+    added or removed, a request that has the value but no parent, and a
+    step request with no value (a request stored before migration `0197`)
+    never run: the resume ends with `approval_resume_params_unavailable`,
+    one audit row records the refusal, and nothing reaches the vendor. The
+    log line `approval_parent_does_not_match` holds the request id, the op
+    ids, whether the row has a value and whether the parent came from the
+    handoff, no values. The value uses the params hash key, so a step that
+    waits while `PARAMS_HASH_KEY` is set or changed does not run and must
+    be asked again.
     The direct call of the in-process agent waiter runs the agent's own
     call arguments from memory; they are not read from a stored copy.
   - For a `credential_write` operation they are not on the request row.
@@ -1959,8 +1970,10 @@ there.
 - `meho doctor` reads that route for its line "second admin"
   (`cli/internal/cmd/doctor_approval.go`). With zero or one platform admin it
   warns "Some changes of rights in MEHO's own login realm need a platform
-  admin other than the person who asked." Its fix says "add a platform admin
-  other than the person who asks". Two or more platform admins give an ok
+  admin other than the person who asked." Its fix says "add a second person
+  to the Keycloak group MEHO-Platform-Admins; MEHO counts only the platform
+  admins who get the rights from a group". The group name comes from
+  `keycloak.PlatformAdminGroupName`. Two or more platform admins give an ok
   line. A caller who may not call the route (403) gets a skipped line "not
   checked: needs an admin login", and the doctor does not fail. A count that
   is not known, and a backplane without the route (404), give no line.
@@ -2055,9 +2068,10 @@ With the `POLICY_ENGINE_SHADOW` switch on (off by default), every "may I
 approve this?" answer (`approve_right`) and every approve also run the
 policy evaluator's `may_approve` (`policy/approve.py`). When the two
 answers differ, MEHO logs `policy_shadow_mismatch` with `kind=approval`
-and counts the metric `policy_shadow_mismatch_total`. Today's answer still
+and counts the metric `policy_shadow_mismatch_total`. It also stores the
+difference and counts every compare in the database. Today's answer still
 decides. Run approvals are not compared. See
-[policy-evaluator.md](policy-evaluator.md).
+[policy-evaluator.md](policy-evaluator.md), "How to read a shadow run".
 
 ### The policy rule on the request (#6044)
 
@@ -2586,7 +2600,7 @@ it may approve the list only when `may_self_approve` is true; nobody
 known: only an admin; a change of rights: never a person behind it. The
 policy evaluator (`policy/approve.py`) gets the same facts on
 `ApprovalAsk` (`people_behind`, `requester_unknown`), so shadow mode
-reports no difference. `tests/test_people_behind_doors_guard.py` lists
+reports no difference. `tests/cross/test_people_behind_doors_guard.py` lists
 every door and fails when a new function writes an approval without the
 check.
 
@@ -2844,9 +2858,12 @@ for the person who asked, not a run. The code is in
 - **An approve in order stops at a change that has not happened.**
   `ApprovalRequestView.reveal_changes_something` is `true` when such a
   request may change something when it runs (`is_write_reveal`). Only
-  an op of class `read` or `credential_read` counts as a read. Every
-  other class counts as a change: a credential write, a token create,
-  and also class `other` (for example an apply, a scale or a reboot).
+  an op of class `read` or `credential_read` counts as a read, and both
+  the class of its op id and the class stored on the request must say
+  so. Every other class counts as a change: a credential write, a token
+  create, and also class `other` (for example an apply, a scale or a
+  reboot). So a hand-written `safe` operation whose op id says `other`
+  counts as a change, also when its request stores `read`.
   The console in-order page and `meho approvals approve --in-order` stop
   at such a step, so the steps after it do not run before it. After a
   read they go on: a read changes nothing. On a later in-order run, a
@@ -2906,7 +2923,11 @@ for the person who asked, not a run. The code is in
   `secret_reveal` in the reducer context, and the reducer returns the
   answer whole, with no handle, also when it is over the JSONFlux limit.
   The audit row of the run keeps
-  fingerprints only, as for every reveal. Each fetch attempt writes one
+  fingerprints only, as for every reveal. The same holds for every
+  approved run of a `credential_mint` operation (its class stored on the
+  row or given by its op id), also without `reveal_secret`: the person
+  who approved gets the new credential in the answer of the run, and
+  `resume_result` has no answer (`persist_resume_result`). Each fetch attempt writes one
   `approval.reveal` audit row with its outcome (`run` or the refusal
   code).
 - A refused fetch answers 409 with `detail` `reveal_<code>: <message>`.
@@ -3890,8 +3911,9 @@ Three invariants make the hook safe to wire on the park path:
    previewable from these params) still collapses to the identifier-only
    default with no marker, as do connector-resolution faults outside
    the hook.
-3. **Redaction-safe.** `build_proposed_effect` classifies the op via
-   `classify_op` (the same single-sourced sensitivity classification used
+3. **Redaction-safe.** `build_proposed_effect` classifies the op with
+   `descriptor_op_class` (`operations/op_class_of.py`: the row first, then
+   `classify_op`, the same single-sourced sensitivity classification used
    for broadcast/audit redaction, #1401) and **suppresses the generic
    params-echo default** for any credential class (`credential_read` /
    `credential_mint` / `credential_write` / `credential_use`) — the generic echo can only do
@@ -3901,7 +3923,14 @@ Three invariants make the hook safe to wire on the park path:
    ingested op, the class stored on its row by a connector floor counts
    too (`resolve_op_class`): a stored `credential_read` hides the
    parameters, and the request and its audit row carry that class
-   ([spec-ingestion.md](spec-ingestion.md#a-floor-sees-the-answer-and-sets-the-op-class)). A **bespoke
+   ([spec-ingestion.md](spec-ingestion.md#a-floor-sees-the-answer-and-sets-the-op-class)).
+   So for an operation with a stored secret class (`credential_read`,
+   `credential_mint`, `credential_write`) the approval request shows the
+   operation and the target, and no body of the call. The `op_class` of
+   the request is the class of the run, so a new request of a
+   hand-written operation says `read` or `write`, not `other`. It is a
+   label only: no rule reads it alone (the in-order check reads the op id
+   class too, `is_write_reveal`). A **bespoke
    builder is the deliberate exception (#1857)**: like the
    permission-preflight hook, it is trusted to own its own field
    discipline and runs even for a credential-class op (e.g. the keycloak
@@ -4182,7 +4211,7 @@ no network calls. The builders live next to their connectors:
 `vmware_rest/composites/_guest_file_read_preview.py` and
 `secret/handoff_preview.py`.
 
-**CI keeps it that way.** `tests/test_credential_write_preview_conformance.py`
+**CI keeps it that way.** `tests/cross/test_credential_write_preview_conformance.py`
 runs every typed-op registrar. It takes each registered op that
 classifies `credential_write` and can wait for approval (`requires_approval`,
 or a `safety_level` above `safe`), and fails when the op has no builder.
@@ -4604,7 +4633,7 @@ fail-closed. That refusal is **runtime-only**, though: a posture sweep that
 promotes an op to `destructive` without adding its builder ships an
 un-parkable op that is green in CI and only breaks on first use. #3312 adds
 the registry-driven CI conformance sweep
-(`tests/test_destructive_builder_conformance.py`) that enumerates every
+(`tests/cross/test_destructive_builder_conformance.py`) that enumerates every
 registered `destructive` descriptor (every connector, both source kinds) and
 fails the build if any lacks a registered proposed-effect builder — moving
 the failure from first-use to CI. The console modal
@@ -6742,7 +6771,7 @@ operation id and then connector id. It is the built-in default only: no
 install override, no tenant policy row, no connector package outside this
 repository, no operation made from an API file at run time.
 
-- **The test.** `backend/tests/test_approval_table_snapshot.py` registers all
+- **The test.** `backend/tests/cross/test_approval_table_snapshot.py` registers all
   typed operations (as `test_credential_calls_always_wait.py` does), builds
   the table with `backend/tests/approval_table.py` and compares it with the
   file. On a difference it names the new, removed and changed rows, and in
@@ -6752,7 +6781,7 @@ repository, no operation made from an API file at run time.
   `SERVICE_GRANT_DELETE_SHAPED_PATTERNS`, so local grant rules never reach
   the file. The short test run of a one-connector pull request runs it too.
 - **Write the file again.** From `backend/`:
-  `MEHO_WRITE_APPROVAL_TABLE=1 uv run pytest -o tmp_path_retention_policy=failed tests/test_approval_table_snapshot.py`.
+  `MEHO_WRITE_APPROVAL_TABLE=1 uv run pytest -o tmp_path_retention_policy=failed tests/cross/test_approval_table_snapshot.py`.
   Only the value `1` writes. Commit the file.
 - **The CI job.** The step "Judge the approval table against the base
   branch" of the job "Secret hiding compared with the base branch" runs

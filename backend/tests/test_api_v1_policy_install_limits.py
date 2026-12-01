@@ -419,7 +419,7 @@ async def test_a_limit_that_cannot_be_read_is_the_strictest_and_changes_no_answe
 async def test_with_no_limits_part_the_limit_is_safe_and_the_table_is_the_same(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tests.test_approval_table_snapshot import _use_built_in_settings
+    from tests.cross.test_approval_table_snapshot import _use_built_in_settings
 
     _use_built_in_settings(monkeypatch)
     monkeypatch.delenv("POLICY_CLASSIFICATION", raising=False)

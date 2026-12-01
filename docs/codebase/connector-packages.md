@@ -250,7 +250,7 @@ of secrets from results, and a result handle (a link to the stored result)
 for a long list. The handler returns plain data.
 
 Before you build, run MEHO's operation contract check
-(`backend/tests/test_operation_contracts.py`) with the package's folder in
+(`backend/tests/cross/test_operation_contracts.py`) with the package's folder in
 a MEHO checkout. The review for tier 2 asks for it too.
 
 ### Bring catalog rows
@@ -539,7 +539,7 @@ The reviewer checks each point and confirms it in the record. The key in
 brackets is the name of the point in the record.
 
 - Every operation passes the operation contract check
-  (`backend/tests/test_operation_contracts.py`). (`operation_contracts`)
+  (`backend/tests/cross/test_operation_contracts.py`). (`operation_contracts`)
 - The risk levels and approval flags fit what each operation does. A write
   is not marked as a safe read. (`risk_levels`)
 - Secrets are removed from results, from errors and from test captures.
@@ -821,7 +821,9 @@ the caller's block that the core's own clients run before each request
 `httpx.AsyncClient` with that check as its last request hook, and refuses a
 transport that retries by itself. It is the one way a package builds an
 `httpx` client. The template's `tests/test_httpx_clients_have_the_check.py`
-reports every other way, by what each name means in the file's imports. The
+reports every other way, by what each name means: in the file's imports, in
+the other files of the package, through a second name, and through
+`getattr`, `importlib.import_module` and `__import__`. The
 rules for a package, also for blocking and non-`httpx` clients, are in
 [Write a connector package, "A client your package builds"](../../docs-site/extend/connector-kit.md#a-client-your-package-builds).
 
@@ -1019,7 +1021,7 @@ tested on a real system. It is one small file for every connector family.
   imported by the walk, so the check does not look at them.
 - The check does not stop public code from importing a connector folder
   that left this repository in a package. A separate test does:
-  `backend/tests/test_split_ready_imports.py` reads every public module.
+  `backend/tests/cross/test_split_ready_imports.py` reads every public module.
   It fails when a module imports one of those folders, or when such a
   folder comes back.
 - MEHO must be installed, as a wheel or as an editable install of the same
@@ -1033,7 +1035,7 @@ tested on a real system. It is one small file for every connector family.
 - `backend/src/meho_backplane/connectors/registry.py`
 - `backend/src/meho_backplane/operations/typed_register.py`
 - `backend/src/meho_backplane/connectors/phpipam/` — a small typed connector to copy from
-- `backend/tests/test_connector_packages.py`
+- `backend/tests/cross/test_connector_packages.py`
 - `backend/tests/test_connector_package_owner.py`
 - `backend/tests/test_connector_package_catalog.py` — the catalog rows a
   package brings

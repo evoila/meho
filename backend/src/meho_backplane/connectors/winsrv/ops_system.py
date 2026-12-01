@@ -173,6 +173,12 @@ SYSTEM_OPS: tuple[WinsrvOp, ...] = (
         tags=("read-only", "system", "os"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call for the full OS identity of a Windows Server host — "
@@ -209,6 +215,12 @@ SYSTEM_OPS: tuple[WinsrvOp, ...] = (
         tags=("read-only", "system", "uptime"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to check how long a Windows Server host has been up "
@@ -247,6 +259,12 @@ SYSTEM_OPS: tuple[WinsrvOp, ...] = (
         tags=("read-only", "system", "reboot"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call before a feature install or a governed reboot to check "

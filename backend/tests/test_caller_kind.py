@@ -52,7 +52,7 @@ from meho_backplane.ui.routes.memory.operator import build_read_operator
 from meho_backplane.ui.routes.operator_read import require_ui_read_operator
 from meho_backplane.web_push.recipients import _operator_of
 
-from .test_in_code_logins_have_a_kind import InCodeLogin, scan
+from .cross.test_in_code_logins_have_a_kind import InCodeLogin, scan
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-00000000c0de")
 

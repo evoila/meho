@@ -13,4 +13,36 @@
 #
 # "part" is a part id, "text" for any other change of the answer, or
 # "removed" for an input that the records of the pull request no longer have.
-approved: []
+approved:
+  - id: cmd.script_sshpass.empty.any.bare
+    path: redact
+    part: text
+    reason: with an empty password the shell reads the next word as the sshpass -p value, so it is hidden as the password
+  - id: cmd.script_sshpass.empty.any.bare
+    path: redact_error_payload
+    part: text
+    reason: with an empty password the shell reads the next word as the sshpass -p value, so it is hidden as the password
+  - id: cmd.script_sshpass.empty.any.bare
+    path: scrub_broadcast_params
+    part: text
+    reason: with an empty password the shell reads the next word as the sshpass -p value, so it is hidden as the password
+  - id: cmd.script_sshpass.empty.any.bare
+    path: scrub_content
+    part: text
+    reason: with an empty password the shell reads the next word as the sshpass -p value, so it is hidden as the password
+  - id: cmd.script_sshpass.empty.any.nested
+    path: redact
+    part: text
+    reason: with an empty password the shell reads the next word as the sshpass -p value, so it is hidden as the password
+  - id: cmd.script_sshpass.empty.any.nested
+    path: redact_error_payload
+    part: text
+    reason: with an empty password the shell reads the next word as the sshpass -p value, so it is hidden as the password
+  - id: cmd.script_sshpass.empty.any.nested
+    path: scrub_broadcast_params
+    part: text
+    reason: with an empty password the shell reads the next word as the sshpass -p value, so it is hidden as the password
+  - id: cmd.script_sshpass.empty.any.nested
+    path: scrub_content
+    part: text
+    reason: with an empty password the shell reads the next word as the sshpass -p value, so it is hidden as the password

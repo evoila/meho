@@ -250,6 +250,12 @@ NODE_OPS: tuple[WsfcOp, ...] = (
         tags=("read-only", "node", "inventory"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate the cluster's nodes and their Up/Down state "
@@ -290,6 +296,12 @@ NODE_OPS: tuple[WsfcOp, ...] = (
         tags=("read-only", "node", "lookup"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one named node's current state (e.g. is ``SQL02`` "
@@ -334,6 +346,12 @@ NODE_OPS: tuple[WsfcOp, ...] = (
         tags=("write", "node", "pause"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
         llm_instructions={
             "when_to_use": (
                 "Pause a node for maintenance (e.g. before patching). Drains "
@@ -375,6 +393,12 @@ NODE_OPS: tuple[WsfcOp, ...] = (
         tags=("write", "node", "resume"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
         llm_instructions={
             "when_to_use": (
                 "Bring a paused node back into the cluster (e.g. after "
@@ -417,6 +441,12 @@ NODE_OPS: tuple[WsfcOp, ...] = (
         tags=("write", "node", "evict"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
         hard_to_undo="deletes",
         llm_instructions={
             "when_to_use": (

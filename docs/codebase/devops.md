@@ -4109,24 +4109,11 @@ A job must not fail because a download failed once. The rules:
   one dead mirror makes it fail even when the Ubuntu indexes downloaded.
   After the last try the step fails with apt's exit code, and apt's error
   is in the log. It runs apt as root, or with `sudo -n` when the job is
-  not root. Other steps do not use it: "Install PHP CLI" and "Install the
-  GBK locale data" in `ci.yml` use a package cache and, when it misses,
-  `scripts/ci/apt_download_install.sh` (below), and the quality gate job
-  must not run files from its checkout. `backend/tests/test_ci_apt_install.py`
-  tests the script with a stand-in `apt-get` and checks that no other step
-  runs `apt-get`.
-- `scripts/ci/apt_download_install.sh <cache folder> <seconds> <package>...`
-  downloads Ubuntu packages into the cache folder of a unit shard and
-  installs them, when the shard's package cache misses. It tries the
-  runner's own package sources first (on the runner sites: Ubuntu's main
-  archive), then each mirror of `scripts/ci/ubuntu_package_sources.sh`. For
-  a mirror it writes a copy of the runner's Ubuntu package sources that
-  names the mirror, and points apt at the copy; `/etc/apt` does not change.
-  So an outage of the archive does not fail the shard. apt waits 10 seconds
-  for a server that does not answer and does not retry a file, each apt
-  call stops after at most 150 seconds, and no try starts when less than
-  30 seconds of the step's time are left. If no try works, it prints
-  "SETUP FAILURE". `backend/tests/test_ci_apt_download_install.py` tests it.
+  not root. Three steps keep their own apt commands: "Install PHP CLI"
+  and "Install the GBK locale data" in `ci.yml` have their own two tries
+  and a package cache, and the quality gate job must not run files from
+  its checkout. `backend/tests/test_ci_apt_install.py` tests the script
+  with a stand-in `apt-get` and checks that no other step runs `apt-get`.
 - `scripts/ci/pull_test_images.sh` pulls the test images in the step
   "Pull the test images", before pytest, in every job that starts test
   containers. It pulls each `MEHO_TEST_*_IMAGE` and `RYUK_CONTAINER_IMAGE`

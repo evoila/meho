@@ -122,21 +122,7 @@ def _run_step(
         (bin_dir / name).chmod(0o755)
     (bin_dir / "timeout.real").symlink_to(real_timeout)
     (bin_dir / "bash").symlink_to(real_bash)
-    # grep, sed, mktemp and rm: the download script writes the sources of a mirror.
-    tools = (
-        "head",
-        "sleep",
-        "chmod",
-        "printf",
-        "mkdir",
-        "chown",
-        "id",
-        "grep",
-        "sed",
-        "mktemp",
-        "rm",
-    )
-    for tool in tools:
+    for tool in ("head", "sleep", "chmod", "printf", "mkdir", "chown", "id"):
         found = shutil.which(tool)
         if found is None:
             pytest.skip(f"{tool} is needed")
@@ -150,12 +136,6 @@ def _run_step(
     if cached_debs:
         for name in ("php8.3-cli_8.3.6_amd64.deb", "php-common_93_all.deb"):
             (debs / name).write_bytes(b"")
-    # The runner's Ubuntu package sources, so the download script can try the mirrors.
-    apt_etc = tmp_path / "etc-apt"
-    (apt_etc / "sources.list.d").mkdir(parents=True)
-    (apt_etc / "sources.list.d" / "ubuntu.sources").write_text(
-        "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: noble noble-updates\n"
-    )
     log = tmp_path / "apt.log"
     log.touch()
     output = tmp_path / "github_output"
@@ -173,9 +153,6 @@ def _run_step(
             "GITHUB_OUTPUT": str(output),
             "FAKE_LOG": str(log),
             "FAKE_BIN": str(bin_dir),
-            "GITHUB_WORKSPACE": str(_REPO_ROOT),
-            "APT_ETC_DIR": str(apt_etc),
-            "RUNNER_TEMP": str(tmp_path),
             **env,
         },
         check=False,
@@ -250,9 +227,7 @@ def test_failed_install_says_setup_failure(tmp_path: Path) -> None:
     done, log = _run_step(tmp_path, APT_INSTALL_OK="0")
     assert done.returncode == 1
     assert "SETUP FAILURE, not a test failure" in done.stdout
-    # The runner's own package sources, then each of the two mirrors.
-    assert log.count("install -y") == 3
-    assert log.count("Dir::Etc::sourcelist=") == 4
+    assert log.count("install -y") == 2
     assert not (tmp_path / "bin" / "php").exists()
 
 
@@ -261,20 +236,6 @@ def test_step_comment_names_the_new_way() -> None:
     assert "Acquire::*::Timeout" in text
     assert "SETUP FAILURE" in text
     assert "package files are in the cache" in text
-
-
-def test_the_download_ends_inside_the_step_limit() -> None:
-    """The step gives the download script the time up to 330 s of its 6 minutes."""
-    script = _step_script()
-    assert '"$(( SECONDS < 330 ? 330 - SECONDS : 0 ))" php-cli' in script
-    doc = yaml.safe_load(_WORKFLOW.read_text())
-    steps = [
-        step
-        for job in doc["jobs"].values()
-        for step in job.get("steps", [])
-        if step.get("name") == _STEP_NAME
-    ]
-    assert all(step["timeout-minutes"] * 60 > 330 for step in steps)
 
 
 def test_the_cache_steps_share_one_path_and_key() -> None:

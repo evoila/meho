@@ -1401,14 +1401,10 @@ jobs:
         # 2. The package files are in the cache (the step before restores
         #    them): `dpkg -i` installs them. This needs no network, so a
         #    package mirror that does not answer cannot fail the shard.
-        # 3. Else scripts/ci/apt_download_install.sh downloads php-cli
-        #    into the cache folder and installs it, and the step after
-        #    saves the folder. The nightly run on main fills the cache, and
-        #    pull request and merge-queue runs read it, so the download
-        #    happens about once per OS release. It tries the runner's own
-        #    package sources first (on the runner sites: Ubuntu's archive),
-        #    then each mirror of scripts/ci/ubuntu_package_sources.sh, so an
-        #    outage of the archive does not fail the shard.
+        # 3. Else apt downloads php-cli into the cache folder and installs
+        #    it, and the step after saves the folder. The nightly run on main fills
+        #    the cache, and pull request and merge-queue runs read it, so
+        #    the download happens about once per OS release.
         # If the cached files do not install (the runner image changed),
         # the step warns and falls back to 3. `--fix-broken` repairs what
         # the failed `dpkg -i` left half done.
@@ -1425,10 +1421,9 @@ jobs:
         # the skipped mirror, so a failed update is only a warning.
         #
         # Own limit: the step stops after 6 minutes, and each apt or dpkg
-        # call stops after 150 seconds with `timeout`. The download tries
-        # together end 330 seconds after the step started. If the install
-        # still fails, the step prints "SETUP FAILURE" so a person and the
-        # fleet loop can tell it from a
+        # call stops after 150 seconds with `timeout`. There are two
+        # download tries. If the install still fails, the step prints
+        # "SETUP FAILURE" so a person and the fleet loop can tell it from a
         # test failure. The pfSense tests still run with php in every shard
         # (MEHO_REQUIRE_PHP below makes them fail, not skip, when php is
         # missing).
@@ -1452,9 +1447,23 @@ jobs:
             fi
             echo "::warning::the cached php-cli package files did not install; downloading php-cli"
           fi
-          # It prints "SETUP FAILURE" itself when no try works.
-          bash "${GITHUB_WORKSPACE}/scripts/ci/apt_download_install.sh" \
-            "${debs}" "$(( SECONDS < 330 ? 330 - SECONDS : 0 ))" php-cli
+          mkdir -p "${debs}/partial"
+          apt_opts=(-o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=0)
+          for attempt in 1 2; do
+            if ! timeout 150 sudo -n DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" update -y; then
+              echo "::warning::apt-get update could not refresh every package index (try ${attempt} of 2); installing php-cli from the indexes that did download"
+            fi
+            if timeout 150 sudo -n DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" \
+                -o Dir::Cache::archives="${debs}" -o APT::Keep-Downloaded-Packages=true \
+                install -y --fix-broken --no-install-recommends php-cli; then
+              break
+            fi
+            if [ "${attempt}" = "2" ]; then
+              echo "::error::SETUP FAILURE, not a test failure: php-cli install failed after 2 tries (package mirror problem on the runner)"
+              exit 1
+            fi
+            echo "::warning::php-cli install failed or timed out; trying once more"
+          done
           # apt ran as root; the cache save runs as the runner user.
           sudo -n chown -R "$(id -u):$(id -g)" "${debs}"
           if [ "${PHP_DEBS_CACHE_HIT:-}" != "true" ]; then
@@ -1507,18 +1516,16 @@ jobs:
         # 1. The runner already has it: nothing to do.
         # 2. The package files are in the cache (the step before restores
         #    them): `dpkg -i` installs them. This needs no network.
-        # 3. Else scripts/ci/apt_download_install.sh downloads `locales`
-        #    into the cache folder and installs it, and the step after
-        #    saves the folder. It tries the runner's own package sources
-        #    first, then each mirror of scripts/ci/ubuntu_package_sources.sh.
+        # 3. Else apt downloads `locales` into the cache folder and
+        #    installs it, and the step after saves the folder.
         # In each download try, `apt-get update` runs first and the install
         # second, so the install uses the package lists of the same try.
         # If the last try fails, the step prints "SETUP FAILURE" and exits 1.
         #
-        # Time limits: 60 s for `dpkg -i`, at most 150 s for each update and
-        # each install, and the download tries end 660 s after the step
-        # started. The step limit is above that, so the step can print
-        # "SETUP FAILURE". Change them together.
+        # Time limits: 60 s for `dpkg -i`, and 150 s for each update and
+        # each install, so at most 60 + 2 * (150 + 150) = 660 s. The step
+        # limit is above that sum, so both tries can finish and the step
+        # can print "SETUP FAILURE". Change them together.
         shell: bash
         timeout-minutes: 12
         env:
@@ -1545,19 +1552,28 @@ jobs:
             fi
             echo "::warning::the cached locales package files did not install; downloading locales"
           fi
-          # It prints "SETUP FAILURE" itself when no try works.
-          bash "${GITHUB_WORKSPACE}/scripts/ci/apt_download_install.sh" \
-            "${debs}" "$(( SECONDS < 660 ? 660 - SECONDS : 0 ))" locales
-          if ! ready; then
-            echo "::error::SETUP FAILURE, not a test failure: the locales package installed, but the locale data is still missing"
-            exit 1
-          fi
-          # apt ran as root; the cache save runs as the runner user.
-          sudo -n chown -R "$(id -u):$(id -g)" "${debs}"
-          if [ "${LOCALE_DEBS_CACHE_HIT:-}" != "true" ]; then
-            echo "save=true" >> "$GITHUB_OUTPUT"
-          fi
-          echo "locale data ready"
+          mkdir -p "${debs}/partial"
+          apt_opts=(-o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=0)
+          for attempt in 1 2; do
+            echo "try ${attempt} of 2: apt-get update, then install"
+            if ! timeout 150 sudo -n DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" update -y; then
+              echo "::warning::apt-get update could not refresh every package index (try ${attempt} of 2); installing locales from the indexes that did download"
+            fi
+            if timeout 150 sudo -n DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" \
+                -o Dir::Cache::archives="${debs}" -o APT::Keep-Downloaded-Packages=true \
+                install -y --fix-broken --no-install-recommends locales && ready; then
+              # apt ran as root; the cache save runs as the runner user.
+              sudo -n chown -R "$(id -u):$(id -g)" "${debs}"
+              if [ "${LOCALE_DEBS_CACHE_HIT:-}" != "true" ]; then
+                echo "save=true" >> "$GITHUB_OUTPUT"
+              fi
+              echo "locale data ready"
+              exit 0
+            fi
+            echo "::warning::locales install failed or timed out (try ${attempt} of 2)"
+          done
+          echo "::error::SETUP FAILURE, not a test failure: the locales package did not install after 2 tries (package mirror problem on the runner)"
+          exit 1
 
       - name: Save the GBK locale package files to the cache
         # Only after a download into an empty cache. A cache entry cannot

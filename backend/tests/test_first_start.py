@@ -46,6 +46,7 @@ from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.routes import first_start as first_start_page
 from meho_backplane.ui.routes.first_start import build_first_start_router
+from tests._time_limits import coverage_time_limit
 
 _SITE = "https://meho.example.com"
 
@@ -619,7 +620,7 @@ async def test_slow_systems_end_the_check_in_time(monkeypatch: pytest.MonkeyPatc
     line = await first_start.check_reachability(
         tenant_id=_TENANT, list_targets=targets, probe_one=probe
     )
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < coverage_time_limit(2)
     assert line.status == "fail"
     assert "These systems did not answer: esx-00." in line.message
     assert "were not checked, because the list stops after 0.2 seconds: esx-01," in line.message

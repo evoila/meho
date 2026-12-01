@@ -35,7 +35,7 @@ from meho_backplane.redaction.patterns import (
 )
 from meho_backplane.redaction.policy import RedactionPolicy, RedactionRule
 from meho_backplane.redaction.resolver import get_default_policy
-from tests._time_limits import wallclock_limit
+from tests._time_limits import coverage_time_limit, wallclock_limit
 
 # The full named-pattern catalogue called out in the task body. The
 # test below uses this list as the source of truth -- if a pattern is
@@ -208,7 +208,7 @@ def test_bind_key_secret_comments_without_a_value_finish_fast(comment_run: str) 
     started = time.perf_counter()
     result = redact(payload, policy)
     elapsed = time.perf_counter() - started
-    assert elapsed < 1.0, f"redaction took {elapsed:.2f}s"
+    assert elapsed < coverage_time_limit(1.0), f"redaction took {elapsed:.2f}s"
     assert result.redacted == payload
 
 
@@ -359,7 +359,7 @@ def test_bind_key_secret_stays_fast_on_long_text(payload: str) -> None:
     started = time.perf_counter()
     redact(payload, policy)
     elapsed = time.perf_counter() - started
-    assert elapsed < 1.0, f"redaction took {elapsed:.2f}s"
+    assert elapsed < coverage_time_limit(1.0), f"redaction took {elapsed:.2f}s"
 
 
 @pytest.mark.parametrize(
@@ -531,7 +531,7 @@ def test_bind_key_secret_unclosed_comments_and_quotes_stay_fast(payload: str) ->
     started = time.perf_counter()
     redact(payload, policy)
     elapsed = time.perf_counter() - started
-    assert elapsed < 1.0, f"redaction took {elapsed:.2f}s"
+    assert elapsed < coverage_time_limit(1.0), f"redaction took {elapsed:.2f}s"
 
 
 def test_get_pattern_returns_compiled_regex() -> None:

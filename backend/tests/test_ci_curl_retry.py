@@ -17,6 +17,19 @@ The guard finds ``curl`` as a command: at the start of a line, in a one-line
 ``run:`` step (also in quotes), after ``$(``, ``|``, ``;``, ``&``, ``!``, ``if``,
 ``then``, ``do``, ``else``, ``sudo`` or ``timeout N``. Each call ends at the next
 ``&&``, ``||``, ``;`` or ``|``, and only the words of that part count.
+
+Two forms are not read correctly. No checked file uses them today:
+
+- a ``curl`` call that ends with a single ``&`` (it runs in the background)
+  and a second command after it on the same line: the words of the second
+  command count for the ``curl`` call;
+- a ``;`` inside a quoted argument of a ``curl`` call: the call ends there.
+
+The build scripts of the appliance and of the Linux server download also
+use ``curl``. They download large files (a base image, the RKE2 images), so
+a limit of two minutes for each try is too short there. Their form is
+``--retry 3 --retry-all-errors --speed-limit 1024 --speed-time 60``: a try
+stops when it moves less than 1 KB per second for one minute.
 """
 
 from __future__ import annotations
@@ -31,6 +44,11 @@ import pytest
 _REPO = Path(__file__).resolve().parents[2]
 _WORKFLOWS = _REPO / ".github" / "workflows"
 _FORM = "--retry 3 --retry-all-errors --max-time 120"
+_SCRIPTS = [
+    _REPO / "deploy" / "appliance" / "build.sh",
+    _REPO / "deploy" / "linux-server" / "packaging" / "parts.sh",
+]
+_SCRIPT_FORM = "--retry 3 --retry-all-errors --speed-limit 1024 --speed-time 60"
 
 # "curl" as a command: at the start of the line, after "$(", "|", ";", "&" or "!",
 # after "run:" of a one-line step (also with a quote), or after "if", "then", "do", "else", "sudo"
@@ -122,6 +140,35 @@ def test_every_retrying_download_fails_on_an_http_error() -> None:
         for line, call in _missing_fail(text)
     ]
     assert not problems, "These curl downloads must also use -f:\n" + "\n".join(problems)
+
+
+def _script_problems(text: str) -> list[tuple[int, str]]:
+    return _calls_where(text, lambda call: _SCRIPT_FORM not in call or not _FAIL.search(call))
+
+
+@pytest.mark.parametrize("path", _SCRIPTS, ids=lambda path: path.name)
+def test_every_build_script_download_retries(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert _curl_calls(text), f"no curl call found in {path.relative_to(_REPO)}"
+    problems = [
+        f"{path.relative_to(_REPO)}:{line}: {call}" for line, call in _script_problems(text)
+    ]
+    assert not problems, f"These curl downloads must use -f and '{_SCRIPT_FORM}':\n" + "\n".join(
+        problems
+    )
+
+
+def test_the_guard_finds_a_script_download_without_the_form() -> None:
+    text = "\n".join(
+        [
+            '        curl -fsSL -o "$BASE_IMAGE.part" "$url"',
+            '    curl -fsSL --retry 3 --retry-delay 5 -o "$2" "$1" ||',
+            f'        curl -sSL {_SCRIPT_FORM} -o "$archive.part" "$URL"',
+            f'        curl -fsSL {_SCRIPT_FORM} -o "$archive.part" "$URL"',
+            "    need_tools govc ssh curl tar",
+        ]
+    )
+    assert [line for line, _ in _script_problems(text)] == [1, 2, 3]
 
 
 def test_the_guard_finds_a_retrying_download_without_fail() -> None:

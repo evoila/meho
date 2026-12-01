@@ -285,7 +285,7 @@ download_base_image() {
     mkdir -p "$cache"
     if [[ ! -f $BASE_IMAGE ]]; then
         note "downloading $url"
-        curl -fsSL -o "$BASE_IMAGE.part" "$url"
+        curl -fsSL --retry 3 --retry-all-errors --speed-limit 1024 --speed-time 60 -o "$BASE_IMAGE.part" "$url"
         mv -f "$BASE_IMAGE.part" "$BASE_IMAGE"
     fi
     echo "$sha256  $BASE_IMAGE" | sha256sum -c - >/dev/null ||
@@ -428,7 +428,7 @@ download_cis_content() {
     mkdir -p "$cache"
     if [[ ! -f $archive ]]; then
         note "downloading $CIS_CONTENT_URL"
-        curl -fsSL -o "$archive.part" "$CIS_CONTENT_URL"
+        curl -fsSL --retry 3 --retry-all-errors --speed-limit 1024 --speed-time 60 -o "$archive.part" "$CIS_CONTENT_URL"
         mv -f "$archive.part" "$archive"
     fi
     echo "$CIS_CONTENT_SHA512  $archive" | sha512sum -c - >/dev/null ||

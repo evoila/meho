@@ -165,7 +165,8 @@ async def _write_prune_audit_row(
 async def _run_one_reap_tick() -> None:
     """One retention sweep: delete expired traces + audit a non-empty sweep.
 
-    It also removes the shadow-run results older than 30 days.
+    Last, it removes the shadow-run results older than 30 days; a failure
+    there is logged and changes nothing of the trace sweep.
 
     ``cutoff`` is the current wall-clock time; every trace whose stamped
     ``expires_at`` is in the past is expired. On an empty sweep the function
@@ -178,11 +179,9 @@ async def _run_one_reap_tick() -> None:
     cutoff = datetime.now(UTC)
     limit = get_settings().flight_recorder_reaper_max_per_tick
     dropped_headers, dropped_spans = await _reap_expired(cutoff, limit)
-    dropped_shadow = await delete_old_shadow_results(cutoff)
-    if dropped_shadow:
-        _log.info("policy_shadow_retention_done", dropped_rows=dropped_shadow)
     if dropped_headers == 0:
         _log.debug("flight_recorder_retention_tick_clean")
+        await _delete_old_shadow_results(cutoff)
         return
     duration_ms = (time.perf_counter() - tick_started) * 1000.0
     _log.info(
@@ -198,6 +197,18 @@ async def _run_one_reap_tick() -> None:
         cutoff=cutoff,
         duration_ms=duration_ms,
     )
+    await _delete_old_shadow_results(cutoff)
+
+
+async def _delete_old_shadow_results(cutoff: datetime) -> None:
+    """Remove old shadow-run results. Never raises, so the trace sweep is never affected."""
+    try:
+        dropped_shadow = await delete_old_shadow_results(cutoff)
+    except Exception:
+        _log.exception("policy_shadow_retention_failed")
+        return
+    if dropped_shadow:
+        _log.info("policy_shadow_retention_done", dropped_rows=dropped_shadow)
 
 
 async def _reap_loop() -> None:

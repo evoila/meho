@@ -206,6 +206,16 @@ only those spans and reports the first one in the manifest, so the
 comment or quote that never closes is looked for once, so a payload
 full of `/*` or `"` cannot keep the middleware busy.
 
+Inside a quoted string the BIND finder reads one form: a value between
+escaped quotes after the keyword (`secret \"<key>\";`), as a shell script
+writes a key file with `echo` in double quotes. After `cookie-secret` that
+value may be any base64 or hex text. After `secret` it must be a BIND key:
+base64 that decodes to 16, 20, 28, 32, 48 or 64 bytes (the key sizes of the
+HMAC algorithms of BIND), encodes back to the same text, and holds a capital
+letter, `+`, `/` or `=`. So `kubectl delete secret \"name\"` in an `echo`
+keeps its name. The Go copy of the session upload check
+(`cli/internal/cmd/sessions/bindsecret.go`) reads the same form.
+
 Calibration notes (over-match vs under-match) are inline in
 `patterns.py`. The Tier-1 posture deliberately leans toward
 **over-redaction**: a false positive on a benign UUID is recoverable
@@ -243,19 +253,34 @@ one list of secret shapes. These places use it:
   uploaded session file (`session_store/secret_check.py`), through
   `listed_patterns` in `secret_shapes.py`. A place that leaves a shape out
   names it there, with the reason. The command preview leaves out the shapes
-  whose match holds a label (`api_key`, `Authorization:`, `Bearer`, `key =`),
+  whose match holds a label (`api_key`, `Authorization:`, `Bearer`),
   the link rule (it has its own, which keeps the user), `kubeconfig`, and
   `pem_private_key_tail` (a command is shown whole, so a key in it starts with
   its `BEGIN` line). A script that writes a `named.conf` or an rndc key file
   can hold a BIND key secret. The preview puts one marker in place of the
-  whole value in these two forms, before its word-by-word rules run:
+  whole value in these forms, before its word-by-word rules run:
   * the value after `secret` in a `key "<name>" {` block, when no other `{`
-    and no `}` stand between the `{` of the block and the value;
-  * the value after `cookie-secret`.
+    and no `}` stand between the `{` of the block and the value. White space
+    and BIND comments (`/* */`, `//`, `#`) may stand between `key "<name>"`
+    and its `{`;
+  * the value after `cookie-secret`, also with BIND comments between the two;
+  * a value after `secret` that is a BIND key: base64 that decodes to 16, 20,
+    28, 32, 48 or 64 bytes (the key sizes of the HMAC algorithms of BIND) and
+    encodes back to the same text, and that holds a capital letter, `+`, `/`
+    or `=`. This holds anywhere in the script, also on a lone line such as
+    `sed -i 's/secret ".*";/secret "<key>";/' rndc.key`;
+  * a value between escaped quotes inside a double-quoted shell string
+    (`echo "key \"k\" { secret \"<key>\"; };"`): after `cookie-secret`
+    any base64 or hex value, after `secret` a BIND key as above. The BIND
+    finder reads this form for every place that uses the one list, and the
+    Go copy of the session upload check reads it too.
 
-  So a `NAME=` inside the base64 value never leaves the head of the key
-  readable. A command such as `kubectl delete secret "name";`, also after a
-  closed key block, keeps the name. The knowledge page check refuses a page
+  The preview also puts one marker in place of the whole value of a Ceph key
+  (`ceph_key`, `key = AQ...==`), before its word-by-word rules run. The label
+  (`key = `, `key: `) and the quotes stay. So a `NAME=` inside the base64
+  value never leaves the head of a key readable. A command such as
+  `kubectl delete secret "name";`, also after a closed key block or inside
+  another `{ }`, keeps the name. The knowledge page check refuses a page
   with a BIND key secret and names the rule and the line. It leaves out
   `kubeconfig`. The session upload check leaves out `pem_private_key_tail`: it follows the `BEGIN` and
   `END` lines of a key over the parts of a file itself.
@@ -307,7 +332,10 @@ label. It also checks that every rule of the default policy has a row.
 The made-up values come from one fixed seed, set again before each test, so
 every run checks the same values. Fixed rows
 keep BIND key commands whose base64 value ends in `=` or `==`, for each HMAC
-algorithm BIND knows, in every place.
+algorithm BIND knows, in every place. Fixed rows also keep each script form
+of the command preview list above, with valid made-up keys, in the command
+preview, the approval page of a script, the approval card, the stored result
+and the session upload check, and Ceph keys that hold a secret word.
 
 ## A password on a command line
 

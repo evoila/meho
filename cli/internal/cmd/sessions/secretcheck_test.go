@@ -250,9 +250,9 @@ func TestCheckReplacesEverySecretPartOfAURL(t *testing.T) {
 
 func TestCheckReplacesAWholeBINDKeyThatEndsInPadding(t *testing.T) {
 	// The same made-up rows as the BIND key rows of
-	// backend/tests/test_secret_shapes_table.py: each value holds a secret
-	// word right before its "=" padding.
-	values := []string{"keyQDwKWoxbmpQATtEAJLTNHx=", "pWDqDwKWoxbmpQATtEAJLTNH=="}
+	// backend/tests/test_secret_shapes_table.py: valid base64 keys that hold
+	// a secret word ("key", "pWD") and end in "=" or "==".
+	values := []string{"keyQDwKWoxbmpQATtEAJLTNHxkU=", "pWDqDwKWoxbmpQATtEAJLg=="}
 	algorithms := []string{"hmac-md5", "hmac-sha1", "hmac-sha224", "hmac-sha256", "hmac-sha384", "hmac-sha512"}
 	for _, algorithm := range algorithms {
 		for _, value := range values {
@@ -262,6 +262,41 @@ func TestCheckReplacesAWholeBINDKeyThatEndsInPadding(t *testing.T) {
 			if string(got.Content) != want || len(got.Unsure) != 0 {
 				t.Errorf("%s %q: got %q, unsure %v", algorithm, value, got.Content, got.Unsure)
 			}
+		}
+	}
+}
+
+// bindEchoKeys are the made-up keys of the echo rows of
+// backend/tests/test_secret_shapes_table.py: a 32-byte key that holds
+// "Pwd", a 16-byte key that holds "key", and a 32-byte key with no such word.
+var bindEchoKeys = []string{
+	"xQzmPwdTqrLkavNbusYzbaHcgeFgjJoauWiwpDqRtcA=",
+	"aBcmkeyTqrLkVvNbusYzTg==",
+	"aBcmRxtLzQkavNbusYzbaHcgeFgjJoauWiwpDqRtXyk=",
+}
+
+func TestCheckReplacesABINDKeyInAnEchoWithEscapedQuotes(t *testing.T) {
+	for _, value := range bindEchoKeys {
+		head := `echo "key \"k\" { algorithm hmac-sha256; secret `
+		tail := `; };" > rndc.key` + "\n"
+		got := checkFile([]byte(head + `\"` + value + `\"` + tail))
+		want := head + "[REDACTED:bind_key_secret]" + tail
+		if string(got.Content) != want || len(got.Unsure) != 0 {
+			t.Errorf("%q: got %q, unsure %v", value, got.Content, got.Unsure)
+		}
+	}
+	// A cookie secret between escaped quotes is hidden too.
+	text := `echo "options { cookie-secret \"0123456789abcdef0123456789abcdef\"; };"` + "\n"
+	if got := checkFile([]byte(text)); strings.Contains(string(got.Content), "0123456789abcdef") {
+		t.Errorf("cookie secret: got %q", got.Content)
+	}
+	// A name after "secret" that is no BIND key stays.
+	for _, text := range []string{
+		`echo "kubectl delete secret \"name\";"` + "\n",
+		`echo "kubectl delete secret \"aBcmkeyTqrLkVvNbusYzTg\";"` + "\n",
+	} {
+		if got := checkFile([]byte(text)); string(got.Content) != text || len(got.Unsure) != 0 {
+			t.Errorf("%q changed: %q, unsure %v", text, got.Content, got.Unsure)
 		}
 	}
 }

@@ -43,6 +43,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import httpcore
 import httpx
 import pytest
 from sqlalchemy import select
@@ -59,6 +60,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._errors import result_connector_tls_verify_failed
+from meho_backplane.operations._tls_other_host import _verify_reason
 from meho_backplane.settings import get_settings
 
 # ---------------------------------------------------------------------------
@@ -844,6 +846,36 @@ def _other_host_text(
     )
 
 
+def _make_handshake_shaped_connect_error(
+    verify_code: int, verify_message: str, url: str
+) -> httpx.ConnectError:
+    """Build the exception chain that a real failed TLS handshake gives.
+
+    ``httpx.ConnectError`` has ``__cause__`` = ``httpcore.ConnectError``, and
+    that one has no ``__cause__``: its ``ssl.SSLCertVerificationError`` is in
+    ``__context__``. This is the chain of a real handshake against a server
+    with a self-signed certificate (httpx 0.28, httpcore 1.0).
+    """
+    ssl_exc = ssl.SSLCertVerificationError(
+        1, f"[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: {verify_message}"
+    )
+    ssl_exc.verify_code = verify_code
+    ssl_exc.verify_message = verify_message
+    try:
+        try:
+            raise ssl_exc
+        except ssl.SSLCertVerificationError as raised:
+            raise httpcore.ConnectError(raised)  # noqa: B904 - the real chain has no cause here
+    except httpcore.ConnectError as core_exc:
+        exc = httpx.ConnectError(str(core_exc), request=httpx.Request("GET", url))
+        exc.__cause__ = core_exc
+    core = exc.__cause__
+    assert isinstance(core, httpcore.ConnectError)
+    assert core.__cause__ is None
+    assert core.__context__ is ssl_exc
+    return exc
+
+
 class _FailsOnUrlConnector(_TlsVerifyFailConnector):
     """Raises a TLS-verify ``ConnectError`` for the request to :attr:`failing_url`."""
 
@@ -863,13 +895,9 @@ class _FailsOnUrlConnector(_TlsVerifyFailConnector):
         json: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        exc = _make_tls_verify_connect_error()
-        cause = exc.__cause__
-        assert isinstance(cause, ssl.SSLCertVerificationError)
-        cause.verify_code = self.verify_code
-        cause.verify_message = self.verify_message
-        exc.request = httpx.Request("GET", self.failing_url)
-        raise exc
+        raise _make_handshake_shaped_connect_error(
+            self.verify_code, self.verify_message, self.failing_url
+        )
 
 
 class _UnverifiedTarget(_FakeTarget):
@@ -1118,3 +1146,34 @@ async def test_new_sign_in_after_session_end_keeps_the_certificate_answer(
         )
     assert len(rows) == 1
     assert rows[0].payload["result_status"] == "error"
+
+
+def test_reason_finder_stops_on_a_loop_in_the_exception_chain() -> None:
+    first = httpx.ConnectError("first")
+    second = httpcore.ConnectError("second")
+    first.__cause__ = second
+    second.__context__ = first
+
+    assert _verify_reason(first) == "the certificate check failed"
+
+
+@pytest.mark.parametrize(
+    ("verify_code", "verify_message", "reason"),
+    [
+        (20, "unable to get local issuer certificate", "unable to get local issuer certificate"),
+        (
+            62,
+            "Hostname mismatch, certificate is not valid for 'login.example.test'.",
+            "Hostname mismatch, certificate is not valid for 'login.example.test'",
+        ),
+        (10, "certificate has expired", "certificate has expired"),
+    ],
+)
+def test_reason_finder_reads_the_reason_of_a_real_handshake_chain(
+    verify_code: int, verify_message: str, reason: str
+) -> None:
+    exc = _make_handshake_shaped_connect_error(
+        verify_code, verify_message, "https://login.example.test/token"
+    )
+
+    assert _verify_reason(exc) == reason

@@ -68,10 +68,12 @@ def other_host_of_failure(
 
 
 def _verify_reason(exc: BaseException) -> str:
-    """The ``verify_message`` of the first certificate error in the cause chain.
+    """The ``verify_message`` of the first certificate error in the exception chain.
 
     The chain is ``httpx.ConnectError`` -> ``httpcore.ConnectError`` ->
-    ``ssl.SSLCertVerificationError``. A trailing "." is taken off.
+    ``ssl.SSLCertVerificationError``. In a real handshake the last step is
+    linked by ``__context__``, not by ``__cause__``, so both links are
+    followed. A trailing "." is taken off.
     """
     seen: set[int] = set()
     current: BaseException | None = exc
@@ -82,7 +84,7 @@ def _verify_reason(exc: BaseException) -> str:
             if isinstance(message, str) and message.strip():
                 return _sanitize_free_text(message.strip().rstrip("."))
             break
-        current = current.__cause__
+        current = current.__cause__ or current.__context__
     return "the certificate check failed"
 
 

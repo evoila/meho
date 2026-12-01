@@ -243,6 +243,8 @@ _MARKED_TYPES = {
     "SessionLoginRedirectError",
     # Keycloak: a fixed sentence about a refused read of the managed realm (HTTP 403).
     "ManagedRealmReadRefusedError",
+    # vault.auth.userpass.write: the login name and the KV place; no value, no Vault text.
+    "PasswordStoredNotSetError",
 }
 
 

@@ -1536,7 +1536,12 @@ the operation.
   for an install import (whatever their role in the current tenant, also a
   Reader), and only a person: a machine login gets
   `403 human_principal_required`. The console shows "Confirm as
-  suggested" to a tenant admin and a platform admin.
+  suggested" to a tenant admin and a platform admin. The console review
+  drawer opens for an Operator or an Admin of the tenant, and for a
+  platform admin on an install import. When MEHO cannot read the
+  connector (the "ambiguous" or "not found" panel), it shows the panel
+  only to an Operator or an Admin of the tenant; any other person, also a
+  platform admin with the Reader role, gets `403 operator_required`.
 - **What is stored.** `ReviewService.confirm_group_attributes` writes, in
   one transaction: the attributes on each imported row of the group
   (`effect`, `changes_rights`, `deletes`, `cannot_be_undone`,
@@ -1581,9 +1586,49 @@ change keeps its stored attributes. Any other existing row gets empty
 attributes (or the overlay's, when the overlay names it), and its group
 loses its "confirmed" mark at once. After the grouping step, a group is
 not confirmed when it holds an imported operation with empty attributes,
-or an operation added after the group was confirmed (a new operation that
-joined the group, also one the overlay declares). An overlay that names
-every imported row of the group confirms it again.
+an operation that joined the group in this import (it had no group before
+the grouping step, also when it is older than the confirmation or the
+overlay declares it), or an operation added after the group was
+confirmed. An overlay that names every imported row of the group confirms
+it again.
+
+**A person's answers stay theirs.** A group names a person only for
+answers that this person gave. When a new import brings an overlay entry
+that changes a stored answer of an unchanged row in a group a person
+confirmed, the row gets the overlay's value, and the group loses the
+person's mark in the same transaction. The group then waits for a new
+confirmation, or counts as confirmed by the pack when the overlay names
+every imported row of it. MEHO picks this over keeping the stricter of the
+two answers: the overlay is the pack's declaration, and a mix of two
+answers would be an answer that nobody gave. An overlay entry with the
+same answers as the person leaves the mark as it is, and so does a change
+in a group the same pack confirmed. An overlay that names every row of
+the group gives the group the pack's mark in place of the person's.
+
+Each import that clears a person's mark on a group, or replaces it with
+the pack's mark, writes one audit row
+`meho_connector_import_changed_confirmed_answers` for that group, class
+`config_change`, under the operator who ran the import. Its payload names
+the connector, the group, the person whose mark was cleared
+(`cleared_confirmed_by`), `mark_cleared: true`, and the changes as
+`{op_id, fact, value_before, value_after}`. Two steps write it:
+
+- The step that writes the rows (`clear_marks_of_changed_answers`, called
+  by `register_ingested_operations`) handles a changed answer from the
+  overlay, a changed operation, or both in one import. It reads the marks
+  of the connector's groups before it writes the first row
+  (`person_marks`) and again after the last row, so a mark a person set
+  while the import ran counts too. When a changed operation clears its
+  group's mark, `unconfirm_group` returns who held it, and this step uses
+  that name like a mark it read. A changed operation with no overlay
+  entry lists its cleared answers with `value_after: null`. An import
+  that would clear a person's mark with no operator stops with
+  `ImportNeedsOperatorError` and writes nothing.
+- The grouping step (`refresh_group_marks`, called after the grouping)
+  handles an operation that joined the group, and a full overlay that
+  gives the group the pack's mark. The operations that joined are the
+  ones that had no group before the grouping; each is listed with its
+  stored answers as `value_after` and `value_before: null`.
 
 ### What survives a start for a typed operation (#5321)
 

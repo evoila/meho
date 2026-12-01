@@ -293,9 +293,20 @@ def _require_review_role(operator: Operator, payload: ConnectorReviewPayload | N
     so a platform admin opens its drawer whatever their role in the tenant.
     With *payload* ``None`` (not read yet) only a platform admin may go on.
     """
-    if operator.tenant_role in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN):
-        return
     if operator.platform_admin and (payload is None or payload.tenant_id is None):
+        return
+    _require_operator_role(operator)
+
+
+def _require_operator_role(operator: Operator) -> None:
+    """Refuse a role below Operator in the tenant.
+
+    A panel of a failed read (the "ambiguous" or "not found" panel) tells
+    about the imports of the person's own tenant. So the drawer shows it
+    only to an Operator or an Admin of the tenant; any other person gets
+    the refusal.
+    """
+    if operator.tenant_role in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN):
         return
     raise HTTPException(status_code=403, detail="operator_required")
 
@@ -332,6 +343,7 @@ async def render_review_drawer(
             prefer=None,
         )
     except HTTPException as exc:
+        _require_operator_role(operator)
         return _panel_from_http_exception(request, exc, connector_id=connector_id)
     _require_review_role(operator, payload)
 
@@ -387,6 +399,7 @@ async def render_group_body(
             prefer=None,
         )
     except HTTPException as exc:
+        _require_operator_role(operator)
         return _panel_from_http_exception(request, exc, connector_id=connector_id)
     _require_review_role(operator, payload)
 

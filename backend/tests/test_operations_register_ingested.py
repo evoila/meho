@@ -666,7 +666,7 @@ def _flaky_upsert_factory(
 
     async def flaky_upsert(
         session: AsyncSession, ctx: Any, *, embedding_service: Any
-    ) -> tuple[str, Any]:
+    ) -> tuple[str, Any, Any]:
         nonlocal calls
         calls += 1
         if calls == fail_on_call and (should_fail is None or should_fail()):

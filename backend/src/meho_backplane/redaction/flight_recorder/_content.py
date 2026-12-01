@@ -123,6 +123,12 @@ _CONTENT_POLICY: Final[RedactionPolicy] = RedactionPolicy.model_validate(
                 "reason": "vendor access token with a clear prefix",
             },
             {
+                "name": "fr-command-line-secret",
+                "pattern": "command_line_secret",
+                "action": "redact",
+                "reason": "password as one plain word on a command line",
+            },
+            {
                 "name": "fr-kubeconfig",
                 "pattern": "kubeconfig",
                 "action": "redact",

@@ -73,6 +73,7 @@ SHAPE_WORDS: Final[dict[str, str]] = {
     "url_secret": "a link with a password or a secret part",
     "api_key": "a password or key after its name",
     "vendor_token": "a vendor access token",
+    "command_line_secret": "a password on a command line",
     "kubeconfig": "a kubeconfig",
     "password_hash": "a password hash",
     "ceph_key": "a Ceph key",

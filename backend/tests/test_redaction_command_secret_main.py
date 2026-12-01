@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import json
 import re
-import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Final
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
@@ -37,7 +37,7 @@ from meho_backplane.redaction.policy import RedactionPolicy
 from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.settings import get_settings
 from tests._ssh_vault_stub import stub_ssh_vault_secrets
-from tests._time_limits import wallclock_limit
+from tests._time_limits import fastest_times, wallclock_limit
 from tests.test_redaction_command_secret import (
     HIDDEN,
     ORDINARY,
@@ -195,18 +195,15 @@ _LONG_LINE: Final = 200_000
 def test_a_200000_character_line_is_read_in_under_a_second(unit: str) -> None:
     text = unit * (_LONG_LINE // len(unit))
     double = unit * (2 * _LONG_LINE // len(unit))
-    for read in (lambda t: redact(t, get_default_policy()), scrub_content):
-        t200 = _seconds(read, text)
-        assert t200 < wallclock_limit(1.0)
-        # Twice the text takes about twice the time; 0.05 seconds cover timer noise.
-        t400 = _seconds(read, double)
-        assert t400 <= 3 * t200 + 0.05
+    for read in (_answer, _trace):
+        _check_in_step(read, text, double, limit_the_double=False)
 
 
 def test_a_line_of_4000_different_tool_names_is_read_in_under_a_second() -> None:
     text = " ".join(f"mysql{number} value" for number in range(4000))
-    for read in (lambda t: redact(t, get_default_policy()), scrub_content):
-        assert _seconds(read, text) < wallclock_limit(1.0)
+    for read in (_answer, _trace):
+        [seconds] = fastest_times([partial(read, text)], lambda t: t[0] < wallclock_limit(1.0))
+        assert seconds < wallclock_limit(1.0)
 
 
 _BS: Final = chr(92)
@@ -228,27 +225,49 @@ def _long_texts(size: int) -> list[str]:
     ]
 
 
-def _seconds(read: Callable[[str], object], text: str) -> float:
-    started = time.perf_counter()
-    read(text)
-    return time.perf_counter() - started
+def _answer(text: str) -> object:
+    return redact(text, get_default_policy())
+
+
+def _trace(text: str) -> object:
+    return scrub_content(text)
+
+
+def _check_in_step(
+    read: Callable[[str], object], text: str, double: str, *, limit_the_double: bool
+) -> None:
+    """Check that the text is read in under a second, and twice the text in about twice the time.
+
+    ``limit_the_double`` puts the one-second limit on ``double`` instead of
+    ``text``. Each text is timed up to three times and the fastest time
+    counts, so one pause of a busy runner does not fail the test.
+    """
+
+    def in_time(times: list[float]) -> bool:
+        single, twice = times
+        return (twice if limit_the_double else single) < wallclock_limit(1.0)
+
+    def in_step(times: list[float]) -> bool:
+        single, twice = times
+        # Twice the text takes about twice the time; 0.05 seconds cover timer noise.
+        return twice <= 3 * single + 0.05
+
+    times = fastest_times(
+        [lambda: read(text), lambda: read(double)], lambda t: in_time(t) and in_step(t)
+    )
+    assert in_time(times), f"too slow: {times[0]:.3f} s and {times[1]:.3f} s"
+    assert in_step(times), (
+        f"{len(text)} characters took {times[0]:.4f} s, {len(double)} took {times[1]:.4f} s"
+    )
 
 
 @pytest.mark.parametrize("case", range(len(_long_texts(10))))
 @pytest.mark.parametrize("policy", ["answer", "trace"])
 def test_a_long_run_after_a_password_value_is_read_in_linear_time(case: int, policy: str) -> None:
-    def read(text: str) -> object:
-        if policy == "answer":
-            return redact(text, get_default_policy())
-        return scrub_content(text)
-
-    half = _seconds(read, _long_texts(100_000)[case])
+    read = _answer if policy == "answer" else _trace
     full_text = _long_texts(200_000)[case]
     assert len(full_text) >= 200_000
-    full = _seconds(read, full_text)
-    assert full < wallclock_limit(1.0)
-    # Twice the text takes about twice the time; 0.05 seconds cover timer noise.
-    assert full <= 3 * half + 0.05
+    _check_in_step(read, _long_texts(100_000)[case], full_text, limit_the_double=True)
 
 
 # -- through the three operations ----------------------------------------------------

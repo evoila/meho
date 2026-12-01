@@ -317,6 +317,12 @@ USER_REQUIRED_ACTION_OPS: tuple[KeycloakOp, ...] = (
             ),
             "next_step": "Run keycloak.user.otp_status to see who has a one-time code.",
         },
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
     ),
     KeycloakOp(
         op_id=OTP_STATUS_OP_ID,
@@ -358,6 +364,12 @@ USER_REQUIRED_ACTION_OPS: tuple[KeycloakOp, ...] = (
                 "unknown: do not read it as no code."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )
 

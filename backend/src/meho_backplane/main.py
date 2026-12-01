@@ -316,6 +316,7 @@ from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.security_headers import UIFramingHeadersMiddleware
 from meho_backplane.ui.static_files import RevalidateStaticFiles
 from meho_backplane.version import router as version_router
+from meho_backplane.yolo_mode import start_yolo_mode
 
 _APP_NAME: Final[str] = "meho-backplane"
 
@@ -571,6 +572,9 @@ async def _run_lifespan_startup() -> None:
     # message. The first database step of the boot, so a mismatch is
     # found before any other work writes to the database.
     await assert_sandbox_mode_consistent(get_settings())
+    # Test mode (YOLO_MODE): refuse an empty robot login, and with test mode
+    # on write one audit row and one warning line. Nothing is stored.
+    await start_yolo_mode(get_settings())
     # Eager broadcast client construction (G6.1-T1 #307); URL parse
     # failures surface here, not on first /ready.
     get_broadcast_client()

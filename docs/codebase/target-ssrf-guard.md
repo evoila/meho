@@ -98,9 +98,16 @@ off-switch.
 - `meho_backplane/connectors/_shared/pinned_transport.py` — the
   address-pinning httpx transports shared by the target-dispatch and
   spec-ingest paths:
-  - `build_port_pinned_async_transport(resolver, verify=...)` — the
-    same, but the resolver also gets the port the socket dials. The HTTP
-    connector uses it, so the socket check uses the real port.
+  - `build_port_pinned_async_transport(resolver, verify=..., own_origin=...)`
+    — the same, but the resolver also gets the port the socket dials. The
+    HTTP connector uses it, so the socket check uses the real port. The
+    HTTP connector passes the target's host and port as `own_origin`:
+    `verify` (the target's TLS setting) holds only there. A connection to
+    any other host or port does its TLS handshake with the default trust
+    store (`httpx.create_ssl_context()`, which reads `SSL_CERT_FILE`).
+    MEHO loads that store at the first TLS handshake with such a host,
+    once per transport. When it cannot load it, only that connection
+    fails, as a connect error, before any body is sent.
   - `build_pinned_async_transport(resolver, verify=...)` /
     `build_pinned_sync_transport(...)` — build an
     `httpx.AsyncHTTPTransport` / `httpx.HTTPTransport` and swap its

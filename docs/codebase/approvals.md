@@ -2370,19 +2370,14 @@ after a decision (`project_request_to_view(row, delegation)`).
 `work_ref` is unchanged: it stays the requester-side change ref. The
 `Refs:` values may match it, but they do not have to.
 
-### Delegated decisions are allowed only on lab-class deployments (#3693)
+### Delegated decisions are allowed only while test mode is on (#3693)
 
-On production, an approve or reject must be the approver's own call.
-A decision made on someone else's instruction is allowed only on a
-lab-class deployment. MEHO has no environment object, so the deployment
-says which class it is with one boot switch, like the self-approval
-switch:
+On every install, an approve or reject must be the approver's own call.
+A decision made on someone else's instruction is allowed only while test
+mode (`YOLO_MODE`, see [test-mode.md](test-mode.md)) is on. The old
+switch `APPROVAL_ALLOW_DELEGATED_DECISION` is gone.
 
-| Setting | Env var | Helm value | Default |
-|---|---|---|---|
-| `Settings.approval_allow_delegated_decision` | `APPROVAL_ALLOW_DELEGATED_DECISION` | `config.approvalAllowDelegatedDecision` | `false` (production) |
-
-The switch is read from the environment at boot. No request field,
+Test mode is read from the environment at boot. No request field,
 header, or parameter can change it.
 
 How the check runs (`_check_delegated_allowed` in
@@ -2392,15 +2387,15 @@ How the check runs (`_check_delegated_allowed` in
   `parse_delegation`, before any state change. So it covers REST, CLI,
   and console at once. There is no MCP decision path.
 - An ordinary decision (no `Instructed-by:` line) always passes, on
-  every deployment.
+  every install.
 - An incomplete delegation block is still a 422 (`delegated_reason_invalid`),
   checked first.
-- A valid delegation block with the switch off raises
+- A valid delegation block with test mode off raises
   `DelegatedDecisionForbiddenError`. The row stays `pending` and no
   decision audit row is written. MEHO logs the WARNING event
   `approval_delegated_decision_refused` (`approval_request_id`, `op_id`,
   `decision`, `operator_sub`, `instructed_by`, `tenant_id`).
-- With the switch on, the decision goes through and is recorded as
+- With test mode on, the decision goes through and is recorded as
   described above.
 
 How a refusal reads:
@@ -2411,10 +2406,10 @@ How a refusal reads:
 | Console approve / deny | the modal re-renders with a 403 banner |
 | CLI `meho approvals approve` / `reject --reason` | posts to `/decide`; prints the 403 body |
 
-`GET /ready` shows the stance in
-`features.approval_queue.delegated_decision_posture`:
-`"production_own_hand_only"` (switch off) or
-`"lab_class_delegation_allowed"` (switch on).
+`GET /api/v1/health` shows the stance in
+`approvals.delegated_decision_posture`: `"production_own_hand_only"`
+(test mode off) or `"lab_class_delegation_allowed"` (test mode on).
+`GET /ready` shows test mode itself in `features.approval_queue.yolo_mode`.
 
 ## The sender withdraws its own request (#4987)
 
@@ -5102,7 +5097,8 @@ CLI) the token must prove it:
     with `max_age=300`;
   - the sign-in must not have approved anything else, and must not have
     removed the person's own block (`principal.unblock` audit row with the
-    same sign-in key; `auth/sign_in_use.py` reads both kinds of row); else
+    same sign-in key; `auth/sign_in_use.py` reads both kinds of row; a
+    reject row is no use); else
     `ApprovalSignInReusedError`, mapped to 401
     `fresh_sign_in_already_used:` with `max_age=300`;
   - after it, that sign-in approves nothing more: its audit row carries

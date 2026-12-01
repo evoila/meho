@@ -1,0 +1,121 @@
+{
+  "about": [
+    "Private key blocks in an uploaded file: the rows run in the Go check",
+    "(secretcheck_keys_test.go) and in the server check",
+    "(backend/tests/test_session_secret_check_key_spans.py). The laptop and the server give the",
+    "same answer for every row but the server rows (server_only: an END line with no BEGIN line).",
+    "For a server row, want is the answer of the server check for the text as it is. The server",
+    "hides the text before an END line with no BEGIN line in the rows 'an END line with no BEGIN",
+    "line' and 'an END line with no BEGIN line after a whole key': the laptop sends that text as",
+    "it is. In the row 'an END line with no BEGIN line inside another key', that END line is in",
+    "the block of the EC key: the laptop hides the block with it, and the server gets no END line",
+    "with no BEGIN line in that upload.",
+    "Each row is a list of lines; the file is the lines joined with a line break, and a last line break.",
+    "In a line, {BEGIN RSA} is the BEGIN line of an RSA private key, {END} the END line of a plain",
+    "private key, and {HIDDEN} the marker that takes the place of a key block.",
+    "held_back: the laptop holds the session back, and the server puts the upload in quarantine.",
+    "blocks: how many markers the check writes."
+  ],
+  "rows": [
+    {
+      "name": "one key",
+      "text": ["before", "{BEGIN RSA}", "keybody-a1", "{END RSA}", "after"],
+      "want": ["before", "{HIDDEN}", "after"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "two keys with mixed lines",
+      "text": ["before", "{BEGIN RSA}", "keybody-a1", "{BEGIN EC}", "keybody-b1", "{END RSA}",
+               "keybody-b2", "{END EC}", "after"],
+      "want": ["before", "{HIDDEN}", "after"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "three keys with mixed lines",
+      "text": ["before", "{BEGIN RSA}", "keybody-a1", "{BEGIN EC}", "keybody-b1", "{BEGIN OPENSSH}",
+               "keybody-c1", "{END EC}", "keybody-c2", "{END RSA}", "keybody-c3", "{END OPENSSH}", "after"],
+      "want": ["before", "{HIDDEN}", "after"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "the same label twice",
+      "text": ["before", "{BEGIN}", "keybody-a1", "{BEGIN}", "keybody-b1", "{END}", "keybody-a2",
+               "{END}", "after"],
+      "want": ["before", "{HIDDEN}", "after"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "two keys one after the other",
+      "text": ["before", "{BEGIN RSA}", "keybody-a1", "{END RSA}", "middle", "{BEGIN EC}",
+               "keybody-b1", "{END EC}", "after"],
+      "want": ["before", "{HIDDEN}", "middle", "{HIDDEN}", "after"],
+      "held_back": false,
+      "blocks": 2
+    },
+    {
+      "name": "text around the BEGIN and the END line",
+      "text": ["cat key.pem {BEGIN RSA}", "keybody-a1", "{END RSA} done"],
+      "want": ["cat key.pem {HIDDEN} done"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "no END line",
+      "text": ["before", "{BEGIN EC}", "keybody-a1", "keybody-a2"],
+      "want": ["before", "{HIDDEN}"],
+      "held_back": true,
+      "blocks": 1
+    },
+    {
+      "name": "two keys with mixed lines, one with no END line",
+      "text": ["before", "{BEGIN RSA}", "keybody-a1", "{BEGIN EC}", "keybody-b1", "{END RSA}",
+               "keybody-b2"],
+      "want": ["before", "{HIDDEN}"],
+      "held_back": true,
+      "blocks": 1
+    },
+    {
+      "name": "an END line with no BEGIN line",
+      "server_only": true,
+      "text": ["keybody-a1", "keybody-a2", "{END RSA}", "after"],
+      "want": ["{HIDDEN}", "after"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "an END line with no BEGIN line after a whole key",
+      "server_only": true,
+      "text": ["{BEGIN EC}", "keybody-b1", "{END EC}", "keybody-a1", "{END RSA}", "after"],
+      "want": ["{HIDDEN}", "after"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "an END line with no BEGIN line inside another key",
+      "server_only": true,
+      "text": ["keybody-x1", "{BEGIN EC}", "keybody-b1", "{END RSA}", "keybody-b2", "{END EC}", "after"],
+      "want": ["{HIDDEN}", "after"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "two keys with mixed lines in one JSON string",
+      "text": ["{\"text\":\"{BEGIN RSA}\\nkeybody-a1\\n{BEGIN EC}\\nkeybody-b1\\n{END RSA}\\nkeybody-b2\\n{END EC}\\nafter\"}",
+               "next"],
+      "want": ["{\"text\":\"{HIDDEN}\\nafter\"}", "next"],
+      "held_back": false,
+      "blocks": 1
+    },
+    {
+      "name": "a key with no END line in one JSON string",
+      "text": ["{\"text\":\"{BEGIN RSA}\\nkeybody-a1\\n\"}", "next"],
+      "want": ["{\"text\":\"{HIDDEN}\"}", "next"],
+      "held_back": false,
+      "blocks": 1
+    }
+  ]
+}

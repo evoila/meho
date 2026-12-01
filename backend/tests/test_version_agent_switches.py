@@ -81,6 +81,7 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "search_typed_first",
         "secret_move_linux_target_card",
         "team_knowledge_recall",
+        "yolo_mode",
     }
 )
 
@@ -102,7 +103,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "agent_runs_disabled_tenants",
         "agent_sync_timeout_seconds",
         "anthropic_api_key",
-        "approval_allow_delegated_decision",
         "approval_allow_self_approval",
         "approval_default_ttl_seconds",
         "approval_expiry_enabled",
@@ -317,6 +317,7 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "vcf_paif_oidc_token_url",
         "web_push_enabled",
         "web_push_vapid_private_key",
+        "yolo_mode_robot_sub",
     }
 )
 

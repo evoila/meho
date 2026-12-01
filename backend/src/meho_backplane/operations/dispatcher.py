@@ -487,6 +487,10 @@ from meho_backplane.operations._target_connector_limit import (
 )
 from meho_backplane.operations._target_connector_match import refuse_target_connector_mismatch
 from meho_backplane.operations._target_version_range import refuse_version_outside_range
+from meho_backplane.operations._tls_other_host import (
+    other_host_of_failure,
+    result_other_host_tls_verify_failed,
+)
 from meho_backplane.operations._tls_presented import probe_presented_leaf
 from meho_backplane.operations._validate import (
     TOKEN_CALL_WAIT,
@@ -2009,20 +2013,30 @@ async def _run_branch_with_error_handling(
         is_tls_verify_failure = isinstance(conn_exc.__cause__, ssl.SSLCertVerificationError) or (
             "CERTIFICATE_VERIFY_FAILED" in str(conn_exc)
         )
+        other_host = (
+            other_host_of_failure(conn_exc, connector_instance, target)
+            if is_tls_verify_failure
+            else None
+        )
         presented = (
             await probe_presented_leaf(
                 getattr(target, "host", None) or "",
                 getattr(target, "port", None),
                 getattr(target, "tls_server_name", None),
             )
-            if is_tls_verify_failure and getattr(target, "tls_ca_pin", None)
+            if is_tls_verify_failure and other_host is None and getattr(target, "tls_ca_pin", None)
             else None
         )
-        conn_result = (
-            result_connector_tls_verify_failed(op_id, conn_exc, target, duration_ms, presented)
-            if is_tls_verify_failure
-            else result_connector_error(op_id, conn_exc, duration_ms)
-        )
+        if other_host is not None:
+            conn_result = result_other_host_tls_verify_failed(
+                op_id, conn_exc, other_host, duration_ms
+            )
+        elif is_tls_verify_failure:
+            conn_result = result_connector_tls_verify_failed(
+                op_id, conn_exc, target, duration_ms, presented
+            )
+        else:
+            conn_result = result_connector_error(op_id, conn_exc, duration_ms)
         return await _audit_error_and_return(
             conn_result,
             audit_id=audit_id,

@@ -827,3 +827,109 @@ async def test_dispatch_unpinned_target_does_not_probe(
     )
 
     assert "pin_stale" not in result.extras
+
+
+_OTHER_HOST_TEXT: str = (
+    "connector_tls_verify_failed: TLS certificate verification failed for "
+    "login.example.test, which is not the target's own host. MEHO checks every https "
+    "request to another host with its own trust store; the TLS settings of the target "
+    "do not apply there. Add the CA that issued the certificate of login.example.test "
+    "to MEHO's trust store: point SSL_CERT_FILE at a CA bundle that includes it, or add "
+    "it to the chart trust bundle. See docs/codebase/error-message-shape.md for the "
+    "dispatch error convention."
+)
+
+
+class _FailsOnUrlConnector(_TlsVerifyFailConnector):
+    """Raises a TLS-verify ``ConnectError`` for the request to :attr:`failing_url`."""
+
+    impl_id = "vcfops-rest-url"
+    failing_url = "https://login.example.test/token"
+
+    async def _request_json(
+        self,
+        target: Any,
+        method: str,
+        path: str,
+        *,
+        operator: Operator,
+        params: dict[str, Any] | None = None,
+        json: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        exc = _make_tls_verify_connect_error()
+        exc.request = httpx.Request("GET", self.failing_url)
+        raise exc
+
+
+class _UnverifiedTarget(_FakeTarget):
+    verify_tls = False
+    tls_ca_pin = None
+    tls_server_name = None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target_class", [_UnverifiedTarget, _PinnedTarget])
+async def test_dispatch_failure_on_another_host_names_that_host_and_its_one_remedy(
+    target_class: type[_FakeTarget],
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probed: list[str] = []
+
+    async def _fake_probe(host: str, port: int | None, server_name: str | None) -> dict[str, str]:
+        probed.append(host)
+        return _PRESENTED
+
+    monkeypatch.setattr("meho_backplane.operations.dispatcher.probe_presented_leaf", _fake_probe)
+    register_connector_v2(
+        product="vcfops", version="9", impl_id="vcfops-rest-url", cls=_FailsOnUrlConnector
+    )
+    await _insert_ingested_descriptor(
+        session=session,
+        product="vcfops",
+        version="9",
+        impl_id="vcfops-rest-url",
+        op_id="GET:/version",
+        embedding=stub_embedding_service.encode_one.return_value,
+    )
+
+    async def _call() -> Any:
+        return await dispatch(
+            operator=_make_operator(),
+            connector_id="vcfops-rest-url-9",
+            op_id="GET:/version",
+            target=target_class(host="esx01.example.test"),
+            params={},
+        )
+
+    monkeypatch.setattr(_FailsOnUrlConnector, "failing_url", "https://login.example.test/token")
+    other = await _call()
+
+    assert other.error == _OTHER_HOST_TEXT
+    for word in ("tls_ca_pin", "verify_tls", "stale"):
+        assert word not in other.error
+    assert set(other.extras) == {
+        "error_code",
+        "host",
+        "exception_class",
+        "exception_message",
+        "remediation_secure",
+    }
+    assert other.extras["error_code"] == "connector_tls_verify_failed"
+    assert other.extras["host"] == "login.example.test"
+    assert probed == []
+
+    monkeypatch.setattr(_FailsOnUrlConnector, "failing_url", "https://esx01.example.test/version")
+    own = await _call()
+
+    assert own.extras["host"] == "esx01.example.test"
+    assert own.error is not None
+    if target_class is _PinnedTarget:
+        assert own.extras["pin_stale"] is True
+        assert probed == ["esx01.example.test"]
+    else:
+        assert "verify_tls=false" in own.error
+        assert "tls_ca_pin" in own.error
+        assert probed == []

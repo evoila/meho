@@ -24,8 +24,6 @@ __all__ = [
     "SHELL_SPACE",
     "SHELL_TOKEN",
     "SHELL_WORD",
-    "SNMP_COMMUNITY_PROGRAMS",
-    "takes_community_after_c",
     "takes_password_after_p",
 ]
 
@@ -73,33 +71,3 @@ def takes_password_after_p(word: str) -> bool:
     The programs of :data:`PASSWORD_P_PROGRAMS`: ``mysql``, ``/usr/bin/sshpass``.
     """
     return PASSWORD_P_PROGRAMS.fullmatch(word.rsplit("/", 1)[-1]) is not None
-
-
-#: The Net-SNMP commands that take the SNMP community string after ``-c``
-#: (``snmpwalk -v2c -c VALUE host``), also glued to it (``-cVALUE``). The
-#: agent ``snmpd`` and ``snmptrapd`` are not here: their ``-c`` names a
-#: configuration file.
-SNMP_COMMUNITY_PROGRAMS: Final[frozenset[str]] = frozenset(
-    {
-        "snmpbulkget",
-        "snmpbulkwalk",
-        "snmpdelta",
-        "snmpdf",
-        "snmpget",
-        "snmpgetnext",
-        "snmpinform",
-        "snmpnetstat",
-        "snmpset",
-        "snmpstatus",
-        "snmptable",
-        "snmptest",
-        "snmptrap",
-        "snmpusm",
-        "snmpwalk",
-    }
-)
-
-
-def takes_community_after_c(word: str) -> bool:
-    """Whether the program *word* (a path: its last part) takes a community after ``-c``."""
-    return word.rsplit("/", 1)[-1] in SNMP_COMMUNITY_PROGRAMS

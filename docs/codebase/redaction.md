@@ -101,7 +101,7 @@ All types are Pydantic v2 frozen models, defined in
 | `UrlSecretFinder` | `url_secret.py` | The `url_secret` finder: reports the user part and the secret query values of each URL in a text |
 | `COMMAND_SECRET` | `command_secret.py` | The `command_line_secret` finder: reports a password that stands as one plain word on a command line (see "A password on a command line" below) |
 | `SHELL_TOKEN` / `takes_password_after_p` | `shell_words.py` | The one shell word reader, and the list of programs that take a password after `-p`. `command_line.py` and `command_secret.py` both use it |
-| `hide_command_text` / `hide_shell_script` | `command_line.py` | Hide secret values on a command line or in a shell script, word by word (`PGPASSWORD=...`, `--password x`, `curl -u user:...`). Used by the `k8s.job.create` / `k8s.cronjob.run` and `linux.script.run` approval previews. In a script, `-p` is a secret flag only for `sshpass`, `mysql*`, `mariadb*`, `mongo*` and a command with the word `login` (`docker login`). The SNMP community after `-c` of a Net-SNMP tool (`snmpwalk -c x`, `-cx`) is hidden in a script and in a container command line, when the tool is the program of the command (its first word): in `kubectl exec snmpwalk -- sh -c "id"` the command `id` stays |
+| `hide_command_text` / `hide_shell_script` | `command_line.py` | Hide secret values on a command line or in a shell script, word by word (`PGPASSWORD=...`, `--password x`, `curl -u user:...`). Used by the `k8s.job.create` / `k8s.cronjob.run` and `linux.script.run` approval previews. In a script, `-p` is a secret flag only for `sshpass`, `mysql*`, `mariadb*`, `mongo*` and a command with the word `login` (`docker login`) |
 
 `PATTERN_NAMES` (`patterns.py`) is the source of truth for the named
 catalogue; the policy schema validates `rule.pattern` against it at
@@ -337,10 +337,7 @@ Hidden forms:
   of that list); `-P VALUE` of `sqlcmd`, `bcp`, `osql` and `nsrsqlsv`;
   `-w VALUE` of `ldapsearch` and `ldapmodify`; the part after the first `:`
   of `curl -u USER:VALUE` or `--user USER:VALUE`; the part after the first
-  `%` of `smbclient -U USER%VALUE`; the SNMP community after `-c` of a
-  Net-SNMP tool (`snmpwalk`, `snmpget`, `snmpset` and the others of
-  `SNMP_COMMUNITY_PROGRAMS` in `shell_words.py`; `snmpd` is not one, its
-  `-c` names a configuration file). A short option may carry the value glued
+  `%` of `smbclient -U USER%VALUE`. A short option may carry the value glued
   to it (`-wVALUE`);
 * an environment-style name that ends in `_PASS`, `_PWD`, `_PASSWORD`,
   `_SECRET`, `_TOKEN` or `_KEY`, then `=` and the value.
@@ -458,7 +455,9 @@ broadcast scrub and the approval echo use. The full word list:
   (`ca`, `cert`, `certificate`, `tls`, `spki`, `key`, `pubkey`) is the
   fingerprint of a certificate that a connection checks (`tls_ca_pin`),
   so it stays plain. A name with a secret pair before the `pin` is hidden
-  by that pair (`private_key_pin`, `api_key_pin`);
+  by that pair (`private_key_pin`, `api_key_pin`). On the approval card
+  and in the stored request of a waiting call this holds for a number
+  value too;
 - a last word that ends in `password`, `passwords`, `passphrase`, `pw`,
   `cookie` or `cookies`: the password variables of database clients write
   the program and the word as one (`PGPASSWORD`, `SQLCMDPASSWORD`), and a

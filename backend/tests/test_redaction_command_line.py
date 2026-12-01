@@ -10,7 +10,6 @@
   and a command with the word ``login``, also with the value glued to it,
   and a new line ends the command. It also hides a password glued to
   ``-u`` (``curl -uuser:password``).
-* Both hide the SNMP community after ``-c`` of a Net-SNMP tool.
 """
 
 from __future__ import annotations
@@ -19,7 +18,6 @@ import time
 
 import pytest
 
-from meho_backplane.connectors.kubernetes.op_classes import hide_command_secrets
 from meho_backplane.redaction.command_line import (
     HIDDEN,
     hide_command_text,
@@ -142,49 +140,3 @@ def test_url_password_is_still_hidden_inside_a_long_line() -> None:
 )
 def test_url_password_cases_keep_their_hidden_text(text: str, expected: str) -> None:
     assert hide_in_text(text) == expected
-
-
-@pytest.mark.parametrize(
-    ("script", "expected"),
-    [
-        (
-            f"snmpwalk -v2c -c {_FAKE} agent.example.test",
-            f"snmpwalk -v2c -c {HIDDEN} agent.example.test",
-        ),
-        (f"snmpget -c{_FAKE} h sysDescr.0", f"snmpget -c{HIDDEN} h sysDescr.0"),
-        (f"sh -c 'snmpset -c {_FAKE} h'", f"sh -c 'snmpset -c {HIDDEN} h'"),
-        # Not a Net-SNMP tool: -c starts a shell string, and a new command ends the rule.
-        ("snmpd -c /etc/snmp/snmpd.conf", "snmpd -c /etc/snmp/snmpd.conf"),
-        ("snmpwalk -v2c h; bash -c 'id'", "snmpwalk -v2c h; bash -c 'id'"),
-        ("snmpwalk -v2c h\nbash -c 'id'", "snmpwalk -v2c h\nbash -c 'id'"),
-        # The tool must be the program: here it names a pod or a container.
-        ('kubectl exec snmpwalk -- sh -c "id"', 'kubectl exec snmpwalk -- sh -c "id"'),
-        ("docker exec snmpwalk sh -c whoami", "docker exec snmpwalk sh -c whoami"),
-        (f"echo start\nsnmpwalk -c {_FAKE} h", f"echo start\nsnmpwalk -c {HIDDEN} h"),
-    ],
-)
-def test_shell_script_hides_the_snmp_community_after_dash_c(script: str, expected: str) -> None:
-    assert hide_shell_script(script) == expected
-
-
-@pytest.mark.parametrize(
-    ("parts", "expected"),
-    [
-        (["snmpwalk", "-v2c", "-c", _FAKE, "h"], ["snmpwalk", "-v2c", "-c", HIDDEN, "h"]),
-        (["snmpget", f"-c{_FAKE}", "h"], ["snmpget", f"-c{HIDDEN}", "h"]),
-        (["bash", "-c", "id"], ["bash", "-c", "id"]),
-        (
-            ["kubectl", "exec", "snmpwalk", "--", "sh", "-c", "id"],
-            ["kubectl", "exec", "snmpwalk", "--", "sh", "-c", "id"],
-        ),
-        (
-            ["sh", "-c", 'kubectl exec snmpwalk -- sh -c "id"'],
-            ["sh", "-c", 'kubectl exec snmpwalk -- sh -c "id"'],
-        ),
-    ],
-)
-@pytest.mark.parametrize("p_after_programs", [False, True])
-def test_container_command_hides_the_snmp_community_after_dash_c(
-    parts: list[str], expected: list[str], p_after_programs: bool
-) -> None:
-    assert hide_command_secrets(parts, p_after_programs=p_after_programs) == expected

@@ -43,7 +43,9 @@ _ENDED_WITHOUT_RUN: Final[dict[str, str]] = {
     ApprovalRequestStatus.EXPIRED.value: "expired",
     ApprovalRequestStatus.WITHDRAWN.value: "withdrawn",
 }
-_UNCERTAIN_RUN_STATES: Final[frozenset[str]] = frozenset({"uncertain", "started_no_result"})
+_UNCERTAIN_RUN_STATES: Final[frozenset[str]] = frozenset(
+    {"uncertain", "started_no_result", "ended_no_result"}
+)
 
 
 @dataclass(frozen=True)

@@ -25,7 +25,12 @@ import pytest
 
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest
+from meho_backplane.db.models import (
+    ApprovalRequest,
+    OperationRun,
+    OperationRunOrigin,
+    OperationRunStatus,
+)
 from tests.test_ui_connectors_credential import (
     _OP_ADMIN,
     _PASSWORD_FORM,
@@ -60,6 +65,7 @@ def _seed_request(
     op_id: str = "vault.kv.put",
     resumed: bool = False,
     resume_result: dict[str, Any] | None = None,
+    approved_by: str | None = None,
 ) -> str:
     """Write one approval request in the state under test; return its id."""
     request_id = uuid.uuid4()
@@ -78,11 +84,33 @@ def _seed_request(
                     status=status,
                     resumed_at=datetime.now(UTC) if resumed or resume_result else None,
                     resume_result=resume_result,
+                    reviewed_by=approved_by,
+                    decided_at=datetime.now(UTC) if approved_by else None,
                 )
             )
 
     asyncio.run(_do())
     return str(request_id)
+
+
+def _seed_ended_run(request_id: str) -> None:
+    """Write a background run of *request_id* that ended without a result."""
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            session.add(
+                OperationRun(
+                    tenant_id=_TENANT_A,
+                    identity_sub=_OP_ADMIN,
+                    origin=OperationRunOrigin.APPROVAL_RESUME.value,
+                    connector_id="vault-1.x",
+                    op_id="vault.kv.put",
+                    approval_request_id=uuid.UUID(request_id),
+                    status=OperationRunStatus.UNCERTAIN.value,
+                )
+            )
+
+    asyncio.run(_do())
 
 
 def _ok_result() -> dict[str, Any]:
@@ -211,6 +239,22 @@ def test_an_ended_request_stops_asking(
     assert f'data-credential-result="{state}"' in response.text
     assert sentence in response.text
     assert "data-credential-poll" not in response.text
+
+
+def test_a_background_write_that_ended_without_a_result_says_meho_does_not_know(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "web-1")
+    request_id = _seed_request(status="approved", approved_by=_OP_ADMIN)
+    _seed_ended_run(request_id)
+    response = _get(f"{_CARD}?approval={request_id}&seen=running", monkeypatch)
+    assert response.status_code == 200, response.text
+    assert 'data-credential-result="uncertain"' in response.text
+    assert "MEHO does not know if the approved write stored the credential" in response.text
+    assert "The approved write failed" not in response.text
+    assert "data-credential-poll" not in response.text
+    assert "every 5s" not in response.text
 
 
 @pytest.mark.parametrize("which", ["other_tenant", "other_op", "not_an_id"])

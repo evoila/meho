@@ -21,7 +21,7 @@ No decision reads the two group columns.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -374,11 +374,47 @@ async def person_marks(
     }
 
 
+async def _write_cleared_mark_audit(
+    session: AsyncSession,
+    *,
+    connector_id: str,
+    group_id: UUID,
+    group_key: str,
+    confirmed_by: str,
+    changes: list[dict[str, object]],
+    operator_sub: str,
+    operator_tenant_id: UUID,
+) -> None:
+    """Write the audit row of one group whose person's mark the import cleared or replaced."""
+    _log.warning(
+        "ingest_cleared_confirmed_group_mark",
+        connector_id=connector_id,
+        group_key=group_key,
+        changed_count=len(changes),
+    )
+    await write_audit_row(
+        session,
+        operator_sub=operator_sub,
+        operator_tenant_id=operator_tenant_id,
+        op_id=OP_IMPORT_CHANGED_CONFIRMED_ANSWERS,
+        event_class=AuditEventClass.CONFIG_CHANGE,
+        payload={
+            "connector_id": connector_id,
+            "group_id": str(group_id),
+            "group_key": group_key,
+            "cleared_confirmed_by": confirmed_by,
+            "mark_cleared": True,
+            "changes": changes,
+        },
+    )
+
+
 async def clear_marks_of_changed_answers(
     session: AsyncSession,
     changes: Sequence[AnswerChange],
     *,
     marks_before: Mapping[UUID, tuple[str, str]],
+    pack_confirmer_id: str,
     connector_id: str,
     operator_sub: str | None,
     operator_tenant_id: UUID | None,
@@ -387,70 +423,64 @@ async def clear_marks_of_changed_answers(
 
     A group names a person only for answers that this person gave.
     *marks_before* holds the marks persons had on the connector's groups
-    before the import wrote its first row (:func:`person_marks`). A group
-    of *marks_before* loses its mark when the import changed one of its
-    stored answers, or when a changed operation already cleared the mark.
-    Each such group gets one audit row in the import's transaction: it
-    names each changed row and fact with the value before and after, and
-    that the mark was cleared. A group the pack confirmed is not in
-    *marks_before* and keeps its mark.
+    before the import wrote its first row (:func:`person_marks`). This step
+    reads the marks again, so a mark a person set while the import ran
+    counts too. A group with a person's mark loses it when the import
+    changed one of its stored answers, or when a changed operation already
+    cleared the mark. Each such group gets one audit row in the import's
+    transaction: it names each changed row and fact with the value before
+    and after, and that the mark was cleared. A group the pack confirmed
+    (*pack_confirmer_id*) keeps its mark.
 
     Raises :class:`ImportNeedsOperatorError` before the first write of this
     step when a mark must be cleared and no operator is given; the caller
     rolls the import back. The caller commits.
     """
-    if not marks_before:
-        return
     by_group: dict[UUID, list[AnswerChange]] = {}
     for change in changes:
         by_group.setdefault(change.group_id, []).append(change)
+    if not marks_before and not by_group:
+        return
     found = await session.execute(
-        select(OperationGroup.id, OperationGroup.attributes_confirmed_by).where(
-            OperationGroup.id.in_(marks_before)
-        )
+        select(
+            OperationGroup.id, OperationGroup.group_key, OperationGroup.attributes_confirmed_by
+        ).where(OperationGroup.id.in_(set(marks_before) | set(by_group)))
     )
-    marks_now: dict[UUID, str | None] = {row.id: row.attributes_confirmed_by for row in found}
+    marks = dict(marks_before)
+    marks_now: dict[UUID, str | None] = {}
+    for group_id, group_key, confirmed_by in found.all():
+        marks_now[group_id] = confirmed_by
+        if confirmed_by is not None and confirmed_by != pack_confirmer_id:
+            marks[group_id] = (group_key, confirmed_by)
     cleared = [
         group_id
-        for group_id in marks_before
+        for group_id in marks
         if by_group.get(group_id) or (group_id in marks_now and marks_now[group_id] is None)
     ]
     if not cleared:
         return
     if operator_sub is None or operator_tenant_id is None:
-        raise ImportNeedsOperatorError(marks_before[cleared[0]][0])
+        raise ImportNeedsOperatorError(marks[cleared[0]][0])
     for group_id in cleared:
-        group_key, confirmed_by = marks_before[group_id]
+        group_key, confirmed_by = marks[group_id]
         await unconfirm_group(session, group_id)
-        changed = [
-            {
-                "op_id": c.op_id,
-                "fact": c.fact,
-                "value_before": c.value_before,
-                "value_after": c.value_after,
-            }
-            for c in by_group.get(group_id, [])
-        ]
-        _log.warning(
-            "ingest_cleared_confirmed_group_mark",
-            connector_id=connector_id,
-            group_key=group_key,
-            changed_count=len(changed),
-        )
-        await write_audit_row(
+        await _write_cleared_mark_audit(
             session,
+            connector_id=connector_id,
+            group_id=group_id,
+            group_key=group_key,
+            confirmed_by=confirmed_by,
+            changes=[
+                {
+                    "op_id": c.op_id,
+                    "fact": c.fact,
+                    "value_before": c.value_before,
+                    "value_after": c.value_after,
+                }
+                for c in by_group.get(group_id, [])
+            ],
             operator_sub=operator_sub,
             operator_tenant_id=operator_tenant_id,
-            op_id=OP_IMPORT_CHANGED_CONFIRMED_ANSWERS,
-            event_class=AuditEventClass.CONFIG_CHANGE,
-            payload={
-                "connector_id": connector_id,
-                "group_id": str(group_id),
-                "group_key": group_key,
-                "cleared_confirmed_by": confirmed_by,
-                "mark_cleared": True,
-                "changes": changed,
-            },
         )
 
 
@@ -465,6 +495,18 @@ def _utc(moment: datetime) -> datetime:
     return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
 
 
+def _joined_answers(
+    rows: Sequence[EndpointDescriptor], joined_op_ids: Collection[str]
+) -> list[dict[str, object]]:
+    """The stored answers of the rows of *rows* that joined the group in this import."""
+    return [
+        {"op_id": row.op_id, "fact": name, "value_before": None, "value_after": value}
+        for row in rows
+        if row.op_id in joined_op_ids
+        for name, value in stored_answers(row).items()
+    ]
+
+
 async def refresh_group_marks(
     session: AsyncSession,
     *,
@@ -473,20 +515,29 @@ async def refresh_group_marks(
     impl_id: str,
     tenant_id: UUID | None,
     overlay_keys: Iterable[tuple[str, str]],
+    joined_op_ids: Collection[str],
+    connector_id: str,
+    operator_sub: str,
+    operator_tenant_id: UUID,
     now: datetime,
 ) -> None:
     """Set the confirmation of each group of the connector after an import.
 
     A group whose imported operations the pack's overlay names, every one
-    of them, counts as confirmed by the pack. A group that still holds the
-    answers of the person who confirmed it (no answer changed and no
-    operation joined it since) keeps that person's mark and its time.
-    Otherwise a group is not
+    of them, counts as confirmed by the pack. Otherwise a group is not
     confirmed when one of its imported operations has no stored attributes,
     or was added after the group was confirmed (nobody reviewed it). Every
-    other group keeps its mark. The caller commits.
+    other group keeps its mark.
+
+    When this step clears a person's mark or gives the group the pack's
+    mark in its place, it writes one audit row for the group under the
+    operator who runs the import. The row names the operations that
+    joined the group in this import (*joined_op_ids*, the operations that
+    had no group before the grouping step) with their stored answers. The
+    caller commits.
     """
     named = set(overlay_keys)
+    confirmer = pack_confirmer(product, version)
     groups_stmt = select(OperationGroup).where(
         OperationGroup.product == product,
         OperationGroup.version == version,
@@ -501,20 +552,28 @@ async def refresh_group_marks(
         rows = await _imported_rows(session, group)
         if not rows:
             continue
+        before = group.attributes_confirmed_by
         declared = all(row.effect is not None for row in rows)
         if (
             declared
             and named
             and all(((row.method or "").upper(), row.path or "") in named for row in rows)
         ):
-            confirmer = pack_confirmer(product, version)
-            kept = group.attributes_confirmed_by is not None and not _added_after(
-                rows, group.attributes_confirmed_at
-            )
-            if not kept:
+            if before != confirmer:
                 group.attributes_confirmed_by = confirmer
                 group.attributes_confirmed_at = now
         elif not declared or _added_after(rows, group.attributes_confirmed_at):
             group.attributes_confirmed_by = None
             group.attributes_confirmed_at = None
+        if before is not None and before != confirmer and group.attributes_confirmed_by != before:
+            await _write_cleared_mark_audit(
+                session,
+                connector_id=connector_id,
+                group_id=group.id,
+                group_key=group.group_key,
+                confirmed_by=before,
+                changes=_joined_answers(rows, joined_op_ids),
+                operator_sub=operator_sub,
+                operator_tenant_id=operator_tenant_id,
+            )
     await session.flush()

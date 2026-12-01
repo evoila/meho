@@ -33,10 +33,12 @@ class it knows. Nothing is guessed from `method` / `path`.
 An import also writes a `config_change` row: the
 `meho_connector_import_changed_confirmed_answers` row (`method = SERVICE`).
 MEHO writes it when an import changes an answer or an operation of a group
-a person confirmed, and the group loses that person's mark.
+a person confirmed, or adds an operation to such a group, and the group
+loses that person's mark (cleared, or replaced by the pack's mark).
 `payload["group_key"]` names the group, `payload["cleared_confirmed_by"]`
 the person, `payload["mark_cleared"]` is `true`, and `payload["changes"]`
-lists each changed answer with its value before and after.
+lists each changed answer with its value before and after (an operation
+that joined the group has `value_before: null`).
 
 A call of an ingested op on a connector class that does not accept
 ingested operations also writes a `policy_decision` row (`denied`, code

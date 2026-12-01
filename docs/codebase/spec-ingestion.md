@@ -1531,23 +1531,30 @@ two answers: the overlay is the pack's declaration, and a mix of two
 answers would be an answer that nobody gave. An overlay entry with the
 same answers as the person leaves the mark as it is, and so does a change
 in a group the same pack confirmed. An overlay that names every row of
-the group with the person's answers also keeps the person's mark and its
-time, as long as no operation joined the group since the confirmation.
+the group gives the group the pack's mark in place of the person's.
 
-Each import that clears a person's mark on a group writes one audit row
+Each import that clears a person's mark on a group, or replaces it with
+the pack's mark, writes one audit row
 `meho_connector_import_changed_confirmed_answers` for that group, class
-`config_change`, under the operator who ran the import. This holds for a
-changed answer from the overlay, a changed operation, or both in one
-import: the import reads the marks of the connector's groups before it
-writes the first row (`person_marks`). Its payload names the connector,
-the group, the person whose mark was cleared (`cleared_confirmed_by`),
-`mark_cleared: true`, and each changed answer as
-`{op_id, fact, value_before, value_after}`; a changed operation with no
-overlay entry lists its cleared answers with `value_after: null`. An
-import that would clear a person's mark with no operator stops with
-`ImportNeedsOperatorError` and writes nothing
-(`clear_marks_of_changed_answers` in `ingest/group_attributes.py`, called
-by `register_ingested_operations`).
+`config_change`, under the operator who ran the import. Its payload names
+the connector, the group, the person whose mark was cleared
+(`cleared_confirmed_by`), `mark_cleared: true`, and the changes as
+`{op_id, fact, value_before, value_after}`. Two steps write it:
+
+- The step that writes the rows (`clear_marks_of_changed_answers`, called
+  by `register_ingested_operations`) handles a changed answer from the
+  overlay, a changed operation, or both in one import. It reads the marks
+  of the connector's groups before it writes the first row
+  (`person_marks`) and again after the last row, so a mark a person set
+  while the import ran counts too. A changed operation with no overlay
+  entry lists its cleared answers with `value_after: null`. An import
+  that would clear a person's mark with no operator stops with
+  `ImportNeedsOperatorError` and writes nothing.
+- The grouping step (`refresh_group_marks`, called after the grouping)
+  handles an operation that joined the group, and a full overlay that
+  gives the group the pack's mark. The operations that joined are the
+  ones that had no group before the grouping; each is listed with its
+  stored answers as `value_after` and `value_before: null`.
 
 ### What survives a start for a typed operation (#5321)
 

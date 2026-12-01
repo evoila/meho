@@ -146,6 +146,7 @@ from meho_backplane.operations.ingest.exceptions import OpIdCollision
 from meho_backplane.operations.ingest.group_attributes import (
     AnswerChange,
     clear_marks_of_changed_answers,
+    pack_confirmer,
     person_marks,
 )
 from meho_backplane.operations.ingest.op_allowlist import DroppedOp, apply_op_allowlist
@@ -757,6 +758,7 @@ async def _register_in_session(
         session,
         answer_changes,
         marks_before=marks_before,
+        pack_confirmer_id=pack_confirmer(coords.product, coords.version),
         connector_id=build_connector_id(coords.product, coords.version, coords.impl_id),
         operator_sub=None if operator is None else operator.sub,
         operator_tenant_id=None if operator is None else operator.tenant_id,

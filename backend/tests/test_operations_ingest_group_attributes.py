@@ -43,9 +43,11 @@ from meho_backplane.operations.ingest.declared_attributes import (
 )
 from meho_backplane.operations.ingest.group_attributes import (
     OP_IMPORT_CHANGED_CONFIRMED_ANSWERS,
+    AnswerChange,
     AttributesNotConfirmableError,
     ImportNeedsOperatorError,
     apply_overlay,
+    clear_marks_of_changed_answers,
 )
 from meho_backplane.operations.ingest.openapi import parse_openapi
 from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
@@ -472,6 +474,20 @@ async def test_new_operation_the_pack_declares_clears_a_persons_mark(
     group = await _group()
     assert group.attributes_confirmed_by is None
     assert group.attributes_confirmed_at is None
+    [audit] = await _changed_answers_audit()
+    assert audit.event_class == AuditEventClass.CONFIG_CHANGE
+    assert audit.operator_sub == "person-7327"
+    assert audit.payload["cleared_confirmed_by"] == "person-7327"
+    assert audit.payload["mark_cleared"] is True
+    changes = audit.payload["changes"]
+    assert {change["op_id"] for change in changes} == {added}
+    assert all(change["value_before"] is None for change in changes)
+    assert {
+        "op_id": added,
+        "fact": "effect",
+        "value_before": None,
+        "value_after": "change",
+    } in changes
 
 
 @pytest.mark.asyncio
@@ -625,13 +641,12 @@ async def test_changed_operation_alone_writes_one_audit_row_for_the_cleared_mark
 
 
 @pytest.mark.asyncio
-async def test_overlay_with_the_same_answers_for_every_row_keeps_the_mark_and_its_time(
+async def test_overlay_naming_every_row_gives_the_pack_mark_and_one_audit_row(
     monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
 ) -> None:
     _serve_catalog(monkeypatch, _CATALOG_HEAD)
     await _import(embedding, _spec())
     await _confirm()
-    confirmed = await _group()
 
     overlay = (
         "    attributes_overlay:\n"
@@ -642,10 +657,86 @@ async def test_overlay_with_the_same_answers_for_every_row_keeps_the_mark_and_it
     _serve_catalog(monkeypatch, _CATALOG_HEAD + overlay)
     await _import(embedding, _spec(), llm=[])
 
+    assert (await _group()).attributes_confirmed_by == f"pack:{_PRODUCT}/{_VERSION}"
+    [audit] = await _changed_answers_audit()
+    assert audit.event_class == AuditEventClass.CONFIG_CHANGE
+    assert audit.payload["cleared_confirmed_by"] == "person-7327"
+    assert audit.payload["mark_cleared"] is True
+    assert audit.payload["changes"] == []
+
+
+@pytest.mark.asyncio
+async def test_operation_that_joins_a_group_under_a_full_overlay_gives_the_pack_mark(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(
+        embedding, _spec(), llm=[_PROPOSE, json.dumps({_LIST: "items", _ADD: "items"}), "{}"]
+    )
+    assert (await _rows())[_DROP].group_id is None
+    await _confirm()
+
+    overlay = (
+        "    attributes_overlay:\n"
+        + _overlay_entry("GET", "/items", effect="read")
+        + _overlay_entry("POST", "/items")
+        + _overlay_entry("DELETE", "/items/{id}", deletes="true", cannot_be_undone="false")
+    )
+    _serve_catalog(monkeypatch, _CATALOG_HEAD + overlay)
+    await _import(embedding, _spec(), llm=[json.dumps({_DROP: "items"})])
+
+    rows = await _rows()
+    assert rows[_DROP].group_id is not None
+    assert rows[_DROP].cannot_be_undone is False
+    assert (await _group()).attributes_confirmed_by == f"pack:{_PRODUCT}/{_VERSION}"
+    [audit] = await _changed_answers_audit()
+    assert audit.event_class == AuditEventClass.CONFIG_CHANGE
+    assert audit.payload["cleared_confirmed_by"] == "person-7327"
+    assert audit.payload["mark_cleared"] is True
+    assert {change["op_id"] for change in audit.payload["changes"]} == {_DROP}
+    assert {
+        "op_id": _DROP,
+        "fact": "cannot_be_undone",
+        "value_before": None,
+        "value_after": False,
+    } in audit.payload["changes"]
+
+
+@pytest.mark.asyncio
+async def test_clearing_step_reads_the_marks_again(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
     group = await _group()
-    assert group.attributes_confirmed_by == "person-7327"
-    assert group.attributes_confirmed_at == confirmed.attributes_confirmed_at
-    assert await _changed_answers_audit() == []
+
+    async with get_sessionmaker()() as session:
+        await clear_marks_of_changed_answers(
+            session,
+            [
+                AnswerChange(
+                    group_id=group.id,
+                    op_id=_LIST,
+                    fact="effect",
+                    value_before="read",
+                    value_after="change",
+                )
+            ],
+            marks_before={},
+            pack_confirmer_id=f"pack:{_PRODUCT}/{_VERSION}",
+            connector_id=_CONNECTOR_ID,
+            operator_sub="person-7327",
+            operator_tenant_id=_TENANT,
+        )
+        await session.commit()
+
+    assert (await _group()).attributes_confirmed_by is None
+    [audit] = await _changed_answers_audit()
+    assert audit.payload["cleared_confirmed_by"] == "person-7327"
+    assert audit.payload["changes"] == [
+        {"op_id": _LIST, "fact": "effect", "value_before": "read", "value_after": "change"}
+    ]
 
 
 @pytest.mark.asyncio

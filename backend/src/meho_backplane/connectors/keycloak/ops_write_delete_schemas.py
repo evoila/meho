@@ -181,7 +181,7 @@ DELETE_WRITE_OPS: tuple[KeycloakOp, ...] = (
         cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=False,
-        interrupts_service=False,
+        interrupts_service=True,
     ),
     KeycloakOp(
         op_id="keycloak.group.delete",
@@ -264,7 +264,7 @@ DELETE_WRITE_OPS: tuple[KeycloakOp, ...] = (
         cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=False,
-        interrupts_service=False,
+        interrupts_service=True,
     ),
     KeycloakOp(
         op_id="keycloak.realm.delete",
@@ -315,6 +315,6 @@ DELETE_WRITE_OPS: tuple[KeycloakOp, ...] = (
         cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=False,
-        interrupts_service=False,
+        interrupts_service=True,
     ),
 )

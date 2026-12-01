@@ -322,7 +322,7 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=False,
-        interrupts_service=False,
+        interrupts_service=True,
     ),
     write_op(
         group_key=GROUP_HOSTS,

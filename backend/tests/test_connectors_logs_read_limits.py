@@ -456,3 +456,13 @@ def test_k8s_key_mark_stays_when_the_next_chunk_has_none() -> None:
     buffer.add(b"x" * logs_read_source.MAX_BODY_BYTES + mark + b"y" * 110)
     buffer.add(b"z" * 10)
     assert buffer.take().text.endswith(_BEGIN)
+
+
+async def test_k8s_status_lines_after_a_key_come_back_unchanged() -> None:
+    status = ["CrashLoopBackOff", "failed", "ready"]
+    lines = [_BEGIN, *_BODY[:3], _END, *status]
+    log = FakePodLog([f"{_stamp(i)} {line}" for i, line in enumerate(lines)])
+    answer = await _k8s(log, lines=3)
+    assert _lines_of(answer) == status
+    matched = await _k8s(log, filter="failed")
+    assert _lines_of(matched) == ["failed"]

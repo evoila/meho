@@ -380,17 +380,19 @@ operation declares them yet.
   start stops.
 - The four are stored on the operation's row, in four nullable columns of
   `endpoint_descriptor` with the same names (migration `0194`). NULL means
-  "not declared". Each start writes them from the code again, and an
-  imported operation writes them as NULL, the same way as `effect` and
-  `deletes`.
+  "not declared". Each start writes them from the code again. An
+  imported operation starts with NULL, the same way as `effect` and
+  `deletes`, until a person confirms its group or a pack declares it
+  (`docs/codebase/spec-ingestion.md`, "Confirm the attributes of a group").
 
 - Registration refuses any `effect` word other than `read` and `change`.
   The error names the operation, and the start stops.
 - Both are stored on the operation's row: `endpoint_descriptor.effect` (a
   CHECK allows only the two words) and `endpoint_descriptor.deletes`
   (migration `0193`). NULL means "not declared". Each start writes the
-  values from the code again. Operations from an imported API spec write
-  both as NULL.
+  values from the code again. Operations from an imported API spec start
+  with both NULL, until a person confirms their group or a pack declares
+  them.
 - No rule of MEHO reads `effect`, `deletes` or the four yes/no facts. No
   call waits, runs or is refused because of them, and no risk level
   changes.
@@ -429,6 +431,10 @@ target system: a login, a group or role, an access list, or a firewall
 rule. This holds at every risk level above `safe`, also `destructive`. A
 create of a group or role counts, also when the new group is still empty.
 A create, enable or disable of a login counts too.
+Inside MEHO, a change and a removal of a target count too
+(`targets.update`, `targets.remove`): a target's address and sign-in
+settings decide where MEHO sends its logins. Creating a target does not
+count.
 
 - MEHO leaves an operation out at registration when a mark in its code is
   not allowed: a mark that does not fit its risk level, or a delete with no
@@ -546,12 +552,14 @@ decision yet, so no answer and no risk level changes.
   by the op id (the op id lists and the `audit.` prefix), and an empty
   "changes rights" counts as no. It does not read `hard_to_undo`.
 - The approval table reads its attribute columns through `facts_of`.
+- `facts_of` reads an imported row like a typed row. An imported row
+  whose group nobody confirmed has empty attributes, so the table gives
+  `destructive` for it.
 
 | Rule | When it fits | Level |
 |---|---|---|
 | `read` | `effect` is `read` | `safe` |
 | `change` | `effect` is `change` | `caution` |
-| `effect_not_declared` | `effect` is not declared (counts as a change) | `caution` |
 | `credential` | any credential: `read`, `mint`, `write`, `use` | `dangerous` |
 | `changes_rights` | changes rights | `dangerous` |
 | `caller_address` | address from the caller | `dangerous` |
@@ -561,11 +569,26 @@ decision yet, so no answer and no risk level changes.
 | `deletes` | deletes | `dangerous` |
 | `cannot_be_undone` | cannot be undone | `destructive` |
 
-A yes-or-no attribute that is not declared (`deletes`, `cannot_be_undone`,
-`runs_caller_code`, `turns_off_safeguard`, `interrupts_service`) counts as
-yes. Its rule then has the name with `_not_declared` at the end (for
-example `deletes_not_declared`), at the same level. In table order it comes
-right after its own rule.
+| `<attribute>_not_declared` | the attribute is not declared | `destructive` |
+
+A fact that is not declared counts as the strictest case. When at least one
+of `effect`, `changes_rights`, `caller_address`, `deletes`,
+`cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard` or
+`interrupts_service` is not declared, the level is `destructive`, and the
+rule has the name of the attribute with `_not_declared` at the end (for
+example `deletes_not_declared`). These rules come after the rules above, in
+the order of this list. An operation that declares every fact is not
+touched by them. `facts_of` takes the credential kind from the op class
+(`resolve_op_class`): the class stored on the row, which a connector's
+safety floor sets on an imported row, and the class of the op id (a class
+the connector declares, the op id lists, or a rule on the op id's name or
+HTTP verb). A `credential_read` class counts only when the answer can hold
+a secret value. When the op class gives no credential, the kind is "no
+credential", so the rule table has no "not declared" case for it. `facts_of` still reads an empty
+"changes rights" as no, and "address from the caller" from the parameter
+schema, so for a stored row only the six newer attributes can be "not
+declared" today. `level_in_force` (`policy/level.py`) reads an empty
+`changes_rights` of an imported row as not declared.
 
 `backend/tests/test_attribute_rules.py::test_print_the_review_list` prints
 the review list: the built-in operations whose level today is below or

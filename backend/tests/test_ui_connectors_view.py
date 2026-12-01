@@ -624,6 +624,22 @@ def test_list_row_identity_cell_is_visible_link() -> None:
     assert body.count('href="/ui/connectors/vmware-prod"') == 2
 
 
+def test_list_shows_the_high_risk_mark() -> None:
+    """A secret-store target is MEHO's own: its row has the "high risk" badge."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_target(tenant_id=_TENANT_A, name="store", product="vault")
+    _seed_target(tenant_id=_TENANT_A, name="vmware-prod", product="vmware")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        response = client.get("/ui/connectors")
+    assert response.status_code == 200, response.text
+    rows = re.findall(r"<tr data-target-name=\"([^\"]+)\">(.*?)</tr>", response.text, re.S)
+    marked = {name for name, row in rows if "high risk" in row}
+    assert marked == {"store"}
+    assert "Set by MEHO" in dict(rows)["store"]
+
+
 def test_list_handles_empty_inventory() -> None:
     """An empty tenant renders the "no targets" empty-state row."""
     _seed_tenant(_TENANT_A, "tenant-a")

@@ -16,7 +16,7 @@ import subprocess
 import unittest
 
 from harness import ADDRESS_LINE, LINUX_SERVER, STUBS, InstallTestCase
-from test_core_install import CHART_DIR, PLACE_VALUES, egress_values
+from test_core_install import CHART_DIR, PLACE_VALUES, egress_values, target_values
 from update_harness import NEW_VERSION
 
 SECOND_ADDRESS_LINE = (
@@ -36,6 +36,11 @@ NO_ADDRESS_WARNING = (
     "keep the ports of this machine closed to MEHO. MEHO still reaches the systems it manages."
 )
 OWN_RANGES = ("--cluster-cidr", "172.30.0.0/16", "--service-cidr", "172.31.0.0/20")
+# The end of values-place.yaml with these ranges: the outgoing rule, then
+# the block of the target guard (#6869).
+OWN_RANGES_END = egress_values("172.30.0.0/16", "172.31.0.0/20") + target_values(
+    pod_range="172.30.0.0/16", service_range="172.31.0.0/20"
+)
 # The place values of an install from before the outgoing rules.
 OLD_PLACE_VALUES = 'ingress:\n  host: "meho.example.com"\n'
 
@@ -48,13 +53,14 @@ class EgressValuesTests(InstallTestCase):
         result = self.machine.run()
 
         self.assert_succeeds(result)
-        self.assertTrue(self.place_values().endswith(egress_values()), self.place_values())
+        expected = egress_values() + target_values()
+        self.assertTrue(self.place_values().endswith(expected), self.place_values())
         self.assertNotIn(NO_ADDRESS_WARNING, result.stderr)
 
     def test_the_ranges_of_the_install_stay_closed(self) -> None:
         self.assert_succeeds(self.machine.run(*OWN_RANGES))
 
-        expected = egress_values("172.30.0.0/16", "172.31.0.0/20")
+        expected = OWN_RANGES_END
         self.assertTrue(self.place_values().endswith(expected), self.place_values())
 
     def test_every_address_of_this_machine_stays_closed(self) -> None:
@@ -62,7 +68,7 @@ class EgressValuesTests(InstallTestCase):
 
         self.assert_succeeds(self.machine.run())
 
-        expected = egress_values(addresses=("10.0.0.5", "192.168.40.7"))
+        expected = egress_values(addresses=("10.0.0.5", "192.168.40.7")) + target_values()
         self.assertTrue(self.place_values().endswith(expected), self.place_values())
 
 
@@ -82,7 +88,8 @@ class FromDiskEgressTests(InstallTestCase):
         self.assert_succeeds(result)
         self.assertIn(NO_ADDRESS_WARNING, result.stderr)
         place_values = self.machine.host_path(PLACE_VALUES).read_text()
-        self.assertTrue(place_values.endswith(egress_values(addresses=())), place_values)
+        expected = egress_values(addresses=()) + target_values()
+        self.assertTrue(place_values.endswith(expected), place_values)
 
     def test_a_machine_without_an_address_gets_the_rules_and_a_warning(self) -> None:
         self.machine.answer("ip_addr_global", "")
@@ -117,7 +124,7 @@ class UpdateEgressTests(InstallTestCase):
 
         place_values = self.place_values_after_update()
 
-        expected = egress_values("172.30.0.0/16", "172.31.0.0/20")
+        expected = OWN_RANGES_END
         self.assertTrue(place_values.endswith(expected), place_values)
 
     def test_an_address_inside_the_two_ranges_is_left_out(self) -> None:
@@ -125,7 +132,7 @@ class UpdateEgressTests(InstallTestCase):
 
         place_values = self.place_values_after_update()
 
-        expected = egress_values("172.30.0.0/16", "172.31.0.0/20")
+        expected = OWN_RANGES_END
         self.assertTrue(place_values.endswith(expected), place_values)
 
 

@@ -63,16 +63,22 @@ from meho_backplane.connectors._shared.credential_backend import (
 )
 from meho_backplane.connectors._shared.log_host import (
     REDIRECT_TEXT_WITHHELD,
+    UNPARSEABLE_ADDRESS,
     followed_redirect_status_text,
+    host_for_log,
     redirect_status_text,
     redirect_text_withheld,
 )
+from meho_backplane.connectors._shared.login_mark import is_login
 from meho_backplane.connectors._shared.soap_fault import parse_soap_fault, soap_fault_of
 from meho_backplane.connectors._shared.vault_creds import (
     DEFAULT_KV_MOUNT,
     TargetSecretForbiddenError,
 )
-from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
+from meho_backplane.connectors._shared.vcf_auth import (
+    AUTH_REASON_MISSING_RIGHT,
+    ConnectorAuthError,
+)
 from meho_backplane.connectors.base import (
     ConnectorOwnMessage,
     ConnectorResourceNotFoundError,
@@ -109,6 +115,8 @@ __all__ = [
     "UPSTREAM_SAID",
     "VAULT_SAID",
     "connector_failure_text",
+    "is_redirect_on_change",
+    "redirect_change_may_have_run",
     "result_already_resumed",
     "result_ambiguous_connector",
     "result_ambiguous_target",
@@ -127,6 +135,7 @@ __all__ = [
     "result_connector_not_found",
     "result_connector_package_not_installed",
     "result_connector_probe_refused",
+    "result_connector_redirect_on_change",
     "result_connector_tls_verify_failed",
     "result_connector_unsupported",
     "result_connector_vault_forbidden",
@@ -1819,6 +1828,123 @@ def result_connector_error(
     )
 
 
+#: The redirect statuses that :func:`result_connector_redirect_on_change` words
+#: by what the code means.
+_REDIRECT_ON_CHANGE_STATUSES: Final[frozenset[int]] = frozenset({301, 302, 303, 307, 308})
+
+
+def is_redirect_on_change(exc: httpx.HTTPStatusError) -> bool:
+    """Whether *exc* is a redirect that MEHO did not follow after a change.
+
+    A change is a request whose method is not a read and that the pooled
+    client did not send as a login (:func:`is_login`). Its status must be one
+    of :data:`_REDIRECT_ON_CHANGE_STATUSES`, also when the answer names no
+    ``Location``: the target got the change all the same.
+    """
+    return (
+        exc.request.method.upper() not in {"GET", "HEAD", "OPTIONS"}
+        and not is_login(exc.request)
+        and exc.response.status_code in _REDIRECT_ON_CHANGE_STATUSES
+    )
+
+
+def redirect_change_may_have_run(exc: httpx.HTTPStatusError) -> bool:
+    """Whether the target may have run the change before it sent the redirect.
+
+    Yes for a 301, 302 or 303. A 307 or 308 asks for the same request at
+    another address.
+    """
+    return exc.response.status_code in (301, 302, 303)
+
+
+def _redirect_url(location: str, exc: httpx.HTTPStatusError) -> httpx.URL | None:
+    """The absolute address *location* names, or ``None`` when MEHO cannot read it."""
+    try:
+        return exc.request.url.join(location)
+    except (httpx.InvalidURL, UnicodeError):
+        return None
+
+
+def _redirect_address(exc: httpx.HTTPStatusError) -> str:
+    """The host name of the address a redirect names, or fixed words.
+
+    Only the host name is kept, so no path, query, fragment, user part or
+    port of the address (a one-time ticket, say) reaches an error text.
+    """
+    location = exc.response.headers.get("Location")
+    if not location:
+        return "an address it did not name"
+    url = _redirect_url(location, exc)
+    host = UNPARSEABLE_ADDRESS if url is None else host_for_log(url)
+    return "an address MEHO could not read" if host == UNPARSEABLE_ADDRESS else host
+
+
+#: Put in place of the redirect address for an operation that sends a secret.
+_ADDRESS_WITHHELD: Final = "an address that MEHO does not show, because this call sends a secret"
+
+
+def result_connector_redirect_on_change(
+    op_id: str,
+    exc: httpx.HTTPStatusError,
+    duration_ms: float,
+    *,
+    withhold_address: bool = False,
+) -> OperationResult:
+    """A change got a redirect that MEHO did not follow.
+
+    The answer while the switch ``redirect_on_change_result`` is on. The text
+    follows what the HTTP status code means: 307 / 308 ask for the same call
+    at another address; 303 directs MEHO to another resource; 301 / 302 are
+    unclear. After a 301, 302 or 303 the operator must check whether the
+    change ran. The result keeps the shape of a
+    ``connector_error`` and adds no field.
+
+    Every text is built here from the status, the method and the host names
+    of the two addresses. ``str(exc)`` is not used: httpx puts the full
+    ``Location`` there, and a one-time ticket in its query would reach the
+    caller and the audit row. The redirect body is not used either. With
+    *withhold_address* (the operation sends a secret) the redirect address is
+    left out with a fixed sentence. A 307 or 308 with no ``Location`` names
+    no address to approve, so it gets the plain answer of
+    :func:`result_connector_error`.
+    """
+    status_code = exc.response.status_code
+    if status_code in (307, 308) and not exc.response.headers.get("Location"):
+        # No address to go to, so nothing to approve: the plain refusal.
+        return result_connector_error(op_id, exc, duration_ms)
+    address = _ADDRESS_WITHHELD if withhold_address else _redirect_address(exc)
+    if status_code in (307, 308):
+        message = (
+            f"The target asked for this call to go to {address}. MEHO did not follow it: "
+            "that is not the approved call. Make a new preview and approval for that address."
+        )
+    elif status_code == 303:
+        message = (
+            f"The target directed MEHO to another resource at {address}. MEHO did not "
+            "follow it. Check on the target whether the change ran."
+        )
+    else:
+        message = (
+            f"The target answered with a redirect to {address}. MEHO did not follow it "
+            "and could not find out if the change ran. Check the target."
+        )
+    sent = f"{exc.request.method} {host_for_log(exc.request.url)}"
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=f"connector_error: {type(exc).__name__}. {message}",
+        duration_ms=duration_ms,
+        extras={
+            "error_code": "connector_error",
+            "exception_class": type(exc).__name__,
+            "exception_message": f"HTTP {status_code} redirect after {sent}",
+            MESSAGE_SOURCE_KEY: MESSAGE_SOURCE_MEHO,
+            "http_status": status_code,
+            "upstream_message": None,
+        },
+    )
+
+
 def result_vault_credentials_read_error(
     op_id: str,
     exc: SecretRefReadError,
@@ -2928,6 +3054,21 @@ def _auth_scheme_remediation(target_name: str | None) -> str:
     )
 
 
+def _auth_missing_right_remediation(target_name: str | None) -> str:
+    """The give-the-account-the-right remediation clause.
+
+    For a sign-in that the system answered with "the account lacks a right":
+    the credential works, so restaging it is the wrong fix. Names no command:
+    the right is given in the product's own user and role settings.
+    """
+    who = f"target {target_name!r}" if target_name else "this target"
+    return (
+        f"In the product's own user and role settings, give the account of "
+        f"{who} the right this operation needs. The credential works, so do not "
+        f"change the stored credential."
+    )
+
+
 #: A clause that tells the reader to try the call again ("..., then retry.").
 _RETRY_CLAUSE_RE: Final = re.compile(
     r",?\s+(?:and\s+)?then\s+(?:retry|try again|call again)\b[^.]*", re.IGNORECASE
@@ -2968,6 +3109,7 @@ def _auth_failed_summary(
     relogin: Literal["not_available", "attempted_failed", "reestablished"],
     over_http: bool,
     session_ended: bool = False,
+    missing_right: bool = False,
 ) -> str:
     """Compose the stage-aware operator-facing ``connector_auth_failed`` summary (#2400).
 
@@ -2993,7 +3135,10 @@ def _auth_failed_summary(
     *status_label* is ``HTTP <status>`` when the connector got a real HTTP
     status, else ``cause <cause>``. With ``over_http=False`` (a database
     login, for example) the establish text says that the system refused
-    the login, not that an HTTP login was rejected (#6154).
+    the login, not that an HTTP login was rejected (#6154). With
+    *missing_right* the establish text says that the system accepted the
+    credential but the account lacks a right, not that it refused the
+    credential.
     """
     if stage == "call" and session_ended:
         return (
@@ -3008,7 +3153,14 @@ def _auth_failed_summary(
             f"{remediation} {_AUTH_FAILED_DOC_TAIL}"
         )
     if stage == "establish":
-        if over_http:
+        if missing_right:
+            lead = (
+                f"connector_auth_failed: the account lacks a right it needs "
+                f"({status_label}) -- the system at {host} accepted the "
+                f"credential, but the account may not do this. Give the account "
+                f"the missing right."
+            )
+        elif over_http:
             lead = (
                 f"connector_auth_failed: the login itself was rejected "
                 f"({status_label}) for {host} -- the credential was refused at "
@@ -3183,12 +3335,19 @@ def result_connector_auth_failed(
     upstream_message = (
         _http_upstream_message(upstream_response) if upstream_response is not None else None
     )
+    missing_right = (
+        stage == "establish"
+        and isinstance(exc, ConnectorAuthError)
+        and exc.reason == AUTH_REASON_MISSING_RIGHT
+    )
     if isinstance(exc, ConnectorAuthError) and exc.remediation:
         # The connector named a more specific fix than the stage default
         # (#3865, #3566).
         remediation = exc.remediation
     elif stage == "after_relogin":
         remediation = _auth_scheme_remediation(target_name)
+    elif missing_right:
+        remediation = _auth_missing_right_remediation(target_name)
     else:
         remediation = _auth_restage_remediation(target_name, secret_ref)
     uncertain = changes_target and stage != "establish"
@@ -3206,6 +3365,7 @@ def result_connector_auth_failed(
         relogin=relogin,
         over_http=over_http,
         session_ended=cause.startswith("session_ended_"),
+        missing_right=missing_right,
     )
     if uncertain:
         summary = _without_retry_advice(summary)

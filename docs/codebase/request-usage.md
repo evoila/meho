@@ -141,7 +141,7 @@ The cutover is fail closed:
 - The setting needs `REQUEST_USAGE_RETENTION_DAYS`. Without it, routine
   activity would leave no record at all, so the pod refuses to start with
   a message that names both settings.
-- `tests/test_audit_wrapper_cutover.py` checks the code side: the two
+- `tests/cross/test_audit_wrapper_cutover.py` checks the code side: the two
   wrapper writers take the class as an argument, no writer except the
   `approval.result` read row hard-codes `legacy_request`, the three
   reports read usage events, and the route lists match the app. It also
@@ -221,7 +221,7 @@ the loop goes on.
 - `backend/src/meho_backplane/settings.py` — `request_usage_retention_days`,
   `audit_wrapper_rows_retired`.
 - Tests: `backend/tests/test_request_usage.py`,
-  `backend/tests/test_audit_wrapper_cutover.py`, plus the
+  `backend/tests/cross/test_audit_wrapper_cutover.py`, plus the
   `source="request_usage"` cases in `test_retrieval_usage.py`,
   `test_retrieval_retire.py` and `test_reflex_adoption.py`.
 

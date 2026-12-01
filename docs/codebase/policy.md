@@ -42,7 +42,7 @@ settings are loaded. `GET /ready`
 shows `features.policy.custom_policy`, and for each part whether it is
 on, by its own switch or by `CUSTOM_POLICY`. `GET /version` lists
 `CUSTOM_POLICY` with the other switches that change what an agent sees.
-`backend/tests/test_custom_policy_switch.py` checks all of this.
+`backend/tests/cross/test_custom_policy_switch.py` checks all of this.
 
 ## The file
 
@@ -112,6 +112,8 @@ routing:
   value, in a tenant's file and in the install's file, with one sentence:
   "This version of MEHO does not read `approvers` in a policy file; remove
   it."
+- `approvals` is a part of its own, in both files: see "Stricter
+  approvals" below.
 - `risk_levels` (`policy/risk_levels.py`) is the one exception, and only
   with the switch `CUSTOM_POLICY` on. The export writes the risk-level
   edits of its scope (`OperationPolicyOverride` rows that set
@@ -139,92 +141,88 @@ routing:
     refused with a 409 and `POLICY_TOO_LARGE_TO_EXPORT`, so no edit is
     left out without a word.
 - `limits` (the install's file only) is the outer limit of the tenants'
-  policies: `limits.personal_agent_up_to` is the highest risk level
-  (`safe`, `caution` or `dangerous`) that a tenant's rule for personal
-  agents may let run at once. `destructive` is not a value: it always
-  waits. Without the part the limit is `safe`; the shipped "small team"
-  file has no such part. With the switch `CUSTOM_POLICY` on, a platform
-  admin imports it with `meho policy import --scope install`; the import
-  is a change of the policy like every `policy.apply`: in the web console
-  it runs at once after a fresh sign-in, with a token it waits for a
-  platform admin's click in the web console, and an agent login, a
-  service login or a hosted agent run is refused before anything waits.
-  The routes (`/api/v1/policy/validate`, `import`, `export`, the file of
-  `explain`) and `policy.apply` (its approval card and its run) read the
+  policies, one key for each kind of agent: `limits.personal_agent` and
+  `limits.service_agent` are the highest risk level (`safe`, `caution` or
+  `dangerous`) that a tenant's rule for that kind of agent may let run at
+  once. The old key `limits.personal_agent_up_to` still means
+  `personal_agent`; a file with both is refused. `destructive` is not a
+  value: it always waits. Without a key the limit is `safe`; the shipped
+  "small team" file has no such part. A platform admin imports it with
+  `meho policy import --scope install`; the import is a change of the
+  policy like every `policy.apply`: in the web console it runs at once
+  after a fresh sign-in, with a token it waits for a platform admin's
+  click in the web console, and an agent login, a service login or a
+  hosted agent run is refused before anything waits.
+- The part is accepted, stored, shown in the diff and exported with any
+  state of the switch `CUSTOM_POLICY`. The routes
+  (`/api/v1/policy/validate`, `import`, `export`, the file of `explain`)
+  and `policy.apply` (its approval card and its run) still read the
   switch with `custom_policy_on(get_settings())` and pass it as
-  `custom_policy` to `build_plan`, `apply_policy` and `export_policy`.
-  The run reads the switch when it runs, not when it was asked.
+  `custom_policy` to `build_plan`, `apply_policy` and `export_policy`:
+  it decides the `risk_levels` part and the list of what personal agent
+  rules let run at once. The run reads the switch when it runs, not when
+  it was asked.
 - A tenant's file that holds the key `limits` is refused whatever its
-  value, with the switch on or off: "`limits` belongs to the install's
-  policy file. Only a platform admin sets the outer limit; a tenant's file
-  stays inside it." The install's file with the switch off is refused the
-  same way (also `limits: {}`, `limits: null` and `limits:`): "`limits`
-  needs CUSTOM_POLICY: the outer limit counts only while the
-  CUSTOM_POLICY setting is on. Remove the part, or ask the person who
-  runs MEHO to turn the setting on." With the switch on, an empty part
-  means the same as no part. A `limits` value of the wrong type gets its
-  type sentence first, for example "`limits` must be a mapping of named
-  keys."; an unknown key gets "`limits.<key>` is not a known key."; and
-  `destructive` or another unknown level gets "`limits.personal_agent_up_to`
-  is not a level a limit can have; use safe, caution or dangerous. A
-  destructive operation always waits."
-- With the switch on, the export of the install's file writes `limits`,
-  and the exported file imports again with "No change.".
-- With the switch off, a stored `limits` part is ignored: the export
-  writes no `limits` part, so the exported file imports again; the diff
-  has no `limits` section; a file that equals the stored policy apart from
-  that part is "No change."; an approved import keeps the stored part as
-  it is; `personal_agent_limit` answers `safe`. Classification reads the
-  stored policy key by key, so a stored `limits` part does not change it.
-- `install_personal_agent_limit(session, custom_policy=...)` in
-  `policy/limits.py` reads the install's stored policy (`tenant_id IS
-  NULL`) and answers with `personal_agent_limit`. A stored value that
-  MEHO cannot read (not a mapping, or not a limit level) never counts as a
-  looser limit: the answer is `safe`, the strictest limit, and one warning
-  `policy_limit_not_readable` names the stored place (`install:limits` or
-  `install:limits.personal_agent_up_to`). No call decision reads the limit
-  in this version.
+  value: "`limits` belongs to the install's policy file. Only a platform
+  admin sets the outer limit; a tenant's file stays inside it." An empty
+  part means the same as no part. A `limits` value of the wrong type gets
+  its type sentence first, for example "`limits` must be a mapping of
+  named keys."; an unknown key gets "`limits.<key>` is not a known key.";
+  and `destructive` or another unknown level gets
+  "`limits.personal_agent` is not a level a limit can have; use safe,
+  caution or dangerous. A destructive operation always waits."
+- The export of the install's file writes `limits`, and the exported file
+  imports again with "No change.".
+- `agent_limit(install_document, caller)` in `policy/limits.py` reads the
+  stored limit of one kind of agent. `personal_agent_limit(...,
+  custom_policy=...)` is the reader of the old personal agent rules: with
+  the switch off it answers `safe`. `install_personal_agent_limit(session,
+  custom_policy=...)` reads the install's stored policy (`tenant_id IS
+  NULL`) with it. A stored value that MEHO cannot read (not a mapping, or
+  not a limit level) never counts as a looser limit: the answer is `safe`,
+  the strictest limit, and one warning `policy_limit_not_readable` names
+  the stored place (for example `install:limits.personal_agent`). No call
+  decision reads the limit in this version.
 
 ## Personal agent rules (`agents`)
 
 `policy/agent_rules.py` holds the rule shape, its checks and the rule
-match, as pure functions. `policy/agent_rules_plan.py` adds the rules to
-the import plan. The user guide is the part "Rules for personal agents"
+match, as pure functions. A rule is for personal agents
+(`caller: personal_agent`) or for service agents (`caller: service_agent`). `policy/agent_rules_plan.py` adds the rules to
+the import plan. The user guide is the part "Rules for agents"
 of `docs-site/guides/policy-file.md`.
 
-- The parser (`parse_policy_file(content, custom_policy=...)` in
-  `policy/document.py`): with the switch off, it refuses the key `agents`
-  like the five refused keys (`AGENTS_NEED_CUSTOM_POLICY`), so that
-  sentence comes back also when the file has other mistakes, and the
-  checks after the parse do not run. With the switch on, `agents` is a
-  list of at most 200 rules (`Field(max_length=200)`, like the other lists
-  of the file), each kept as written; `document_of` stores the rules with
-  only the keys that are set (`stored_agents`), and `agents: null` as
-  `[]`, so the checks still see the key. The order of the rules does not
-  count in `canonical_sha256`.
-- `agent_rules_mistakes`, called by `check_document`: with the switch off,
-  a document that holds the key `agents` is refused whatever its value
-  (`AGENTS_NEED_CUSTOM_POLICY`); the install's file never holds it
-  (`AGENTS_IN_INSTALL_FILE`); then the shape of each rule, with its place
-  (`agents[N].caller`, ...); `caller: person` and `caller: service_agent`
-  are "not in this version"; `rights_changes: allow` needs `connectors`;
-  a repeated name; and a rule whose `up_to` is above
-  `personal_agent_limit(install_document, ...)`.
+- The parser (`parse_policy_file` in `policy/document.py`) accepts
+  `agents` with any state of the switch: a list of at most 200 rules
+  (`Field(max_length=200)`, like the other lists of the file), each kept
+  as written; `document_of` stores the rules with only the keys that are
+  set (`stored_agents`), and `agents: null` as `[]`, so the checks still
+  see the key. The order of the rules does not count in
+  `canonical_sha256`.
+- `agent_rules_mistakes`, called by `check_document`: the install's file
+  never holds `agents` (`AGENTS_IN_INSTALL_FILE`); then the shape of each
+  rule, with its place (`agents[N].caller`, ...); `caller: person` is
+  refused (a person has no rules); `up_to: destructive` is refused with
+  "`agents[N].up_to` is destructive. A destructive operation always waits
+  for a person, and no rule lets it run; use caution or dangerous.";
+  `rights_changes: allow` needs `connectors`; a repeated name; and a rule
+  whose `up_to` is above the outer limit of its caller
+  (`agent_limit(install_document, caller)`).
 - A stored tenant file that is now above a lowered limit is refused on its
   next import, also when it did not change: the checks run before "No
   change." is decided. So the tenant admin must lower the rule; the file
   does not import again as it is.
-- How a rule is read (`rule_for`, `allowed_level`, `rule_lets_run`): a
-  rule that names the connector wins over one without `connectors`;
+- How the old plan reads a rule (`rule_for`, `allowed_level`,
+  `rule_lets_run`; only the `personal_agent` rules count): a rule that names the connector wins over one without `connectors`;
   between rules that match equally, the lower `up_to` wins, then the rule
   without `rights_changes`. What counts is the lowest of the rule, the
   outer limit and the role's limit (`ROLE_LIMITS`: Reader `safe`,
   Operator `caution`, Admin `dangerous`). A `changes_rights` operation
   runs only under a rule that names its connector with
   `rights_changes: allow`. The rule id is `tenant_rule:<name>` (`rule_ref`).
-- `agents_plan` (switch on only): a tenant's plan gets `agents` (rules
-  added, changed, removed, by name) and `runs_at_once`, both only when one
-  side has a rule. `agents_diff` keys a stored rule on its name; a stored
+- `agents_plan`: a tenant's plan gets `agents` (rules added, changed,
+  removed, by name) with any state of the switch, and, with the switch on,
+  `runs_at_once`; both only when one side has a rule. `agents_diff` keys a stored rule on its name; a stored
   rule that is not a mapping, or whose `name` is not text, keys on its
   whole text, so the plan shows it as removed and a valid file replaces it.
 - `runs_at_once` holds, for each role, the operations that run at once
@@ -259,11 +257,203 @@ of `docs-site/guides/policy-file.md`.
   that changes no rule prints no rule line.
 - `rules_from_document` reads the stored rules; a part MEHO cannot read
   gives no rule and one warning `policy_agent_rules_not_readable`.
-- With the switch off, a stored `agents` part is ignored like `limits`:
-  the export leaves it out, the diff has no `agents` section, and the
-  planned document keeps the stored part.
+- The export writes the stored `agents` part with any state of the
+  switch.
 - No call decision reads the rules: every call gets the same answer with
   or without them.
+
+## Stricter approvals (`approvals`)
+
+`policy/approvals_part.py` holds the part, its checks, its diff and its
+two readers. The part is in the install's file and in a tenant's file,
+with any state of the switch `CUSTOM_POLICY`.
+
+- `approvals.levels` maps a risk level to the lowest role that may
+  approve it: `Operator`, `Admin` or `Platform Admin`. A role lower than
+  the default (`DEFAULT_APPROVER`: `Operator` up to `dangerous`, `Admin`
+  for `destructive`) is refused, so `Reader` is always refused.
+- `approvals.operations` is a list of `{op_id, approver, preview}`. The
+  operation waits for every caller, the named role or a higher one
+  approves, and `preview: true` needs a preview on the approval card.
+  `op_id` is a registered op id (of the operations the file can match) or
+  one of MEHO's own named actions (`NAMED_ACTIONS` in
+  `policy/named_actions.py`: `kb.create`, `kb.delete`, `kb.ingest`,
+  `kb.import`, the ids of the knowledge writes). Any other id is refused,
+  and the sentence names it. Each operation is listed once.
+- A tenant's entry may only be stricter than the install's entry for the
+  same level or operation: a lower role, or `preview: false` where the
+  install says `true`, is refused.
+- The diff has an `approvals` section (`approvals_diff`), with the key
+  `levels.<level>` or `operations.<op_id>` for each entry; `meho policy
+  diff` prints `+ approvals: ...`. The export writes the stored part. The
+  order of the `operations` entries does not count in `canonical_sha256`.
+- `stricter_approvals(install_document, tenant_document)` gives the
+  stricter roles by level of both files (the higher role wins), and
+  `operation_rule_for(op_id, install_document, tenant_document)` the rule
+  of one operation (the higher role; a preview when either file asks for
+  one). A stored part MEHO cannot read adds nothing and logs one warning
+  `policy_approvals_not_readable`.
+
+## The new policy model (no decision reads it)
+
+Three pure functions hold the whole new model. They read no database and
+no setting. Nothing in `src/` calls them in a decision yet, so no answer
+of MEHO changes. `backend/tests/test_policy_level.py`,
+`test_policy_model.py` and `test_policy_approve_rule.py` check them cell
+by cell.
+
+### The level in force
+
+`level_in_force(row, *, high_risk, overrides, steps)` in `policy/level.py`
+gives the level of one operation in one tenant, and the short ids of the
+rules that set it (`reasons`). `high_risk` is true when the call runs on a
+high-risk target. It has no default, so every caller must say it. No caller
+passes a real mark yet.
+
+1. The code level of the row (`code_level`). For an operation imported
+   from an API file (`source_kind == "ingested"`) it is the level of the
+   rule table on the stored facts (`imported_by_table`,
+   [policy-classification.md](policy-classification.md), "The rule
+   table"); the stored level, which comes from the HTTP verb, is never
+   read. With no declared facts that is `destructive`. An empty
+   `changes_rights` of such a row counts as not declared, so the row is
+   `destructive`.
+2. Each raise of the install (`raised_by_install`) and of the tenant
+   (`raised_by_tenant`). A raise never lowers. An override that turns
+   approval off changes nothing: there is no lowering.
+3. For a multi-step operation, the level in force of each declared step
+   (`highest_step:<op_id>`), worked out with the same function and the
+   same `high_risk`. A declared step with no row in the tenant counts as
+   `destructive`.
+4. The highest level wins. A level that is not one of the four counts as
+   `destructive` (`unknown_is_destructive`).
+5. The high-risk raise. When `high_risk` is true (`high_risk_target`), or
+   the row's connector is one of MEHO's own (`inside_meho`, the closed list
+   `MEHO_OWN_CONNECTORS` in `policy/meho_itself.py`), an operation that
+   changes rights, or whose `credential` is `write` or `mint`, is
+   `destructive`. A `changes_rights` that is not declared counts as yes.
+   Every other operation keeps its level, and the raise never lowers. The
+   reason is added only when the raise changes the level. Today eight
+   built-in operations of MEHO itself move: `policy.apply`,
+   `policy.classify`, `secret.handoff.export`, `secret.handoff.import`,
+   `secret.move`, `targets.remove`, `targets.update` and `tools.sign_out`.
+   A change and a removal of a target count as a change of rights: a
+   target's address and sign-in settings decide where MEHO sends its
+   logins. So only an Admin or a Platform Admin approves them, also for a
+   target without the mark "high risk".
+   `backend/tests/test_policy_meho_itself.py` fails when a built-in
+   connector whose handlers live in MEHO's own connector packages is
+   missing from the list.
+
+Two other parts of the policy read `changes_rights` too: the fixed rules
+(`policy/fixed_rules.py`, with the switch `CUSTOM_POLICY` on) and the rules
+for personal agents (`policy/agent_rules.py`). `level_in_force` reads it as
+well, with `credential`, to give the level. `decide()` does not change.
+
+### The default policy
+
+`decide(level, column, role, cells, limits, op_rule, cover)` in
+`policy/model.py` answers `run` or `wait` for one call and names the rule.
+The caller column is `person` (the web console), `personal_agent` or
+`service_agent` (`column_of`: the kind `system` reads `personal_agent`; a
+runner keeps its own path). The default policy (`PolicyCells.default()`:
+every agent cell waits; every outer limit `safe`) gives the same answer
+for every role:
+
+| Level | `person` | `personal_agent` | `service_agent` |
+|---|---|---|---|
+| `safe` | run (`model:safe_runs`) | run (`model:safe_runs`) | run (`model:safe_runs`) |
+| `caution` | run (`model:person_runs_caution`) | wait (`model:waits_for_person`) | wait (`model:waits_for_person`) |
+| `dangerous` | wait (`model:waits_for_person`) | wait (`model:waits_for_person`) | wait (`model:waits_for_person`) |
+| `destructive` | wait (`model:destructive_waits`) | wait (`model:destructive_waits`) | wait (`model:destructive_waits`) |
+
+The steps, in order; the first that fits decides:
+
+1. `destructive` waits (`model:destructive_waits`). Nothing below changes
+   it: no cell, no cover.
+2. An operation rule (`approvals.operations`) waits
+   (`model:operation_waits`).
+3. `safe` runs (`model:safe_runs`).
+4. A person runs `caution` (`model:person_runs_caution`) and waits at
+   `dangerous` (`model:waits_for_person`).
+5. An agent column at `caution` or `dangerous` reads its cell. A cell
+   `run` counts only at or below the column's outer limit and the role
+   limit (`ROLE_LIMITS`: Reader `safe`, Operator `caution`, Admin and
+   Platform Admin `dangerous`): then `model:agent_cell_runs`; above a
+   limit the call waits (`model:above_limit_waits`).
+6. A `service_agent` call that would wait runs with a cover: a standing
+   grant (`model:standing_grant_runs`) or a run approval
+   (`model:run_approval_runs`).
+7. Else the call waits (`model:waits_for_person`).
+
+Role refusals are not part of `decide`: `policy_gate` runs them first. A
+hosted agent run asks twice and takes `stricter(a, b)`: `wait` wins.
+
+`cells_of(install_document, tenant_document)` reads the cells from the
+tenant's `agents` rules, the limits from the install's `limits`
+(`agent_limit`), and the stricter approvals from both files. It reads
+only the parts `agents`, `limits` and `approvals`. The cells have no role
+and no connector, so a cell is `run` only when the rules let every role
+that can reach the level run it, on every connector: a rule without
+`connectors` for each such role, and no rule of that role with a lower
+`up_to`.
+
+### Who approves
+
+`may_approve(role, level, *, relation, stricter)` in
+`policy/approve_rule.py` answers yes or no for one waiting request and
+names the rule:
+
+| Role | `safe` | `caution` | `dangerous` | `destructive` | Rule |
+|---|---|---|---|---|---|
+| Reader | no | no | no | no | `approve:reader_never` |
+| Operator | yes | yes | yes | no | `approve:operator_up_to_dangerous` |
+| Admin | yes | yes | yes | yes | `approve:admin_all` |
+| Platform Admin | yes | yes | yes | yes | `approve:admin_all` |
+
+- A Reader approves nothing, also with the `approver` flag.
+- The relation (`own`, `own_agent`, `any_agent`, `other_person`) does not
+  change the table. For `unknown_requester`, the role needed is the higher
+  of the role for the request's own level and the role for `destructive`,
+  each with the stricter entries.
+- A stricter entry (`Stricter`: the levels of `stricter_approvals` and the
+  rule of `operation_rule_for`) raises the role that is needed
+  (`approve:stricter_level`, `approve:stricter_operation`). It never lowers
+  it.
+- A machine login is not a role here: `_check_reviewer_role` in
+  `operations/approval_queue.py` keeps refusing it.
+
+### The three file parts
+
+The model reads these three parts of a stored policy file, one example
+each:
+
+```yaml
+# The install's file: the outer limit of each kind of agent.
+limits:
+  personal_agent: caution
+  service_agent: dangerous
+```
+
+```yaml
+# A tenant's file: which levels run at once for each kind of agent.
+agents:
+  - name: ops-robots
+    caller: service_agent
+    roles: [Operator, Admin]
+    up_to: dangerous
+```
+
+```yaml
+# The install's file or a tenant's file: stricter approvals.
+approvals:
+  levels:
+    dangerous: Admin
+  operations:
+    - op_id: kb.create
+      approver: Admin
+      preview: true
+```
 
 ## The shipped "small team" file
 
@@ -802,6 +992,26 @@ make the table stricter, never looser.
 | Platform Admin | `destructive` | yes | yes | yes | yes | yes |
 
 <!-- end policy-plan:who-approves -->
+
+**High-risk targets.** One mark on a target: "high risk". MEHO's own
+components get it by default, and an admin may set it on any other target.
+MEHO itself counts too, but it is not a target. On a high-risk target, and
+inside MEHO, a change of rights or a credential write is `destructive`: it
+always waits, and only an Admin or a Platform Admin approves it. So an agent cannot raise its own
+rights through MEHO's login system, its secret store or its own policy.
+`level_in_force` gives these levels already (see "The level in force"), but
+no decision reads it yet.
+
+<!-- policy-plan:high-risk -->
+
+| Rule | Applies to | What moves | Level | Who sets it | Who takes it off |
+| --- | --- | --- | --- | --- | --- |
+| `high_risk_target` | a call on a target with the mark "high risk" | a change of rights, or a credential `write` or `mint` | `destructive` | Admin, Platform Admin | Platform Admin |
+| `inside_meho` | an operation of MEHO itself (its own connectors), with or without a target | a change of rights, or a credential `write` or `mint` | `destructive` | MEHO | nobody |
+
+Every other operation keeps its level: a read, a credential `read` or `use`, a power-off. A change of rights that is not declared counts as yes. The raise never lowers a level. Taking the mark off a target waits for a person, and no agent can do it.
+
+<!-- end policy-plan:high-risk -->
 
 ## Endpoints and CLI
 

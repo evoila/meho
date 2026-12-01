@@ -76,6 +76,7 @@ where a malicious approver swaps the params between the "request" and the
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -168,6 +169,7 @@ from meho_backplane.operations._target_connector_limit import (
 from meho_backplane.operations._validate import (
     TOKEN_CALL_WAIT,
     compute_audit_params_hash,
+    compute_params_hash,
     params_hash_candidates,
     params_hash_matches,
 )
@@ -190,6 +192,7 @@ from meho_backplane.operations.approval_resume_checks import (
     preview_changed_since_request,
     target_changed_since_request,
 )
+from meho_backplane.operations.approval_sign_in_writes import approval_sign_in_check
 from meho_backplane.operations.approval_state_pin import state_changed_since_request
 from meho_backplane.operations.approved_reveal import (
     is_secret_reveal,
@@ -207,6 +210,7 @@ from meho_backplane.operations.grant_approval import (
     grant_facts,
     is_rights_change,
 )
+from meho_backplane.operations.op_class_of import request_op_class
 from meho_backplane.operations.people_behind import (
     behind_subs,
     find_people_behind,
@@ -289,6 +293,7 @@ __all__ = [
     "read_approval_result",
     "record_approval_step_event",
     "refuse_resume_if_asker_blocked",
+    "refuse_resume_if_parent_params_changed",
     "refuse_resume_if_preview_changed",
     "refuse_resume_if_release_changed",
     "refuse_resume_if_target_changed",
@@ -2119,6 +2124,7 @@ async def create_pending_request(
     wait_reason: str | None = None,
     install_category: str | None = None,
     allow_same_call_reuse: bool = True,
+    op_class: str | None = None,
 ) -> ApprovalRequest:
     """Insert a pending :class:`ApprovalRequest` row + one audit row.
 
@@ -2224,6 +2230,11 @@ async def create_pending_request(
             multi-step operation (``enforce_subop_policy``): the step then
             always gets its own request, whatever ``APPROVAL_SAME_CALL_REUSE``
             says.
+        op_class: The class of the run row of the operation
+            (:func:`~meho_backplane.operations.op_class_of.descriptor_op_class`).
+            Used when *proposed_effect* is ``None`` (the effect could not be
+            built), so a class stored on an ingested row still counts: the
+            request stores no plain parameters of a ``credential_write``.
 
     Returns:
         The flushed :class:`ApprovalRequest` row (new, or reused).
@@ -2323,6 +2334,8 @@ async def create_pending_request(
             "op_id": op_id,
             "connector_id": connector_id,
         }
+        if op_class is not None:
+            proposed_effect["op_class"] = op_class
         if target_id is not None:
             proposed_effect["target_id"] = str(target_id)
     # The requester's login client and channel (AUDIT_CLIENT_IDENTITY), so
@@ -2376,17 +2389,20 @@ async def create_pending_request(
     stored_params: dict[str, Any] | None = params
     stored_resume_parent = resume_parent
     # A credential write or use, a step of a multi-step operation that is a
-    # credential write or use, and a call whose param a connector hides (the
-    # manifest of a k8s.apply of a Secret), keep their params and the
-    # parent's params only in the encrypted one-time handoff: the row never
-    # holds them, also not when the request is approved and never runs.
+    # credential write or use, a call whose param a connector hides (the
+    # manifest of a k8s.apply of a Secret), and a call whose params or
+    # parent's params hold a value under a secret name, keep their params and
+    # the parent's params only in the encrypted one-time handoff: the row
+    # never holds them, also not when the request is approved and never runs.
     parent_op_id = resume_parent.get("op_id") if resume_parent is not None else None
     if (
-        classify_op(op_id) in SECRET_REQUEST_OP_CLASSES
+        request_op_class(op_id, proposed_effect) in SECRET_REQUEST_OP_CLASSES
         or (
             isinstance(parent_op_id, str) and classify_op(parent_op_id) in SECRET_REQUEST_OP_CLASSES
         )
         or (params is not None and hidden_stored_param(op_id, params) is not None)
+        or holds_secret_named_value(params)
+        or (resume_parent is not None and holds_secret_named_value(resume_parent.get("params")))
     ):
         handoff_payload = {"params": params, "resume_parent": resume_parent}
         stored_params = None
@@ -2423,6 +2439,7 @@ async def create_pending_request(
         session_from_client=session_is_from_client(),
         request_audit_id=request_audit_id,
         resume_parent=stored_resume_parent,
+        resume_parent_params_hash=_parent_params_hash(resume_parent),
         idempotency_key=idempotency_key,
         release_id=running_release_id(),
         target_hash=await park_time_target_hash(
@@ -2509,6 +2526,10 @@ async def rights_change_note(request: ApprovalRequest) -> str | None:
       missing realm fact counts as true). There the person who asked
       approves it only as a platform admin who asked in the web console.
 
+    For a change that can change the approval sign-in, the people behind
+    the agent, service or runner login that asked count like the person who
+    asked: the approve refuses them too.
+
     ``None`` for every other request, when another platform admin is found,
     and when MEHO cannot count the admins
     (:func:`~meho_backplane.auth.tenant_admins.only_admin_note`). The request
@@ -2526,6 +2547,9 @@ async def rights_change_note(request: ApprovalRequest) -> str | None:
             request.principal_sub,
             login_realm=facts is not None and facts.login_realm,
             asker_never_approves=asker_never_approves(request),
+            also_refused=(
+                behind_subs(request.people_behind) if approval_sign_in_check(request) else ()
+            ),
         )
     except Exception:
         _log().warning("rights_change_note_failed", request_id=str(request.id), exc_info=True)
@@ -3053,6 +3077,22 @@ async def withdraw_request(
     return request
 
 
+def holds_secret_named_value(params: Any) -> bool:
+    """True when *params* hold a value under a secret name, at any depth.
+
+    The name rule is the one of
+    :func:`~meho_backplane.broadcast.events.scrub_secret_named_values`. A
+    string (also an empty one), an object or a list under such a name
+    counts. A number counts only when the last word of the name names the
+    secret (``password``, not ``password_max_age_days``). ``true``,
+    ``false`` and ``null`` never count.
+    """
+    if not isinstance(params, Mapping):
+        return False
+    _, found = scrub_secret_named_values(params, hide_numbers=True, numbers_need_secret_word=True)
+    return bool(found)
+
+
 def params_with_secret_fields_hidden(
     params: dict[str, Any] | None, *, op_id: str
 ) -> dict[str, Any] | None:
@@ -3476,6 +3516,14 @@ async def resume_dispatch_after_approval(
             # attached request could autoflush them back into approval_request.
             resume_parent_override = cast(dict[str, Any], handoff["resume_parent"])
 
+    parent_refusal = await refuse_resume_if_parent_params_changed(
+        operator,
+        request,
+        resume_parent_override if resume_parent_override is not None else request.resume_parent,
+    )
+    if parent_refusal is not None:
+        return parent_refusal
+
     preview_refusal = await refuse_resume_if_preview_changed(
         operator, request, resolved_target, cast(dict[str, Any], effective_params)
     )
@@ -3490,6 +3538,80 @@ async def resume_dispatch_after_approval(
         resume_parent_override=resume_parent_override,
         reveal_secret=reveal_secret,
     )
+
+
+def _parent_params_hash(resume_parent: dict[str, Any] | None) -> str | None:
+    """The keyed hash of the parent's params of a step, or ``None`` for no step."""
+    parent_params = resume_parent.get("params") if resume_parent is not None else None
+    if not isinstance(parent_params, dict):
+        return None
+    return compute_params_hash(parent_params)
+
+
+def _parent_params_can_run(request: ApprovalRequest, resume_parent: dict[str, Any] | None) -> bool:
+    """True when the parent's params of a step are the ones stored with its request.
+
+    *resume_parent* is the parent the run is about to re-enter: the one on
+    the row, or the one read from the one-time store. Its params must match
+    ``resume_parent_params_hash``, which was made when the request was
+    stored. Only the keyed hash (:func:`compute_params_hash`) counts: the
+    column never held a plain hash. A request with no such hash, a missing
+    parent, or a parent with no params cannot run. A mismatch is logged
+    without values.
+    """
+    parent_params = resume_parent.get("params") if resume_parent is not None else None
+    stored_hash = request.resume_parent_params_hash
+    if (
+        isinstance(parent_params, dict)
+        and stored_hash
+        and hmac.compare_digest(
+            stored_hash.encode("utf-8"), compute_params_hash(parent_params).encode("utf-8")
+        )
+    ):
+        return True
+    _log().warning(
+        "approval_parent_params_do_not_match",
+        approval_request_id=str(request.id),
+        op_id=request.op_id,
+        parent_op_id=resume_parent.get("op_id") if resume_parent is not None else None,
+        has_parent=resume_parent is not None,
+        has_parent_params_hash=bool(stored_hash),
+    )
+    return False
+
+
+async def refuse_resume_if_parent_params_changed(
+    operator: Operator,
+    request: ApprovalRequest,
+    resume_parent: dict[str, Any] | None,
+) -> OperationResult | None:
+    """Refuse the run of a step whose parent's params are not the stored ones.
+
+    Shared by both resume paths: the operator surfaces
+    (:func:`resume_dispatch_after_approval`) and the in-process agent waiter
+    (:mod:`meho_backplane.agent.approval_wait`). Called after the
+    one-resumer claim, when the parent the run re-enters is known.
+    ``None`` for a request that is not a step (no *resume_parent* and no
+    stored ``resume_parent_params_hash``) and for a step whose parent's
+    params match
+    (:func:`_parent_params_can_run`). Else the step does not run: the answer
+    is the one for stored params that cannot run
+    (``approval_resume_params_unavailable``), one audit row records the
+    refusal, and the refusal is stored as the run result.
+    """
+    if resume_parent is None and not request.resume_parent_params_hash:
+        return None
+    if _parent_params_can_run(request, resume_parent):
+        return None
+    refusal = result_resume_params_unavailable(request.op_id, approval_request_id=request.id)
+    error_code = str((refusal.extras or {}).get("error_code"))
+    audit_id = await _audit_resume_refusal(
+        operator, request, extra_payload={"result_status": error_code}
+    )
+    if audit_id is not None:
+        refusal = refusal.model_copy(update={"audit_id": audit_id})
+    await persist_resume_result(request.id, refusal, parked_op_id=request.op_id)
+    return refusal
 
 
 def _stored_call(
@@ -3518,22 +3640,32 @@ def _stored_call(
 def _stored_params_can_run(request: ApprovalRequest) -> bool:
     """True when the params stored on *request* are still the ones the requester sent.
 
-    Stored params without a marker (``[REDACTED:param_name]``) can run.
-    With a marker, there are two cases (#6064):
+    The stored params run only when they match the request's ``params_hash``.
+    MEHO checks this every time, whatever the params hold. So:
 
-    * MEHO wrote it (:func:`claim_resume` or :func:`end_run_input`): the
-      real secret value is gone, so the params no longer match the
-      request's ``params_hash``. They cannot run the call.
-    * The requester sent it as a value, for example an object read from
-      MEHO and passed back unchanged. The hash covers it, so the params
-      still match ``params_hash``. They run as sent.
+    * Params MEHO changed after the request (a marker such as
+      ``[REDACTED:param_name]`` written by :func:`claim_resume` or
+      :func:`end_run_input`) do not match. They cannot run the call.
+    * Params the requester sent with such a text as a value match, because
+      the hash covers it. They run as sent.
+    * A row with no ``params_hash`` cannot run its stored params.
+
+    A mismatch is logged. The log says if the params hold a marker; the
+    marker never decides the answer.
     """
     stored = cast(dict[str, Any] | None, request.params)
     if stored is None:
         return False
-    if not holds_hidden_param_values(stored):
+    if request.params_hash and params_hash_matches(stored, request.params_hash):
         return True
-    return params_hash_matches(stored, request.params_hash)
+    _log().info(
+        "approval_stored_params_do_not_match",
+        approval_request_id=str(request.id),
+        op_id=request.op_id,
+        has_params_hash=bool(request.params_hash),
+        holds_marker=holds_hidden_param_values(stored),
+    )
+    return False
 
 
 async def refuse_resume_if_release_changed(
@@ -3692,7 +3824,12 @@ async def _refuse_resume(
     )
     if audit_id is not None:
         refusal = refusal.model_copy(update={"audit_id": audit_id})
-    await persist_resume_result(request.id, refusal, parked_op_id=request.op_id)
+    await persist_resume_result(
+        request.id,
+        refusal,
+        parked_op_id=request.op_id,
+        parked_op_class=request_op_class(request.op_id, request.proposed_effect),
+    )
     return refusal
 
 
@@ -3749,7 +3886,12 @@ async def refuse_resume_if_preview_changed(
         refusal = result_object_changed_since_approval(
             request.op_id, approval_request_id=request.id, reason=reason
         )
-    await persist_resume_result(request.id, refusal, parked_op_id=request.op_id)
+    await persist_resume_result(
+        request.id,
+        refusal,
+        parked_op_id=request.op_id,
+        parked_op_class=request_op_class(request.op_id, request.proposed_effect),
+    )
     return refusal
 
 
@@ -3817,7 +3959,25 @@ def _dump_result_envelope(result: Any) -> dict[str, Any] | None:
     return projection if isinstance(projection, dict) else None
 
 
-async def persist_resume_result(request_id: uuid.UUID, result: Any, *, parked_op_id: str) -> None:
+def _without_new_credential(dumped: dict[str, Any]) -> dict[str, Any]:
+    """*dumped* without its answer: the run made a new credential.
+
+    The person who approved gets the credential in the answer of the run,
+    once. The copy MEHO keeps on the request has the status, the error and
+    the audit id, and no answer and no handle.
+    """
+    extras = dumped.get("extras")
+    return {
+        **dumped,
+        "result": None,
+        "handle": None,
+        "extras": {**(extras if isinstance(extras, dict) else {}), "secret_value_withheld": True},
+    }
+
+
+async def persist_resume_result(
+    request_id: uuid.UUID, result: Any, *, parked_op_id: str, parked_op_class: str | None = None
+) -> None:
     """Store the approved re-dispatch's reduced result envelope on the row (#3209).
 
     Called on the exactly-one-resumer winning path only, so it runs at most
@@ -3835,7 +3995,10 @@ async def persist_resume_result(request_id: uuid.UUID, result: Any, *, parked_op
     :func:`~meho_backplane.operations.approval_outcome.with_approval_guidance`).
     The run summary on the list and show views reads only that stamp, so a
     row this code did not write shows no guidance. *parked_op_id* is the op
-    id of the request; a secret-class op gets no stamp.
+    id of the request and *parked_op_class* its class; a secret-class op
+    gets no stamp. A ``credential_mint`` op (its class stored on the row or
+    given by its op id) is stored without its answer: MEHO keeps no copy of
+    the new credential.
 
     Fail-soft: the dispatch's own synchronous audit row already committed
     inside :func:`~meho_backplane.operations.dispatcher.dispatch` (the
@@ -3848,7 +4011,11 @@ async def persist_resume_result(request_id: uuid.UUID, result: Any, *, parked_op
     dumped = _dump_result_envelope(result)
     if dumped is None:
         return
-    dumped = with_approval_guidance(dumped, parked_op_id=parked_op_id)
+    if (parked_op_class or request_op_class(parked_op_id, None)) == "credential_mint":
+        dumped = _without_new_credential(dumped)
+    dumped = with_approval_guidance(
+        dumped, parked_op_id=parked_op_id, parked_op_class=parked_op_class
+    )
     from meho_backplane.db.engine import get_sessionmaker
 
     try:
@@ -4268,7 +4435,12 @@ async def _dispatch_resume_with_bound_context(
     # approve path.
     # A reveal keeps its values only in the answer to the person who asked.
     stored = without_secret_values(result) if reveal_secret else result
-    await persist_resume_result(request.id, stored, parked_op_id=request.op_id)
+    await persist_resume_result(
+        request.id,
+        stored,
+        parked_op_id=request.op_id,
+        parked_op_class=request_op_class(request.op_id, request.proposed_effect),
+    )
     return result
 
 

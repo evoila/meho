@@ -78,7 +78,7 @@ from sqlalchemy import ColumnElement, or_, select
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
-from meho_backplane.policy.fixed_rules import fixed_rule_for
+from meho_backplane.policy.fixed_rules import changes_rights_in_force, fixed_rule_for
 from meho_backplane.policy.switches import custom_policy_on
 from meho_backplane.settings import get_settings
 
@@ -272,7 +272,7 @@ def _with_stored_facts(step: EndpointDescriptor, stored: EndpointDescriptor) -> 
         tags=stored.tags,
         op_class=stored.op_class,
         hard_to_undo=stored.hard_to_undo,
-        changes_rights=stored.changes_rights,
+        changes_rights=changes_rights_in_force(stored),
         effect=stored.effect,
         deletes=stored.deletes,
         cannot_be_undone=stored.cannot_be_undone,

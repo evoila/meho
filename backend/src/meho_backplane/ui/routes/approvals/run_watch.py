@@ -51,12 +51,14 @@ from meho_backplane.operations.approval_queue import (
     get_request,
 )
 from meho_backplane.operations.approved_reveal import WAITING_FOR_REQUESTER, is_secret_reveal
+from meho_backplane.operations.op_class_of import request_op_class
 from meho_backplane.operations.operation_run import TERMINAL_STATUSES
 from meho_backplane.operations.operation_run_service import get_operation_run_service
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.routes.approvals.render import (
     RESULT_STATE_PILL,
     STATUS_PILL_CLASS,
+    console_result_state,
     project_outcome,
     project_request_to_view,
     project_run_envelope,
@@ -122,8 +124,9 @@ def live_run(row: ApprovalRequest, run: OperationRun | None) -> dict[str, Any] |
     if state == ApprovalResultState.NOT_STARTED and is_secret_reveal(row):
         return _state(WAITING_FOR_REQUESTER, None, polling=False)
     if state in _FINAL_ROW_STATES:
-        live = _state(state.value, run, polling=False)
-        live["outcome"] = project_outcome(resume_outcome(row))
+        outcome = project_outcome(resume_outcome(row))
+        live = _state(console_result_state(state.value, outcome) or state.value, run, polling=False)
+        live["outcome"] = outcome
         return live
     run = _run_of_latest_attempt(row, run)
     from_run = _from_own_run(row, run) if run is not None else None
@@ -170,7 +173,11 @@ def _from_own_run(row: ApprovalRequest, run: OperationRun) -> dict[str, Any] | N
     if isinstance(envelope, dict) and envelope.get("status") == "already_resumed":
         return None
     if run.status == OperationRunStatus.SUCCEEDED.value and isinstance(envelope, dict):
-        projected = project_run_envelope(envelope, parked_op_id=row.op_id)
+        projected = project_run_envelope(
+            envelope,
+            parked_op_id=row.op_id,
+            parked_op_class=request_op_class(row.op_id, row.proposed_effect),
+        )
         live = _state(projected["result_state"], run, polling=False)
         live["outcome"] = projected["outcome"]
         return live

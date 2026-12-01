@@ -124,6 +124,7 @@ _COMMAND_LEAVES_OUT: Final[dict[str, str]] = {
     "bearer_token": _LABEL_STAYS,
     "ceph_key": _LABEL_STAYS,
     "kubeconfig": "its match runs to the next blank line, over the commands after it",
+    "pem_private_key_tail": ("a command is shown whole, so a key in it starts with its BEGIN line"),
 }
 
 #: The patterns of the one list that run over the whole command text.

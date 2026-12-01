@@ -1637,6 +1637,10 @@ or the answers of its operations locks the group row first
 operation row of the group. So the two requests wait for each other in
 one order, never in a circle. In detail:
 
+- Before it writes its first row, an import locks every group of its
+  connector in the order of the group id (`lock_connector_groups`). Every
+  later group lock of the import is a lock it already holds, so two
+  imports of one connector, for example one per spec file, also finish.
 - A confirmation locks the group, then writes the answers of its rows.
 - The import locks the group of an existing row before it writes the row
   (`upsert_one_operation` in `ingest/_upsert.py`), then reads the row

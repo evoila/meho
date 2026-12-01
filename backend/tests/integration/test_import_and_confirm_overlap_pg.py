@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGroup
+from meho_backplane.operations.ingest import register_ingested as register_ingested_module
 from meho_backplane.operations.ingest._upsert import build_upsert_context, upsert_one_operation
 from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
 from meho_backplane.operations.ingest.group_attributes import (
@@ -406,3 +407,126 @@ async def test_grouping_step_writes_the_audit_row_of_a_confirmation_it_waited_fo
     assert (await _group(product)).attributes_confirmed_by == f"pack:{product}/{_VERSION}"
     [audit] = await _import_audit_rows()
     assert audit.payload["cleared_confirmed_by"] == "person-b"
+
+
+def _one_operation_spec(path: str, operation_id: str) -> str:
+    return (
+        "openapi: 3.0.3\n"
+        'info: {title: Items, version: "1.0"}\n'
+        "paths:\n"
+        f"  {path}:\n"
+        "    get:\n"
+        f"      operationId: {operation_id}\n"
+        "      summary: List them\n"
+        '      responses: {"200": {description: The list.}}\n'
+    )
+
+
+_SPEC_FILES = {
+    "items.yaml": _one_operation_spec("/items", "listItems"),
+    "things.yaml": _one_operation_spec("/things", "listThings"),
+}
+_SPEC_OPERATIONS = {"items.yaml": "GET:/items", "things.yaml": "GET:/things"}
+
+
+async def _seed_two_spec_files(product: str) -> None:
+    """Import each spec file, put its one operation into its own group, and confirm it."""
+    for source, content in _SPEC_FILES.items():
+        await register_ingested_operations(
+            product=product,
+            version=_VERSION,
+            impl_id=_IMPL_ID,
+            spec_source=source,
+            operations=parse_openapi(source, spec_source=source, content=content),
+            embedding_service=_embedding(),
+            register_shim=False,
+        )
+    async with get_sessionmaker()() as session:
+        for source in _SPEC_FILES:
+            group = OperationGroup(
+                id=uuid.uuid4(),
+                tenant_id=None,
+                product=product,
+                version=_VERSION,
+                impl_id=_IMPL_ID,
+                group_key=source.removesuffix(".yaml"),
+                name=source,
+                when_to_use="Use for this list.",
+                review_status="staged",
+            )
+            session.add(group)
+            await session.flush()
+            op_id = _SPEC_OPERATIONS[source]
+            await session.execute(
+                update(EndpointDescriptor)
+                .where(EndpointDescriptor.product == product, EndpointDescriptor.op_id == op_id)
+                .values(group_id=group.id)
+            )
+            await confirm_group(
+                session,
+                group,
+                confirmed_by=f"person-{group.group_key}",
+                now=datetime(2026, 1, 1, tzinfo=UTC),
+                answers={op_id: _answers(deletes=False)[_LIST]},
+            )
+        await session.commit()
+
+
+async def test_two_imports_of_two_spec_files_both_finish(
+    pg_engine: None,  # noqa: F811 — fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two imports of one connector, one per spec file, run at the same moment.
+
+    Each import is held at the step that clears marks until the other import
+    is there too, or until the other import waits for a lock. Both imports
+    finish, and the mark of each group stays.
+    """
+    product = f"example-{uuid.uuid4().hex[:8]}"
+    await _seed_two_spec_files(product)
+    arrived: list[str] = []
+    clear_marks = register_ingested_module.clear_marks_of_changed_answers
+
+    async def held_clear_marks(*args: Any, **kwargs: Any) -> None:
+        arrived.append("import")
+        async with get_sessionmaker()() as probe:
+            for _ in range(200):
+                waiting = await probe.scalar(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity "
+                        "WHERE wait_event_type = 'Lock' AND datname = current_database()"
+                    )
+                )
+                await probe.rollback()
+                if len(arrived) == 2 or waiting:
+                    break
+                await asyncio.sleep(0.05)
+        await clear_marks(*args, **kwargs)
+
+    monkeypatch.setattr(
+        register_ingested_module, "clear_marks_of_changed_answers", held_clear_marks
+    )
+
+    async def run_import(source: str) -> None:
+        await register_ingested_operations(
+            product=product,
+            version=_VERSION,
+            impl_id=_IMPL_ID,
+            spec_source=source,
+            operations=parse_openapi(source, spec_source=source, content=_SPEC_FILES[source]),
+            embedding_service=_embedding(),
+            register_shim=False,
+            operator=_operator(),
+        )
+
+    await asyncio.gather(*(run_import(source) for source in _SPEC_FILES))
+
+    async with get_sessionmaker()() as session:
+        found = await session.execute(
+            select(OperationGroup.group_key, OperationGroup.attributes_confirmed_by).where(
+                OperationGroup.product == product
+            )
+        )
+        marks = dict(found.tuples().all())
+    assert marks == {"items": "person-items", "things": "person-things"}
+    assert await _import_audit_rows() == []

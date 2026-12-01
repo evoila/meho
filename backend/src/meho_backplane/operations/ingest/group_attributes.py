@@ -307,6 +307,36 @@ async def lock_group(session: AsyncSession, group_id: UUID) -> None:
     )
 
 
+async def lock_connector_groups(
+    session: AsyncSession,
+    *,
+    product: str,
+    version: str,
+    impl_id: str,
+    tenant_id: UUID | None,
+) -> None:
+    """Lock every group of the connector, in the order of the group id.
+
+    An import takes these locks before it writes its first row. Every later
+    group lock of the import is then a lock it already holds, so two imports,
+    an import and a confirmation, and an import and a grouping step never
+    wait for each other in a circle. On SQLite the call does nothing.
+    """
+    await session.execute(
+        select(OperationGroup.id)
+        .where(
+            OperationGroup.product == product,
+            OperationGroup.version == version,
+            OperationGroup.impl_id == impl_id,
+            OperationGroup.tenant_id.is_(None)
+            if tenant_id is None
+            else OperationGroup.tenant_id == tenant_id,
+        )
+        .order_by(OperationGroup.id)
+        .with_for_update()
+    )
+
+
 async def confirm_group(
     session: AsyncSession,
     group: OperationGroup,

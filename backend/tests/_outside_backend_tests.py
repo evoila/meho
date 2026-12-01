@@ -144,6 +144,7 @@ OUTSIDE_BACKEND_TESTS: tuple[str, ...] = (
     "tests/test_features_doc_consistency.py",
     "tests/test_hard_to_undo_upgrade_query.py",
     "tests/test_inventory_shapes.py",
+    "tests/test_light_tests.py",
     "tests/test_live_test_cells.py",
     "tests/test_live_tests_record.py",
     "tests/test_maturity_surface_drift.py",

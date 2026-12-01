@@ -306,6 +306,35 @@ def test_on_the_same_count_the_site_with_fewer_runs_left_goes_first(tmp_path: Pa
     assert (second, third) == ("", "on")
 
 
+def test_on_a_full_tie_both_sites_get_a_turn_across_picks(tmp_path: Path) -> None:
+    """7 shared runs and one smoke run of each site: the last read is a full tie.
+
+    Each shared run has a job that waits for a runner of our own heavy pool,
+    so both sites count 0 waiting jobs and have one run left. The run number
+    decides which site gets the last read.
+    """
+    shared = list(range(11, 18))
+    heavy_job = json.dumps({"jobs": [{"name": "x", "status": "queued", "labels": [_HEAVY]}]})
+    winners: list[str] = []
+    for number in ("100", "101"):
+        folder = tmp_path / number
+        folder.mkdir()
+        second, third, _, calls = _pick(
+            folder,
+            site_runs={
+                "ci.yml": _open_runs(*shared),
+                _SMOKE2: _open_runs(20),
+                _SMOKE3: _open_runs(30),
+            },
+            site_jobs={str(run): heavy_job for run in shared},
+            GITHUB_RUN_NUMBER=number,
+        )
+        assert len(_job_reads(calls)) == 8
+        assert [second, third].count("on") == 1
+        winners.append("second" if second == "on" else "third")
+    assert sorted(winners) == ["second", "third"]
+
+
 def test_runs_that_both_sites_need_are_read_first(tmp_path: Path) -> None:
     second, third, _, calls = _pick(
         tmp_path,
@@ -342,6 +371,7 @@ def _fan_in(tmp_path: Path, *, hosted: str, second_more: str, third_more: str) -
         "CHANGES_PR_HOSTED": "on",
         "HOSTED_RESULT": hosted,
         "OUTSIDE_RESULT": "skipped",
+        "LIGHT_RESULT": "success",
         "CHANGES_INTEGRATION_PR_LEGS": "",
         "INTEGRATION_PR_RESULT": "skipped",
     }

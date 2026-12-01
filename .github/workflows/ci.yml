@@ -113,6 +113,12 @@
 # coverage data; the `changes` job picks the tests with it. Any doubt means
 # all the shards. merge_group and the nightly run always run all the shards.
 #
+# Light tests: the unit test files that read only CI files, the Helm chart or
+# the docs and import no product code (backend/tests/_light_tests.py) run in
+# one short job, `python-light-tests`, on a GitHub-hosted runner. The six
+# unit shards leave them out on a full run. The fan-in requires that job to
+# pass whenever backend Python changed, also in the merge queue.
+#
 # Out of scope (deliberately delegated to existing workflows; do not
 # duplicate here):
 #   * Backplane image build / push  -> .github/workflows/image.yml
@@ -1708,7 +1714,12 @@ jobs:
             TOTAL=1
             cp "${RUNNER_TEMP}/unit-test-selection/selection.txt" "${RUNNER_TEMP}/unit-files.txt"
           else
-            find tests -name 'test_*.py' -not -path 'tests/integration/*' -not -path 'tests/migrations/*' | sort | uv run python tests/_unit_shard_split.py --shard "${SHARD}" --total "${TOTAL}" > "${RUNNER_TEMP}/unit-files.txt"
+            # The light tests (tests/_light_tests.py) run in the job
+            # python-light-tests, so the six shards leave them out. Each
+            # command writes a file, so a failed command fails this step.
+            find tests -name 'test_*.py' -not -path 'tests/integration/*' -not -path 'tests/migrations/*' | sort > "${RUNNER_TEMP}/unit-all-files.txt"
+            uv run python tests/_light_tests.py --exclude < "${RUNNER_TEMP}/unit-all-files.txt" > "${RUNNER_TEMP}/unit-heavy-files.txt"
+            uv run python tests/_unit_shard_split.py --shard "${SHARD}" --total "${TOTAL}" < "${RUNNER_TEMP}/unit-heavy-files.txt" > "${RUNNER_TEMP}/unit-files.txt"
           fi
           mapfile -t SHARD_FILES < "${RUNNER_TEMP}/unit-files.txt"
           echo "shard ${SHARD}/${TOTAL}: ${#SHARD_FILES[@]} test files"
@@ -2393,6 +2404,122 @@ jobs:
           uv run pytest -n 3 --dist loadscope \
             --timeout=180 --timeout-method=signal "${FILES[@]}"
 
+  python-light-tests:
+    name: Python light tests (CI files, chart, docs)
+    # The unit test files that read only CI files, the Helm chart or the
+    # docs and import no product code: the list in
+    # backend/tests/_light_tests.py. The six unit shards leave them out on a
+    # full run (the step "Pytest (unit shard N/6)"), and this job runs them
+    # instead. The guard test tests/test_light_tests.py keeps the list
+    # correct and checks that the six shards plus this list hold every unit
+    # test file exactly once.
+    #
+    # It runs whenever the unit shards run: on every pull request from this
+    # repository that changes backend Python, in the merge queue and in the
+    # nightly run. On a test map run or a one-connector run it runs too,
+    # with the same list.
+    #
+    # Non-required check. The python-unit-lane fan-in fails the required
+    # context when this job does not succeed on a backend change.
+    #
+    # A light runner: a GitHub-hosted runner, and in the merge queue our own
+    # small pool, so the queue never waits for a hosted runner. With the
+    # switch MEHO_CI_QUEUE_LIGHT_HOSTED on, the merge queue uses a
+    # GitHub-hosted runner too, as for python-lint. These
+    # tests need public tools only (uv, Helm, Node, jq, git). No test image,
+    # no spec shelf, no secret.
+    needs: changes
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       needs.changes.outputs.docs_only != 'true' &&
+       needs.changes.outputs.backend_python != 'false')
+    runs-on: ${{ github.event_name == 'merge_group' && vars.MEHO_CI_QUEUE_LIGHT_HOSTED != 'on' && 'meho-runners-ci' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    # About 2 minutes of pytest plus setup; the cap is a hang backstop.
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install uv
+        # Same pinned uv as the other Python jobs (see python-lint).
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          version: "0.13.0"
+          enable-cache: true
+          add-problem-matchers: false
+
+      - name: Sync Python environment (locked)
+        run: uv sync --locked --all-groups
+
+      - name: Install Helm
+        # The tests/test_chart_*.py files render the chart with helm. Same pin
+        # as the unit shards; MEHO_REQUIRE_HELM=1 below makes them fail, not
+        # skip, when helm is missing.
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e  # v5.1.0
+        with:
+          version: v3.16.4
+
+      - name: Install Node
+        # tests/test_ci_repo_secrets.py runs a script in node. Same pin as
+        # the unit shards; MEHO_REQUIRE_NODE=1 below makes those tests fail,
+        # not skip, when node is missing.
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Install jq and git when they are missing
+        # Some light tests run jq and git and skip without them, and the skip
+        # check below then fails. The image of our own pools has no jq.
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=()
+          command -v jq >/dev/null 2>&1 || missing+=(jq)
+          command -v git >/dev/null 2>&1 || missing+=(git)
+          if [[ ${#missing[@]} -eq 0 ]]; then
+            exit 0
+          fi
+          "${GITHUB_WORKSPACE}/scripts/ci/apt_install.sh" "${missing[@]}"
+
+      - name: Pytest (light tests)
+        shell: bash
+        env:
+          MEHO_REQUIRE_HELM: "1"
+          MEHO_REQUIRE_NODE: "1"
+        # The list goes into a file first: a failed list command then fails
+        # this step, and an empty list fails it too.
+        run: |
+          set -euo pipefail
+          uv run python tests/_light_tests.py > "${RUNNER_TEMP}/light-files.txt"
+          mapfile -t FILES < "${RUNNER_TEMP}/light-files.txt"
+          echo "${#FILES[@]} light test files"
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "::error::the list of light tests is empty"
+            exit 1
+          fi
+          start=$(date +%s)
+          uv run pytest -n 3 --dist loadscope \
+            --timeout=180 --timeout-method=signal \
+            -o junit_family=xunit1 --junitxml=pytest-light.xml "${FILES[@]}"
+          echo "::notice title=Light tests pytest wall::$(( $(date +%s) - start ))s"
+
+      - name: Check the skipped tests of the light tests
+        # The same check as in the unit shards (tests/_skip_limit_check.py),
+        # with the numbers of a run with the secrets: the light tests need
+        # no secret, so none of them may skip more there.
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run python tests/_skip_limit_check.py --lane unit \
+            --selection "${RUNNER_TEMP}/light-files.txt" pytest-light.xml
+
   redaction-compare:
     name: Secret hiding compared with the base branch
     # Builds, for the base branch and for this pull request, the list of
@@ -2811,11 +2938,17 @@ jobs:
     #     shard 2 (third site); its result covers them. When both sites took
     #     their extra shard, the hosted job has no shard left and must be
     #     skipped, also when `pr_hosted` is `on`.
-    # 10. Integration tests of a pull request. When `changes` picked
+    # 10. Light tests. The six shards leave the light tests out on a full
+    #     run, and python-light-tests runs them. On a full run (backend
+    #     Python changed, not a fork) it must succeed: a failed, cancelled or
+    #     skipped light job, and a failed or empty list, fail this check. On
+    #     the docs-only path, the no-backend path and a fork pull request it
+    #     skips by its own `if:`.
+    # 11. Integration tests of a pull request. When `changes` picked
     #     integration tests (`integration_pr_legs` is set), the job
     #     python-integration-pr must succeed. When it picked none, that job
     #     must be skipped. Any other result fails the check closed.
-    needs: [changes, python-lint, python-unit-shard, python-unit-shard-second-site, python-unit-shard-third-site, python-unit-shard-hosted, python-outside-backend, python-integration-pr]
+    needs: [changes, python-lint, python-unit-shard, python-unit-shard-second-site, python-unit-shard-third-site, python-unit-shard-hosted, python-outside-backend, python-light-tests, python-integration-pr]
     if: always()
     # Short job: it stays hosted in the merge queue too (#6350). It is on the
     # allowlist in test_ci_fork_runner_isolation.py, with its reason.
@@ -2848,6 +2981,7 @@ jobs:
           CHANGES_PR_HOSTED: ${{ needs.changes.outputs.pr_hosted }}
           HOSTED_RESULT: ${{ needs.python-unit-shard-hosted.result }}
           OUTSIDE_RESULT: ${{ needs.python-outside-backend.result }}
+          LIGHT_RESULT: ${{ needs.python-light-tests.result }}
           CHANGES_INTEGRATION_PR_LEGS: ${{ needs.changes.outputs.integration_pr_legs }}
           INTEGRATION_PR_RESULT: ${{ needs.python-integration-pr.result }}
         run: |
@@ -2857,11 +2991,13 @@ jobs:
           shards="${SHARDS_RESULT}"
           backend_python="${CHANGES_BACKEND_PYTHON}"
           outside="${OUTSIDE_RESULT}"
+          light="${LIGHT_RESULT}"
           echo "changes (detect): result=${detect}, docs_only=${docs_only}, backend_python=${backend_python}"
           echo "python-lint (ruff + ruff format + mypy): ${lint}"
           echo "python-unit-shard (aggregate of all 6 shard legs, or the one connector leg): ${shards}"
           echo "single_connector='${CHANGES_SINGLE_CONNECTOR}' (empty = six shards)"
           echo "python-outside-backend (tests that read outside backend/): ${outside}"
+          echo "python-light-tests (the tests the six shards leave out): ${light}"
           second_site="${CHANGES_SECOND_SITE}"
           site2="${SECOND_SITE_RESULT}"
           echo "second_site='${second_site}' (on = shards 5-6 ran on the second runner site); python-unit-shard-second-site: ${site2}"
@@ -2964,7 +3100,7 @@ jobs:
             elif [ "${lint}" != "success" ]; then
               fail=1
             fi
-            for r in "${shards}" "${outside}"; do
+            for r in "${shards}" "${outside}" "${light}"; do
               case "${r}" in
                 success|skipped) ;;
                 *) fail=1 ;;
@@ -3000,7 +3136,7 @@ jobs:
             # their detect-gated `if:` (they never ran). Accept `skipped` (the
             # expected state) or `success` (defensive: if one somehow ran and
             # passed). Anything else — failure/cancelled — still FAILS closed.
-            for r in "${lint}" "${shards}" "${outside}"; do
+            for r in "${lint}" "${shards}" "${outside}" "${light}"; do
               case "${r}" in
                 success|skipped) ;;
                 *) fail=1 ;;
@@ -3009,7 +3145,7 @@ jobs:
           elif [ "${backend_python}" = "false" ]; then
             # NO-BACKEND PATH (#5296) — lint + every shard were skipped by
             # their `if:`; the tests that read outside backend/ must PASS.
-            for r in "${lint}" "${shards}"; do
+            for r in "${lint}" "${shards}" "${light}"; do
               case "${r}" in
                 success|skipped) ;;
                 *) fail=1 ;;
@@ -3035,6 +3171,11 @@ jobs:
               success|skipped) ;;
               *) fail=1 ;;
             esac
+            # The six shards left the light tests out, so they must have run.
+            if [ "${light}" != "success" ]; then
+              echo "::error title=Python unit lane red::python-light-tests reports '${light}', so the light tests did not pass. Failing the required unit lane closed."
+              fail=1
+            fi
             # Only python-unit-shard, on our own runners, runs the step
             # "Verify spec-shelf provisioned the pinned specs". On a full
             # run it must have run, in every runner switch state.
@@ -3045,7 +3186,7 @@ jobs:
           fi
 
           if [ "${fail}" -ne 0 ]; then
-            echo "::error title=Python unit lane red::ruff / ruff format / mypy, one or more pytest shards, or the tests that read files outside backend did not pass. This fan-in carries the branch-protection required context 'Python (ruff + mypy + pytest)'; open the 'Python lint + typecheck (ruff + mypy)' / 'Python unit shard N/6' / 'Python tests that read files outside backend' jobs above for the failing detail."
+            echo "::error title=Python unit lane red::ruff / ruff format / mypy, one or more pytest shards, the tests that read files outside backend, or the light tests did not pass. This fan-in carries the branch-protection required context 'Python (ruff + mypy + pytest)'; open the 'Python lint + typecheck (ruff + mypy)' / 'Python unit shard N/6' / 'Python tests that read files outside backend' / 'Python light tests (CI files, chart, docs)' jobs above for the failing detail."
             exit 1
           fi
 
@@ -3056,7 +3197,7 @@ jobs:
           elif [ "${backend_python}" = "false" ]; then
             echo "Unit lane GREEN (no backend change, #5296) — lint + all 6 pytest shards skipped; the tests that read files outside backend/ passed."
           else
-            echo "Unit lane GREEN — ruff + ruff format + mypy + all 6 pytest shards passed."
+            echo "Unit lane GREEN — ruff + ruff format + mypy + all 6 pytest shards + the light tests passed."
           fi
 
   python-coverage:

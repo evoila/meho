@@ -1074,8 +1074,7 @@ async def _render_run_state(
     }
     code = status.HTTP_200_OK
     if view["state"] == "finished":
-        # run_view says ``finished`` only for a dict
-        envelope = dict(await get_operation_run_service().read_result(operator, row) or {})
+        envelope = dict(row.result or {})  # run_view says ``finished`` only for a dict
         resolution_error = _target_resolution_error_message(envelope)
         if resolution_error is not None:
             context["error_message"] = resolution_error

@@ -23,7 +23,6 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from cryptography.fernet import Fernet
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -162,20 +161,16 @@ async def test_an_approved_token_create_stores_no_token(
 
 
 async def test_an_async_approved_token_create_keeps_no_token_in_the_run(
-    fake: _FakeClient, _registered: None, monkeypatch: pytest.MonkeyPatch
+    fake: _FakeClient, _registered: None
 ) -> None:
     """With ``async: true`` on the approve call, the run record holds no token.
 
-    The run row keeps the answer without its values; the approver reads the
-    accessor once.
+    The stored answer keeps no value at all, also not the accessor.
     """
-    monkeypatch.setenv("APPROVAL_HANDOFF_ENCRYPTION_KEY", Fernet.generate_key().decode())
-    get_settings.cache_clear()
     request = await _park_token_create()
     service = OperationRunService()
-    approver = _operator("approver")
 
-    run_id = await service.submit_approval_resume(approver, request, params=None)
+    run_id = await service.submit_approval_resume(_operator("approver"), request, params=None)
     await service._store[run_id].task
 
     async with get_sessionmaker()() as session:
@@ -186,12 +181,8 @@ async def test_an_async_approved_token_create_keeps_no_token_in_the_run(
     assert run_result["status"] == "ok", run_result
     assert run_result["result"] is None
     assert run_result["extras"]["secret_value_withheld"] is True
-    shown = await service.read_result(approver, run)
-    assert shown is not None
-    assert shown["result"]["accessor"] == fake.auth.token.minted_accessor
     token = fake.auth.token.minted_client_token
     assert token not in json.dumps(run_result)
-    assert token not in json.dumps(shown)
     assert token not in json.dumps(await _stored_resume_result(request.id), default=str)
     assert token not in await _audit_blob()
 

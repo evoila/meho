@@ -1,247 +1,149 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The answer of a background run of a credential operation is kept once.
+"""The stored answer of a background run keeps no secret value.
 
 A background run (:mod:`meho_backplane.operations.operation_run_service`)
 stores its answer on its ``operation_run`` row, so the person who started it
-can read it later. The answer of an operation of a credential class
-(:data:`~meho_backplane.operations.op_class_of.SECRET_CLASSES`: it reads,
-makes, writes or uses a credential) can hold a secret value, for example a
-new token. For such a run MEHO follows these rules:
+can read it later. The answer of an operation that reads a secret
+(``credential_read``) or makes a credential (``credential_mint``) can hold a
+secret value. For such a run MEHO stores only the fields without a secret
+(status, op id, error, duration and audit id) and one sentence that says
+MEHO did not keep the value (:func:`withhold`). ``extras`` holds the mark
+:data:`SECRET_VALUE_WITHHELD` and that sentence, nothing else. An answer
+that is not ``ok`` (an error, a denial, a wait for approval) is stored as it
+is. A read that is marked as one that returns no secret value, and an
+operation that writes or uses a credential, keep their answer.
 
-* ``operation_run.result`` holds the answer without its values: the status,
-  the error and the audit id stay, the answer and its handle go, and
-  ``extras`` holds the mark :data:`SECRET_VALUE_WITHHELD`.
-* The full answer goes, encrypted with the key of the one-time store
-  (``APPROVAL_HANDOFF_ENCRYPTION_KEY``, :mod:`~meho_backplane.operations.approval_handoff`),
-  into the table ``operation_run_secret_result``.
-* The person who started the run reads it once (:func:`take_once`). The
-  read deletes the row, so the next read gets the answer with the mark.
-* The row ends at the same time limit as an approved reveal
-  (``APPROVAL_REVEAL_FETCH_WINDOW_SECONDS`` after the run ended). The
-  operation-run reaper deletes ended rows (:func:`clear_expired`).
-* Without the key MEHO keeps no value: the stored answer says so.
-
-Older stored rows are cleaned by :func:`withhold_stored_values`:
-the operation-run reaper runs it once per process start. It clears the
-answer of each finished run of a credential class and sets the mark. It
-deletes no row.
+Rows stored before this rule are cleaned by :func:`withhold_stored_values`,
+which runs at every start. It also withholds the answer of an operation that
+MEHO cannot find any more. It keeps the rows and is safe to run twice.
 """
 
 from __future__ import annotations
 
-import json
 import uuid
-from datetime import UTC, datetime
 from typing import Any, Final
 
-import structlog
-from cryptography.fernet import InvalidToken
-from sqlalchemy import DateTime, ForeignKey, LargeBinary, delete, select
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import select
 
 from meho_backplane.broadcast.events import resolve_op_class
-from meho_backplane.db.models import Base, OperationRun, OperationRunStatus
-from meho_backplane.operations.approval_handoff import ApprovalHandoffKeyError, _fernet
-from meho_backplane.operations.approved_reveal import reveal_fetch_window
-from meho_backplane.operations.op_class_of import (
-    SECRET_CLASSES,
-    lookup_secret_op_class_any_version,
-)
+from meho_backplane.db.models import OperationRun
+from meho_backplane.operations.credential_read import has_credential_read_floor
+from meho_backplane.operations.op_class_of import lookup_secret_op_class_any_version
 
 __all__ = [
+    "NOTE_KEY",
+    "NOT_KEPT_NOTE",
     "SECRET_VALUE_WITHHELD",
-    "OperationRunSecretResult",
-    "clear_expired",
-    "is_secret_run",
-    "keep_once",
-    "take_once",
+    "answer_holds_secret",
+    "withhold",
     "withhold_stored_values",
 ]
 
-_log = structlog.get_logger(__name__)
-
-#: The mark in ``extras`` of a stored answer whose values MEHO does not keep
-#: on the run row. The same key marks the stored answer of an approved reveal.
+#: The mark in ``extras`` of a stored answer whose values MEHO did not keep.
+#: The same key marks the stored answer of an approved reveal.
 SECRET_VALUE_WITHHELD: Final[str] = "secret_value_withheld"
 
-#: ``extras`` key with a plain note on where the value is.
-_NOTE_KEY: Final[str] = "secret_value_note"
+#: ``extras`` key of the sentence that says why there is no value.
+NOTE_KEY: Final[str] = "secret_value_note"
 
-_NOTE_ONCE: Final[str] = (
-    "The answer can hold a secret value. The person who started the run gets "
-    "it once; after that, or after the time limit, MEHO keeps no value."
-)
-_NOTE_GONE: Final[str] = "The answer can hold a secret value. MEHO keeps no value of it."
-_NOTE_NO_KEY: Final[str] = (
-    "The answer can hold a secret value. MEHO keeps no value of it: "
-    "APPROVAL_HANDOFF_ENCRYPTION_KEY is not set."
-)
+NOT_KEPT_NOTE: Final[str] = "MEHO did not keep the value of this answer."
+
+_KEPT_FIELDS: Final[tuple[str, ...]] = ("status", "op_id", "error", "duration_ms", "audit_id")
 
 
-class OperationRunSecretResult(Base):
-    """The encrypted full answer of one run, read once."""
+async def answer_holds_secret(tenant_id: uuid.UUID, connector_id: str, op_id: str) -> bool:
+    """True when the answer of the operation can hold a secret value.
 
-    __tablename__ = "operation_run_secret_result"
-    run_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("operation_run.id", ondelete="CASCADE"), primary_key=True
-    )
-    tenant_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-
-
-async def is_secret_run(tenant_id: uuid.UUID, connector_id: str, op_id: str) -> bool:
-    """True when the operation of a run has a credential class.
-
-    The op id gives the class, or the stored class of any version of the
-    operation that the tenant can see (a background run can run another
-    version than the one the caller named).
+    That is an operation that makes a credential, or one that reads a
+    secret and is not marked as one that returns no secret value. The op id
+    gives the class, or the stored class of any version of the operation
+    that the tenant can see (a background run can run another version than
+    the one the caller named).
     """
     stored = await lookup_secret_op_class_any_version(tenant_id, connector_id, op_id)
-    return resolve_op_class(op_id, stored) in SECRET_CLASSES
+    if resolve_op_class(op_id, stored) == "credential_mint":
+        return True
+    return has_credential_read_floor(op_id, reveal_secret=True, stored_op_class=stored)
 
 
-def _holds_value(result: dict[str, Any]) -> bool:
-    return result.get("result") is not None or result.get("handle") is not None
+def withhold(result: Any) -> Any:
+    """Return *result* without its values when it is an ``ok`` answer.
 
-
-def _withheld(result: dict[str, Any], note: str) -> dict[str, Any]:
-    extras = result.get("extras")
+    Only the fields without a secret stay. ``extras`` holds the mark and the
+    sentence, nothing from the answer. Any other answer is returned as it is.
+    """
+    if not isinstance(result, dict) or result.get("status") != "ok":
+        return result
+    kept = {key: result.get(key) for key in _KEPT_FIELDS}
     return {
-        **result,
+        **kept,
         "result": None,
         "handle": None,
-        "extras": {
-            **(extras if isinstance(extras, dict) else {}),
-            SECRET_VALUE_WITHHELD: True,
-            _NOTE_KEY: note,
-        },
+        "delivery": None,
+        "extras": {SECRET_VALUE_WITHHELD: True, NOTE_KEY: NOT_KEPT_NOTE},
     }
 
 
-def keep_once(session: AsyncSession, row: OperationRun, result: dict[str, Any]) -> dict[str, Any]:
-    """Return the answer to store on *row*; put its values in the one-time store.
+async def _op_known(tenant_id: uuid.UUID, connector_id: str, op_id: str) -> bool:
+    """True when the tenant can see a row of the operation, in any version."""
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import EndpointDescriptor
+    from meho_backplane.operations._lookup import parse_connector_id, visible_scope_clause
 
-    An answer without a value (an error, a denial) is returned as it is.
-    The new row is added to *session*: it is written with the run's end,
-    in the same commit.
-    """
-    if not _holds_value(result):
-        return result
-    try:
-        fernet = _fernet()
-    except ApprovalHandoffKeyError:
-        _log.warning("operation_run_secret_value_not_kept", run_id=str(row.id), op_id=row.op_id)
-        return _withheld(result, _NOTE_NO_KEY)
-    data = json.dumps(
-        {"run_id": str(row.id), "tenant_id": str(row.tenant_id), "result": result},
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode()
-    session.add(
-        OperationRunSecretResult(
-            run_id=row.id,
-            tenant_id=row.tenant_id,
-            ciphertext=fernet.encrypt(data),
-            expires_at=datetime.now(UTC) + reveal_fetch_window(),
-        )
-    )
-    return _withheld(result, _NOTE_ONCE)
-
-
-def _open(stored: OperationRunSecretResult) -> dict[str, Any] | None:
-    try:
-        data = json.loads(_fernet().decrypt(stored.ciphertext))
-    except (ApprovalHandoffKeyError, InvalidToken, ValueError):
-        _log.warning("operation_run_secret_value_unreadable", run_id=str(stored.run_id))
-        return None
-    if (
-        not isinstance(data, dict)
-        or data.get("run_id") != str(stored.run_id)
-        or data.get("tenant_id") != str(stored.tenant_id)
-        or not isinstance(data.get("result"), dict)
-    ):
-        return None
-    result: dict[str, Any] = data["result"]
-    return result
-
-
-def _aware(value: datetime) -> datetime:
-    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
-
-
-async def take_once(
-    session: AsyncSession, row: OperationRun, *, now: datetime | None = None
-) -> dict[str, Any] | None:
-    """Return the full answer of *row* and delete it; ``None`` when there is none.
-
-    ``None`` also when the time limit has passed. The caller commits
-    *session*; two reads at the same time get the value once, through the
-    row lock.
-    """
-    stored = (
-        await session.execute(
-            select(OperationRunSecretResult)
+    product, _version, impl_id = parse_connector_id(connector_id)
+    async with get_sessionmaker()() as session:
+        found = await session.scalar(
+            select(EndpointDescriptor.id)
             .where(
-                OperationRunSecretResult.run_id == row.id,
-                OperationRunSecretResult.tenant_id == row.tenant_id,
+                visible_scope_clause(
+                    EndpointDescriptor,
+                    tenant_id=tenant_id,
+                    product=product,
+                    version=EndpointDescriptor.version,
+                    impl_id=impl_id,
+                ),
+                EndpointDescriptor.product == product,
+                EndpointDescriptor.impl_id == impl_id,
+                EndpointDescriptor.op_id == op_id,
             )
-            .with_for_update()
+            .limit(1)
         )
-    ).scalar_one_or_none()
-    if stored is None:
-        return None
-    await session.delete(stored)
-    await session.flush()
-    if _aware(stored.expires_at) <= (now or datetime.now(UTC)):
-        return None
-    full = _open(stored)
-    if full is None:
-        return None
-    extras = full.get("extras")
-    return {
-        **full,
-        "extras": {**(extras if isinstance(extras, dict) else {}), _NOTE_KEY: _NOTE_GONE},
-    }
+    return found is not None
 
 
-async def clear_expired(session: AsyncSession, *, now: datetime) -> None:
-    """Delete every kept answer whose time limit has passed."""
-    await session.execute(
-        delete(OperationRunSecretResult).where(OperationRunSecretResult.expires_at <= now)
-    )
+def _is_marked(result: Any) -> bool:
+    extras = result.get("extras") if isinstance(result, dict) else None
+    return isinstance(extras, dict) and bool(extras.get(SECRET_VALUE_WITHHELD))
 
 
 async def withhold_stored_values() -> int:
-    """Clear the stored answer of each finished run of a credential class.
+    """Withhold the values of stored answers that can hold a secret.
 
-    Sets the mark and keeps the row. A run whose answer holds no value is
-    left as it is, so a second sweep changes nothing. Returns the number of
-    rows changed. The class of each operation is read before the rows are
-    changed, so no two sessions are open at the same time.
+    An operation that MEHO cannot find any more counts as one that holds a
+    secret: its class is not known, so its answer is withheld too. Sets the
+    mark and keeps the row. A row with the mark is left as it is, so a
+    second call changes nothing. Returns the number of rows changed. The
+    class of each operation is read before the rows are changed, so no two
+    sessions are open at the same time.
     """
     from meho_backplane.db.engine import get_sessionmaker
 
     sessionmaker = get_sessionmaker()
-    done = (
-        OperationRun.status == OperationRunStatus.SUCCEEDED.value,
-        OperationRun.result.is_not(None),
-    )
     async with sessionmaker() as session:
         kinds = (
             await session.execute(
                 select(OperationRun.tenant_id, OperationRun.connector_id, OperationRun.op_id)
-                .where(*done)
+                .where(OperationRun.result.is_not(None))
                 .distinct()
             )
         ).all()
     secret_kinds = [
         (tenant_id, connector_id, op_id)
         for tenant_id, connector_id, op_id in kinds
-        if await is_secret_run(tenant_id, connector_id, op_id)
+        if await answer_holds_secret(tenant_id, connector_id, op_id)
+        or not await _op_known(tenant_id, connector_id, op_id)
     ]
     changed = 0
     async with sessionmaker() as session:
@@ -251,12 +153,15 @@ async def withhold_stored_values() -> int:
                     OperationRun.tenant_id == tenant_id,
                     OperationRun.connector_id == connector_id,
                     OperationRun.op_id == op_id,
-                    *done,
+                    OperationRun.result.is_not(None),
                 )
             )
             for run in rows.all():
-                if isinstance(run.result, dict) and _holds_value(run.result):
-                    run.result = _withheld(run.result, _NOTE_GONE)
+                if _is_marked(run.result):
+                    continue
+                new = withhold(run.result)
+                if new is not run.result:
+                    run.result = new
                     changed += 1
         await session.commit()
     return changed

@@ -260,6 +260,7 @@ from meho_backplane.operations.result_read_admission import (
     configure_result_read_admission,
     shutdown_result_read_admission,
 )
+from meho_backplane.operations.run_secret_result import withhold_stored_values
 from meho_backplane.operations.shutdown_drain import (
     begin_drain,
     drain_deadline,
@@ -466,6 +467,18 @@ async def _hide_values_of_requests_that_cannot_run() -> None:
         structlog.get_logger().exception("approval_stored_values_clean_up_failed")
 
 
+async def _withhold_stored_run_values() -> None:
+    """Drop the values of stored run answers that can hold a secret.
+
+    Fail-open: a failure here is logged and the start goes on. The next
+    start runs the clean-up again.
+    """
+    try:
+        await withhold_stored_values()
+    except Exception:
+        structlog.get_logger().exception("operation_run_stored_values_clean_up_failed")
+
+
 async def _recover_interrupted_approvals() -> None:
     """Mark approved runs that a restart cut short as uncertain (#5025).
 
@@ -668,6 +681,9 @@ async def _run_lifespan_startup() -> None:
     # A request that ended without a run, or an approved request of another
     # release, keeps no secret value and no encrypted handoff row.
     await _hide_values_of_requests_that_cannot_run()
+    # A stored answer of a background run that can hold a secret keeps no
+    # value. This clears the values of such answers stored earlier.
+    await _withhold_stored_run_values()
     # #5025: an approved run that a restart cut short has no result. MEHO
     # does not know if the change happened, so mark it uncertain.
     await _recover_interrupted_approvals()

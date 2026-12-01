@@ -234,10 +234,6 @@ _TRUNCATE_TABLES: tuple[str, ...] = (
     # PG-backed acceptance test errors at setup with ``cannot truncate a table
     # referenced in a foreign key constraint``.
     "operation_run",
-    # ``operation_run_secret_result.run_id`` references ``operation_run(id)``
-    # (migration ``0201``). It holds the encrypted answer a run keeps once,
-    # so the reset lists it with its parent.
-    "operation_run_secret_result",
     # ``runner_assignments.tenant_id`` and ``runner_check_results.tenant_id``
     # are real ``REFERENCES tenant(id)`` FKs from migration ``0059``
     # (Initiative #2415 T3, #2499). Same rule as ``runner_principal`` below:

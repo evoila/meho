@@ -42,7 +42,6 @@ import contextlib
 import hashlib
 import time
 import uuid
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -66,7 +65,6 @@ from meho_backplane.operations.operation_run import (
     fail_run,
     uncertain_run,
 )
-from meho_backplane.operations.run_secret_result import clear_expired, withhold_stored_values
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE, changes_target
 from meho_backplane.settings import get_settings
 
@@ -207,34 +205,6 @@ async def _reap_one_row(session: AsyncSession, row: OperationRun, *, now: dateti
     )
 
 
-@dataclass
-class _SecretSweep:
-    """Whether this process has cleared the answer values stored earlier."""
-
-    stored_values_done: bool = False
-
-
-_SECRET_SWEEP = _SecretSweep()
-
-
-async def _sweep_secret_results(now: datetime) -> None:
-    """Delete ended one-time answers; once per process, clear older stored values.
-
-    See :mod:`meho_backplane.operations.run_secret_result`. A failure is
-    logged and tried again on the next tick; it never stops the reaper.
-    """
-    try:
-        async with get_sessionmaker()() as session:
-            await clear_expired(session, now=now)
-            await session.commit()
-        if not _SECRET_SWEEP.stored_values_done:
-            changed = await withhold_stored_values()
-            _SECRET_SWEEP.stored_values_done = True
-            _log.info("operation_run_stored_secret_values_withheld", changed=changed)
-    except Exception:
-        _log.warning("operation_run_secret_result_sweep_failed", exc_info=True)
-
-
 async def _run_one_tick() -> None:
     """One sweep: claim expired-lease running rows, fail them, audit.
 
@@ -252,7 +222,6 @@ async def _run_one_tick() -> None:
         if not locked:
             _log.debug("operation_run_reaper_tick_skipped_lock_held")
             return
-        await _sweep_secret_results(now)
         async with sessionmaker() as session:
             stmt = (
                 select(OperationRun)

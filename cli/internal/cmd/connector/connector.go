@@ -19,9 +19,10 @@
 //     description, safety level, requires_approval, is_enabled).
 //   - `meho connector enable`     — transition a staged connector to
 //     `review_status=enabled`; operations become dispatchable.
-//   - `meho connector enable-reads` — bulk-enable every read-class
-//     (GET/HEAD) ingested op in one pass; writes stay default-deny
-//     (G0.25-T7 #1749). Reports the count flipped; idempotent.
+//   - `meho connector confirm-group` — confirm the attributes of every
+//     imported operation of a group (as suggested, or from a file).
+//   - `meho connector enable-reads` — refused: MEHO no longer switches
+//     on reads by the HTTP verb.
 //   - `meho connector disable`    — flip back to disabled without
 //     deleting rows (per-op overrides preserved for rollback).
 //   - `meho connector delete`     — remove a connector's operations
@@ -89,7 +90,7 @@ import (
 func NewRootCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          "connector",
-		Short:        "Ingest vendor specs and review connectors (ingest / ingest-status / list / catalog / review / edit-group / edit-op / enable / enable-reads / disable / delete / overrides / remove-override / tenant-setting)",
+		Short:        "Ingest vendor specs and review connectors (ingest / ingest-status / list / catalog / review / edit-group / edit-op / confirm-group / enable / enable-reads / disable / delete / overrides / remove-override / tenant-setting)",
 		SilenceUsage: true,
 	}
 	cmd.AddCommand(newIngestCmd())
@@ -99,6 +100,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(newReviewCmd())
 	cmd.AddCommand(newEditGroupCmd())
 	cmd.AddCommand(newEditOpCmd())
+	cmd.AddCommand(newConfirmGroupCmd())
 	cmd.AddCommand(newClassifyCmd())
 	cmd.AddCommand(newOverridesCmd())
 	cmd.AddCommand(newRemoveOverrideCmd())
@@ -314,9 +316,30 @@ func renderRequestError(
 		)
 	}
 	return output.RenderError(cmd.ErrOrStderr(),
-		output.Unreachable(fmt.Sprintf("call %s: %v", backplaneURL, err)),
+		output.Unreachable(fmt.Sprintf("call %s: %v", backplaneURL, withoutURLQuery(err))),
 		jsonOut,
 	)
+}
+
+// withoutURLQuery returns err with the query string taken out of the
+// request URL it names. A command can send a free text (a --reason) in
+// the query, and the shown error names only the path.
+func withoutURLQuery(err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+	u, parseErr := url.Parse(urlErr.URL)
+	if parseErr != nil {
+		return &url.Error{Op: urlErr.Op, URL: "<request URL>", Err: urlErr.Err}
+	}
+	if u.RawQuery == "" && u.Fragment == "" {
+		return err
+	}
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	return &url.Error{Op: urlErr.Op, URL: u.String(), Err: urlErr.Err}
 }
 
 // renderHTTPStatus classifies a non-2xx response (or 401 after a
@@ -482,8 +505,8 @@ func connectorInUseDetail(body []byte) (detail string, ok bool) {
 }
 
 // preferFlagUsage is the shared help text for the --prefer flag on
-// the verbs whose route can answer 409 connector_scope_ambiguous
-// (`review` and `enable-reads`).
+// the verb whose route can answer 409 connector_scope_ambiguous
+// (`review`).
 const preferFlagUsage = "which connector to use when the id matches both a built-in connector " +
 	"and one in your tenant: tenant, builtin, or legacy (your tenant's old copy stored under a " +
 	"former product name; the copy delete removes first) (default: stop with an error that asks " +

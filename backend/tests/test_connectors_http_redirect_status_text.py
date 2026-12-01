@@ -20,14 +20,18 @@ spans, the agent's copy of the trace, and the log output at DEBUG and above.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from meho_backplane.connectors._shared.log_host import REDIRECT_TEXT_WITHHELD
 from tests._http_redirect_harness import (  # noqa: F401 -- the autouse fixtures apply by import
+    _OP_ID,
     _OTHER_HOST,
     _START,
     _agent_trace_store,
     _assert_absent,
+    _httpx_logger_on,
     _made_up,
     _reset_module_state,
     _run,
@@ -35,6 +39,8 @@ from tests._http_redirect_harness import (  # noqa: F401 -- the autouse fixtures
     _stub_embedding,
     _ticket,
 )
+from tests._time_limits import wallclock_limit
+from tests.conftest import MehoLogs
 
 _VENDOR_WORDS = "the vendor could not find this thing"
 
@@ -50,7 +56,7 @@ _VENDOR_WORDS = "the vendor could not find this thing"
 )
 @pytest.mark.parametrize("trace", [True, False], ids=["trace-on", "trace-off"])
 async def test_error_after_a_followed_redirect_names_only_the_host(
-    caplog: pytest.LogCaptureFixture, status_line: str, text: str, trace: bool
+    meho_logs: MehoLogs, status_line: str, text: str, trace: bool
 ) -> None:
     path, user, password, fragment = (_made_up() for _ in range(4))
     ticket, ticket_parts = _ticket()
@@ -61,7 +67,7 @@ async def test_error_after_a_followed_redirect_names_only_the_host(
 
     body = f'{{"message": "{_VENDOR_WORDS}"}}'.encode()
     result, places, _events = await _run(
-        caplog,
+        meho_logs,
         routes,
         trace=trace,
         route_status={_START: "307 Temporary Redirect", hop: status_line},
@@ -113,13 +119,13 @@ def _bodies(address: str) -> dict[str, tuple[str, bytes]]:
     "body_name", ["json message", "json escaped", "vim fault", "soap fault", "plain text"]
 )
 async def test_refused_redirect_passes_on_no_vendor_text(
-    caplog: pytest.LogCaptureFixture, body_name: str
+    meho_logs: MehoLogs, body_name: str
 ) -> None:
     address, values = _address()
     content_type, body = _bodies(address)[body_name]
     routes = {_START: {"Location": address, "Content-Type": content_type}}
 
-    result, places, _events = await _run(caplog, routes, route_body={_START: body})
+    result, places, _events = await _run(meho_logs, routes, route_body={_START: body})
 
     assert result.status == "error"
     assert result.extras["http_status"] == 302
@@ -131,3 +137,21 @@ async def test_refused_redirect_passes_on_no_vendor_text(
     assert REDIRECT_TEXT_WITHHELD in places["audit row"]
     assert REDIRECT_TEXT_WITHHELD in places["stored trace"]
     _assert_absent([value.lower() for value in values] + values, places)
+
+
+@pytest.mark.asyncio
+async def test_a_request_with_no_answer_fails_within_the_step_limit(meho_logs: MehoLogs) -> None:
+    # The server reads the request and never answers. The client's own read
+    # limit is 30 s; the step limit of the dispatch ends the test first.
+    routes: dict[str, dict[str, str]] = {_START: {}}
+    started = time.monotonic()
+
+    with pytest.raises(pytest.fail.Exception) as failed:
+        await _run(meho_logs, routes, no_answer=frozenset({_START}), dispatch_limit_s=1.0)
+
+    assert time.monotonic() - started < wallclock_limit(10.0)
+    message = str(failed.value)
+    assert message.startswith(f"The step 'dispatch of {_OP_ID}' did not end within ")
+    assert f"The local server got these requests: ['{_START}']." in message
+    assert "Where each task waits:" in message
+    assert "_request_json" in message

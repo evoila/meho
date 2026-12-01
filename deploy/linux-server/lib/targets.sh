@@ -8,9 +8,10 @@
 # chart value config.targetSsrfAllowlist) lists it
 # (backend/src/meho_backplane/targets/ssrf_guard.py). install.sh
 # --target-networks and meho-host target-networks set that list, and both
-# check it here, with one rule. install.sh sources this file; meho-host
-# sources its copy in /usr/local/lib/meho-host. This file is sourced, not
-# run.
+# check it here, with one rule. Both also write it to values-place.yaml
+# here, with the two ranges of the install that the guard protects
+# (render_target_values). install.sh sources this file; meho-host sources
+# its copy in /usr/local/lib/meho-host. This file is sourced, not run.
 #
 # It needs is_ipv4, is_ipv4_network, cidrs_overlap and PREFIX_RE of the
 # script that sources it: lib/net.sh in install.sh, meho-host's own copies.
@@ -21,12 +22,9 @@
 #   port (10.20.0.5:443); the guard then admits it only on that port. The
 #   guard cannot read a port on a range, and form 2 reaches the systems it
 #   manages only over IPv4, so neither is accepted;
-# - no host name: the guard trusts a listed host name as it is and dials
-#   it without checking the address it points to (#6869), so a name could
-#   point to MEHO itself, now or after a DNS change. A target with a host
-#   name needs no entry of its own: the guard looks the name up, checks
-#   every address against the list, and the connection uses the checked
-#   address;
+# - no host name. A target with a host name needs no entry of its own:
+#   the guard looks the name up, checks every address against the list,
+#   and the connection uses the checked address;
 # - no entry opens MEHO itself: not the pod range or the service range of
 #   the built-in Kubernetes, not the addresses of the meho pod itself
 #   (0.0.0.0/8 and 127.0.0.0/8 reach its own ports), and not the link-local
@@ -118,7 +116,7 @@ check_target_entry() {
         fi
         if ! [[ $host =~ ^[0-9.]+$ ]]; then
             if [[ $host =~ $TARGET_HOST_RE && $host == *[a-z]* ]]; then
-                target_problem "$host is a host name. MEHO would trust a listed name without checking the address it points to, so the list takes only ranges and addresses. Give the range or the address of the system, for example 10.20.0.0/16. A target that you add with its host name then works when the name points into the list."
+                target_problem "$host is a host name. On a Linux server the list takes only ranges and addresses. Give the range or the address of the system, for example 10.20.0.0/16. A target that you add with its host name then works when the name points into the list."
                 return 1
             fi
             target_problem "$entry is not an IPv4 range or an IPv4 address."
@@ -171,4 +169,22 @@ parse_target_networks() {
         IFS=,
         printf '%s' "${kept[*]}"
     )
+}
+
+# render_target_values <target networks> <pod range> <service range>: the
+# last block of values-place.yaml (render_place_values in lib/core.sh;
+# meho-host target-networks writes it again). The chart puts its two keys
+# into the ConfigMap meho-config:
+# - config.targetSsrfAllowlist, only when there is a list, becomes
+#   MEHO_TARGET_SSRF_ALLOWLIST. With no list the chart's default "" keeps
+#   the target guard fully on;
+# - config.targetSsrfProtectedRanges, the pod range and the service range
+#   of the install, becomes MEHO_TARGET_SSRF_PROTECTED_RANGES. A host name
+#   in the allowlist never admits an address in them (#6869).
+# The values hold only letters, digits and . - / : , so they need no
+# escaping.
+render_target_values() {
+    printf 'config:\n'
+    [[ -z $1 ]] || printf '  targetSsrfAllowlist: "%s"\n' "$1"
+    printf '  targetSsrfProtectedRanges: "%s,%s"\n' "$2" "$3"
 }

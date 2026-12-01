@@ -59,8 +59,8 @@ __all__ = [
 #: The mark of a setting that changes what an AI agent sees. Put it on a
 #: ``bool`` field as ``Field(default=False, json_schema_extra=AGENT_FACING)``.
 #: ``GET /version`` lists every marked setting with its value
-#: (:func:`meho_backplane.version.agent_switches`). Only ``bool`` settings
-#: may carry it, so no text, address or secret reaches that answer.
+#: (:func:`meho_backplane.version.agent_switches`). Only ``bool`` and ``int``
+#: settings may carry it, so no text, address or secret reaches that answer.
 AGENT_FACING: Final[JsonDict] = {"agent_facing": True}
 
 #: Driver schemes accepted on ``DATABASE_URL``. Both are async — the
@@ -1696,6 +1696,21 @@ class Settings(BaseModel):
         still no second ``approval.pending`` event. When off, the retry
         writes no audit row and the answer's ``audit_id`` is the first
         call's. Env ``APPROVAL_RETRY_OWN_AUDIT_ROW``.
+    redirect_on_change_result:
+        Off by default. It decides only the answer of a change (PUT, POST,
+        PATCH, DELETE) that ends on a redirect MEHO does not follow, and the
+        error of a named login that ends on such a redirect. When on, the
+        ``error`` text says what the HTTP code means (307 / 308: the target
+        asks for the call at another address; 303: the target directs MEHO
+        to another resource; 301 / 302: MEHO could not find out); after a 301, 302 or
+        303 an operation that may change the target also gets
+        ``execution_outcome``, ``retry`` and ``remediation``; a login gives
+        the ``SessionLoginRedirectError`` text. When off, the answer is the
+        generic ``connector_error`` answer for that status, and a login gives
+        its own error. Which requests follow which redirect is the same in
+        both modes, and so is the uncertain mark in the audit row after a
+        301, 302 or 303.
+        Env ``REDIRECT_ON_CHANGE_RESULT``.
     runner_checks_enabled:
         Off by default. When on, a check bound to a runner counts like a
         central check: the result a runner posts for its own check sets the
@@ -1967,6 +1982,10 @@ class Settings(BaseModel):
         default=BAKED_MODEL_CACHE_DIR,
         min_length=1,
     )
+    # #6785 -- how many index groups the meaning half of the search looks
+    # into. 0 sets nothing and keeps the server default (1). Above 0, the
+    # vector query sets ``ivfflat.probes`` for its own transaction.
+    retrieval_ivfflat_probes: int = Field(default=0, ge=0, le=100, json_schema_extra=AGENT_FACING)
     # L8 + L14 (#101) — root the server-side kb bulk-ingest is confined
     # to. The ingest ``directory`` argument is resolved (symlinks
     # followed) and rejected unless it lands within this root, so a
@@ -1999,6 +2018,11 @@ class Settings(BaseModel):
     #: a source may override the cap per-source via
     #: ``event_source.extras["rate_per_minute"]``.
     events_ingest_rate_per_minute: int = Field(default=60, ge=0)
+    #: Requests per minute that one source address may send to the open
+    #: runner enrollment route (``POST /api/v1/runner-principals/enroll``).
+    #: The counter is on the same Valkey as the limits above. Over the limit
+    #: the route answers 429. ``0`` disables the limit.
+    runner_enroll_rate_per_minute: int = Field(default=60, ge=0)
     #: #3500 -- per-principal dispatch rate limit (requests per minute).
     #: Applied on the shared dispatch path (``call_operation`` /
     #: ``search_operations`` / ``preview_operation`` / ``result_query``,
@@ -2720,6 +2744,7 @@ class Settings(BaseModel):
     mcp_approval_exit_code: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     approval_same_call_reuse: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     approval_retry_own_audit_row: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    redirect_on_change_result: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     policy_classification: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     audit_session_links: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     policy_engine_shadow: bool = False
@@ -2840,12 +2865,53 @@ class Settings(BaseModel):
     #: The node list then also reads the pods of all namespaces. Off: the op
     #: is as before. Set via ``K8S_NODE_LIST_RESOURCES``.
     k8s_node_list_resources: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: The agent texts of ``k8s.apply``, behind a switch that is off by
+    #: default. When on, the summary line "Server-side apply one or more
+    #: manifests in order, in one call; one approval covers the whole call."
+    #: shows in every ``search_operations`` answer. The ``when_to_use`` text
+    #: and the ``dry_run`` hint reach the agent only in the ``guidance`` block
+    #: of an exact-op ``search_operations`` call, while
+    #: ``OPERATION_CONTRACT_GUIDANCE`` is on too (off by default). They say to
+    #: send all manifests of one deploy in one call, and that
+    #: ``preview_operation`` needs no approval. With
+    #: ``K8S_APPLY_PREVIEW_DRY_RUN`` off, they say that the preview does not
+    #: contact the cluster and shows the manifest text that was sent. With it
+    #: on, they say that the preview sends a dry run to the cluster and shows
+    #: for each document whether the apply creates it, changes it or is
+    #: refused, and that a document with no decision of the cluster is
+    #: ``not_checked``. A measurement turns on three switches:
+    #: ``K8S_APPLY_ONE_APPROVAL_HINT``, ``OPERATION_CONTRACT_GUIDANCE`` and
+    #: ``K8S_APPLY_PREVIEW_DRY_RUN``
+    #: (:mod:`meho_backplane.connectors.kubernetes._apply_hint`). Off:
+    #: ``k8s.apply`` keeps the texts written in ``ops_write_meta.py``. Set via
+    #: ``K8S_APPLY_ONE_APPROVAL_HINT``.
+    k8s_apply_one_approval_hint: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: The realm in every Keycloak answer, behind a switch that is off by
     #: default. When on, each dict answer of a Keycloak operation starts with
     #: ``managed_realm``: the realm the call acted on
     #: (:mod:`meho_backplane.connectors.keycloak.answer_realm`). Off: no
     #: answer has the ``managed_realm`` field. Set via ``KEYCLOAK_ANSWER_REALM``.
     keycloak_answer_realm: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: The high risk mark of a target in what an agent reads, behind a switch
+    #: that is off by default. When on, each row of ``list_targets`` and each
+    #: near-miss row of a ``no_target`` / ``ambiguous_target`` answer has
+    #: ``high_risk`` and ``high_risk_source``
+    #: (:mod:`meho_backplane.targets.high_risk`). Off: these answers are as
+    #: before. Set via ``AGENT_TARGET_HIGH_RISK``.
+    agent_target_high_risk: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: A dry run on the cluster in ``preview_operation`` for ``k8s.apply``,
+    #: behind a switch that is off by default. When on, the preview sends a
+    #: server-side apply with ``dryRun=All`` for every document of the
+    #: manifest, with the target's own cluster account, and shows for each
+    #: one whether the apply creates it, changes it or is refused
+    #: (:mod:`meho_backplane.connectors.kubernetes.ops_write_apply_dry_run`).
+    #: Every request that can change something carries ``dryRun=All``; the
+    #: other requests read the cluster's API list. Only a caller with the
+    #: role Operator or higher, whom the policy does not refuse the apply,
+    #: gets the dry run, and MEHO records it in one audit row of the class
+    #: read. Off: the preview never contacts the cluster. Set via
+    #: ``K8S_APPLY_PREVIEW_DRY_RUN``.
+    k8s_apply_preview_dry_run: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Wider ``preview_operation`` for typed writes (#5074), behind a switch
     #: that is off by default. When on, a typed write previews also when it
     #: does not carry ``requires_approval``, and a credential write with its
@@ -3497,6 +3563,7 @@ def get_settings() -> Settings:
             "RETRIEVAL_MODEL_CACHE_DIR",
             BAKED_MODEL_CACHE_DIR,
         ),
+        retrieval_ivfflat_probes=int(os.environ.get("RETRIEVAL_IVFFLAT_PROBES", "0")),
         kb_ingest_root=os.environ.get(
             "KB_INGEST_ROOT",
             "/opt/meho/kb-ingest",
@@ -3511,6 +3578,9 @@ def get_settings() -> Settings:
         ),
         events_ingest_rate_per_minute=int(
             os.environ.get("EVENTS_INGEST_RATE_PER_MINUTE", "60"),
+        ),
+        runner_enroll_rate_per_minute=int(
+            os.environ.get("RUNNER_ENROLL_RATE_PER_MINUTE", "60"),
         ),
         dispatch_rate_limit_per_minute=int(
             os.environ.get("DISPATCH_RATE_LIMIT_PER_MINUTE", "0"),
@@ -3988,6 +4058,9 @@ def get_settings() -> Settings:
         approval_retry_own_audit_row=parse_bool_env(
             os.environ.get("APPROVAL_RETRY_OWN_AUDIT_ROW"),
         ),
+        redirect_on_change_result=parse_bool_env(
+            os.environ.get("REDIRECT_ON_CHANGE_RESULT"),
+        ),
         policy_classification=parse_bool_env(
             os.environ.get("POLICY_CLASSIFICATION"),
         ),
@@ -4040,8 +4113,17 @@ def get_settings() -> Settings:
         k8s_node_list_resources=parse_bool_env(
             os.environ.get("K8S_NODE_LIST_RESOURCES"),
         ),
+        k8s_apply_one_approval_hint=parse_bool_env(
+            os.environ.get("K8S_APPLY_ONE_APPROVAL_HINT"),
+        ),
         keycloak_answer_realm=parse_bool_env(
             os.environ.get("KEYCLOAK_ANSWER_REALM"),
+        ),
+        agent_target_high_risk=parse_bool_env(
+            os.environ.get("AGENT_TARGET_HIGH_RISK"),
+        ),
+        k8s_apply_preview_dry_run=parse_bool_env(
+            os.environ.get("K8S_APPLY_PREVIEW_DRY_RUN"),
         ),
         preview_typed_writes=parse_bool_env(
             os.environ.get("PREVIEW_TYPED_WRITES"),

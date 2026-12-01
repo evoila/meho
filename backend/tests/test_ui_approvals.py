@@ -72,6 +72,7 @@ from meho_backplane.db.models import (
     Target,
     Tenant,
 )
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations._errors import (
     result_already_resumed,
     result_target_gone_since_approval,
@@ -177,6 +178,7 @@ def _build_app() -> FastAPI:
     stubs), ``UISessionMiddleware`` outermost + ``CSRFMiddleware`` next.
     """
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(
@@ -1664,7 +1666,7 @@ def test_reject_rejected_without_csrf_token() -> None:
 
 
 def test_app_shell_renders_bell_with_polled_badges() -> None:
-    """Every console page carries the bell; both badges refresh on one body event (#3758)."""
+    """Every console page carries the bell; its badge refreshes on one body event (#3758)."""
     _seed_tenant(_TENANT_A, "tenant-a")
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
 
@@ -1684,15 +1686,15 @@ def test_app_shell_renders_bell_with_polled_badges() -> None:
     # No Broadcast SSE subscription: the bell polls the badge endpoint.
     assert "/ui/broadcast/stream" not in body
     assert "sse-before-message" not in body
-    # Both badges (mobile + sidebar) re-fetch on the one body event the
-    # shell timer dispatches, with no inline htmx filter expression.
-    for prefix in ("mobile", "sidebar"):
-        assert f'id="{prefix}-approvals-badge"' in body
+    # The one badge, in the shared top bar's notification slot,
+    # re-fetches on the one body event the shell timer dispatches, with no
+    # inline htmx filter expression.
+    assert 'id="topbar-approvals-badge"' in body
     assert (
         body.count(
             'hx-trigger="load, meho:approval-badge-poll from:body, meho:approval-bump from:body"'
         )
-        == 2
+        == 1
     )
     assert "[document" not in body
     # Exactly one bell controller root, so exactly one timer per page.
@@ -2785,6 +2787,32 @@ def test_modal_says_in_one_line_why_a_credential_call_waits() -> None:
         )
     )
     assert 'data-testid="approval-credential-wait"' not in plain
+
+
+def test_modal_says_in_one_line_why_a_call_that_deletes_waits() -> None:
+    from meho_backplane.connectors.argocd.op_classes import SYNC_PRUNE_LINE
+
+    body = _render_modal(
+        {
+            "op_id": "argocd.app.sync",
+            "connector_id": "argocd-api-3.x",
+            "safety_level": "dangerous",
+            "delete_wait": SYNC_PRUNE_LINE,
+        }
+    )
+    line = body.split('data-testid="approval-delete-wait">')[1].split("</p>")[0]
+    assert line == SYNC_PRUNE_LINE
+    plain = _render_modal_of(
+        _seed_request(
+            tenant_id=_TENANT_A,
+            proposed_effect={
+                "op_id": "argocd.app.sync",
+                "connector_id": "argocd-api-3.x",
+                "safety_level": "dangerous",
+            },
+        )
+    )
+    assert 'data-testid="approval-delete-wait"' not in plain
 
 
 def test_modal_names_what_each_container_runs_after_a_failed_dry_run() -> None:

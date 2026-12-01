@@ -42,7 +42,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.mongodb import MongoDbConnector
 from meho_backplane.settings import get_settings
 
-from .._container_ready import ping_mongodb, wait_until_ready
+from .._container_ready import ping_mongodb, start_test_container
 from .._vault_fakes import install_fake_client
 from ._image_tags import ImageRun, image_param, major_of_image
 
@@ -118,19 +118,22 @@ class _Container:
 @pytest.fixture(scope="module", params=_MONGO_IMAGES)
 def mongo_container(request: pytest.FixtureRequest) -> Iterator[_Container]:
     """Boot a stock Mongo (root auth), seed a collection + TTL index, yield coords."""
-    from docker.errors import APIError as _DockerAPIError
     from testcontainers.mongodb import MongoDbContainer
 
     run: ImageRun = request.param
     image = run.image
-    mongo = MongoDbContainer(image)
-    try:
-        mongo.start()
-    except _DockerAPIError as exc:
-        msg = str(exc).lower()
-        if "rate limit" in msg or "too many requests" in msg or "429" in msg:
-            pytest.skip(f"image pull rate-limited for {run.label}; set MEHO_TEST_MONGODB_IMAGE")
-        raise
+
+    def ping(container: MongoDbContainer) -> None:
+        ping_mongodb(
+            container.get_container_host_ip(),
+            int(container.get_exposed_port(27017)),
+            username=container.username,
+            password=container.password,
+        )
+
+    mongo = start_test_container(
+        lambda: MongoDbContainer(image), image=image, what=f"mongodb {run.label}", probe=ping
+    )
     try:
         coords = _Container(
             host=mongo.get_container_host_ip(),
@@ -138,13 +141,6 @@ def mongo_container(request: pytest.FixtureRequest) -> Iterator[_Container]:
             user=mongo.username,
             password=mongo.password,
             major=major_of_image(image),
-        )
-        wait_until_ready(
-            lambda: ping_mongodb(
-                coords.host, coords.port, username=coords.user, password=coords.password
-            ),
-            what=f"mongodb ({run.label})",
-            timeout=60,
         )
         _seed(coords)
         yield coords

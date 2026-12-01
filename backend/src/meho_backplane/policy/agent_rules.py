@@ -1,45 +1,46 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The ``agents`` part of a tenant's policy file: rules for personal agents.
+"""The ``agents`` part of a tenant's policy file: rules for agents.
 
 A personal agent is a person's own login used by a tool (the command line,
-REST, MCP), not from the web console and not a hosted agent run. A tenant
+REST, MCP), not from the web console and not a hosted agent run. A service
+agent is an agent login, a service login or a hosted agent run. A tenant
 admin writes the rules in the tenant's file::
 
     agents:
       - name: admins-assistant
-        caller: personal_agent
+        caller: personal_agent            # personal_agent or service_agent
         roles: [Admin]                    # Reader, Operator, Admin
         up_to: dangerous                  # safe, caution or dangerous
         connectors: [vmware-rest-9.0]     # optional
         rights_changes: allow             # optional, only with connectors
 
-The caller says whether the ``CUSTOM_POLICY`` switch is on
-(``custom_policy``); this module never reads a setting.
+The part is accepted with any state of the ``CUSTOM_POLICY`` switch.
 
-* With the switch off, a file that holds the key ``agents`` is refused,
-  whatever its value, with :data:`AGENTS_NEED_CUSTOM_POLICY`.
-* The install's file never holds ``agents``: it sets only the outer limit
+* The install's file never holds ``agents``: it sets only the outer limits
   (:mod:`meho_backplane.policy.limits`).
-* ``caller: person`` and ``caller: service_agent`` are refused: "not in
-  this version".
-* A rule whose ``up_to`` is above the outer limit
-  (:func:`~meho_backplane.policy.limits.personal_agent_limit`) is refused.
+* ``caller: person`` is refused: a person in the web console has no rules.
+* ``up_to: destructive`` is refused: a ``destructive`` operation always
+  waits for a person.
+* A rule whose ``up_to`` is above the outer limit of its caller
+  (:func:`~meho_backplane.policy.limits.agent_limit`) is refused.
 * ``rights_changes: allow`` lets a rule allow changes of rights in the
   target systems of its ``connectors``. A rule without ``connectors``
   never allows them.
 
-How a rule is read (:func:`rule_for`): a rule that names the connector
-wins over a rule without ``connectors``. Between rules that match equally,
-the stricter one wins: the lower ``up_to``; with the same ``up_to``, the
-rule that does not allow changes of rights. What counts is the lowest of
-the rule, the outer limit and the role's own limit
+The new policy model reads the rules as cells
+(:func:`~meho_backplane.policy.model.cells_of`). The import plan of the old
+personal agent rules reads only the ``personal_agent`` rules
+(:func:`rule_for`, :func:`runs_at_once_by_role`): a rule that names the
+connector wins over a rule without ``connectors``. Between rules that match
+equally, the stricter one wins: the lower ``up_to``; with the same
+``up_to``, the rule that does not allow changes of rights. What counts is
+the lowest of the rule, the outer limit and the role's own limit
 (:data:`ROLE_LIMITS`): a person's agent never gets more than the person.
 
-No call decision reads the rules in this version of MEHO. The import plan
-shows what they would let run at once (:func:`runs_at_once_by_role`).
-A stored part that MEHO cannot read gives no rule.
+No call decision reads the rules in this version of MEHO. A stored part
+that MEHO cannot read gives no rule.
 
 Pure functions; no database, no settings.
 """
@@ -61,8 +62,8 @@ from meho_backplane.policy.limits import LIMIT_LEVELS
 
 __all__ = [
     "AGENTS_IN_INSTALL_FILE",
-    "AGENTS_NEED_CUSTOM_POLICY",
     "ROLE_LIMITS",
+    "RULE_CALLERS",
     "RULE_ROLES",
     "AgentRule",
     "RuleOp",
@@ -88,31 +89,22 @@ ROLE_LIMITS: Final[Mapping[str, str]] = {
     "Admin": "dangerous",
 }
 
-#: The callers a rule can be for in this version.
-_CALLERS: Final[tuple[str, ...]] = ("personal_agent",)
-
-#: The callers that later versions add.
-_LATER_CALLERS: Final[tuple[str, ...]] = ("person", "service_agent")
+#: The callers a rule can be for.
+RULE_CALLERS: Final[tuple[str, ...]] = ("personal_agent", "service_agent")
 
 _NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
-
-#: The refusal of ``agents`` in a file while the switch is off.
-AGENTS_NEED_CUSTOM_POLICY: Final[str] = (
-    "`agents` needs CUSTOM_POLICY: personal agent rules count only while the CUSTOM_POLICY "
-    "setting is on. Remove the part, or ask the person who runs MEHO to turn the setting on."
-)
 
 #: The refusal of ``agents`` in the install's file.
 AGENTS_IN_INSTALL_FILE: Final[str] = (
     "`agents` belongs to a tenant's policy file. The install's file sets only the outer "
-    "limit (`limits`); each tenant admin sets the rules of the tenant inside it."
+    "limits (`limits`); each tenant admin sets the rules of the tenant inside them."
 )
 
 _log = structlog.get_logger(__name__)
 
 
 class PolicyAgentRule(BaseModel):
-    """``agents[]``: one rule for personal agents."""
+    """``agents[]``: one rule for personal agents or service agents."""
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
@@ -138,14 +130,13 @@ class PolicyAgentRule(BaseModel):
     @field_validator("caller")
     @classmethod
     def _known_caller(cls, value: str) -> str:
-        if value in _LATER_CALLERS:
+        if value == "person":
             raise ValueError(
-                f"is `{value}`, which is not in this version of MEHO. A rule is only for "
-                "`personal_agent`: a person's own login used by a tool. Service agents keep "
-                "their standing grants"
+                "is `person`, which has no rules: a person in the web console runs caution "
+                "at once and waits at dangerous. Use personal_agent or service_agent"
             )
-        if value not in _CALLERS:
-            raise ValueError("is not a kind of caller; use personal_agent")
+        if value not in RULE_CALLERS:
+            raise ValueError("is not a kind of caller; use personal_agent or service_agent")
         return value
 
     @field_validator("roles")
@@ -164,6 +155,11 @@ class PolicyAgentRule(BaseModel):
     @field_validator("up_to")
     @classmethod
     def _known_level(cls, value: str) -> str:
+        if value == "destructive":
+            raise ValueError(
+                "is destructive. A destructive operation always waits for a person, and no "
+                "rule lets it run; use caution or dangerous"
+            )
         if value not in LIMIT_LEVELS:
             raise ValueError(
                 "is not a level a rule can allow; use safe, caution or dangerous. "
@@ -204,6 +200,7 @@ class AgentRule:
     up_to: str
     connectors: frozenset[str]
     rights_changes: bool
+    caller: str = "personal_agent"
 
 
 def rule_ref(rule: AgentRule) -> str:
@@ -252,31 +249,36 @@ def stored_agents(raw: Any) -> Any:
 
 
 def agent_rules_mistakes(
-    document: Mapping[str, Any], *, scope: Scope, custom_policy: bool, limit: str
+    document: Mapping[str, Any], *, scope: Scope, limits: Mapping[str, str]
 ) -> list[str]:
     """The mistakes of the ``agents`` part of *document*, a valid file's stored form.
 
-    *limit* is the outer limit
-    (:func:`~meho_backplane.policy.limits.personal_agent_limit`). The check
-    reads whether the file has the key ``agents``, not whether the part has
-    a value.
+    *limits* holds the outer limit of each caller
+    (:func:`~meho_backplane.policy.limits.agent_limit`). The check reads
+    whether the file has the key ``agents``, not whether the part has a
+    value.
     """
     if "agents" not in document:
         return []
-    if not custom_policy:
-        return [AGENTS_NEED_CUSTOM_POLICY]
     if scope == "install":
         return [AGENTS_IN_INSTALL_FILE]
     rules, mistakes = _parse(document["agents"])
     if mistakes:
         return mistakes
     return [
-        f"`agents[{index}].up_to` is above the outer limit for personal agents: the rule "
-        f"`{rule.name}` allows {rule.up_to}, the limit is {limit}. Only a platform admin "
-        "raises the limit, in the install's policy file."
+        f"`agents[{index}].up_to` is above the outer limit for {_KIND_NAMES[rule.caller]}: the "
+        f"rule `{rule.name}` allows {rule.up_to}, the limit is {limits[rule.caller]}. Only a "
+        "platform admin raises the limit, in the install's policy file."
         for index, rule in enumerate(rules)
-        if LIMIT_LEVELS.index(rule.up_to) > LIMIT_LEVELS.index(limit)
+        if LIMIT_LEVELS.index(rule.up_to) > LIMIT_LEVELS.index(limits[rule.caller])
     ]
+
+
+#: The plain name of each caller of a rule.
+_KIND_NAMES: Final[Mapping[str, str]] = {
+    "personal_agent": "personal agents",
+    "service_agent": "service agents",
+}
 
 
 def _readable(rule: PolicyAgentRule) -> AgentRule:
@@ -286,6 +288,7 @@ def _readable(rule: PolicyAgentRule) -> AgentRule:
         up_to=rule.up_to,
         connectors=frozenset(rule.connectors or ()),
         rights_changes=rule.rights_changes == "allow",
+        caller=rule.caller,
     )
 
 
@@ -320,9 +323,9 @@ def rule_for(rules: Iterable[AgentRule], role: str, connector_id: str) -> AgentR
     A rule that names the connector wins over a rule without
     ``connectors``. Between rules that match equally, the stricter one
     wins: the lower ``up_to``; with the same ``up_to``, the rule that does
-    not allow changes of rights.
+    not allow changes of rights. Only the ``personal_agent`` rules count.
     """
-    of_role = [rule for rule in rules if role in rule.roles]
+    of_role = [rule for rule in rules if role in rule.roles and rule.caller == "personal_agent"]
     named = [rule for rule in of_role if connector_id in rule.connectors]
     candidates = named or [rule for rule in of_role if not rule.connectors]
     return min(candidates, key=_strictness, default=None)
@@ -423,7 +426,8 @@ def runs_at_once_by_role(
 def rules_above_limit(document: Any, limit: str, *, place: str) -> list[str]:
     """One sentence for each stored rule of *document* whose ``up_to`` is above *limit*.
 
-    A stored part MEHO cannot read gets one sentence that says no rule counts.
+    Only the ``personal_agent`` rules count. A stored part MEHO cannot read
+    gets one sentence that says no rule counts.
     """
     raw = document.get("agents") if isinstance(document, Mapping) else None
     rules, mistakes = _parse(raw)
@@ -433,7 +437,8 @@ def rules_above_limit(document: Any, limit: str, *, place: str) -> list[str]:
         f"`agents[{index}]` (`{rule.name}`) allows {rule.up_to}, above the new limit "
         f"{limit}. The rule counts only up to the new limit."
         for index, rule in enumerate(rules)
-        if LIMIT_LEVELS.index(rule.up_to) > LIMIT_LEVELS.index(limit)
+        if rule.caller == "personal_agent"
+        and LIMIT_LEVELS.index(rule.up_to) > LIMIT_LEVELS.index(limit)
     ]
 
 

@@ -146,9 +146,21 @@ Not in the list, on purpose:
 ### Who uses the SSH connection pool
 
 The pool lives on `SshConnector` (`connectors/adapters/ssh.py`). Its key
-is the target, the target's secret reference, the kind of caller, and
-the caller's `sub`. So a call uses only a connection opened with the
-secret reference its own target names. These use it:
+is the target, the target's secret reference, the kind of caller, the
+caller's `sub`, and the time the target's connection settings last
+changed (`connection_changed_at`, else `updated_at`). So a call uses only
+a connection opened with the secret reference and the other connection
+values its own target holds. When the pool keeps a connection with a
+newer change time, it closes every connection of the same target with an
+older one, for every caller. A call that holds older values does not log
+in then: it fails with `SshTargetChangedError`. The pool remembers the
+newest change time of each target also after its connections are dropped.
+MEHO checks the change time before the secret read, again after it,
+again right before each connection attempt (also the attempt to the next
+address after a failed one), and again after the login. Only a login
+that is already inside the SSH connect when a newer connection is kept
+runs to its end; MEHO then closes it, and the pool keeps nothing from
+it. These use it:
 
 - **The nine connectors that subclass `SshConnector`**: `bind9`, `hyperv`,
   `linux`, `msad`, `pfsense`, `rke2`, `windows_dns`, `winsrv`, `wsfc`.

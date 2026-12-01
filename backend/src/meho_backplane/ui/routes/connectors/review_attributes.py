@@ -1,0 +1,168 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""The attributes part of the connector review drawer.
+
+For one group the drawer shows who confirmed the attributes of its imported
+operations and when, or that nobody did. For each imported operation it shows
+MEHO's suggestion
+(:func:`~meho_backplane.operations.ingest.attribute_suggestion.suggest_attributes`).
+An Admin confirms the group "as suggested" with one button.
+
+The click needs a fresh sign-in: the console check of a direct change
+(:func:`~meho_backplane.ui.routes.approvals.sign_in.console_run_auth`).
+Without one, the drawer asks the person to sign in again and writes nothing.
+The write itself is the REST handler
+(:func:`~meho_backplane.api.v1.connectors_group_attributes.confirm_group_attributes_endpoint`),
+called in-process, so the console and the API share one check and one audit row.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from fastapi import HTTPException, Request
+from fastapi.responses import HTMLResponse
+from sqlalchemy import select
+
+from meho_backplane.api.v1.connectors_group_attributes import (
+    ConfirmGroupAttributesBody,
+    confirm_group_attributes_endpoint,
+)
+from meho_backplane.auth.operator import Operator
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import EndpointDescriptor, OperationGroup
+from meho_backplane.operations.attribute_rules import OperationFacts
+from meho_backplane.operations.ingest.attribute_suggestion import (
+    floor_marks_of,
+    suggest_attributes,
+)
+from meho_backplane.operations.ingest.payload import ConnectorReviewPayload
+from meho_backplane.ui.routes.approvals.sign_in import (
+    console_run_auth,
+    sign_in_url,
+    web_sign_in_level,
+)
+from meho_backplane.ui.templating import get_templates
+
+__all__ = ["GroupAttributes", "describe_facts", "load_group_attributes", "submit_confirm"]
+
+#: Where a person goes back to after signing in again.
+_RETURN_TO = "/ui/connectors/registry"
+
+
+@dataclass(frozen=True)
+class GroupAttributes:
+    """The drawer's view of one group: its mark and one suggestion per imported operation."""
+
+    confirmed_by: str | None = None
+    confirmed_at: datetime | None = None
+    suggestions: dict[str, str] = field(default_factory=dict)
+
+
+def describe_facts(facts: OperationFacts) -> str:
+    """A short plain text of *facts*, for example ``change, deletes, cannot be undone``."""
+    parts: list[str] = [facts.effect or "not declared"]
+    if facts.credential is not None:
+        parts.append(f"credential {facts.credential}")
+    flags = (
+        (facts.changes_rights, "changes rights"),
+        (facts.caller_address, "address from the caller"),
+        (facts.runs_caller_code, "runs the caller's code"),
+        (facts.turns_off_safeguard, "turns off a safeguard"),
+        (facts.interrupts_service, "interrupts service"),
+        (facts.deletes, "deletes"),
+        (facts.cannot_be_undone, "cannot be undone"),
+    )
+    parts.extend(text for value, text in flags if value)
+    return ", ".join(parts)
+
+
+async def load_group_attributes(payload: ConnectorReviewPayload, group_key: str) -> GroupAttributes:
+    """Read the mark of *group_key* and the suggestion for each imported operation of it."""
+    async with get_sessionmaker()() as session:
+        stmt = select(OperationGroup).where(
+            OperationGroup.product == payload.product,
+            OperationGroup.version == payload.version,
+            OperationGroup.impl_id == payload.impl_id,
+            OperationGroup.group_key == group_key,
+        )
+        stmt = stmt.where(
+            OperationGroup.tenant_id.is_(None)
+            if payload.tenant_id is None
+            else OperationGroup.tenant_id == payload.tenant_id
+        )
+        group = (await session.execute(stmt)).scalar_one_or_none()
+        if group is None:
+            return GroupAttributes()
+        rows = (
+            await session.execute(
+                select(EndpointDescriptor).where(
+                    EndpointDescriptor.group_id == group.id,
+                    EndpointDescriptor.source_kind == "ingested",
+                )
+            )
+        ).scalars()
+        suggestions = {
+            row.op_id: describe_facts(suggest_attributes(row.method or "", floor_marks_of(row)))
+            for row in rows
+        }
+        return GroupAttributes(
+            confirmed_by=group.attributes_confirmed_by,
+            confirmed_at=group.attributes_confirmed_at,
+            suggestions=suggestions,
+        )
+
+
+def _panel(request: Request, *, title: str, message: str, link: str | None = None) -> HTMLResponse:
+    """The panel of a confirmation that stored nothing.
+
+    It answers ``200`` and goes into the result slot next to the button
+    (``HX-Retarget``): htmx does not swap a ``4xx`` answer, and a ``401``
+    would start the "session ended" flow of the console.
+    """
+    response = get_templates().TemplateResponse(
+        request,
+        "connectors/_review_confirm_panel.html",
+        {"title": title, "message": message, "link": link},
+    )
+    response.headers["HX-Retarget"] = "next [data-confirm-result]"
+    response.headers["HX-Reswap"] = "innerHTML"
+    return response
+
+
+async def submit_confirm(
+    request: Request,
+    *,
+    connector_id: str,
+    group_key: str,
+    operator: Operator,
+) -> HTMLResponse | None:
+    """Confirm *group_key* as suggested. ``None`` when it is stored; else a panel.
+
+    Without a fresh sign-in the panel asks the person to sign in again, and
+    nothing is written. A refusal of the REST handler is a panel with its text.
+    """
+    if await console_run_auth(operator) is None:
+        return _panel(
+            request,
+            title="Sign in again",
+            message=(
+                "Confirming the attributes of a group needs a recent sign-in. "
+                "Sign in again, then confirm the group. Nothing was stored."
+            ),
+            link=sign_in_url(_RETURN_TO, await web_sign_in_level()),
+        )
+    try:
+        await confirm_group_attributes_endpoint(
+            connector_id=connector_id,
+            group_key=group_key,
+            body=ConfirmGroupAttributesBody(as_suggested=True),
+            operator=operator,
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        message = str(detail.get("message", detail)) if isinstance(detail, dict) else str(detail)
+        return _panel(request, title="Not confirmed", message=message)
+    return None

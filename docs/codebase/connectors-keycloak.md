@@ -211,6 +211,11 @@ trailing newline would otherwise be sent verbatim and rejected as
 password the user-write op sets (`_read_password_from_vault`), which also
 rejects a whitespace-only secret rather than setting an empty password.
 
+## What a target needs
+
+Extra settings: `managed_realm` (required, MEHO has no default; the check in `targets/required_extras.py` is unchanged) and `admin_realm` (optional, default `master`). Two ways to log in: `client` (`client_id`, `client_secret`) and `password` (`username`, `password`, and an optional `client_id` that defaults to `admin-cli`). Test read: `keycloak.realm.get`.
+See [connector-target-form.md](connector-target-form.md).
+
 ## Control flow
 
 - `auth_headers(target, operator)` — rejects any `auth_model` other than
@@ -346,7 +351,9 @@ for these fields. This covers every admin read
 that goes through the recorded `_get_admin_json` path: the curated read
 ops, and the client reads inside `keycloak.client.update`, the client
 delete lookup and the realm delete. An empty answer is recorded as it is; an
-answer that is not JSON is replaced by a fixed marker. The shared trace
+answer that is not JSON is replaced by a fixed marker. The answer of the
+realm name check (the read of the realm before the name is compared) is
+replaced by the same marker. The shared trace
 engine (`docs/codebase/redaction.md`) still runs on what the hook returns
 and masks secret-named fields by name as well.
 `tests/test_connectors_keycloak_trace_mask.py` dispatches
@@ -1061,7 +1068,13 @@ your account" mails. Set it with `keycloak.realm.update`:
   generic params echo (`_redact_echoed_params`):
   - Secret-named keys are hidden. A key matches the name rule
     `is_secret_param_name`, so `clientSecret`, `authTokenClientSecret` or
-    `someApiKey` show as hidden at any depth.
+    `someApiKey` show as hidden at any depth. A bare `community` next to
+    an SNMP field (`snmp_version`) or under a key with an SNMP word is
+    hidden too, as a text and as a number. A number is hidden when the
+    name names the secret (`token_1`). `true` and `false` stay
+    readable, except under a field of the Keycloak field list
+    (`_SECRET_FIELDS` in `connectors/keycloak/redaction.py`), which hides
+    the whole value of every type.
   - Secret-shaped text in a value is hidden too, also under a plain key
     name. Examples: a token, a `Bearer ...` header value, or a
     `token=...` pair.
@@ -1271,7 +1284,8 @@ the existing mapper is changed.
   names stored in Keycloak (also when the caller sent only one of them). It
   shows the mapper as it is now (`current`): its type (`protocolMapper`),
   `protocol`, the claim name, and the old value of each field sent. The new
-  values are in `representation`. Secrets are hidden in both.
+  values are in `representation`. Secrets are hidden in both, with the
+  rule of every other Keycloak approval card (`redact_preview_fields`).
 - After approval the run acts on the ids on the card and does not look a
   name up again. It reads the mapper again before the write. The run is
   refused and nothing is written when a stored name is no longer the one
@@ -1763,7 +1777,13 @@ use `keycloak.realm.update` with `enabled: false`; that can be undone.
   approval card. There the handler compares with the realm id of the fresh
   preview that MEHO built for that call
   (`destructive_binding_evidence` in `operations/dispatcher.py` keeps it in
-  `grant_preview_var` for that one call). So every run compares the id.
+  `grant_preview_var` for that one call). So every run compares the id. When
+  neither a card nor a preview is bound to the call, the handler refuses with
+  the `no_approved_id` code and sends no DELETE.
+- **Time between read and DELETE.** Keycloak deletes a realm by name. So
+  between MEHO's last read of the realm and the DELETE there is one request
+  of time in which a person with Keycloak admin rights could replace the
+  realm.
 - **Approval** cannot be turned off for this operation.
 - **Safe to run twice.** If `GET /admin/realms/{realm}` answers 404, no
   DELETE is sent and the result is `{realm, deleted: false, already_absent:
@@ -2290,11 +2310,15 @@ before a write of the realm settings, so a wrong answer returns nothing and
 sends nothing. This covers approval cards and the `keycloak:` sides of
 `secret.move` too. `keycloak.user.check_login` runs it before it sends the
 password. An operation that reads the realm settings also checks that
-answer. A passed check counts only inside one run of an operation, and
+answer; `keycloak.authflow.ensure_passkey_code_skip` checks both realm reads
+around its write (a wrong answer before the write sends no PUT). A passed check counts only inside one run of an operation, and
 there for at most 5 seconds; each run starts with a new one. A request
 outside a run (a `keycloak:` side of `secret.move`, an approval card, the
 check before an approved run) reads the realm first every time, so a call
-never uses a check of an earlier call. Every admin login with at least one
+never uses a check of an earlier call. An operation that sends another one
+through the connector's `execute` shim starts a run for the inner call, so the
+inner approval card and the check before its approved run read the realm
+themselves. Every admin login with at least one
 `realm-management` role in the realm can read the name. When Keycloak
 refuses this read with 403, also the read that `realm.update` makes before
 its write and the read that `events.list`, `admin_events.list` and

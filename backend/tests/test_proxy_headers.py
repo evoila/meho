@@ -256,7 +256,7 @@ def test_dockerfile_cmd_contains_proxy_headers_flag() -> None:
     regression.
 
     Reads via the repo-relative path resolved from this test file's
-    location — same pattern as ``tests/test_app_starts.py`` reading
+    location — same pattern as ``tests/cross/test_app_starts.py`` reading
     ``pyproject.toml``.
     """
     dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"

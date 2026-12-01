@@ -68,6 +68,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from meho_backplane.connectors.profile import AuthSchemeName
+from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.operations.ingest.catalog import _compatibility_pattern_to_specifier
 from meho_backplane.operations.ingest.job_phase import IngestJobPhase
 
@@ -422,7 +423,7 @@ class IngestRequest(BaseModel):
             or len(self.specs) > 0
         )
         if catalog_set and quadruple_set:
-            raise ValueError(
+            raise FixedMessageError(
                 "catalog_entry_conflict: 'catalog_entry' is mutually exclusive "
                 "with 'product' / 'version' / 'impl_id' / 'specs[]'; "
                 "supply only one request shape. "
@@ -434,14 +435,14 @@ class IngestRequest(BaseModel):
             # explicit one on a catalog-driven body would be silently
             # discarded during resolution, so reject it loudly rather
             # than let the operator believe their override took effect.
-            raise ValueError(
+            raise FixedMessageError(
                 "catalog_entry_conflict: 'spec_info_versions_compatible' is "
                 "the explicit-quadruple counterpart of the catalog row's own "
                 "compatibility band; drop it when using 'catalog_entry'. "
                 "See docs/codebase/error-message-shape.md.",
             )
         if not catalog_set and not quadruple_set:
-            raise ValueError(
+            raise FixedMessageError(
                 "ingest_request_underspecified: supply either "
                 "'catalog_entry' (catalog-driven shape) or "
                 "'product' + 'version' + 'impl_id' + 'specs[]' "
@@ -453,7 +454,7 @@ class IngestRequest(BaseModel):
             # stamping (#2288); an operator-selected ``auth_scheme`` is the
             # non-catalog on-ramp (#2289). Mixing them would silently discard
             # the selection during catalog resolution, so reject it loudly.
-            raise ValueError(
+            raise FixedMessageError(
                 "catalog_entry_conflict: 'auth_scheme' is the non-catalog "
                 "ingest on-ramp; a catalog row binds its own profile via "
                 "profile_resource. Drop 'auth_scheme' when using "
@@ -462,7 +463,7 @@ class IngestRequest(BaseModel):
         if self.auth_secret_fields is not None and self.auth_scheme is None:
             # Naming the secret fields without selecting a scheme is a
             # caller-side bug: there is no extractor to read them.
-            raise ValueError(
+            raise FixedMessageError(
                 "ingest_request_underspecified: 'auth_secret_fields' names the "
                 "secret keys the selected auth scheme reads, so it requires "
                 "'auth_scheme' to be set. See docs/codebase/error-message-shape.md.",
@@ -484,7 +485,7 @@ class IngestRequest(BaseModel):
             if not self.specs:
                 missing.append("specs")
             if missing:
-                raise ValueError(
+                raise FixedMessageError(
                     "ingest_request_underspecified: explicit-quadruple shape "
                     f"requires {missing}. Supply the missing field(s), or use "
                     "the catalog-driven shape via 'catalog_entry'. "
@@ -569,9 +570,9 @@ class IngestRequest(BaseModel):
         without re-parsing the prose.
         """
         if value is not None and _version_looks_like_epoch(value):
-            raise ValueError(
-                "connector_version_epoch_rejected: version "
-                f"{value!r} is a Unix-epoch-like integer, not a stable "
+            raise FixedMessageError(
+                "connector_version_epoch_rejected: the version "
+                "is a Unix-epoch-like integer, not a stable "
                 "connector version (e.g. '9.0', '2.x', '2026-04'). An "
                 "epoch version renders a fresh connector_id on every "
                 "ingest, minting the unbounded '<impl>-probe-<epoch>' "
@@ -611,9 +612,9 @@ class IngestRequest(BaseModel):
         without re-parsing the prose.
         """
         if value is not None and _impl_id_looks_like_probe_epoch(value):
-            raise ValueError(
-                "connector_impl_id_probe_epoch_rejected: impl_id "
-                f"{value!r} ends in a '-probe-<epoch>' Unix-epoch tail, not a "
+            raise FixedMessageError(
+                "connector_impl_id_probe_epoch_rejected: the impl_id "
+                "ends in a '-probe-<epoch>' Unix-epoch tail, not a "
                 "stable impl_id (e.g. 'harbor-rest', 'net-probe'). A "
                 "per-run epoch renders a fresh connector_id on every ingest, "
                 "minting the unbounded '<impl>-probe-<epoch>' catalog rows "
@@ -671,6 +672,20 @@ class DroppedOpModel(BaseModel):
     path: str
 
 
+class RefusedOpModel(BaseModel):
+    """Pydantic projection of
+    :class:`~meho_backplane.operations.ingest.register_ingested.RefusedOp`.
+
+    One imported operation that was not written, because a typed operation
+    of the connector already has its id.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    op_id: str
+    reason: str
+
+
 class IngestionResultModel(BaseModel):
     """Pydantic projection of
     :class:`~meho_backplane.operations.ingest.register_ingested.IngestionResult`.
@@ -709,6 +724,14 @@ class IngestionResultModel(BaseModel):
             "connector for every tenant, so this login setup is saved but not used. "
             "A tenant's login setup applies only to that tenant's calls. Null for an "
             "ingest without a login type."
+        ),
+    )
+    refused_ops: list[RefusedOpModel] = Field(
+        default_factory=list,
+        description=(
+            "Operations of the spec that were not written, because a typed "
+            "operation of this connector already has the same id. The typed "
+            "operation is left as it is. Empty in the common case."
         ),
     )
 
@@ -1272,31 +1295,6 @@ class EditOpResponse(BaseModel):
     """
 
     warnings: list[EditOpWarning]
-
-
-class EnableReadsResponse(BaseModel):
-    """Response body for ``POST /api/v1/connectors/{id}/enable-reads`` (G0.25-T7 #1749).
-
-    The bulk read-class enable path returns ``200`` with a count
-    rather than ``204`` (the enable / disable transition shape) so the
-    operator and the generated Go client see how many ops the action
-    flipped — the AC requires the audit row carry a count, and echoing
-    it on the wire lets the CLI render ``enabled N read operation(s)``
-    without a follow-up review fetch.
-
-    ``connector_id`` echoes the targeted connector so a ``--json``
-    pipeline has a self-contained artifact. ``ops_enabled`` is the
-    number of read-class ops that flipped from ``is_enabled=false`` to
-    ``true``; it is ``0`` on the idempotent re-run (every read already
-    enabled), in which case no audit row was written. Both fields are
-    required (no default) so the OpenAPI schema marks them
-    always-present and the Go client gets plain value types.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    connector_id: str
-    ops_enabled: int
 
 
 #: Lifecycle of an async ingest job. Mirrors

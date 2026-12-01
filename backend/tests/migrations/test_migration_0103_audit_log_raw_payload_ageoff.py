@@ -83,6 +83,7 @@ from meho_backplane.db.engine import dispose_engine, reset_engine_for_testing
 from meho_backplane.db.migrations import alembic_config
 from meho_backplane.db.models import AuditLog
 from meho_backplane.settings import get_settings
+from tests._container_ready import start_test_container
 from tests._pgvector_image import pgvector_test_image
 
 
@@ -177,12 +178,15 @@ def pg() -> Iterator[_Pg]:
     from testcontainers.postgres import PostgresContainer
 
     image = pgvector_test_image()
-    with PostgresContainer(image) as container:
+    container = start_test_container(lambda: PostgresContainer(image), image=image, what="pgvector")
+    try:
         async_url = _async_url_from(container.get_connection_url())
         _alembic(async_url, "upgrade", "0102")
         strict_def, _, _ = asyncio.run(_guard_function(async_url))
         _alembic(async_url, "upgrade", "head")
         yield _Pg(async_url=async_url, strict_function_def=strict_def)
+    finally:
+        container.stop()
 
 
 @pytest.fixture

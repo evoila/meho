@@ -27,11 +27,17 @@ Each shard runs three test workers (#7103): serial shards hit their step
 limit every night, so no test map was made. The alarm workflow
 ``unit-test-map-check.yml`` is red after a nightly run without a map; its
 tests run the real step script with a fake ``gh``.
+
+A maintainer can start the nightly run by hand (#7236), for example after a
+night without a map. That run does what the nightly run does, has its own
+concurrency group, and the alarm checks it when it ran on ``main``. Pull
+requests take a map only from a run on ``main``.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -42,6 +48,7 @@ import pytest
 import yaml
 
 from tests import conftest
+from tests.test_ci_second_runner_site import _expression
 
 _WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 _CI_YML = _WORKFLOWS / "ci.yml"
@@ -72,6 +79,9 @@ def ci_workflow() -> dict[Any, Any]:
 @pytest.fixture(scope="module")
 def ci_jobs(ci_workflow: dict[Any, Any]) -> dict[str, Any]:
     return cast("dict[str, Any]", ci_workflow["jobs"])
+
+
+needs_jq = pytest.mark.skipif(shutil.which("jq") is None, reason="jq not installed")
 
 
 def _step(job: dict[str, Any], name: str) -> dict[str, Any]:
@@ -227,6 +237,7 @@ def test_coverage_jobs_run_on_the_schedule_and_the_label_only(
 ) -> None:
     condition = ci_jobs[job_id]["if"]
     assert "github.event_name == 'schedule'" in condition
+    assert "github.event_name == 'workflow_dispatch'" in condition, "the run started by hand"
     assert "github.event_name == 'pull_request'" in condition
     assert _VALIDATE_LABEL in condition
     assert _FORK_GUARD in condition, "a fork PR must not reach the internal pool"
@@ -240,6 +251,144 @@ def test_quality_gate_analyzes_only_green_nightly_runs() -> None:
     assert "github.event.workflow_run.conclusion == 'success'" in condition
     assert "github.event.workflow_run.event == 'schedule'" in condition
     assert "'push'" not in condition, "a push run has no python-coverage artifact"
+
+
+def test_a_quality_gate_run_after_a_run_by_hand_never_cancels_a_nightly_analysis() -> None:
+    concurrency = _load(_QUALITY_GATE_YML)["concurrency"]
+
+    def group(event: str) -> str:
+        context = {
+            "github.event.workflow_run.head_branch": "main",
+            "github.event.workflow_run.event": event,
+        }
+        return re.sub(
+            r"\$\{\{ ([^}]*) \}\}",
+            lambda m: str(_expression("${{ " + m.group(1) + " }}", context)),
+            concurrency["group"],
+        )
+
+    assert group("schedule") != group("workflow_dispatch")
+    assert concurrency["cancel-in-progress"] is True
+
+
+def test_ci_can_be_started_by_hand(ci_workflow: dict[Any, Any]) -> None:
+    assert _triggers(ci_workflow)["workflow_dispatch"] is None, "no inputs: the nightly run"
+
+
+def test_map_step_runs_on_the_nightly_run_also_started_by_hand(ci_jobs: dict[str, Any]) -> None:
+    condition = _step(ci_jobs["python-coverage-combine"], "Make the unit test map")["if"]
+    assert (
+        "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')" in condition
+    )
+    assert "pull_request" not in condition, "a labelled pull request makes no map"
+
+
+@pytest.mark.parametrize(
+    ("ref", "made"),
+    [
+        ("refs/heads/main", True),
+        ("refs/heads/Main", False),
+        ("refs/heads/fix/x", False),
+    ],
+)
+def test_only_a_run_on_main_makes_a_map(
+    ci_jobs: dict[str, Any], tmp_path: Path, ref: str, made: bool
+) -> None:
+    """A map of another branch would push the maps of `main` off the list pull requests read."""
+    script = tmp_path / "step.sh"
+    script.write_text(
+        _step(ci_jobs["python-coverage-combine"], "Make the unit test map")["run"],
+        encoding="utf-8",
+    )
+    run = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin", "GITHUB_REF": ref, "GITHUB_SHA": "abc"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    # With no junit files, a run on main gets as far as counting them.
+    assert ("found 0 of 10 junit files" in run.stdout) is made, run.stdout
+    assert ("not a run on main" in run.stdout) is not made, run.stdout
+
+
+def _concurrency(ci_workflow: dict[Any, Any], event: str, ref: str) -> tuple[str, bool]:
+    context = {"github.event_name": event, "github.ref": ref}
+    group = re.sub(
+        r"\$\{\{ ([^}]*) \}\}",
+        lambda m: str(_expression("${{ " + m.group(1) + " }}", context)),
+        ci_workflow["concurrency"]["group"],
+    )
+    cancel = _expression(ci_workflow["concurrency"]["cancel-in-progress"], context)
+    return group, bool(cancel)
+
+
+def test_run_started_by_hand_has_its_own_concurrency_group(ci_workflow: dict[Any, Any]) -> None:
+    by_hand, _ = _concurrency(ci_workflow, "workflow_dispatch", "refs/heads/main")
+    others = {
+        _concurrency(ci_workflow, "schedule", "refs/heads/main")[0],
+        _concurrency(ci_workflow, "pull_request", "refs/pull/12/merge")[0],
+        _concurrency(ci_workflow, "merge_group", "refs/heads/gh-readonly-queue/main/pr-12-abc")[0],
+    }
+    assert by_hand not in others, "a run started by hand cancels no pull request or queue run"
+    assert _concurrency(ci_workflow, "merge_group", "refs/heads/x") == (
+        "ci-refs/heads/x-merge_group",
+        False,
+    ), "a merge queue run is never cancelled"
+
+
+def _pick_filter(ci_jobs: dict[str, Any]) -> str:
+    run = _step(ci_jobs["changes"], "Pick unit tests with the test map")["run"]
+    match = re.search(r"artifacts\?name=unit-test-map&per_page=20\" --jq '([^']+)'", run)
+    assert match is not None, "the pick step lists the map artifacts with a jq filter"
+    return match.group(1)
+
+
+def _map_artifact(
+    artifact_id: int, branch: str, event: str, *, fork: bool = False
+) -> dict[str, Any]:
+    return {
+        "id": artifact_id,
+        "expired": False,
+        "workflow_run": {
+            "head_branch": branch,
+            "event": event,
+            "repository_id": 1,
+            "head_repository_id": 2 if fork else 1,
+        },
+    }
+
+
+@needs_jq
+@pytest.mark.parametrize(
+    ("artifacts", "picked"),
+    [
+        (
+            [_map_artifact(9, "fix/x", "workflow_dispatch"), _map_artifact(8, "main", "schedule")],
+            "8",
+        ),
+        (
+            [_map_artifact(9, "main", "workflow_dispatch"), _map_artifact(8, "main", "schedule")],
+            "9",
+        ),
+        ([_map_artifact(9, "fix/x", "workflow_dispatch")], ""),
+        ([_map_artifact(9, "main", "workflow_dispatch", fork=True)], ""),
+    ],
+    ids=["by-hand-on-branch-skipped", "by-hand-on-main-taken", "only-branch", "fork"],
+)
+def test_pull_requests_take_a_map_only_from_a_run_on_main(
+    ci_jobs: dict[str, Any], artifacts: list[dict[str, Any]], picked: str
+) -> None:
+    run = subprocess.run(
+        ["jq", "-r", _pick_filter(ci_jobs)],
+        input=json.dumps({"artifacts": artifacts}),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert run.stdout.strip() == picked
 
 
 def test_coverage_shards_run_three_workers_like_the_unit_shards(ci_jobs: dict[str, Any]) -> None:
@@ -267,7 +416,6 @@ def test_map_check_runs_after_every_nightly_ci_run() -> None:
     assert workflow["name"] != "CI"
     assert workflow["permissions"] == {"contents": "read"}
     job = workflow["jobs"]["check"]
-    assert job["if"] == "github.event.workflow_run.event == 'schedule'"
     assert job["permissions"] == {"actions": "read"}
     assert job["runs-on"] == "ubuntu-latest"
     assert "continue-on-error" not in job, "the alarm must be able to turn red"
@@ -276,7 +424,12 @@ def test_map_check_runs_after_every_nightly_ci_run() -> None:
 
 
 def _run_map_check(
-    tmp_path: Path, artifacts: list[dict[str, Any]] | None, jobs: list[dict[str, Any]]
+    tmp_path: Path,
+    artifacts: list[dict[str, Any]] | None,
+    jobs: list[dict[str, Any]],
+    *,
+    event: str = "schedule",
+    branch: str = "main",
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     """Run the real step of the alarm with a fake ``gh`` (None: the API call fails)."""
     bin_dir = tmp_path / "bin"
@@ -309,6 +462,8 @@ def _run_map_check(
         "GITHUB_STEP_SUMMARY": str(summary),
         "RUN_ID": "77",
         "RUN_URL": "https://github.com/example/repo/actions/runs/77",
+        "RUN_EVENT": event,
+        "RUN_BRANCH": branch,
     }
     run = subprocess.run(
         ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)],
@@ -327,7 +482,41 @@ _COVERAGE_JOBS_OF_A_RUN = [
     {"name": "Python unit shard 1/6", "conclusion": "failure"},
 ]
 
-needs_jq = pytest.mark.skipif(shutil.which("jq") is None, reason="jq not installed")
+
+@pytest.mark.parametrize(
+    ("event", "started"),
+    [
+        ("schedule", True),
+        ("workflow_dispatch", True),
+        ("pull_request", False),
+        ("merge_group", False),
+    ],
+)
+def test_map_check_starts_after_the_nightly_run_and_a_run_by_hand(
+    event: str, started: bool
+) -> None:
+    condition = _load(_MAP_CHECK_YML)["jobs"]["check"]["if"]
+    context = {"github.event.workflow_run.event": event}
+    assert bool(_expression("${{ " + condition + " }}", context)) is started
+
+
+@needs_jq
+@pytest.mark.parametrize(
+    ("event", "branch", "checked"),
+    [
+        ("schedule", "main", True),
+        ("workflow_dispatch", "main", True),
+        ("workflow_dispatch", "Main", False),
+        ("workflow_dispatch", "fix/x", False),
+    ],
+)
+def test_map_check_checks_a_run_by_hand_only_on_main(
+    tmp_path: Path, event: str, branch: str, checked: bool
+) -> None:
+    """The step compares the branch name exactly: `Main` is not `main`."""
+    run, _ = _run_map_check(tmp_path, [], _COVERAGE_JOBS_OF_A_RUN, event=event, branch=branch)
+    assert (run.returncode != 0) is checked, run.stdout + run.stderr
+    assert ("Not a run on main" in run.stdout) is not checked, run.stdout
 
 
 @needs_jq

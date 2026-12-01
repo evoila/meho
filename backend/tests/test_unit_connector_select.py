@@ -130,7 +130,7 @@ def test_connector_used_through_another_connector_by_core_gives_the_full_run(
 def test_select_picks_the_connector_tests_and_the_contract_set(repo: Path) -> None:
     backend = repo / "backend"
     candidates = sorted(
-        str(path.relative_to(backend)) for path in (backend / "tests").glob("test_*.py")
+        str(path.relative_to(backend)) for path in (backend / "tests").rglob("test_*.py")
     )
 
     selected = picker.select("beta", candidates, backend)
@@ -179,7 +179,10 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_connectors_vmware_rest_8_0_spec_reconcile.py": "the vmware_rest folder",
     "tests/test_kb_service.py": "a fake rglob in a knowledge folder",
     "tests/test_operations_connector_auth_failed.py": "the Go CLI source",
+    "tests/test_ci_test_image_build.py": "the test files",
     "tests/test_ci_test_images.py": "the test files",
+    "tests/test_ci_pull_test_images.py": "the integration test files",
+    "tests/test_integration_container_start_guard.py": "the integration test files",
     "tests/test_time_limits.py": "the test files",
     "tests/test_ui_brand_theme.py": "the UI templates and static source",
     "tests/test_ui_static_assets.py": "the UI templates",
@@ -188,6 +191,7 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_ui_text_contrast.py": "the UI templates and UI route files",
     "tests/test_unit_connector_select.py": "this file",
     "tests/test_unit_shard_split.py": "the test files",
+    "tests/test_unit_test_map.py": "the test files",
 }
 
 
@@ -257,3 +261,129 @@ def test_ci_wires_the_short_run_into_the_unit_shards() -> None:
     assert pytest_step["env"]["SINGLE_CONNECTOR"] == (
         "${{ needs.changes.outputs.single_connector }}"
     )
+
+
+# --- test folders -------------------------------------------------------------
+
+
+def test_the_real_test_folders_keep_their_rules() -> None:
+    assert picker.folder_problems(BACKEND_DIR) == []
+
+
+def _with_folders(repo: Path) -> Path:
+    """Add ``tests/cross/`` and ``tests/connectors/`` to the small repository."""
+    _write(repo, "backend/tests/cross/__init__.py")
+    _write(repo, "backend/tests/connectors/__init__.py")
+    return repo / "backend"
+
+
+def test_a_clean_connector_folder_has_no_problem(repo: Path) -> None:
+    backend = _with_folders(repo)
+    _write(repo, "backend/tests/connectors/alpha/__init__.py")
+    _write(
+        repo,
+        "backend/tests/connectors/alpha/test_connectors_alpha_more.py",
+        "from meho_backplane.connectors.alpha import run\n",
+    )
+
+    assert picker.folder_problems(backend) == []
+
+
+def test_a_connector_folder_test_that_uses_another_connector_is_a_problem(repo: Path) -> None:
+    backend = _with_folders(repo)
+    _write(repo, "backend/tests/connectors/alpha/__init__.py")
+    _write(
+        repo,
+        "backend/tests/connectors/alpha/test_two.py",
+        "import meho_backplane.connectors.alpha\nimport meho_backplane.connectors.beta\n",
+    )
+
+    assert picker.folder_problems(backend) == [
+        "tests/connectors/alpha/test_two.py uses other connectors: beta"
+    ]
+
+
+def test_a_connector_folder_test_that_uses_another_connector_through_a_helper_is_a_problem(
+    repo: Path,
+) -> None:
+    backend = _with_folders(repo)
+    _write(repo, "backend/tests/connectors/alpha/__init__.py")
+    _write(
+        repo,
+        "backend/tests/connectors/alpha/test_read.py",
+        "import meho_backplane.connectors.alpha\nfrom tests._beta_fixtures import make\n",
+    )
+
+    assert picker.folder_problems(backend) == [
+        "tests/connectors/alpha/test_read.py uses other connectors: beta"
+    ]
+
+
+def test_a_helper_reached_through_another_helper_or_a_relative_import_is_followed(
+    repo: Path,
+) -> None:
+    backend = _with_folders(repo)
+    _write(repo, "backend/tests/_outer.py", "from . import _beta_fixtures\n")
+    _write(repo, "backend/tests/connectors/alpha/__init__.py")
+    _write(repo, "backend/tests/connectors/alpha/_local.py", "from tests import _outer\n")
+    _write(repo, "backend/tests/connectors/alpha/test_read.py", "from . import _local\n")
+
+    assert picker.folder_problems(backend) == [
+        "tests/connectors/alpha/_local.py uses other connectors: beta",
+        "tests/connectors/alpha/test_read.py uses other connectors: beta",
+    ]
+
+
+def test_a_helper_of_the_same_connector_is_no_problem(repo: Path) -> None:
+    backend = _with_folders(repo)
+    _write(repo, "backend/tests/_alpha_fixtures.py", "import meho_backplane.connectors.alpha\n")
+    _write(repo, "backend/tests/connectors/alpha/__init__.py")
+    _write(
+        repo,
+        "backend/tests/connectors/alpha/test_read.py",
+        "from tests._alpha_fixtures import make\n",
+    )
+
+    assert picker.folder_problems(backend) == []
+
+
+def test_a_folder_of_a_connector_that_core_code_uses_is_a_problem(repo: Path) -> None:
+    backend = _with_folders(repo)
+    _write(repo, "backend/tests/connectors/delta/__init__.py")
+
+    assert picker.folder_problems(backend) == ["code outside the connector folders uses 'delta'"]
+
+
+def test_a_folder_without_init_or_connector_is_a_problem(repo: Path) -> None:
+    backend = _with_folders(repo)
+    _write(repo, "backend/tests/connectors/alpha/test_x.py")
+    _write(repo, "backend/tests/connectors/nothing/__init__.py")
+
+    assert picker.folder_problems(backend) == [
+        "tests/connectors/alpha/ has no __init__.py",
+        "tests/connectors/nothing/ is not named after a connector",
+    ]
+
+
+def test_the_cross_folder_holds_exactly_the_contract_tests(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = _with_folders(repo)
+    (backend / "tests" / "cross" / "__init__.py").unlink()
+    _write(repo, "backend/tests/cross/test_extra.py")
+    monkeypatch.setattr(
+        picker, "CONTRACT_TESTS", (*picker.CONTRACT_TESTS, "tests/test_flat_contract.py")
+    )
+
+    assert picker.folder_problems(backend) == [
+        "tests/test_flat_contract.py is not in tests/cross/",
+        "tests/cross/test_extra.py is not in CONTRACT_TESTS",
+        "tests/cross/ has no __init__.py",
+    ]
+
+
+def test_the_connectors_folder_needs_its_init_file(repo: Path) -> None:
+    backend = _with_folders(repo)
+    (backend / "tests" / "connectors" / "__init__.py").unlink()
+
+    assert picker.folder_problems(backend) == ["tests/connectors/ has no __init__.py"]

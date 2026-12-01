@@ -580,6 +580,12 @@ EXEC_OP = KubernetesOp(
     tags=("write", "exec", "pod", "dangerous"),
     safety_level="dangerous",
     requires_approval=True,
+    effect="change",
+    deletes=True,
+    cannot_be_undone=True,
+    runs_caller_code=True,
+    turns_off_safeguard=True,
+    interrupts_service=True,
     llm_instructions=K8S_EXEC_LLM_INSTRUCTIONS,
 )
 

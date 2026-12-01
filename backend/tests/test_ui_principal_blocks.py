@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 import respx
+import structlog.testing
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -34,6 +35,7 @@ from meho_backplane.auth.principal_block import (
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, PrincipalBlock
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware, revalidation
 from meho_backplane.ui.auth.flow import TokenExchangeResult
@@ -44,6 +46,7 @@ from meho_backplane.ui.auth.session_store import rotate_refresh
 from meho_backplane.ui.auth.tenant import save_session_tenant
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_token
 from meho_backplane.ui.routes import build_router as build_ui_router
+from meho_backplane.ui.routes import dashboard as dashboard_routes
 from meho_backplane.ui.routes import principal_blocks as ui_principal_blocks
 from tests._oidc_jwt_helpers import mint_token, mock_discovery_and_jwks
 from tests.test_ui_agent_grants import (
@@ -68,10 +71,21 @@ def _blocks_bff_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     reset_block_cache()
 
 
+@pytest.fixture
+def _frozen_block_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop the clock of the block list, so the list in memory never runs out.
+
+    A test that writes a block straight into the table and expects the next
+    request not to see it yet must not depend on how long a request takes.
+    """
+    monkeypatch.setattr(principal_block, "time", SimpleNamespace(monotonic=lambda: 1_000.0))
+
+
 def _build_app() -> FastAPI:
     """The console routes behind the production middleware, audit innermost."""
     app = FastAPI()
     app.add_middleware(AuditMiddleware)
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.include_router(build_ui_router())
@@ -226,7 +240,7 @@ def test_tenant_admin_blocks_and_unblocks_in_their_own_tenant_with_one_audit_row
     try:
         blocked = client.post(
             _PAGE,
-            data={"sub": f" {_BLOCKED} ", "reason": "typed reason"},
+            data={"sub": _BLOCKED, "reason": " typed reason "},
             headers=_csrf_headers(csrf),
         )
         listed = client.get(_PAGE)
@@ -414,11 +428,18 @@ def test_the_first_click_on_unblock_only_shows_the_confirm_page() -> None:
     _seed_blocks(("in-a", str(_TENANT_A), "reason a"), ("in-b", str(_TENANT_B), "reason b"))
     client, mock, csrf = _client(platform_admin=True)
     try:
-        first = client.post(_UNBLOCK, data={"sub": "in-a", "csrf_token": csrf})
+        first = client.post(
+            _UNBLOCK, data={"sub": "in-a", "csrf_token": csrf, "meho_tenant": str(_TENANT_A)}
+        )
         rows_after_first = _block_rows()
         audit_after_first = _audit_payloads("principal.unblock")
         confirmed = client.post(
-            _UNBLOCK, data={**_confirmed("in-a", _shown(first)), "csrf_token": csrf}
+            _UNBLOCK,
+            data={
+                **_confirmed("in-a", _shown(first)),
+                "csrf_token": csrf,
+                "meho_tenant": str(_TENANT_A),
+            },
         )
     finally:
         mock.stop()
@@ -434,6 +455,7 @@ def test_the_first_click_on_unblock_only_shows_the_confirm_page() -> None:
     assert _block_rows() == [("in-b", str(_TENANT_B), "reason b")]
 
 
+@pytest.mark.usefixtures("_frozen_block_clock")
 def test_the_page_never_unblocks_the_admins_own_login() -> None:
     _tenants()
     _seed_blocks((_OP_A, str(_TENANT_B), "own block in b"), ("in-b", str(_TENANT_B), "reason b"))
@@ -609,7 +631,9 @@ def test_old_forms_after_a_tenant_switch_are_refused_and_change_no_blocks() -> N
     client, mock, csrf = _client(extra_claims=admin_in_both)
     try:
         page = client.get(_PAGE)
-        confirm_page = client.post(_UNBLOCK, data={"sub": "in-a", "csrf_token": csrf})
+        confirm_page = client.post(
+            _UNBLOCK, data={"sub": "in-a", "csrf_token": csrf, "meho_tenant": str(_TENANT_A)}
+        )
         asyncio.run(
             save_session_tenant(
                 client.session_id, tenant_id=_TENANT_B, tenant_chosen=True, can_switch=True
@@ -639,11 +663,19 @@ def test_both_forms_post_with_the_token_in_a_hidden_field_and_work_without_htmx(
     client, mock, csrf = _client()
     try:
         page = client.get(_PAGE)
-        blocked = client.post(_PAGE, data={"sub": _BLOCKED, "reason": "r", "csrf_token": csrf})
-        refused = client.post(_PAGE, data={"sub": _OP_A, "reason": "r", "csrf_token": csrf})
-        first = client.post(_UNBLOCK, data={"sub": "in-a", "csrf_token": csrf})
+        tenant = str(_TENANT_A)
+        blocked = client.post(
+            _PAGE, data={"sub": _BLOCKED, "reason": "r", "csrf_token": csrf, "meho_tenant": tenant}
+        )
+        refused = client.post(
+            _PAGE, data={"sub": _OP_A, "reason": "r", "csrf_token": csrf, "meho_tenant": tenant}
+        )
+        first = client.post(
+            _UNBLOCK, data={"sub": "in-a", "csrf_token": csrf, "meho_tenant": tenant}
+        )
         unblocked = client.post(
-            _UNBLOCK, data={**_confirmed("in-a", _shown(first)), "csrf_token": csrf}
+            _UNBLOCK,
+            data={**_confirmed("in-a", _shown(first)), "csrf_token": csrf, "meho_tenant": tenant},
         )
     finally:
         mock.stop()
@@ -741,6 +773,133 @@ def test_a_form_without_the_csrf_token_is_refused() -> None:
     assert _block_rows() == []
 
 
+def _block_form(csrf: str, **extra: str) -> dict[str, str]:
+    return {"sub": _BLOCKED, "reason": "r", "csrf_token": csrf, **extra}
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({"Sec-Fetch-Site": "cross-site"}, 403),
+        ({"Sec-Fetch-Site": "same-site"}, 403),
+        ({"Sec-Fetch-Site": "same-origin"}, 303),
+        ({"Origin": "https://other.example"}, 403),
+        ({"Origin": "null"}, 403),
+        ({"Origin": "https://meho.test"}, 303),
+        ({}, 303),
+    ],
+)
+def test_block_form_from_another_origin_is_refused_and_writes_nothing(
+    headers: dict[str, str], status: int
+) -> None:
+    _tenants()
+    client, mock, csrf = _client()
+    try:
+        response = client.post(
+            _PAGE, data=_block_form(csrf, meho_tenant=str(_TENANT_A)), headers=headers
+        )
+    finally:
+        mock.stop()
+    assert response.status_code == status, response.text
+    if status == 403:
+        assert response.json() == {"detail": "csrf_token_invalid"}
+        assert _block_rows() == []
+    else:
+        assert _block_rows() == [(_BLOCKED, str(_TENANT_A), "r")]
+
+
+def test_the_real_app_refuses_a_block_form_from_another_site_and_takes_it_from_its_own() -> None:
+    from meho_backplane.main import app
+
+    _tenants()
+    session, mock, csrf = _client()
+    form = _block_form(csrf, meho_tenant=str(_TENANT_A))
+    try:
+        client = TestClient(app, follow_redirects=False)
+        client.cookies.set(SESSION_COOKIE_NAME, str(session.session_id))
+        client.cookies.set(CSRF_COOKIE_NAME, csrf)
+        cross = client.post(_PAGE, data=form, headers={"Sec-Fetch-Site": "cross-site"})
+        rows_after = _block_rows()
+        own = client.post(_PAGE, data=form, headers={"Origin": "https://meho.test"})
+    finally:
+        mock.stop()
+    assert cross.status_code == 403, cross.text
+    assert cross.json() == {"detail": "csrf_token_invalid"}
+    assert cross.headers["x-csrf-rejection-reason"] == "other_origin"
+    assert rows_after == []
+    assert own.status_code == 303, own.text
+    assert _block_rows() == [(_BLOCKED, str(_TENANT_A), "r")]
+
+
+def test_unblock_form_from_another_origin_is_refused_and_removes_nothing() -> None:
+    _tenants()
+    _seed_blocks(("in-a", str(_TENANT_A), "reason a"))
+    client, mock, csrf = _client()
+    try:
+        tenant = str(_TENANT_A)
+        first = {"sub": "in-a", "csrf_token": csrf, "meho_tenant": tenant}
+        page = client.post(_UNBLOCK, data=first)
+        form = {**_confirmed("in-a", _shown(page)), "csrf_token": csrf, "meho_tenant": tenant}
+        cross = client.post(_UNBLOCK, data=form, headers={"Sec-Fetch-Site": "cross-site"})
+        rows_after = _block_rows()
+        own = client.post(_UNBLOCK, data=form, headers={"Sec-Fetch-Site": "same-origin"})
+    finally:
+        mock.stop()
+    assert cross.status_code == 403
+    assert rows_after == [("in-a", str(_TENANT_A), "reason a")]
+    assert own.status_code == 303
+    assert _block_rows() == []
+
+
+def test_plain_form_without_the_page_tenant_is_refused_with_409() -> None:
+    _tenants()
+    client, mock, csrf = _client()
+    try:
+        without = client.post(_PAGE, data=_block_form(csrf))
+        rows_after = _block_rows()
+        with_tenant = client.post(_PAGE, data=_block_form(csrf, meho_tenant=str(_TENANT_A)))
+    finally:
+        mock.stop()
+    assert without.status_code == 409
+    assert without.json()["detail"] == "The tenant changed. Reload the page."
+    assert rows_after == []
+    assert with_tenant.status_code == 303
+
+
+def test_pages_load_from_a_link_on_another_site() -> None:
+    _tenants()
+    client, mock, _csrf = _client()
+    try:
+        response = client.get(_PAGE, headers={"Sec-Fetch-Site": "cross-site"})
+    finally:
+        mock.stop()
+    assert response.status_code == 200
+
+
+def test_an_origin_refusal_logs_which_setting_it_was_compared_with() -> None:
+    _tenants()
+    client, mock, csrf = _client()
+    posted_origin = "https://other.example"
+    form = _block_form(csrf, meho_tenant=str(_TENANT_A))
+    try:
+        with structlog.testing.capture_logs() as logs:
+            by_origin = client.post(_PAGE, data=form, headers={"Origin": posted_origin})
+            by_fetch_site = client.post(_PAGE, data=form, headers={"Sec-Fetch-Site": "cross-site"})
+    finally:
+        mock.stop()
+    assert by_origin.status_code == 403
+    assert by_origin.json() == {"detail": "csrf_token_invalid"}
+    refusals = [e for e in logs if e["event"] == "ui_csrf_rejected"]
+    assert len(refusals) == 2
+    assert refusals[0]["reason"] == "other_origin"
+    assert refusals[0]["origin_check"] == "the Origin does not match BACKPLANE_URL"
+    assert all(posted_origin not in str(value) for value in refusals[0].values())
+    assert refusals[1]["reason"] == "other_origin"
+    assert "origin_check" not in refusals[1]
+    assert by_fetch_site.status_code == 403
+    assert _block_rows() == []
+
+
 def test_the_menu_entry_shows_only_for_a_tenant_admin() -> None:
     _tenants()
     seen: dict[str, bool] = {}
@@ -808,9 +967,10 @@ def _store_token(session_id: uuid.UUID, keys: Any, role: TenantRole) -> None:
     ],
     ids=["admin-becomes-operator", "operator-becomes-admin"],
 )
-def test_after_a_role_change_the_page_follows_at_once_and_the_menu_after_the_check_time(
+def test_after_a_role_change_the_page_follows_at_once_and_the_menu_on_the_next_page(
     monkeypatch: pytest.MonkeyPatch, before: TenantRole, after: TenantRole
 ) -> None:
+    """The page checks the new token; the next page checks it too, as the stored token changed."""
     _tenants()
     now = [1_000.0]
     monkeypatch.setattr(revalidation, "time", SimpleNamespace(monotonic=lambda: now[0]))
@@ -833,7 +993,7 @@ def test_after_a_role_change_the_page_follows_at_once_and_the_menu_after_the_che
     assert page.status_code == (200 if after is TenantRole.TENANT_ADMIN else 403), page.text
     was_admin = before is TenantRole.TENANT_ADMIN
     assert (_PAGE in start.text) is was_admin
-    assert (_PAGE in early.text) is was_admin
+    assert (_PAGE in early.text) is (not was_admin)
     assert (_PAGE in late.text) is (not was_admin)
 
 
@@ -845,7 +1005,9 @@ class _OtherTabSwitchesTenant:
             decrypted.id, tenant_id=_TENANT_B, tenant_chosen=True, can_switch=True
         )
         operator = SimpleNamespace(
-            tenant_role=TenantRole.TENANT_ADMIN, principal_kind=PrincipalKind.USER
+            tenant_role=TenantRole.TENANT_ADMIN,
+            principal_kind=PrincipalKind.USER,
+            role_from_platform_admin=False,
         )
         return dataclasses.replace(decrypted, tenant_id=_TENANT_B), operator
 
@@ -881,6 +1043,10 @@ def test_a_refresh_that_finds_another_tenant_names_and_checks_that_tenant(
     assert f'name="meho_tenant" value="{_TENANT_A}"' not in page.text
 
 
+async def _no_landing(_session: object) -> bool:
+    return False
+
+
 class _OtherTabChoosesTheSameTenant:
     """A token check during which another tab chooses tenant A, the tenant the session holds."""
 
@@ -889,7 +1055,9 @@ class _OtherTabChoosesTheSameTenant:
             decrypted.id, tenant_id=_TENANT_A, tenant_chosen=True, can_switch=True
         )
         operator = SimpleNamespace(
-            tenant_role=TenantRole.TENANT_ADMIN, principal_kind=PrincipalKind.USER
+            tenant_role=TenantRole.TENANT_ADMIN,
+            principal_kind=PrincipalKind.USER,
+            role_from_platform_admin=False,
         )
         return dataclasses.replace(decrypted, tenant_chosen=True), operator
 
@@ -908,6 +1076,9 @@ def test_a_refresh_that_finds_the_tenant_chosen_names_and_checks_that_tenant(
     monkeypatch.setattr(
         revalidation, "verify_access_token_with_refresh", _OtherTabChoosesTheSameTenant()
     )
+    # The install has no target, so `/ui/` would send this admin to the
+    # settings page. This test is about the dashboard itself.
+    monkeypatch.setattr(dashboard_routes, "lands_on_settings", _no_landing)
     pages = {}
     try:
         for path in ("/ui/", "/ui/account"):
@@ -1000,6 +1171,7 @@ def test_the_menu_flag_is_not_part_of_the_request_schema() -> None:
     assert "is_tenant_admin" not in schemas.get("UISessionContext", {}).get("properties", {})
 
 
+@pytest.mark.usefixtures("_frozen_block_clock")
 def test_the_hint_of_a_block_in_every_tenant_names_who_removes_it() -> None:
     # Another process blocks the admin in every tenant. The cached list does
     # not show it yet, so the admin still opens the page, and the page reads
@@ -1021,6 +1193,7 @@ def test_the_hint_of_a_block_in_every_tenant_names_who_removes_it() -> None:
     assert refused.status_code == 200
 
 
+@pytest.mark.usefixtures("_frozen_block_clock")
 def test_the_hint_of_a_tenant_admin_says_another_admin_removes_the_block() -> None:
     _tenants()
     client, mock, csrf = _client()

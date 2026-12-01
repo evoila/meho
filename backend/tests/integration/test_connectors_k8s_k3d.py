@@ -16,7 +16,7 @@ Skip conditions:
 * k3s container start fails (privileged not allowed, cgroup v1 host
   refusing the v2 mount, etc.) — surfaces as a clean skip rather than
   a hard failure so a Docker-having-but-not-k3s-having sandbox isn't
-  flagged red.
+  flagged red. Under CI (``GITHUB_ACTIONS`` set) it fails instead.
 
 CI side: the runner provisions Docker; the integration job (when the
 Initiative's CI wiring lands under T6) sets
@@ -45,6 +45,7 @@ from meho_backplane.connectors.kubernetes import (
     KubernetesTargetLike,
     parse_kubeconfig_yaml,
 )
+from tests._container_ready import start_test_container
 
 from ._k3s_node_images import load_into_node, pause_image
 
@@ -172,16 +173,17 @@ def k3s_kubeconfig_and_target(request: pytest.FixtureRequest) -> Any:
     # ``kubernetes_asyncio>=32,<33``; the newer lines check the connector
     # against the servers its range also claims.
     image = request.param
-    try:
+
+    def make() -> K3SContainer:
         container = K3SContainer(image=image)
         # The node gets its pause image from load_into_node, under this name.
         container.with_command(
             "server --disable traefik"
             f" --tls-san={container.get_container_host_ip()} --pause-image={pause_image()}"
         )
-        container.start()
-    except Exception as exc:
-        pytest.skip(f"k3s container failed to start ({type(exc).__name__}): {exc}")
+        return container
+
+    container = start_test_container(make, image=image, what="k3s")
     load_into_node(container, [pause_image(), _busybox_image()])
 
     try:
@@ -1528,8 +1530,8 @@ def test_load_into_node_copies_and_imports_each_image() -> None:
 
 def test_load_into_node_warns_when_the_node_refuses_the_import() -> None:
     node = _FakeNode(import_exit_code=1)
-    # The last whole line, never cut: a cut could split the proxy name.
-    with pytest.warns(UserWarning, match=r"import failed: ctr: import refused x{400}$"):
+    # The warning holds the image name and the exit code.
+    with pytest.warns(UserWarning, match=r"import failed: image-a \(exit code 1\)$"):
         load_into_node(_FakeK3s(node), ["image-a"])
 
 

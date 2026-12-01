@@ -48,6 +48,7 @@ from meho_backplane.mcp.schemas import RATE_LIMITED
 from meho_backplane.mcp.server import McpRateLimitedError
 from meho_backplane.mcp.tools.broadcast import _handler_announce
 from meho_backplane.settings import get_settings
+from tests._container_ready import start_test_container
 from tests.broadcast_admission_helpers import patch_agent_admission
 from tests.mcp_test_fixtures import (
     build_operator,
@@ -283,12 +284,15 @@ class TestAnnounceRateLimitIntegration:
         from testcontainers.redis import RedisContainer
 
         image = os.environ.get("MEHO_TEST_VALKEY_IMAGE", "valkey/valkey:8")
-        with RedisContainer(image) as container:
+        container = start_test_container(lambda: RedisContainer(image), image=image, what="valkey")
+        try:
             host = container.get_container_host_ip()
             port = container.get_exposed_port(6379)
             url = f"redis://{host}:{port}"
             monkeypatch.setenv("BROADCAST_REDIS_URL", url)
             yield url
+        finally:
+            container.stop()
 
     async def test_cap_then_other_principal_ok_and_zero_disables(
         self,

@@ -446,6 +446,11 @@ type mcpStub struct {
 	// route; realmCheckDrop closes the connection instead of answering.
 	realmCheckStatus int
 	realmCheckDrop   bool
+	// platformAdmins is the raw JSON answer of the platform admins route;
+	// empty leaves the route out (404), as an older backplane does.
+	// platformAdminsStatus, when set, is the HTTP status of that route.
+	platformAdmins       string
+	platformAdminsStatus int
 }
 
 func (s *mcpStub) handler(t *testing.T) http.Handler {
@@ -484,6 +489,18 @@ func (s *mcpStub) handler(t *testing.T) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(s.realmCheck)
+	})
+	mux.HandleFunc("GET /api/v1/tenants/platform-admins", func(w http.ResponseWriter, r *http.Request) {
+		if s.platformAdminsStatus != 0 {
+			http.Error(w, `{"detail":"insufficient_role"}`, s.platformAdminsStatus)
+			return
+		}
+		if s.platformAdmins == "" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(s.platformAdmins))
 	})
 	mux.HandleFunc("GET /api/v1/targets/{name}", func(w http.ResponseWriter, r *http.Request) {
 		extras, ok := s.keycloakTargets[r.PathValue("name")]

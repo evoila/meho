@@ -327,7 +327,14 @@ def test_every_named_rule_is_in_the_list() -> None:
     named = {rule for by_caller in _RULE_BY_CASE.values() for rule in by_caller.values()}
     assert named - {None} <= set(FIXED_RULES)
     # An agent never approves: a rule of the approve path, never of a call.
-    assert set(FIXED_RULES) - named == {"agent_never_approves"}
+    # A standing grant may cover a root shell call, so its rule is not the
+    # answer either. A change of rights in a target system counts only with
+    # the switch on (test_fixed_rules_second_part.py).
+    assert set(FIXED_RULES) - named == {
+        "agent_never_approves",
+        "root_shell_waits",
+        "target_rights_waits",
+    }
 
 
 def test_each_rule_has_one_plain_sentence() -> None:
@@ -432,8 +439,17 @@ async def test_in_sandbox_mode_a_delete_grant_may_still_cover_a_delete(
 def test_the_policy_change_ops_are_the_policy_operations() -> None:
     from meho_backplane.connectors.policy.apply import POLICY_APPLY_OP_ID
     from meho_backplane.connectors.policy.classify import POLICY_CLASSIFY_OP_ID
+    from meho_backplane.connectors.policy.op_edit import (
+        POLICY_OP_EDIT_OP_ID,
+        POLICY_OP_REMOVE_OVERRIDE_OP_ID,
+    )
 
-    assert {POLICY_APPLY_OP_ID, POLICY_CLASSIFY_OP_ID} == fixed_rules.POLICY_CHANGE_OPS
+    assert {
+        POLICY_APPLY_OP_ID,
+        POLICY_CLASSIFY_OP_ID,
+        POLICY_OP_EDIT_OP_ID,
+        POLICY_OP_REMOVE_OVERRIDE_OP_ID,
+    } == fixed_rules.POLICY_CHANGE_OPS
 
 
 # ---------------------------------------------------------------------------
@@ -459,7 +475,7 @@ async def test_each_approval_table_row_with_a_fixed_rule_gets_one(
 ) -> None:
     """A row gets a rule id exactly when no grant covers it, it is destructive,
     or it is a change of rights (``tests/snapshots/approval_table.json``)."""
-    from tests.test_approval_table_snapshot import _use_built_in_settings
+    from tests.cross.test_approval_table_snapshot import _use_built_in_settings
 
     _use_built_in_settings(monkeypatch)
     clear_typed_op_snapshot()
@@ -509,7 +525,7 @@ async def test_each_built_in_change_of_rights_carries_the_per_call_mark(
 ) -> None:
     """Every built-in operation that counts as a change of rights needs a
     person to approve each call, so no grant and no run approval covers it."""
-    from tests.test_approval_table_snapshot import _use_built_in_settings
+    from tests.cross.test_approval_table_snapshot import _use_built_in_settings
 
     _use_built_in_settings(monkeypatch)
     clear_typed_op_snapshot()

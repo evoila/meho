@@ -25,8 +25,16 @@ answers `null` for all four.
 
 Declared today: the Linux SSH connector (`LinuxSshConnector`, two ways: key
 and password; both also take the known hosts text), Harbor (one way: user name and password) and Kubernetes (one
-way: kubeconfig). Other SSH connectors declare nothing, and nothing is
-declared on the shared `SshConnector` class.
+way: kubeconfig). Nothing is declared on the shared `SshConnector` class.
+
+The host, directory and database connectors declare them too: `rke2`, `bind9`,
+`pfsense`, `freeipa`, `msad`, `winsrv`, `windows_dns`, `wsfc`, `hyperv`,
+`mongodb`, `mssql` and `postgres`. The SSH ways come from
+`backend/src/meho_backplane/connectors/adapters/ssh_target_form.py`. The new test
+`test_connector_declarations_hosts.py` fails when a connector class in these
+folders has no `credential_ways`.
+
+The 14 API connector folders that `_FOLDERS` in `backend/tests/test_connector_declarations_api.py` lists declare the four attributes too.
 
 ## Key types
 
@@ -79,7 +87,8 @@ map.
    MEHO logs one warning line, `connector_test_operation_not_ready`, with the
    connector class, the op id and the stored value. Then it starts.
 6. When registration leaves the test read out in this start, because a mark
-   does not fit its risk level (`operation_left_out`, see
+   in its code is not allowed (a mark that does not fit its risk level, or a
+   delete with no `cannot_be_undone` answer; `operation_left_out`, see
    `policy-classification.md`), the start goes on. MEHO logs one more line,
    `connector_test_read_left_out`, with the connector class, its product,
    version, implementation, connector package (if any) and the op id. That
@@ -87,7 +96,7 @@ map.
    that MEHO did not leave out (for example a typo in the op id) still
    fails step 3.
 
-The route `GET /api/v1/connectors/target-form?product=<product>`
+The route `GET /api/v1/connectors/target-form?product=<product>[&target=<name>]`
 (`backend/src/meho_backplane/api/v1/connectors_target_form.py`) returns the
 declarations of every class of one product, each with its `impl_id`, version
 and version range. Role: operator. It answers 404 with a plain message for an
@@ -97,17 +106,70 @@ see that connector (`connector_triples_visible_to` in
 `operations/_lookup.py`): the import is built in, or it belongs to the
 caller's tenant. A connector that another tenant imported answers 404.
 
-The route answers `test_operation: null` for a class while the stored row
-of its test read has a risk level other than `safe` or is turned off, or
-while an override of the install or of the caller's tenant raises its risk
-level or makes it wait for approval (`ready_test_operations`). Then the
-console offers no test read for that class. When MEHO leaves the test read
-out at registration, the connector starts without a test read, and the
-route answers `test_operation: null` for that class, whatever row is
-stored under that key (an imported row under the key still decides its
-own calls). Otherwise the route names the
-test read the connector declares; whether the caller may run it is decided
-when it is called. The answer holds what the classes declare: names,
+The route names the test read each class declares in `test_operation`. For a
+class with a test read it also answers `test_operation_run`: whether the
+caller can run that read now, with no wait. MEHO decides this with the same
+steps a real call of the read takes for the same caller, in the same order
+(`operations/run_now_check.py`, `run_now`):
+
+1. The call's own target lookup (`_resolve_target_or_error`), when the query
+   `target` names a target of the caller's tenant. The answer is then for a
+   call of the read on that target. Without `target`, the answer is for a
+   call with no target. A grant that covers only one target does not cover
+   a call with no target.
+2. The call's own row lookup and target checks, as the preview runs them
+   with no audit row (`_resolve_descriptor` in `_request_preview.py`). The
+   row lookup knows the tenant's own on/off setting of a built-in
+   operation, the tenant's own rows of the connector, and the final risk
+   level and approval flag (stored values, overrides of the install and of
+   the caller's tenant, the classification rules when that switch is on,
+   and the floors). Then, in the call's order: the check that the read
+   needs a target, the connector list of a hosted agent, the fit of target
+   and connector, the version range, and the catalog choice.
+3. The call's own parameter check (`_params_error`) on that row, with no
+   input (`{}`).
+4. The call's own policy gate (`governance_and_gate`, asked with
+   `decide_only`: it writes no audit row, no approval request and no grant
+   use). It runs inside `agent_no_grant_log_scope`, as in the preview, so
+   one request by an agent with no grant writes the
+   `agent_no_grant_would_deny` line once.
+
+The answer does not cover the rate limit, the limit of calls at the same
+time, or the audit-row check, because these change from moment to moment.
+
+The route keeps no copy of this rule. `stored_state_problems` is used only by
+the start check, for its warning lines.
+
+When MEHO leaves the test read out at registration, the connector starts
+without a test read: the route answers `test_operation: null` and
+`test_operation_run: null` for that class, whatever row is stored under
+that key (an imported row under the key still decides its own calls).
+
+`test_operation_run` is `null` when the class has no test read.
+Otherwise it has `can_run`, `code` and `reason`. When the caller can run the
+read, `code` and `reason` are `null`. When not, `code` is one of these, and
+`reason` is the one fixed sentence of the code:
+
+| `code` | Meaning |
+|---|---|
+| `not_enabled` | The read is turned off for the caller's tenant, or the tenant's own rows of the connector do not have it. A call is refused. |
+| `fails_input_check` | A call of the read with no input fails the call's parameter check, for example a tenant's own row of the read needs an input. A call is refused. |
+| `waits_for_approval` | A call of the read waits for a person to approve it: its risk level is above `safe`, or it needs approval. |
+| `needs_preview` | A call of the read would wait for approval, but its risk level is `destructive`, so it needs a preview first. A call without one is refused. |
+| `not_allowed` | The caller may not run the read, for example an agent login with no grant for it while the agent grant setting is on. |
+| `no_target` | The `target` name matches no target of the caller's tenant. |
+| `ambiguous_target` | The `target` name matches more than one target of the caller's tenant. |
+| `target_required` | A call of the read needs a target (for example its handler is a method of the connector), and no `target` was given. A call is refused. |
+| `connector_not_allowed` | The caller is a hosted agent whose connector list does not hold the connector of the target. A call is refused. |
+| `target_connector_mismatch` | The `target` belongs to another connector. A call is refused. |
+| `version_not_served` | No version of the connector serves the version of the `target`. A call is refused. |
+| `cannot_run` | A call is refused for another reason before the policy gate. |
+
+The answer shows no stored value: no risk level text from a row, no override
+reason, no tenant id and no reason string from the gate. The console button
+shows the fixed sentence.
+
+The answer holds what the classes declare: names,
 labels, help texts, kinds, choices and the declared defaults of target
 settings. A credential field has no default and no example value. The
 route never reads the secret store and never returns a value of any
@@ -120,6 +182,8 @@ ingest router, so `target-form` is not read as a connector id.
   (`connectors_for_tenant` for the route).
 - `operations/_validate.py` and `operations/switch_params.py` for the
   parameter check of the test read.
+- `operations/_lookup.py` and `operations/_request_preview.py` for the row
+  lookup and the policy gate that `run_now` asks.
 - The `endpoint_descriptor` rows written by the typed-operation registrars.
 - `cli/api/openapi.json` and the generated CLI client change with the route.
 
@@ -147,8 +211,27 @@ class MyConnector(Connector):
 Use field names that the connector really reads from its secret. Pick a test
 read that needs the login, so it proves the login works.
 
+## Profiled generic connectors
+
+A connector made from a profile (`ProfiledRestConnector`) has no class file. The
+class is made at start by `synthesise_profiled_class`, and it gets one way to log
+in from the profile: `credential_ways_from_auth` in `connectors/target_form.py`
+turns `auth.secret_fields` into the fields of that way, with the auth scheme as
+the way key. Two cases never stop the start:
+
+- A name listed twice in `auth.secret_fields` becomes one field (the first one).
+- A name that is blank or longer than 200 characters leaves the class "not
+  declared" (`credential_ways` is `None`), and the start logs one warning.
+
+The field of a `static_header` login is the token, so it is always hidden,
+whatever its name. For the other schemes, `username` and `client_id` are shown
+as plain text. It declares no test read: the start check accepts only a read that a
+registrar of the connector writes, and an imported API read is not one. A bare
+generic connector (`GenericRestConnector`) stays not declared.
+
 ## References
 
 - `backend/tests/test_connector_target_form.py`
+- `backend/tests/test_connector_target_form_run_now.py` (each case also makes the real call)
 - `docs/codebase/targets.md`
 - `docs/codebase/api-shape-conventions.md`

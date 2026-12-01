@@ -27,6 +27,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from meho_backplane.db.migrations import alembic_config
+from tests._container_ready import start_test_container
 from tests._pgvector_image import pgvector_test_image
 
 
@@ -57,12 +58,16 @@ def async_url() -> Iterator[str]:
     """One PostgreSQL migrated to ``0184``, with one old audit row."""
     from testcontainers.postgres import PostgresContainer
 
-    with PostgresContainer(pgvector_test_image()) as container:
+    image = pgvector_test_image()
+    container = start_test_container(lambda: PostgresContainer(image), image=image, what="pgvector")
+    try:
         url = container.get_connection_url().replace(
             "postgresql+psycopg2://", "postgresql+asyncpg://"
         )
         _alembic(url, "upgrade", "0184")
         yield url
+    finally:
+        container.stop()
 
 
 async def _scalar(url: str, sql: str, **params: object) -> object:

@@ -26,6 +26,7 @@ from tests._container_ready import (
     start_until_ready,
     wait_until_ready,
 )
+from tests._time_limits import wallclock_limit
 
 
 class _FakeClock:
@@ -361,7 +362,7 @@ def test_real_port_that_never_opens_fails_inside_the_time_limit() -> None:
     with pytest.raises(ContainerNotReadyError, match="container not ready: closed port"):
         wait_until_ready(lambda: _connect(port), what="closed port", timeout=1, interval=0.1)
 
-    assert time.monotonic() - started < 3
+    assert time.monotonic() - started < wallclock_limit(3)
 
 
 _OP_REPLY = 1
@@ -472,4 +473,4 @@ def test_mongodb_ping_ends_when_the_server_connects_but_never_answers(
             interval=0.1,
         )
 
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < wallclock_limit(5)

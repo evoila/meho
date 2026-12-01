@@ -35,6 +35,14 @@ def test_the_switch_turns_the_limit_off(monkeypatch: pytest.MonkeyPatch) -> None
     check_time_limit(2.0, 1.0, "too slow")
 
 
+def test_the_limit_of_a_marked_test_takes_the_factor(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MEHO_SKIP_TIME_LIMITS", raising=False)
+    monkeypatch.setenv("MEHO_TIME_LIMIT_FACTOR", "3")
+    check_time_limit(2.5, 1.0, "too slow")
+    with pytest.raises(AssertionError, match="too slow"):
+        check_time_limit(3.5, 1.0, "too slow")
+
+
 def test_every_test_file_with_a_time_limit_is_marked() -> None:
     # The non-required CI timing job runs only files that carry the marker;
     # a time limit in an unmarked file would never be checked.
@@ -94,29 +102,6 @@ _RAW_TIME_COMPARE = re.compile(rf"^\s*assert\b[^#]*{_MEASURED}[^#,]*?<=?\s*{_LIM
 _RAW_TIME_COMPARES_LEFT: dict[str, int] = {
     "integration/test_topology_g91_acceptance.py": 4,
     "integration/test_topology_query.py": 3,
-    "test_api_v1_connectors_ingest.py": 1,
-    "test_api_v1_gateway.py": 1,
-    "test_api_v1_operation_runs.py": 1,
-    "test_apply_with_secret_values_waits.py": 1,
-    "test_approval_script_pages.py": 1,
-    "test_blocking_work_limits.py": 1,
-    "test_ci_pull_test_images.py": 1,
-    "test_connectors_pfsense_config_redaction_rules.py": 2,
-    "test_connectors_postgres.py": 2,
-    "test_container_ready.py": 2,
-    "test_credential_capable_calls_wait.py": 2,
-    "test_feed_stream_ends_with_login.py": 5,
-    "test_first_start.py": 1,
-    "test_mcp_call_operation_async.py": 1,
-    "test_mcp_tool_broadcast_watch.py": 1,
-    "test_memory_snippet.py": 1,
-    "test_operation_run_service.py": 1,
-    "test_operations_ingest_jobs.py": 3,
-    "test_operations_tls_presented.py": 1,
-    "test_redaction_patterns.py": 3,
-    "test_secret_text_large_inputs.py": 5,
-    "test_topology_history_integration.py": 1,
-    "test_ui_readiness_pill.py": 3,
 }
 
 
@@ -196,6 +181,20 @@ _FACTOR_FOR_EVENT = (
 )
 def test_required_test_jobs_scale_the_limits_except_at_night(job_name: str) -> None:
     assert _pytest_env(job_name).get("MEHO_TIME_LIMIT_FACTOR") == _FACTOR_FOR_EVENT
+
+
+def test_the_coverage_job_scales_the_limits_at_every_run() -> None:
+    # Coverage makes the code slower. The unit shards of the same nightly
+    # run check the real limits (factor 1) without coverage.
+    env = _pytest_env("python-coverage")
+    assert env.get("MEHO_TIME_LIMIT_FACTOR") == "3"
+    assert "MEHO_SKIP_TIME_LIMITS" not in env
+
+
+def test_the_timing_job_checks_the_real_limits() -> None:
+    env = _pytest_env("python-timing-tests")
+    assert "MEHO_TIME_LIMIT_FACTOR" not in env
+    assert "MEHO_SKIP_TIME_LIMITS" not in env
 
 
 def test_the_workflow_runs_on_pull_request_merge_queue_night_and_by_hand() -> None:

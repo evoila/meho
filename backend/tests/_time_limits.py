@@ -20,6 +20,11 @@ run set the factor to 3, so a busy runner does not turn a required check
 red. The nightly run and a run started by hand set it to 1 and so check
 the real limits. A test that waits for a condition with a timeout takes
 the timeout from it too.
+The nightly coverage job sets the factor to 3 at every run: coverage makes
+the code slower, and the unit shards of the same night check the real
+limits without coverage. :func:`check_time_limit` takes the factor too, so
+the coverage job does not fail a marked test on time either; the timing job
+sets no factor and checks the real limit.
 ``test_time_limits.py`` fails on a new raw comparison of a measured time
 with a number.
 """
@@ -30,10 +35,10 @@ import os
 
 
 def check_time_limit(value: float, limit: float, message: str) -> None:
-    """Fail when ``value`` is not below ``limit``, unless time limits are off."""
+    """Fail when ``value`` is not below ``limit`` times the factor, unless time limits are off."""
     if os.environ.get("MEHO_SKIP_TIME_LIMITS") == "1":
         return
-    assert value < limit, message
+    assert value < wallclock_limit(limit), message
 
 
 def wallclock_limit(seconds: float) -> float:

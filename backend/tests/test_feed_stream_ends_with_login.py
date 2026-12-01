@@ -69,6 +69,7 @@ from tests._oidc_jwt_helpers import (
     mock_discovery_and_jwks,
     public_jwks,
 )
+from tests._time_limits import wallclock_limit
 from tests.broadcast_admission_helpers import seed_announcement
 
 _TENANT = uuid.UUID("55555555-5555-5555-5555-555555555555")
@@ -209,7 +210,7 @@ async def test_feed_stream_with_a_long_token_ends_after_the_longest_time(
         took = time.monotonic() - started
 
     assert response.status_code == 200
-    assert 0.9 <= took <= 5.0
+    assert 0.9 <= took <= wallclock_limit(5.0)
 
 
 # ---------------------------------------------------------------------------
@@ -436,7 +437,7 @@ async def test_stalled_first_read_ends_the_stream_at_the_deadline(
         )
     )
     assert frames == []
-    assert time.monotonic() - started < 2.0
+    assert time.monotonic() - started < wallclock_limit(2.0)
 
 
 async def test_stalled_live_read_ends_the_stream_at_the_deadline(
@@ -457,7 +458,7 @@ async def test_stalled_live_read_ends_the_stream_at_the_deadline(
         )
     )
     assert frames == []
-    assert time.monotonic() - started < 2.0
+    assert time.monotonic() - started < wallclock_limit(2.0)
 
 
 async def test_database_read_cut_off_at_the_deadline_ends_and_a_write_follows(
@@ -494,7 +495,7 @@ async def test_database_read_cut_off_at_the_deadline_ends_and_a_write_follows(
         )
     )
     assert frames == []
-    assert time.monotonic() - started < 2.0
+    assert time.monotonic() - started < wallclock_limit(2.0)
     assert entered.is_set()
     assert not finished.is_set()
 
@@ -543,7 +544,7 @@ async def test_left_read_that_never_ends_is_stopped_at_the_limit(
             )
         )
         assert frames == []
-        assert time.monotonic() - started < 2.0
+        assert time.monotonic() - started < wallclock_limit(2.0)
         assert entered.is_set()
         assert read_to_end._LEFT_READS
 

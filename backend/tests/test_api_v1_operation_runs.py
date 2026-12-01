@@ -43,6 +43,7 @@ from meho_backplane.operations.operation_run_service import (
     OperationRunService,
 )
 from meho_backplane.settings import get_settings
+from tests._time_limits import wallclock_limit
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import (
@@ -296,7 +297,7 @@ async def test_poll_with_wait_on_an_ended_run_answers_at_once() -> None:
         )
     assert response.status_code == 200
     assert response.json()["result"] == envelope
-    assert time.monotonic() - before < 10
+    assert time.monotonic() - before < wallclock_limit(10)
 
 
 @pytest.mark.parametrize("wait", [MAX_RUN_WAIT_SECONDS + 1, -1])

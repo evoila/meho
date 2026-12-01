@@ -290,7 +290,7 @@ async def test_snapshot_timeout_degrades_to_not_ready_without_hanging() -> None:
         {"name": "timeout", "ok": False, "detail": "readiness probe sweep exceeded 0.1s"}
     ]
     # Returned on the timeout, not after the probe's 5s sleep.
-    assert elapsed < 2.0, f"sweep should bail at the bound, took {elapsed:.2f}s"
+    assert elapsed < wallclock_limit(2.0), f"sweep should bail at the bound, took {elapsed:.2f}s"
 
 
 async def test_snapshot_timeout_bounds_a_blocking_sync_probe() -> None:
@@ -335,7 +335,9 @@ async def test_snapshot_timeout_bounds_a_blocking_sync_probe() -> None:
         ]
         # Returned on the timeout bound, not after the sync probe's 3s wait.
         # The whole point: a blocking sync probe must not stall the loop.
-        assert elapsed < 1.0, f"blocking sync probe should bail at the bound, took {elapsed:.2f}s"
+        assert elapsed < wallclock_limit(1.0), (
+            f"blocking sync probe should bail at the bound, took {elapsed:.2f}s"
+        )
     finally:
         release_probe.set()
 
@@ -775,7 +777,7 @@ async def test_sequential_ui_requests_do_not_serialise_on_a_blocking_probe(
     # catches a build where every page load waits out the bound, one after
     # another, even if the probe count stays low: 30 serialised waits would
     # take 15 s, above this limit.
-    assert elapsed < 10.0, (
+    assert elapsed < wallclock_limit(10.0), (
         f"{n_requests} page loads took {elapsed:.2f}s: a hang, or every page "
         f"load waited out the {bound} s probe bound"
     )

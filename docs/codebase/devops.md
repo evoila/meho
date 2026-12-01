@@ -2170,6 +2170,14 @@ Time limits in tests come in two kinds (`backend/tests/_time_limits.py`):
   in `_ms`, `monotonic()`, `perf_counter()`, `loop.time()`) with a
   number without the helper. The files that still do it are listed
   there with their count, and the counts may only go down.
+  Only the integration tests are left on that list.
+
+The nightly coverage job (`python-coverage`) sets `MEHO_TIME_LIMIT_FACTOR`
+to 3 at every run, because coverage makes the code slower. The unit
+shards of the same nightly run check the real limits without coverage.
+`check_time_limit` takes the factor too, so a marked test does not fail
+the coverage job on time either. The `python-timing-tests` job sets no
+factor, so it checks the real limits (#7570).
 
 The six `python-unit-shard` legs run on one of two heavy runner sets
 (ARC scale sets on the same machines; their sizes live outside this

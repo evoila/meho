@@ -37,6 +37,7 @@ from meho_backplane.connectors.linux.script_preview import (
 )
 from meho_backplane.main import app
 from meho_backplane.settings import get_settings
+from tests._time_limits import wallclock_limit
 from tests.test_connectors_linux_write import (
     _CONNECTOR_ID,
     _OPERATOR,
@@ -511,7 +512,7 @@ def test_a_page_read_of_a_script_with_one_long_line_answers_in_a_fixed_time(
     elapsed = time.monotonic() - started
     assert response.status_code == 200, response.text
     assert response.json()["script"] == "a" * SCRIPT_SHOWN_MAX_BYTES
-    assert elapsed < 30, elapsed
+    assert elapsed < wallclock_limit(30), elapsed
 
 
 # ---------------------------------------------------------------------------

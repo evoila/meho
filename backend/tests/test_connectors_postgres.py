@@ -81,6 +81,7 @@ from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._handler_resolve import reset_handler_cache
 from meho_backplane.settings import get_settings
+from tests._time_limits import wallclock_limit
 
 from ._vault_fakes import install_fake_client
 
@@ -471,7 +472,7 @@ def test_first_keyword_reads_many_line_comments_in_one_pass(line_end: str) -> No
     sql = f"-- x{line_end}" * 300_000 + "SELECT 1"
     started = time.perf_counter()
     assert first_significant_keyword(sql) == "SELECT"
-    assert time.perf_counter() - started < 2.0
+    assert time.perf_counter() - started < wallclock_limit(2.0)
 
 
 @pytest.mark.parametrize(
@@ -607,7 +608,7 @@ async def test_statement_checks_of_the_longest_text_end_quickly(
     started = time.perf_counter()
     with pytest.raises(PostgresReadOnlyError):
         await PostgresConnector().run_query(_make_operator(), _PgTarget(), {"sql": sql})
-    assert time.perf_counter() - started < 5.0
+    assert time.perf_counter() - started < wallclock_limit(5.0)
     mock.assert_not_awaited()
 
 

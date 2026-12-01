@@ -3401,6 +3401,11 @@ jobs:
           # (templates, data files, files outside backend/): see
           # tests/_test_map_reads.py. Each worker writes one record here.
           MEHO_TEST_MAP_READS_DIR: test-map-reads
+          # Coverage makes the code slower, so a time limit in a test
+          # (wallclock_limit, check_time_limit) is 3 times longer here, at
+          # every run. The unit shards of the same nightly run check the
+          # real limits without coverage (tests/_time_limits.py).
+          MEHO_TIME_LIMIT_FACTOR: "3"
         # Same unit sweep as the required lane (--ignore=tests/integration),
         # with -n 3 like the unit shards (#7103; see THREE WORKERS, 10 SHARDS
         # in this job's header). Each worker writes its own data file. --dist loadscope keeps a

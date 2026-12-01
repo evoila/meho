@@ -278,38 +278,99 @@ def test_report_only_mode_names_the_same_rows_as_enforce_mode() -> None:
     assert "data.result.0.values.1.1" in [path for _, path in enforce_rows]
 
 
-@pytest.mark.parametrize("op", [None, "loki.query_range"])
-@pytest.mark.parametrize("policy", [get_default_policy(), _CONTENT_POLICY], ids=["answer", "trace"])
-def test_a_password_after_the_end_line_is_counted_once(
-    op: str | None, policy: RedactionPolicy
-) -> None:
-    lines = [_key_line("BEGIN"), "madeupbody", _key_line("END") + " password=madeupsecretvalue"]
-    pairs = _pairs(lines, newest_first=False)
-    entries = [
-        entry
-        for entry in redact(pairs, policy, op=op).manifest
-        if entry.pattern == "api_key" and entry.path == "2.1"
-    ]
-    assert len(entries) == 1
-    assert entries[0].count == 1
+_BEGIN: Final = "-----BEGIN " + "PRIVATE " + "KEY-----"
+_END: Final = "-----END " + "PRIVATE " + "KEY-----"
+_TWO_PASSWORDS: Final = [
+    [_BEGIN, "start"],
+    ["password:", "madeupvalue123 password=madeupsecond456"],
+]
+_PEM: Final = "pem_private_key"
+
+#: Per payload: the manifest of ``main`` as (pattern, count, path), then the
+#: entries that only the column or time read adds.
+_MAIN_FIRST: Final[
+    dict[str, tuple[object, list[tuple[str, int, str]], list[tuple[str, int, str]]]]
+] = {
+    "two passwords in one field": (
+        _TWO_PASSWORDS,
+        [(_PEM, 1, "0.0"), (_PEM, 1, "0.1"), ("api_key", 1, "1.0"), ("api_key", 2, "1.1")],
+        [(_PEM, 1, "1.0")],
+    ),
+    "a password after the end line": (
+        _pairs(
+            [_key_line("BEGIN"), "madeupbody", _key_line("END") + " password=madeupsecretvalue"],
+            newest_first=False,
+        ),
+        [
+            ("pem_private_key_tail", 1, "2.0"),
+            ("pem_private_key_tail", 1, "2.1"),
+            (_PEM, 1, "0.1"),
+            ("api_key", 1, "2.1"),
+        ],
+        [(_PEM, 1, "1.1"), (_PEM, 1, "2.1")],
+    ),
+    "a third row": (
+        [*_TWO_PASSWORDS, ["plain", "password=madeuplast"]],
+        [
+            (_PEM, 1, "0.0"),
+            (_PEM, 1, "0.1"),
+            ("api_key", 1, "1.0"),
+            ("api_key", 2, "1.1"),
+            ("api_key", 1, "2.1"),
+        ],
+        [(_PEM, 1, "1.0"), (_PEM, 1, "2.0")],
+    ),
+    "a key with a dot and the same path nested": (
+        {
+            "log.rows": _TWO_PASSWORDS,
+            "log": {"rows": [["a", "b"], [_BEGIN, "password=madeupthird"], [_END, "c"]]},
+        },
+        [
+            ("pem_private_key_tail", 1, "log.rows.2.0"),
+            (_PEM, 1, "log.rows.0.0"),
+            (_PEM, 1, "log.rows.0.1"),
+            (_PEM, 1, "log.rows.1.0"),
+            (_PEM, 1, "log.rows.1.1"),
+            ("api_key", 1, "log.rows.1.0"),
+            ("api_key", 2, "log.rows.1.1"),
+        ],
+        [(_PEM, 1, "log.rows.1.0"), (_PEM, 1, "log.rows.2.0"), ("api_key", 1, "log.rows.1.1")],
+    ),
+    "a column key under a key with a dot": (
+        {
+            "log.rows": [
+                [_key_line("BEGIN"), "a"],
+                ["madeupbodyonly", "b"],
+                [_key_line("END"), "c"],
+            ],
+            "log": {
+                "rows": [
+                    ["a", "b"],
+                    ["\n".join([_key_line("BEGIN"), "madeupbodyZ", _key_line("END")]), "x"],
+                ]
+            },
+        },
+        [
+            ("pem_private_key_tail", 1, "log.rows.2.0"),
+            (_PEM, 1, "log.rows.0.0"),
+            (_PEM, 1, "log.rows.0.1"),
+            (_PEM, 1, "log.rows.1.0"),
+        ],
+        [(_PEM, 1, "log.rows.1.0"), (_PEM, 1, "log.rows.2.0")],
+    ),
+}
 
 
 @pytest.mark.parametrize("op", [None, "loki.query_range"])
 @pytest.mark.parametrize("policy", [get_default_policy(), _CONTENT_POLICY], ids=["answer", "trace"])
-def test_two_passwords_in_one_field_are_counted_twice(
-    op: str | None, policy: RedactionPolicy
+@pytest.mark.parametrize("case", list(_MAIN_FIRST))
+def test_the_entries_of_main_come_first_unchanged_and_new_entries_after(
+    case: str, op: str | None, policy: RedactionPolicy
 ) -> None:
-    rows = [
-        ["-----BEGIN " + "PRIVATE " + "KEY-----", "start"],
-        ["password:", "madeupvalue123 password=madeupsecond456"],
-    ]
-    entries = [
-        entry
-        for entry in redact(rows, policy, op=op).manifest
-        if entry.pattern == "api_key" and entry.path == "1.1"
-    ]
-    assert len(entries) == 1
-    assert entries[0].count == 2
+    payload, main, added = _MAIN_FIRST[case]
+    manifest = [(e.pattern, e.count, e.path) for e in redact(payload, policy, op=op).manifest]
+    assert manifest[: len(main)] == main
+    assert manifest[len(main) :] == added
 
 
 def test_trace_of_a_newest_first_answer_hides_every_body_line() -> None:

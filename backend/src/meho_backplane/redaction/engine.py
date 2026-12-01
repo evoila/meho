@@ -74,7 +74,8 @@ policy is responsible for ordering.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+import re
+from collections.abc import Mapping, Sequence
 from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -169,7 +170,8 @@ def redact(
     one time; at each string leaf every rule runs in turn, and a later
     rule sees the already-redacted output of earlier ones (see module
     docstring). The manifest holds the entries of the first rule, then
-    those of the next, each in traversal order.
+    those of the next, each in traversal order. Entries that only the
+    column or time read finds come after all of them (:func:`_add_plain_read`).
 
     **Shadow / detection-only mode (G11.4-T4 #1073).** When
     ``policy.mode == "shadow"`` the engine still walks the payload
@@ -206,14 +208,17 @@ def redact(
     # ``list``) that the JSONFlux reducer relies on.
     time_key = entry_time_key(op)
     current = _walk_and_apply(payload, applicable_rules, manifests, path="", time_key=time_key)
+    added: list[RedactionManifestEntry] = []
     if _has_new_read(payload, time_key):
-        current = _add_plain_read(payload, current, applicable_rules, manifests)
+        current, added = _add_plain_read(payload, current, applicable_rules, manifests)
     if policy.mode == "shadow":
         current = _walk_and_apply(payload, (), [], path="")
 
     return RedactionResult(
         redacted=current,
-        manifest=tuple(entry for rule_manifest in manifests for entry in rule_manifest),
+        manifest=tuple(
+            _public_path(entry) for rule_manifest in [*manifests, added] for entry in rule_manifest
+        ),
     )
 
 
@@ -323,16 +328,18 @@ def _add_plain_read(
     current: object,
     rules: tuple[RedactionRule, ...],
     manifests: list[list[RedactionManifestEntry]],
-) -> object:
+) -> tuple[object, list[RedactionManifestEntry]]:
     """Hide each text that the plain read hides too, so the column read never hides less.
 
     The plain read is the walk with every list in list order, with no
     time and no column read. A text that only the plain read changes is
     taken from it, with its manifest entries. A text that the two reads
-    change in two ways is hidden whole, with the key block rule. For each
-    rule and text, the manifest keeps the entries of the read that counts
-    more matches there: each match is counted once, never less than the
-    plain read counts.
+    change in two ways is hidden whole, with the key block rule.
+    *manifests* gets the entries of the plain read, unchanged and in
+    their order. An entry of the first read is returned, to be added
+    after all of them, only for a rule and text that the plain read has
+    no entry for. The paths name each text by its keys
+    (:func:`_join_path`), so a key with a dot is never another text.
     """
     found: list[list[RedactionManifestEntry]] = [[] for _ in manifests]
     plain = _walk_and_apply(payload, rules, found, path="", plain=True)
@@ -344,20 +351,12 @@ def _add_plain_read(
     merged = _merge_texts(
         payload, current, plain, path="", taken=taken, block=keys[0] if keys else None
     )
-    for own, extra in zip(manifests, found, strict=True):
-        first, second = _counts(own), _counts(extra)
-        more = {path for path, count in second.items() if count > first.get(path, 0)}
-        own[:] = [entry for entry in own if entry.path not in more]
-        own.extend(entry for entry in extra if entry.path in more)
-    return merged
-
-
-def _counts(entries: Iterable[RedactionManifestEntry]) -> dict[str, int]:
-    """Return the number of matches per path in *entries*."""
-    counts: dict[str, int] = {}
-    for entry in entries:
-        counts[entry.path] = counts.get(entry.path, 0) + entry.count
-    return counts
+    added: list[RedactionManifestEntry] = []
+    for own, plain_entries in zip(manifests, found, strict=True):
+        texts = {entry.path for entry in plain_entries}
+        added.extend(entry for entry in own if entry.path not in texts)
+        own[:] = plain_entries
+    return merged, added
 
 
 def _merge_texts(
@@ -709,8 +708,19 @@ def _join_path(parent: str, child: str) -> str:
 
     Root leaves get the empty path ``""`` so a top-level string
     payload (uncommon but legal) emits ``path=""`` rather than a
-    leading dot.
+    leading dot. Inside the walk a dot or a backslash in a key gets a
+    backslash before it, so two texts never share a path;
+    :func:`_public_path` takes these out for the manifest.
     """
+    if "." in child or "\\" in child:
+        child = child.replace("\\", "\\\\").replace(".", "\\.")
     if not parent:
         return child
     return f"{parent}.{child}"
+
+
+def _public_path(entry: RedactionManifestEntry) -> RedactionManifestEntry:
+    """Return *entry* with the path of the manifest: the keys as they are, joined with dots."""
+    if "\\" not in entry.path:
+        return entry
+    return entry.model_copy(update={"path": re.sub(r"\\(.)", r"\1", entry.path)})

@@ -108,8 +108,10 @@ once, however many rules the policy has. The engine returns:
   order, with no time and no column read, each inner list on its own.
   A text that either read changes is hidden. A text that the two reads
   change in two ways is hidden whole, with the `pem_private_key` mark.
-  The audit record counts each match once: for each rule and text it
-  keeps the entries of the read that counts more matches there.
+  The audit record keeps the entries of the plain read unchanged, in
+  their order. The other read adds an entry after all of them only for
+  a rule and text with no plain-read entry; where both count a text, the
+  plain read's count stands, also when the other read finds more there.
   So the column read and the time order can only hide more. A time
   that the plain read hides (the time of an `END` line) is hidden
   too. The plain read is a second walk, only for a payload with such
@@ -117,7 +119,8 @@ once, however many rules the policy has. The engine returns:
 - `manifest` — a tuple of `RedactionManifestEntry` records, one per
   rule firing per leaf, carrying `rule`, `pattern`, `action`,
   `count`, `span`, `reason`, and `path`. The entries of the first
-  rule come first, then those of the next rule, each in walk order. C1-b will persist this
+  rule come first, then those of the next rule, each in walk order.
+  Entries that only the column or time read adds come after all of them. C1-b will persist this
   verbatim into the audit row.
 
 The engine is **pure and side-effect-free**: no I/O, no logging, no

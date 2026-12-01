@@ -12,7 +12,8 @@ by itself, with the source ``meho``, on its own components
   store only, so every such target is MEHO's own;
 * a Keycloak target whose ``host``, ``fqdn`` or ``tls_server_name`` is the
   host of MEHO's own login address;
-* a ``postgres`` target at the host of MEHO's own database address.
+* a ``postgres`` target at a host of MEHO's own database address: every
+  host of a host list, also the ``host`` and ``hostaddr`` query values.
 
 An agent reads the mark only while the switch ``AGENT_TARGET_HIGH_RISK`` is
 on (:func:`agent_sees_mark`); the operator surfaces always show it.
@@ -21,10 +22,11 @@ Addresses are compared in lower case, without a trailing dot and without a
 port. A name is never resolved to an IP, and an IP never to a name: no DNS
 lookup takes part in a decision.
 
-A target at the same ``host`` or ``fqdn`` as a marked target of the same
+A target at the same ``host`` or ``fqdn`` as a high-risk target of the same
 tenant gets the mark too, with the source ``admin``
-(:func:`mark_after_write`). A mark is never cleared here: the register and
-change paths only add it.
+(:func:`mark_after_write`). A high-risk target here has the stored mark, or
+is MEHO's own component by the settings MEHO reads now. A mark is never
+cleared here: the register and change paths only add it.
 
 :func:`is_high_risk` is the one reader a decision uses. No decision reads it
 yet.
@@ -33,9 +35,11 @@ yet.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final, Literal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.input_refusal import FixedMessageError
@@ -78,6 +82,8 @@ _KEYCLOAK_PRODUCT: Final = "keycloak"
 _POSTGRES_PRODUCT: Final = "postgres"
 _ADDRESS_FIELDS: Final = ("host", "fqdn", "tls_server_name")
 _COPY_FIELDS: Final = ("host", "fqdn")
+_OWN_PRODUCTS: Final = (_VAULT_PRODUCT, _KEYCLOAK_PRODUCT, _POSTGRES_PRODUCT)
+_DATABASE_HOST_KEYS: Final = frozenset({"host", "hostaddr"})
 
 
 def refuse_mark_keys[T](value: T, field: str) -> T:
@@ -134,6 +140,47 @@ def _url_hosts(*urls: object) -> set[str]:
     return {address for address in found if address is not None}
 
 
+def _sqlalchemy_hosts(text: str) -> list[str]:
+    """The host and the ``host`` and ``hostaddr`` query values, as SQLAlchemy reads them.
+
+    Empty when SQLAlchemy cannot read the address.
+    """
+    try:
+        url = make_url(text)
+    except (ArgumentError, ValueError):
+        return []
+    items = [url.host or ""]
+    for key in _DATABASE_HOST_KEYS:
+        value = url.query.get(key)
+        values = (value,) if isinstance(value, str) else value or ()
+        for one in values:
+            items.extend(one.split(","))
+    return items
+
+
+def _database_hosts(url: object) -> set[str]:
+    """Every host of a database address.
+
+    The hosts of a host list (``@db1:5432,db2:5432/meho``) and every value
+    of a ``host`` or ``hostaddr`` query parameter, one or more times, also
+    as a comma list. A socket path (it starts with ``/``) is no host. The
+    hosts that SQLAlchemy reads from the address count too.
+    """
+    text = str(url or "").strip()
+    items = _sqlalchemy_hosts(text)
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        parts = None
+    if parts is not None:
+        items.extend(parts.netloc.rpartition("@")[2].split(","))
+        for key, value in parse_qsl(parts.query):
+            if key.lower() in _DATABASE_HOST_KEYS:
+                items.extend(value.split(","))
+    found = {normalise_address(unquote(item)) for item in items}
+    return {address for address in found if address is not None and not address.startswith("/")}
+
+
 def _product(target: Any) -> str:
     product = getattr(target, "product", None)
     return product.strip().lower() if isinstance(product, str) else ""
@@ -144,7 +191,8 @@ def meho_own_reason(target: Any, settings: Settings | None) -> MehoOwnReason | N
 
     *target* is a target row or a target model. *settings* is ``None`` when
     MEHO cannot read its settings: then every Keycloak target counts as
-    MEHO's own login system (fail closed).
+    MEHO's own login system, and every ``postgres`` target as MEHO's own
+    database (fail closed).
     """
     product = _product(target)
     if product == _VAULT_PRODUCT:
@@ -158,8 +206,10 @@ def meho_own_reason(target: Any, settings: Settings | None) -> MehoOwnReason | N
             settings.keycloak_discovery_url,
         )
         return "login_system" if _addresses(target, _ADDRESS_FIELDS) & own else None
-    if product == _POSTGRES_PRODUCT and settings is not None:
-        own = _url_hosts(settings.database_url)
+    if product == _POSTGRES_PRODUCT:
+        if settings is None:
+            return "database"
+        own = _database_hosts(settings.database_url)
         return "database" if _addresses(target, _ADDRESS_FIELDS) & own else None
     return None
 
@@ -191,31 +241,50 @@ def high_risk_view(target: Any) -> tuple[bool, HighRiskSource | None]:
     return False, None
 
 
-def _stored_reason(target: Any) -> MehoOwnReason | None:
+def _stored_reason(target: Any, settings: Settings | None) -> MehoOwnReason | None:
     """:func:`meho_own_reason` for a mark that is stored, so never a guess.
 
     A fail-closed answer is not stored: a stored ``meho`` mark never goes
     away, and :func:`is_high_risk` gives the fail-closed answer by itself.
     """
-    settings = read_settings()
     if settings is None and _product(target) != _VAULT_PRODUCT:
         return None
     return meho_own_reason(target, settings)
 
 
 async def _marked_peer_at_same_address(session: AsyncSession, row: TargetORM) -> bool:
+    """Whether a high-risk target of *row*'s tenant has *row*'s ``host`` or ``fqdn``.
+
+    A peer counts with its stored mark, or when it is MEHO's own component
+    now (:func:`_stored_reason`), so an older row without a stored mark
+    counts too.
+    """
     addresses = _addresses(row, _COPY_FIELDS)
     if not addresses:
         return False
     result = await session.execute(
-        select(TargetORM.host, TargetORM.fqdn).where(
+        select(
+            TargetORM.product,
+            TargetORM.host,
+            TargetORM.fqdn,
+            TargetORM.tls_server_name,
+            TargetORM.high_risk,
+        ).where(
             TargetORM.tenant_id == row.tenant_id,
             TargetORM.deleted_at.is_(None),
-            TargetORM.high_risk.is_(True),
             TargetORM.id != row.id,
+            or_(
+                TargetORM.high_risk.is_(True),
+                *(func.lower(TargetORM.product).contains(name) for name in _OWN_PRODUCTS),
+            ),
         )
     )
-    return any(_addresses(peer, _COPY_FIELDS) & addresses for peer in result.all())
+    settings = read_settings()
+    return any(
+        _addresses(peer, _COPY_FIELDS) & addresses
+        and (peer.high_risk or _stored_reason(peer, settings) is not None)
+        for peer in result.all()
+    )
 
 
 def mark_meho_own(row: TargetORM) -> None:
@@ -224,7 +293,7 @@ def mark_meho_own(row: TargetORM) -> None:
     The change path runs it before and after the change, so a row from
     before the mark existed keeps its mark when its address changes.
     """
-    if row.high_risk_source != SOURCE_MEHO and _stored_reason(row) is not None:
+    if row.high_risk_source != SOURCE_MEHO and _stored_reason(row, read_settings()) is not None:
         row.high_risk = True
         row.high_risk_source = SOURCE_MEHO
 
@@ -234,7 +303,8 @@ async def mark_after_write(session: AsyncSession, row: TargetORM) -> None:
 
     MEHO's own component gets the source ``meho``, also over an ``admin``
     mark (:func:`mark_meho_own`). Otherwise a target at the same ``host`` or
-    ``fqdn`` as a marked target of the same tenant gets the source ``admin``.
+    ``fqdn`` as a high-risk target of the same tenant gets the source
+    ``admin`` (:func:`_marked_peer_at_same_address`).
     """
     mark_meho_own(row)
     if row.high_risk:

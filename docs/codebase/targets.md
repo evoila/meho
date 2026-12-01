@@ -314,12 +314,15 @@ The code is in `targets/high_risk.py`. No decision reads the mark yet.
   `tls_server_name` is the host of `KEYCLOAK_ISSUER_URL`,
   `KEYCLOAK_ADMIN_URL` or `KEYCLOAK_DISCOVERY_URL`.
 - `database`: a `postgres` target whose `host`, `fqdn` or
-  `tls_server_name` is the host of `DATABASE_URL`.
+  `tls_server_name` is a host of `DATABASE_URL`. Every host counts: each
+  host of a host list (`@db1:5432,db2:5432/meho`) and each value of a
+  `host` or `hostaddr` query parameter (`?host=db1:5432&host=db2:5432`,
+  or `?host=db1,db2`). A socket path is no host.
 
 Addresses are compared in lower case, without a trailing dot and
 without a port. A name is never resolved to an IP, or an IP to a name.
 When MEHO cannot read its settings, every Keycloak target counts as its
-login system (fail closed).
+login system, and every `postgres` target as its database (fail closed).
 
 **When MEHO checks.** `create_target` and `apply_target_update` call
 `mark_after_write` after the change. The REST routes, the web console,
@@ -329,8 +332,11 @@ through these two functions. `apply_target_update` also calls
 its `meho` mark when its address changes.
 
 - A `meho` mark is never taken off, also when the address changes later.
-- A target at the same `host` or `fqdn` as a marked live target of the
-  same tenant gets the mark with the source `admin`.
+- A target at the same `host` or `fqdn` as a high-risk live target of
+  the same tenant gets the mark with the source `admin`. A high-risk
+  target here has the stored mark, or is one of MEHO's own components by
+  the settings MEHO reads now, also when its row has no stored mark yet.
+  A fail-closed answer does not count here.
 - A fail-closed answer is not stored: a stored `meho` mark never goes
   away, and the reader gives the fail-closed answer by itself.
 

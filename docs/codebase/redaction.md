@@ -259,21 +259,32 @@ one list of secret shapes. These places use it:
   its `BEGIN` line). A script that writes a `named.conf` or an rndc key file
   can hold a BIND key secret. The preview puts one marker in place of the
   whole value in these forms, before its word-by-word rules run:
-  * the value after `secret` in a `key "<name>" {` block, when no other `{`
-    and no `}` stand between the `{` of the block and the value. White space
-    and BIND comments (`/* */`, `//`, `#`) may stand between `key "<name>"`
-    and its `{`, when `key` starts at most 256 characters before the `{`;
-  * the value after `cookie-secret`, also with BIND comments between the two outside a double-quoted shell string, when `cookie-secret` starts at most 256 characters before the value;
+  * the value (base64 or hex text) after `secret` in a `key "<name>" {`
+    block in plain config text (a `named.conf` file, a here-document, an
+    `echo` in single quotes), when `key` starts at most 256 characters
+    before the `{`, and no other `{` and no `}` stand between the `{` of the
+    block and the value. White space and BIND comments (`/* */`, `//`, `#`)
+    may stand between `key "<name>"` and its `{`;
+  * the value after `cookie-secret` in plain config text, when
+    `cookie-secret` starts at most 256 characters before the value. White
+    space and BIND comments may stand between the two;
   * a value after `secret` that is a BIND key: base64 that decodes to 16, 20,
-    28, 32, 48 or 64 bytes (the key sizes of the HMAC algorithms of BIND) and
-    encodes back to the same text, and that holds a capital letter, `+`, `/`
-    or `=`. This holds wherever `secret` stands as a word of its own (right before it is white space, the start of the text, or one of `{`, `}`, `;`, `!`, `/`, `"`, `#`), also on a lone line such as
-    `sed -i 's/secret ".*";/secret "<key>";/' rndc.key`;
+    28, 32, 48 or 64 bytes (the key sizes of the HMAC algorithms of BIND),
+    encodes back to the same text, and holds a capital letter, `+`, `/` or
+    `=`. Here `secret` stands in plain config text or in a BIND comment, as a
+    word of its own: right before it and right after it stand white space,
+    the start or the end of the text, or one of `{`, `}`, `;`, `!`, `/`, `"`,
+    `#`. The value is the next text in `"`, or a word that `;` follows.
+    White space may stand between `secret` and the value, and in plain
+    config text BIND comments may stand there too. A lone line such as
+    `sed -i 's/secret ".*";/secret "<key>";/' rndc.key` is one such form;
   * a value between escaped quotes inside a double-quoted shell string
-    (`echo "key \"k\" { secret \"<key>\"; };"`), with only white space between the keyword and the value: after `cookie-secret`
-    any base64 or hex value, after `secret` a BIND key as above. The BIND
-    finder reads this form for every place that uses the one list, and the
-    Go copy of the session upload check reads it too. The session upload check and its Go copy read a file line by line, so they find this form only when the opening `"` of the shell string is on the line of the value.
+    (`echo "key \"k\" { secret \"<key>\"; };"`), right after the keyword and
+    white space: after `cookie-secret` any base64 or hex value, after
+    `secret` a BIND key as above. The command preview, the approval card,
+    the stored result and the knowledge page check find this form. The
+    session upload check and its Go copy find it when the value stands on
+    the line of the opening `"` of the shell string.
 
   The preview also puts one marker in place of the whole value of a Ceph key that the `ceph_key` shape finds, before its word-by-word rules run: `key`, then `=` or `:` (plain quotes and white space may stand around it), then a value that starts with `AQ` (`key = AQ...==`, `key: AQ...`, `"key": "AQ..."`). The label and the quotes stay. So in the forms of this list, a `NAME=` inside the base64 value never leaves the head of a key readable. A command such as
   `kubectl delete secret "name";`, also after a closed key block or inside

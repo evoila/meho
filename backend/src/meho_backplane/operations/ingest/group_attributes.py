@@ -543,8 +543,8 @@ async def refresh_group_marks(
     A group whose imported operations the pack's overlay names, every one
     of them, counts as confirmed by the pack. Otherwise a group is not
     confirmed when one of its imported operations has no stored attributes,
-    or was added after the group was confirmed (nobody reviewed it). Every
-    other group keeps its mark.
+    joined the group in this import, or was added after the group was
+    confirmed (nobody reviewed it). Every other group keeps its mark.
 
     When this step clears a person's mark or gives the group the pack's
     mark in its place, it writes one audit row for the group under the
@@ -579,7 +579,11 @@ async def refresh_group_marks(
             if before != confirmer:
                 group.attributes_confirmed_by = confirmer
                 group.attributes_confirmed_at = now
-        elif not declared or _added_after(rows, group.attributes_confirmed_at):
+        elif (
+            not declared
+            or any(row.op_id in joined_op_ids for row in rows)
+            or _added_after(rows, group.attributes_confirmed_at)
+        ):
             group.attributes_confirmed_by = None
             group.attributes_confirmed_at = None
         if before is not None and before != confirmer and group.attributes_confirmed_by != before:

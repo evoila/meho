@@ -1516,9 +1516,11 @@ change keeps its stored attributes. Any other existing row gets empty
 attributes (or the overlay's, when the overlay names it), and its group
 loses its "confirmed" mark at once. After the grouping step, a group is
 not confirmed when it holds an imported operation with empty attributes,
-or an operation added after the group was confirmed (a new operation that
-joined the group, also one the overlay declares). An overlay that names
-every imported row of the group confirms it again.
+an operation that joined the group in this import (it had no group before
+the grouping step, also when it is older than the confirmation or the
+overlay declares it), or an operation added after the group was
+confirmed. An overlay that names every imported row of the group confirms
+it again.
 
 **A person's answers stay theirs.** A group names a person only for
 answers that this person gave. When a new import brings an overlay entry

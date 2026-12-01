@@ -703,6 +703,34 @@ async def test_operation_that_joins_a_group_under_a_full_overlay_gives_the_pack_
 
 
 @pytest.mark.asyncio
+async def test_operation_that_joins_a_group_ends_a_persons_mark(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(
+        embedding, _spec(), llm=[_PROPOSE, json.dumps({_LIST: "items", _ADD: "items"}), "{}"]
+    )
+    assert (await _rows())[_DROP].group_id is None
+    await _confirm()
+
+    overlay = "    attributes_overlay:\n" + _overlay_entry(
+        "DELETE", "/items/{id}", deletes="true", cannot_be_undone="false"
+    )
+    _serve_catalog(monkeypatch, _CATALOG_HEAD + overlay)
+    await _import(embedding, _spec(), llm=[json.dumps({_DROP: "items"})])
+
+    assert (await _rows())[_DROP].group_id is not None
+    group = await _group()
+    assert group.attributes_confirmed_by is None
+    assert group.attributes_confirmed_at is None
+    [audit] = await _changed_answers_audit()
+    assert audit.event_class == AuditEventClass.CONFIG_CHANGE
+    assert audit.payload["cleared_confirmed_by"] == "person-7327"
+    assert audit.payload["mark_cleared"] is True
+    assert {change["op_id"] for change in audit.payload["changes"]} == {_DROP}
+
+
+@pytest.mark.asyncio
 async def test_mark_set_while_the_import_runs_gets_its_audit_row(
     monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
 ) -> None:

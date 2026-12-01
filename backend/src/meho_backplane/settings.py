@@ -59,8 +59,8 @@ __all__ = [
 #: The mark of a setting that changes what an AI agent sees. Put it on a
 #: ``bool`` field as ``Field(default=False, json_schema_extra=AGENT_FACING)``.
 #: ``GET /version`` lists every marked setting with its value
-#: (:func:`meho_backplane.version.agent_switches`). Only ``bool`` settings
-#: may carry it, so no text, address or secret reaches that answer.
+#: (:func:`meho_backplane.version.agent_switches`). Only ``bool`` and ``int``
+#: settings may carry it, so no text, address or secret reaches that answer.
 AGENT_FACING: Final[JsonDict] = {"agent_facing": True}
 
 #: Driver schemes accepted on ``DATABASE_URL``. Both are async — the
@@ -1982,6 +1982,10 @@ class Settings(BaseModel):
         default=BAKED_MODEL_CACHE_DIR,
         min_length=1,
     )
+    # #6785 -- how many index groups the meaning half of the search looks
+    # into. 0 sets nothing and keeps the server default (1). Above 0, the
+    # vector query sets ``ivfflat.probes`` for its own transaction.
+    retrieval_ivfflat_probes: int = Field(default=0, ge=0, le=100, json_schema_extra=AGENT_FACING)
     # L8 + L14 (#101) — root the server-side kb bulk-ingest is confined
     # to. The ingest ``directory`` argument is resolved (symlinks
     # followed) and rejected unless it lands within this root, so a
@@ -2867,6 +2871,13 @@ class Settings(BaseModel):
     #: (:mod:`meho_backplane.connectors.keycloak.answer_realm`). Off: no
     #: answer has the ``managed_realm`` field. Set via ``KEYCLOAK_ANSWER_REALM``.
     keycloak_answer_realm: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: The high risk mark of a target in what an agent reads, behind a switch
+    #: that is off by default. When on, each row of ``list_targets`` and each
+    #: near-miss row of a ``no_target`` / ``ambiguous_target`` answer has
+    #: ``high_risk`` and ``high_risk_source``
+    #: (:mod:`meho_backplane.targets.high_risk`). Off: these answers are as
+    #: before. Set via ``AGENT_TARGET_HIGH_RISK``.
+    agent_target_high_risk: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: A dry run on the cluster in ``preview_operation`` for ``k8s.apply``,
     #: behind a switch that is off by default. When on, the preview sends a
     #: server-side apply with ``dryRun=All`` for every document of the
@@ -3531,6 +3542,7 @@ def get_settings() -> Settings:
             "RETRIEVAL_MODEL_CACHE_DIR",
             BAKED_MODEL_CACHE_DIR,
         ),
+        retrieval_ivfflat_probes=int(os.environ.get("RETRIEVAL_IVFFLAT_PROBES", "0")),
         kb_ingest_root=os.environ.get(
             "KB_INGEST_ROOT",
             "/opt/meho/kb-ingest",
@@ -4082,6 +4094,9 @@ def get_settings() -> Settings:
         ),
         keycloak_answer_realm=parse_bool_env(
             os.environ.get("KEYCLOAK_ANSWER_REALM"),
+        ),
+        agent_target_high_risk=parse_bool_env(
+            os.environ.get("AGENT_TARGET_HIGH_RISK"),
         ),
         k8s_apply_preview_dry_run=parse_bool_env(
             os.environ.get("K8S_APPLY_PREVIEW_DRY_RUN"),

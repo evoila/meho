@@ -13,7 +13,7 @@
 The texts are for agents: an agent picks an operation from its summary,
 description, group text and guidance, and fills in the inputs from the
 field descriptions. MEHO's operation contract check
-(``backend/tests/test_operation_contracts.py``) checks these texts.
+(``backend/tests/cross/test_operation_contracts.py``) checks these texts.
 
 This file imports MEHO only through the connector kit.
 """

@@ -78,6 +78,47 @@ would stay there. Reference:
 tests again. Then check: does your change add a line to a file that other
 features also edit? If yes, move that part into your own module.
 
+## Where tests go
+
+The unit tests are in `backend/tests/`. Most files sit flat in that
+folder. Two kinds of tests have their own folder:
+
+- **A test of one connector** goes in `backend/tests/connectors/<name>/`,
+  with that connector's test helpers. Such a test uses only that
+  connector. The folder name is the name of the connector folder in
+  `backend/src/meho_backplane/connectors/`. The connectors get their
+  folders step by step. Until a connector has its folder, its tests stay
+  flat, named `test_connectors_<name>_*.py`.
+- **A test that looks at many parts at once** goes in
+  `backend/tests/cross/`. For example: a test that starts the whole app,
+  reads every module or every connector, or checks a rule for every
+  registered operation. These are exactly the files in `CONTRACT_TESTS`
+  (`backend/tests/_unit_connector_select.py`). When you add a file there,
+  add it to that list too. The short CI run for a change to one connector
+  always runs this list.
+- **Every other test** stays flat in `backend/tests/` for now.
+
+The core packages (for example policy, audit or the API) get no test
+folders yet. Most core tests send a request through the app, and one
+request runs sign-in, policy, audit and broadcast code. So a core test
+uses many packages at once. Core packages get folders only after the
+tests that send a request are split from the tests of plain functions.
+
+Rules that CI checks:
+
+- Each unit test file name is used once under `backend/tests/`
+  (`test_unit_test_file_names_are_unique` in
+  `backend/tests/test_unit_test_map.py`). When a test file moves to another
+  folder, the CI test picker finds it by its name.
+- `folder_problems` in `backend/tests/_unit_connector_select.py` checks the
+  folders: `tests/cross/`, `tests/connectors/` and each
+  `tests/connectors/<name>/` have an `__init__.py`; `tests/cross/` holds exactly
+  the `CONTRACT_TESTS` files; a connector test folder is named after a
+  connector that no code outside the connector folders uses; and a file in
+  a connector test folder uses no other connector.
+- When you move a test file, also change its path in
+  `backend/tests/_unit_shard_durations.json`, so the CI shards stay even.
+
 ## Examples in this repo
 
 - **Kubernetes typed operations.** Each `ops_<feature>.py` module in

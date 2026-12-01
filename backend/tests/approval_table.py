@@ -15,14 +15,14 @@ They come only from declared sources: the stored columns, the parameter
 schema, and the op class. The nine attributes are read through
 ``facts_of`` (``meho_backplane.operations.attribute_rules``); only
 ``hard_to_undo`` is read from its column here.
-``tests/test_approval_table_snapshot.py`` fails when the code and the file
+``tests/cross/test_approval_table_snapshot.py`` fails when the code and the file
 differ. The CI job "Secret hiding compared with the base branch" also judges
 the file against the base branch (``scripts/ci/approval_table_judge.py``).
 
 Write the file again, from ``backend/``::
 
     MEHO_WRITE_APPROVAL_TABLE=1 uv run pytest -o tmp_path_retention_policy=failed \\
-        tests/test_approval_table_snapshot.py
+        tests/cross/test_approval_table_snapshot.py
 
 The table is the built-in default only: no install override (the test
 removes ``SERVICE_GRANT_DELETE_SHAPED_PATTERNS``), no tenant policy row, no
@@ -50,7 +50,7 @@ from meho_backplane.policy.store import connector_id_of
 WRITE_ENV = "MEHO_WRITE_APPROVAL_TABLE"
 WRITE_COMMAND = (
     f"{WRITE_ENV}=1 uv run pytest -o tmp_path_retention_policy=failed "
-    "tests/test_approval_table_snapshot.py"
+    "tests/cross/test_approval_table_snapshot.py"
 )
 
 Row = dict[str, Any]

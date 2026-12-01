@@ -19,7 +19,7 @@ import json
 import logging
 import secrets
 import uuid
-from collections.abc import Iterator
+from collections.abc import Coroutine, Iterator
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
@@ -44,6 +44,8 @@ from meho_backplane.flight_recorder.config import reset_flight_recorder_config_c
 from meho_backplane.operations import dispatch, register_typed_operation, reset_dispatcher_caches
 from meho_backplane.operations._handler_resolve import reset_handler_cache
 from meho_backplane.settings import get_settings
+from tests._time_limits import wallclock_limit
+from tests.conftest import MehoLogs
 
 _TENANT_ID = UUID("00000000-0000-0000-0000-00000000d302")
 _PRODUCT = "redirdemo"
@@ -53,6 +55,12 @@ _CONNECTOR_ID = f"{_IMPL_ID}-{_VERSION}"
 _OP_ID = "redirdemo.thing.get"
 _START = "/api/thing"
 _OTHER_HOST = "other.test.invalid"
+
+#: Time limit, in seconds, of one dispatch. A normal one, with four tries of
+#: a 5xx answer and their waits, takes about four seconds.
+_DISPATCH_LIMIT_S = 20.0
+#: Time limit, in seconds, of every other step of :func:`_run`.
+_STEP_LIMIT_S = 10.0
 
 
 def _made_up() -> str:
@@ -104,6 +112,7 @@ async def _start_server(
     *,
     status: str = "302 Found",
     short_body: frozenset[str] = frozenset(),
+    no_answer: frozenset[str] = frozenset(),
     route_status: dict[str, str] | None = None,
     route_body: dict[str, bytes] | None = None,
 ) -> _Server:
@@ -112,7 +121,8 @@ async def _start_server(
     *route_status* and *route_body* set the status line and the body of one
     route. The text ``{port}`` in a header value becomes the server's port.
     A path in *short_body* answers a 200 whose body ends before its
-    ``Content-Length``.
+    ``Content-Length``. A path in *no_answer* gets no answer: the server
+    waits until the client closes the connection.
     """
     state = _Server(server=None, port=0)  # type: ignore[arg-type]
     statuses = route_status or {}
@@ -125,6 +135,9 @@ async def _start_server(
             while (await reader.readline()) not in (b"\r\n", b"\n", b""):
                 pass
             state.hits.append(path)
+            if path in no_answer:
+                await reader.read()
+                return
             if path in short_body:
                 head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                 writer.write(f'{head}Content-Length: 100\r\n\r\n{{"a":'.encode("latin-1"))
@@ -333,38 +346,87 @@ async def _vendor_call_bodies(audit_id: UUID) -> list[Any]:
         return [span.attributes.get("response_body") for span in spans]
 
 
+def _task_stacks() -> str:
+    """Where each task of the event loop waits, as text: its full chain of awaits."""
+    return "\n".join(asyncio.format_call_graph(task) for task in asyncio.all_tasks())
+
+
+async def _within[T](
+    step: str,
+    work: Coroutine[Any, Any, T],
+    *,
+    seconds: float = _STEP_LIMIT_S,
+    server: _Server | None = None,
+) -> T:
+    """Run *work* for at most *seconds* (times the factor of :func:`wallclock_limit`).
+
+    When the limit passes, the test fails with a message that names *step*,
+    the requests the local *server* got, and where each task waits. The
+    stacks are taken before *work* is stopped, so they show the wait itself.
+    """
+    limit = wallclock_limit(seconds)
+    task = asyncio.ensure_future(work)
+    done, _ = await asyncio.wait({task}, timeout=limit)
+    if task in done:
+        return task.result()
+    stacks = _task_stacks()
+    task.cancel()
+    await asyncio.wait({task}, timeout=wallclock_limit(_STEP_LIMIT_S))
+    got = f" The local server got these requests: {server.hits}." if server else ""
+    pytest.fail(
+        f"The step '{step}' did not end within {limit:g} s.{got}\nWhere each task waits:\n{stacks}",
+        pytrace=False,
+    )
+
+
+async def _register_in_new_session(trace: bool) -> None:
+    async with get_sessionmaker()() as session:
+        await _register(session, trace=trace)
+
+
 async def _run(
-    caplog: pytest.LogCaptureFixture,
+    meho_logs: MehoLogs,
     routes: dict[str, dict[str, str]],
     *,
     trace: bool = True,
+    dispatch_limit_s: float = _DISPATCH_LIMIT_S,
     **server_options: Any,
 ) -> tuple[Any, dict[str, str], list[dict[str, Any]]]:
-    """Dispatch the operation; return the result, each place as text, and the log events."""
-    async with get_sessionmaker()() as session:
-        await _register(session, trace=trace)
-    server = await _start_server(routes, **server_options)
-    caplog.set_level(logging.DEBUG)
+    """Dispatch the operation; return the result, each place as text, and the log events.
+
+    Each step has a time limit of its own (:func:`_within`), so a wait fails
+    in seconds with a message that names the step.
+    """
+    await _within("register the operation", _register_in_new_session(trace))
+    server = await _within("start the local server", _start_server(routes, **server_options))
+    meho_logs.caplog.set_level(logging.DEBUG)
     try:
         with capture_logs() as events:
-            result = await dispatch(
-                operator=_operator(),
-                connector_id=_CONNECTOR_ID,
-                op_id=_OP_ID,
-                target=_Target(port=server.port),
-                params={},
+            result = await _within(
+                f"dispatch of {_OP_ID}",
+                dispatch(
+                    operator=_operator(),
+                    connector_id=_CONNECTOR_ID,
+                    op_id=_OP_ID,
+                    target=_Target(port=server.port),
+                    params={},
+                ),
+                seconds=dispatch_limit_s,
+                server=server,
             )
     finally:
         server.server.close()
-        await server.server.wait_closed()
+        await _within("close the local server", server.server.wait_closed())
     assert result.audit_id is not None
-    audit_text, trace_text = await _stored_text(result.audit_id, trace=trace)
+    audit_text, trace_text = await _within(
+        "read the audit row and the stored trace", _stored_text(result.audit_id, trace=trace)
+    )
     places = {
         "answer": result.model_dump_json(),
         "audit row": audit_text,
         "stored trace": trace_text,
         "log events": repr(events),
-        "log records": caplog.text,
+        "log records": meho_logs.text(),
         "agent copy of the trace": _AGENT_STORE.text(),
     }
     return result, places, events

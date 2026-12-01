@@ -43,6 +43,7 @@ from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import ISSUER as _ISSUER
 from ._oidc_jwt_helpers import make_rsa_keypair, mint_token, mock_discovery_and_jwks, public_jwks
 from ._vault_fakes import install_fake_vault
+from .conftest import MehoLogs
 
 _TENANT = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 _KC_INTERNAL_ID = "cc000000-0000-0000-0000-0000000beef0"
@@ -364,8 +365,7 @@ async def test_events_durable_resume(client: TestClient) -> None:
 @pytest.mark.asyncio
 async def test_pair_secret_is_not_in_audit_row_or_logs(
     client: TestClient,
-    caplog: pytest.LogCaptureFixture,
-    capfd: pytest.CaptureFixture[str],
+    meho_logs: MehoLogs,
 ) -> None:
     """The one-time ``client_secret`` is only in the HTTP answer (#4891).
 
@@ -397,7 +397,6 @@ async def test_pair_secret_is_not_in_audit_row_or_logs(
         rendered = json.dumps(row.payload, default=str) + row.path + row.operator_sub
         assert secret not in rendered, row.payload
 
-    captured = capfd.readouterr()
-    logs = captured.out + captured.err + caplog.text
+    logs = meho_logs.text()
     assert "addon_pair" in logs
     assert secret not in logs

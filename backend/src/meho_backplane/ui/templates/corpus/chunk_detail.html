@@ -115,6 +115,7 @@
               <input type="hidden" name="read_handle" value="{{ read_handle }}">
               <input type="hidden" name="cursor" value="{{ read.next }}">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              {% if session_tenant is not none %}<input type="hidden" name="meho_tenant" value="{{ session_tenant.id }}">{% endif %}
               {{ button("Show more", variant="quiet", size="xs", class="px-1", type="submit") }}
             </form>
           {% endif %}

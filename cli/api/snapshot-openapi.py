@@ -109,7 +109,10 @@ def _downgrade_exclusive_bounds(node: Any) -> Any:
 # (schema, property) pairs whose ``null`` the Go client must keep. The list
 # is explicit: on a request field the API compatibility check counts the
 # ``allOf`` wrapper as a breaking change.
-_NULLABLE_OBJECT_REFS = {("ClassificationValues", "in_force")}
+_NULLABLE_OBJECT_REFS = {
+    ("ClassificationValues", "in_force"),
+    ("TargetFormClass", "test_operation_run"),
+}
 
 
 def _wrap_nullable_object_refs(spec: dict) -> dict:

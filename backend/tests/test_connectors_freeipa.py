@@ -96,6 +96,8 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+    # A test here turns trace capture on for a tenant id that other files use.
+    reset_flight_recorder_config_cache_for_testing()
 
 
 @pytest.fixture(autouse=True)

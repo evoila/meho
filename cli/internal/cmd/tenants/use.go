@@ -175,8 +175,17 @@ func chooseTenant(
 				"Pick one with `meho tenants use <name>`.", wanted, tenantList(tenants))),
 			jsonOut)
 	}
-	cfg.Tenant = &auth.Tenant{ID: chosen.TenantId.String(), Name: chosen.Name}
-	if err := auth.SaveConfig(cfg); err != nil {
+	tenant := &auth.Tenant{ID: chosen.TenantId.String(), Name: chosen.Name}
+	if err := auth.UpdateConfig(func(prev auth.Config, loadErr error) (auth.Config, error) {
+		if loadErr != nil {
+			return auth.Config{}, loadErr
+		}
+		if !sameURL(prev.BackplaneURL, backplaneURL) {
+			return auth.Config{}, fmt.Errorf("the backplane of your last login changed to %s while this command ran; run it again", prev.BackplaneURL)
+		}
+		prev.Tenant = tenant
+		return prev, nil
+	}); err != nil {
 		return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(err.Error()), jsonOut)
 	}
 	if env := strings.TrimSpace(os.Getenv(api.TenantEnv)); env != "" {

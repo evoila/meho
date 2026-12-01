@@ -101,7 +101,9 @@ never offering a value field. The default-on per-tenant scope guard
 ``extras.exception_class == "VaultTenantScopeError"`` -- rendered as a clear
 scope message, not a raw 403. The put and delete POSTs run the same check on
 the form's mount and path before they dispatch, so a path outside the tenant
-folder shows that message at once and makes no approval request.
+folder shows that message at once and makes no approval request. The
+refusal still leaves a trace: one ``denied`` audit row and one log line, with
+no path and no value in them (:mod:`.scope_refusal`).
 
 RBAC (load-bearing -- OPERATOR tier, the gate is policy not role)
 -----------------------------------------------------------------
@@ -156,6 +158,7 @@ from meho_backplane.ui.routes.vault.routes import (
     _resolve_operator,
     _vault_connector_id,
 )
+from meho_backplane.ui.routes.vault.scope_refusal import record_scope_refusal
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_vault_writes_router"]
@@ -505,7 +508,7 @@ async def _render_put_result(
         params["cas"] = cas_value
 
     if _outside_tenant_scope(operator, clean_mount, params["path"]):
-        return await _render_write_result(request, "put", _scope_error_envelope(_OP_PUT), operator)
+        return await _refuse_outside_folder(request, "put", operator, connector_id, _OP_PUT)
     envelope = await _dispatch_write(operator, connector_id, _OP_PUT, target, params)
     return await _render_write_result(request, "put", envelope, operator)
 
@@ -541,9 +544,7 @@ async def _render_delete_result(
         params["mount"] = clean_mount
 
     if _outside_tenant_scope(operator, clean_mount, params["path"]):
-        return await _render_write_result(
-            request, "delete", _scope_error_envelope(_OP_DELETE), operator
-        )
+        return await _refuse_outside_folder(request, "delete", operator, connector_id, _OP_DELETE)
     envelope = await _dispatch_write(operator, connector_id, _OP_DELETE, target, params)
     return await _render_write_result(request, "delete", envelope, operator)
 
@@ -584,9 +585,7 @@ async def _render_move_result(
         params["reason"] = clean_reason
 
     if _move_outside_tenant_scope(operator, clean_from, clean_to):
-        return await _render_write_result(
-            request, "move", _scope_error_envelope(_OP_MOVE), operator
-        )
+        return await _refuse_outside_folder(request, "move", operator, connector_id, _OP_MOVE)
     envelope = await _dispatch_write(operator, connector_id, _OP_MOVE, target="", params=params)
     return await _render_write_result(request, "move", envelope, operator)
 
@@ -639,6 +638,26 @@ def _resolve_move_ref(ref: str) -> SecretEndpoint | None:
         return resolve_secret_endpoint(parse_secret_ref(ref))
     except (ValueError, UnknownSecretKindError):
         return None
+
+
+async def _refuse_outside_folder(
+    request: Request,
+    verb: str,
+    operator: Operator,
+    connector_id: str,
+    op_id: str,
+) -> HTMLResponse:
+    """Record a write refused for the tenant folder rule, then show the scope message.
+
+    The write is not sent, so the dispatch writes no row. The refusal gets its
+    own ``denied`` audit row and log line, with no path and no value in them
+    (:func:`~meho_backplane.ui.routes.vault.scope_refusal.record_scope_refusal`).
+    """
+    envelope = _scope_error_envelope(op_id)
+    audit_id = await record_scope_refusal(operator, connector_id, op_id, envelope["extras"])
+    if audit_id is not None:
+        envelope["audit_id"] = str(audit_id)
+    return await _render_write_result(request, verb, envelope, operator)
 
 
 def _scope_error_envelope(op_id: str) -> dict[str, Any]:

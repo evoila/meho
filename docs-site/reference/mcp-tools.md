@@ -1,7 +1,7 @@
 <!--
   GENERATED FILE — do not edit by hand.
   Regenerate from backend/ with: uv run python scripts/generate_reference_docs.py
-  The freshness gate in backend/tests/test_reference_docs_drift.py fails CI when this page and the registry disagree.
+  The freshness gate in backend/tests/cross/test_reference_docs_drift.py fails CI when this page and the registry disagree.
 -->
 
 # MCP tool surface
@@ -89,7 +89,7 @@ Connector lifecycle, principals and grants, scheduler, sensors, topology mutatio
 | `meho_connector_edit_group` | experimental | — | Edit one operation group's when_to_use prose or display name (tenant_admin only). |
 | `meho_connector_edit_op` | experimental | — | Edit one operation's per-op overrides (tenant_admin only). |
 | `meho_connector_enable` | ga | — | Flip every group of a connector to review_status='enabled' (tenant_admin only). |
-| `meho_connector_enable_reads` | ga | — | Bulk-enable every read-class operation of a connector in one pass (tenant_admin only). |
+| `meho_connector_enable_reads` | ga | — | Refused on every call: MEHO no longer switches on reads by the HTTP verb. |
 | `meho_connector_ingest` | experimental | — | Ingest one or more OpenAPI specs into a MEHO connector (tenant_admin only). |
 | `meho_connector_ingest_status` | experimental | — | Poll the durable status of an async connector-ingest job by handle (operator-level). |
 | `meho_connector_review` | experimental | — | Get the full review payload for one connector (groups + per-group operations + per-op flags). |

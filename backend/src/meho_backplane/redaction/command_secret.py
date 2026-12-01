@@ -36,12 +36,14 @@ the value of an option, glued to it or not (``docker run --name mysql``,
 ``curl -ureader:VALUE/login``), a container name (``docker exec mysql``),
 or a URL or a host path (``https://h/login``, ``${BASE_URL}/ldapsearch``,
 ``example.test/mysql``, ``//h/mysql``). A path such as ``/bin/login``,
-``./mysql`` or ``pod/curl`` names a program by its last part.
+``./mysql``, ``.local/bin/mysql`` or ``pod/curl`` names a program by its
+last part: a first part that starts with a dot is a folder, not a host.
 
 Every tool that starts as a program keeps its options to the end of the
 command. A later program does not end them: in ``kubectl exec pod/curl --
 mysql -p...`` the ``-p`` of ``mysql`` counts. ``curl`` and ``smbclient``
-do not stop a later word from starting a program. The options of the tools
+run no other program: a later word of their command starts no program,
+except right after ``--``. The options of the tools
 read so far also count while a wrapper waits for its program, except on
 the options of that wrapper and their values (``sudo -u root``).
 
@@ -164,6 +166,9 @@ _WRAPPER_WORDS: Final[dict[str, int]] = {"timeout": 1, "chroot": 1}
 #: Container tools: the word after their ``exec`` or ``run`` is a container
 #: or an image, not a program.
 _CONTAINER_TOOLS: Final = frozenset({"docker", "podman", "nerdctl", "kubectl", "oc", "crictl"})
+#: Tools that run no other program: a later word of their command is an
+#: argument, unless it comes right after ``--``.
+_RUNS_NO_PROGRAM: Final = frozenset({"curl", "smbclient"})
 #: Commands whose plain words are files, folders or names, not a program
 #: to run (``find mysql -print``).
 _ARGUMENT_COMMANDS: Final = frozenset(
@@ -221,7 +226,7 @@ def _program_name(word: str) -> str:
     if ":" in word or "$" in word:
         return ""
     head, slash, _rest = word.partition("/")
-    if slash and "." in head and head not in (".", ".."):
+    if slash and "." in head and not head.startswith("."):
         return ""
     return word.rsplit("/", 1)[-1]
 
@@ -360,6 +365,8 @@ class _Command:
         """True when the tool or wrapper *name* after the words read so far is a program."""
         if self.prev == "--":
             return True
+        if self.last_program in _RUNS_NO_PROGRAM:
+            return False
         if self.prev.startswith("-"):
             return False
         if self.prev in ("exec", "run") and _program_name(self.prev2) in _CONTAINER_TOOLS:

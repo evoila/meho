@@ -332,7 +332,10 @@ argument of a command that takes files or names (`find mysql -print`,
 (`docker run --name mysql`, `curl -ureader:VALUE/login`), as the container
 after `docker exec`, or inside a URL or a host path
 (`https://example.test/login`, `${BASE_URL}/ldapsearch`,
-`example.test/mysql`, `//h/mysql`). The option of a wrapper and its value
+`example.test/mysql`, `//h/mysql`). `curl` and `smbclient` run no other
+program: a later word of their command starts no program, except right
+after `--`. A path names a program by its last part, also when its first
+part starts with a dot (`./mysql`, `.local/bin/mysql`). The option of a wrapper and its value
 (`sudo -u root`) belong to the wrapper only. Each word gets a fixed number
 of checks, however many tool names a line holds.
 

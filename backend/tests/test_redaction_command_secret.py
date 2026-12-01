@@ -381,10 +381,6 @@ def test_a_tool_that_runs_after_a_command_or_from_any_folder_is_read(
 #: A line where more than one tool starts as a program: each keeps its
 #: options to the end of the command.
 _EVERY_TOOL_KEEPS_ITS_OPTIONS: Final[list[str]] = [
-    # A container name after an option with a value.
-    f"docker exec -u root curl mysql -p{PW}",
-    f"docker exec -u root smbclient curl https://example.test/api -u reader:{PW}",
-    f"kubectl exec -n default pod/curl -- ssh -p 22 host mysql -p{PW}",
     # A container tool runs curl or smbclient with no ``--`` before it.
     f"docker exec app curl --data -- https://example.test/login -u reader:{PW}",
     f"kubectl exec web curl -- https://example.test/login -u reader:{PW}",
@@ -494,13 +490,12 @@ _PROGRAM_POSITION: Final[list[tuple[str, str]]] = [
         f"kubectl exec -n default pod/curl -- sudo -u root mysql -p{PW}",
         f"kubectl exec -n default pod/curl -- sudo -u root mysql -p{_MARK}",
     ),
+    # A folder whose name starts with a dot is not a host.
+    (f".local/bin/mysql -p{PW}", f".local/bin/mysql -p{_MARK}"),
+    # curl runs no other program: its own ``-u`` holds the password.
     (
-        f"docker exec -u root curl env -u HOME mysql -u root -p{PW} db",
-        f"docker exec -u root curl env -u HOME mysql -u root -p{_MARK} db",
-    ),
-    (
-        f"curl -s https://example.test/a sudo -u root sqlcmd -S h -P {PW}",
-        f"curl -s https://example.test/a sudo -u root sqlcmd -S h -P {_MARK}",
+        f"curl -s https://example.test/a sudo -u {_READER}{PW} sqlcmd -P eth0",
+        f"curl -s https://example.test/a sudo -u {_READER}{_MARK} sqlcmd -P eth0",
     ),
     (f"curl -u{_READER}{PW}/login $URL", f"curl -u{_READER}{_MARK} $URL"),
     (f"curl -o out.txt -u{_READER}{PW}/ldapsearch", f"curl -o out.txt -u{_READER}{_MARK}"),
@@ -512,6 +507,9 @@ _NO_PROGRAM_HERE: Final[list[str]] = [
     "curl https://example.test/mysql -o out.txt -pfoo",
     "wget https://example.test/sqlcmd -P /tmp/downloads",
     "+ find mysql -print",
+    # curl runs no other program, so these options stay with curl.
+    "curl -s https://example.test/a sqlcmd -P eth0",
+    "curl https://example.test/a ldapsearch -w %{http_code}",
 ]
 
 

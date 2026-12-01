@@ -292,8 +292,8 @@ table test checks every shape in every place (hidden, and refused or not,
 and for the command preview, the knowledge page check and the session upload
 check, caught or not): alone, inside a sentence, and after a secret-like
 label. It also checks that every rule of the default policy has a row.
-The made-up values come from a fixed seed per row, so a row gives the same
-result on every run. A failed row prints its seed and its input. Fixed rows
+The made-up values come from one fixed seed, set again before each test, so
+every run checks the same values. Fixed rows
 keep BIND key commands whose base64 value ends in `=` or `==`, for each HMAC
 algorithm BIND knows, in every place.
 

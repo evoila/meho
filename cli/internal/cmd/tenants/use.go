@@ -4,6 +4,7 @@
 package tenants
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -58,7 +59,7 @@ func newUseCmd() *cobra.Command {
 func runUse(cmd *cobra.Command, args []string, opts useOptions) error {
 	backplaneURL, err := backplane.Resolve(opts.backplaneOverride)
 	if err != nil {
-		return output.RenderError(cmd.ErrOrStderr(), backplane.ClassifyError(err), opts.jsonOut)
+		return output.RenderError(cmd.ErrOrStderr(), resolveError(err, opts.backplaneOverride), opts.jsonOut)
 	}
 	tenants, err := fetchTenants(cmd, backplaneURL, opts.jsonOut)
 	if err != nil {
@@ -74,13 +75,37 @@ func runUse(cmd *cobra.Command, args []string, opts useOptions) error {
 	return chooseTenant(cmd, cfg, backplaneURL, tenants, args[0], opts.jsonOut)
 }
 
+// repairHint is the hint of `meho doctor` for a config file that exists
+// but cannot be read. `meho login` keeps such a file as it is, so the
+// person must fix or delete it first.
+const repairHint = "fix or delete the file, then run `meho login %s`"
+
+// resolveError is the error for a failed backplane.Resolve. When the
+// stored config file exists but cannot be read, it adds the repair hint
+// and keeps the error code. A missing file and a bad URL keep their
+// error as it is.
+func resolveError(err error, override string) *output.StructuredError {
+	classified := backplane.ClassifyError(err)
+	if override != "" || errors.Is(err, auth.ErrConfigNotFound) {
+		return classified
+	}
+	if _, loadErr := auth.LoadConfig(); loadErr == nil || errors.Is(loadErr, auth.ErrConfigNotFound) {
+		return classified
+	}
+	classified.Detail += "; " + fmt.Sprintf(repairHint, "<backplane-url>")
+	return classified
+}
+
 // configReadError is the error for a config file the command cannot
-// read. `meho login` keeps such a file as it is, so the hint says to
-// fix or delete it first, in the words of `meho doctor`.
+// read. A missing file needs only a login. A file that exists but
+// cannot be read gets the repair hint.
 func configReadError(err error, backplaneURL string) *output.StructuredError {
+	if errors.Is(err, auth.ErrConfigNotFound) {
+		return output.AuthExpired(fmt.Sprintf(
+			"cannot read the stored config (%v); run `meho login %s`", err, backplaneURL))
+	}
 	return output.AuthExpired(fmt.Sprintf(
-		"cannot read the stored config (%v); fix or delete the file, then run `meho login %s`",
-		err, backplaneURL))
+		"cannot read the stored config (%v); "+repairHint, err, backplaneURL))
 }
 
 // fetchTenants reads the person's tenants from the status endpoint.

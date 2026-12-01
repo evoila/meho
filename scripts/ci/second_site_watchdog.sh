@@ -29,8 +29,9 @@
 #   The site to watch. No value means site2. Any other value is a mistake:
 #   then the watchdog cannot know the shards, and it stops the run after the
 #   limit, as when it cannot read the jobs of the other runs.
-#   `on` as the second value: the site runs its extra shard in this run too
-#   (the `changes` output second_site_more or third_site_more).
+#   `on` as the second value: the site runs its extra shards in this run too
+#   (the `changes` output second_site_more or third_site_more). The two are
+#   never on together, so a shard is never watched by both watchdogs.
 set -uo pipefail
 
 interval_seconds=60
@@ -45,7 +46,7 @@ busy_polls_left=$(( busy_minutes * 60 / interval_seconds ))
 
 # The values of each site. `shards`: the unit shards that run there, the
 # matrix of its job in ci.yml (the count and the job names come from it).
-# `more`: the extra shard it runs too when its queue was short.
+# `more`: the extra shards it runs too when its queue was short.
 # `label`: its runner label. `workflows`: the only workflows that name that
 # label. `switch`: the repository variable that switches it on.
 site2_shards=(5 6)
@@ -56,7 +57,7 @@ site2_switch="MEHO_CI_SECOND_SITE"
 site2_title="Second runner site"
 site2_name="second"
 site3_shards=(4)
-site3_more=(2)
+site3_more=(2 3)
 site3_label="meho-runners-ci-heavy-site3"
 site3_workflows=(ci.yml third-site-smoke.yml)
 site3_switch="MEHO_CI_THIRD_SITE"

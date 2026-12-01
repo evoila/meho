@@ -7,14 +7,16 @@
 # site. Writes `second_site=on` or `second_site=` (today's pool), then
 # `third_site=on` or `third_site=`, and one notice per site that says why.
 #
-# A site that is picked can take one more shard: shard 3 for the second
-# site, shard 2 for the third site. It takes it only when its queue also has
-# room for it by the same rule: its first shards count as jobs that wait in
-# front of the extra shard, so the waiting jobs plus its first shards must
+# A site that is picked can take more shards: shard 3 for the second site,
+# shards 2 and 3 for the third site. It takes them only when its queue also
+# has room by the same rule: its first shards count as jobs that wait in
+# front of the extra shards, so the waiting jobs plus its first shards must
 # be at most max_waiting. Then it writes `second_site_more=on` (or
 # `third_site_more=on`) right after `second_site=on`, else
 # `second_site_more=`. So the second site takes its extra shard only when at
-# most 1 job waits there, the third site when at most 2 wait.
+# most 1 job waits there, the third site when at most 1 waits. When both
+# sites have room, shard 3 goes to the third site, and `second_site_more`
+# stays empty.
 #
 # Every doubt means today's pool, and this script never fails the job. The
 # two answers do not depend on each other: each site has its own switch,
@@ -97,7 +99,8 @@ run_pages=2
   site2_title="Unit shards 5-6"
   site2_shards="shards 5-6 use"
   site2_first=2
-  site2_more="shard 3"
+  site2_more_goes="Shard 3 goes"
+  site2_more_stays="Shard 3 stays where it runs today"
   site2_name="second"
   site2_label="meho-runners-ci-heavy-site2"
   site2_smoke_workflow="second-site-smoke.yml"
@@ -106,8 +109,10 @@ run_pages=2
   site3_output="third_site"
   site3_title="Unit shard 4"
   site3_shards="shard 4 uses"
-  site3_first=1
-  site3_more="shard 2"
+  # Shards of this run in front of the last extra shard: 4 and 2 here (5 and 6 for site2).
+  site3_first=2
+  site3_more_goes="Shards 2 and 3 go"
+  site3_more_stays="Shards 2 and 3 stay where they run today"
   site3_name="third"
   site3_label="meho-runners-ci-heavy-site3"
   site3_smoke_workflow="third-site-smoke.yml"
@@ -499,14 +504,18 @@ if (( ${#counting[@]} > 0 )); then
     fi
     age="$(value "${site}" age)"
     first="$(value "${site}" first)"
-    more="$(value "${site}" more)"
-    # The first shards of the site wait in front of its extra shard.
+    # The shards of this run in front of the last extra shard wait too.
     if (( w + first <= max_waiting )); then
-      answer "${site}" "on" "$(value "${site}" shards) the ${name} runner site: a smoke check passed there ${age} s ago, and ${w} jobs wait there; ${seen}. ${more^} goes there too: ${w} waiting jobs and the first ${first} shard(s) leave room for it (limit ${max_waiting})" "on"
+      answer "${site}" "on" "$(value "${site}" shards) the ${name} runner site: a smoke check passed there ${age} s ago, and ${w} jobs wait there; ${seen}. $(value "${site}" more_goes) there too: ${w} waiting jobs and ${first} shard(s) of this run in front of the last extra shard leave room (limit ${max_waiting})" "on"
     else
-      answer "${site}" "on" "$(value "${site}" shards) the ${name} runner site: a smoke check passed there ${age} s ago, and ${w} jobs wait there; ${seen}. ${more^} stays where it runs today: ${w} waiting jobs and the first ${first} shard(s) leave no room for it (limit ${max_waiting})"
+      answer "${site}" "on" "$(value "${site}" shards) the ${name} runner site: a smoke check passed there ${age} s ago, and ${w} jobs wait there; ${seen}. $(value "${site}" more_stays): ${w} waiting jobs and ${first} shard(s) of this run in front of the last extra shard leave no room (limit ${max_waiting})"
     fi
   done
+fi
+
+# Shard 3 goes to the third site first: it has the most room.
+if [[ "$(value site2 more_answer)" == "on" && "$(value site3 more_answer)" == "on" ]]; then
+  answer site2 "on" "$(value site2 reason). But shard 3 runs on the third site, which takes it first"
 fi
 
 for site in "${sites[@]}"; do

@@ -3003,8 +3003,8 @@ finish, and jobs waited up to 70 minutes. GitHub does not hand out waiting
 jobs in the order they came in, so one run can wait much longer than the
 queue length suggests. So a run sends two shards, and none when the site
 already has a queue (see the last rule below). A run sends a third shard
-(shard 3) only when at most 1 job waits there (see "Extra shards" under
-"Third runner site").
+(shard 3) only when at most 1 job waits there and the third site does not
+take shard 3 (see "Extra shards" under "Third runner site").
 
 **When shards 5-6 go there.** The step "Pick the runner sites for unit
 shards 2-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
@@ -3156,9 +3156,9 @@ workflow.
 ### Third runner site
 
 **What it is for.** Shard 4 is the shard that always waited for our heavy
-pool. A third runner site takes it, so with the GitHub-hosted runners, the
-second site and the third site all picked, our heavy pool runs only shard 1
-of a full pull request run.
+pool. A third runner site takes it, and with a short queue also shards 2
+and 3. So with the second site and the third site picked, our heavy pool
+runs only shard 1 of a full pull request run.
 
 **How it works.** The same way as the second site, with its own values:
 
@@ -3226,19 +3226,31 @@ site3` watches only shard 4, the label of the third site and the runs of
 a site runs its extra shard, the job passes `on` as the second value, and
 the watchdog watches that shard too (`site2_more`, `site3_more`).
 
-**Extra shards.** A picked site also takes one more shard when its queue
-has room for it: the second site shard 3, the third site shard 2. The rule
-is the same as for its first shards (at most 3 waiting jobs), but its first
-shards count as jobs that wait in front of the extra shard. So the second
+**Extra shards.** A picked site also takes more shards when its queue has
+room: the second site shard 3, the third site shards 2 and 3. The rule is
+the same as for its first shards (at most 3 waiting jobs), but its first
+shards count as jobs that wait in front of the extra shards. So the second
 site takes shard 3 only when at most 1 job waits there (1 + shards 5-6 = 3),
-and the third site takes shard 2 only when at most 2 wait (2 + shard 4 =
-3). A site that is fuller keeps only its first shards. The pick writes
-`second_site_more=on` and `third_site_more=on` for this; the `changes` job
-passes each on only together with `on` for its site. Every doubt means
-empty. A shard that a site takes does not run in `python-unit-shard` or in
-`python-unit-shard-hosted`. When both sites take theirs while the
-GitHub-hosted runners are on, no shard is left for the hosted job: it is
-skipped, and the required check expects it to be skipped. A re-run puts
+and the third site takes shards 2 and 3 only when at most 1 waits (1 +
+shards 4 and 2 = 3). A site that is fuller keeps only its first shards. The
+pick writes `second_site_more=on` and `third_site_more=on` for this; the
+`changes` job passes each on only together with `on` for its site. Every
+doubt means empty.
+
+When both sites have room for shard 3, the third site gets it, and
+`second_site_more` stays empty. The third site has the most free runners:
+on 1 December 2026 a job waited 0.2 minutes there. Shard 3 is the shard
+whose slowest test is farthest from the time limit of one test on the
+site (270 s): about 18 s on our own pool in the three newest merge queue
+runs, so about 25 s on the third site. The other shards that the third site
+could take have slower tests: shard 5 up to 35 s, shard 1 up to 51 s and
+shard 6 up to 63 s. Shard 1 is not a pick either: `python-unit-shard` keeps it whenever the second site is on, and only that job checks the spec shelf (see below).
+
+A shard that a site takes does not run in `python-unit-shard` or in
+`python-unit-shard-hosted`. When the second site is on and the third site
+takes its extra shards while the GitHub-hosted runners are on, no shard is
+left for the hosted job: it is skipped, and the required check expects it
+to be skipped. A re-run puts
 every shard back on our heavy pool, as before. The merge queue, pushes and
 the nightly run never use a site.
 
@@ -3249,25 +3261,27 @@ the nightly run never use a site.
 | --- | --- | --- | --- | --- |
 | off / off / off | 1, 2, 3, 4, 5, 6 | - | - | - |
 | off / off / on | 1, 2, 3, 5, 6 | - | - | 4 |
-| off / off / on + extra | 1, 3, 5, 6 | - | - | 2, 4 |
+| off / off / on + extra | 1, 5, 6 | - | - | 2, 3, 4 |
 | off / on / off | 1, 2, 3, 4 | - | 5, 6 | - |
 | off / on / on | 1, 2, 3 | - | 5, 6 | 4 |
-| off / on / on + extra | 1, 3 | - | 5, 6 | 2, 4 |
+| off / on / on + extra | 1 | - | 5, 6 | 2, 3, 4 |
 | off / on + extra / off | 1, 2, 4 | - | 3, 5, 6 | - |
 | off / on + extra / on | 1, 2 | - | 3, 5, 6 | 4 |
-| off / on + extra / on + extra | 1 | - | 3, 5, 6 | 2, 4 |
+| off / on + extra / on + extra | 1 | - | 5, 6 | 2, 3, 4 |
 | on / off / off | 4, 5, 6 | 1, 2, 3 | - | - |
 | on / off / on | 5, 6 | 1, 2, 3 | - | 4 |
-| on / off / on + extra | 5, 6 | 1, 3 | - | 2, 4 |
+| on / off / on + extra | 5, 6 | 1 | - | 2, 3, 4 |
 | on / on / off | 1, 4 | 2, 3 | 5, 6 | - |
 | on / on / on | 1 | 2, 3 | 5, 6 | 4 |
-| on / on / on + extra | 1 | 3 | 5, 6 | 2, 4 |
+| on / on / on + extra | 1 | - | 5, 6 | 2, 3, 4 |
 | on / on + extra / off | 1, 4 | 2 | 3, 5, 6 | - |
 | on / on + extra / on | 1 | 2 | 3, 5, 6 | 4 |
-| on / on + extra / on + extra | 1 | - | 3, 5, 6 | 2, 4 |
+| on / on + extra / on + extra | 1 | - | 5, 6 | 2, 3, 4 |
 
-"On" means that the pick of the run said `on`. `python-unit-shard` keeps at
-least one shard in every row, because only it checks the spec shelf.
+"On" means that the pick of the run said `on`. In the rows "on + extra /
+on + extra", the second site had room for shard 3 too, but the third site
+takes it. `python-unit-shard` keeps at least one shard in every row,
+because only it checks the spec shelf.
 `tests/test_ci_runner_site_extra_shards.py` checks this table against the
 jobs in `ci.yml`.
 
@@ -3279,7 +3293,7 @@ repository off the site. Then start "Third runner site smoke" by hand on
 `main` and check that it passes. Then set `MEHO_CI_THIRD_SITE` to `on`.
 
 **Switch off.** Set `MEHO_CI_THIRD_SITE` to any other value, or delete it.
-Shard 4 then runs where it ran before.
+Shards 2, 3 and 4 then run where they ran before.
 
 **Tests.** `tests/test_ci_third_runner_site.py` and
 `tests/test_ci_runner_site_extra_shards.py`.

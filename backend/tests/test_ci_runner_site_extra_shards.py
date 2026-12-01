@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Tests for the extra unit shard of each runner site in CI.
+"""Tests for the extra unit shards of each runner site in CI.
 
-A picked runner site with a short queue takes one more unit shard of a pull
-request: the second site shard 3 (with shards 5-6), the third site shard 2
-(with shard 4). With both sites and both extra shards picked, only shard 1
-stays on our heavy pool. The promises these tests check:
+A picked runner site with a short queue takes more unit shards of a pull
+request: the second site shard 3 (with shards 5-6), the third site shards 2
+and 3 (with shard 4). When both sites have room for shard 3, the third site
+gets it. With both sites picked and the extra shards of the third site, only
+shard 1 stays on our heavy pool. The promises these tests check:
 
 * the full table: for each state of the three switches and of the two extra
   shards, where each of the six shards runs, each shard once;
@@ -15,7 +16,8 @@ stays on our heavy pool. The promises these tests check:
 * a re-run, a site that is off and a full site keep today's split;
 * the hosted job gets no shard that a site took, and is skipped when no
   shard is left for it, and the required check expects that;
-* the watchdog watches the extra shard of the site;
+* shard 3 never runs on both sites, and the third site gets it first;
+* the watchdog watches the extra shards of the site;
 * the reads of one pick give each site a fair share.
 """
 
@@ -74,33 +76,44 @@ pytestmark = pytest.mark.skipif(
 _TABLE: dict[tuple[str, str, str], tuple[list[int], list[int], list[int], list[int]]] = {
     ("off", "off", "off"): ([1, 2, 3, 4, 5, 6], [], [], []),
     ("off", "off", "on"): ([1, 2, 3, 5, 6], [], [], [4]),
-    ("off", "off", "more"): ([1, 3, 5, 6], [], [], [2, 4]),
+    ("off", "off", "more"): ([1, 5, 6], [], [], [2, 3, 4]),
     ("off", "on", "off"): ([1, 2, 3, 4], [], [5, 6], []),
     ("off", "on", "on"): ([1, 2, 3], [], [5, 6], [4]),
-    ("off", "on", "more"): ([1, 3], [], [5, 6], [2, 4]),
+    ("off", "on", "more"): ([1], [], [5, 6], [2, 3, 4]),
     ("off", "more", "off"): ([1, 2, 4], [], [3, 5, 6], []),
     ("off", "more", "on"): ([1, 2], [], [3, 5, 6], [4]),
-    ("off", "more", "more"): ([1], [], [3, 5, 6], [2, 4]),
+    ("off", "more", "more"): ([1], [], [5, 6], [2, 3, 4]),
     ("on", "off", "off"): ([4, 5, 6], [1, 2, 3], [], []),
     ("on", "off", "on"): ([5, 6], [1, 2, 3], [], [4]),
-    ("on", "off", "more"): ([5, 6], [1, 3], [], [2, 4]),
+    ("on", "off", "more"): ([5, 6], [1], [], [2, 3, 4]),
     ("on", "on", "off"): ([1, 4], [2, 3], [5, 6], []),
     ("on", "on", "on"): ([1], [2, 3], [5, 6], [4]),
-    ("on", "on", "more"): ([1], [3], [5, 6], [2, 4]),
+    ("on", "on", "more"): ([1], [], [5, 6], [2, 3, 4]),
     ("on", "more", "off"): ([1, 4], [2], [3, 5, 6], []),
     ("on", "more", "on"): ([1], [2], [3, 5, 6], [4]),
-    ("on", "more", "more"): ([1], [], [3, 5, 6], [2, 4]),
+    ("on", "more", "more"): ([1], [], [5, 6], [2, 3, 4]),
 }
 
 
 def _state_context(hosted: str, second: str, third: str, attempt: str = "1") -> dict[str, Any]:
+    """The context of the shard jobs when the pick wrote these answers.
+
+    The extra shard outputs go through the real outputs of the `changes`
+    job, so a "more" for both sites gives the third site shard 3.
+    """
+    pick = {
+        "second_site": "on" if second != "off" else "",
+        "second_site_more": "on" if second == "more" else "",
+        "third_site": "on" if third != "off" else "",
+        "third_site_more": "on" if third == "more" else "",
+    }
     return _context(
         attempt=attempt,
         pr_hosted="on" if hosted == "on" else "",
-        second_site="on" if second != "off" else "",
-        second_site_more="on" if second == "more" else "",
-        third_site="on" if third != "off" else "",
-        third_site_more="on" if third == "more" else "",
+        second_site=pick["second_site"],
+        second_site_more=_job_output("second_site_more", pick),
+        third_site=pick["third_site"],
+        third_site_more=_job_output("third_site_more", pick),
     )
 
 
@@ -162,7 +175,9 @@ def test_other_events_never_use_an_extra_shard(event: str) -> None:
 
 def _job_output(name: str, step_outputs: dict[str, str]) -> Any:
     text = _ci_jobs()["changes"]["outputs"][name].replace("steps.second-site.outputs.", "pick.")
-    return _expression(text, {f"pick.{key}": value for key, value in step_outputs.items()})
+    keys = ("second_site", "second_site_more", "third_site", "third_site_more")
+    values = {f"pick.{key}": step_outputs.get(key, "") for key in keys}
+    return _expression(text, values)
 
 
 @pytest.mark.parametrize("site", ["second_site", "third_site"])
@@ -212,9 +227,9 @@ def test_second_site_takes_shard_3_only_when_at_most_one_job_waits(
 
 @pytest.mark.parametrize(
     ("waiting", "site", "more"),
-    [(0, "on", "on"), (2, "on", "on"), (3, "on", ""), (4, "", "")],
+    [(0, "on", "on"), (1, "on", "on"), (2, "on", ""), (3, "on", ""), (4, "", "")],
 )
-def test_third_site_takes_shard_2_only_when_at_most_two_jobs_wait(
+def test_third_site_takes_shards_2_and_3_only_when_at_most_one_job_waits(
     tmp_path: Path, waiting: int, site: str, more: str
 ) -> None:
     _, third, notices, _ = _pick(
@@ -227,9 +242,73 @@ def test_third_site_takes_shard_2_only_when_at_most_two_jobs_wait(
     assert (third, outputs["third_site_more"]) == (site, more)
     assert outputs["second_site_more"] == ""
     if more:
-        assert "Shard 2 goes there too" in notices[1]
+        assert "Shards 2 and 3 go there too" in notices[1]
     elif site:
-        assert "Shard 2 stays where it runs today" in notices[1]
+        assert "Shards 2 and 3 stay where they run today" in notices[1]
+
+
+def test_with_two_jobs_waiting_at_the_third_site_the_second_site_takes_shard_3(
+    tmp_path: Path,
+) -> None:
+    second, third, notices, _ = _pick(
+        tmp_path,
+        site_runs={"ci.yml": _open_runs(7)},
+        site_jobs={"7": _waiting(site2=0, site3=2)},
+    )
+    pick = _outputs(tmp_path)
+    assert (second, pick["second_site_more"]) == ("on", "on")
+    assert (third, pick["third_site_more"]) == ("on", "")
+    assert "Shards 2 and 3 stay where they run today" in notices[1]
+    context = _context(
+        pr_hosted="",
+        second_site=pick["second_site"],
+        second_site_more=_job_output("second_site_more", pick),
+        third_site=pick["third_site"],
+        third_site_more=_job_output("third_site_more", pick),
+    )
+    assert _placement(context) == {
+        1: _HEAVY,
+        2: _HEAVY,
+        3: _SITE2,
+        4: _SITE3,
+        5: _SITE2,
+        6: _SITE2,
+    }
+
+
+def test_the_third_site_gets_shard_3_when_both_sites_have_room(tmp_path: Path) -> None:
+    second, third, notices, _ = _pick(
+        tmp_path,
+        site_runs={"ci.yml": _open_runs(7)},
+        site_jobs={"7": _waiting(site2=0, site3=0)},
+    )
+    outputs = _outputs(tmp_path)
+    assert (second, outputs["second_site_more"]) == ("on", "")
+    assert (third, outputs["third_site_more"]) == ("on", "on")
+    assert "But shard 3 runs on the third site, which takes it first" in notices[0]
+    assert "Shards 2 and 3 go there too" in notices[1]
+
+
+@pytest.mark.parametrize(
+    ("second_more", "third", "third_more", "expected"),
+    [
+        ("on", "on", "on", ""),
+        ("on", "on", "", "on"),
+        ("on", "", "on", "on"),
+        ("on", "", "", "on"),
+        ("", "on", "on", ""),
+    ],
+)
+def test_shard_3_never_runs_on_both_sites(
+    second_more: str, third: str, third_more: str, expected: str
+) -> None:
+    pick = {
+        "second_site": "on",
+        "second_site_more": second_more,
+        "third_site": third,
+        "third_site_more": third_more,
+    }
+    assert _job_output("second_site_more", pick) == expected
 
 
 def test_each_site_decides_its_extra_shard_on_its_own(tmp_path: Path) -> None:
@@ -352,7 +431,7 @@ def test_runs_that_both_sites_need_are_read_first(tmp_path: Path) -> None:
 # --- The required check ------------------------------------------------------------
 
 
-def _fan_in(tmp_path: Path, *, hosted: str, second_more: str, third_more: str) -> bool:
+def _fan_in(tmp_path: Path, **changes: str) -> bool:
     script = _step("python-unit-lane", "Assert lint + typecheck + every pytest shard passed")["run"]
     values = {
         "IS_FORK_PR": "false",
@@ -366,40 +445,87 @@ def _fan_in(tmp_path: Path, *, hosted: str, second_more: str, third_more: str) -
         "SECOND_SITE_RESULT": "success",
         "CHANGES_THIRD_SITE": "on",
         "THIRD_SITE_RESULT": "success",
-        "CHANGES_SECOND_SITE_MORE": second_more,
-        "CHANGES_THIRD_SITE_MORE": third_more,
+        "CHANGES_SECOND_SITE_MORE": "",
+        "CHANGES_THIRD_SITE_MORE": "",
         "CHANGES_PR_HOSTED": "on",
-        "HOSTED_RESULT": hosted,
+        "HOSTED_RESULT": "success",
         "OUTSIDE_RESULT": "skipped",
         "LIGHT_RESULT": "success",
         "CHANGES_INTEGRATION_PR_LEGS": "",
         "INTEGRATION_PR_RESULT": "skipped",
+        **changes,
     }
     result: subprocess.CompletedProcess[str] = _bash_step(script, tmp_path, values)
     return result.returncode == 0
 
 
 @pytest.mark.parametrize(
-    ("second_more", "third_more", "hosted", "passes"),
+    ("second", "second_more", "third_more", "hosted", "passes"),
     [
-        # Both extra shards taken: no shard is left for the hosted job.
-        ("on", "on", "skipped", True),
-        ("on", "on", "success", False),
-        ("on", "on", "failure", False),
-        ("on", "on", "cancelled", False),
-        # One extra shard: the hosted job still runs a shard and must pass.
-        ("on", "", "success", True),
-        ("on", "", "skipped", False),
-        ("", "on", "success", True),
-        ("", "on", "failure", False),
+        # The second site is on and the third site took shards 2-3: no shard
+        # is left for the hosted job.
+        ("on", "", "on", "skipped", True),
+        ("on", "", "on", "success", False),
+        ("on", "", "on", "failure", False),
+        ("on", "", "on", "cancelled", False),
+        # Only the second site took its extra shard: shard 2 is hosted.
+        ("on", "on", "", "success", True),
+        ("on", "on", "", "skipped", False),
+        # The second site is off: shard 1 is hosted.
+        ("", "", "on", "success", True),
+        ("", "", "on", "failure", False),
+        ("", "", "on", "skipped", False),
     ],
 )
 def test_the_required_check_expects_the_hosted_job_only_with_a_shard_left(
-    tmp_path: Path, second_more: str, third_more: str, hosted: str, passes: bool
+    tmp_path: Path, second: str, second_more: str, third_more: str, hosted: str, passes: bool
 ) -> None:
-    assert (
-        _fan_in(tmp_path, hosted=hosted, second_more=second_more, third_more=third_more) is passes
-    )
+    changes = {
+        "CHANGES_SECOND_SITE": second,
+        "SECOND_SITE_RESULT": "success" if second else "skipped",
+        "CHANGES_SECOND_SITE_MORE": second_more,
+        "CHANGES_THIRD_SITE_MORE": third_more,
+        "HOSTED_RESULT": hosted,
+    }
+    assert _fan_in(tmp_path, **changes) is passes
+
+
+@pytest.mark.parametrize("hosted", ["on", ""])
+@pytest.mark.parametrize("second", ["on", ""])
+@pytest.mark.parametrize(
+    ("third", "third_more", "third_result", "passes"),
+    [
+        # Shards 2-4 green on the third site.
+        ("on", "on", "success", True),
+        # Red there: a shard failed, or was cancelled.
+        ("on", "on", "failure", False),
+        ("on", "on", "cancelled", False),
+        ("on", "on", "skipped", False),
+        # The site is switched off: its job must be skipped.
+        ("", "", "skipped", True),
+        ("", "", "success", False),
+    ],
+)
+def test_the_required_check_counts_the_shards_of_the_third_site(
+    tmp_path: Path,
+    hosted: str,
+    second: str,
+    third: str,
+    third_more: str,
+    third_result: str,
+    passes: bool,
+) -> None:
+    hosted_runs = hosted == "on" and not (second == "on" and third_more == "on")
+    changes = {
+        "CHANGES_PR_HOSTED": hosted,
+        "HOSTED_RESULT": "success" if hosted_runs else "skipped",
+        "CHANGES_SECOND_SITE": second,
+        "SECOND_SITE_RESULT": "success" if second else "skipped",
+        "CHANGES_THIRD_SITE": third,
+        "CHANGES_THIRD_SITE_MORE": third_more,
+        "THIRD_SITE_RESULT": third_result,
+    }
+    assert _fan_in(tmp_path, **changes) is passes
 
 
 def test_the_required_check_gets_the_extra_shard_outputs() -> None:
@@ -424,16 +550,17 @@ def _shard_jobs(**statuses: str) -> str:
 
 @pytest.mark.parametrize(
     ("site", "waits", "started"),
-    [("site2", "s3", ("s5", "s6")), ("site3", "s2", ("s4",))],
+    [("site2", ("s3",), ("s5", "s6")), ("site3", ("s2", "s3"), ("s4",))],
 )
-def test_watchdog_waits_for_the_extra_shard(
-    tmp_path: Path, site: str, waits: str, started: tuple[str, ...]
+def test_watchdog_waits_for_the_extra_shards(
+    tmp_path: Path, site: str, waits: tuple[str, ...], started: tuple[str, ...]
 ) -> None:
-    waiting = _shard_jobs(**{waits: "queued"}, **dict.fromkeys(started, "in_progress"))
-    done = _shard_jobs(**{waits: "in_progress"}, **dict.fromkeys(started, "in_progress"))
+    waiting = _shard_jobs(**dict.fromkeys(waits, "queued"), **dict.fromkeys(started, "in_progress"))
+    done = _shard_jobs(**dict.fromkeys(waits + started, "in_progress"))
     result, calls = _watch(tmp_path, [waiting, done], site=site, more="on")
     assert result.returncode == 0, result.stdout
-    assert f"shards found: {len(started) + 1}/{len(started) + 1}" in result.stdout
+    count = len(waits) + len(started)
+    assert f"shards found: {count}/{count}" in result.stdout
     assert "has a runner" in result.stdout
     assert _cancels(calls) == []
 

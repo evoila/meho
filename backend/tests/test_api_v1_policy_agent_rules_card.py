@@ -13,6 +13,8 @@
   on, a personal agent's call gets the same answer as before, and every row
   of the approval table is the same as with the switch on and no rules
   stored.
+* With a slow write of the policy compare result, the card still answers at
+  once: the shared test setup drops that write.
 
 Drives the production ``meho_backplane.main:app``. DB is the autouse
 per-test SQLite + ``alembic upgrade head``.
@@ -38,6 +40,7 @@ from tests.approval_table import build_rows, register_all_descriptors
 
 from . import _agent_rules_helpers as a
 from . import _install_limits_helpers as h
+from ._compare_write_helpers import TEST_LIMIT_SECONDS, approval_compares, slow_compare_write
 from ._install_limits_helpers import (
     client_fixture,  # noqa: F401
     embedding_fixture,  # noqa: F401
@@ -84,6 +87,28 @@ async def test_the_card_in_the_web_console_shows_what_starts_to_run_at_once(
     assert card["planned_with_custom_policy"] is True
     assert a.inslim(card["diff"]["runs_at_once"]["Admin"]) == ["inslim.vm.restart"]
     assert a.inslim(card["diff"]["runs_at_once"]["Reader"]) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+@pytest.mark.timeout(TEST_LIMIT_SECONDS, func_only=True)
+async def test_the_card_in_the_web_console_starts_no_compare_write(
+    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await h.setup_ops(embedding)
+    await a.set_limit("dangerous")
+    key = make_rsa_keypair("kid-agents-card-no-write")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        asked = h.post(client, "import", a.tenant_admin(key), a.FILE_A)
+        assert asked.status_code == 202, asked.text
+        request_id = asked.json()["approval_request_id"]
+        started = slow_compare_write(monkeypatch)
+        compares = approval_compares()
+        page = await a.console_get(client, key, f"/ui/approvals/{request_id}", sub="reviewer-b")
+    assert page.status_code == 200, page.text
+    assert approval_compares() > compares
+    assert started == []
 
 
 @pytest.mark.asyncio

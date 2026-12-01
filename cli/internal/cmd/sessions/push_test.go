@@ -38,6 +38,9 @@ type fakeServer struct {
 	mu       sync.Mutex
 	uploads  []fakeUpload
 	statuses []int // answers to give, in order; then 200
+	// lost is how many more uploads the server stores and then answers
+	// with an error, as when the answer is lost on the way back.
+	lost int
 	// tokenTenants names the one tenant of a login, by access token.
 	tokenTenants map[string]string
 }
@@ -99,6 +102,11 @@ func (f *fakeServer) handler(t *testing.T) http.HandlerFunc {
 		}
 		up.Files = untar(t, file)
 		f.uploads = append(f.uploads, up)
+		if f.lost > 0 {
+			f.lost--
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"session_id": up.Fields["session_id"], "state": up.Fields["state"], "outcome": "created",
@@ -647,4 +655,162 @@ func TestPushHoldsBackAnUnfinishedBINDSecretInAnOpenSession(t *testing.T) {
 	if strings.Contains(row.Reason, "bWFkZVVw") {
 		t.Fatal("the reason shows the value")
 	}
+}
+
+// growingParts returns the parts of testdata/growing_session_pushes.json:
+// part n holds the lines that push n adds. The server tests read the same
+// file (backend/tests/test_session_secret_check_key_spans.py).
+func growingParts(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/growing_session_pushes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Parts [][]string `json:"parts"`
+	}
+	if err := json.Unmarshal(raw, &table); err != nil {
+		t.Fatal(err)
+	}
+	parts := make([]string, len(table.Parts))
+	for i, lines := range table.Parts {
+		parts[i] = expandKeyRow(lines)
+	}
+	return parts
+}
+
+// growingFile is the file after the first n parts. The laptop hides
+// nothing in it, so it is also upload n.
+func growingFile(parts []string, n int) string {
+	return strings.Join(parts[:n], "")
+}
+
+// growSession writes the file after the first n parts into the session.
+func growSession(t *testing.T, outbox, id string, parts []string, n int) string {
+	t.Helper()
+	dir := filepath.Join(outbox, id)
+	if _, err := os.Stat(dir); err != nil {
+		return writeSession(t, outbox, id, growingFile(parts, n))
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(growingFile(parts, n)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// checkUploads checks the uploads of the transcript of id to one tenant:
+// upload i is the file after part sizes[i], so each starts with the one before.
+func checkUploads(t *testing.T, fake *fakeServer, tenant, id string, parts []string, sizes ...int) {
+	t.Helper()
+	var got []string
+	for _, up := range fake.uploads {
+		if up.Tenant == tenant {
+			got = append(got, up.Files[id+".jsonl"])
+		}
+	}
+	if len(got) != len(sizes) {
+		t.Fatalf("tenant %q: %d uploads, want %d", tenant, len(got), len(sizes))
+	}
+	for i, n := range sizes {
+		if want := growingFile(parts, n); got[i] != want {
+			t.Fatalf("tenant %q, upload %d\n got %q\nwant %q", tenant, i+1, got[i], want)
+		}
+		if i > 0 && !strings.HasPrefix(got[i], got[i-1]) {
+			t.Fatalf("tenant %q: upload %d does not start with the upload before", tenant, i+1)
+		}
+	}
+}
+
+func TestPushGrowingSessionFivePushes(t *testing.T) {
+	parts := growingParts(t)
+	fake, srv, outbox := setup(t, opsFolder)
+	for n := 1; n <= len(parts); n++ {
+		growSession(t, outbox, "s30", parts, n)
+		report, err := push(t, srv, false)
+		if err != nil || report.Sessions[0].Result != resultSent {
+			t.Fatalf("push %d: %+v, %v", n, report, err)
+		}
+	}
+	checkUploads(t, fake, "", "s30", parts, 1, 2, 3, 4, 5)
+}
+
+func TestPushGrowingSessionStartedByTheOlderTool(t *testing.T) {
+	parts := growingParts(t)
+	fake, srv, outbox := setup(t, opsFolder)
+	// Pushes 1 and 2 as the older tool made them. Its check hid a key only
+	// from a BEGIN line, so it sent the file as it is, and its receipt has
+	// only the offset and the hash of each file.
+	dir := growSession(t, outbox, "s31", parts, 2)
+	files := map[string]any{}
+	for path, data := range map[string]string{
+		"s31.jsonl":                   growingFile(parts, 2),
+		"s31/subagents/agent-1.jsonl": `{"type":"assistant"}` + "\n",
+	} {
+		files[path] = map[string]any{"offset": len(data), "sha256": sha256Hex([]byte(data))}
+	}
+	for n := 1; n <= 2; n++ {
+		fake.uploads = append(fake.uploads, fakeUpload{Files: map[string]string{"s31.jsonl": growingFile(parts, n)}})
+	}
+	raw, err := json.Marshal(map[string]any{
+		"session_id": "s31", "project": "ops-runbooks", "state": "open", "backplane": srv.URL,
+		"tenant": fakeTenantIDs[""], "sent_at": "2026-11-01T10:05:00Z", "files": files, "server": map[string]any{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, receiptFile), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := push(t, srv, false); err != nil || report.Sessions[0].Result != resultAlreadySent {
+		t.Fatalf("the receipt of the older tool: %+v, %v", report, err)
+	}
+	for n := 3; n <= 4; n++ {
+		growSession(t, outbox, "s31", parts, n)
+		report, err := push(t, srv, false)
+		if err != nil || report.Sessions[0].Result != resultSent {
+			t.Fatalf("push %d: %+v, %v", n, report, err)
+		}
+	}
+	checkUploads(t, fake, "", "s31", parts, 1, 2, 3, 4)
+}
+
+func TestPushGrowingSessionToAnotherTenantAndBack(t *testing.T) {
+	parts := growingParts(t)
+	fake, srv, outbox := setup(t, opsFolder)
+	pushOnce := func(n int, tenant string) {
+		t.Helper()
+		growSession(t, outbox, "s32", parts, n)
+		report, err := pushTo(t, srv.URL, tenant)
+		if err != nil || report.Sessions[0].Result != resultSent {
+			t.Fatalf("push %d to %s: %+v, %v", n, tenant, report, err)
+		}
+	}
+	pushOnce(1, "tenant-a")
+	pushOnce(2, "tenant-a")
+	pushOnce(2, "tenant-b")
+	pushOnce(3, "tenant-a")
+	pushOnce(4, "tenant-a")
+	checkUploads(t, fake, "tenant-a", "s32", parts, 1, 2, 3, 4)
+	checkUploads(t, fake, "tenant-b", "s32", parts, 2)
+}
+
+func TestPushGrowingSessionAfterALostAnswer(t *testing.T) {
+	parts := growingParts(t)
+	fake, srv, outbox := setup(t, opsFolder)
+	fake.lost = 1
+	dir := growSession(t, outbox, "s33", parts, 1)
+	if _, err := push(t, srv, false); err == nil {
+		t.Fatal("a lost answer must end with an error")
+	}
+	if fake.count() != 1 || loadReceipt(dir) != nil {
+		t.Fatalf("the server must store push 1 and the laptop write no receipt: %d", fake.count())
+	}
+	for n := 2; n <= 3; n++ {
+		growSession(t, outbox, "s33", parts, n)
+		report, err := push(t, srv, false)
+		if err != nil || report.Sessions[0].Result != resultSent {
+			t.Fatalf("push %d: %+v, %v", n, report, err)
+		}
+	}
+	checkUploads(t, fake, "", "s33", parts, 1, 2, 3)
 }

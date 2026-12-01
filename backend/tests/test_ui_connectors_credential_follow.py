@@ -52,6 +52,7 @@ from tests.test_ui_vault_writes import (  # noqa: F401  (_bff_env is an autouse 
 )
 
 _CARD = "/ui/connectors/web-1/credential"
+_WEB_1_PATH = f"tenants/{_TENANT_A}/web-1"
 _REPLACES = (
     "The write replaces the whole secret at this path: a field that is stored there now "
     "and is not in this write is gone in the new version."
@@ -66,8 +67,13 @@ def _seed_request(
     resumed: bool = False,
     resume_result: dict[str, Any] | None = None,
     approved_by: str | None = None,
+    path: str = _WEB_1_PATH,
 ) -> str:
-    """Write one approval request in the state under test; return its id."""
+    """Write one approval request in the state under test; return its id.
+
+    As MEHO does, the row keeps no params: the mount and path are only in
+    the preview of the request.
+    """
     request_id = uuid.uuid4()
 
     async def _do() -> None:
@@ -80,7 +86,18 @@ def _seed_request(
                     op_id=op_id,
                     connector_id="vault-1.x",
                     params_hash="0" * 64,
-                    params={"mount": "secret", "path": "p", "data": {"password": _SECRET_VALUE}},
+                    params=None,
+                    proposed_effect={
+                        "op_class": "credential_write",
+                        "preview": {
+                            "resource": "kv_secret",
+                            "mount": "secret",
+                            "path": path,
+                            "kv_version": 2,
+                            "semantics": "replace",
+                            "key_names": ["password"],
+                        },
+                    },
                     status=status,
                     resumed_at=datetime.now(UTC) if resumed or resume_result else None,
                     resume_result=resume_result,
@@ -279,7 +296,27 @@ def test_a_background_write_that_ended_without_a_result_says_meho_does_not_know(
     assert "every 5s" not in response.text
 
 
-@pytest.mark.parametrize("which", ["other_tenant", "other_op", "not_an_id"])
+def test_only_a_write_to_the_cards_own_path_shows_its_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "web-1")
+    own = _seed_request(status="approved", resume_result=_ok_result())
+    other = _seed_request(
+        status="approved", resume_result=_ok_result(), path=f"tenants/{_TENANT_A}/web-2"
+    )
+    shown = _get(f"{_CARD}?approval={own}&seen=waiting", monkeypatch, version=4)
+    assert shown.status_code == 200, shown.text
+    assert "Credential stored" in shown.text
+    plain = _get(f"{_CARD}?approval={other}&seen=waiting", monkeypatch, version=4)
+    assert plain.status_code == 200, plain.text
+    assert "Credential stored" not in plain.text
+    assert "data-credential-result" not in plain.text
+    assert "data-credential-poll" not in plain.text
+    assert other not in plain.text
+
+
+@pytest.mark.parametrize("which", ["other_tenant", "other_op", "other_path", "not_an_id"])
 def test_a_request_the_card_does_not_own_shows_the_plain_card(
     monkeypatch: pytest.MonkeyPatch, which: str
 ) -> None:
@@ -290,12 +327,16 @@ def test_a_request_the_card_does_not_own_shows_the_plain_card(
         request_id = _seed_request(tenant_id=_TENANT_B)
     elif which == "other_op":
         request_id = _seed_request(op_id="vault.kv.delete")
+    elif which == "other_path":
+        request_id = _seed_request(path=f"tenants/{_TENANT_A}/web-2")
     else:
         request_id = "not-a-uuid"
     response = _get(f"{_CARD}?approval={request_id}&seen=waiting", monkeypatch)
     assert response.status_code == 200, response.text
     assert "data-credential-result" not in response.text
     assert "data-credential-poll" not in response.text
+    assert "data-credential-approve-now" not in response.text
+    assert f"/ui/approvals/{request_id}" not in response.text
     assert "version 3" in response.text
 
 

@@ -108,10 +108,12 @@ async def _render_card(
     errors: dict[str, str] | None = None,
     chosen_way: str | None = None,
     follow: CardFollow | None = None,
+    plan: CredentialPlan | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     """Render the card. It never gets a submitted value: the form comes back blank."""
-    plan: CredentialPlan = await plan_credential_card(operator, target)
+    if plan is None:
+        plan = await plan_credential_card(operator, target)
     card_url = f"{target_page_path(target.name)}/credential"
     result, follow = _result_and_follow(result, follow)
     stored = StoredStatus(state="none")
@@ -280,10 +282,15 @@ def build_credential_router() -> APIRouter:
         """
         operator = await lift_operator_from_session(session_ctx)
         target = await _load_target(db_session, session_ctx.tenant_id, name)
-        follow = await follow_approval(operator, approval) if approval else None
+        plan = await plan_credential_card(operator, target)
+        follow = (
+            await follow_approval(operator, approval, mount=plan.mount, path=plan.path)
+            if approval
+            else None
+        )
         if follow is not None and follow.polling and seen == follow.state:
             return Response(status_code=status.HTTP_204_NO_CONTENT)
-        return await _render_card(request, session_ctx, target, operator, follow=follow)
+        return await _render_card(request, session_ctx, target, operator, follow=follow, plan=plan)
 
     async def _store_handler(
         request: Request,

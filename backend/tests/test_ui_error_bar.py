@@ -33,6 +33,7 @@ from starlette.testclient import TestClient
 
 from meho_backplane.ui.paths import shell_css_dir, shell_js_dir, static_mounts, templates_dir
 from meho_backplane.ui.static_files import RevalidateStaticFiles
+from meho_backplane.ui.templating import get_jinja_env
 
 _TEMPLATES = templates_dir()
 _HEAD = _TEMPLATES / "_head_assets.html"
@@ -43,13 +44,30 @@ _STYLESHEET_URL = "/ui/static/shell/meho-error-bar.css"
 _OPT_OUT = 'data-meho-error-bar="off"'
 
 #: A polled element keeps the bar when something inside it is driven by a
-#: click: the opt-out reaches descendants, so silencing the poll would also
-#: silence the person's own action. These are the three, by template.
-_KEEPS_THE_BAR = {
+#: click and cannot be told apart from the poll: the opt-out reaches
+#: descendants, so silencing one silences the other.
+#:
+#: Only one element is in that position. The three run-state templates look
+#: like it and are not: each polls only while the run is live, and its links
+#: appear only once polling has stopped, so the opt-out goes inside the
+#: polling branch and both states are right. ``_CONDITIONAL`` holds those,
+#: and the rendering tests below check each state separately.
+_KEEPS_THE_BAR = {"memory/_cards.html"}
+
+#: Polled only while a run is live; the opt-out lives inside that branch.
+_CONDITIONAL = {
     "approvals/_history_row.html",
     "approvals/_run_state.html",
-    "memory/_cards.html",
+    "operations/_run_state.html",
 }
+
+#: Elements refetched by one of the console's JavaScript timers rather than
+#: by ``hx-trigger="every Ns"``. ``approvals-bell.js`` fires
+#: ``meho:approval-badge-poll`` every five seconds; the badge listens for it
+#: directly, and ``run-notices.js`` listens for the same event and asks
+#: ``GET /ui/runs/notices`` with the notices box as its source. A scan for
+#: ``every Ns`` alone does not see either of them.
+_TIMER_DRIVEN = ("{{ id_prefix }}-approvals-badge", "meho-run-notices")
 
 
 @pytest.fixture(scope="module")
@@ -165,11 +183,11 @@ def test_every_poll_without_an_action_inside_it_turns_the_bar_off() -> None:
         if element is None:
             continue
         name = path.relative_to(_TEMPLATES).as_posix()
-        if name in _KEEPS_THE_BAR:
+        if name in _KEEPS_THE_BAR or name in _CONDITIONAL:
             continue
         checked += 1
         assert _OPT_OUT in element, f"{name}: a polling element with no opt-out"
-    assert checked >= 10, "the scan stopped finding the polling elements"
+    assert checked >= 9, "the scan stopped finding the polling elements"
 
 
 @pytest.mark.parametrize("name", sorted(_KEEPS_THE_BAR))
@@ -210,6 +228,118 @@ def test_the_refreshing_cards_turn_the_bar_off() -> None:
             r"<\w+\b[^>]*data-recent-ops-refresh[^>]*>", _markup(_TEMPLATES / name), re.S
         )
         assert element and _OPT_OUT in element.group(0), name
+
+
+def test_a_timer_driven_element_turns_the_bar_off() -> None:
+    """A poll does not have to say ``every Ns`` to be a poll.
+
+    ``approvals-bell.js`` runs one 5s timer for the whole shell and fires
+    ``meho:approval-badge-poll``; the badge listens for that event, and
+    ``run-notices.js`` listens for the same one and asks for the notices
+    with its box as the source. Neither is matched by a scan for
+    ``hx-trigger="every Ns"``, and an outage would otherwise put a message
+    in front of the operator every five seconds on an idle page.
+    """
+    markup = _markup(_TEMPLATES / "base.html")
+    for marker in _TIMER_DRIVEN:
+        element = re.search(r"<\w+\b[^>]*" + re.escape(marker) + r"[^>]*>", markup, re.S)
+        assert element, f"{marker} is gone from base.html"
+        assert _OPT_OUT in element.group(0), marker
+
+
+def test_the_shell_timer_still_drives_only_those_two() -> None:
+    """A third listener on the timer event would need the same decision.
+
+    This fails when one is added, rather than letting it quietly start
+    raising a bar every five seconds.
+    """
+    scripts = (_TEMPLATES.parent / "static" / "src" / "app").glob("*.js")
+    listeners = {
+        path.name
+        for path in scripts
+        if 'addEventListener("meho:approval-badge-poll"' in path.read_text(encoding="utf-8")
+    }
+    assert listeners == {"run-notices.js"}
+    assert "meho:approval-badge-poll" in _markup(_TEMPLATES / "base.html")
+
+
+@pytest.mark.parametrize("name", sorted(_CONDITIONAL))
+def test_the_opt_out_sits_inside_the_polling_branch(name: str) -> None:
+    """Silent while it polls, loud once the links appear.
+
+    Each of these cards polls only while its run is live. Its links --
+    "Review in approvals", the waiting-request link -- render only after
+    polling stops. An opt-out outside the branch would silence those
+    clicks; one inside it is right in both states.
+    """
+    markup = _markup(_TEMPLATES / name)
+    branch = re.search(r"\{%\s*if[^%]*polling\s*%\}(.*?)\{%\s*(?:else|endif)\s*%\}", markup, re.S)
+    assert branch, f"{name} no longer polls conditionally"
+    assert _OPT_OUT in branch.group(1), f"{name}: the opt-out is not inside the polling branch"
+    # And nowhere else on the element, which would silence both states.
+    assert markup.count(_OPT_OUT) == 1, f"{name}: a second opt-out outside the branch"
+
+
+@pytest.mark.parametrize(
+    ("name", "context"),
+    [
+        ("operations/_run_state.html", {"poll_seconds": 3, "error_message": None}),
+        ("approvals/_run_state.html", {"poll_seconds": 3}),
+    ],
+)
+def test_a_polling_card_is_silent_and_a_finished_one_is_not(
+    name: str, context: dict[str, object]
+) -> None:
+    """Rendered, not read off the source: both states of the real template.
+
+    The finished branch pulls in the result partial, which wants a whole
+    run envelope this test has no business building, so it gets a stand-in
+    that answers to anything. What is asserted is the attribute on the
+    wrapper element, which depends on none of that.
+    """
+    template = get_jinja_env().get_template(name)
+
+    class _Run:
+        run_id = "11111111-1111-1111-1111-111111111111"
+        op_id = "demo.op"
+        state = "running"
+        polling = True
+        result_state = "executed"
+        outcome = None
+
+    class _Request:
+        id = "22222222-2222-2222-2222-222222222222"
+        op_id = "demo.op"
+
+    class _Anything:
+        """Answers to any attribute, item or call, and renders as nothing."""
+
+        def __getattr__(self, _name: str) -> _Anything:
+            return self
+
+        def __getitem__(self, _key: object) -> _Anything:
+            return self
+
+        def __call__(self, *_a: object, **_k: object) -> _Anything:
+            return self
+
+        def __bool__(self) -> bool:
+            return False
+
+        def __str__(self) -> str:
+            return ""
+
+    run = _Run()
+    extra = {"envelope": _Anything(), "result": _Anything()}
+    while_polling = template.render(run=run, request=_Request(), live=run, **extra, **context)
+    assert _OPT_OUT in while_polling, f"{name}: a poll nobody asked for still speaks"
+
+    run.state, run.polling = "finished", False
+    when_finished = template.render(run=run, request=_Request(), live=run, **extra, **context)
+    assert _OPT_OUT not in when_finished, (
+        f"{name}: a finished card carries the opt-out, so a click on the link "
+        "it now shows would be silent"
+    )
 
 
 def test_no_page_handles_htmx_error_events_itself() -> None:

@@ -45,6 +45,8 @@
   id="approval-row-{{ req.id }}"
   {% if req.get("waiting_for_me") %}data-waiting-for-me{% endif %}
   {% if live and live.polling %}
+  {# Only while it polls; the row's own links are clicks. #}
+  data-meho-error-bar="off"
   hx-get="/ui/approvals/{{ req.id }}/row"
   hx-trigger="every {{ poll_seconds }}s"
   hx-target="this"

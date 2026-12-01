@@ -90,8 +90,13 @@
   hx-swap="innerHTML"
 >
   {{ icon("bell", class="size-4") }}
+  {# The shell's 5s timer fires meho:approval-badge-poll, so this refetches
+     on its own. Nobody asked for it: a failed refresh must not put the
+     shared message bar in front of the operator every five seconds. A
+     click on the bell itself is a different request and still speaks. #}
   <span
     id="{{ id_prefix }}-approvals-badge"
+    data-meho-error-bar="off"
     hx-get="/ui/approvals/badge"
     hx-trigger="load, meho:approval-badge-poll from:body, meho:approval-bump from:body"
     hx-target="this"
@@ -425,7 +430,9 @@
     </div>
 
     {# "The run has ended" notices (#5110), added by ``run-notices.js``. #}
-    <div id="meho-run-notices" class="toast toast-end toast-bottom z-50" aria-live="polite"></div>
+    {# run-notices.js asks GET /ui/runs/notices from the same 5s timer, with
+       this box as the source. Another request nobody asked for. #}
+    <div id="meho-run-notices" data-meho-error-bar="off" class="toast toast-end toast-bottom z-50" aria-live="polite"></div>
 
     {# Per-surface deferred JS that does NOT register Alpine
        components -- plain-JS page scripts (topology) and heavy vendor

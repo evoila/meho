@@ -29,11 +29,14 @@
 -#}
 {% from "_icons.html" import icon %}
 <div
-  data-meho-error-bar="off"
   id="operations-run-state-{{ run.run_id }}"
   data-testid="operations-run-state"
   data-run-state="{{ 'form_error' if error_message else run.state }}"
   {% if run.polling %}
+  {# Only while it polls. Once it is finished the card shows the approval
+     links from _result.html, and those are clicks: silencing them would
+     leave the operator staring at a dialog that did not open. #}
+  data-meho-error-bar="off"
   hx-get="/ui/operations/runs/{{ run.run_id }}"
   hx-trigger="every {{ poll_seconds }}s"
   hx-target="this"

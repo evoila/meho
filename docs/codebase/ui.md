@@ -644,27 +644,42 @@ through to a later mount. Registered the other way round, every script
 URL would be looked up inside `css/` and 404.
 
 **A timer is not a person.** The console refreshes a dozen fragments on
-a timer, and `recent-ops-refresh.js` polls two cards of its own. A bar
-for each failed poll during an outage would bury the page in messages,
-which is worse than the dead control this fixes. Each of those elements
-carries `data-meho-error-bar="off"` and goes on reporting in place.
+a timer, and three more things poll without ever saying `every Ns`:
+`recent-ops-refresh.js` on its two cards, and the shell's single
+five-second timer in `approvals-bell.js`, which fires
+`meho:approval-badge-poll`. The approvals badge listens for that event
+directly, and `run-notices.js` listens for the same one and asks for
+`GET /ui/runs/notices` with the notices box as its source. A bar for
+each failed poll during an outage would bury an idle page in messages,
+which is worse than the dead control this fixes. All of them carry
+`data-meho-error-bar="off"` and go on reporting in place.
 
-Three polled elements deliberately do **not**, because the opt-out
-reaches descendants and each of them wraps something the operator drives
-themselves:
+**Where the opt-out goes matters as much as whether it is there.** The
+three run-state cards poll only while their run is live, and the links
+they show — "Review in approvals", the waiting-request link — appear
+only once polling has stopped. So the opt-out sits *inside* the
+`{% if ... polling %}` branch, not on the wrapper: silent while it
+refreshes itself, loud the moment there is something to click.
 
-| Element | What is inside it |
-| ------- | ----------------- |
-| `approvals/_run_state.html` | the link that opens the approvals modal |
-| `approvals/_history_row.html` | the same, per history row |
-| `memory/_cards.html` | the bulk form (`POST /ui/memory/bulk`) |
+| Element | Polls while | Shows, once stopped |
+| ------- | ----------- | ------------------- |
+| `operations/_run_state.html` | `run.polling` | the approval links in `_result.html` |
+| `approvals/_run_state.html` | `run.polling` | the waiting-request link |
+| `approvals/_history_row.html` | `live.polling` | the row's own links |
 
-Silencing those would also silence the operator's own action, and a
-person who sees nothing happen does it again. Thirty or sixty seconds of
-noise during an outage is the lesser cost.
-`tests/test_ui_error_bar.py` holds both halves of that rule: every other
-polled element must carry the opt-out, and these three must not — and
-must still contain something driven by a click, so the exception cannot
+**One element genuinely cannot have it both ways.** `memory/_cards.html`
+polls every 60s unconditionally and holds the bulk form
+(`POST /ui/memory/bulk`) inside it the whole time, so there is no branch
+to hang the opt-out on. Silencing it would silence a failed bulk change,
+and a person who sees nothing happen does it again; it stays loud.
+
+`tests/test_ui_error_bar.py` holds every half of that rule: each plain
+poll must carry the opt-out; each conditional one must carry it *inside*
+the branch and nowhere else, checked by rendering both states of the
+real template; the timer-driven elements must carry it, and a third
+listener on the timer event fails the test rather than quietly starting
+to raise bars; and `memory/_cards.html` must not carry it while
+something driven by a click is still inside it, so the exception cannot
 outlive its reason.
 
 **`session-expiry.js` does not collide with it.** It cancels at

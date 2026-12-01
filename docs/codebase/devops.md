@@ -3172,10 +3172,21 @@ site. It has no `pull_request` and no `pull_request_target` trigger.
 `MEHO_CI_SITE=site2`, reaches the hosts a shard needs, and pulls one test
 image. Each host is checked on a file that exists, and only a 2xx answer
 counts: an error answer from a proxy (for example 502) fails the check.
+A public server can be slow for a moment, so each host and the image pull
+get up to three tries, with a pause of 10 seconds between them. Each failed
+try prints one line with its exit code or HTTP status, and a pass after a
+retry says so. Each pull is stopped after 40 seconds (and 5 more seconds
+to end it) and then counts as a failed try. In the worst case that still
+passes, the six hosts take 11 minutes (two tries of 30 seconds, two pauses
+and a third try of 30 seconds each) and the pulls take 155 seconds (three
+tries of 45 seconds and two pauses). That is 13 minutes 35 seconds, and the
+rest of the job's limit of 15 minutes is for the checkout and the addresses
+below (10 seconds each).
 Every address in the private pod env `MEHO_CI_DENY_PROBE_HOSTS` (a comma or
 a line break ends an entry) must end in a timeout with no connection made. A
 refused connection, a certificate error, a success, a name that never
-resolved and an empty list all fail. The log shows only the position and
+resolved and an empty list all fail. These addresses get one try each, never
+a retry: one answer fails the check at once. The log shows only the position and
 the exit code of each address, never the address. The smoke job sets
 `cache-mode: none`, so GitHub gives it no cache access.
 

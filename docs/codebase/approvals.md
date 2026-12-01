@@ -5285,14 +5285,35 @@ an HTML page), the command stops with an error and sends no decision. The
 same holds when the answer does not carry the asked id or a known status
 (for example `{}`).
 
-The same rule holds on the two other approve paths (`askScript` in
-`approve_script_check.go`). With several ids, and at each step of
-`--in-order`, a request that runs a script is shown with its SHA-256 and
-the question "Type yes, or the script's SHA-256, to approve request N of
-M" (or "step N"). `yes` counts only from a terminal; the matching SHA-256
-counts from a terminal or a pipe. A refused answer skips that request
-(several ids) or stops the run (`--in-order`), with the reason. A request
-without a script still takes a plain `yes`, also from a pipe.
+**A script request is approved on its own.** One function,
+`scriptRequest` in `approve_script_check.go`, decides on every approve
+path (one id, several ids, `--in-order`) whether a request runs a script:
+its operation is `linux.script.run`, or its preview holds a script. With
+`--in-order` the list row or the read of the step can say so. Only the
+one-id path asks about a script request. With several ids and with
+`--in-order`, the CLI never asks about it and never sends a decision for
+it. It prints "request <id> runs a script. Approve this request on its
+own, with `meho approvals approve <id>`" (`onItsOwn`). `--in-order`
+stops at that step, as at a refusal. With several ids from a terminal the
+CLI goes on with the other ids, and also after a request that is not
+pending. When the input is not a terminal (a pipe or a file), a run with
+several ids stops at the first request it cannot ask: a script request
+(pending or not), a request that is not pending, or a read that fails
+(`manyPipeStop`). The CLI prints every result so far (also with `--json`)
+and sends no decision for that request or the ids after it. Answers on a
+pipe come in a fixed order, so going on would give the line meant for the
+skipped request to the next request.
+A request that is not a script still takes a plain `yes`, also from a
+pipe.
+
+On these two paths a read of a request counts only when it gives the
+asked id and a known status. A read that fails, or that gives no request,
+another id or an unknown status (for example `{}`), sends no decision for
+that id. With several ids the CLI stops there: it prints every result so
+far (also with `--json`), says that no decision was sent for that id and
+the ids after it, and exits with the error of the read (a connection
+failure exits as `unreachable`). With `--in-order` the run stops at that
+step and prints the steps it already approved, also with `--json`.
 
 The Keycloak side — the public client `meho-cli-approve` with standard
 flow, PKCE and `http://127.0.0.1:*` only, no device flow, no

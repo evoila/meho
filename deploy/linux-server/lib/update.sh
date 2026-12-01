@@ -395,11 +395,15 @@ install_os_packages() {
     fi
 }
 
-# print_update_result <hostname> <MEHO version before the update>
+# print_update_result <hostname> <MEHO version before the update>: the
+# target networks line is the one of the install (print_target_networks_line
+# in lib/core.sh), with the list that use_install_answers read from the
+# record.
 print_update_result() {
     printf '\ninstall.sh: MEHO %s is installed on %s. Before this run: MEHO %s.\n' "$MEHO_VERSION" "$1" "$2"
     printf '  Console:               https://%s/ui/\n' "$1"
     print_console_ca_line
     printf '  Kept as they were:     the firewall, the data, the passwords and the keys\n'
+    print_target_networks_line
     print_first_start_list "$1"
 }

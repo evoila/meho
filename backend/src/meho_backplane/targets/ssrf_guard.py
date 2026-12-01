@@ -117,6 +117,7 @@ import httpx
 from meho_backplane.input_refusal import FixedMessageError
 
 __all__ = [
+    "TARGET_NETWORKS_COMMAND",
     "TARGET_SSRF_ALLOWLIST_ENV",
     "TARGET_SSRF_PROTECTED_RANGES_ENV",
     "TargetDestinationBlockedError",
@@ -134,6 +135,13 @@ __all__ = [
 #: hot-reconfigured deployments see the current value without a
 #: cache-clear hook.
 TARGET_SSRF_ALLOWLIST_ENV: Final[str] = "MEHO_TARGET_SSRF_ALLOWLIST"
+
+#: The command that sets :data:`TARGET_SSRF_ALLOWLIST_ENV` on a Linux
+#: server install (install form 2), where the admin never sets an env var.
+#: Its list takes only IPv4 ranges and addresses, no host names, and it
+#: replaces the whole list (``deploy/linux-server/lib/targets.sh``). The
+#: backend does not know its install form, so a refusal names both ways.
+TARGET_NETWORKS_COMMAND: Final[str] = "sudo meho-host target-networks <list>"
 
 #: Env var holding more ranges that a listed host name never admits:
 #: comma-separated CIDR ranges and/or bare IPs, normally the pod range and
@@ -159,7 +167,9 @@ _FIXED_PROTECTED_RANGES: Final[_ProtectedRanges] = (
 
 _REMEDIATION: Final[str] = (
     "if this is a trusted internal destination on this deployment, add "
-    f"its address range or hostname to {TARGET_SSRF_ALLOWLIST_ENV}"
+    f"its address range or hostname to {TARGET_SSRF_ALLOWLIST_ENV}; on a "
+    f"Linux server install, add its address range with {TARGET_NETWORKS_COMMAND}, "
+    "which replaces the whole list"
 )
 
 

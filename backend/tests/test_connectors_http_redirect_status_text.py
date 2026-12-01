@@ -20,10 +20,13 @@ spans, the agent's copy of the trace, and the log output at DEBUG and above.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from meho_backplane.connectors._shared.log_host import REDIRECT_TEXT_WITHHELD
 from tests._http_redirect_harness import (  # noqa: F401 -- the autouse fixtures apply by import
+    _OP_ID,
     _OTHER_HOST,
     _START,
     _agent_trace_store,
@@ -36,6 +39,7 @@ from tests._http_redirect_harness import (  # noqa: F401 -- the autouse fixtures
     _stub_embedding,
     _ticket,
 )
+from tests._time_limits import wallclock_limit
 from tests.conftest import MehoLogs
 
 _VENDOR_WORDS = "the vendor could not find this thing"
@@ -133,3 +137,21 @@ async def test_refused_redirect_passes_on_no_vendor_text(
     assert REDIRECT_TEXT_WITHHELD in places["audit row"]
     assert REDIRECT_TEXT_WITHHELD in places["stored trace"]
     _assert_absent([value.lower() for value in values] + values, places)
+
+
+@pytest.mark.asyncio
+async def test_a_request_with_no_answer_fails_within_the_step_limit(meho_logs: MehoLogs) -> None:
+    # The server reads the request and never answers. The client's own read
+    # limit is 30 s; the step limit of the dispatch ends the test first.
+    routes: dict[str, dict[str, str]] = {_START: {}}
+    started = time.monotonic()
+
+    with pytest.raises(pytest.fail.Exception) as failed:
+        await _run(meho_logs, routes, no_answer=frozenset({_START}), dispatch_limit_s=1.0)
+
+    assert time.monotonic() - started < wallclock_limit(10.0)
+    message = str(failed.value)
+    assert message.startswith(f"The step 'dispatch of {_OP_ID}' did not end within ")
+    assert f"The local server got these requests: ['{_START}']." in message
+    assert "Where each task waits:" in message
+    assert "_request_json" in message

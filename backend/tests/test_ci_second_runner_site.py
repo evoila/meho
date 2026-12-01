@@ -371,6 +371,7 @@ def test_smoke_workflow_names_no_secret_environment_or_id_token() -> None:
     assert workflow["permissions"] == {"contents": "read"}
     assert set(workflow["jobs"]["smoke"]) == {
         "name",
+        "if",
         "runs-on",
         "cache-mode",
         "timeout-minutes",
@@ -468,7 +469,8 @@ def test_smoke_schedule_runs_while_the_site_is_switched_off(workflow: str) -> No
     """A site that was down can show on the schedule that it is back."""
     jobs = _workflow(workflow)["jobs"]
     assert set(jobs) == {"smoke"}
-    assert "if" not in jobs["smoke"]
+    # Only this repository, so a fork gets no job that waits for a runner.
+    assert jobs["smoke"]["if"] == "github.repository == 'evoila/meho'"
     assert "needs" not in jobs["smoke"]
     assert "MEHO_CI_SECOND_SITE" not in (_WORKFLOWS / workflow).read_text()
     assert "MEHO_CI_THIRD_SITE" not in (_WORKFLOWS / workflow).read_text()

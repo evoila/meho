@@ -45,6 +45,9 @@ jobs:
     name: Smoke check of the second runner site
     # scripts/ci/pick_second_site.sh checks that this job itself passed,
     # by its name: change both together.
+    # Only this repository has the site's runners: a fork must not get a
+    # job that waits twice an hour.
+    if: github.repository == 'evoila/meho'
     runs-on: meho-runners-ci-heavy-site2
     # No cache access: the job has no cache step.
     cache-mode: none

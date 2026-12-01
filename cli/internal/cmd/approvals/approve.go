@@ -80,8 +80,10 @@ const scriptStepHelp = "On every approve path, a request runs a script when " +
 	"SHA-256, to approve\", and approves the script request only on yes " +
 	"from a terminal or on the matching SHA-256; anything else stops, " +
 	"and nothing is approved. With several ids and with --in-order, " +
-	"approve shows each script request with its whole script and asks " +
-	"about it on its own with the same rule, and it never approves a " +
+	"approve shows each script request with the script text MEHO sends " +
+	"(for a script of more than one page, only the first page; read the " +
+	"other pages with `meho approvals show <id> --script-page N`) and " +
+	"asks about it on its own with the same rule, and it never approves a " +
 	"script request whose script MEHO did not send: several ids skip " +
 	"that request, and --in-order stops at it. When input is not a " +
 	"terminal (a pipe), only the matching SHA-256 approves. When MEHO " +

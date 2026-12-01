@@ -35,16 +35,25 @@ structured ``extras`` payload.
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
+import json
 import ssl
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import httpcore
 import httpx
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -59,6 +68,11 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._errors import result_connector_tls_verify_failed
+from meho_backplane.operations._tls_other_host import (
+    _is_store_host,
+    _verify_code,
+    _verify_reason,
+)
 from meho_backplane.settings import get_settings
 
 # ---------------------------------------------------------------------------
@@ -827,3 +841,800 @@ async def test_dispatch_unpinned_target_does_not_probe(
     )
 
     assert "pin_stale" not in result.extras
+
+
+def _other_host_text(
+    reason: str,
+    where: str = "login.example.test:443",
+    which: str = "not the target's own host",
+) -> str:
+    return (
+        f"connector_tls_verify_failed: the certificate of {where} did not pass "
+        f"MEHO's check: {reason}. {where} is {which}, so the "
+        "TLS settings of the target do not apply there; MEHO checks it with its own trust "
+        f"store. Fix the certificate of {where}, or MEHO's trust store, so that "
+        "the check passes. See docs/codebase/error-message-shape.md for the dispatch error "
+        "convention."
+    )
+
+
+def _make_handshake_shaped_connect_error(
+    verify_code: int, verify_message: str, url: str
+) -> httpx.ConnectError:
+    """Build the exception chain that a real failed TLS handshake gives.
+
+    ``httpx.ConnectError`` has ``__cause__`` = ``httpcore.ConnectError``, and
+    that one has no ``__cause__``: its ``ssl.SSLCertVerificationError`` is in
+    ``__context__``. This is the chain of a real handshake against a server
+    with a self-signed certificate (httpx 0.28, httpcore 1.0).
+    """
+    ssl_exc = ssl.SSLCertVerificationError(
+        1, f"[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: {verify_message}"
+    )
+    ssl_exc.verify_code = verify_code
+    ssl_exc.verify_message = verify_message
+    try:
+        try:
+            raise ssl_exc
+        except ssl.SSLCertVerificationError as raised:
+            raise httpcore.ConnectError(raised)  # noqa: B904 - the real chain has no cause here
+    except httpcore.ConnectError as core_exc:
+        exc = httpx.ConnectError(str(core_exc), request=httpx.Request("GET", url))
+        exc.__cause__ = core_exc
+    core = exc.__cause__
+    assert isinstance(core, httpcore.ConnectError)
+    assert core.__cause__ is None
+    assert core.__context__ is ssl_exc
+    return exc
+
+
+class _FailsOnUrlConnector(_TlsVerifyFailConnector):
+    """Raises a TLS-verify ``ConnectError`` for the request to :attr:`failing_url`."""
+
+    impl_id = "vcfops-rest-url"
+    failing_url = "https://login.example.test/token"
+    verify_code = 20
+    verify_message = "unable to get local issuer certificate"
+
+    async def _request_json(
+        self,
+        target: Any,
+        method: str,
+        path: str,
+        *,
+        operator: Operator,
+        params: dict[str, Any] | None = None,
+        json: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        raise _make_handshake_shaped_connect_error(
+            self.verify_code, self.verify_message, self.failing_url
+        )
+
+
+class _UnverifiedTarget(_FakeTarget):
+    verify_tls = False
+    tls_ca_pin = None
+    tls_server_name = None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target_class", [_UnverifiedTarget, _PinnedTarget])
+@pytest.mark.parametrize(
+    ("verify_code", "verify_message", "reason"),
+    [
+        (
+            20,
+            "unable to get local issuer certificate",
+            "the certificate is not signed by an issuer that MEHO trusts",
+        ),
+        (
+            62,
+            "Hostname mismatch, certificate is not valid for 'login.example.test'.",
+            "the certificate is not valid for this host name or address",
+        ),
+        (10, "certificate has expired", "the certificate has expired"),
+    ],
+)
+async def test_dispatch_failure_on_another_host_names_that_host_and_its_one_remedy(
+    target_class: type[_FakeTarget],
+    verify_code: int,
+    verify_message: str,
+    reason: str,
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probed: list[str] = []
+
+    async def _fake_probe(host: str, port: int | None, server_name: str | None) -> dict[str, str]:
+        probed.append(host)
+        return _PRESENTED
+
+    monkeypatch.setattr("meho_backplane.operations.dispatcher.probe_presented_leaf", _fake_probe)
+    register_connector_v2(
+        product="vcfops", version="9", impl_id="vcfops-rest-url", cls=_FailsOnUrlConnector
+    )
+    await _insert_ingested_descriptor(
+        session=session,
+        product="vcfops",
+        version="9",
+        impl_id="vcfops-rest-url",
+        op_id="GET:/version",
+        embedding=stub_embedding_service.encode_one.return_value,
+    )
+
+    async def _call() -> Any:
+        return await dispatch(
+            operator=_make_operator(),
+            connector_id="vcfops-rest-url-9",
+            op_id="GET:/version",
+            target=target_class(host="esx01.example.test"),
+            params={},
+        )
+
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_code", verify_code)
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_message", verify_message)
+    monkeypatch.setattr(_FailsOnUrlConnector, "failing_url", "https://login.example.test/token")
+    other = await _call()
+
+    assert other.error == _other_host_text(reason)
+    assert "Add the CA" not in other.error
+    assert other.extras["remediation_secure"] == (
+        "Fix the certificate of login.example.test:443, or MEHO's trust store, so that the "
+        "check passes."
+    )
+    for word in ("tls_ca_pin", "verify_tls", "stale"):
+        assert word not in other.error
+    assert set(other.extras) == {
+        "error_code",
+        "host",
+        "port",
+        "exception_class",
+        "exception_message",
+        "remediation_secure",
+        "verify_code",
+    }
+    assert other.extras["error_code"] == "connector_tls_verify_failed"
+    assert other.extras["host"] == "login.example.test"
+    assert other.extras["port"] == 443
+    assert other.extras["verify_code"] == verify_code
+    assert other.extras["exception_message"] == (
+        f"certificate check failed on login.example.test:443: {reason}"
+    )
+    assert probed == []
+
+    monkeypatch.setattr(_FailsOnUrlConnector, "failing_url", "https://esx01.example.test/version")
+    own = await _call()
+
+    assert own.extras["host"] == "esx01.example.test"
+    assert own.error is not None
+    if target_class is _PinnedTarget:
+        assert own.extras["pin_stale"] is True
+        assert probed == ["esx01.example.test"]
+    else:
+        assert "verify_tls=false" in own.error
+        assert "tls_ca_pin" in own.error
+        assert probed == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("verify_code", "verify_message", "reason"),
+    [
+        (
+            20,
+            "unable to get local issuer certificate",
+            "the certificate is not signed by an issuer that MEHO trusts",
+        ),
+        (10, "certificate has expired", "the certificate has expired"),
+    ],
+)
+async def test_dispatch_failure_on_another_port_of_the_target_host_names_that_port(
+    verify_code: int,
+    verify_message: str,
+    reason: str,
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The target is on port 443; the failed request goes to port 8443 of the same host."""
+    probed: list[str] = []
+
+    async def _fake_probe(host: str, port: int | None, server_name: str | None) -> dict[str, str]:
+        probed.append(host)
+        return _PRESENTED
+
+    monkeypatch.setattr("meho_backplane.operations.dispatcher.probe_presented_leaf", _fake_probe)
+    register_connector_v2(
+        product="vcfops", version="9", impl_id="vcfops-rest-url", cls=_FailsOnUrlConnector
+    )
+    await _insert_ingested_descriptor(
+        session=session,
+        product="vcfops",
+        version="9",
+        impl_id="vcfops-rest-url",
+        op_id="GET:/version",
+        embedding=stub_embedding_service.encode_one.return_value,
+    )
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_code", verify_code)
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_message", verify_message)
+    monkeypatch.setattr(
+        _FailsOnUrlConnector, "failing_url", "https://esx01.example.test:8443/token"
+    )
+
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id="vcfops-rest-url-9",
+        op_id="GET:/version",
+        target=_PinnedTarget(host="esx01.example.test"),
+        params={},
+    )
+
+    assert result.error == _other_host_text(
+        reason,
+        where="esx01.example.test:8443",
+        which="another port of the target's host",
+    )
+    assert "not the target's own host" not in result.error
+    assert result.extras["host"] == "esx01.example.test"
+    assert result.extras["port"] == 8443
+    assert "pin_stale" not in result.extras
+    assert probed == []
+
+
+async def _register_url_connector(session: AsyncSession, embedding: Any) -> None:
+    register_connector_v2(
+        product="vcfops", version="9", impl_id="vcfops-rest-url", cls=_FailsOnUrlConnector
+    )
+    await _insert_ingested_descriptor(
+        session=session,
+        product="vcfops",
+        version="9",
+        impl_id="vcfops-rest-url",
+        op_id="GET:/version",
+        embedding=embedding,
+    )
+
+
+#: An IPv4 address and the same address as an IPv4-mapped IPv6 address.
+_MAPPED = "::ffff:a00:7"
+_MAPPED_V4 = str(ipaddress.IPv6Address(_MAPPED).ipv4_mapped)
+_V6_FORMS = ("fd00::5", "fd00:0:0:0:0:0:0:5", "fd00:0000::0005")
+_MAPPED_FORMS = (_MAPPED_V4, _MAPPED, f"::ffff:{_MAPPED_V4}")
+#: The same IPv4 address as an IPv4-compatible IPv6 address (96 zero bits first).
+_COMPAT = "::a00:7"
+_COMPAT_FORMS = (_MAPPED_V4, _COMPAT, f"::{_MAPPED_V4}")
+_EXPIRED_MESSAGE = "certificate has expired (zqxlibraryword)"
+
+#: (store URL, failing URL, every spelling of the store host): the same host.
+_STORE_HOST_SPELLINGS: list[tuple[str, str, tuple[str, ...]]] = [
+    ("https://[fd00::5]:8200", "https://[fd00:0:0:0:0:0:0:5]:8200/token", _V6_FORMS),
+    ("https://[fd00:0:0:0:0:0:0:5]:8200", "https://[fd00::5]:8200/token", _V6_FORMS),
+    ("https://[fd00::5]:8200", "https://[FD00:0000::0005]:8200/token", _V6_FORMS),
+    (f"https://{_MAPPED_V4}:8200", f"https://[{_MAPPED}]:8200/token", _MAPPED_FORMS),
+    (f"https://[{_MAPPED}]:8200", f"https://{_MAPPED_V4}:8200/token", _MAPPED_FORMS),
+    ("https://[fe80::1]:8200", "https://[fe80::1%25en0]:8200/token", ("fe80::1", "en0")),
+    ("https://keeper.example.:8200", "https://keeper.example:8200/token", ("keeper.example",)),
+    ("https://keeper.example:8200", "https://keeper.example.:8200/token", ("keeper.example",)),
+    ("https://[fd00::5]:8200", "https://[fd00::5]:9443/token", _V6_FORMS),
+    (f"https://{_MAPPED_V4}:8200", f"https://[{_COMPAT}]:8200/token", _COMPAT_FORMS),
+    (f"https://[{_COMPAT}]:8200", f"https://{_MAPPED_V4}:8200/token", _COMPAT_FORMS),
+    (f"https://{_MAPPED_V4}:8200", f"https://{_MAPPED_V4}.:8200/token", _MAPPED_FORMS),
+    (f"https://{_MAPPED_V4}.:8200", f"https://{_MAPPED_V4}.:8200/token", _MAPPED_FORMS),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("store_addr", "failing_url", "store_hosts", "verify_code", "verify_message", "library_word"),
+    [
+        (
+            "https://login.example.test",
+            "https://login.example.test/token",
+            ("login.example.test",),
+            62,
+            "Hostname mismatch, certificate is not valid for 'login.example.test'.",
+            "Hostname mismatch",
+        ),
+        (
+            "https://login.example.test:8200",
+            "https://login.example.test:8200/token",
+            ("login.example.test",),
+            10,
+            "certificate has expired (zqxlibraryword)",
+            "zqxlibraryword",
+        ),
+        (
+            "https://keeper:8200",
+            "https://keeper:8200/v1/token",
+            ("keeper",),
+            62,
+            "Hostname mismatch, certificate is not valid for 'keeper'.",
+            "Hostname mismatch",
+        ),
+        (
+            "https://192.0.2.7:8200",
+            "https://192.0.2.7:8200/token",
+            ("192.0.2.7",),
+            64,
+            "IP address mismatch, certificate is not valid for '192.0.2.7'.",
+            "IP address mismatch",
+        ),
+        (
+            "https://[fd00::5]:8200",
+            "https://[fd00::5]:8200/token",
+            ("[fd00::5]", "fd00::5"),
+            64,
+            "IP address mismatch, certificate is not valid for 'fd00::5'.",
+            "IP address mismatch",
+        ),
+        (
+            "https://[fd00::5]:8200",
+            "https://[fd00::5]:8200/token",
+            ("[fd00::5]", "fd00::5"),
+            20,
+            "unable to get local issuer certificate",
+            "local issuer",
+        ),
+        *[
+            (store, failing, forms, 10, _EXPIRED_MESSAGE, "zqxlibraryword")
+            for store, failing, forms in _STORE_HOST_SPELLINGS
+        ],
+    ],
+)
+async def test_answer_for_another_host_hides_the_secret_store_address(
+    store_addr: str,
+    failing_url: str,
+    store_hosts: tuple[str, ...],
+    verify_code: int,
+    verify_message: str,
+    library_word: str,
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sign-in host is the host of the secret store: the answer shows the store mark.
+
+    No text of the TLS library is in the answer or in the audit row.
+    """
+    monkeypatch.setenv("VAULT_ADDR", store_addr)
+    get_settings.cache_clear()
+    await _register_url_connector(session, stub_embedding_service.encode_one.return_value)
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_code", verify_code)
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_message", verify_message)
+    monkeypatch.setattr(_FailsOnUrlConnector, "failing_url", failing_url)
+
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id="vcfops-rest-url-9",
+        op_id="GET:/version",
+        target=_UnverifiedTarget(host="esx01.example.test"),
+        params={},
+    )
+
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as fresh:
+        rows = (
+            (await fresh.execute(select(AuditLog).where(AuditLog.path == "GET:/version")))
+            .scalars()
+            .all()
+        )
+    assert len(rows) == 1
+    stored = json.dumps(rows[0].payload["error"])
+
+    assert result.error is not None
+    assert result.error.startswith("connector_tls_verify_failed: the certificate of <secret store")
+    texts = {"error": result.error, "audit": stored}
+    texts.update({key: str(value) for key, value in result.extras.items()})
+    for name, text in texts.items():
+        for store_host in store_hosts:
+            assert store_host.lower() not in text.lower(), name
+        assert library_word not in text, name
+        assert verify_message.rstrip(".") not in text, name
+        assert ".<secret store>" not in text, name
+        assert "<secret store>." not in text, name
+    assert result.extras["host"] == "<secret store>"
+    assert result.extras["verify_code"] == verify_code
+    assert "<secret store>" in result.extras["remediation_secure"]
+    assert result.extras["exception_message"].startswith(
+        "certificate check failed on <secret store>"
+    )
+
+
+@pytest.mark.asyncio
+async def test_answer_for_another_host_keeps_an_address_that_is_not_the_store_name(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A store set by name and a sign-in host set by address are different hosts."""
+    monkeypatch.setenv("VAULT_ADDR", "https://keeper.example:8200")
+    get_settings.cache_clear()
+    await _register_url_connector(session, stub_embedding_service.encode_one.return_value)
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_code", 10)
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_message", _EXPIRED_MESSAGE)
+    monkeypatch.setattr(_FailsOnUrlConnector, "failing_url", f"https://{_MAPPED_V4}:8200/token")
+
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id="vcfops-rest-url-9",
+        op_id="GET:/version",
+        target=_UnverifiedTarget(host="esx01.example.test"),
+        params={},
+    )
+
+    assert result.error is not None
+    assert result.error.startswith(
+        f"connector_tls_verify_failed: the certificate of {_MAPPED_V4}:8200 did not pass"
+    )
+    assert "<secret store>" not in result.error
+    assert result.extras["host"] == _MAPPED_V4
+    assert result.extras["port"] == 8200
+    assert all("<secret store>" not in str(value) for value in result.extras.values())
+
+
+@pytest.mark.parametrize(
+    ("store_addr", "host", "expected"),
+    [
+        *[
+            (store, httpx.URL(failing).raw_host.decode("ascii").lower(), True)
+            for store, failing, _forms in _STORE_HOST_SPELLINGS
+        ],
+        ("https://keeper.example:8200", "KEEPER.example", True),
+        ("https://keeper.example:8200", _MAPPED_V4, False),
+        ("https://keeper.example:8200", "keeper.example.test", False),
+        ("https://[fd00::5]:8200", "fd00::6", False),
+        (None, "keeper.example", False),
+    ],
+)
+def test_store_host_is_found_by_its_parsed_host(
+    store_addr: str | None, host: str, expected: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if store_addr is None:
+        monkeypatch.delenv("VAULT_ADDR", raising=False)
+    else:
+        monkeypatch.setenv("VAULT_ADDR", store_addr)
+    get_settings.cache_clear()
+
+    assert _is_store_host(host) is expected
+
+
+class _VerifiedTarget(_FakeTarget):
+    verify_tls = True
+    tls_ca_pin = None
+    tls_server_name = None
+
+
+@pytest.mark.asyncio
+async def test_failure_on_the_target_own_host_keeps_its_answer_fields(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed check on the target's own host keeps the fields of its answer."""
+    await _register_url_connector(session, stub_embedding_service.encode_one.return_value)
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_code", 10)
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_message", "certificate has expired")
+    monkeypatch.setattr(_FailsOnUrlConnector, "failing_url", "https://esx01.example.test/version")
+
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id="vcfops-rest-url-9",
+        op_id="GET:/version",
+        target=_VerifiedTarget(host="esx01.example.test"),
+        params={},
+    )
+
+    assert result.extras["error_code"] == "connector_tls_verify_failed"
+    assert result.extras["host"] == "esx01.example.test"
+    assert set(result.extras) == {
+        "error_code",
+        "exception_class",
+        "exception_message",
+        "host",
+        "remediation_ca_pin",
+        "remediation_last_resort",
+        "remediation_secure",
+    }
+
+
+class _SignInFailsAfterSessionEndConnector(_TlsVerifyFailConnector):
+    """The first call ends with :attr:`ended_status`; the new sign-in fails its TLS check.
+
+    The certificate failure is on the sign-in host, not on the target's own host.
+    """
+
+    impl_id = "vcfops-rest-relogin"
+    ended_status = 401
+
+    async def _request_json(
+        self,
+        target: Any,
+        method: str,
+        path: str,
+        *,
+        operator: Operator,
+        params: dict[str, Any] | None = None,
+        json: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        self.calls = getattr(self, "calls", 0) + 1
+        if self.calls == 1:
+            request = httpx.Request(method, f"https://{target.host}{path}")
+            response = httpx.Response(self.ended_status, request=request)
+            raise httpx.HTTPStatusError("session ended", request=request, response=response)
+        exc = _make_tls_verify_connect_error()
+        exc.request = httpx.Request("POST", "https://login.example.test/token")
+        raise exc
+
+    async def invalidate_session(self, target: Any, *, rejected: Any = None) -> None:
+        return None
+
+    def is_session_expired(self, response: httpx.Response) -> bool:
+        return response.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ended_status", [401, 403])
+async def test_new_sign_in_after_session_end_keeps_the_certificate_answer(
+    ended_status: int,
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """401 runs the re-login path; 403 runs the "session ended" hook path."""
+    monkeypatch.setattr(_SignInFailsAfterSessionEndConnector, "ended_status", ended_status)
+    register_connector_v2(
+        product="vcfops",
+        version="9",
+        impl_id="vcfops-rest-relogin",
+        cls=_SignInFailsAfterSessionEndConnector,
+    )
+    await _insert_ingested_descriptor(
+        session=session,
+        product="vcfops",
+        version="9",
+        impl_id="vcfops-rest-relogin",
+        op_id="GET:/version",
+        embedding=stub_embedding_service.encode_one.return_value,
+    )
+
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id="vcfops-rest-relogin-9",
+        op_id="GET:/version",
+        target=_UnverifiedTarget(host="esx01.example.test"),
+        params={},
+    )
+
+    assert result.status == "error"
+    assert result.extras["error_code"] == "connector_tls_verify_failed"
+    assert result.extras["host"] == "login.example.test"
+    assert result.error is not None
+    assert result.error.startswith("connector_tls_verify_failed:")
+
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as fresh:
+        rows = (
+            (await fresh.execute(select(AuditLog).where(AuditLog.path == "GET:/version")))
+            .scalars()
+            .all()
+        )
+    assert len(rows) == 1
+    assert rows[0].payload["result_status"] == "error"
+
+
+def test_reason_finder_stops_on_a_loop_in_the_exception_chain() -> None:
+    first = httpx.ConnectError("first")
+    second = httpcore.ConnectError("second")
+    first.__cause__ = second
+    second.__context__ = first
+
+    assert _verify_code(first) is None
+    assert _verify_reason(None) == "the certificate check failed"
+
+
+_NOT_TRUSTED = "the certificate is not signed by an issuer that MEHO trusts"
+_SELF_SIGNED = "the certificate is self-signed and MEHO does not trust it"
+_UNTRUSTED_ROOT = (
+    "the certificate chain ends in a self-signed root certificate that MEHO does not trust"
+)
+_WRONG_NAME = "the certificate is not valid for this host name or address"
+
+
+@pytest.mark.parametrize(
+    ("verify_code", "reason"),
+    [
+        (2, _NOT_TRUSTED),
+        (9, "the certificate is not valid yet"),
+        (10, "the certificate has expired"),
+        (18, _SELF_SIGNED),
+        (19, _UNTRUSTED_ROOT),
+        (20, _NOT_TRUSTED),
+        (21, _NOT_TRUSTED),
+        (23, "the certificate is revoked"),
+        (62, _WRONG_NAME),
+        (64, _WRONG_NAME),
+        (85, "the certificate check failed (OpenSSL verify code 85)"),
+    ],
+)
+def test_each_verify_code_gets_its_own_sentence(verify_code: int, reason: str) -> None:
+    exc = _make_handshake_shaped_connect_error(
+        verify_code, "zqxlibraryword", "https://login.example.test/token"
+    )
+
+    assert _verify_code(exc) == verify_code
+    assert _verify_reason(verify_code) == reason
+    assert "zqxlibraryword" not in _verify_reason(verify_code)
+
+
+_LOGIN_HOST = "login.example.test"
+
+
+def _key() -> ec.EllipticCurvePrivateKey:
+    return ec.generate_private_key(ec.SECP256R1())
+
+
+def _make_test_ca(name: str) -> tuple[ec.EllipticCurvePrivateKey, x509.Certificate]:
+    key = _key()
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    return key, cert
+
+
+def _make_leaf(
+    issuer: tuple[ec.EllipticCurvePrivateKey, x509.Certificate] | None,
+    *,
+    names: list[x509.GeneralName],
+    starts: timedelta = timedelta(minutes=-1),
+    ends: timedelta = timedelta(days=1),
+    key_ids: bool = True,
+) -> tuple[ec.EllipticCurvePrivateKey, x509.Certificate]:
+    """A server certificate; *issuer* ``None`` makes it self-signed."""
+    key = _key()
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, _LOGIN_HOST)])
+    signer_key, issuer_name = (key, subject) if issuer is None else (issuer[0], issuer[1].subject)
+    now = datetime.now(UTC)
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer_name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now + starts)
+        .not_valid_after(now + ends)
+        .add_extension(x509.SubjectAlternativeName(names), critical=False)
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+    )
+    if key_ids:
+        builder = builder.add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(signer_key.public_key()),
+            critical=False,
+        ).add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+    return key, builder.sign(signer_key, hashes.SHA256())
+
+
+def _pem(cert: x509.Certificate) -> bytes:
+    return cert.public_bytes(serialization.Encoding.PEM)
+
+
+async def _real_handshake_error(
+    leaf: tuple[ec.EllipticCurvePrivateKey, x509.Certificate],
+    trusted: x509.Certificate,
+    tmp_path: Path,
+    *,
+    sni_hostname: str | None,
+    chain_certs: tuple[x509.Certificate, ...] = (),
+) -> httpx.ConnectError:
+    """The error of a real TLS handshake of httpx against a local server with *leaf*.
+
+    The server sends *chain_certs* after *leaf*.
+    """
+    chain = tmp_path / "server.pem"
+    chain.write_bytes(
+        _pem(leaf[1])
+        + b"".join(_pem(cert) for cert in chain_certs)
+        + leaf[0].private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(chain)
+    client_ctx = ssl.create_default_context(cadata=_pem(trusted).decode("ascii"))
+
+    async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writer.close()
+
+    server = await asyncio.start_server(_handle, "127.0.0.1", 0, ssl=server_ctx)
+    port = server.sockets[0].getsockname()[1]
+    extensions = {} if sni_hostname is None else {"sni_hostname": sni_hostname}
+    try:
+        async with httpx.AsyncClient(verify=client_ctx) as client:
+            with pytest.raises(httpx.ConnectError) as caught:
+                await client.get(f"https://127.0.0.1:{port}/token", extensions=extensions)
+    finally:
+        server.close()
+        await server.wait_closed()
+    return caught.value
+
+
+_LOGIN_NAMES: list[x509.GeneralName] = [x509.DNSName(_LOGIN_HOST)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "verify_code", "reason"),
+    [
+        ("expired", 10, "the certificate has expired"),
+        ("not-yet-valid", 9, "the certificate is not valid yet"),
+        ("wrong-name", 62, _WRONG_NAME),
+        ("wrong-ip", 64, _WRONG_NAME),
+        ("unknown-issuer", 20, _NOT_TRUSTED),
+        ("self-signed", 18, _SELF_SIGNED),
+        ("untrusted-root", 19, _UNTRUSTED_ROOT),
+        ("no-key-ids", 85, "the certificate check failed (OpenSSL verify code 85)"),
+    ],
+)
+async def test_reason_finder_reads_the_reason_of_a_real_handshake_chain(
+    case: str, verify_code: int, reason: str, tmp_path: Path
+) -> None:
+    ca = _make_test_ca("meho-test-trusted-ca")
+    sni: str | None = _LOGIN_HOST
+    chain_certs: tuple[x509.Certificate, ...] = ()
+    if case == "expired":
+        leaf = _make_leaf(
+            ca, names=_LOGIN_NAMES, starts=-timedelta(days=2), ends=-timedelta(days=1)
+        )
+    elif case == "not-yet-valid":
+        leaf = _make_leaf(ca, names=_LOGIN_NAMES, starts=timedelta(days=1), ends=timedelta(days=2))
+    elif case == "wrong-name":
+        leaf = _make_leaf(ca, names=[x509.DNSName("other.example.test")])
+    elif case == "wrong-ip":
+        leaf = _make_leaf(ca, names=[x509.IPAddress(ipaddress.ip_address("127.0.0.2"))])
+        sni = None
+    elif case == "unknown-issuer":
+        leaf = _make_leaf(_make_test_ca("meho-test-unknown-ca"), names=_LOGIN_NAMES)
+    elif case == "self-signed":
+        leaf = _make_leaf(None, names=_LOGIN_NAMES)
+    elif case == "untrusted-root":
+        root = _make_test_ca("meho-test-untrusted-root")
+        leaf = _make_leaf(root, names=_LOGIN_NAMES)
+        chain_certs = (root[1],)
+    else:
+        leaf = _make_leaf(ca, names=_LOGIN_NAMES, key_ids=False)
+
+    exc = await _real_handshake_error(
+        leaf, ca[1], tmp_path, sni_hostname=sni, chain_certs=chain_certs
+    )
+
+    assert _verify_code(exc) == verify_code
+    assert _verify_reason(_verify_code(exc)) == reason

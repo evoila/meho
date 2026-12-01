@@ -197,7 +197,11 @@ class _OtherHostTlsStream(httpcore.AsyncNetworkStream):
     ) -> httpcore.AsyncNetworkStream:
         del server_hostname
         if self._ssl_context is not None:
-            ssl_context = self._ssl_context()
+            try:
+                ssl_context = self._ssl_context()
+            except BaseException:
+                await self._inner.aclose()
+                raise
         return await self._inner.start_tls(ssl_context, server_hostname=self._host, timeout=timeout)
 
     def get_extra_info(self, info: str) -> object:

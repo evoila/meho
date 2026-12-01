@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import httpcore
 import httpx
 import meho_connector_kit as kit
 import pytest
@@ -36,6 +37,7 @@ from cryptography.x509.oid import NameOID
 from tenacity import wait_none
 
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.connectors._shared.pinned_transport import _PortPinnedAsyncBackend
 from meho_backplane.connectors.adapters import http as http_adapter
 from meho_backplane.connectors.adapters.http import HttpConnector
 
@@ -404,3 +406,67 @@ async def test_a_trust_store_that_cannot_load_refuses_only_the_other_host(
 
     assert len(own.bodies) == 2
     assert login.bodies == []
+
+
+class _RecordingStream(httpcore.AsyncNetworkStream):
+    """A network stream that counts its closes and refuses a handshake."""
+
+    def __init__(self) -> None:
+        self.closes = 0
+
+    async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        raise AssertionError("no read is expected")
+
+    async def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        raise AssertionError("no write is expected")
+
+    async def aclose(self) -> None:
+        self.closes += 1
+
+    async def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        raise AssertionError("no handshake is expected")
+
+
+class _RecordingBackend(httpcore.AsyncNetworkBackend):
+    def __init__(self) -> None:
+        self.streams: list[_RecordingStream] = []
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any = None,
+    ) -> httpcore.AsyncNetworkStream:
+        stream = _RecordingStream()
+        self.streams.append(stream)
+        return stream
+
+    async def sleep(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+
+
+async def test_a_trust_store_that_cannot_load_closes_the_connection_to_the_other_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "missing-ca.pem"))
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    inner = _RecordingBackend()
+    backend = _PortPinnedAsyncBackend(
+        lambda host, port: ["127.0.0.1"],
+        inner,
+        own_origin=(_TARGET_HOST, 443),
+        system_trust_for_other_hosts=True,
+    )
+
+    stream = await backend.connect_tcp(_LOGIN_HOST, 8443)
+    with pytest.raises(httpcore.ConnectError, match="trust store"):
+        await stream.start_tls(ssl.create_default_context(), server_hostname=_LOGIN_HOST)
+
+    assert [s.closes for s in inner.streams] == [1]

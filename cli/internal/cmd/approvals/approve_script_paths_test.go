@@ -39,6 +39,12 @@ func runMany(t *testing.T, views []api.ApprovalRequestView, ids []string, stdin 
 // for example a detail read that fails.
 func runManyWithRoutes(t *testing.T, views []api.ApprovalRequestView, override map[string]mockHandler, ids []string, stdin string, terminal bool) manyRun {
 	t.Helper()
+	return runManyFrom(t, views, override, ids, strings.NewReader(stdin), terminal, false)
+}
+
+// runManyFrom is runManyWithRoutes with any input reader and a --json switch.
+func runManyFrom(t *testing.T, views []api.ApprovalRequestView, override map[string]mockHandler, ids []string, stdin io.Reader, terminal, jsonOut bool) manyRun {
+	t.Helper()
 	var run manyRun
 	old := inputIsTerminal
 	inputIsTerminal = func(io.Reader) bool { return terminal }
@@ -74,9 +80,9 @@ func runManyWithRoutes(t *testing.T, views []api.ApprovalRequestView, override m
 	var stdout, stderr bytes.Buffer
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stderr)
-	cmd.SetIn(strings.NewReader(stdin))
+	cmd.SetIn(stdin)
 	cmd.SetContext(context.Background())
-	run.err = runApproveMany(cmd, ids, "", false, srv.URL)
+	run.err = runApproveMany(cmd, ids, "", jsonOut, srv.URL)
 	run.stdout, run.stderr = stdout.String(), stderr.String()
 	return run
 }

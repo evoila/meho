@@ -5,6 +5,7 @@ package approvals
 
 import (
 	"bufio"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -328,10 +329,39 @@ func TestSeveralIDsApproveStopsWhenTheReadIsNotThatRequest(t *testing.T) {
 			if run.err == nil || len(run.decided) != 0 {
 				t.Fatalf("err = %v, decided = %v; want an error and nothing approved", run.err, run.decided)
 			}
-			if !strings.Contains(run.stderr, noRequestRead) {
+			if !strings.Contains(run.stderr, notThatRequest(stubID)) {
 				t.Errorf("stderr does not say why:\n%s", run.stderr)
 			}
 		})
+	}
+}
+
+func notThatRequest(id string) string {
+	return "MEHO did not answer with request " + id + ", so it was not shown and no decision was sent for it."
+}
+
+// A read later in the run that is not that request still prints what was
+// approved before it.
+func TestSeveralIDsApproveReportsWhatWasApprovedBeforeABrokenRead(t *testing.T) {
+	first := newApprovalView(t, "pending", "")
+	override := map[string]mockHandler{"GET /api/v1/approvals/" + secondID: func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}}
+	run := runManyFrom(t, []api.ApprovalRequestView{first, plainSecond(t)}, override,
+		[]string{stubID, secondID}, strings.NewReader("yes\nyes\n"), false, true)
+	if run.err == nil || len(run.decided) != 1 || run.decided[0] != stubID {
+		t.Fatalf("err = %v, decided = %v; want an error after request 1 was approved", run.err, run.decided)
+	}
+	var results []struct{ ID, Outcome string }
+	if err := json.Unmarshal([]byte(run.stdout), &results); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, run.stdout)
+	}
+	if len(results) != 1 || results[0].ID != stubID || results[0].Outcome != manyApproved {
+		t.Errorf("results = %+v; want request 1 approved", results)
+	}
+	if !strings.Contains(run.stderr, notThatRequest(secondID)) || strings.Contains(run.stderr, "nothing was approved") {
+		t.Errorf("stderr:\n%s", run.stderr)
 	}
 }
 

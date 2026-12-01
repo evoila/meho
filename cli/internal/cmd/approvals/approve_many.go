@@ -82,8 +82,9 @@ func runApproveMany(cmd *cobra.Command, idArgs []string, reason string, jsonOut 
 			return routeRequestError(cmd, backplaneURL, err, jsonOut)
 		}
 		if detail == nil || detail.Id != id || !knownStatus(detail.Status) {
-			return output.RenderError(cmd.ErrOrStderr(),
-				output.Unexpected(noRequestRead),
+			printManySummary(cmd, results, jsonOut)
+			return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(fmt.Sprintf(
+				"MEHO did not answer with request %s, so it was not shown and no decision was sent for it.", id)),
 				jsonOut)
 		}
 		switch {

@@ -38,11 +38,12 @@ import structlog
 from sqlalchemy import ColumnElement
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.auth.caller_record import apply_caller_block, caller_columns
 from meho_backplane.auth.client_identity import apply_client_block
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.display_name import principal_display_name
 from meho_backplane.auth.operator import Operator
-from meho_backplane.broadcast.events import resolve_operation_op_class
+from meho_backplane.auth.secret_read_as import current_secret_read_as
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog, EndpointDescriptor
@@ -58,7 +59,8 @@ from meho_backplane.operations.audit_row_safe import (
     storable_and_changed,
 )
 from meho_backplane.operations.caller_gone import caller_gone_at
-from meho_backplane.policy.stamp import RuleStamp
+from meho_backplane.operations.op_class_of import descriptor_op_class
+from meho_backplane.policy.stamp import RuleStamp, refused_rule
 from meho_backplane.request_usage.collector import current_request_id
 from meho_backplane.work_ref import normalize_work_ref
 
@@ -80,6 +82,7 @@ __all__ = [
     "payload_session_from_client",
     "policy_decision_var",
     "policy_rule_columns",
+    "policy_rule_payload",
     "policy_rule_var",
     "resolve_agent_session_id",
     "resolve_audit_session_id",
@@ -316,12 +319,35 @@ reveal_secret_var: ContextVar[bool | None] = ContextVar(
 )
 
 
-def policy_rule_columns() -> dict[str, Any]:
-    """``policy_rule`` and ``policy_version`` of an audit row, from :data:`policy_rule_var`."""
+def _row_stamp(result_status: str | None) -> RuleStamp | None:
+    """The rule of :data:`policy_rule_var` for a row with *result_status*.
+
+    A ``denied`` row of a call whose gate said ``run`` names ``gate:deny``
+    (:func:`~meho_backplane.policy.stamp.refused_rule`).
+    """
     stamp = policy_rule_var.get()
+    return refused_rule(stamp) if result_status == "denied" else stamp
+
+
+def policy_rule_columns(result_status: str | None = None) -> dict[str, Any]:
+    """``policy_rule`` and ``policy_version`` of an audit row, from :data:`policy_rule_var`."""
+    stamp = _row_stamp(result_status)
     if stamp is None:
         return {"policy_rule": None, "policy_version": None}
     return {"policy_rule": stamp.label(), "policy_version": stamp.policy_version}
+
+
+def policy_rule_payload(result_status: str | None = None) -> dict[str, str]:
+    """``{"policy_rule_shadow": ...}`` when the gate decided against the evaluator.
+
+    Only with ``CUSTOM_POLICY`` on: the row's ``policy_rule`` is then
+    ``gate:<verdict>``, and this key keeps the evaluator's rule with the
+    ``(shadow)`` mark. Empty for every other row.
+    """
+    stamp = _row_stamp(result_status)
+    if stamp is None or stamp.shadow is None:
+        return {}
+    return {"policy_rule_shadow": stamp.shadow.label()}
 
 
 def resolve_audit_session_id() -> uuid.UUID | None:
@@ -549,24 +575,6 @@ def _resolve_audit_extras_from_contextvars() -> dict[str, Any]:
     return out
 
 
-def descriptor_op_class(descriptor: EndpointDescriptor) -> str:
-    """Return the op class of one run of *descriptor*.
-
-    The audit row stores this class, and the dispatcher hands the same
-    value to the announce gate, the announce reminder and the target
-    activity warning. See
-    :func:`~meho_backplane.broadcast.events.resolve_operation_op_class`.
-    A descriptor stand-in without a ``safety_level`` gets the class from
-    its op id alone.
-    """
-    return resolve_operation_op_class(
-        descriptor.op_id,
-        source_kind=descriptor.source_kind,
-        safety_level=getattr(descriptor, "safety_level", None),
-        stored_op_class=getattr(descriptor, "op_class", None),
-    )
-
-
 def _build_audit_payload(
     descriptor: EndpointDescriptor,
     params_hash: str,
@@ -677,6 +685,7 @@ def _build_core_payload(
     # correlation, credential_read reveal choice) for the broadcast-event
     # surface; the canonical values live in dedicated ``audit_log`` columns.
     _apply_contextvar_lineage_mirrors(payload)
+    payload.update(policy_rule_payload(result_status))
     payload.update(op_id=descriptor.op_id, op_class=descriptor_op_class(descriptor))
     return payload
 
@@ -901,12 +910,16 @@ async def write_audit_row(
     # is added by migration ``0051``. ``None`` when no gate ran for this row.
     if hasattr(AuditLog, "policy_decision"):
         runbook_kwargs["policy_decision"] = policy_decision_var.get()
-    runbook_kwargs.update(policy_rule_columns())
+    runbook_kwargs.update(policy_rule_columns(result_status))
+    # The kind of caller (CUSTOM_POLICY): of the login that runs the call, the
+    # same login as ``operator_sub``. On an approved run that is who runs it.
+    runbook_kwargs.update(caller_columns(operator))
     row_fields: dict[str, Any] = {
         "id": audit_id,
         "occurred_at": datetime.now(UTC),
         "operator_sub": operator.sub,
         "actor_sub": resolve_actor_sub(),
+        "secret_read_as": current_secret_read_as(),
         "tenant_id": operator.tenant_id,
         "target_id": target_id,
         "parent_audit_id": parent_audit_id,
@@ -978,6 +991,8 @@ async def _store_row(
             await _apply_principal_name(session, operator, core, payload)
             apply_client_block(core, operator)
             apply_client_block(payload, operator)
+            apply_caller_block(core, operator)
+            apply_caller_block(payload, operator)
             columns, changed = _storable_columns(payload, raw_payload, redaction_manifest)
             session.add(AuditLog(**row_fields, event_class=event_class, **columns))
             await session.commit()

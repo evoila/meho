@@ -40,12 +40,12 @@ request is made.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import hvac.exceptions
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.connectors.vault.ops import vault_capability_preflight
 from meho_backplane.connectors.vault.ops_auth import _extract_data, _extract_keys
 from meho_backplane.connectors.vault.ops_token_role_schemas import (
@@ -59,6 +59,7 @@ from meho_backplane.connectors.vault.ops_token_role_schemas import (
     VAULT_TOKEN_ROLE_WRITE_PARAMETER_SCHEMA,
     VAULT_TOKEN_ROLE_WRITE_RESPONSE_SCHEMA,
 )
+from meho_backplane.connectors.vault.path_params import NAME, path_param
 from meho_backplane.connectors.vault.target_auth import vault_client_for_target
 from meho_backplane.operations._preview import PreviewContext, register_permission_preflight
 
@@ -118,13 +119,13 @@ async def vault_token_role_write(
     module docstring for why this bypasses hvac's helper). Returns the
     settings sent; no token is made.
     """
-    role_name: str = str(params["role_name"]).strip()
+    role_name: str = path_param(params, "role_name", NAME)
     settings: dict[str, Any] = {
         field: params[field] for field in _TOKEN_ROLE_WRITE_FIELDS if params.get(field) is not None
     }
 
     async with vault_client_for_target(operator, target) as client:
-        await asyncio.to_thread(client.adapter.post, token_role_api_path(role_name), json=settings)
+        await to_thread_checked(client.adapter.post, token_role_api_path(role_name), json=settings)
 
     return {"role_name": role_name, "written": True, "settings": settings}
 
@@ -140,10 +141,10 @@ async def vault_token_role_read(
     case, so the underlying :class:`hvac.exceptions.InvalidPath` surfaces
     as a read-phase ``connector_error`` (like ``vault.token.lookup_accessor``).
     """
-    role_name: str = str(params["role_name"]).strip()
+    role_name: str = path_param(params, "role_name", NAME)
 
     async with vault_client_for_target(operator, target) as client:
-        payload = await asyncio.to_thread(client.auth.token.read_role, role_name=role_name)
+        payload = await to_thread_checked(client.auth.token.read_role, role_name=role_name)
 
     return _extract_data(payload)
 
@@ -159,7 +160,7 @@ async def vault_token_role_list(
     """
     async with vault_client_for_target(operator, target) as client:
         try:
-            payload = await asyncio.to_thread(client.auth.token.list_roles)
+            payload = await to_thread_checked(client.auth.token.list_roles)
         except hvac.exceptions.InvalidPath:
             return {"keys": []}
 
@@ -206,6 +207,12 @@ register_permission_preflight(TOKEN_ROLE_OP_WRITE, _token_role_write_preflight)
 TOKEN_ROLE_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": TOKEN_ROLE_OP_WRITE,
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": True,
+        "interrupts_service": False,
         "handler": vault_token_role_write,
         "group_key": "token",
         "summary": "Create a Vault token role, or change one.",
@@ -218,6 +225,8 @@ TOKEN_ROLE_OP_SPECS: tuple[dict[str, Any], ...] = (
         ),
         "parameter_schema": VAULT_TOKEN_ROLE_WRITE_PARAMETER_SCHEMA,
         "response_schema": VAULT_TOKEN_ROLE_WRITE_RESPONSE_SCHEMA,
+        "hard_to_undo": "overwrites",
+        "changes_rights": True,
         "tags": ["write", "token", "identity"],
         "safety_level": "dangerous",
         "requires_approval": True,
@@ -225,6 +234,12 @@ TOKEN_ROLE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": TOKEN_ROLE_OP_READ,
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_token_role_read,
         "group_key": "token",
         "summary": "Read the settings of one Vault token role.",
@@ -243,6 +258,12 @@ TOKEN_ROLE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": TOKEN_ROLE_OP_LIST,
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_token_role_list,
         "group_key": "token",
         "summary": "List the names of the Vault token roles.",

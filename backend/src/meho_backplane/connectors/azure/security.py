@@ -295,6 +295,12 @@ def _read(
         tags=tags,
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=llm_instructions,
     )
 

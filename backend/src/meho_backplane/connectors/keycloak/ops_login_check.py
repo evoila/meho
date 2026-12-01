@@ -51,6 +51,8 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import structlog
 
+from meho_backplane.connectors._shared.login_mark import login_request
+from meho_backplane.connectors._shared.login_redirect import SessionLoginRedirectError
 from meho_backplane.connectors.keycloak._paths import _LOGOUT_PATH, _TOKEN_PATH, fill_path
 from meho_backplane.connectors.keycloak.connector import _OAUTH2_TOKEN_ERROR_CODES
 from meho_backplane.connectors.keycloak.ops_read import KeycloakOp
@@ -112,7 +114,9 @@ _PARAMETER_SCHEMA: dict[str, Any] = {
         "realm": {
             "type": "string",
             "minLength": 1,
-            "description": "Realm to log in to. Default: the target's managed realm.",
+            "description": (
+                "Realm to log in to. Default: the target's managed realm. Another realm is refused."
+            ),
         },
         "client_id": {
             "type": "string",
@@ -143,7 +147,6 @@ _PARAMETER_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
     "examples": [
         {
-            "realm": "master",
             "username": "admin",
             "password_secret_ref": "keycloak/master/admin-old",
         }
@@ -209,7 +212,7 @@ LOGIN_CHECK_OPS: tuple[KeycloakOp, ...] = (
             ),
             "parameter_hints": {
                 "username": "The user to test, for example 'admin'.",
-                "realm": "Realm of the user, for example 'master'. Default: managed realm.",
+                "realm": ("Realm of the user. Default: managed realm. Another realm is refused."),
                 "password_secret_ref": "Vault KV-v2 path to the password. Never inline.",
             },
             "output_shape": (
@@ -268,13 +271,17 @@ async def _end_session(
         return False
     client = await self._http_client(target)
     try:
-        resp = await client.post(
-            logout_path,
-            data={"client_id": client_id, "refresh_token": refresh_token},
-            headers=_FORM_HEADERS,
-            extensions=self._request_extensions(target),
-        )
-    except httpx.HTTPError as exc:
+        # The end of the session that the login check opened is part of the login.
+        with login_request():
+            resp = await client.post(
+                logout_path,
+                data={"client_id": client_id, "refresh_token": refresh_token},
+                headers=_FORM_HEADERS,
+                extensions=self._request_extensions(target),
+            )
+    except (httpx.HTTPError, SessionLoginRedirectError) as exc:
+        # The login was already accepted: a failed logout, also one that ends
+        # on a redirect MEHO does not follow, keeps that answer.
         _log.warning(
             "keycloak_check_login_logout_failed", target=target.name, error=type(exc).__name__
         )
@@ -295,23 +302,26 @@ async def keycloak_user_check_login(
     password or a token.
     """
     managed_realm = resolve_realm_config(target).managed_realm
-    realm = realm_param(params, "realm", CHECK_LOGIN_OP_ID) or managed_realm
+    realm = realm_param(params, "realm", CHECK_LOGIN_OP_ID, target) or managed_realm
     username = str(params["username"]).strip()
     client_id = _opt_str(params.get("client_id")) or _DEFAULT_CLIENT_ID
+    # The login request is not an admin request, so the realm is checked here.
+    await self._realm_checks.check(self, target, operator)
     password = await _read_password_from_vault(operator, target, params)
 
     client = await self._http_client(target)
-    resp = await client.post(
-        fill_path(_TOKEN_PATH, {"realm": realm}),
-        data={
-            "grant_type": "password",
-            "client_id": client_id,
-            "username": username,
-            "password": password,
-        },
-        headers=_FORM_HEADERS,
-        extensions=self._request_extensions(target),
-    )
+    with login_request():
+        resp = await client.post(
+            fill_path(_TOKEN_PATH, {"realm": realm}),
+            data={
+                "grant_type": "password",
+                "client_id": client_id,
+                "username": username,
+                "password": password,
+            },
+            headers=_FORM_HEADERS,
+            extensions=self._request_extensions(target),
+        )
     answer: dict[str, Any] = {
         "result": "error",
         "http_status": resp.status_code,

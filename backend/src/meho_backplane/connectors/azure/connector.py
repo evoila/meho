@@ -73,6 +73,7 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
 
 # The family mixin classes. Each family imports its mixin on the line under its
 # own comment: from meho_backplane.connectors.azure.<family> import <Family>Ops
@@ -152,7 +153,7 @@ TRACE_BODY_WITHHELD: Final[str] = "<response body left out: MEHO could not mask 
 _monotonic = time.monotonic
 
 _CredentialKey = tuple[str, str, str]
-_TokenKey = tuple[str, str, str, str, str]
+_TokenKey = tuple[str, str, str, str, str, str]
 
 
 @dataclass(frozen=True)
@@ -223,6 +224,58 @@ class AzureConnector(
         "Azure has no product version. Each call names the API version of its resource type."
     )
     priority = 1
+    default_port = 443
+    target_fields = (
+        TargetField(
+            key="subscription_id",
+            label="Subscription ID",
+            help="The Azure subscription ID, a GUID. One target is one subscription.",
+            required=True,
+        ),
+        TargetField(
+            key="tenant_id",
+            label="Tenant ID",
+            help="The tenant (directory) ID, a GUID. When set, it must match the secret.",
+        ),
+        TargetField(
+            key="cloud",
+            label="Cloud",
+            help="The Azure cloud. Only AzureCloud is proven on a live tenant.",
+            kind="choice",
+            choices=(
+                "AzureCloud",
+                "AzureUSGovernment",
+                "AzureChinaCloud",
+            ),
+            default="AzureCloud",
+        ),
+    )
+    credential_ways = (
+        CredentialWay(
+            key="client_secret",
+            label="App registration with a client secret",
+            fields=(
+                CredentialField(
+                    name="tenant_id",
+                    label="Tenant ID",
+                    help="The tenant (directory) ID, a GUID.",
+                    hidden=False,
+                ),
+                CredentialField(
+                    name="client_id",
+                    label="Client ID",
+                    help="The application (client) ID of the app registration, a GUID.",
+                    hidden=False,
+                ),
+                CredentialField(
+                    name="client_secret",
+                    label="Client secret",
+                    help="A client secret of the app registration.",
+                ),
+            ),
+        ),
+    )
+    test_operation = "azure.about"
     #: No redirect is followed: every subscription shares one host, so even a
     #: redirect on the same host could carry the token elsewhere.
     _client_class = NoRedirectClient
@@ -288,14 +341,29 @@ class AzureConnector(
         check_tenant_match(target, config, credentials)
         login = (credentials.tenant_id, credentials.client_id)
         scope = config.cloud.arm_scope if scope is None else scope
-        key: _TokenKey = (*target_cache_key(target), *login, scope)
-        use_cache = _may_use_cache(operator) and self._readers.has_read(target, operator)
+        # With the secret reference: a token is used only by a caller who read the
+        # secret it was made from.
+        ref = str(target.secret_ref or "")
+        key: _TokenKey = (*target_cache_key(target), ref, *login, scope)
+        # ``has_read`` is asked last, only when a fresh token is there: a yes notes
+        # the caller's kept login for the audit row.
+        use_cache = _may_use_cache(operator)
         cached = self._tokens.get(key)
-        if use_cache and cached is not None and _monotonic() < cached.renew_at:
+        if (
+            use_cache
+            and cached is not None
+            and _monotonic() < cached.renew_at
+            and self._readers.has_read(target, operator)
+        ):
             return cached.token, login
         async with self._token_locks.setdefault(key, asyncio.Lock()):
             cached = self._tokens.get(key)
-            if use_cache and cached is not None and _monotonic() < cached.renew_at:
+            if (
+                use_cache
+                and cached is not None
+                and _monotonic() < cached.renew_at
+                and self._readers.has_read(target, operator)
+            ):
                 return cached.token, login
             token = await fetch_client_credentials_token(
                 credentials,
@@ -326,14 +394,15 @@ class AzureConnector(
         """Return the target's login, from the cache or from its secret."""
         key: _CredentialKey = (*target_cache_key(target), str(target.secret_ref or ""))
         checked = _may_use_cache(operator)
-        # A cached secret is used by a caller only after their own Vault read passed once.
-        use_cache = checked and self._readers.has_read(target, operator)
+        # A cached secret is used by a caller only after their own Vault read passed
+        # once. ``has_read`` is asked only when a cached secret is there, because a
+        # yes notes the caller's kept login.
         cached = self._credentials.get(key)
-        if use_cache and cached is not None:
+        if checked and cached is not None and self._readers.has_read(target, operator):
             return cached
         async with self._credential_locks.setdefault(key, asyncio.Lock()):
             cached = self._credentials.get(key)
-            if use_cache and cached is not None:
+            if checked and cached is not None and self._readers.has_read(target, operator):
                 return cached
             credentials = await self._credentials_loader(target, operator)
             self._credentials[key] = credentials
@@ -531,6 +600,7 @@ class AzureConnector(
             raw_jwt="",
             tenant_id=UUID(int=0),
             tenant_role=TenantRole.OPERATOR,
+            in_code_kind="system",
         )
         return await dispatch(
             operator=operator,

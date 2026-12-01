@@ -79,6 +79,7 @@ from meho_backplane.api.v1.approvals import router as api_v1_approvals_router
 from meho_backplane.api.v1.ask_docs import router as api_v1_ask_docs_router
 from meho_backplane.api.v1.audit import router as api_v1_audit_router
 from meho_backplane.api.v1.audit_counts import router as api_v1_audit_counts_router
+from meho_backplane.api.v1.audit_policy_shadow import router as api_v1_audit_policy_shadow_router
 from meho_backplane.api.v1.audit_reflex import router as api_v1_audit_reflex_router
 from meho_backplane.api.v1.auth_config import router as api_v1_auth_config_router
 from meho_backplane.api.v1.automation import router as api_v1_automation_router
@@ -96,11 +97,17 @@ from meho_backplane.api.v1.checks_dashboards import (
 from meho_backplane.api.v1.connector_tenant_settings import (
     router as api_v1_connector_tenant_settings_router,
 )
+from meho_backplane.api.v1.connectors_group_attributes import (
+    router as api_v1_connectors_group_attributes_router,
+)
 from meho_backplane.api.v1.connectors_ingest import (
     router as api_v1_connectors_ingest_router,
 )
 from meho_backplane.api.v1.connectors_ingest import (
     set_llm_client_factory,
+)
+from meho_backplane.api.v1.connectors_target_form import (
+    router as api_v1_connectors_target_form_router,
 )
 from meho_backplane.api.v1.conventions import router as api_v1_conventions_router
 from meho_backplane.api.v1.doc_collections import router as api_v1_doc_collections_router
@@ -124,6 +131,7 @@ from meho_backplane.api.v1.policy_classification import (
 from meho_backplane.api.v1.policy_classification import (
     router as api_v1_policy_classification_router,
 )
+from meho_backplane.api.v1.principal_blocks import router as api_v1_principal_blocks_router
 from meho_backplane.api.v1.read_docs import router as api_v1_read_docs_router
 from meho_backplane.api.v1.retrieve import router as api_v1_retrieve_router
 from meho_backplane.api.v1.retrieve_operation_picks import (
@@ -133,6 +141,7 @@ from meho_backplane.api.v1.retrieve_usage import router as api_v1_retrieve_usage
 from meho_backplane.api.v1.run_approvals import router as api_v1_run_approvals_router
 from meho_backplane.api.v1.runbook_runs import router as api_v1_runbook_runs_router
 from meho_backplane.api.v1.runbook_templates import router as api_v1_runbook_templates_router
+from meho_backplane.api.v1.runner_enrollment import router as api_v1_runner_enrollment_router
 from meho_backplane.api.v1.runner_principals import (
     router as api_v1_runner_principals_router,
 )
@@ -153,6 +162,9 @@ from meho_backplane.api.v1.targets import router as api_v1_targets_router
 from meho_backplane.api.v1.targets_keycloak_realm import (
     router as api_v1_targets_keycloak_realm_router,
 )
+from meho_backplane.api.v1.targets_outside_tenant_folder import (
+    router as api_v1_targets_outside_tenant_folder_router,
+)
 from meho_backplane.api.v1.tenants import router as api_v1_tenants_router
 from meho_backplane.api.v1.topology import router as api_v1_topology_router
 from meho_backplane.api.well_known import router as well_known_router
@@ -165,7 +177,8 @@ from meho_backplane.auth.jwt import (
     AUDIENCE_NOT_CONFIGURED_REMEDIATION,
     keycloak_readiness_probe,
 )
-from meho_backplane.auth.vault import vault_readiness_probe
+from meho_backplane.auth.role_refusal import RoleRefusedError, role_refused_handler
+from meho_backplane.auth.vault import plain_login_mount, vault_readiness_probe
 from meho_backplane.broadcast import (
     broadcast_readiness_probe,
     dispose_broadcast_blocking_client,
@@ -282,15 +295,20 @@ from meho_backplane.topology import (
 )
 from meho_backplane.ui.auth import (
     UISessionMiddleware,
-    ui_session_expired_exception_handler,
 )
 from meho_backplane.ui.auth import build_router as build_ui_auth_router
 from meho_backplane.ui.csrf import CSRFMiddleware
+from meho_backplane.ui.error_pages import (
+    web_http_exception_handler,
+    web_server_error_handler,
+)
 from meho_backplane.ui.fragment_guard import FragmentNavigationMiddleware
 from meho_backplane.ui.paths import (
     brand_css_dir,
     brand_fonts_dir,
     ensure_static_dist_dir,
+    shell_css_dir,
+    shell_js_dir,
     static_root_dir,
 )
 from meho_backplane.ui.routes import build_router as build_ui_router
@@ -617,6 +635,9 @@ async def _run_lifespan_startup() -> None:
     # (#1673).
     _assert_mcp_resource_uri_configured()
     _advise_vault_tenant_scope_unenforced()
+    # The install's Vault login mount must be a plain mount path, the same
+    # rule as a Vault target's login mount. Another value refuses the start.
+    plain_login_mount(get_settings().vault_oidc_mount_path)
     # #5771: a default model with no price row costs 0, so the spend
     # limits would not count it. Warn, but start.
     warn_if_model_unpriced(get_settings().agent_default_model)
@@ -1129,7 +1150,20 @@ app.add_middleware(RequestBodyLimitMiddleware)
 # Starlette base class so the one registration covers
 # ``fastapi.HTTPException`` raises from route dependencies too (the
 # FastAPI handling-errors override pattern).
-app.add_exception_handler(StarletteHTTPException, ui_session_expired_exception_handler)
+# P2.8: a wrong *web* address gets a branded page; every machine
+# surface keeps its JSON, decided by route rather than by ``Accept``
+# so a browser pointed at ``/api/v1/...`` still gets JSON. The handler
+# wraps the session one -- the two act on disjoint statuses
+# (401/400/409 there, 403/404 here), so neither can swallow the other.
+app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
+# An unhandled exception never becomes an HTTPException: Starlette's
+# ServerErrorMiddleware catches it, calls the handler registered for
+# ``Exception``, then re-raises so the server still logs the traceback.
+app.add_exception_handler(Exception, web_server_error_handler)
+# A Reader who asks for a change gets the code and a plain sentence.
+# Its own exception type, so it is matched before the two above and
+# keeps the wording this handler was added for.
+app.add_exception_handler(RoleRefusedError, role_refused_handler)
 # A 422 for a bad request body that encodes even when the refused input
 # holds a lone surrogate (FastAPI's stock handler answers that with a 500).
 app.add_exception_handler(RequestValidationError, request_validation_exception_handler)
@@ -1201,6 +1235,10 @@ app.include_router(api_v1_doc_collections_router)
 # refuses (no managed realm, or a realm that is not a plain name). Two path
 # segments, so it never meets GET /{name}.
 app.include_router(api_v1_targets_keycloak_realm_router)
+# GET /api/v1/targets/checks/outside-tenant-folder: the targets whose secret
+# path is outside the tenant's folder. Two path segments, so it never meets
+# GET /{name}.
+app.include_router(api_v1_targets_outside_tenant_folder_router)
 app.include_router(api_v1_targets_router)
 # #3272 -- operator mutation surface for the per-tenant flight-recorder
 # capture policy (PATCH /api/v1/tenants/flight-recorder-policy;
@@ -1265,7 +1303,12 @@ app.include_router(api_v1_operations_router)
 # claim; mutating routes are tenant_admin-gated, read routes are
 # operator-gated. The same service layer (IngestionPipelineService +
 # ReviewService) backs T5 (CLI verbs) and T7 (admin MCP tools).
+# The target form route goes first: ``/target-form`` must not be read as a
+# connector id by the ``/{connector_id}`` routes of the ingest router.
+app.include_router(api_v1_connectors_target_form_router)
 app.include_router(api_v1_connectors_ingest_router)
+# #7327 -- a person confirms the attributes of an imported operation group.
+app.include_router(api_v1_connectors_group_attributes_router)
 # #4711 -- the override report: operator overrides of risk levels and
 # approval flags, and the "operations running with reduced approval" list.
 app.include_router(api_v1_operation_overrides_router)
@@ -1355,6 +1398,10 @@ app.include_router(api_v1_memory_router)
 # identity and broadcasts as aggregate-only per decision #3.
 app.include_router(api_v1_audit_router)
 app.include_router(api_v1_audit_counts_router)
+# #7567 -- the result of a shadow run of the policy evaluator at
+# `GET /api/v1/audit/policy-shadow`: the counts and the stored differences.
+# Same rights as the audit routes.
+app.include_router(api_v1_audit_policy_shadow_router)
 # #3134 (Initiative #3128) -- reflex-adoption KPIs at
 # `GET /api/v1/audit/reflex`. Read-only `audit_log` + announce-store
 # aggregation reusing the #444 usage-telemetry seam: read-before-act,
@@ -1423,7 +1470,12 @@ app.include_router(api_v1_agent_principals_router)
 # Reads gated to operator+; writes gated to tenant_admin. Tenant-scoped via
 # the JWT; cross-tenant probes return 404. The minted runner token is caged
 # to the gateway path prefixes (see middleware.RUNNER_ALLOWED_PATH_PREFIXES).
+app.include_router(api_v1_runner_enrollment_router)
 app.include_router(api_v1_runner_principals_router)
+# The admin block list: block, unblock and list logins that MEHO refuses on
+# every request. Person-only; tenant_admin, and a platform admin for their own
+# block (with a fresh sign-in and a reason); no MCP tool.
+app.include_router(api_v1_principal_blocks_router)
 # #4901 -- the agent session store: upload, list, show, download, delete and
 # the tenant's retention period. Person-only; rights per route in
 # session_store/rights.py; every call writes its own audit row.
@@ -1573,6 +1625,12 @@ app.include_router(mcp_router)
 #   ``/ui/static/fonts/<file>`` into its own ``@font-face`` rules, so the
 #   stylesheet it ships resolves against this mount with no rewriting.
 #
+#   The shell mount serves the shared top bar's precompiled stylesheet
+#   (``meho-topbar.css``) out of the same package, and the shell JS mount
+#   its theme script (``meho-theme.js``). The JS mount is registered first:
+#   a request under ``/ui/static/shell/js`` would otherwise land in the
+#   shorter ``/ui/static/shell`` mount, which has no such file, and 404.
+#
 #   Mounted BEFORE the two routers for the same reason as ``/ui/static``:
 #   the session middleware exempts the ``/ui/static/`` prefix, so an
 #   unauthenticated browser can still load the login page's styling.
@@ -1585,6 +1643,16 @@ app.mount(
     "/ui/static/fonts",
     RevalidateStaticFiles(directory=str(brand_fonts_dir()), check_dir=False),
     name="ui_brand_fonts",
+)
+app.mount(
+    "/ui/static/shell/js",
+    RevalidateStaticFiles(directory=str(shell_js_dir()), check_dir=False),
+    name="ui_shell_js",
+)
+app.mount(
+    "/ui/static/shell",
+    RevalidateStaticFiles(directory=str(shell_css_dir()), check_dir=False),
+    name="ui_shell",
 )
 app.mount(
     "/ui/static",

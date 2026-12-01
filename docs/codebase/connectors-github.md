@@ -30,6 +30,15 @@ multiple L2 sub-ops into one governed call. T4 ships the first one,
   14 rows, all on the same pattern: `pr_status_summary`, the board and
   sub-issue composites, the issue, repository and git composites (see the
   sections below).
+- **`composites/_names.py`** — the one check for owner and repository
+  names (`check_github_name`: letters, digits, `.`, `-` and `_`, not `.`
+  or `..`). `_register.py` registers its params check
+  (`owner_repo_params_problem`) for every composite with an `owner` or
+  `repo` parameter, so the dispatcher refuses a bad name as
+  `invalid_params` before anything is sent. The handlers check the names
+  again, and `pr_status_summary` and `repo_view` also carry the name
+  `pattern` in their schemas. `test_connectors_github_composites_names.py`
+  guards that every such composite has the check.
 - **`composites/_read.py`** — module-level `async def` handlers. The
   handler `pr_status_summary_composite` declares a `connector` parameter
   and issues its three reads through the resolved `GitHubRestConnector`'s
@@ -510,6 +519,11 @@ write to another repository is refused with no call to GitHub.
   envelopes. Each carries a stable `code` attribute
   (`github_app_not_installed`, `github_jwt_mint_failed`,
   `github_installation_token_mint_failed`, `github_rate_limited`).
+
+## What a target needs
+
+Extra setting: `project_id` (optional, the node id of the Projects board). Board writes need it; a target that works only on repositories leaves it empty. Two ways to log in: `app` (`app_id`, `private_key`, `installation_id`) and `token` (`token`, a fine-grained personal access token). MEHO picks the way by the fields in the secret. No test read is declared: every safe read of this connector needs an owner or a repo.
+See [connector-target-form.md](connector-target-form.md).
 
 ## Control flow
 

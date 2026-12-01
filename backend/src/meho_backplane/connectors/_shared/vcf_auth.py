@@ -66,13 +66,17 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections.abc import Awaitable, Callable
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Any, Final, Literal, Protocol, runtime_checkable
 
 import httpx
 import structlog
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.connectors._shared.cache_key import target_cache_key
+from meho_backplane.connectors._shared.cache_key import (
+    target_entry_keys,
+    target_secret_cache_key,
+)
+from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.vault_creds import (
     VaultCredentialsReadError,
@@ -267,9 +271,11 @@ class CredentialsCache:
     ``KeyError`` deep inside the consuming code).
 
     The cache is keyed on the tenant-unique ``(tenant_id, target.id)``
-    tuple (:func:`~meho_backplane.connectors._shared.cache_key.target_cache_key`,
+    tuple and the secret reference
+    (:func:`~meho_backplane.connectors._shared.cache_key.target_secret_cache_key`,
     #1642) so two same-named targets in different tenants never share a
-    cached credential. A cached entry is handed to a caller only after
+    cached credential, and a call uses only the secret its caller read.
+    A cached entry is handed to a caller only after
     that caller's own Vault read of the target's secret passed once
     (:class:`~meho_backplane.connectors._shared.secret_readers.SecretReaders`).
     Production deploys with multiple connector instances
@@ -294,7 +300,7 @@ class CredentialsCache:
         """
         self._loader = loader
         self._product_label = product_label
-        self._cache: dict[tuple[str, str], dict[str, str]] = {}
+        self._cache: dict[tuple[str, str, str], dict[str, str]] = {}
         self._readers = SecretReaders()
         self._lock = asyncio.Lock()
 
@@ -306,7 +312,8 @@ class CredentialsCache:
         under the operator's Identity entity via
         :func:`~meho_backplane.auth.vault.vault_client_for_operator`. The
         cache is keyed on the tenant-unique ``(tenant_id, target.id)``
-        tuple — a single per-target credential pair, because the
+        tuple and the secret reference — a single per-target credential
+        pair, because the
         ``shared_service_account`` auth model authenticates the connector
         with a Vault-sourced service account, not the operator's OIDC
         token. The pair is handed to a caller only after that caller's
@@ -346,7 +353,7 @@ class CredentialsCache:
                 f"target={target.name!r} has no operator JWT (system-initiated calls "
                 "cannot read per-target vendor credentials)"
             )
-        cache_key = target_cache_key(target)
+        cache_key = target_secret_cache_key(target)
         async with self._lock:
             cached = self._cache.get(cache_key)
             if cached is not None and self._readers.has_read(target, operator):
@@ -381,7 +388,8 @@ class CredentialsCache:
         surfaced via a future admin endpoint).
         """
         async with self._lock:
-            self._cache.pop(target_cache_key(target), None)
+            for key in target_entry_keys(self._cache, target):
+                del self._cache[key]
             self._readers.forget(target)
 
     async def clear(self) -> None:
@@ -406,7 +414,7 @@ class CredentialsCache:
     @property
     def cached_targets(self) -> frozenset[tuple[str, str]]:
         """Frozen view of the cached ``(tenant_id, id)`` keys (read-only, for tests/audit)."""
-        return frozenset(self._cache)
+        return frozenset((tenant_id, target_id) for tenant_id, target_id, _ in self._cache)
 
     @property
     def readers(self) -> SecretReaders:
@@ -443,6 +451,16 @@ class SessionLoginError(RuntimeError):
 #: :exc:`RuntimeError` / :class:`SessionLoginError` shape.
 _SESSION_ESTABLISH_AUTH_STATUSES: frozenset[int] = frozenset({401, 403})
 
+#: The ``reason`` of a sign-in fault (:class:`ConnectorAuthError`) when the
+#: system accepted the credential, but the account lacks a right it needs. The
+#: error text then tells the reader to give the account that right, and does
+#: not say the credential was refused. The default reason is
+#: ``credential_refused``.
+AUTH_REASON_MISSING_RIGHT: Final = "missing_right"
+
+type AuthFailureReason = Literal["credential_refused", "missing_right"]
+_AUTH_FAILURE_REASONS: frozenset[str] = frozenset({"credential_refused", AUTH_REASON_MISSING_RIGHT})
+
 
 class ConnectorAuthError(SessionLoginError):
     """A session **establish** failed because the credential was rejected (#2329).
@@ -474,6 +492,11 @@ class ConnectorAuthError(SessionLoginError):
     :func:`vcf_session_login` helper only knows the ``target_name``, so the
     builder falls back to the live dispatch ``target`` the dispatcher threads
     in for those two fields.
+
+    ``reason`` says why a sign-in (stage ``establish``) failed:
+    ``credential_refused`` (the default) when the system refused the
+    credential, or :data:`AUTH_REASON_MISSING_RIGHT` when it accepted the
+    credential but the account lacks a right it needs.
     """
 
     def __init__(
@@ -488,7 +511,13 @@ class ConnectorAuthError(SessionLoginError):
         remediation: str | None = None,
         stage: Literal["establish", "call", "after_relogin"] = "establish",
         over_http: bool = True,
+        reason: AuthFailureReason = "credential_refused",
     ) -> None:
+        if reason not in _AUTH_FAILURE_REASONS:
+            raise ValueError(
+                f"ConnectorAuthError reason must be one of {sorted(_AUTH_FAILURE_REASONS)}, "
+                f"not {reason!r}"
+            )
         super().__init__(message)
         self.status_code = status_code
         self.cause = cause
@@ -512,6 +541,11 @@ class ConnectorAuthError(SessionLoginError):
         # example), so ``status_code`` only names the kind of failure, and
         # the error text must not say "HTTP <status>".
         self.over_http = over_http
+        # Why the sign-in failed, read only at the ``establish`` stage.
+        # ``credential_refused`` (the default): the system refused the
+        # credential. ``missing_right``: the system accepted the credential,
+        # but the account lacks a right it needs.
+        self.reason = reason
 
 
 def session_establish_auth_error(
@@ -639,9 +673,10 @@ async def vcf_session_login(
     else:
         body = {"username": username, "password": password}
     try:
-        resp = await client.post(
-            path, json=body, headers=request_headers, extensions=request_extensions or {}
-        )
+        with login_request():
+            resp = await client.post(
+                path, json=body, headers=request_headers, extensions=request_extensions or {}
+            )
         resp.raise_for_status()
     except httpx.HTTPStatusError as exc:
         message = (

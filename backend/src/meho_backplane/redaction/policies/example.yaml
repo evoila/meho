@@ -31,6 +31,19 @@ rules:
     action: redact
     reason: "TSIG / rndc key secret in a BIND config file"
 
+  # Before the rule of the whole key block. A read that starts inside a
+  # key holds its END line but no BEGIN line; this rule hides the text
+  # from the start up to that END line. When a group of other keys lies
+  # over that END line, it hides on to the END line that closes the last
+  # open key of the group, or to the end of the text when a key of the
+  # group stays open. It reads the text before the
+  # block rule changes it, so a block of another key that lies over that
+  # END line does not hide the END line from it.
+  - name: strip-pem-private-key-tail
+    pattern: pem_private_key_tail
+    action: redact
+    reason: "end of a PEM private key whose BEGIN line is before the text"
+
   - name: strip-pem-private-key
     pattern: pem_private_key
     action: redact
@@ -62,6 +75,20 @@ rules:
     pattern: api_key
     action: redact
     reason: "labelled credential pair (api_key/token/refresh_token/auth_token/session_token/secret/secret_id/private_key/password/passwd/pwd/client_secret)"
+
+  - name: strip-vendor-token
+    pattern: vendor_token
+    action: redact
+    reason: "vendor access token with a clear prefix (GitHub, cloud access key id, chat bot, payment key)"
+
+  # After the api_key and vendor_token rules. It hides a password that
+  # stands as one plain word on a command line (``--password VALUE``,
+  # ``mysql -pVALUE``, ``DB_PASS=VALUE``) and keeps the option name. A value
+  # that an earlier rule hid holds a mark, and this rule leaves it alone.
+  - name: strip-command-line-secret
+    pattern: command_line_secret
+    action: redact
+    reason: "password as one plain word after a command line option or a secret variable name"
 
   - name: strip-kubeconfig
     pattern: kubeconfig

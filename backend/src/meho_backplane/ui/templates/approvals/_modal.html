@@ -122,8 +122,10 @@
                              (#3329: an approve refusal says the web interface is
                              the normal place to approve)
 -#}
+{% from "_components.html" import badge %}
 {% from "_icons.html" import icon %}
 {% from "_references.html" import subject %}
+{% from "vault/_kv_put_replaces.html" import kv_put_replaces_note %}
 {#- Mirror of the ops-launcher ``safety_badge`` mold (``operations/_results.html``):
     ``safety_level`` is the closed ``safe`` / ``caution`` / ``dangerous`` /
     ``destructive`` enum stamped on every parked envelope (#1855, +#3197 tier).
@@ -134,13 +136,13 @@
     context at its top level. -#}
 {%- macro proposed_effect_safety_badge(level) -%}
   {%- if level == "destructive" -%}
-    <span class="badge badge-error badge-sm font-semibold" title="Destructive — deletes objects; mandatory human approval, irreversible">{{ level }}</span>
+    {{ badge(level, variant="error", class="font-semibold", title="Destructive — deletes objects; mandatory human approval, irreversible") }}
   {%- elif level == "dangerous" -%}
-    <span class="badge badge-error badge-sm" title="Dangerous — irreversible or high-impact">{{ level }}</span>
+    {{ badge(level, variant="error", title="Dangerous — irreversible or high-impact") }}
   {%- elif level == "caution" -%}
-    <span class="badge badge-warning badge-sm" title="Caution — state-changing">{{ level }}</span>
+    {{ badge(level, variant="warning", title="Caution — state-changing") }}
   {%- else -%}
-    <span class="badge badge-ghost badge-sm" title="Safe — read or non-impacting">{{ level }}</span>
+    {{ badge(level, variant="quiet", title="Safe — read or non-impacting") }}
   {%- endif -%}
 {%- endmacro -%}
 <dialog id="meho-approvals-modal" class="modal modal-bottom sm:modal-middle" aria-label="Review approval request">
@@ -211,6 +213,10 @@
         {#- Approved, but the run failed (#3543): not a success banner. -#}
         {% set decision_alert = "alert-error" %}
         {% set decision_verb = "Approved" %}
+      {% elif request.status == "approved" and request.result_state == "waits_for_step_approval" %}
+        {#- Approved; a step of the run asked for its own approval. -#}
+        {% set decision_alert = "alert-info" %}
+        {% set decision_verb = "Approved" %}
       {% elif request.status == "approved" and request.result_state == "uncertain" %}
         {#- Approved, but MEHO does not know if the change happened (#5025). -#}
         {% set decision_alert = "alert-warning" %}
@@ -273,6 +279,16 @@
             <p class="text-sm font-semibold" data-testid="approval-run-refused" data-error-code="{{ request.outcome.error_code }}">{{ request.outcome.refused_message }}</p>
           {% elif request.result_state == "failed" %}
             <p class="text-sm font-semibold">The approved operation ran, but it did not succeed. Open the audit row to see why.</p>
+          {% elif request.result_state == "waits_for_step_approval" %}
+            <p class="text-sm font-semibold" data-testid="approval-run-waits-for-step">
+              A step of the run asked for its own approval.
+              {% if request.outcome and request.outcome.waiting_request_href %}
+                Open that request to see where it is.
+                <a class="link" href="{{ request.outcome.waiting_request_href }}" hx-get="{{ request.outcome.waiting_request_href }}" hx-target="#meho-approvals-modal-container" hx-swap="innerHTML" data-testid="approval-run-next-request">Open the request of that step</a>.
+              {% else %}
+                Find that request in the <a class="link" href="/ui/approvals?tab=all" data-testid="approval-run-all-list">list of all requests</a>.
+              {% endif %}
+            </p>
           {% elif request.result_state == "uncertain" %}
             <p class="text-sm font-semibold" data-testid="approval-run-uncertain">MEHO does not know if the approved change happened. Do not run it again. Check the target first.</p>
           {% endif %}
@@ -355,7 +371,7 @@
               </label>
               <textarea
                 name="note"
-                class="textarea textarea-bordered textarea-sm w-full"
+                class="textarea textarea-sm w-full"
                 maxlength="2000"
                 required
                 placeholder="What did you check?"
@@ -388,10 +404,19 @@
         the resolved subject + target -- identity substance only, never a raw
         param value. Leads the detail so a human reads what the request DOES
         before scanning the ids below. Absent when nothing resolved beyond the
-        raw op id (``reviewer_context.summary`` is then ``None``). -#}
-    {% if reviewer_context.summary %}
+        raw op id (``reviewer_context.summary`` is then ``None``). The realm a
+        Keycloak target works on is part of it (#6418), also with no sentence. -#}
+    {% set target_realm = (request.proposed_effect or {}).get("target_realm") %}
+    {% if reviewer_context.summary or target_realm %}
       <div class="mt-4 rounded-box border border-base-300 bg-base-200/40 p-3" aria-label="What this request does">
-        <p class="text-sm [overflow-wrap:anywhere]">{{ reviewer_context.summary }}</p>
+        {% if reviewer_context.summary %}
+          <p class="text-sm [overflow-wrap:anywhere]">{{ reviewer_context.summary }}</p>
+        {% endif %}
+        {% if target_realm %}
+          <p class="text-sm [overflow-wrap:anywhere]" data-testid="approval-target-realm">
+            Realm: <span class="font-mono font-semibold">{{ target_realm }}</span>
+          </p>
+        {% endif %}
       </div>
     {% endif %}
 
@@ -474,6 +499,13 @@
         <dt class="shrink-0 text-subtle">Requested by</dt>
         <dd class="flex flex-wrap items-baseline justify-end gap-1">{{ subject(request.requester) }}</dd>
       </div>
+      {#- The kind of caller who asked (CUSTOM_POLICY). -#}
+      {% if request.caller_line %}
+        <div class="flex items-baseline justify-between gap-4" data-approval-caller-kind>
+          <dt class="shrink-0 text-subtle">Asked by</dt>
+          <dd class="text-right [overflow-wrap:anywhere]">{{ request.caller_line }}</dd>
+        </div>
+      {% endif %}
       {#- The people behind an agent, service or runner login: they count as
           the requester, so the approver sees who is really asking. -#}
       {% if request.people_behind is not none %}
@@ -535,8 +567,8 @@
           <dd class="font-mono text-xs [overflow-wrap:anywhere] text-right">{{ request.release_id }}</dd>
         </div>
       {% endif %}
-      {#- The policy rule that matched the call (#6044). Only while the policy
-          evaluator runs in shadow mode; then the rule did not decide. -#}
+      {#- The policy rule of the call (#6044). With CUSTOM_POLICY on it is the
+          rule that decided; with only shadow mode on, it did not decide. -#}
       {% if request.policy_rule %}
         {% set rule = request.policy_rule %}
         <div class="flex items-baseline justify-between gap-4" data-testid="approval-policy-rule">
@@ -575,10 +607,10 @@
             {{ proposed_effect_safety_badge(effect.get("safety_level")) }}
           {% endif %}
           {% if effect.get("op_class") %}
-            <span class="badge badge-ghost badge-sm font-mono" title="Operation class">{{ effect.get("op_class") }}</span>
+            {{ badge(effect.get("op_class"), variant="quiet", class="font-mono", title="Operation class") }}
           {% endif %}
           {% if effect.get("category") %}
-            <span class="badge badge-outline badge-sm font-mono" title="Category">{{ effect.get("category") }}</span>
+            {{ badge(effect.get("category"), variant="outline", class="font-mono", title="Category") }}
           {% endif %}
         </div>
       </div>
@@ -616,6 +648,17 @@
       {#- Why a call that reads, writes or makes a credential waits. -#}
       {% if effect.get("credential_wait") %}
         <p class="mt-2 text-xs" data-testid="approval-credential-wait">{{ effect.get("credential_wait") }}</p>
+      {% endif %}
+
+      {#- A ``vault.kv.put`` replaces the whole secret: the same sentence as on
+          the credential card of a target. -#}
+      {% if request.op_id == "vault.kv.put" %}
+        {{ kv_put_replaces_note("mt-2 text-xs") }}
+      {% endif %}
+
+      {#- Why a call whose params delete something waits (CUSTOM_POLICY on). -#}
+      {% if effect.get("delete_wait") %}
+        <p class="mt-2 text-xs" data-testid="approval-delete-wait">{{ effect.get("delete_wait") }}</p>
       {% endif %}
 
       {% if effect.get("write_capability_warning") %}
@@ -673,7 +716,17 @@
         {#- #2332: the envelope collapsed to the op-identity-only default. Name
             WHY so a deliberately-redacted credential write reads distinctly
             from a connector that simply never populated a preview. -#}
-        {% if effect.get("preview_reason") == "credential_write_redacted" %}
+        {% if effect.get("preview_reason") == "credential_use_redacted" %}
+          <div class="alert alert-warning mt-2" role="note">
+            <div>
+              <h4 class="font-semibold text-sm">Values deliberately redacted</h4>
+              <p class="text-xs text-muted">
+                This call uses a credential; its values are intentionally
+                withheld from the approval record. Treat as elevated risk.
+              </p>
+            </div>
+          </div>
+        {% elif effect.get("preview_reason") == "credential_write_redacted" %}
           <div class="alert alert-warning mt-2" role="note">
             <div>
               <h4 class="font-semibold text-sm">Values deliberately redacted</h4>
@@ -731,6 +784,85 @@
         </div>
       {% endif %}
 
+      {#- What a ``k8s.apply`` whose dry run failed still sends: the subject
+          line, the document the dry run stopped at, and the manifest with
+          secret values hidden as on a preview that worked. -#}
+      {% if effect.get("preview_unavailable") and (effect.get("manifest") or effect.get("subject")) %}
+        <div class="mt-3 rounded-box border border-base-300 p-3" aria-label="What the apply sends" data-testid="approval-failed-apply-manifest">
+          <h4 class="text-sm font-semibold">What the apply sends</h4>
+          {% if effect.get("subject") %}
+            <p class="mt-1 text-xs">Objects: <span class="font-mono [overflow-wrap:anywhere]">{{ effect.get("subject") }}</span></p>
+          {% endif %}
+          {% if effect.get("dry_run_stop") %}
+            <p class="mt-1 text-xs" data-testid="approval-dry-run-stop">{{ effect.get("dry_run_stop") }}</p>
+          {% endif %}
+          {% if effect.get("manifest") %}
+            <pre class="mt-1 whitespace-pre-wrap font-mono text-xs [overflow-wrap:anywhere]">{{ effect.get("manifest") | tojson(indent=2) }}</pre>
+          {% endif %}
+        </div>
+      {% endif %}
+
+      {#- One short summary for each object of a ``k8s.apply``: new or
+          existing, who else owns its fields, and its risky fields. Only a
+          person reads it; it is information and changes no rule. A failed
+          dry run has no summary: the card says so from the
+          ``preview_unavailable`` mark. -#}
+      {% set preview_fields = effect.get("preview") %}
+      {% set object_summary = preview_fields.get("object_summary") if preview_fields is mapping else none %}
+      {% if request.op_id == "k8s.apply" and effect.get("preview_unavailable") %}
+        <div class="mt-3 rounded-box border border-base-300 p-3" aria-label="What each object is" data-testid="approval-object-summary">
+          <h4 class="text-sm font-semibold">What each object is</h4>
+          <p class="mt-1 text-xs text-muted">The summary of the objects could not be made, because the dry run failed.</p>
+        </div>
+      {% elif object_summary is sequence and object_summary is not string and object_summary | length %}
+        <div class="mt-3 rounded-box border border-base-300 p-3" aria-label="What each object is" data-testid="approval-object-summary">
+          <h4 class="text-sm font-semibold">What each object is</h4>
+          <p class="text-xs text-muted">For your information. It does not change who must approve.</p>
+          <p class="text-xs text-muted" data-testid="approval-object-summary-time">This is what the cluster held when the request was made. The run does not check it again.</p>
+          <ul class="mt-1 space-y-2 text-xs">
+            {% for item in object_summary if item is mapping %}
+              <li data-testid="approval-object-summary-item">
+                {% if item.get("kind") %}
+                  <span class="font-mono font-semibold">{{ item.get("api_group") }} / {{ item.get("kind") }}{% if item.get("namespace") %} {{ item.get("namespace") }}/{% else %} {% endif %}{{ item.get("name") }}</span>
+                  {% if item.get("state") == "new" %}
+                    {{ badge("new", variant="info") }}
+                  {% elif item.get("state") == "exists" %}
+                    {{ badge("exists already", variant="warning") }}
+                  {% elif item.get("state") == "not_read" %}
+                    {{ badge("not read", variant="quiet") }}
+                  {% else %}
+                    {{ badge("not known if it exists", variant="warning") }}
+                  {% endif %}
+                  {% if item.get("built_in") is sameas false %}
+                    {{ badge("not a built-in kind", variant="warning") }}
+                  {% endif %}
+                  {% if item.get("cluster_wide") is sameas true %}
+                    {{ badge("cluster-wide", variant="warning") }}
+                  {% endif %}
+                  {% if item.get("state_note") %}
+                    <div class="text-muted">{{ item.get("state_note") }}</div>
+                  {% endif %}
+                  {% if item.get("other_writers") %}
+                    <div>Other writers own fields of it:
+                      {% for writer in item.get("other_writers") %}{{ writer.get("manager") }}{% if writer.get("operation") %} ({{ writer.get("operation") }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}
+                    </div>
+                  {% endif %}
+                  {% if item.get("risky_fields") %}
+                    <div>Risky fields after the apply:</div>
+                    <ul class="list-disc pl-5">
+                      {% for risk in item.get("risky_fields") %}<li>{{ risk }}</li>{% endfor %}
+                    </ul>
+                  {% endif %}
+                {% endif %}
+                {% if item.get("summary_unavailable") %}
+                  <div class="text-muted">{{ item.get("summary_unavailable") }}</div>
+                {% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% endif %}
+
       {#- Blast-radius statement (#3197) for the destructive tier. The
           dispatcher refuses to park a destructive op unless its
           ``proposed_effect`` carries this block (object identity, enumerated
@@ -745,7 +877,7 @@
           <div class="flex items-center justify-between gap-3">
             <h4 class="text-sm font-semibold text-error">Blast radius — what this destroys</h4>
             {% if blast.get("irreversibility") %}
-              <span class="badge badge-error badge-sm font-mono" title="Irreversibility class">{{ blast.get("irreversibility") }}</span>
+              {{ badge(blast.get("irreversibility"), variant="error", class="font-mono", title="Irreversibility class") }}
             {% endif %}
           </div>
           {% if blast.get("object") %}
@@ -801,7 +933,7 @@
         <div class="mt-2 overflow-auto rounded-box border border-base-300">
           <table class="table table-xs" aria-label="Proposed effect fields">
             <tbody>
-              {% for key, value in fields | dictsort if not (shows_script and key.startswith("script")) %}
+              {% for key, value in fields | dictsort if key != "object_summary" and not (shows_script and key.startswith("script")) %}
                 <tr>
                   <th class="align-top font-mono font-normal text-subtle">{{ key }}</th>
                   <td class="font-mono [overflow-wrap:anywhere]">

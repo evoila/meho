@@ -581,9 +581,15 @@ def test_list_full_page_renders_seeded_targets() -> None:
     body = response.text
     # G0.15-T10 #1218 -- page title uses the backend taxonomy "Targets"
     # so the noun on the page matches the row's underlying table; the
-    # sidebar label stays "Connectors" for operator-facing parity with
-    # the URL path (Option B in the issue body).
+    # sidebar label also says "Targets"; the web address stays
+    # /ui/connectors.
     assert "<title>Targets" in body
+    # Menu: "Targets" links to /ui/connectors, "Connectors" to the registry.
+    assert re.search(r'href="/ui/connectors"[^>]*>(?:(?!</a>).)*?Targets', body, re.S)
+    assert re.search(r'href="/ui/connectors/registry"[^>]*>(?:(?!</a>).)*?Connectors', body, re.S)
+    assert "Connector Registry" not in body
+    assert 'aria-label="Filter targets"' in body
+    assert 'aria-label="Filter connectors"' not in body
     assert "vmware-prod" in body
     assert "vmware-dev" in body
     # Sidebar link to /ui/connectors carries the active highlight.
@@ -616,6 +622,22 @@ def test_list_row_identity_cell_is_visible_link() -> None:
     assert 'class="link link-primary font-mono"' in body
     # Both the identity link and the trailing View button hit the detail URL.
     assert body.count('href="/ui/connectors/vmware-prod"') == 2
+
+
+def test_list_shows_the_high_risk_mark() -> None:
+    """A secret-store target is MEHO's own: its row has the "high risk" badge."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_target(tenant_id=_TENANT_A, name="store", product="vault")
+    _seed_target(tenant_id=_TENANT_A, name="vmware-prod", product="vmware")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        response = client.get("/ui/connectors")
+    assert response.status_code == 200, response.text
+    rows = re.findall(r"<tr data-target-name=\"([^\"]+)\">(.*?)</tr>", response.text, re.S)
+    marked = {name for name, row in rows if "high risk" in row}
+    assert marked == {"store"}
+    assert "Set by MEHO" in dict(rows)["store"]
 
 
 def test_list_handles_empty_inventory() -> None:

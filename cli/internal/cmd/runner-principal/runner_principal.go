@@ -53,10 +53,11 @@ func NewRootCmd() *cobra.Command {
 			"principal_kind=runner and a read-only tenant_role, letting a " +
 			"push-only satellite runner authenticate to MEHO. That token is " +
 			"caged to the gateway path prefixes and 403'd everywhere else. " +
-			"Write verbs (register / revoke) require tenant_admin; read verbs " +
+			"Write verbs (register / revoke) require tenant_admin, and register " +
+			"also requires a person, not a service or agent login; read verbs " +
 			"(list / show) are operator-level. register creates the Keycloak " +
-			"client and a DB row; revoke disables the Keycloak client (kill " +
-			"switch) and marks the row revoked.",
+			"client and a DB row; revoke turns the runner's Keycloak client off " +
+			"and deletes it (kill switch), and marks the row revoked.",
 	}
 	cmd.AddCommand(newListCmd())
 	cmd.AddCommand(newShowCmd())
@@ -234,4 +235,8 @@ func printEntrySummary(w io.Writer, e *api.RunnerPrincipalRead) {
 	fmt.Fprintf(w, "  owner_sub:           %s\n", e.OwnerSub)
 	fmt.Fprintf(w, "  revoked:             %v\n", e.Revoked)
 	fmt.Fprintf(w, "  created_at:          %s\n", e.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"))
+	if e.SetAsideCount != nil {
+		fmt.Fprintf(w, "  set_aside_count:     %s\n", setAsideCountText(e.SetAsideCount))
+		fmt.Fprintf(w, "  set_aside_last_at:   %s\n", setAsideTimeText(e.SetAsideLastAt))
+	}
 }

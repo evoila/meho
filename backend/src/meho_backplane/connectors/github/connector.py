@@ -100,7 +100,10 @@ import httpx
 import structlog
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.connectors._shared.cache_key import target_cache_key
+from meho_backplane.connectors._shared.cache_key import (
+    target_entry_keys,
+    target_secret_cache_key,
+)
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
 from meho_backplane.connectors._shared.vault_creds import (
@@ -132,6 +135,7 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
 
 __all__ = ["GitHubRestConnector"]
 
@@ -171,6 +175,52 @@ class GitHubRestConnector(HttpConnector):
         "GitHub.com has no product version. Each call sends REST API version 2022-11-28."
     )
     priority = 1
+    target_fields = (
+        TargetField(
+            key="project_id",
+            label="Project board ID",
+            help=(
+                "The node id of the Projects board (project_id from gh.composite.project_view). "
+                "Board writes need it. Leave it empty for a target that works only on repositories."
+            ),
+        ),
+    )
+    # No test_operation: every safe read of this connector needs an owner or a repo.
+    credential_ways = (
+        CredentialWay(
+            key="app",
+            label="GitHub App",
+            fields=(
+                CredentialField(
+                    name="app_id",
+                    label="App ID",
+                    help="The numeric ID of the GitHub App.",
+                    hidden=False,
+                ),
+                CredentialField(
+                    name="private_key",
+                    label="Private key",
+                    help="The private key of the App, as PEM text.",
+                    multiline=True,
+                ),
+                CredentialField(
+                    name="installation_id",
+                    label="Installation ID",
+                    help="The ID of the installation this target uses.",
+                    hidden=False,
+                ),
+            ),
+        ),
+        CredentialWay(
+            key="token",
+            label="Personal access token",
+            fields=(
+                CredentialField(
+                    name="token", label="Token", help="A fine-grained personal access token."
+                ),
+            ),
+        ),
+    )
     # This class serves the operations of its ingested catalog.
     accepts_ingested_operations = True
 
@@ -203,15 +253,16 @@ class GitHubRestConnector(HttpConnector):
         """
         super().__init__()
         # Per-target installation-token cache. Keyed on the tenant-unique
-        # ``(tenant_id, target.id)`` tuple (``target_cache_key``, #1642/#1672)
-        # so two same-named targets in different tenants never share a
-        # cached token; the value's ``expires_at_monotonic`` drives
-        # cache-validity checks.
-        self._installation_tokens: dict[tuple[str, str], InstallationToken] = {}
+        # ``(tenant_id, target.id)`` tuple plus the secret reference
+        # (``target_secret_cache_key``, #1642/#1672) so two same-named targets
+        # in different tenants never share a cached token, and a call uses
+        # only a token made from the secret its caller read; the value's
+        # ``expires_at_monotonic`` drives cache-validity checks.
+        self._installation_tokens: dict[tuple[str, str, str], InstallationToken] = {}
         # Per-target PAT cache — same shape and tenant-unique key but the
         # token never expires from MEHO's side (the PAT carries its own
         # GitHub-set TTL). Caching keeps the Vault read off the hot path.
-        self._pat_tokens: dict[tuple[str, str], str] = {}
+        self._pat_tokens: dict[tuple[str, str, str], str] = {}
         # The callers whose own Vault read of a target's secret passed.
         self._readers = SecretReaders()
         self._token_lock = asyncio.Lock()
@@ -311,7 +362,7 @@ class GitHubRestConnector(HttpConnector):
         / ``GitHubRateLimitedError``) when the App-mint round-trip
         itself fails.
         """
-        cache_key = target_cache_key(target)
+        cache_key = target_secret_cache_key(target)
         async with self._token_lock:
             now = time.monotonic()
             cached_app = self._installation_tokens.get(cache_key)
@@ -376,7 +427,7 @@ class GitHubRestConnector(HttpConnector):
             installation_id=creds.installation_id,
             api_base_url=self._BASE_URL,
         )
-        self._installation_tokens[target_cache_key(target)] = installation
+        self._installation_tokens[target_secret_cache_key(target)] = installation
         _log.info(
             "github_installation_token_minted",
             target=target.name,
@@ -527,10 +578,10 @@ class GitHubRestConnector(HttpConnector):
         a target change, so a new or narrower credential is used at once
         instead of after the kept token expires.
         """
-        cache_key = target_cache_key(target)
         async with self._token_lock:
-            self._installation_tokens.pop(cache_key, None)
-            self._pat_tokens.pop(cache_key, None)
+            for cache in (self._installation_tokens, self._pat_tokens):
+                for key in target_entry_keys(cache, target):
+                    del cache[key]
             self._readers.forget(target)
 
     async def aclose(self) -> None:

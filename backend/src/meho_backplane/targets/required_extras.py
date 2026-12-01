@@ -23,6 +23,7 @@ from typing import Any, Final
 __all__ = [
     "KEYCLOAK_PRODUCT",
     "REALM_NAME_MAX_LENGTH",
+    "KeycloakRealmError",
     "check_keycloak_managed_realm",
     "check_realm_name",
     "has_managed_realm",
@@ -38,6 +39,18 @@ REALM_NAME_MAX_LENGTH: Final = 255
 
 #: Characters that would change a URL path, its query or its fragment.
 _FORBIDDEN_CHARS: Final = frozenset("/\\?#%")
+
+
+class KeycloakRealmError(ValueError):
+    """The realms of a Keycloak target are missing or not plain names.
+
+    :attr:`fixed_text` says the same with no value and no target name, for a
+    text that MEHO stores.
+    """
+
+    def __init__(self, text: str, fixed_text: str) -> None:
+        super().__init__(text)
+        self.fixed_text = fixed_text
 
 
 def realm_name_problem(value: Any) -> str | None:
@@ -101,12 +114,15 @@ def managed_realm_missing_message(name: str | None = None) -> str:
     )
 
 
-def keycloak_realm_problem(extras: Any, name: str | None = None) -> str | None:
+def keycloak_realm_problem(
+    extras: Any, name: str | None = None, *, quote_value: bool = True
+) -> str | None:
     """Say what is wrong with the realms of a Keycloak target, or ``None``.
 
     The managed realm must be set and be a plain name. The admin realm is
     optional (absent, ``None`` or empty means the default); when set, it
-    must be a plain name too.
+    must be a plain name too. With ``quote_value=False`` the text names the
+    field and the reason, not the value.
     """
     if not has_managed_realm(extras):
         return managed_realm_missing_message(name)
@@ -117,14 +133,18 @@ def keycloak_realm_problem(extras: Any, name: str | None = None) -> str | None:
             continue
         problem = realm_name_problem(value)
         if problem is not None:
-            return f"{label}extras.{key} {value!r} is not a plain realm name: {problem}."
+            shown = f" {value!r}" if quote_value else ""
+            return f"{label}extras.{key}{shown} is not a plain realm name: {problem}."
     return None
 
 
-def check_keycloak_managed_realm(product: str | None, extras: Any, name: str | None = None) -> None:
-    """Raise :class:`ValueError` when a Keycloak target's realms are missing or not plain names."""
+def check_keycloak_managed_realm(
+    product: str | None, extras: Any, name: str | None = None, *, quote_value: bool = True
+) -> None:
+    """Raise :class:`KeycloakRealmError` when a Keycloak target's realms are not right."""
     if not isinstance(product, str) or product.strip().lower() != KEYCLOAK_PRODUCT:
         return
-    problem = keycloak_realm_problem(extras, name)
+    problem = keycloak_realm_problem(extras, name, quote_value=quote_value)
     if problem is not None:
-        raise ValueError(problem)
+        fixed = keycloak_realm_problem(extras, quote_value=False)
+        raise KeycloakRealmError(problem, fixed or problem)

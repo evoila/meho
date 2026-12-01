@@ -33,6 +33,13 @@ The pipeline is broken into work items per Initiative #389:
   embed pass runs inside that transaction, and the process-local
   auto-shim (not part of the DB transaction) survives the rollback as
   an idempotent zero-op stub.
+  An import never writes over a row that no import made. When an
+  imported operation has the same key as a typed or composite row (for
+  example a typed operation with an id of the form `GET:/path`), the
+  import writes nothing for that operation. Its answer lists it in
+  `refused_ops`, with a sentence that names the id. The other
+  operations of the spec are imported as usual
+  (`ingest/_upsert.py`, `upsert_one_operation`).
 * **T3 — LLM-summarised grouping** (`ingest/llm_groups.py` +
   `ingest/_llm_grouping_internals.py` + `ingest/prompts/`). Two-pass
   LLM run: (1) propose 8–15 groups from the full op list, (2) assign
@@ -48,8 +55,7 @@ The pipeline is broken into work items per Initiative #389:
   move connectors through `staged → enabled` (and `disabled` for
   regression rollback) before any op becomes dispatchable.
   The enable and disable cascades cover the connector's **ungrouped**
-  descriptors (`group_id IS NULL`) too (#3681) — the same connector scope
-  `enable-reads` reaches group-agnostically — so a full `enable` never
+  descriptors (`group_id IS NULL`) too (#3681), so a full `enable` never
   strands ungrouped write/typed ops at default-deny, and `connector review`
   reports the ungrouped count (`ungrouped_op_count`) and lists each
   ungrouped op with its enabled state and safety level
@@ -251,7 +257,7 @@ not ship in the wheel, and a fresh start registers no connector for it.
 1. **Pass 1 (group derivation)** — when the connector triple has no
    `operation_group` row that can take ingested ops (none at all, or
    only typed groups). Sends every unassigned
-   op's `(op_id, summary, tags)` to the LLM and asks for an array of
+   imported op's `(op_id, summary, tags)` to the LLM and asks for an array of
    `{group_key, name, when_to_use}` proposals. Output is validated
    against `GroupProposal` (snake_case key, non-empty fields, bounded
    lengths, no duplicate keys) and persisted as
@@ -292,6 +298,10 @@ full count. Partial failure
 `LlmOutputInvalid`, rolls back the transaction, and leaves the
 connector in whatever state preceded the call — operator retries via
 the CLI verb T5 will ship.
+
+The "unassigned ops" are the rows of the connector with no group that
+an import made (`source_kind='ingested'`, `load_unassigned_ops`). The
+grouping step never sets the group of a typed or composite row.
 
 Idempotency:
 
@@ -365,7 +375,7 @@ budget:
 | `meho_connector_edit_group` | `tenant_admin` | `ReviewService.edit_group()` |
 | `meho_connector_edit_op` | `tenant_admin` | `ReviewService.edit_op()` |
 | `meho_connector_enable` | `tenant_admin` | `ReviewService.enable_connector()` |
-| `meho_connector_enable_reads` | `tenant_admin` | `ReviewService.enable_reads()` |
+| `meho_connector_enable_reads` | `tenant_admin` | `ReviewService.enable_reads()` (always refused) |
 | `meho_connector_disable` | `tenant_admin` | `ReviewService.disable_connector()` |
 | `meho_connector_delete` | `tenant_admin` | `ReviewService.delete_connector()` |
 
@@ -486,7 +496,7 @@ Frozen Pydantic v2 model. One per operation. Maps 1:1 to a subset of
 | `response_schema` | `response_schema` | Success-response schema or `None`. The shared schemas it uses are bundled under `components.schemas`, like in `parameter_schema` |
 | `op_class` | `op_class` | `None` from the parser; set only by a connector floor, to `credential_read` or `write` (see "A floor sees the answer and sets the op class") |
 | `safety_level` | `safety_level` | HTTP-verb heuristic, narrow VIM destructive-action hint, then any connector-owned minimum safety floor, then the catalog `safety_overlay`, then the op class floor (a `credential_read` is at least `caution`), then the caller-address floor (an op with a parameter marked `x-meho-caller-address: true` is at least `caution`) |
-| `requires_approval` | `requires_approval` | `False` for ordinary operations; `True` for every `DELETE`, destructive-action hints, a connector-owned minimum safety floor, a catalog `safety_overlay` rule, a `credential_read` op class, or a parameter marked `x-meho-caller-address: true` |
+| `requires_approval` | `requires_approval` | `False` for ordinary operations; `True` for every `DELETE`, destructive-action hints, a connector-owned minimum safety floor, a catalog `safety_overlay` rule, a `credential_read`, `credential_write` or `credential_mint` op class, or a parameter marked `x-meho-caller-address: true` |
 | `llm_instructions` | `llm_instructions` | `None` from the parser; set only by a connector-owned spec correction |
 
 Every `DELETE` lands `dangerous` with `requires_approval=True` (#3827). A
@@ -531,7 +541,11 @@ meho-automation floor (`connectors/meho_automation/ingest_safety.py`)
 pins its four write POSTs at `caution`. Connector packages register
 their own floors the same way. Floors
 are monotonic: they only raise the parsed tier and set approval; re-ingest keeps
-an already stricter safety tier and an existing approval requirement. Existing
+an already stricter safety tier and an existing approval requirement.
+An ingested operation declared as a credential write or mint (class
+`credential_write` or `credential_mint`) counts as governed by a floor
+(`has_safety_floor`), so a re-ingest only raises its stored risk level and
+approval flag and never lowers them. Existing
 enablement, review state, and other operator metadata are unchanged by this
 promotion. The dry-run path applies the same floor before reporting its result.
 
@@ -552,46 +566,115 @@ floor reads `proto.response_schema["components"]["schemas"]["Client"]`,
 finds the field, and returns a copy of the operation with
 `op_class="credential_read"`.
 
-- **Allowed values: `credential_read` and `write` only**
-  (`FLOOR_OP_CLASSES` in `ingest/safety_floors.py`). MEHO has a rule for
-  each of these two on every call. Any other value, also `credential_mint`
-  and `credential_write`, stops the ingest with `InvalidOpClassError`. The
-  message names the operation and the two allowed values, and nothing is
-  stored. `credential_mint` and `credential_write` come in a later Task,
-  when every place below that still reads the op id reads the stored class
-  too.
+- **Allowed values: `credential_read`, `credential_write`,
+  `credential_mint` and `write`** (`FLOOR_OP_CLASSES` in
+  `ingest/safety_floors.py`). MEHO has a rule for each of them on every
+  call, because every place that reads the class of an operation reads the
+  stored class first (below). Any other value stops the ingest with
+  `InvalidOpClassError`. The message names the operation and the allowed
+  values, and nothing is stored.
 - **Stored on the row.** `EndpointDescriptor.op_class` (nullable). A
   re-ingest stores the class when the floor gives one. When the floor gives
   none, the class of an earlier ingest stays: a floor never weakens a row.
-  A stored `credential_read` is never replaced by another class: a floor
-  that later gives `write` leaves it in place. A floor may still raise a
-  row from no class, or from `write`, to `credential_read`. A row with a
+  A stored secret class (`credential_read`, `credential_write` or
+  `credential_mint`) is never replaced by another class: a floor that later
+  gives `write` leaves it in place. A floor may still raise a row from no
+  class, or from `write`, to a secret class. A row with a
   class also keeps its stored risk level and approval flag when they are
   stricter: a re-ingest only raises them.
-- **Places that use the stored class.** A stored class never replaces a
-  credential or audit class that the op id already gives
-  (`resolve_op_class`). So it also holds in a process that has no floor
-  and no op class list.
+- **One helper gives the class.** `operations/op_class_of.py` gives the
+  class of an operation from the row first and the op id second.
+  `descriptor_op_class(row)` is the class of a run. The audit row, the
+  approval request and the preview all store this same value, also for a
+  typed operation (a typed `caution` operation is `write` on both). An
+  approval request has no row: it carries that class in
+  `proposed_effect["op_class"]`, and `request_op_class(op_id,
+  proposed_effect)` reads it. A stored class never replaces a credential or
+  audit class that the op id already gives (`resolve_op_class`). So it also
+  holds in a process that has no floor and no op class list.
+- **No place reads the op id alone.** Each place below reads the stored
+  class, and the tests `tests/test_op_class_stored_*.py` have a test for
+  each one with an operation whose class is only stored.
   - The credential read floor, at ingest and at lookup (`op_policy.py`):
     a stored `credential_read` is at least `caution` and waits for a
-    person.
-  - The dispatcher's secret read flag (`dispatcher.py`). It is read from
-    the row that runs, after any switch to a sibling catalog, so the
-    audit row, the policy and the flag use the same row.
-  - The audit row of a call (`descriptor_op_class` in `_audit.py`) and the
-    audit row written when a call waits for approval (`approval_queue.py`).
+    person. A stored `credential_mint` gets the same floor
+    (`operations/credential_read.py`).
+  - The dispatcher's secret read flag and new-secret flag
+    (`dispatcher.py`). They are read from the row that runs, after any
+    switch to a sibling catalog, so the audit row, the policy and the flags
+    use the same row.
+  - The audit row of a call (`_audit.py`) and the audit row written when a
+    call waits for approval (`approval_queue.py`).
   - The approval request: the class in `proposed_effect`, and the preview,
-    which hides the parameters for a secret class (`_preview.py`).
-  - Standing grants (`service_grants.py`): grant create refuses an op with
-    a stored `credential_read`, and an existing grant row does not run it.
-    The shadow policy marks use the same check (`policy/shadow.py`).
+    which hides the parameters for a secret class (`_preview.py`,
+    `_request_preview.py`). The preview of a `credential_write` or
+    `credential_use` call also marks the secret-named values of its request
+    body and query (`_redact_request_body` in `_request_preview.py`).
+  - The subject and the preview subject of the approval card
+    (`approval_context.py`): no subject for a secret class. The check of an
+    approved reveal (`approved_reveal.py`) and the guidance stamp of a run
+    (`approval_outcome.py`) read the class of the request too. For the
+    approved reveal, a stored `credential_read` on an operation that also
+    changes something (a `POST`, `PUT` or `DELETE`) counts as a change, so
+    an approve in order stops at it.
+  - The stored parameters of an approval request (`approval_queue.py`):
+    for a `credential_write` or `credential_use` the parameters are not
+    stored in plain. They go to the encrypted payload. When the effect of a call cannot be built,
+    the dispatcher still passes the class of the row.
+  - The vendor error text (`_vendor_text.py`): kept for no
+    `credential_write` and no `credential_use`.
+  - The policy file check (`policy/validate.py`): an operation that shows a
+    secret is known as one.
+  - The result reducer (`jsonflux_reducer.py`): it gets the class of the row
+    in its context. For a stored `credential_mint` the dispatcher also tells
+    it to store nothing, so the result store never holds the new credential.
+  - The outer MCP row of `call_operation` (`mcp/handlers.py`): the
+    dispatcher notes the class of the row it really runs (it can pick
+    another catalog or version than the one named; `note_ran_op_class` in
+    `op_class_of.py`). The row the caller named is looked up too. A secret
+    class on either makes the broadcast detail the aggregate only. When the
+    request sees no row picked (a call started with `async: true`, a check
+    with `run_id`, or a call that stopped early), the rows of every version
+    of the named catalog count (`lookup_secret_op_class_any_version`).
+  - The console drawers (`ui/routes/broadcast/aggregate_gate.py`): the
+    secret class that the audit row stored wins. The count of write calls in
+    `reflex/adoption.py` also counts the stored class.
+  - Standing grants, agent grants and run approvals (`service_grants.py`,
+    `credential_grant_reason` and `never_covered_reason`): none covers an
+    op of any credential class, stored on the row or given by its op id.
+    Grant create and a run approval request refuse such an op, and an
+    existing grant or run approval does not run it. The shadow policy marks
+    use the same check (`policy/shadow.py`).
   - The call trace (`flight_recorder/capture.py` and `typed.py`, through
     `classify_body_exclusion`): no request body and no answer body is
-    recorded.
-- **Places that still read the op id only.** The subject and outcome of
-  the approval card, the policy file check, the console drawers, the outer
-  MCP row, and the result reducer. A later Task makes them read the stored
-  class before a connector floor sets a class.
+    recorded. For a stored `credential_write`, the trace address also
+    masks the call's values in the path (`_op_sends_secret` in
+    `capture.py`).
+  - The step journal of a multi-step operation (`composite_steps.py`): the
+    dispatcher keeps the class of the row a step runs on the step's entry
+    (`note_child_op_class`). A step whose row stores `credential_mint` or
+    `credential_write` keeps no value, and a stored `credential_read` step
+    is a credential read when a resumed run stops at it (`composite.py`).
+- **A guard keeps it that way.** `tests/cross/test_op_class_readers.py` reads the
+  source and fails when code calls `classify_op(op_id)` or
+  `resolve_op_class(op_id)` on an op id alone. Its list of allowed files
+  holds only places that read the stored class first, or that have no row
+  (the parent of a waiting step in `approval_queue.py` is a multi-step
+  operation written in code), and says why.
+- **Write notes of a stored `credential_read`.** The run row of a stored
+  `credential_read` on an operation that also changes something (a `POST`,
+  `PUT` or `DELETE`) says `credential_read`, because that class decides what
+  is hidden. The call still waits for a person on every call. Such an
+  operation also keeps the write notes (the target activity note, the
+  announce reminder and the announce gate): they read
+  `write_note_op_class(row)`, which gives `write` for it. An audit filter on
+  `op_class=write` does not find the row. Filter on `credential_read` too.
+- **Correct a wrong stored class.** A re-ingest never removes a stored
+  secret class: a floor may only raise a row. To remove a wrong
+  `credential_read`, `credential_write` or `credential_mint`, delete the
+  connector and ingest it again (`meho connector delete <id>`). The
+  connector's operations go, so do this on purpose. Fix the floor first:
+  the new rows get the class of the floor.
 - **Not a global list.** The class is not added to `op_classes.py`.
   Ingested op ids such as `GET:/clients` are not unique across connectors.
 - **A two-argument floor** (version, operation) works as before.
@@ -752,7 +835,7 @@ target for MEHO.
   (`operations/built_in_check_upgrade.py`). A disabled row, a stricter
   level or other values set by hand stay as they are.
 - **The contract check.** Rule 13 (`caller_address`) of
-  `tests/test_operation_contracts.py` fails for a parameter that looks
+  `tests/cross/test_operation_contracts.py` fails for a parameter that looks
   like an address but has no marker. A field looks like an address by
   its name (for example `url`, `host`, `fqdn`, `server`, `remote`,
   `peer`, `endpoint`, or a name that ends in `_url`, `_host` or
@@ -786,10 +869,8 @@ because a vendor file can read licences with `POST` (the vSphere API
 file's `QueryAssignedLicenses`, `QueryLicenseUsage`, `DecodeLicense`),
 and a licence change such as `AddLicense` answers with the licence key.
 It is broad by design, like the flight recorder's family rule, and needs
-no list of vendor paths. Three places apply it:
+no list of vendor paths. Two places apply it:
 
-- `enable-reads` (`bulk_enable_read_ops`) leaves such a row off and turns
-  the other reads on.
 - `call_operation` and `preview_operation` answer `license_read_off`
   before the target check, the catalog guard, the policy gate and any
   vendor call. The row that is off gets this answer too
@@ -1159,7 +1240,7 @@ This old copy is never used: dispatch reads the product from the id
 and looks for `vrli` rows, so the tenant keeps running the built-in
 copy. Every product-scoped probe in `ReviewService` misses the old rows
 too. Before #4889 that meant: `review --prefer tenant` answered a 404
-that said "not yet ingested", enable / disable / enable-reads and the
+that said "not yet ingested", enable / disable and the
 edits fell back to the built-in row (a 403 for a tenant admin, a change
 to the shared built-in row for a platform admin), delete answered 404,
 and the list marked the built-in row as shadowed even though calls used
@@ -1182,13 +1263,9 @@ The rule now:
   exists) instead of showing the built-in row as if the tenant had
   nothing. `--prefer legacy` without an old copy is a 404, never a
   slide to another copy.
-- **Enable, disable, enable-reads, edit group, edit operation, enable
-  group.** They raise `LegacyTenantConnectorCopyError` instead of
-  falling back to the built-in row. `enable-reads --prefer tenant` and
-  `enable-reads --prefer legacy` are refused too: the old copy's reads
-  can never be dispatched.
-  `enable-reads --prefer builtin` still works for a platform admin,
-  because that is the copy calls use.
+- **Enable, disable, edit group, edit operation, enable group, confirm
+  the attributes of a group.** They raise `LegacyTenantConnectorCopyError`
+  instead of falling back to the built-in row.
 - **Delete.** In the tenant scope the delete targets the old copy
   first, also when the tenant has a copy under the current product.
   The old copy can never be called, so removing it first never takes
@@ -1282,6 +1359,15 @@ review payload also carries `classified_safety_level` /
 
 **Edit rules** (`apply_policy_edit`, called by `ReviewService.edit_op`):
 
+A reason never holds a secret. Before anything else, `apply_policy_edit` and
+`remove_override` check the reason with `reason_refusal`
+(`operations/change_reason.py`, which uses `contains_secret` from the
+settings schema). A reason that looks like a secret raises
+`OpPolicyEditError` with code `reason_looks_like_secret`: REST answers 400,
+MCP answers invalid params, and the console shows the refusal. MEHO writes
+nothing, and no audit row, answer or log line holds the reason. The check
+is in the service, so every way in gets it.
+
 | Edit | Who | Scope | Result |
 |---|---|---|---|
 | raise the risk level (any of the four levels) | tenant admin | own tenant | override; `destructive` also requires approval |
@@ -1294,6 +1380,19 @@ review payload also carries `classified_safety_level` /
 | `requires_approval=false` on a destructive operation | anyone | - | always refused, `approval_off_destructive` |
 | `requires_approval=false` on an operation with a caller-address parameter | anyone | - | always refused, `approval_off_caller_address` |
 | `requires_approval=false` on an operation registered as a change of rights (`register_rights_change_op`, `register_grant_op`) | anyone | - | always refused, `approval_off_rights_change`; an older override row with approval off does not count either |
+| `requires_approval=false` on `targets.update` | anyone | - | with the switch `CUSTOM_POLICY` on: always refused, `approval_off_fixed_rule` (the fixed rule `target_rights_waits`); with the switch off, the rows above decide |
+
+For an operation that a connector marked with `declare_per_call_approval`,
+the edit "approval off" also ends the per-call wait. After it, a person in the
+web console runs a `caution` operation at once, and a `dangerous` operation
+still waits because of its risk level. A standing grant or a run approval still
+does not cover the operation. The edit is refused for a destructive operation
+(`approval_off_destructive`), for an operation with a caller-address parameter
+(`approval_off_caller_address`), and for a change of rights
+(`approval_off_rights_change`).
+An operation that writes or makes a credential, for example `harbor.robot.create`
+or `pfsense.openvpn.user.create`, keeps its approval: the edit does not end its
+wait.
 
 **Every edit that ends approval passes the same checks.** The rule looks
 at the result, not at the field in the request. When the effective
@@ -1402,6 +1501,164 @@ reason, author and time of an approval exception.
 so it is lost at the next start (typed) or re-ingest (ingested). Existing
 stricter edits on rows stay until then; re-apply them once with
 `edit-op` to make them stick.
+
+### Confirm the attributes of a group (#7327)
+
+An imported operation has the same nine attributes as a typed one (the
+rule table in `operations/attribute_rules.py`, see
+`docs/codebase/policy-classification.md`). Nobody writes them in code. A
+person confirms them, one group of operations at a time. Until then the
+stored attributes are empty, and the rule table gives `destructive` for
+the operation.
+
+- **The suggestion.** `suggest_attributes(method, floors)` in
+  `ingest/attribute_suggestion.py` reads only the HTTP verb and the marks
+  of the floors. `GET` and `HEAD`: `read`, every yes-or-no attribute no.
+  `POST`, `PUT`, `PATCH`: `change`. `DELETE`: `change`, deletes, cannot be
+  undone. The credential class and the caller-address mark come from the
+  floors (the op class and `x-meho-caller-address` on the row). MEHO uses
+  the suggestion only to show it, and when a person confirms "as
+  suggested". It is never stored on its own and decides nothing.
+- **The confirmation.** `POST /api/v1/connectors/{connector_id}/groups/{group_key}/confirm-attributes`
+  (`api/v1/connectors_group_attributes.py`), the CLI verb
+  `meho connector confirm-group <connector_id> <group_key> (--as-suggested | --file <answers.json>)`,
+  or the button "Confirm as suggested" in the console review drawer. The
+  body is `{"as_suggested": true}`, or `{"operations": [...]}` with one
+  answer per imported operation of the group: its `op_id` and all nine
+  attributes (`effect`, `credential`, `changes_rights`, `caller_address`,
+  `cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard`,
+  `interrupts_service`, `deletes`). A missing operation, an unknown
+  operation or a missing attribute refuses the whole request (400 with the
+  op id; for a missing attribute also its name, never a value the caller
+  sent); nothing is written.
+- **Who.** The role is checked against the group's scope after MEHO finds
+  the group: an Admin of the tenant for a tenant import, a platform admin
+  for an install import (whatever their role in the current tenant, also a
+  Reader), and only a person: a machine login gets
+  `403 human_principal_required`. The console shows "Confirm as
+  suggested" to a tenant admin and a platform admin. The console review
+  drawer opens for an Operator or an Admin of the tenant, and for a
+  platform admin on an install import. When MEHO cannot read the
+  connector (the "ambiguous" or "not found" panel), it shows the panel
+  only to an Operator or an Admin of the tenant; any other person, also a
+  platform admin with the Reader role, gets `403 operator_required`.
+- **What is stored.** `ReviewService.confirm_group_attributes` writes, in
+  one transaction: the attributes on each imported row of the group
+  (`effect`, `changes_rights`, `deletes`, `cannot_be_undone`,
+  `runs_caller_code`, `turns_off_safeguard`, `interrupts_service`), the
+  person's `sub` and the time in `operation_group.attributes_confirmed_by`
+  and `attributes_confirmed_at`, and one
+  `meho_connector_confirm_group_attributes` audit row (event class
+  `config_change`) with the group, the scope, the count and whether it was
+  "as suggested". The group row is locked first, and each row gets all of
+  its attributes written, so two confirmations of one group never mix:
+  the group holds the answers of the last person. Typed rows of a
+  mixed group are not touched: their code declares them.
+- **Credential class and caller address.** These two come from the
+  connector's code and its spec corrections, stored in the op class and
+  the parameter schema. Decisions read those today, so a confirmation
+  never changes them. An answer for these two must be what the floors set;
+  another answer is refused with the op id.
+- **No decision reads the confirmation.** The risk level, the approval
+  flag, `is_enabled` and the op class of a row stay as they are. The
+  decisions that read `changes_rights` with `CUSTOM_POLICY` on (the fixed
+  rule, the effective approval, the agent rule plan, the step rule) read
+  it through `changes_rights_in_force` in `policy/fixed_rules.py`, which
+  counts an imported row as no change of rights. The rule table reads the
+  stored attributes of an imported row like those of a typed row
+  (`facts_of`); no decision reads the rule table yet.
+
+**A pack's declared attributes (`attributes_overlay`).** A catalog row can
+declare `attributes_overlay`: a list of entries, each with the exact
+`method` and spec `path` of one imported operation and all nine
+attributes (`AttributesOverlayEntry` in `ingest/declared_attributes.py`).
+Each entry must be complete, and the list is unique on `(method, path)`;
+otherwise the catalog is refused, like a bad `safety_overlay`. At import,
+a row the overlay names gets these attributes (also on a new import). An
+entry whose credential class or caller-address mark differs from the
+floors stops the import with the op id. After the grouping step, a group
+whose imported operations are all named counts as confirmed by
+`pack:<product>/<version>` (`refresh_group_marks` in
+`ingest/group_attributes.py`, called by the pipeline's grouping phase).
+
+**A new import.** A row whose method, path and parameter schema did not
+change keeps its stored attributes. Any other existing row gets empty
+attributes (or the overlay's, when the overlay names it), and its group
+loses its "confirmed" mark at once. After the grouping step, a group is
+not confirmed when it holds an imported operation with empty attributes,
+an operation that joined the group in this import (it had no group before
+the grouping step, also when it is older than the confirmation or the
+overlay declares it), or an operation added after the group was
+confirmed. An overlay that names every imported row of the group confirms
+it again.
+
+**A person's answers stay theirs.** A group names a person only for
+answers that this person gave. When a new import brings an overlay entry
+that changes a stored answer of an unchanged row in a group a person
+confirmed, the row gets the overlay's value, and the group loses the
+person's mark in the same transaction. The group then waits for a new
+confirmation, or counts as confirmed by the pack when the overlay names
+every imported row of it. MEHO picks this over keeping the stricter of the
+two answers: the overlay is the pack's declaration, and a mix of two
+answers would be an answer that nobody gave. An overlay entry with the
+same answers as the person leaves the mark as it is, and so does a change
+in a group the same pack confirmed. An overlay that names every row of
+the group gives the group the pack's mark in place of the person's.
+
+Each import that clears a person's mark on a group, or replaces it with
+the pack's mark, writes one audit row
+`meho_connector_import_changed_confirmed_answers` for that group, class
+`config_change`, under the operator who ran the import. Its payload names
+the connector, the group, the person whose mark was cleared
+(`cleared_confirmed_by`), `mark_cleared: true`, and the changes as
+`{op_id, fact, value_before, value_after}`. Two steps write it:
+
+- The step that writes the rows (`clear_marks_of_changed_answers`, called
+  by `register_ingested_operations`) handles a changed answer from the
+  overlay, a changed operation, or both in one import. It reads the marks
+  of the connector's groups before it writes the first row
+  (`person_marks`) and again after the last row, so a mark a person set
+  while the import ran counts too. When a changed operation clears its
+  group's mark, `unconfirm_group` returns who held it, and this step uses
+  that name like a mark it read. A changed operation with no overlay
+  entry lists its cleared answers with `value_after: null`. An import
+  that would clear a person's mark with no operator stops with
+  `ImportNeedsOperatorError` and writes nothing.
+- The grouping step (`refresh_group_marks`, called after the grouping)
+  handles an operation that joined the group, and a full overlay that
+  gives the group the pack's mark. The operations that joined are the
+  ones that had no group before the grouping; each is listed with its
+  stored answers as `value_after` and `value_before: null`.
+
+**An import and a confirmation at the same moment.** Both finish, and
+neither ends with a database error. Every step that writes a group's mark
+or the answers of its operations locks the group row first
+(`lock_group` in `ingest/group_attributes.py`), and only then writes an
+operation row of the group. So the two requests wait for each other in
+one order, never in a circle. In detail:
+
+- Before it writes its first row, an import locks every group of its
+  connector in the order of the group id (`lock_connector_groups`). Every
+  later group lock of the import is a lock it already holds, so two
+  imports of one connector, for example one per spec file, also finish.
+- A confirmation locks the group, then writes the answers of its rows.
+- The grouping step (`run_llm_grouping` in `ingest/llm_groups.py`) locks
+  every group of the connector in the same order once, after its last
+  model call, before it puts an operation into a group. So it waits for
+  an import that runs at the same moment, the import never waits for it,
+  and a confirmation never waits for the model.
+- The import locks the group of an existing row before it writes the row
+  (`upsert_one_operation` in `ingest/_upsert.py`), then reads the row
+  again. So it sees the answers a confirmation stored while the import
+  ran, and its audit row names the right value before.
+- `unconfirm_group` reads who held the mark under the lock, so the read
+  and the clearing are one step.
+- `clear_marks_of_changed_answers` and `refresh_group_marks` lock the
+  groups when they read the marks. A confirmation that lands just before
+  is seen, and gets its audit row when the import clears or replaces it.
+
+On SQLite the lock does nothing. The two-session tests run on PostgreSQL
+(`tests/integration/test_import_and_confirm_overlap_pg.py`).
 
 ### What survives a start for a typed operation (#5321)
 
@@ -2011,7 +2268,7 @@ two shapes:
   dispatcher will derive.
 
 Regression test:
-`tests/test_api_v1_connectors_ingest.py::test_list_every_connector_id_round_trips_through_dispatcher`
+`tests/cross/test_api_v1_connectors_ingest.py::test_list_every_connector_id_round_trips_through_dispatcher`
 asserts the contract over a seeded DB that includes a stale-rename
 row and a class-side-only opless connector.
 
@@ -2117,9 +2374,9 @@ coverage:
 `tests/test_operations_register_ingested.py::test_aligned_product_ingest_persists_supplied_product`,
 `::test_divergent_product_ingest_trips_registration_hard_fail` (the
 backstop), the boundary 422 in
-`tests/test_api_v1_connectors_ingest.py::test_ingest_divergent_product_rejected_with_422`,
+`tests/cross/test_api_v1_connectors_ingest.py::test_ingest_divergent_product_rejected_with_422`,
 and the verb round-trip in
-`tests/test_operations_ingest_catalog.py::test_registered_next_step_verb_round_trips_to_dispatchable_ingest`.
+`tests/cross/test_operations_ingest_catalog.py::test_registered_next_step_verb_round_trips_to_dispatchable_ingest`.
 
 #### Version integrity at the ingest boundary — epoch rejection + reaper (#2977)
 
@@ -2189,7 +2446,7 @@ lasting guard. The consumer moves to a stable impl_id, as `net-probe`
 does.
 
 Regression coverage:
-`tests/test_api_v1_connectors_ingest.py::test_ingest_request_epoch_version_boundary`
+`tests/cross/test_api_v1_connectors_ingest.py::test_ingest_request_epoch_version_boundary`
 and `::test_ingest_request_probe_epoch_impl_id_boundary`
 (plus the REST 422 and schema cases, and
 `::test_probe_epoch_guard_spares_every_registered_impl_id` — a live fence
@@ -2318,7 +2575,7 @@ log line is emitted so the observability trail flags the degraded
 path.
 
 Regression tests:
-`tests/test_api_v1_connectors_ingest.py::test_list_registered_row_carries_catalog_next_step_hint`
+`tests/cross/test_api_v1_connectors_ingest.py::test_list_registered_row_carries_catalog_next_step_hint`
 (catalog-hit / `supported` branch, tested with the Harbor row),
 `::test_list_registered_row_spec_only_catalog_entry_points_at_spec`
 (catalog-hit / `spec-only` branch, tested with the meho-automation
@@ -2380,7 +2637,8 @@ operator-facing HTTP surface. RBAC: read paths (`GET /`, `GET
 other routes require `tenant_admin`: `POST /ingest`, `GET
 /ingest/jobs/{job_id}`, `PATCH /groups`, `PATCH /operations`,
 `DELETE /{id}/operation-overrides/{op_id}`, `POST /enable`, `POST
-/enable-reads`, `POST /disable` and `DELETE /{id}`. Tenant scoping
+/enable-reads` (always refused), `POST /disable`, `POST
+/{id}/groups/{group_key}/confirm-attributes` and `DELETE /{id}`. Tenant scoping
 derives from the JWT — there is no body / query parameter that can
 override the operator's tenant — with one deliberate exception:
 `POST /ingest` accepts an optional body `tenant_id` that selects the
@@ -2392,7 +2650,7 @@ another tenant" below).
 
 Mutating an *existing* built-in (global, `tenant_id IS NULL`) row is
 a stricter case: `PATCH /groups`, `PATCH /operations`, `POST
-/enable`, `POST /enable-reads`, and `POST /disable` resolve the
+/enable`, `POST /disable` and `POST /groups/{group_key}/confirm-attributes` resolve the
 connector tenant-preferring (the operator's own tenant row wins;
 otherwise the built-in row, so a built-in-only connector is found
 instead of a 404). Because a
@@ -2402,42 +2660,20 @@ built-in row is shared by every tenant, mutating it requires
 `builtin_connector_write_forbidden` (MCP `-32602`) rather than the
 historical 404 or a silent all-tenant write. When the id maps to
 *both* a tenant row and a built-in row, `/enable` / `/disable` /
-edit act on the tenant row (unchanged) and `/enable-reads` keeps its
-#1801 `connector_scope_ambiguous` 409.
+edit / confirm act on the tenant row.
 
-**Bulk read-class enable (G0.25-T7 #1749).** `POST
-/{id}/enable-reads` flips `is_enabled=true` on every *ingested*
-operation whose HTTP `method` is `GET` or `HEAD`
-(`READ_HTTP_METHODS`), leaving every write-shaped verb
-(POST / PUT / PATCH / DELETE) and every typed / composite op
-(`method` NULL) default-deny — writes keep their per-op / composite
-curation by design (the governance boundary). A read whose path names
-licences stays off too: its answer carries licence keys (see "Ingested
-licence reads stay off" above). The point is broad governed *read*
-coverage on big ingested surfaces (thousands of ops, mostly GETs)
-without a per-op death-march.
-`EndpointDescriptor` carries no `op_class` column — the read/write
-taxonomy the MCP tool registry uses lives on `ToolDefinition`, not
-the descriptor row — so HTTP method *is* the per-row read-class
-signal for ingested ops. The route returns `200` with
-`{connector_id, ops_enabled}` (not the `204` the enable / disable
-transitions return) so the count of flipped ops rides the wire;
-unlike `enable`, it does **not** move any group's `review_status`
-(it is a per-op flip, so there is no state-machine guard / transition
-409). One `meho_connector_enable_reads` audit row is written when
-at least one op flips; idempotent — a re-run flips nothing, writes
-no audit row, and returns `ops_enabled=0`. The bulk UPDATE lives in
-`bulk_enable_read_ops()` (`ingest/_internals.py`), called by
-`ReviewService.enable_reads()`; the CLI (`meho connector
-enable-reads`) and the MCP tool (`meho_connector_enable_reads`,
-optional `tenant_id` for the built-in scope) wrap the same service
-method, the single-source discipline the rest of the surface
-follows. Scope resolution shares `_resolve_existing_scope` with the
-`/review` read path (see "shared scope resolution" below), so a
-built-in-only label enables its reads via the global fallback
-instead of 404'ing, and a tenant+built-in ambiguous label raises a
-409 `connector_scope_ambiguous` instead of silently flipping one
-scope (G0.26-T1 #1801).
+**"Switch on all reads by verb" is refused (#7327).** MEHO no longer
+decides by the HTTP verb. `POST /{id}/enable-reads` answers `410` with
+the text "MEHO no longer decides by the HTTP verb. Confirm the
+attributes of the group first (`meho connector confirm-group`)." The MCP
+tool `meho_connector_enable_reads` answers `-32602` with
+`data.error_code: reads_by_verb_retired` and the same text. Each of
+these refusals writes one `meho_connector_enable_reads` audit row with
+`outcome: refused` and status `410`; nothing is switched on. The CLI
+verb `meho connector enable-reads` shows the same text and sends no
+request, because an older backplane would still switch on the reads. `ReviewService.enable_reads()` is
+the one place that refuses. Switching on a connector (`enable`), a group
+or one operation (`edit-op --enable`) by hand stays.
 
 **Cross-surface write-scope contract (#2085, superseding the #1699
 divergence).** Both ingest surfaces resolve the write scope the same
@@ -2471,7 +2707,7 @@ namespaces are isolated). All surfaces document the shared contract
 description, the MCP tool description, and the registered-row
 `next_step` rationale); the cross-surface parity is pinned by
 `test_omitted_tenant_id_resolves_global_on_both_surfaces`
-in `tests/test_api_v1_connectors_ingest.py`. The two human
+in `tests/cross/test_api_v1_connectors_ingest.py`. The two human
 on-ramps expose the scope affordance since #2209: the CLI verb's
 `--tenant-id` flag (omit = global; parsed locally so a typo'd UUID
 fails before the request) and the `/ui/connectors/registry` ingest
@@ -2512,14 +2748,13 @@ admin seat yet. The rules:
   (`IngestJobRegistry.get(..., is_platform_admin=...)`), and the REST
   async job's "is it dispatchable" check probes the target tenant.
 
-**Shared scope resolution (`get_review_payload` + `enable_reads`,
-G0.13-T5 #1135 / G0.26-T1 #1801).** Every read/enable-reads path
+**Shared scope resolution (`get_review_payload`,
+G0.13-T5 #1135 / G0.26-T1 #1801).** The review path
 applies the same "operator's-tenant rows + built-ins (`tenant_id IS
 NULL`)" scope. The listing query does it inline via a single `WHERE
 tenant_id IS NULL OR tenant_id = X` clause. The single-connector read
-(`get_review_payload`) and the bulk write (`enable_reads`) both route
-through one shared helper — `ReviewService._resolve_existing_scope` —
-so they can never diverge on *which row* they act on. The resolver:
+(`get_review_payload`) routes through `ReviewService._resolve_existing_scope`.
+The resolver:
 
 - parses + authorises via `_resolve_scope` (a cross-tenant `tenant_id`
   ≠ the operator's own is collapsed to a 404 `ConnectorNotFoundError`
@@ -2537,17 +2772,13 @@ so they can never diverge on *which row* they act on. The resolver:
     rows — neither a silent pick nor a bare 404);
   - only the tenant row → the tenant scope;
   - only the built-in row → the built-in scope (the **#1135 global
-    fallback**, now shared with the write path);
+    fallback**);
   - neither → 404 `ConnectorNotFoundError`.
 
-G0.13-T5 (#1135) first landed the fallback on the *read* route after
+G0.13-T5 (#1135) landed the fallback on the *read* route after
 the v0.6.0 dogfood flagged that every global connector returned
 404 on review even though the listing surfaced them. G0.26-T1 (#1801)
-extended it to the write path and added the disambiguation after the
-v0.16.0 dogfood hit `POST /{id}/enable-reads` 404'ing on a label
-`GET /{id}/review` resolved happily — the read/write resolution
-asymmetry. `bulk_enable_read_ops` and the `/review` payload render
-both run against the scope the shared resolver returns.
+added the disambiguation.
 
 The PATCH editing routes (`/groups`, `/operations`) and the
 connector-level `enable` / `disable` transitions resolve through
@@ -2558,9 +2789,9 @@ operator's own tenant row and falls back to the built-in row, which a
 error: with both rows present it acts on the tenant row. The group
 transitions and the group edit probe for group rows, because they have
 nothing to act on without them. The per-op edit (`edit_op`) probes with
-`scope_has_rows` (a group row **or** an operation row): an op that
-`enable_reads` enabled on a group-less connector must be disable-able
-again through the same tenant row (#3870).
+`scope_has_rows` (a group row **or** an operation row): an enabled op
+on a group-less connector must be disable-able again through the same
+tenant row (#3870).
 
 The `op_id` path segment uses the `:path` converter so operations
 whose natural key contains slashes (`"GET:/api/vcenter/cluster"`)

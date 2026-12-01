@@ -10,8 +10,6 @@ ingest gives such a read its risk level from the HTTP method, so it would
 be a ``safe`` read that runs at once. A licence key is a paid secret, so
 MEHO never runs it:
 
-* ``enable-reads`` skips it (``bulk_enable_read_ops`` in
-  :mod:`meho_backplane.operations.ingest._internals`);
 * a call or a preview of it answers ``license_read_off`` before anything
   runs, also when an operator turned the row on by hand
   (:func:`~meho_backplane.operations._errors.result_license_read_off`).

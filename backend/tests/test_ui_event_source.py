@@ -13,6 +13,7 @@ reused REST handler), pause-via-edit, and soft-delete.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -198,6 +199,33 @@ def test_list_page_renders_with_new_button_for_admin() -> None:
     assert "Event Sources" in resp.text
     assert "prod-am" in resp.text
     assert "New event source" in resp.text
+
+
+def test_list_edit_link_targets_the_event_source() -> None:
+    """The Edit link points at the source, with the slug still url-encoded.
+
+    A regression guard for the same fault as the KB View link: the converted
+    href was written as a quoted string holding ``{{ item.slug | urlencode }}``,
+    which the template rendered literally. The slug must survive the
+    conversion *and* stay encoded, so a slug needing encoding is used here.
+
+    Found by the visible label so another anchor cannot satisfy it.
+    """
+    _seed_tenant()
+    _seed_event_source(slug="prod am")
+    session_id, jwks = _role_session(TenantRole.TENANT_ADMIN)
+    client, mock = _client(session_id, jwks)
+    try:
+        resp = client.get("/ui/event-sources")
+    finally:
+        mock.stop()
+
+    assert resp.status_code == 200, resp.text
+    body = resp.text
+    edit_links = re.findall(r'<a\b[^>]*href="([^"]*)"[^>]*>\s*Edit\s*</a>', body)
+    assert edit_links, "no anchor labelled Edit in the event-source list"
+    assert edit_links == ["/ui/event-sources/prod%20am/edit"], edit_links
+    assert "{{" not in body, "a Jinja expression reached the rendered page"
 
 
 def test_list_operator_hides_write_affordances() -> None:
@@ -652,5 +680,101 @@ def test_delete_soft_removes_source() -> None:
     finally:
         mock.stop()
     assert resp.status_code == 303
+    row = _get_row("prod-am")
+    assert row is not None and row.deleted_at is not None
+
+
+def _hidden_fields(form: str) -> dict[str, str]:
+    """Return the hidden fields that a rendered form posts."""
+    return dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form))
+
+
+def _form_with_action(body: str, action: str) -> str:
+    start = body.index(f'<form method="post" action="{action}"')
+    return body[start : body.index("</form>", start)]
+
+
+def test_new_form_posts_as_a_plain_form_with_the_fields_it_renders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _store(operator: object, secret_ref: str, secret: object) -> None:
+        return None
+
+    monkeypatch.setattr("meho_backplane.api.v1.event_source.store_event_source_secret", _store)
+    _seed_tenant()
+    session_id, jwks = _role_session(TenantRole.TENANT_ADMIN)
+    client, mock = _client(session_id, jwks)
+    try:
+        page = client.get("/ui/event-sources/new")
+        hidden = _hidden_fields(_form_markup(page.text))
+        resp = client.post(
+            "/ui/event-sources",
+            data={
+                **hidden,
+                "name": "Prod Alertmanager",
+                "slug": "prod-am",
+                "kind": "alertmanager",
+                "auth_strategy": "hmac-sha256",
+                "status": "active",
+                "extras": "",
+                "secret": "hmac-signing-key",
+            },
+            cookies={CSRF_COOKIE_NAME: hidden["csrf_token"]},
+        )
+    finally:
+        mock.stop()
+    assert hidden["meho_tenant"] == str(_TENANT_A)
+    assert resp.status_code == 303, resp.text
+    assert _get_row("prod-am") is not None
+
+
+def test_delete_form_posts_as_a_plain_form_with_the_fields_it_renders() -> None:
+    _seed_tenant()
+    _seed_event_source(slug="prod-am")
+    session_id, jwks = _role_session(TenantRole.TENANT_ADMIN)
+    client, mock = _client(session_id, jwks)
+    try:
+        page = client.get("/ui/event-sources")
+        hidden = _hidden_fields(_form_with_action(page.text, "/ui/event-sources/prod-am/delete"))
+        resp = client.post(
+            "/ui/event-sources/prod-am/delete",
+            data=hidden,
+            cookies={CSRF_COOKIE_NAME: hidden["csrf_token"]},
+        )
+    finally:
+        mock.stop()
+    assert hidden["meho_tenant"] == str(_TENANT_A)
+    assert resp.status_code == 303, resp.text
+    row = _get_row("prod-am")
+    assert row is not None and row.deleted_at is not None
+
+
+def test_delete_form_without_the_page_tenant_field_is_refused_and_deletes_nothing() -> None:
+    _seed_tenant()
+    _seed_event_source(slug="prod-am")
+    session_id, jwks = _role_session(TenantRole.TENANT_ADMIN)
+    client, mock = _client(session_id, jwks)
+    try:
+        page = client.get("/ui/event-sources")
+        hidden = _hidden_fields(_form_with_action(page.text, "/ui/event-sources/prod-am/delete"))
+        without = {name: value for name, value in hidden.items() if name != "meho_tenant"}
+        refused = client.post(
+            "/ui/event-sources/prod-am/delete",
+            data=without,
+            cookies={CSRF_COOKIE_NAME: hidden["csrf_token"]},
+        )
+        row_after = _get_row("prod-am")
+        resp = client.post(
+            "/ui/event-sources/prod-am/delete",
+            data=hidden,
+            cookies={CSRF_COOKIE_NAME: hidden["csrf_token"]},
+        )
+    finally:
+        mock.stop()
+    assert "meho_tenant" in hidden
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == "The tenant changed. Reload the page."
+    assert row_after is not None and row_after.deleted_at is None
+    assert resp.status_code == 303, resp.text
     row = _get_row("prod-am")
     assert row is not None and row.deleted_at is not None

@@ -21,11 +21,16 @@ today's answers. That is **shadow mode**:
   `features.policy.engine_shadow`.
 - With the switch **off**, the evaluator does not run.
 - With the switch **on**, the evaluator works out its own answer after
-  today's checks. When the two answers differ, MEHO writes one
-  `policy_shadow_mismatch` log line with both answers and adds one to the
-  metric `policy_shadow_mismatch_total{kind="call"|"approval"}`.
-  **Today's checks still decide.** A failure inside the shadow is logged
-  as `policy_shadow_failed` and never reaches the caller.
+  today's checks. Each compare adds one to
+  `policy_shadow_compared_total`. When the two answers differ, MEHO writes
+  one `policy_shadow_mismatch` log line with both answers and adds one to
+  `policy_shadow_mismatch_total`. **Today's checks still decide.** A
+  failure inside the shadow is logged as `policy_shadow_failed`, adds one
+  to `policy_shadow_failed_total` and never reaches the caller. Each
+  metric has the label `kind` (`call` or `approval`).
+- MEHO also keeps the counts and every difference in the database, so
+  they stay after the log rotates or MEHO restarts. See "How to read a
+  shadow run".
 - The switch becomes the default only after the parity test and a
   sandbox run show no difference.
 
@@ -38,8 +43,56 @@ All are frozen dataclasses.
 | `Asker` | Who asks: kind (`person`, `agent`, `service`, `runner`), sub, tenant, roles (the tenant role plus the flags `approver`, `sa_operator`, `platform_admin`), via (`web` or `token`), the acting agent of a hosted run. |
 | `Asked` | What is asked: connector id, op id, group key, category, risk level, "always wait" (the effective approval flag), labels, mutating, op class marks, caller address, target. |
 | `Lookups` | What the caller found in the database for this call: the matching agent grant (also of the hosted agent), a standing grant, a run approval, the read-scope refusal, sandbox mode, `AGENT_GRANT_REQUIRED`. The evaluator never reads the database itself. |
-| `RuleRef` | The rule that decided: source (`floor`, `tenant_rule`, `default`, `agent_grant`, `standing_grant`, `run_approval`, `read_scope`, `role_floor`), rule id, policy version (empty in part 1), text. |
+| `RuleRef` | The rule that decided: source (see [Rule sources](#rule-sources)), rule id, policy version (empty in part 1), text. |
 | `Decision` | Verdict (`run`, `wait`, `deny`), the rule, the groups that may approve (only for `wait`), `waits_because` (`token_call` for a person's `caution` call that waits only because it came with a token), every step in order (`steps`, each a `Step` with its rule and verdict), and the same steps as text lines (`trace`). |
+
+### Rule sources
+
+A rule is named `<source>:<rule id>` (`RuleStamp.label` in
+`policy/stamp.py`), for example `default:rights_change.admin_in_web_console`.
+An Admin's change of the policy in the web console would be
+`default:policy_change.admin_in_web_console`.
+
+| Source | The rule comes from |
+|---|---|
+| `floor` | A fixed rule in the code (`policy/floors.py`). |
+| `tenant_rule` | A customer's rule. None in part 1. |
+| `default` | The shipped default for the kind of caller. |
+| `agent_grant` | An agent grant. |
+| `standing_grant` | A standing grant of a service login. |
+| `run_approval` | A person's approval of the operation list of a run. |
+| `read_scope` | The read limit of a service login. |
+| `role_floor` | The lowest role an operation needs. |
+| `gate` | Today's gate decided: the evaluator gave another answer, or the shadow failed. Only for the audit row. |
+| `approval` | A person approved this call. Only for the audit row. |
+| `override` | An admin's edit of the operation (its risk level or approval). Only for the audit row. |
+
+The evaluator itself gives no rule with the sources `gate`, `approval`
+and `override` yet.
+
+### The code's own values and the plain mark (`operations/op_policy.py`)
+
+`apply_effective_policy` and `apply_step_policy` set the effective risk
+level and approval flag on the row (after admin edits, classification and
+floors). Before that they keep the code's own values in
+`row.code_safety_level` and `row.code_requires_approval`, and the stored
+parameter schema in `row.code_parameter_schema` (not columns). The shown
+schema then leaves out a field that a switch hides.
+
+`has_plain_mark(descriptor)` is true when the code (or the import) turns
+approval on and the operation has no other reason to wait: no credential
+call, no caller address, no change of rights, no "approve each call" and
+no delete sign. It reads the code's own values, so an admin's edit never
+looks like the code's mark. The caller-address check reads the stored
+schema, as the approval floor does, so a field that a switch hides still
+counts. A delete sign is the code's `destructive` level, the HTTP verb
+`DELETE`, the `destructive` tag or a delete name. It reads the delete
+names from the one setting `SERVICE_GRANT_DELETE_SHAPED_PATTERNS`, as
+every other reader of that setting does. With `CUSTOM_POLICY` on, the
+setting holds the built-in names and the install's own names. With the
+switch off, an install's own list takes the place of the built-in names.
+`has_plain_mark` is read only where `CUSTOM_POLICY` is on. It reads no
+database. Nothing decides on it yet.
 
 The op class marks of `Asked` come from the code: `root_shell`,
 `credential_read`, `per_call_approval`, `delete_shaped`,
@@ -54,6 +107,11 @@ The order is fixed.
 
 1. **Floors** (`policy/floors.py`). Rules in the code, never in a file. A
    floor sets the least strict answer; no later step loosens it.
+   - A login with the Reader role (any kind of login, also a hosted agent
+     run that a Reader started) whose call asks for a change (the mark
+     `asks_for_change`) is denied first, with `insufficient_role` and the
+     plain sentence (`reader_change_floor`). The policy gate checks the same
+     rule first.
    - A person below the operation's role floor is denied.
    - A `destructive` call waits for a person. Only a sandbox delete grant
      can run it, for a service login, in sandbox mode.
@@ -84,7 +142,67 @@ The order is fixed.
      wait, never a floor.
 
 A floor names itself when it gives the same verdict as a later step, so
-the rule of a floor-held answer is always the floor.
+the rule of a floor-held answer is always the floor. Among the floors, the
+later one names a tie. With `CUSTOM_POLICY` on, the token floor comes
+before the fixed rules, so a fixed rule names a wait that both make.
+
+### The fixed rules
+
+`policy/fixed_rules.py` holds the fixed rules: rules in the code that no
+policy, no tenant admin and no platform admin can lower. Each has a short
+id and one sentence (`FIXED_RULES`):
+
+| Id | The rule |
+|---|---|
+| `credential_waits` | A call that reads, writes or makes a credential waits for a person. |
+| `rights_change_waits` | A change of rights waits for a person, except an Admin's own change in the web console after a fresh sign-in (a tenant Admin outside MEHO's own login realm, or a platform admin) that is not destructive and writes no credential. |
+| `policy_change_waits` | A change of the policy (`policy.apply`, `policy.classify`, and with `CUSTOM_POLICY` on the risk level / approval edit `policy.op_edit` and its removal `policy.op_remove_override`) waits for a person, except an Admin's own change in the web console after a fresh sign-in. |
+| `agent_never_approves` | An agent, a service login and a runner never approve. |
+| `destructive_waits` | A `destructive` operation always waits for approval. |
+| `delete_waits` | A delete waits for approval, except an Admin's own change of rights in the web console that is not destructive, after a fresh sign-in (a tenant Admin outside MEHO's own login realm, or a platform admin); in sandbox mode a delete grant may cover a delete. |
+| `caller_address_waits` | A call to an address that the caller gives always waits for approval. |
+| `root_shell_waits` | A command that runs as root on a host always waits for approval. No run approval covers it; a standing grant made for the operation may. |
+| `target_rights_waits` | With the switch `CUSTOM_POLICY` on, a change of rights in a target system, or a change or removal of a target inside MEHO (`targets.update`, `targets.remove`) (the field `changes_rights`), waits for approval, and no standing grant and no run approval covers it; in sandbox mode a delete grant may cover the removal of a target. |
+
+`fixed_rule_for(descriptor, caller)` names the rule that holds for one
+call, or `None`. It wraps today's checks (`is_rights_change_op`, the
+credential, caller address and delete checks of `never_covered_reason`,
+the `destructive` level). The `destructive` level counts on the row and in
+the code (`code_safety_level`), and so does the delete sign
+(`_delete_shaped_reason_by_descriptor`): a call stays a delete when an
+admin's edit lowers its level. With the switch `CUSTOM_POLICY` on, it also
+names `target_rights_waits` for an operation with `changes_rights`. Every
+kind of caller gets the same rule, except a person's own click in the web
+console on a change of rights or of the policy: there the console check
+decides (`rights_change_console.py`).
+
+The answer does not make a call wait by itself; today's checks still
+decide. It says that nothing after them may let the call run where they
+make it wait. The call gate asks it before it reads a standing grant or a
+run approval (`_validate._fixed_rule_blocks_grants`). In sandbox mode the
+grant lookup decides the other rules, so a delete grant may still cover a
+delete; a change of rights or of the policy is held by the gate there too.
+The floors `destructive_waits` and `credential_waits` take their ids from
+the module. Per-call approval, "always wait" and the role floor are not
+fixed rules; they stay as they are.
+
+Two rules are never the answer of `fixed_rule_for`:
+`agent_never_approves` is a rule of the approve path, and
+`root_shell_waits` lets a standing grant made for the operation cover a
+call. `root_shell_rule(op_id)` names the root shell rule; the run approval
+check asks it (`run_approval_gate._never_covered`).
+
+**With the switch `CUSTOM_POLICY` on, two more things hold:**
+
+- The edit checks (`_new_approval_field`, `_refuse_unless_may_end_approval`
+  in `operations/op_policy.py`) ask `fixed_rule_of_operation(descriptor)`:
+  the rule for some caller, with the root shell mark. When a rule holds,
+  "approval off" is refused, and the error names the rule id
+  (`approval_off_fixed_rule`, or the old code for `destructive_waits`,
+  `caller_address_waits` and the changes of rights). With the switch off,
+  "approval off" is refused only where it was before: a `destructive`
+  operation, an address the caller gives, and a change of rights.
+- An operation with `changes_rights` waits for approval (`_with_floors`).
 
 Steps that stay in the dispatcher and are not in the evaluator: the
 children of an approved run, the wait of a secret reveal, the announce
@@ -116,24 +234,29 @@ preview binding. The approve still checks those at the click.
 - The approve itself (`_load_pending_for_approval` in
   `operations/approval_queue.py`), on both the allow and the refuse path.
 
-The shadow only reads. It looks up a standing grant and a run approval
-with `record=False`, so it never uses a grant and never writes an audit
-row. For a real `destructive` call without a preview hash it does not look
+The shadow only reads, apart from its own result (see "How to read a
+shadow run"). It looks up a standing grant and a run approval with
+`record=False`, so it never uses a grant and never writes an audit row. For a real `destructive` call without a preview hash it does not look
 up a delete grant, because today's gate never uses one there. Run
 approvals (the approval of a whole run's operation list) are not
 compared.
 
 ### The rule on the audit row and the approval request (#6044)
 
-With the switch on, the gate also keeps the rule the evaluator matched
+With `POLICY_ENGINE_SHADOW` or `CUSTOM_POLICY` on, the gate also keeps the
+rule the evaluator matched, with the evaluator's verdict
 (`policy/stamp.py`: `RuleStamp`, `keep_rule`, `take_rule`). The
 dispatcher takes it right after its gate and binds it to
 `policy_rule_var` (`operations/_audit.py`). Each `dispatch` clears the
 rule when it starts and puts the caller's rule back when it returns. So
 a step of a multi-step operation that is refused before its own gate
-(for example a target of the wrong kind) names no rule. The step gate of a multi-step operation binds the
-step's rule only for its own rows, so the parent's row keeps the
-parent's rule. Then:
+(for example a target of the wrong kind) names no rule. The step gate of
+a multi-step operation binds the step's rule only for its own rows, so
+the parent's row keeps the parent's rule. Each gate first drops a rule an
+earlier gate kept (a preview, for example), so a row never gets the rule
+of another call.
+
+**`CUSTOM_POLICY` off** (rows as before):
 
 - `audit_log.policy_rule` holds `<source>:<rule id> (shadow)`, and
   `audit_log.policy_version` the policy file version (empty today).
@@ -141,13 +264,130 @@ parent's rule. Then:
   `{"source", "rule_id", "text", "decided": false}` and
   `policy_version`. The approvals console shows it in the request
   details.
+- `(shadow)` and `decided: false` mean: the evaluator matched this rule,
+  but today's checks decided. The mismatch line says when the answers
+  differ. With `POLICY_ENGINE_SHADOW` off, or when the shadow fails,
+  nothing is kept and the columns stay empty.
 
-`(shadow)` and `decided: false` mean: the evaluator matched this rule,
-but today's checks decided. The rule can differ from today's answer;
-the mismatch line says when it does. With the switch off, or when the
-shadow fails, nothing is kept and the columns stay empty. Each gate
-first drops a rule an earlier gate kept (a preview, for example), so a
-row never gets the rule of another call.
+**`CUSTOM_POLICY` on** (`row_rule` and `deciding_rule` in
+`policy/stamp.py`). When the dispatcher has its final verdict, it
+compares it with the evaluator's verdict:
+
+- The same answer: the row names the evaluator's rule as the rule that
+  decided (`decided: true`, no `(shadow)` mark).
+- Another answer: the row names `gate:<verdict>` (`run`, `wait` or
+  `deny`). The payload key `policy_rule_shadow` of the audit row holds
+  the evaluator's rule with `(shadow)`. The approval request stores the
+  `gate` rule. The mismatch line is logged as before.
+- The shadow failed: `gate:<verdict>`, never an empty rule.
+- The gate let the call run, then a check after the gate refused it
+  (the announce rule, a connector that takes no generic operations, a
+  blocked login of a step, a refused step of a multi-step operation):
+  the `denied` row names `gate:deny`, and `policy_rule_shadow` holds the
+  evaluator's rule (`refused_rule` in `policy/stamp.py`, applied by the
+  audit writer). The row of a refused call never names a rule that
+  allows.
+- A verdict of the gate that is none of `run`, `wait` and `deny` counts
+  as `deny`: the call is refused and writes its row.
+- An Admin's change of rights in the web console keeps
+  `default:rights_change.admin_in_web_console`, as before.
+
+The final verdict counts, also when the dispatcher changed the gate's
+answer after the gate (a step of an approved run, the wait of a secret
+reveal, the step check of an agent). These paths name their own rule
+later; until then they show `gate:<verdict>`.
+
+Rows that do not name the deciding rule yet, also with the switch on:
+
+- a call refused before the evaluator runs (a revoked agent, the
+  requester check, the MCP profile): `gate:deny`, because the shadow kept
+  no rule;
+- a call that runs after a person approved it (the resume of the
+  approval queue): no rule;
+- the rows of a step of a multi-step operation (`enforce_subop_policy` in
+  `operations/composite.py`): the step's evaluator rule with `(shadow)`.
+  The parent's own row names its deciding rule. Checked by
+  `test_composite_step_row_names_the_step_rule_and_the_parent_keeps_its_own`.
+
+### The rule ids on the audit row
+
+The one list of the rule ids. A label is `<source>:<rule id>`
+(`RuleStamp.label`). The rule id is a fixed id, or a fixed id plus the id
+of a stored object. It never holds a secret, a token or a parameter value.
+New rules add their rows at the end of their group.
+
+**Fixed rules** (`policy/fixed_rules.py`). No policy and no admin can lower
+them.
+
+| Label | The rule |
+|---|---|
+| `floor:credential_waits` | A call that reads, writes or makes a credential waits for a person. |
+| `floor:rights_change_waits` | A change of rights waits for a person. |
+| `floor:policy_change_waits` | A change of the policy waits for a person. |
+| `floor:agent_never_approves` | An agent, a service login and a runner never approve. |
+| `floor:destructive_waits` | A `destructive` operation always waits for approval. |
+| `floor:delete_waits` | A delete waits for approval. |
+| `floor:caller_address_waits` | A call to an address that the caller gives always waits for approval. |
+| `floor:<id>` (#6958, second part) | A root command on a host always waits. |
+| `floor:<id>` (#6958, second part) | A change of rights in a target system waits. |
+
+Today the evaluator names `credential_waits` and `destructive_waits` on a
+call row. The other fixed rules reach the row with the second part of
+#6961.
+
+**Other floors.** Rules in the code that are not fixed rules.
+
+| Label | The rule |
+|---|---|
+| `floor:token_runs_only_safe` | A call made with a token runs only `safe` operations at once. A personal agent rule (#6969) can lift it. |
+| `role_floor:role_floor` | A person below the operation's role floor is denied. |
+| `role_floor:reader_asks_for_change` | A Reader who asks for a change is denied. |
+
+With `CUSTOM_POLICY` on, the token floor comes before the fixed rules in
+`call_floors`. So when both make a call wait (for example an agent's
+credential read, which is always at least `caution`), the fixed rule names
+the wait. With the switch off the order is as before, and the token floor
+names it. The verdict is the same.
+
+**Defaults** (`default`). The shipped default for the kind of caller.
+
+| Label | The rule |
+|---|---|
+| `default:person.safe` | A person's `safe` call runs. |
+| `default:person.web.caution` | A person's `caution` call in the web console runs. |
+| `default:person.<web or token>.<risk>` | A person's call at a higher risk level waits. A runner gets the `token` form. |
+| `default:agent.<risk>` | An agent: `safe` runs, a higher risk level waits, an unknown one is denied. |
+| `default:service.<risk>`, `default:service.dangerous`, `default:service.caution_write`, `default:service.root_shell` | A service login: `dangerous`, a `caution` write and a root command wait; the rest runs. |
+| `default:read_only_ceiling` | The agent of a Reader never runs a call at once. |
+| `default:always_wait` | The operation always waits. |
+| `default:rights_change.console`, `default:rights_change.console_refused` | The evaluator's answer for an Admin's change of rights in the web console. |
+| `default:rights_change.admin_in_web_console` | An Admin's change of rights in the web console ran at once (the dispatcher writes it). |
+| `default:policy_change.admin_in_web_console` | An Admin's change of the policy in the web console ran at once. |
+
+**Grants and limits.**
+
+| Label | The rule |
+|---|---|
+| `agent_grant:agent_grant` | An agent grant decided. |
+| `agent_grant:agent_no_grant` | No grant covers the agent's call, and `AGENT_GRANT_REQUIRED` is on. |
+| `standing_grant:standing_grant` | A standing grant cleared a service login's wait. |
+| `standing_grant:sandbox_delete_grant` | A sandbox delete grant cleared a delete. |
+| `run_approval:run_approval` | A run approval cleared a service login's wait. |
+| `read_scope:read_scope` | The read limit of a service login denied the call. |
+
+**Customer rules and the row's own sources.**
+
+| Label | The rule |
+|---|---|
+| `tenant_rule:<name>` | A tenant admin's agent rule (#6969). |
+| `gate:<verdict>` | The gate decided, with `run`, `wait` or `deny`: the evaluator gave another answer, or the shadow failed. |
+| `approval:<request id>` | A person approved this call (second part of #6961). |
+| `override:<override id>` | An admin's edit of the operation decided (second part of #6961). |
+
+**Who may approve.** `may_approve` (`policy/approve.py`) answers with a
+rule too. The rule `own_personal_agent` (#6971): a person approves the
+request of their own personal agent. It names who may approve a request,
+not the rule of a call row.
 
 ## `meho policy explain` (#6045)
 
@@ -159,6 +399,7 @@ no call to an outside system. The REST request itself is logged as
 
 Code: `policy/explain.py` (the work), `policy/explain_asker.py` (who
 asks), `policy/explain_models.py` (the answer),
+`policy/explain_own_approval.py` (may you approve your own request),
 `policy/who_approves.py` (who may approve; shared with the preview),
 `api/v1/policy.py` (the route), `cli/internal/cmd/policy/explain.go`.
 
@@ -250,6 +491,85 @@ operations through explain and through the real call (with the step that
 would send the call replaced). It fails on any difference that
 `not_checked` does not name.
 
+**May you approve your own request** (`own_approval`, only with
+`CUSTOM_POLICY` on, and only when the answer is `wait`). Code:
+`policy/explain_own_approval.py`. It says whether the person who asked
+may approve the request that the call makes, once for each way to
+approve:
+
+| Field | Meaning |
+|---|---|
+| `web`, `web_reason` | yes, no or `null` for a click in the web console, and why |
+| `token`, `token_reason` | yes, no or `null` for an approve on the command line or REST, and why |
+
+How it gets the answer: it builds the request in memory, with the fields
+the park would store (who asked, the risk level, "waits only because it
+came with a token" from `waits_only_for_token_call`, the change-of-rights
+mark, and the approver groups of the routing). Nothing is stored. Then it
+asks `approve_right_any_status` (`operations/approval_rights.py`) about
+that request: the same check the approve sign and the approve itself
+run. A machine login never approves, a change of rights only an admin in
+the web console, the own approval rule (`_check_self_approval`: a
+MEHO-Admin, a click on a `caution` change that waited only for its
+token, or `APPROVAL_ALLOW_SELF_APPROVAL` for a `safe` or `caution`
+change), and the routing.
+
+The rule of the part, in the order of the approve step:
+
+- First, who may decide at all: `decide_refusal` in
+  `operations/approval_rights.py`, the check the approve step and the
+  approve sign run first. An agent login or a service login never
+  approves. For them `web` and `token` are `false` for every operation,
+  also the ones of the three functions below, and both reasons are the
+  text of the approve sign: "Only a person can approve. AI tools and
+  other machine logins never approve."
+- For a person, where the approve step reads a fact that only the call
+  has, `web` and `token` are `null`, and `web_reason` and `token_reason` are both "This
+  depends on the values of the call. Explain asks without them." Such
+  facts are the values of the call, and the facts of the approval card
+  that MEHO reads from the values or from the target (the login, the
+  group, the login-realm fact, the platform admin mark and its reason).
+  These are the operations registered with one of three functions:
+  `register_rights_change_check` (a change of rights only for some
+  values), `register_grant_op` (the approval card holds facts that MEHO
+  reads from the values or from the target), and
+  `register_requester_check` (the check of who may ask reads the
+  values). One function decides it: `approve_reads_call_facts` in
+  `operations/grant_approval.py`.
+- For every other operation of a person, `web` and `token` are `true` or `false`,
+  exactly as the approve step decides for that caller, and a refusal has
+  the approve step's reason.
+
+The part answers for the person and the request. The approve still
+checks at the click what can change until then: the sign-in, the
+deadline and the preview binding.
+
+Who sees what: every caller of their own explain answer sees the part, as
+on the approve sign of their own request. A reason can name the
+MEHO-Admins group, the groups that may approve and the setting
+`APPROVAL_ALLOW_SELF_APPROVAL`. Only a tenant admin or a platform admin
+also sees the place of a routing entry (such as `install:routing[0]`)
+when the routing refuses. For anyone else `without_place` gives the
+same sentence without the place; the routing refusal code makes that
+text. A part that has no such text (one not built with `of`, for example
+read from JSON) gets a neutral reason with no place, never the text with
+the place. The answer for a what-if login with groups asks for that made-up
+login.
+
+With `CUSTOM_POLICY` off, or when the answer is not `wait`, the key is
+left out of the answer. The CLI prints the part after the approver
+groups ("May you approve your own request:"); for a `null` value it
+prints "depends on the values of the call" and the reason.
+
+Tests: `tests/test_policy_explain_own_approval.py` asks explain through
+the route, then makes the real call and the real approve by the same
+login, with a click and with a token, for each kind of caller, each risk
+level and both settings of `APPROVAL_ALLOW_SELF_APPROVAL`. It fails when
+the part and the approve differ. `..._values.py` and `..._card.py` cover
+the operations where the part is `null`, `..._routing.py` the routing,
+and `test_policy_explain_switch_off.py` compares the whole answer with
+the switch off with answers recorded from main.
+
 - `answer`: today's answer (`run`, `wait`, `deny`). While the evaluator is
   off or in shadow mode, today's checks decide (`decided_by: today`).
 - `today`: the gate's verdict and reason. When a check after the gate
@@ -300,6 +620,98 @@ it (`InvalidStoredPolicyError`; for the routing `invalid_routing` in
 `policy/who_approves.py`). A preview in that state still answers: with
 `POLICY_ENGINE_SHADOW` on, its `approvers` is `null` when the routing is
 not valid.
+
+## How to read a shadow run
+
+The shadow run is on when `POLICY_ENGINE_SHADOW` is on. With
+`CUSTOM_POLICY` on, the compare runs too, also when `POLICY_ENGINE_SHADOW`
+is off.
+
+Ask MEHO for the result of a time range:
+
+```
+GET /api/v1/audit/policy-shadow?since=7d
+```
+
+`since` and `until` take `24h`, `7d` or an ISO-8601 time (`since`
+defaults to `24h`, `until` to now). The answer counts whole hours: `since`
+moves back and `until` moves forward to the start of an hour, and the
+answer says which range it counted.
+
+```json
+{
+  "since": "...", "until": "...",
+  "calls":     {"compared": 18342, "differed": 2, "failed": 0},
+  "approvals": {"compared": 311,   "differed": 0, "failed": 0},
+  "differences": [
+    {"occurred_at": "...", "kind": "call", "caller_kind": "service",
+     "connector_id": "...", "op_id": "...",
+     "today_answer": "wait", "shadow_answer": "run",
+     "shadow_rule": "standing_grant:standing_grant"}
+  ],
+  "next_cursor": "..."
+}
+```
+
+Read it in this order:
+
+1. **`compared` first.** It is the number of answers the evaluator
+   compared. `differed: 0` means "no difference" only when `compared` is
+   above 0. With `compared: 0`, nothing was compared: the switch was off,
+   or nobody called.
+2. **`failed`.** Compares that broke before an answer. Each one is also a
+   `policy_shadow_failed` log line with the error. A run with failures is
+   not a clean run.
+3. **`differed` and `differences`.** One row per difference, newest first,
+   up to `limit` rows (default 100, at most 1000). `today_answer` is the
+   answer in force, `shadow_answer` the evaluator's: `run`, `wait` or
+   `deny` for a call, `may_approve` or `may_not_approve` for an approval.
+   `shadow_rule` is the evaluator's rule as `<source>:<rule id>`. To see
+   the steps of the evaluator, find the `policy_shadow_mismatch` line of
+   the same time and operation (next section).
+4. **`next_cursor`.** When it is not `null`, there are more differences.
+   Send the same request again with `cursor=<next_cursor>` to read the
+   next page. Keep doing so until `next_cursor` is `null`; then you have
+   read every difference of the range. The counts are always for the
+   whole range, on every page. To read more than one page, send `since`
+   and `until` as two fixed ISO-8601 times, for example the `since` and
+   `until` of the first answer, not a relative range such as `7d`.
+
+During a live run, the counts and the list are read one after the
+other. So for a moment they can differ by a compare that was written
+between the two reads.
+
+What is stored:
+
+- `policy_shadow_counts`: per tenant, hour, kind and login, the three
+  counts.
+- `policy_shadow_differences`: per difference the time, the kind, the
+  operation (connector and op id), the login and its kind, both answers,
+  the evaluator's rule and the tenant. **No parameter value and no
+  secret.**
+- MEHO writes both in one transaction of its own, after the compare. When
+  the write fails, or takes longer than half a second
+  (`WRITE_LIMIT_SECONDS` in `policy/shadow_results.py`), MEHO stops it.
+  The call goes on with today's answer, only the shadow result is lost,
+  and `policy_shadow_store_failed_total{kind}` rises by one. On SQLite a
+  call can wait for the database's own lock wait (5 s) when another write
+  holds the database; the call's answer does not change. An approval
+  answer is written in the background, because the "may I approve?"
+  answer cannot wait. When the answer is part of an approve or a reject,
+  the write starts only when the database session of that approve or
+  reject is closed, so it never waits for the approve's own lock.
+- With the switch off, nothing is stored and nothing is counted.
+- Rows older than 30 days are removed. The clean-up loop of the
+  flight-recorder traces does it once per hour
+  (`delete_older_than` in `policy/shadow_results.py`).
+
+Who may read: the same people as for the audit log. The `operator` role
+or higher, only the own tenant. A machine login (an agent, a service
+login) reads only the counts and differences of its own calls.
+
+A compare is one answer of the gate: a call, a preview and the step gate
+of a multi-step operation each count. The approval side counts every "may
+I approve this?" answer, also the ones that only show a button.
 
 ## How to read a mismatch line
 
@@ -430,7 +842,8 @@ agent, up to three for a service login, none for a person. The load check
 `tests/test_policy_shadow_load.py` (opt-in:
 `MEHO_RUN_LOAD_TESTS=1 uv run pytest -m load tests/test_policy_shadow_load.py -s`)
 prints the time per call with 20,000 registered operations, with the
-switch off and on.
+switch off and on. With the switch on, each compare also writes its
+count (and a difference row) in one small transaction.
 
 ## Dependencies
 
@@ -449,6 +862,10 @@ switch off and on.
   a failure, no grant use, and a table of caller kind x risk level x
   approval flag x delete sign x grant x gate in and out of sandbox mode
   with no difference; the kept rule (#6044).
+- `backend/tests/test_policy_shadow_results.py`: the stored result: a
+  difference with its fields and the counts, an agreement, a failed
+  compare, a failed write, the switch off, no parameter value in a row,
+  an approval difference, and the read path with its rights.
 - `backend/tests/test_operations_dispatcher.py`,
   `backend/tests/test_approval_queue.py`, `backend/tests/test_ui_approvals.py`
   and `backend/tests/migrations/test_migration_0168_add_policy_rule_columns.py`:
@@ -465,6 +882,9 @@ switch off and on.
   both routing states, and a stored routing that is not valid.
   `backend/tests/test_operations_request_preview.py`: the preview's
   `policy_rule` and `approvers`. `cli/internal/cmd/policy/explain_test.go`.
+  `backend/tests/test_policy_explain_own_approval*.py`: `own_approval` and
+  the real approve agree. `backend/tests/test_policy_explain_switch_off.py`:
+  with `CUSTOM_POLICY` off the answer is the one of main.
 
 ## References
 

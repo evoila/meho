@@ -9,8 +9,10 @@ whole config again with ``write_config()``. Two such ops that overlap on one
 appliance can save an old copy and undo each other's change.
 
 These tests use a small in-memory pfSense. Its playback copies the config
-when it starts, waits, and then saves the edited copy -- the same
-"save an old copy" behaviour that loses an update. They check that:
+when it starts, lets other tasks run, and then saves the edited copy -- the
+same "save an old copy" behaviour that loses an update. The tests without the
+lock fix the order of the two playbacks with :class:`_SaveOrder`, so they do
+not depend on timing. They check that:
 
 * two ops started together on one connector and one target both persist
   (the per-appliance lock runs them one after the other);
@@ -147,6 +149,37 @@ def _save(
     return f"{edited[:start]}<revision><time>{revision}</time></revision>{edited[end:]}"
 
 
+class _SaveOrder:
+    """A fixed order for playbacks that run at the same time.
+
+    Each playback loads the config, then waits until every playback has
+    loaded. They then save one by one in the given order, each from the copy
+    it loaded, so the last save undoes the others. No playback returns before
+    all have saved, so each op's read-back sees the final file.
+    """
+
+    def __init__(self, *scripts: str) -> None:
+        self.scripts = scripts
+        self.all_loaded = asyncio.Barrier(len(scripts))
+        self.all_saved = asyncio.Barrier(len(scripts))
+        self.turns = {script: asyncio.Event() for script in scripts}
+        self.turns[scripts[0]].set()
+
+    async def before_save(self, script: str) -> None:
+        # The time limit only stops a broken test from hanging; it never
+        # decides the order.
+        async with asyncio.timeout(10):
+            await self.all_loaded.wait()
+            await self.turns[script].wait()
+
+    async def after_save(self, script: str) -> None:
+        position = self.scripts.index(script)
+        if position + 1 < len(self.scripts):
+            self.turns[self.scripts[position + 1]].set()
+        async with asyncio.timeout(10):
+            await self.all_saved.wait()
+
+
 class _FakePfSense:
     """In-memory ``config.xml`` whose playback saves the copy it loaded at start."""
 
@@ -158,6 +191,8 @@ class _FakePfSense:
         self.max_playbacks_in_flight = 0
         # When set, playback loads this old copy instead of the live file.
         self.stale_snapshot: str | None = None
+        # When set, playbacks overlap and save in this order.
+        self.save_order: _SaveOrder | None = None
 
     async def run(self, target: Any, command: str, operator: Any = None) -> Any:
         del target, operator
@@ -171,10 +206,16 @@ class _FakePfSense:
             self.max_playbacks_in_flight = max(
                 self.max_playbacks_in_flight, self.playbacks_in_flight
             )
-            await asyncio.sleep(0.01)  # the PHP process runs; another save may land now
+            # The PHP process runs; another task may run now.
+            if self.save_order is None:
+                await asyncio.sleep(0)
+            else:
+                await self.save_order.before_save(script)
             self.saves += 1
             self.config = _save(snapshot, revision=100 + self.saves, **self.edits[script])
             self.playbacks_in_flight -= 1
+            if self.save_order is not None:
+                await self.save_order.after_save(script)
             return _proc()
         return _proc()  # stage / rm of the playback script
 
@@ -221,9 +262,14 @@ async def test_two_config_edits_on_one_target_both_persist() -> None:
 
 async def test_without_the_lock_the_fake_loses_one_change() -> None:
     # Control: hand out a new lock on every call, so nothing is serialized.
-    # The fake then shows the lost update, and the op whose change was undone
-    # fails loud instead of reporting success.
+    # Both playbacks load the config, the route delete saves first, and the
+    # gateway delete saves last from its old copy. The fake then shows the
+    # lost update, and the op whose change was undone fails loud instead of
+    # reporting success.
     fake = _fake_for_route_and_gateway()
+    fake.save_order = _SaveOrder(
+        "meho_route_delete_10_10_0_0_24", "meho_gateway_delete_RETIRING_GW"
+    )
     connector = PfSenseConnector()
     with (
         patch.object(connector, "_run_command", side_effect=fake.run),
@@ -279,6 +325,9 @@ async def test_filter_rule_delete_and_route_delete_together_both_persist() -> No
 
 async def test_without_the_lock_a_filter_rule_add_loses_its_change() -> None:
     fake = _fake_for_route_and_gateway()
+    fake.save_order = _SaveOrder(
+        f"meho_filter_rule_add_{_NEW_RULE_ID}", "meho_gateway_delete_RETIRING_GW"
+    )
     connector = PfSenseConnector()
     with (
         patch.object(connector, "_run_command", side_effect=fake.run),

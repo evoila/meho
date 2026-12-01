@@ -200,6 +200,13 @@ _POOL_CREATE_OP = GcloudOp(
     tags=(*_TAGS, "create", "workload-identity"),
     safety_level="caution",
     requires_approval=True,
+    changes_rights=True,
+    effect="change",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_call": (
             "Call as the first step when an outside workload (for example a pod in a "
@@ -335,6 +342,13 @@ _PROVIDER_CREATE_OP = GcloudOp(
     tags=(*_TAGS, "create", "workload-identity"),
     safety_level="dangerous",
     requires_approval=True,
+    changes_rights=True,
+    effect="change",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_call": (
             "Call after the pool exists, to say which outside tokens Google trusts. Upload the "
@@ -412,6 +426,14 @@ _UPDATE_KEYS_OP = GcloudOp(
     tags=(*_TAGS, "update", "workload-identity"),
     safety_level="dangerous",
     requires_approval=True,
+    hard_to_undo="overwrites",
+    changes_rights=True,
+    effect="change",
+    deletes=True,
+    cannot_be_undone=True,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_call": (
             "Call when the outside issuer signs with a new key, for example after a Kubernetes "
@@ -496,6 +518,13 @@ _SA_BINDING_ADD_OP = GcloudOp(
     tags=(*_TAGS, "service-accounts", "policy"),
     safety_level="dangerous",
     requires_approval=True,
+    changes_rights=True,
+    effect="change",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_call": (
             "Call to let one identity use or act as a service account, for example to give "

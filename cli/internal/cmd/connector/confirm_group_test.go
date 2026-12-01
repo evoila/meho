@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 evoila Group
+
+package connector
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/evoila/meho/cli/internal/api"
+)
+
+const confirmGroupPath = "POST /api/v1/connectors/vmware-rest-9.0/groups/vm/confirm-attributes"
+
+func newConfirmGroupTestCmd() (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {
+	var out, errBuf bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	cmd.SetOut(&out)
+	cmd.SetErr(&errBuf)
+	return cmd, &out, &errBuf
+}
+
+// confirmGroupBackplane answers 200 and keeps the body it got.
+func confirmGroupBackplane(t *testing.T, got *[]byte) string {
+	t.Helper()
+	srv := mockBackplane(t, map[string]mockHandler{
+		confirmGroupPath: func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatalf("read body: %v", err)
+			}
+			*got = body
+			writeJSON(t, w, 200, api.ConfirmGroupAttributesResponse{
+				ConnectorId:           "vmware-rest-9.0",
+				GroupKey:              "vm",
+				OperationsConfirmed:   3,
+				AttributesConfirmedBy: "person-1",
+				AttributesConfirmedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC),
+			})
+		},
+	})
+	t.Cleanup(srv.Close)
+	primeToken(t, srv.URL)
+	return srv.URL
+}
+
+func TestRunConfirmGroupAsSuggested(t *testing.T) {
+	var got []byte
+	url := confirmGroupBackplane(t, &got)
+	cmd, out, _ := newConfirmGroupTestCmd()
+
+	err := runConfirmGroup(cmd, confirmGroupOptions{
+		ConnectorID: "vmware-rest-9.0", GroupKey: "vm", AsSuggested: true, BackplaneOverride: url,
+	})
+	if err != nil {
+		t.Fatalf("runConfirmGroup: %v", err)
+	}
+	if string(got) != `{"as_suggested":true}` {
+		t.Fatalf("body sent: %s", got)
+	}
+	if !strings.Contains(out.String(), "confirmed 3 operation(s), by person-1 at 2026-11-29 10:00 UTC") {
+		t.Fatalf("output: %q", out.String())
+	}
+}
+
+// The answers of the file go out as they are, so the backplane sees a
+// missing attribute and refuses the request.
+func TestRunConfirmGroupSendsTheFileAsItIs(t *testing.T) {
+	var got []byte
+	url := confirmGroupBackplane(t, &got)
+	path := filepath.Join(t.TempDir(), "answers.json")
+	answers := `[{"op_id":"GET:/vm","effect":"read"}]`
+	if err := os.WriteFile(path, []byte(answers), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd, _, _ := newConfirmGroupTestCmd()
+
+	err := runConfirmGroup(cmd, confirmGroupOptions{
+		ConnectorID: "vmware-rest-9.0", GroupKey: "vm", FilePath: path, BackplaneOverride: url,
+	})
+	if err != nil {
+		t.Fatalf("runConfirmGroup: %v", err)
+	}
+	var sent map[string][]map[string]any
+	if err := json.Unmarshal(got, &sent); err != nil {
+		t.Fatalf("decode body %s: %v", got, err)
+	}
+	if len(sent["operations"]) != 1 || len(sent["operations"][0]) != 2 {
+		t.Fatalf("operations sent: %v", sent)
+	}
+}
+
+func TestRunConfirmGroupNeedsExactlyOneWay(t *testing.T) {
+	for _, opts := range []confirmGroupOptions{
+		{ConnectorID: "c", GroupKey: "g"},
+		{ConnectorID: "c", GroupKey: "g", AsSuggested: true, FilePath: "answers.json"},
+	} {
+		cmd, _, errBuf := newConfirmGroupTestCmd()
+		if err := runConfirmGroup(cmd, opts); err == nil {
+			t.Fatalf("expected an error for %+v", opts)
+		}
+		if !strings.Contains(errBuf.String(), "exactly one of --as-suggested or --file") {
+			t.Fatalf("stderr: %q", errBuf.String())
+		}
+	}
+}
+
+func TestRunConfirmGroupRefusesAFileThatIsNoList(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "answers.json")
+	if err := os.WriteFile(path, []byte(`{"op_id":"GET:/vm"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd, _, errBuf := newConfirmGroupTestCmd()
+	if err := runConfirmGroup(cmd, confirmGroupOptions{ConnectorID: "c", GroupKey: "g", FilePath: path}); err == nil {
+		t.Fatal("expected an error for a file that is no list")
+	}
+	if !strings.Contains(errBuf.String(), "JSON list") {
+		t.Fatalf("stderr: %q", errBuf.String())
+	}
+}
+
+func TestRunConfirmGroupShowsTheRefusal(t *testing.T) {
+	srv := mockBackplane(t, map[string]mockHandler{
+		confirmGroupPath: func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(t, w, 400, map[string]string{"detail": "operation 'DELETE:/vm' of this group has no answer."})
+		},
+	})
+	defer srv.Close()
+	primeToken(t, srv.URL)
+	cmd, _, errBuf := newConfirmGroupTestCmd()
+
+	err := runConfirmGroup(cmd, confirmGroupOptions{
+		ConnectorID: "vmware-rest-9.0", GroupKey: "vm", AsSuggested: true, BackplaneOverride: srv.URL,
+	})
+	if err == nil {
+		t.Fatal("expected an error for HTTP 400")
+	}
+	if !strings.Contains(errBuf.String(), "DELETE:/vm") {
+		t.Fatalf("stderr: %q", errBuf.String())
+	}
+}

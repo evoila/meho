@@ -38,8 +38,10 @@ known to the engine, e.g. `bearer_token`, `kubeconfig`, `uuid`) to an
 **action** (`redact` / `mask` / `hash`) and optionally a **scope**
 (connector_id, tenant, op) limiting which calls the rule fires on.
 
-The **engine** walks a nested dict / list / str payload, applies the
-rules in policy order, and returns:
+The **engine** walks a nested dict / list / str payload one time. At
+each string leaf (or list of rows) it runs the rules in policy order,
+each rule on the output of the rule before. So each node is visited
+once, however many rules the policy has. The engine returns:
 
 - `redacted` — same *nesting* as the input, but normalised to
   JSON-shaped containers: `Mapping` subtypes (e.g. `OrderedDict`,
@@ -56,9 +58,23 @@ rules in policy order, and returns:
   row gives the same result as matching that row alone. Rows and
   matches are walked together once by index, so a long list with many
   secrets in every row costs about the same as its rows one by one.
+  A list of two or more objects is walked object by object, with the
+  rules in policy order, each at its own place. Each of the two
+  private key rules (`pem_private_key_tail`, `pem_private_key`) runs
+  as one scan per field over the text values of that field in every
+  object, joined in list order. Every other rule checks each field by
+  itself. A later rule sees the output of the earlier ones, as in one
+  text. A value that is not a text (missing, `None`, a number) adds
+  nothing to the join and stays as it is. So a key that a service
+  prints one journal entry per line (`linux.journal.tail`, field
+  `message`) is hidden in every entry it covers, and the other fields
+  of each entry (time, unit) stay. No other rule sees the joined
+  values. The manifest keeps its paths (`rows.3.message`) and its walk
+  order.
 - `manifest` — a tuple of `RedactionManifestEntry` records, one per
   rule firing per leaf, carrying `rule`, `pattern`, `action`,
-  `count`, `span`, `reason`, and `path`. C1-b will persist this
+  `count`, `span`, `reason`, and `path`. The entries of the first
+  rule come first, then those of the next rule, each in walk order. C1-b will persist this
   verbatim into the audit row.
 
 The engine is **pure and side-effect-free**: no I/O, no logging, no
@@ -83,6 +99,8 @@ All types are Pydantic v2 frozen models, defined in
 | `SecretFinder` | `patterns.py` | A named pattern written as code: `secret_spans(text)` returns the spans to replace. `patterns.secret_spans(pattern, text)` gives the spans of any named pattern, regex or finder |
 | `BindKeySecretFinder` | `bind_secret.py` | The `bind_key_secret` finder: reads BIND comments and quoted strings the way BIND does |
 | `UrlSecretFinder` | `url_secret.py` | The `url_secret` finder: reports the user part and the secret query values of each URL in a text |
+| `COMMAND_SECRET` | `command_secret.py` | The `command_line_secret` finder: reports a password that stands as one plain word on a command line (see "A password on a command line" below) |
+| `SHELL_TOKEN` / `takes_password_after_p` | `shell_words.py` | The one shell word reader, and the list of programs that take a password after `-p`. `command_line.py` and `command_secret.py` both use it |
 | `hide_command_text` / `hide_shell_script` | `command_line.py` | Hide secret values on a command line or in a shell script, word by word (`PGPASSWORD=...`, `--password x`, `curl -u user:...`). Used by the `k8s.job.create` / `k8s.cronjob.run` and `linux.script.run` approval previews. In a script, `-p` is a secret flag only for `sshpass`, `mysql*`, `mariadb*`, `mongo*` and a command with the word `login` (`docker login`) |
 
 `PATTERN_NAMES` (`patterns.py`) is the source of truth for the named
@@ -107,13 +125,15 @@ parse time.
                                         connector_id, tenant, op)
                                           |
                                           v
-                              for each rule, in policy order:
-                                   1. scope.matches(...) — skip if no
-                                   2. walk dict/list/str leaves
-                                   3. at each str leaf:
-                                         pat.finditer(leaf)
-                                         pat.sub(replacement, leaf)
-                                         append RedactionManifestEntry
+                              1. keep the rules whose
+                                 scope.matches(...)
+                              2. walk dict/list/str leaves once
+                              3. at each str leaf, for each rule
+                                 in policy order:
+                                    pat.finditer(leaf)
+                                    pat.sub(replacement, leaf)
+                                    append RedactionManifestEntry
+                                    to the rule's own list
                                           |
                                           v
                               RedactionResult(redacted, manifest)
@@ -133,13 +153,16 @@ production traffic cannot reach that branch.
 | `authorization_header` | `Authorization: Bearer ...` / `Basic ...` header lines |
 | `bearer_token` | Bare `Bearer <opaque>` outside an Authorization header |
 | `jwt` | `ey<base64url>.<base64url>.<base64url>` three-segment tokens |
-| `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match |
-| `pem_private_key` | A PEM private key block, from the `BEGIN ... PRIVATE KEY` line to the matching `END` line (or to the end of the text when the `END` line is missing). Public keys and certificates do not match. Runs before `api_key` in the default policy, so a `private_key=-----BEGIN ...` pair loses the whole block |
+| `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match. A line whose first word (after spaces, any case) is `bindpw` or `rootpw` matches too, with no `=` or `:`: the nslcd and slapd configs write the label, a space and the value. The rest of that line is the value and is hidden whole; the label later in a line does not match |
+| `vendor_token` | A vendor access token with a clear prefix (in the default policy and in the flight recorder policy), alone or inside a sentence, with no label needed. Each form is one entry of `VENDOR_TOKEN_SHAPES` in `patterns.py`: GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and 20 or more letters or digits, and `github_pat_` + 22 letters or digits + `_` + 59 letters or digits), GitLab personal tokens (`glpat-` and 20 or more letters, digits, `_` or `-`), cloud access key ids (`AKIA` / `ASIA` and 16 capitals or digits), chat tokens (`xox` + one letter + `-`, a number, up to three more numbers and a last part of 20 or more letters or digits, also after `xoxe.`; the older bot form `xoxb-` + 8 to 14 digits + `-` + 18 to 26 letters or digits; the cookie `xoxd-` + 40 to 1000 letters, digits or `%` codes) and payment secret keys (`sk_live_`, `rk_live_`). A letter, a digit or `_` right before or after the token makes it part of a name, and it stays. Every repeat has an upper bound. A text with no clear prefix (a long hex text, plain base64, three random parts with two dots) is hidden only after a secret-like label or under a secret-named key: a long hex text is also a commit id or a checksum, and results show those whole. Runs after `api_key` in the default policy, so a `token=ghp_...` pair keeps the `api_key` label |
+| `pem_private_key` | A PEM private key block, from the `BEGIN ... PRIVATE KEY` line to the matching `END` line (or to the end of the text when the `END` line is missing). When the lines of more than one key are mixed, every line from the first `BEGIN` line of the group to the `END` line that closes the last open key is hidden as one block; the rule keeps the number of open keys per label, so two keys of the same label count as two. A group with a key that stays open runs to the end of the text. Public keys and certificates do not match. Runs before `api_key` in the default policy, so a `private_key=-----BEGIN ...` pair loses the whole block |
+| `pem_private_key_tail` | The rest of a PEM private key whose `BEGIN` line lies before the text, as in a log read that returns a window (the last lines, a time range, or an answer cut from the front at a size limit) and starts inside a key. An `END ... PRIVATE KEY` line with no `BEGIN` line of the same label before it shows that the text before it is inside that key. The rule hides the text from its start up to and including the last such `END` line; the text after it stays. An `END` line closes one open key of its label (the rule keeps the number of open keys per label), so a later `END` line of that label with no open key of that label ends a tail again. When such an `END` line lies inside a group of other keys, the hidden part runs on to the `END` line that closes the last open key of that group, or to the end of the text when a key of that group stays open. Runs right before `pem_private_key` in the default policy. Neither rule is a regex: both are a `SecretFinder` in `patterns.py` and each runs the same shared code over the `BEGIN` and `END` lines of the text on its own, so the scan time grows in step with the text length, also with many keys open. It does not judge text by its shape: the rule works on the `END` line, so a read that holds neither the `BEGIN` nor the `END` line of a key gives it nothing to find. `END CERTIFICATE` and `END PUBLIC KEY` lines hide nothing. Rows that are plain strings (`linux.log.tail`, `k8s.logs`) are one text for the engine. In a list of objects each field is checked by itself, and a key block that runs over several entries (`linux.journal.tail`, field `message`; `pfsense.openvpn.log`, field `line`) is hidden in all of them. So the key rows and the `END` row become the marker, the rows after it stay, and the other fields of an entry (time, unit) stay |
 | `kubeconfig` | YAML kubeconfig blobs (`apiVersion: v1` + `kind: Config`) |
 | `password_hash` | A crypt(3) password hash as in `/etc/shadow`: `$1$`, `$2a$`/`$2b$`/`$2x$`/`$2y$`, `$5$`, `$6$`, `$7$`, `$y$`, `$gy$`, `$sha1$`, `$argon2id$`/`$argon2i$`/`$argon2d$`. The match stops at `:`, so the other `/etc/shadow` columns stay readable |
 | `ceph_key` | A Ceph key with its label, as in a keyring file (`key = AQ...==`) and in `ceph auth ls` / `ceph auth get` output (`key: AQ...==`). The value starts with `AQ` (the fixed first bytes of a Ceph key in base64) and is at least 32 characters long, so `key = <path>` and short `key` settings do not match. The value shape decides, so the label may be quoted, as in the JSON output of `ceph auth get -f json` (`"key": "AQ...=="`), or be the end of a longer name (`CEPH_KEY=AQ...==`). The whole `key = value` pair is replaced, like `api_key` |
 | `bind_key_secret` | The value after the `secret` keyword in a BIND `key` block (`secret "<base64>";`, TSIG and rndc keys) and after `cookie-secret` in the `options` block, with or without quotes, also when BIND comments (`/* */`, `//`, `#`) sit between the keyword and the value; the keyword and the comments stay so the file stays readable. Not a regex: `bind_secret.py` first splits the text into comments, quoted strings and code the way BIND's lexer does, then reads the value only inside the same scope. So a `secret` word in a comment can never reach past that comment, a commented-out key block is still hidden, an old secret in a comment between the keyword and its value is hidden together with the value, a key *name* like `"transfer-secret"` or `"my secret"` is never the keyword, and a `#` or `//` inside a quoted string does not start a comment (#4617, #5342 review). A quoted value must be base64 or hex. A value without quotes must be followed by `;` or a comment |
 | `url_secret` | The secret parts of a URL in text, for example a signed download link. The user part before `@` (`user:password`) and the value of each query parameter whose last word is `sig`, `signature`, `credential(s)`, `token`, `secret`, `password`, `passwd`, `pwd` or `apikey`, or that ends in `api_key` (S3 `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token`, Azure SAS `sig`, Google `X-Goog-Signature` / `X-Goog-Credential`). The name is read decoded, and `&amp;` counts as `&`. Only the values are replaced, so the host, the path and the other parameters (such as the expiry time) stay readable. A value that already is a complete `[REDACTED:...]` placeholder (a JWT hidden by the `jwt` rule) is left alone. In the default policy and in the flight recorder policy this rule runs before `api_key`: it reads a query value to its end (`&` or `#`), also past an apostrophe, where the `api_key` rule would stop and take the parameter name with it, so a `token=` value in a link gets the `url_secret` label. Not a regex: `url_secret.py` finds each URL and splits it once. A URL ends at white space, a double quote or an angle bracket. An apostrophe is part of the URL (`/it's/file`, `note=o'clock`); a link written in single quotes ends at its closing quote, the last apostrophe before the end of the URL or before the opening quote of the next link (`['https://a','https://b']` is two links). That apostrophe closes the link only when no `@ / ? & = #` follows it; otherwise it is inside the link (`'https://h/f?q=it's&sig=...` with no closing quote is one link). Each link is read once by its position in the text, so the scan time grows in step with the text length. A secret in the path of a link has no name and is not found |
+| `command_line_secret` | A password that stands as one plain word on a command line: after a long option such as `--password` or `--client-secret=`, after a short option of a known tool (`sshpass -p`, `mysql -p<value>`, `sqlcmd -P`, `ldapsearch -w`, `curl -u user:<value>`, `smbclient -U user%<value>`), or after an environment-style name such as `DB_PASS=`. Only the value is replaced; the option name and the other words stay. Runs after `api_key` and `vendor_token`, and leaves a value that holds a mark alone, so where those rules hide a value the answer is the same as before. Not a regex: `command_secret.py`. See "A password on a command line" below |
 | `uuid` | RFC 4122 canonical 8-4-4-4-12 hex |
 | `ipv4` | Dotted-quad with 0-255 per-octet bounds |
 | `ipv6` | Full + compressed RFC 5952 forms |
@@ -154,7 +177,8 @@ only starts like one (`[REDACTED:made-up`) or goes on after the `]`
 (`[REDACTED:x]made-up`) is redacted whole.
 
 The `api_key` rule also skips a value made only of mask characters:
-`*`, `•`, `●` and `·` (`patterns.py::MASK_CHARS`). A tool that reads a
+`*`, `•`, `●` and `·` (`MASK_CHARS`, defined in `command_secret.py` and
+imported from `patterns.py`). A tool that reads a
 password prints one of them for each key, and that is not a secret. A
 value that goes on after the masks (`****abc123`) is redacted whole.
 The upload check of the session store uses the same characters, so such
@@ -170,8 +194,9 @@ matched only partially (tail leaked) or not at all (whole value
 leaked). The labelled-context requirement, not the value alphabet, is
 what keeps opaque IDs (Git SHAs, build hashes) from false-positiving.
 
-The engine replaces the whole match of a regex pattern. Two named
-patterns, `bind_key_secret` and `url_secret`, are code instead of a regex: a
+The engine replaces the whole match of a regex pattern. Five named
+patterns, `bind_key_secret`, `url_secret`, `pem_private_key`,
+`pem_private_key_tail` and `command_line_secret`, are code instead of a regex: a
 `SecretFinder` (`patterns.py`) with one method, `secret_spans(text)`,
 that returns the `(start, end)` of every secret. The engine replaces
 only those spans and reports the first one in the manifest, so the
@@ -202,6 +227,162 @@ cannot survive truncation as an unmatchable cleartext fragment.
 Since #5031 the same sanitizer first replaces the value of each quoted
 secret-named pair in the text (see "Errors, diagnostics and saved test
 captures" below).
+
+## One list of secret shapes
+
+The named patterns above, in the order of the default policy, are MEHO's
+one list of secret shapes. These places use it:
+
+* the stored result of a call and the parameters on an approval card, through
+  the default policy;
+* the free-text check `contains_secret`, through `secret_shape` in
+  `redaction/secret_shapes.py`. The settings file import, the settings file
+  export and the reason of a policy edit use it;
+* the command preview of an approval card (`command_line.py`), the check of a
+  knowledge page from outside (`kb/secret_check.py`) and the check of an
+  uploaded session file (`session_store/secret_check.py`), through
+  `listed_patterns` in `secret_shapes.py`. A place that leaves a shape out
+  names it there, with the reason. The command preview leaves out the shapes
+  whose match holds a label (`api_key`, `Authorization:`, `Bearer`, `key =`),
+  the link rule (it has its own, which keeps the user), `kubeconfig`, and
+  `pem_private_key_tail` (a command is shown whole, so a key in it starts with
+  its `BEGIN` line). A script that writes a `named.conf` or an rndc key file
+  can hold a BIND key secret. The preview puts one marker in place of the
+  whole value in these two forms, before its word-by-word rules run:
+  * the value after `secret` in a `key "<name>" {` block, when no other `{`
+    and no `}` stand between the `{` of the block and the value;
+  * the value after `cookie-secret`.
+
+  So a `NAME=` inside the base64 value never leaves the head of the key
+  readable. A command such as `kubectl delete secret "name";`, also after a
+  closed key block, keeps the name. The knowledge page check refuses a page
+  with a BIND key secret and names the rule and the line. It leaves out
+  `kubeconfig`. The session upload check leaves out `pem_private_key_tail`: it follows the `BEGIN` and
+  `END` lines of a key over the parts of a file itself.
+  All three leave out `command_line_secret`: the command preview has its own
+  word-by-word rule for options, product pages show example commands, and the
+  Go copy of the session upload check has no copy of this finder;
+* the check of `meho sessions push` on the laptop, in Go
+  (`cli/internal/cmd/sessions/secretcheck.go`). Go cannot read the Python
+  list, so the Go file keeps a copy of `VENDOR_TOKEN_SHAPES`.
+  `tests/test_secret_shapes_go_list.py` fails when the two lists differ.
+  The Go check also keeps the two token patterns of the CLI of v0.48.0, with
+  their names, so an open session keeps its bytes after an upgrade.
+
+`tests/test_secret_shapes_sweep.py` (and `secretcheck_sweep_test.go` for the
+Go check) keeps the vendor token patterns of v0.48.0 as fixed text. It runs
+made-up values through each place and fails when a place does not hide a
+value that the old pattern of that place hid. Some forms that are not real
+token forms are left out for the command preview, on purpose; the test holds
+them.
+
+Each shape has two answers: is it hidden, and is it refused. The approval
+card and the stored result hide every shape of the list. The free-text check
+refuses only a shape that is surely a secret:
+
+* a vendor access token (`vendor_token`);
+* a link that holds a password (`url_secret`, only the `user:password@`
+  part of a link);
+* a full key block: a `BEGIN ... PRIVATE KEY` line and a later `END` line;
+* a JWT whose first part decodes to JSON with an `alg` field;
+* base64 that decodes to a key: a raw key of a usual size, a DER private
+  key, or a text that holds a full key block or such a JWT.
+
+Every other shape of the list is hidden only: it needs a label or a key
+name to be a secret, and normal text can look like it. `REFUSED_PATTERNS`
+in `secret_shapes.py` names the patterns of the list that are refused.
+
+These texts stay as they are, with the reason in `secret_shapes.py`: a key
+block with a lower-case label (key files use upper-case labels), base64 of a
+label and a value (a short base64 text is often a normal id), and base64
+right after `=` or `:` (the form of a checksum, `sha256:...`).
+
+A new shape is a named pattern here, a rule in `policies/default.yaml`, and
+one row of `tests/test_secret_shapes_table.py`. A new vendor token form is
+one entry of `VENDOR_TOKEN_SHAPES` and the same entry in the Go list. The
+table test checks every shape in every place (hidden, and refused or not,
+and for the command preview, the knowledge page check and the session upload
+check, caught or not): alone, inside a sentence, and after a secret-like
+label. It also checks that every rule of the default policy has a row.
+The made-up values come from one fixed seed, set again before each test, so
+every run checks the same values. Fixed rows
+keep BIND key commands whose base64 value ends in `=` or `==`, for each HMAC
+algorithm BIND knows, in every place.
+
+## A password on a command line
+
+Log text, journal text and process lists show commands as they were typed.
+The rule `command_line_secret` (`redaction/command_secret.py`) hides the
+password in such a line and keeps the option name and the other words. It
+reads the text line by line. It splits each line into shell words with the
+one shell word reader of `redaction/shell_words.py` (the same reader as the
+command preview of an approval card), and splits the words into commands at
+the shell operators (`;`, `&&`, `|`). The value must be one plain shell
+word: no quote, no `\`, no parts joined together.
+
+Hidden forms:
+
+* a long option whose last name word is `password`, `passwd`, `pass`, `pwd`,
+  `passphrase`, `token` or `secret`, or whose name ends in `api-key`, with a
+  space or `=` before the value (`--password VALUE`, `--client-secret=VALUE`,
+  `--api-key VALUE`);
+* a short option of a known tool, in the same command: `sshpass -p VALUE`;
+  `-pVALUE` of a program that takes a password after `-p`
+  (`takes_password_after_p`: `mysql`, `mysqldump`, `mariadb` and the others
+  of that list); `-P VALUE` of `sqlcmd`, `bcp`, `osql` and `nsrsqlsv`;
+  `-w VALUE` of `ldapsearch` and `ldapmodify`; the part after the first `:`
+  of `curl -u USER:VALUE` or `--user USER:VALUE`; the part after the first
+  `%` of `smbclient -U USER%VALUE`. A short option may carry the value glued
+  to it (`-wVALUE`);
+* an environment-style name that ends in `_PASS`, `_PWD`, `_PASSWORD`,
+  `_SECRET`, `_TOKEN` or `_KEY`, then `=` and the value.
+
+A word starts a program only in program position: at the start of a
+command, after a command that runs the next one (`sudo -u root`,
+`nice -n 5`, `timeout 5`, `env LANG=C`, `exec`), after `--`, or after the
+words of a log line or a process list. It does not start a program as an
+argument of a command that takes files or names (`find mysql -print`,
+`sudo du mysql`), as the value of an option, glued to it or not
+(`docker run --name mysql`, `curl -ureader:VALUE/login`), as the container
+after `docker exec`, or inside a URL or a host path
+(`https://example.test/login`, `${BASE_URL}/ldapsearch`,
+`example.test/mysql`, `//h/mysql`). `curl` and `smbclient` run no other
+program: a later word of their command starts no program, except right
+after `--`. A path names a program by its last part, also when its first
+part starts with a dot (`./mysql`, `.local/bin/mysql`). The option of a wrapper and its value
+(`sudo -u root`) belong to the wrapper only. Each word gets a fixed number
+of checks, however many tool names a line holds.
+
+These stay as they are: a port or a folder after `-p` (`ssh -p 22`,
+`mkdir -p a/b`), `-pthread`, paging tokens (`--next-token`, `NEXT_TOKEN`),
+option names that start with `no`, `ask` or `skip` (`--ask-pass`), `_KEY`
+names that hold no secret (`S3_KEY`, `PARTITION_KEY`, `GPG_KEY` and a few
+more), an empty value, a value that starts with `-`, a shell variable
+(`$DB_PASS`: it names where the password comes from), and a value that a step
+before hid (a `[REDACTED...]` mark, `***REDACTED***`, or only mask
+characters).
+
+Places:
+
+* hidden: the operation answer (`policies/default.yaml` and
+  `policies/example.yaml`) and the trace (`_CONTENT_POLICY` in
+  `flight_recorder/_content.py`). Broadcast messages and error texts that run
+  through the default policy get the same answer. The rule runs right after
+  `vendor_token`;
+* not used: the command preview of an approval card, the knowledge page check
+  and the session upload check (see "One list of secret shapes" above).
+
+Each line is read once, word by word, so the time grows in step with the
+length of the text. A 200,000 character line takes well under one second.
+
+A separate task covers the harder forms: a quoted value, a value with escaped
+characters or joined from parts, a value inside a JSON string, a value
+whose quote runs over a line break, an ANSI-C quoted value (`$'...'`),
+connection texts and a `password=` word outside an option, the database
+login form with user, password and service, the text inside an XML element
+named like a secret, tool names in capitals or with `.EXE`, a tool that
+`find -exec` starts, a value that the `api_key` rule hides only in part,
+and the three places that do not use this rule.
 
 ## Errors, diagnostics and saved test captures (#5031)
 
@@ -471,7 +652,8 @@ falls through to the packaged **default-safe** policy
 The default-safe policy is the load-bearing guarantee: a connector
 landing without a registered override **still gets credentials
 stripped** (`authorization_header`, `bearer_token`, `jwt`, `api_key`,
-`pem_private_key`, `kubeconfig`, `password_hash`, `ceph_key`, `bind_key_secret`, `url_secret`). Identifier patterns (`uuid` / `ipv4` / `ipv6` / `fqdn`)
+`vendor_token`, `command_line_secret`, `pem_private_key`, `pem_private_key_tail`, `kubeconfig`,
+`password_hash`, `ceph_key`, `bind_key_secret`, `url_secret`). Identifier patterns (`uuid` / `ipv4` / `ipv6` / `fqdn`)
 are deliberately not in the default — most connector responses are
 mostly identifiers, and a global default that redacts them would
 blank operator-facing summaries. Operators wanting them at the global
@@ -723,7 +905,14 @@ Why two new columns rather than one `audit_log.payload` extension:
 - `raw_payload` is potentially **large** (a connector list response
   can be megabytes); keeping it in a dedicated column lets the
   audit-query surface skip it on list endpoints without parsing
-  JSON to find the field.
+  JSON to find the field. The list reads do skip it (#6818): the
+  audit list (`query_audit`, used by REST, CLI, MCP and the console)
+  and the recent-operations lists of the topology drawer and the
+  target page load every column except `raw_payload`
+  (`defer(AuditLog.raw_payload, raiseload=True)`, so a read of it on
+  such a row fails instead of running one more query). The row still
+  keeps the whole raw answer; the policy replay reads it with its own
+  query.
 - `redaction_manifest` is **structured** (a list of dicts with a
   fixed schema); a future GIN index on the JSONB column (e.g.
   "find every audit row where the `kubeconfig` rule fired in the
@@ -775,8 +964,12 @@ Implementation contract (load-bearing):
 - **Detection identical to enforce.** A `shadow` policy and the
   same-rules `enforce` policy produce **identical manifests**
   (`rule`, `pattern`, `action`, `count`, `path`); only
-  `redacted` differs. The C1-d round-trip fixture suite uses this
-  invariant to prove the mode flag is wired correctly.
+  `redacted` differs. The rules run on a working copy as in enforce
+  mode, each on the output of the earlier ones, and the engine then
+  returns the input. So the manifest names the same rows as enforce
+  mode, also when an earlier rule changes the text a later rule reads.
+  The C1-d round-trip fixture suite uses this invariant to prove the
+  mode flag is wired correctly.
 - **No middleware re-plumbing.** `apply_connector_boundary_redaction`
   reads the policy's mode via the engine; the dispatcher,
   audit-write path, and broadcast path are unchanged.
@@ -1000,6 +1193,184 @@ provisioned.
 
 No new runtime dependencies were added by Task #1070, #1071, or #1073.
 
+## Compare with main
+
+A pull request that changes how MEHO hides secrets is compared with the
+base branch on a fixed set of made-up inputs. The author sees a fault
+before a reviewer reads the pull request.
+
+- **The inputs.** `backend/tests/redaction_compare/inputs.py` builds about
+  1,500 texts and structures from forms (`password=`, `--password`, a URL
+  with a login, JSON, YAML, XML, a command line, a shell script, a nested
+  result), value styles (plain, quoted, with a space, empty) and
+  containers. A fixed seed makes the same inputs on every run. Each
+  planted part has an id: `s...` is a secret value, `p...` is a plain word
+  that must stay visible.
+- **The steps.** `redact` with the default policy, `scrub_content`,
+  `scrub_broadcast_params`, `redact_error_payload`, the default view of an
+  answer, `hide_command_text` and `hide_shell_script`
+  (`backend/tests/redaction_compare/answers.py`).
+- **The snapshot.** `backend/tests/snapshots/redaction_compare.jsonl` has
+  one line for each input, sorted by id: the input id and one sha256
+  checksum (`sum`) over the full answers of all steps the input runs on.
+  It holds no lists of hidden and shown parts.
+  `backend/tests/test_redaction_compare_snapshot.py` fails on any change of
+  any answer, also when a step only starts or stops hiding a value, and
+  names the inputs that changed, are missing or are new. The same file
+  checks three properties on main: a text with no secret comes back
+  unchanged, hiding twice gives the answer of hiding once, and the time
+  grows in a straight line with the size. Each timed run gets its own copy
+  of the input.
+  The snapshot test file takes about 12 seconds of its own time, and
+  `test_redaction_compare_judge.py` about 3 seconds (measured on 12 cores).
+  Both are under 30 seconds in a unit shard. The first test of any shard
+  also pays a one-time session setup of about 33 seconds (it imports every
+  connector); that time belongs to the shard, not to these files.
+- **Write the snapshot again.** From `backend/`:
+  `uv run python ../scripts/ci/redaction_compare.py --write`. Commit the file.
+- **The records.** `redaction_compare.py --records FILE`, run from a
+  `backend/` folder, writes one record for each input and step: the parts
+  the step hides, the parts it shows, a hash of the whole answer (`sha`),
+  and a hash of the answer without its planted parts (`rest`). For `rest`,
+  each planted part (secret or plain) and each hiding marker becomes one
+  `<hidden>` token. A plain part counts as shown only where it stands
+  outside a hiding marker. So `--[REDACTED:password]` in place of
+  `--password <value>` hides the label `password` too, and the job sees it
+  as a plain part now hidden. `--password [REDACTED:password]` hides only
+  the value. A test checks that each planted part, labels too, stands in
+  its input with the same spelling. The records are never committed.
+- **The CI job** "Secret hiding compared with the base branch" makes a
+  second checkout of the base commit and builds the base records there,
+  with the base's own code and input set. It builds the pull request
+  records in a container with no mounted folder: the files go in on stdin
+  and the records come out on stdout. The input holds `backend/tests/`
+  from the base commit and every other file of `backend/` from the pull
+  request (so its `backend/src/` is the code that is compared). The
+  pull request's code can write only its own records. Both files stay in
+  the job's temporary folder. Then it runs
+  the rule of `scripts/ci/redaction_compare.py --judge` on the two record
+  files. It fails when a part that the base hides is now shown, when a
+  plain part that the base shows is now hidden, when the answer changed in
+  another way, or when an input of the base is missing from the pull request's
+  records. A secret part that the base showed and the pull request hides
+  passes: that is the purpose of a fix. When a part is hidden or shown,
+  the job still compares `rest`, so another change of the same answer
+  (lost quotes, a dropped field) fails as `text`, next to the part
+  difference. An approved entry for the part does not cover it: the other
+  change needs its own `text` entry.
+- **A wanted difference.** List it in
+  `backend/tests/snapshots/redaction_compare_approved.yaml`: the input id,
+  the step, the part id (or `text`, or `removed` for a dropped input) and
+  a one-line reason. Only the entries that the pull request adds count:
+  the job reads the base branch's approved file with `git show` too (no
+  file counts as empty). A new entry that matches no difference fails the
+  job. An entry that is already in the base's file approves nothing and
+  never fails the job, so it can stay after the merge. To approve the same
+  input, step and part again, add a new entry (for example with a new
+  reason).
+- **The rules come from the base branch.** The job reads the rule script
+  and the base's approved file of the base commit with `git show` and runs
+  the judge with `python3 -I`. The job definition itself is the pull
+  request's `ci.yml`. The job also lists, with `git diff --name-only --no-renames -z`, each
+  file that the pull request changes under `backend/tests/redaction_compare/`
+  (the input set and the code that reads the answers) and the file
+  `backend/tests/__init__.py` (it runs when the package is imported), and
+  passes the list with `--changed`. A moved file gives its old and its new
+  path. The judge reads the list as bytes and spells each path so that two
+  different paths never get the same spelling: a printable letter other than a space, a
+  quote or a backslash stays as it is (also a letter outside ASCII), a
+  backslash becomes `\\`, a byte that is not UTF-8 becomes `\xNN`, and any
+  other letter becomes `\uNNNN` (for example a line break is `\u000a`). The
+  job runs for any change in that folder, a `.md` file too. Each listed
+  file is a difference and needs its own reviewed entry: an approved entry
+  with `id: compare-package`, the path as the judge spells it as `path`,
+  and `part: changed`.
+  The approved file is the one that the pull request commits: it is the
+  open list that a reviewer reads. The job reads it, the base's approved
+  file and the rule script from git before any code of the pull request
+  runs. The job passes with "no compare on the base branch yet" only when
+  a git lookup of the base tree succeeds and finds no rule script. When
+  the lookup fails, or the base has the script, any failed step fails the
+  job: the lookup, the second checkout, either environment sync, either
+  record build, or the judge.
+- **The job log shows no names and no numbers, on purpose.** The log of
+  a public repo is public, so the judge prints only its summary by
+  default: no input id, no step, no part id and no number, only one
+  closing line, either "no difference is left that
+  is not approved" or "differences are left that are not approved". A
+  stale approved entry is still printed, because it is in the committed
+  approved file already. The exit code is the same with or without
+  `--full-list`. The judge refuses `--full-list` with one fixed message
+  when the variable `GITHUB_ACTIONS` is `true` (GitHub sets it on every
+  Actions runner, also on our own runner pool), and its option parser takes
+  only full option names. The job still passes `--summary-only`, which the
+  judge accepts and which changes nothing, because the job runs the judge
+  of the base commit. The test `test_ci_redaction_compare_summary_only.py`
+  checks the workflow text as a second guard. The error output of both
+  record builds goes to a file in the job's temporary folder that the job
+  never prints. When a record build fails, the job prints one fixed line
+  that says so and points to the local run below, and the job fails.
+- **See the differences locally.** With `--full-list` the judge
+  prints each difference that is not approved (input id, step, kind) and
+  the counts. From the repo root, with the pull request branch checked out
+  and its changes committed, run the block below. It compares the same two
+  trees as CI: it fetches `main` and stops when the branch does not hold
+  the newest `origin/main`, so merge it first. Like CI, it passes the
+  changed files of the compare package with `--changed` only when the
+  judge of `main` knows that option, so a change there needs its approved
+  entry here too. It passes `--full-list` only when the judge of `main`
+  knows that option. Like the job, it builds the pull request records from
+  `backend/tests/` of `origin/main` and every other file of `backend/` from
+  the branch. Like the job, it stops when `backend` or `backend/tests` of
+  the branch is a link and not a folder. It works in a new private folder from `mktemp -d`,
+  stops when a step fails (also either record build), and removes the
+  folder and the second checkout when it ends, so no record file is left
+  behind or read again by a later run.
+
+  ```bash
+  (
+    set -euo pipefail
+    git fetch -q origin main
+    if ! git merge-base --is-ancestor origin/main HEAD; then
+      echo "merge origin/main into this branch first, so the compare uses the trees of CI" >&2
+      exit 1
+    fi
+    tmp="$(mktemp -d)"
+    trap 'git worktree remove --force "$tmp/base" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+    git worktree add --detach "$tmp/base" origin/main
+    rules="$tmp/base/scripts/ci/redaction_compare.py"
+    (cd "$tmp/base/backend" && uv sync --frozen \
+      && uv run python "$rules" --records "$tmp/base.jsonl")
+    mkdir "$tmp/head"
+    git archive HEAD backend | tar -x -C "$tmp/head"
+    if [ -L "$tmp/head/backend" ] || [ ! -d "$tmp/head/backend" ] || [ -L "$tmp/head/backend/tests" ]; then
+      echo "backend or backend/tests of this branch is a link, not a folder: the compare stops" >&2
+      exit 1
+    fi
+    rm -rf "$tmp/head/backend/tests"
+    git archive origin/main backend/tests | tar -x -C "$tmp/head"
+    (cd "$tmp/head/backend" && uv sync --frozen \
+      && uv run python "$rules" --records "$tmp/head.jsonl")
+    git show origin/main:backend/tests/snapshots/redaction_compare_approved.yaml \
+      > "$tmp/base-approved.yaml"
+    changed_args=()
+    if grep -q -e '--changed' "$rules"; then
+      git diff --name-only --no-renames -z origin/main HEAD -- backend/tests/__init__.py backend/tests/redaction_compare > "$tmp/changed.txt"
+      changed_args=(--changed "$tmp/changed.txt")
+    fi
+    full_args=()
+    if grep -q -e '--full-list' "$rules"; then
+      full_args=(--full-list)
+    fi
+    python3 -I "$rules" \
+      --judge "$tmp/base.jsonl" "$tmp/head.jsonl" \
+      ${changed_args[@]+"${changed_args[@]}"} \
+      ${full_args[@]+"${full_args[@]}"} \
+      --approved backend/tests/snapshots/redaction_compare_approved.yaml \
+      --base-approved "$tmp/base-approved.yaml"
+  )
+  ```
+
 ## Known issues / future work
 
 - **Wide patterns benefit from policy ordering.** The engine applies
@@ -1178,7 +1549,34 @@ signed-URL/client-identity header is absent by construction:
 
 **Query strings** (`query.py`, #3841). The vendor-call seam drops the
 query and the user part from a recorded URL (`_capture_util.py::safe_url`,
-for a parsed URL and for a plain string). A URL inside a recorded body
+for a parsed URL and for a plain string). Every entry keeps the scheme,
+host, port and path. The host and port are HTTPX's `netloc`, as sent: a
+port that is not the scheme's default stays, and an IPv6 host keeps its
+brackets. For an operation that sends a secret, the path stays
+percent-encoded as it was sent, and each path segment that holds a value of
+a parameter of the call is replaced by the mark `[redacted]`
+(`mask_path_values`). For an ingested operation, the segments are the ones
+where its path template puts a parameter (also a value with a `/`, or a
+value inside a segment such as `{key}:rotate`); its fixed segments stay,
+also when one equals a value of the call. The template matches in any
+letter case, because a change follows a 307 or 308 to the same path in
+another letter case. A typed handler that fills its path from a template
+(`FilledPath`, made by Keycloak's `fill_path`) gives the same rule: the
+segments it filled are masked, wherever in the request body the same value
+stands, and its fixed segments stay. For a typed path without a template,
+MEHO reads its path values by value: a segment is masked when, after
+percent-decoding, it holds a value of the call as a word of its own, or a
+value of eight characters or more anywhere. The compare ignores letter case
+on both sides, also when the path is all in lower case after a followed
+redirect. A value that the request body carries is not a path value there
+(`request_body_values`, set by `_request_json`, `_post_json` and
+`_send_traced`), so a fixed segment such as `proxy` in
+`/v1/settings/proxy` stays when the proxy user name in the body is
+`proxy`; a value under a secret key of the body (`is_secret_param_name`)
+still counts. The trace address is the address MEHO asked for (the first request of
+the call), also after a followed redirect, for the second send of a change
+and for a request that ends in a network error. The path mask runs on that
+address. A URL inside a recorded body
 keeps its query; the credential-shape net hides its user part and its
 secret query values (`url_secret`). A transport that needs the query on the span
 (Kubernetes: `dryRun`, `fieldManager`) passes it to `redact_query(params,
@@ -1241,7 +1639,9 @@ answer this way, so a stored pairing password never reaches the trace
 result scrubber (`redact_secret_fields`) on every recorded Admin REST
 answer the same way (`docs/codebase/connectors-keycloak.md`). The Azure
 connector masks key and password fields (`connectors/azure/trace_mask.py`),
-and the Entra and phpIPAM connectors mask their answers the same way. The hook
+the Entra and phpIPAM connectors mask their answers the same way, and the
+Argo CD connector masks the free-form values of an Application source
+(`connectors/argocd/trace_mask.py`). The hook
 runs only while a trace is being captured.
 
 **F2.3 — hard-excluded op families** (`families.py`). Some op families
@@ -1250,7 +1650,7 @@ issuance, password resets, key material — so their bodies are **never
 recorded**, regardless of the path config. The **primary** check is
 single-sourced: `classify_body_exclusion` delegates to the authoritative
 `broadcast.events.classify_op`, and any op it calls `credential_read` /
-`credential_mint` / `credential_write` (its curated `_CREDENTIAL_*_OPS`
+`credential_mint` / `credential_write` / `credential_use` (its curated `_CREDENTIAL_*_OPS`
 sets in `broadcast/events.py`, for example `vault.kv.read` and
 `vault.kv.put`, plus the ops a connector declares in its own
 `op_classes.py`, for example `harbor.robot.create` and

@@ -56,6 +56,15 @@ operator has no `platform_admin`, the request gets HTTP 403
 same values, or touches other fields, passes; so an existing target keeps
 its role and still logs in under it. The resolver below does not change.
 
+The login mount (`vault_mount` on a Vault target, and the install setting
+`VAULT_OIDC_MOUNT_PATH`) must be a plain mount path such as `jwt` or
+`team-a/jwt` (the mount rule of `path_params.py`: no empty, `.` or `..`
+part, no `?`, `#`, `%`, backslash or control character): a create or update
+of a target with another value gets a 422 and stores nothing
+(`check_target_login_mount` in `target_auth.py`), MEHO does not start with
+another install value, and every Vault login checks the mount again
+(`plain_login_mount` in `auth/vault.py`) and sends no request when it fails.
+
 The Vault **address** stays global (`settings.vault_addr`) — there is one
 Vault. Only role + auth-mount are per-target.
 
@@ -367,7 +376,7 @@ target registration) is documented in
   | op_id | hvac call | safety_level | op_class (broadcast) |
   |---|---|---|---|
   | `vault.auth.userpass.write` | `create_or_update_user` | dangerous | `credential_write` |
-  | `vault.auth.userpass.update_password` | `update_password_on_user` | caution | `credential_write` |
+  | `vault.auth.userpass.update_password` | `update_password_on_user` | dangerous | `credential_write` |
   | `vault.auth.userpass.delete` | `delete_user` | dangerous | `write` |
   | `vault.auth.approle.write` | `create_or_update_approle` | dangerous | `write` |
   | `vault.auth.approle.delete` | `delete_role` | dangerous | `write` |
@@ -405,7 +414,21 @@ target registration) is documented in
     It is safe to run twice: when the login exists and the path holds a
     password, nothing changes (`written: false`), except a changed
     `token_policies`. `rotate: true` makes a new password. If a run stops
-    after the KV write, run it again with `rotate: true`.
+    after the KV write, run it again with `rotate: true`. For a login that
+    exists, MEHO sets the new password in its own request on the path
+    `auth/<mount>/users/<name>`, with the password as the only field, and
+    changes the policies in a second request. Vault keeps the login's
+    policies on that password request, and it needs no other Vault
+    capability than `create`, `update` and `read` on that path and the
+    rights on the KV path. MEHO reads the login right before that password
+    request. When an admin removed the login during the KV write, MEHO sets
+    nothing and does not make the login again. The answer is then an error
+    (`PasswordStoredNotSetError`): its `error` text and
+    `extras.exception_message` say that the new password was stored and not
+    set, and name the KV mount, path and field. `extras` also holds
+    `password_stored: true`, `password_set: false`, `stored_mount`,
+    `stored_path` and `stored_field`. The audit row holds the same fields.
+    Neither holds the password.
 
   The result never holds the password. It says `credential_source`
   (`request`, `kv_path` or `generated`), `credential_generated` and
@@ -1008,6 +1031,10 @@ the policy-read param is only the policy name, so the `other` full-param
 broadcast is the consistent, safe direction (same rationale as the
 `vault.auth.*.read` auth-config ops).
 
+## Names and mounts in a Vault path
+
+A name that a Vault operation puts into a Vault path (for example `username`, `role_name`, `name`, `entity_id`, or the `path` of `vault.sys.auth.enable`) is one plain part: no `/`, not `.` or `..`, and no `?`, `#`, `%`, backslash or control character; a `mount` is one or more such parts split by `/` (for example `team-a/userpass`), with no empty part. The one list of these values is `VAULT_PATH_PARAMS` in `connectors/vault/path_params.py`: each listed operation refuses a bad value as `invalid_params` before an approval request is stored and before any request to Vault, its schema carries the same rule as a `pattern`, and `tests/test_connectors_vault_path_params.py` fails for a Vault operation with a name-like parameter that is in neither this list nor `VAULT_NAME_PARAMS_NOT_IN_PATH`.
+
 ## Approval gating
 
 The mutating KV ops — `vault.kv.put` (`caution`), `vault.kv.patch`
@@ -1196,6 +1223,11 @@ produces `{sample, ...}` on `result` plus a `ResultHandle` whose
 `total_rows` / `sample_rows` carry exactly what `result_query` reads when
 it pages the handle. The agent never sees the
 raw >50-key list once a handle is produced.
+
+## What a target needs
+
+Extra settings: `vault_role` and `vault_mount`, both optional (the server's own role and mount are used when empty). No secret is stored (`credential_ways` is empty): MEHO forwards the caller's own login to Vault. Test read of `VaultConnector`: `vault.sys.policy.list` (it logs in with the target's own role and mount). `OpenBaoConnector` declares no test read, because its operation rows are written under the Vault line.
+See [connector-target-form.md](connector-target-form.md).
 
 ## Control flow
 

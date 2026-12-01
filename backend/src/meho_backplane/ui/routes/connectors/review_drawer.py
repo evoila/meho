@@ -62,7 +62,7 @@ whatever legal edit arrives (the REST handler is the authority).
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 import structlog
 from fastapi import HTTPException, Request
@@ -72,7 +72,7 @@ from meho_backplane.api.v1.connectors_ingest import (
     apply_op_edit,
     get_review_endpoint,
 )
-from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.operations.ingest.api_schemas import EditOpBody
 from meho_backplane.operations.ingest.payload import (
     ConnectorReviewGroup,
@@ -81,12 +81,15 @@ from meho_backplane.operations.ingest.payload import (
 )
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.reason import clean_reason
+from meho_backplane.ui.routes.connectors.review_attributes import load_group_attributes
 from meho_backplane.ui.templating import get_templates
 
 __all__ = [
     "CONNECTOR_ID_MAX",
     "GROUP_KEY_MAX",
     "OP_ID_MAX",
+    "REVIEW_EDIT_REFUSED_HEADER",
     "render_group_body",
     "render_op_row",
     "render_review_drawer",
@@ -107,6 +110,10 @@ GROUP_KEY_MAX = 64
 #: ``op_id`` is ``f"{method}:{path}"``; an HTTP path can be long, but a
 #: segment past this is not a real op -- bound it before any DB work.
 OP_ID_MAX = 2048
+
+#: Set on the "Edit rejected" panel of a refused edit (400 / 403), so
+#: ``static/src/app/review-op-edit-refused.js`` swaps it into the row.
+REVIEW_EDIT_REFUSED_HEADER: Final[str] = "Meho-Review-Edit-Refused"
 
 
 def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
@@ -206,6 +213,23 @@ def _render_error_panel(
     )
 
 
+def _render_edit_rejected(request: Request, *, message: str, status_code: int) -> HTMLResponse:
+    """Render the "Edit rejected" panel of a refused per-op edit.
+
+    The panel keeps the error status. The header lets
+    ``review-op-edit-refused.js`` swap it into the row, because htmx does
+    not swap a 4xx answer by itself.
+    """
+    response = _render_error_panel(
+        request,
+        title="Edit rejected",
+        message=message,
+        status_code=status_code,
+    )
+    response.headers[REVIEW_EDIT_REFUSED_HEADER] = "1"
+    return response
+
+
 def _panel_from_http_exception(
     request: Request,
     exc: HTTPException,
@@ -258,13 +282,33 @@ def _panel_from_http_exception(
         # #4711: a refused risk level / approval edit (a level below the
         # classification, a missing reason, a destructive op, or a tenant
         # admin turning approval off) is a panel, not an error page.
-        return _render_error_panel(
-            request,
-            title="Edit rejected",
-            message=str(detail),
-            status_code=exc.status_code,
-        )
+        return _render_edit_rejected(request, message=str(detail), status_code=exc.status_code)
     raise exc
+
+
+def _require_review_role(operator: Operator, payload: ConnectorReviewPayload | None) -> None:
+    """Refuse a role below Operator, except a platform admin on an install import.
+
+    An install import (``tenant_id`` ``None``) belongs to the whole install,
+    so a platform admin opens its drawer whatever their role in the tenant.
+    With *payload* ``None`` (not read yet) only a platform admin may go on.
+    """
+    if operator.platform_admin and (payload is None or payload.tenant_id is None):
+        return
+    _require_operator_role(operator)
+
+
+def _require_operator_role(operator: Operator) -> None:
+    """Refuse a role below Operator in the tenant.
+
+    A panel of a failed read (the "ambiguous" or "not found" panel) tells
+    about the imports of the person's own tenant. So the drawer shows it
+    only to an Operator or an Admin of the tenant; any other person gets
+    the refusal.
+    """
+    if operator.tenant_role in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN):
+        return
+    raise HTTPException(status_code=403, detail="operator_required")
 
 
 async def render_review_drawer(
@@ -291,6 +335,7 @@ async def render_review_drawer(
     connector distinctly (#1980) -- display-only, no governance logic.
     """
     _validate_connector_id(connector_id)
+    _require_review_role(operator, None)
     try:
         payload: ConnectorReviewPayload = await get_review_endpoint(
             connector_id=connector_id,
@@ -298,7 +343,9 @@ async def render_review_drawer(
             prefer=None,
         )
     except HTTPException as exc:
+        _require_operator_role(operator)
         return _panel_from_http_exception(request, exc, connector_id=connector_id)
+    _require_review_role(operator, payload)
 
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, Any] = {
@@ -338,10 +385,13 @@ async def render_group_body(
     ``hx-get`` targets on ``<details>`` open. An unknown ``group_key``
     (not in the payload) renders an inline 404 panel. Each op row carries
     the inline edit controls (soft-hidden for non-admins via
-    ``is_tenant_admin``).
+    ``is_tenant_admin``). The body also shows who confirmed the attributes
+    of the group's imported operations, and MEHO's suggestion for each of
+    them (:mod:`~meho_backplane.ui.routes.connectors.review_attributes`).
     """
     _validate_connector_id(connector_id)
     _validate_group_key(group_key)
+    _require_review_role(operator, None)
     try:
         payload = await get_review_endpoint(
             connector_id=connector_id,
@@ -349,7 +399,9 @@ async def render_group_body(
             prefer=None,
         )
     except HTTPException as exc:
+        _require_operator_role(operator)
         return _panel_from_http_exception(request, exc, connector_id=connector_id)
+    _require_review_role(operator, payload)
 
     group = next((g for g in payload.groups if g.group_key == group_key), None)
     if group is None:
@@ -363,12 +415,18 @@ async def render_group_body(
             status_code=404,
         )
 
+    attributes = await load_group_attributes(payload, group_key)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, Any] = {
         "connector_id": payload.connector_id,
         "group_key": group.group_key,
-        "ops": [_op_context(op) for op in group.ops],
+        "ops": [
+            {**_op_context(op), "suggested": attributes.suggestions.get(op.op_id)}
+            for op in group.ops
+        ],
+        "attributes": attributes,
         "is_tenant_admin": is_tenant_admin,
+        "can_confirm": is_tenant_admin or operator.platform_admin,
         "csrf_token": csrf_token,
     }
     response = get_templates().TemplateResponse(
@@ -484,9 +542,8 @@ async def submit_op_edit(
     except ValueError as exc:
         # An out-of-enum safety_level (Pydantic ``Literal`` violation)
         # surfaces as the friendly 400 panel, not a framework 422.
-        return _render_error_panel(
+        return _render_edit_rejected(
             request,
-            title="Edit rejected",
             message=f"The edit to {op_id!r} is invalid: {exc}.",
             status_code=400,
         )
@@ -535,7 +592,7 @@ def _build_edit_body(
         safety_level=_coerce_safety_level(safety_level),
         requires_approval=requires_approval,
         is_enabled=is_enabled,
-        reason=(reason or "").strip() or None,
+        reason=clean_reason(reason),
     )
 
 

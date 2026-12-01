@@ -160,6 +160,12 @@ _POOL_LIST_OP = GcloudOp(
     tags=(*_TAGS, "read-only", "workload-identity"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_call": (
             "Call to see which workload identity pools exist, for example before "
@@ -261,6 +267,12 @@ _PROVIDER_LIST_OP = GcloudOp(
     tags=(*_TAGS, "read-only", "workload-identity"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_call": (
             "Call to see which outside issuer one pool trusts and on which condition, "
@@ -342,6 +354,14 @@ _POOL_DELETE_OP = GcloudOp(
     tags=(*_TAGS, "write", "delete", "workload-identity"),
     safety_level="dangerous",
     requires_approval=True,
+    hard_to_undo="deletes",
+    changes_rights=True,
+    effect="change",
+    deletes=True,
+    cannot_be_undone=True,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_call": (
             "Call to remove an old workload identity pool, so that no outside system "
@@ -400,6 +420,12 @@ _SA_POLICY_READ_OP = GcloudOp(
     tags=(*_TAGS, "read-only", "service-accounts", "policy"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_call": (
             "Call to see who may act as or use one service account, for example which "
@@ -484,6 +510,13 @@ _SA_BINDING_REMOVE_OP = GcloudOp(
     tags=(*_TAGS, "write", "service-accounts", "policy"),
     safety_level="dangerous",
     requires_approval=True,
+    changes_rights=True,
+    effect="change",
+    deletes=True,
+    cannot_be_undone=True,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_call": (
             "Call to take away one member's role on one service account, for example "

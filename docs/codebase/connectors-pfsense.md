@@ -1160,7 +1160,13 @@ approval, like any other call of these ops.
 
 `user.create` and `user.delete` give or take a login, so a person approves
 each call: a standing grant never covers them (`declare_per_call_approval` in
-`op_classes.py`). None of the five ops makes a copy of `config.xml`: pfSense
+`op_classes.py`). A platform admin can turn approval off for such an operation,
+for the whole install or for one tenant's own copy. Both the console and the
+REST API or CLI need a written reason; the REST API and the CLI also need a
+fresh sign-in. The edit is written to the audit log. `user.create` makes a
+credential, so it keeps its approval: the edit does not end its wait. `user.delete`
+is `dangerous`, so it still waits because of its risk level, and a standing
+grant or a run approval still does not cover it. None of the five ops makes a copy of `config.xml`: pfSense
 keeps its own history of the file (Diagnostics > Backup & Restore > Config
 History).
 
@@ -1248,7 +1254,8 @@ let a user's tunnel address in). Checked against the pfSense 2.7.2 sources
   and any name when it cannot read these files (`system_names_unreadable`):
   it changes nothing. Else it makes a 24-character password (letters and
   digits, `random_int`), sets it with `local_user_set_password()`, adds the
-  user to the group `all` and prints the new `uid` and the password once.
+  user to the group `all` and prints the new `uid`, the user name and the
+  password once. The undo takes the name and the `uid` from this answer.
   When the name was taken since the first read, it changes nothing and says
   so; the op answers `exists` and touches that user in no way. The handler
   writes the password to Vault first, with `cas` set to the version it read
@@ -1260,7 +1267,16 @@ let a user's tunnel address in). Checked against the pfSense 2.7.2 sources
   Vault write fails or the call is cancelled during it, the user is removed
   again, by name and `uid` (overrides with the name stay), and a cancel is
   raised again. The undo prints `MEHO_VPN_REMOVED` when it removed the user;
-  without it the error says the user was not removed. The Vault write runs
+  without it the error says the user was not removed. When the caller is
+  blocked while the call runs, the answer is the block refusal. It names the
+  user when the user was not removed. The removal of the staged create script
+  is a clean-up with no block check. MEHO keeps the firewall's answer to the
+  create also when that removal fails (for example the SSH connection is
+  lost), so it stores the password, or removes the new user when the caller
+  is blocked. When the call is cancelled during that removal, MEHO removes
+  the user the firewall's answer names, then raises the cancel again. The
+  error of the cancel says whether the user was removed. It holds only the
+  name and the `uid` of the user, and no part of the firewall's answer. The Vault write runs
   in a thread and can still finish after a cancel: the password may then be
   stored at the path although the user was removed, and a new create at
   this path stops with `vault_field_exists`. The error of the cancel says so.
@@ -1367,6 +1383,17 @@ two were read:
   2.7.2. Before it changes anything, it reads `/etc/version` and refuses any
   other release (`version_not_checked`), also 2.8.x and 2.9.x, and a
   firewall whose version it cannot read.
+
+## What a target needs
+
+`PfSenseConnector` declares what a target of this product needs. The core only reads it; no login code changed.
+
+- Default port: 22.
+- Extra settings: none. The code reads no key of the target's `extras`.
+- Login: One way, `key`: `username` (optional; the code uses `admin` without it), `ssh_private_key` (several lines), `known_hosts` (several lines). There is no password way: `PfSenseConnector._auth_config` refuses a password for SSH.
+- Test read: `pfsense.user.list` (a `safe` read that needs no input). It fails the call when `cat /cf/conf/config.xml` ends with any exit status other than 0, whatever it prints, and when its output is empty or does not parse. `pfsense.version` and `pfsense.about` do not: they answer a failed read as a normal result.
+
+The declaration is on this class only. See [connector-target-form.md](connector-target-form.md).
 
 ## References
 

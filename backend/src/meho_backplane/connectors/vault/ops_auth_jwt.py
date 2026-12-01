@@ -50,12 +50,12 @@ or makes the change. Before MEHO asks for approval of a write,
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import hvac.exceptions
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.connectors.vault.ops import vault_capability_preflight
 from meho_backplane.connectors.vault.ops_auth import (
     AUTH_WHEN_TO_USE,
@@ -79,6 +79,7 @@ from meho_backplane.connectors.vault.ops_auth_jwt_schemas import (
     VAULT_AUTH_JWT_ROLE_WRITE_RESPONSE_SCHEMA,
     VAULT_AUTH_JWT_WRITE_NOTE,
 )
+from meho_backplane.connectors.vault.path_params import MOUNT, NAME, path_param
 from meho_backplane.connectors.vault.target_auth import vault_client_for_target
 from meho_backplane.operations._preview import PreviewContext, register_permission_preflight
 from meho_backplane.operations.typed_register import register_typed_operation
@@ -117,7 +118,7 @@ _DEFAULT_MOUNT = "jwt"
 
 
 def _mount(params: dict[str, Any]) -> str:
-    return str(params.get("mount") or _DEFAULT_MOUNT).strip()
+    return path_param(params, "mount", MOUNT, default=_DEFAULT_MOUNT)
 
 
 def _role_auth_path(mount: str, role_name: str) -> str:
@@ -132,7 +133,7 @@ async def vault_auth_jwt_role_list(
     mount = _mount(params)
     async with vault_client_for_target(operator, target) as client:
         try:
-            payload = await asyncio.to_thread(client.adapter.list, f"/v1/auth/{mount}/role")
+            payload = await to_thread_checked(client.adapter.list, f"/v1/auth/{mount}/role")
         except hvac.exceptions.InvalidPath:
             return {"mount": mount, "keys": []}
     return {"mount": mount, "keys": _extract_keys(payload)}
@@ -146,9 +147,9 @@ async def vault_auth_jwt_role_read(
     An unknown role or mount surfaces as :class:`hvac.exceptions.InvalidPath`,
     which the dispatcher turns into a ``connector_error``.
     """
-    path = _role_auth_path(_mount(params), str(params["role_name"]).strip())
+    path = _role_auth_path(_mount(params), path_param(params, "role_name", NAME))
     async with vault_client_for_target(operator, target) as client:
-        payload = await asyncio.to_thread(client.adapter.get, f"/v1/{path}")
+        payload = await to_thread_checked(client.adapter.get, f"/v1/{path}")
     return _extract_data(payload)
 
 
@@ -164,7 +165,7 @@ async def vault_auth_jwt_role_write(
     that only new logins get the change.
     """
     mount = _mount(params)
-    role_name = str(params["role_name"]).strip()
+    role_name = path_param(params, "role_name", NAME)
     api_path = f"/v1/{_role_auth_path(mount, role_name)}"
     settings: dict[str, Any] = {
         field: params[field]
@@ -176,11 +177,11 @@ async def vault_auth_jwt_role_write(
     async with vault_client_for_target(operator, target) as client:
         if missing:
             try:
-                current = _extract_data(await asyncio.to_thread(client.adapter.get, api_path))
+                current = _extract_data(await to_thread_checked(client.adapter.get, api_path))
             except hvac.exceptions.InvalidPath:
                 current = {}
             kept = {field: current[field] for field in missing if current.get(field)}
-        await asyncio.to_thread(client.adapter.post, api_path, json=settings | kept)
+        await to_thread_checked(client.adapter.post, api_path, json=settings | kept)
     return {
         "mount": mount,
         "role_name": role_name,
@@ -201,7 +202,7 @@ async def vault_auth_jwt_config_read(
     """
     mount = _mount(params)
     async with vault_client_for_target(operator, target) as client:
-        payload = await asyncio.to_thread(client.adapter.get, f"/v1/auth/{mount}/config")
+        payload = await to_thread_checked(client.adapter.get, f"/v1/auth/{mount}/config")
     data = _extract_data(payload)
     return {"mount": mount} | {k: data[k] for k in VAULT_AUTH_JWT_CONFIG_FIELDS if k in data}
 
@@ -237,6 +238,12 @@ register_permission_preflight(AUTH_JWT_OP_ROLE_WRITE, _role_write_preflight)
 AUTH_JWT_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": AUTH_JWT_OP_ROLE_LIST,
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_jwt_role_list,
         "summary": "List the login role names on a Vault JWT/OIDC mount.",
         "description": (
@@ -254,6 +261,12 @@ AUTH_JWT_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": AUTH_JWT_OP_ROLE_READ,
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_jwt_role_read,
         "summary": "Read one Vault JWT/OIDC login role: token_ttl, policies, audiences.",
         "description": (
@@ -271,6 +284,12 @@ AUTH_JWT_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": AUTH_JWT_OP_ROLE_WRITE,
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": True,
+        "interrupts_service": False,
         "handler": vault_auth_jwt_role_write,
         "summary": "Create a Vault JWT/OIDC login role, or change one.",
         "description": (
@@ -281,6 +300,8 @@ AUTH_JWT_OP_SPECS: tuple[dict[str, Any], ...] = (
         ),
         "parameter_schema": VAULT_AUTH_JWT_ROLE_WRITE_PARAMETER_SCHEMA,
         "response_schema": VAULT_AUTH_JWT_ROLE_WRITE_RESPONSE_SCHEMA,
+        "hard_to_undo": "overwrites",
+        "changes_rights": True,
         "tags": ["write", "auth", "identity", "jwt", "oidc"],
         "safety_level": "dangerous",
         "requires_approval": True,
@@ -288,6 +309,12 @@ AUTH_JWT_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": AUTH_JWT_OP_CONFIG_READ,
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_jwt_config_read,
         "summary": "Read a Vault JWT/OIDC mount's config, without the client secret.",
         "description": (
@@ -324,6 +351,12 @@ async def register_vault_auth_jwt_operations(
             version="1.x",
             impl_id="vault",
             op_id=spec["op_id"],
+            effect=spec["effect"],
+            deletes=spec["deletes"],
+            cannot_be_undone=spec["cannot_be_undone"],
+            runs_caller_code=spec["runs_caller_code"],
+            turns_off_safeguard=spec["turns_off_safeguard"],
+            interrupts_service=spec["interrupts_service"],
             handler=spec["handler"],
             summary=spec["summary"],
             description=spec["description"],
@@ -334,6 +367,8 @@ async def register_vault_auth_jwt_operations(
             tags=spec["tags"],
             safety_level=spec["safety_level"],
             requires_approval=spec["requires_approval"],
+            hard_to_undo=spec.get("hard_to_undo"),
+            changes_rights=spec.get("changes_rights", False),
             llm_instructions=spec["llm_instructions"],
             embedding_service=embedding_service,
         )

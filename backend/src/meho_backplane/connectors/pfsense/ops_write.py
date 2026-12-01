@@ -87,6 +87,7 @@ References
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import functools
 import ipaddress
@@ -94,8 +95,10 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Concatenate
 
+import structlog
 from defusedxml.ElementTree import ParseError, fromstring
 
+from meho_backplane.auth.principal_block_run import cleanup_without_block_check
 from meho_backplane.connectors.pfsense.ops import PfSenseOp
 from meho_backplane.connectors.pfsense.ops_read import parse_gateways_xml
 from meho_backplane.connectors.pfsense.refusal import PfSenseRefusedError
@@ -104,8 +107,11 @@ if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
     from meho_backplane.connectors.pfsense.connector import PfSenseConnector
 
+_log = structlog.get_logger(__name__)
+
 __all__ = [
     "WRITE_OPS",
+    "PlaybackCancelledAfterRunError",
     "assert_only_own_object_changed",
     "parse_static_routes_xml",
     "pfsense_gateway_add",
@@ -398,14 +404,39 @@ def _install_script_command(script_name: str, script_body: str) -> str:
     return f"cat > {path} <<'{_HEREDOC_DELIM}'\n{script_body}{_HEREDOC_DELIM}\n"
 
 
-async def _read_config_xml(self: PfSenseConnector, target: Any, operator: Operator | None) -> str:
-    """Read ``/cf/conf/config.xml`` and return its text; raise on read failure."""
+async def _read_config_xml(
+    self: PfSenseConnector,
+    target: Any,
+    operator: Operator | None,
+    *,
+    strict: bool = False,
+) -> str:
+    """Read ``/cf/conf/config.xml`` and return its text; raise on read failure.
+
+    With ``strict=True`` any non-zero exit status raises, whatever the
+    command printed. Without it, a non-zero exit raises only when the
+    output is empty.
+    """
     proc = await self._run_command(target, "cat /cf/conf/config.xml", operator=operator)
     stdout = (proc.stdout or "") if hasattr(proc, "stdout") else ""
     content = stdout if isinstance(stdout, str) else ""
-    if proc.exit_status != 0 and not content.strip():
+    if proc.exit_status != 0 and (strict or not content.strip()):
         raise RuntimeError(f"cat /cf/conf/config.xml exit {proc.exit_status}")
     return content
+
+
+class PlaybackCancelledAfterRunError(asyncio.CancelledError):
+    """A cancel during the clean-up removal of a staged script, after the playback ran.
+
+    It is a cancel, so it ends the call like one. It keeps the playback's
+    reply, so the caller can undo what the playback made before it passes the
+    cancel on.
+    """
+
+    def __init__(self, output: str, exit_status: int | None) -> None:
+        super().__init__("cancelled while the staged playback script was removed")
+        self.output = output
+        self.exit_status = exit_status
 
 
 async def _apply_playback(
@@ -415,6 +446,7 @@ async def _apply_playback(
     script_name: str,
     script_body: str,
     operator: Operator | None,
+    script_removal_is_cleanup: bool = False,
 ) -> str:
     """Stage, play back, and clean up a pfSsh.php playback fragment.
 
@@ -422,6 +454,13 @@ async def _apply_playback(
     Raises :exc:`RuntimeError` when staging or playback exits non-zero. The
     staged script is removed in a ``finally`` so a failed playback never
     leaves the fragment behind.
+
+    With *script_removal_is_cleanup*, the removal of the staged script is a
+    clean-up: it runs with no block check
+    (:func:`~meho_backplane.auth.principal_block_run.cleanup_without_block_check`),
+    and when it fails after the playback ran (for example the SSH connection
+    is lost), the caller still gets the playback's reply. A cancel during that
+    removal raises :class:`PlaybackCancelledAfterRunError` with the reply.
     """
     path = f"{_PHPSHELLSESSIONS_DIR}/{script_name}"
     staged = await self._run_command(
@@ -435,12 +474,37 @@ async def _apply_playback(
         played = await self._run_command(
             target, f"pfSsh.php playback {script_name}", operator=operator
         )
-    finally:
-        await self._run_command(target, f"rm -f {path}", operator=operator)
+    except BaseException:
+        await _remove_staged_script(self, target, path, operator, script_removal_is_cleanup)
+        raise
+    played_out = played.stdout if hasattr(played, "stdout") else ""
+    played_text = played_out if isinstance(played_out, str) else ""
+    try:
+        await _remove_staged_script(self, target, path, operator, script_removal_is_cleanup)
+    except asyncio.CancelledError as exc:
+        if not script_removal_is_cleanup:
+            raise
+        _log.warning("pfsense_staged_script_not_removed", script=path, cancelled=True)
+        raise PlaybackCancelledAfterRunError(played_text, played.exit_status) from exc
+    except Exception:
+        if not script_removal_is_cleanup:
+            raise
+        _log.warning("pfsense_staged_script_not_removed", script=path)
     if played.exit_status != 0:
         raise RuntimeError(f"pfSsh.php playback {script_name!r} failed: exit {played.exit_status}")
-    played_out = played.stdout if hasattr(played, "stdout") else ""
-    return played_out if isinstance(played_out, str) else ""
+    return played_text
+
+
+async def _remove_staged_script(
+    self: PfSenseConnector,
+    target: Any,
+    path: str,
+    operator: Operator | None,
+    as_cleanup: bool,
+) -> None:
+    """Remove the staged playback script; as a clean-up with no block check when asked."""
+    with cleanup_without_block_check() if as_cleanup else contextlib.nullcontext():
+        await self._run_command(target, f"rm -f {path}", operator=operator)
 
 
 # ---------------------------------------------------------------------------
@@ -1031,6 +1095,12 @@ WRITE_OPS: tuple[PfSenseOp, ...] = (
         safety_level="caution",
         requires_approval=False,
         llm_instructions=_GATEWAY_ADD_LLM_INSTRUCTIONS,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id="pfsense.route.static.add",
@@ -1057,5 +1127,11 @@ WRITE_OPS: tuple[PfSenseOp, ...] = (
         safety_level="caution",
         requires_approval=False,
         llm_instructions=_ROUTE_ADD_LLM_INSTRUCTIONS,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

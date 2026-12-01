@@ -37,6 +37,7 @@ from meho_backplane.mcp.tools.approvals import _row_to_dict
 from meho_backplane.operations import dispatcher
 from meho_backplane.operations._audit import work_ref_var
 from meho_backplane.operations._lookup import lookup_descriptor
+from meho_backplane.operations._preview import without_internal_effect_keys
 from meho_backplane.operations._validate import (
     CREDENTIAL_WAIT_NOTE,
     compute_params_hash,
@@ -64,6 +65,7 @@ from meho_backplane.policy.evaluate import Verdict
 from meho_backplane.policy.shadow import evaluate_call
 from meho_backplane.policy.store import connector_id_of
 from meho_backplane.settings import get_settings
+from tests._time_limits import coverage_time_limit
 from tests.test_credential_calls_always_wait import (
     _TENANT,
     _agent,
@@ -194,6 +196,10 @@ async def _gate(
         "",
         "---\n",
         None,
+        "apiVersion: example.test/v1\nkind: Widget\nmetadata: {name: w}\n"
+        + "spec: {template: {apiVersion: v1, kind: Secret, metadata: {name: inner}}}\n",
+        "apiVersion: example.test/v1\nkind: Widget\nmetadata: {name: w}\n"
+        + "spec: {templates: [{template: {kind: Secret, stringData: {other: x}}}]}\n",
     ],
     ids=[
         "secret",
@@ -208,6 +214,8 @@ async def _gate(
         "empty",
         "only-separator",
         "not-text",
+        "secret-template-in-a-custom-kind",
+        "secret-template-one-level-deeper",
     ],
 )
 def test_a_manifest_with_a_secret_or_that_meho_cannot_read_counts(manifest: Any) -> None:
@@ -224,6 +232,8 @@ def test_a_manifest_with_a_secret_or_that_meho_cannot_read_counts(manifest: Any)
         "apiVersion: example.com/v1\nkind: Playlist\nmetadata: {name: a}\nitems: [one, two]\n",
         "apiVersion: example.com/v1\nkind: Basket\nmetadata: {name: a}\n"
         + "items:\n  - {kind: Secret, name: not-a-k8s-object}\n",
+        "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: builder}\n"
+        + "secrets: [{apiVersion: v1, kind: Secret, name: builder-token}]\n",
     ],
     ids=[
         "config-map",
@@ -231,6 +241,7 @@ def test_a_manifest_with_a_secret_or_that_meho_cannot_read_counts(manifest: Any)
         "list-of-config-maps",
         "custom-resource-with-items",
         "custom-resource-items-are-spec",
+        "service-account-that-names-a-secret",
     ],
 )
 def test_a_manifest_of_other_kinds_does_not_count(manifest: str) -> None:
@@ -256,7 +267,7 @@ def test_a_manifest_of_many_aliases_is_read_once_per_object() -> None:
     assert len(manifest) < 4096
     started = time.perf_counter()
     assert manifest_holds_credential({"manifest": manifest}) is False
-    assert time.perf_counter() - started < 1.0
+    assert time.perf_counter() - started < coverage_time_limit(1.0)
 
 
 def test_a_manifest_with_too_many_objects_counts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -290,7 +301,7 @@ def test_list_objects_that_share_one_items_array_read_it_once() -> None:
     docs = list(yaml.safe_load_all(manifest))
     started = time.perf_counter()
     assert k8s_op_classes._any_object_counts(docs, k8s_op_classes._is_credential_kind) is False
-    assert time.perf_counter() - started < 0.5
+    assert time.perf_counter() - started < coverage_time_limit(0.5)
 
 
 def test_list_objects_that_share_one_items_array_with_a_secret_count() -> None:
@@ -620,7 +631,8 @@ async def _stored_request(op_id: str, params: dict[str, Any]) -> ApprovalRequest
 )
 async def test_the_card_line_is_for_a_person_only(op_id: str, params: dict[str, Any]) -> None:
     row = await _stored_request(op_id, params)
-    stored = dict(row.proposed_effect)
+    # Every view hides the internal keys, so compare with the stored request without them.
+    stored = without_internal_effect_keys(dict(row.proposed_effect))
     assert stored["credential_wait"] == CREDENTIAL_CARD_LINE
     without_line = {key: value for key, value in stored.items() if key != "credential_wait"}
 

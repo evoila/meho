@@ -59,8 +59,8 @@ __all__ = [
 #: The mark of a setting that changes what an AI agent sees. Put it on a
 #: ``bool`` field as ``Field(default=False, json_schema_extra=AGENT_FACING)``.
 #: ``GET /version`` lists every marked setting with its value
-#: (:func:`meho_backplane.version.agent_switches`). Only ``bool`` settings
-#: may carry it, so no text, address or secret reaches that answer.
+#: (:func:`meho_backplane.version.agent_switches`). Only ``bool`` and ``int``
+#: settings may carry it, so no text, address or secret reaches that answer.
 AGENT_FACING: Final[JsonDict] = {"agent_facing": True}
 
 #: Driver schemes accepted on ``DATABASE_URL``. Both are async — the
@@ -143,20 +143,25 @@ def parse_bool_env(value: str | None) -> bool:
 #: Robot vSwitch writes sent as POST (add servers, rename or change the
 #: VLAN): each changes a private network that several servers share, so it
 #: always waits for a human, like a delete. Overridable via
-#: ``SERVICE_GRANT_DELETE_SHAPED_PATTERNS`` (comma-separated).
+#: ``SERVICE_GRANT_DELETE_SHAPED_PATTERNS`` (comma-separated); with
+#: ``CUSTOM_POLICY`` on, that setting only adds to these patterns.
 _DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS: tuple[str, ...] = (
     *DELETE_SHAPED_OP_ID_PATTERNS,
     "POST:/vswitch/*",
 )
 
 
-def _parse_service_grant_delete_shaped_patterns(raw: str) -> tuple[str, ...]:
+def _parse_service_grant_delete_shaped_patterns(raw: str, *, only_add: bool) -> tuple[str, ...]:
     """Parse the comma-separated override, falling back to the default set.
 
     An empty / whitespace-only value keeps the built-in default patterns so
     the delete-shaped guardrail never silently disappears on a blank env var.
+    With *only_add* (the ``CUSTOM_POLICY`` switch on) the listed patterns
+    only add to the built-in ones: a built-in delete name is never removed.
     """
     parts = tuple(chunk.strip() for chunk in raw.split(",") if chunk.strip())
+    if only_add:
+        return tuple(dict.fromkeys((*_DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS, *parts)))
     return parts or _DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS
 
 
@@ -743,6 +748,15 @@ class Settings(BaseModel):
         was working on. The records exist only when
         ``REQUEST_USAGE_RETENTION_DAYS`` is set, and the same daily job
         deletes them. Env var ``OPERATION_SEARCH_STORE_QUERY_TEXT``.
+    audit_secret_read_as:
+        Show the field ``secret_read_as`` in every audit read (REST, CLI, MCP
+        and the web console): the login under which the secret the call used
+        was read from the store, in this call or in an earlier call of the
+        same caller (a login MEHO kept in memory names who read it, or
+        ``kept-login:reader-unknown``); empty when the call used no secret.
+        MEHO writes the column on every install. Default
+        ``False``: no audit read shows the field. Env var
+        ``AUDIT_SECRET_READ_AS``.
     audit_client_identity:
         Write a ``client`` block into every audit row: the login client
         (``azp``), the channel (``web`` or ``token``), the principal kind
@@ -1668,8 +1682,47 @@ class Settings(BaseModel):
         ``dispatch_child``, or one saved to restart after approval) and a
         re-run for an earlier requester always get their own request, and
         a direct call never gets the request of such a step.
-        When off, every such call makes a new request. Env
-        ``APPROVAL_SAME_CALL_REUSE``.
+        The acting agent must be the same too (none for a direct call).
+        The check of a step of a multi-step operation never uses the reuse.
+        When off, every such call makes a new request. A retry key that was
+        linked to a request while the switch was on keeps finding that
+        request after it is turned off. Env ``APPROVAL_SAME_CALL_REUSE``.
+    approval_retry_own_audit_row:
+        Off by default. When on, a retry that gets the waiting (or approved)
+        request through the same ``idempotency_key`` writes its own
+        ``approval.reuse`` audit row, in the same transaction. The row names
+        the reused request and the retry's own session. The answer's
+        ``audit_id`` is that row, not the row of the first call. There is
+        still no second ``approval.pending`` event. When off, the retry
+        writes no audit row and the answer's ``audit_id`` is the first
+        call's. Env ``APPROVAL_RETRY_OWN_AUDIT_ROW``.
+    redirect_on_change_result:
+        Off by default. It decides only the answer of a change (PUT, POST,
+        PATCH, DELETE) that ends on a redirect MEHO does not follow, and the
+        error of a named login that ends on such a redirect. When on, the
+        ``error`` text says what the HTTP code means (307 / 308: the target
+        asks for the call at another address; 303: the target directs MEHO
+        to another resource; 301 / 302: MEHO could not find out); after a 301, 302 or
+        303 an operation that may change the target also gets
+        ``execution_outcome``, ``retry`` and ``remediation``; a login gives
+        the ``SessionLoginRedirectError`` text. When off, the answer is the
+        generic ``connector_error`` answer for that status, and a login gives
+        its own error. Which requests follow which redirect is the same in
+        both modes, and so is the uncertain mark in the audit row after a
+        301, 302 or 303.
+        Env ``REDIRECT_ON_CHANGE_RESULT``.
+    runner_checks_enabled:
+        Off by default. When on, a check bound to a runner counts like a
+        central check: the result a runner posts for its own check sets the
+        state of the check, shows on the dashboard, sends mails on change and
+        recovery and can start the investigator. A dead runner shows its
+        checks as ``unknown``. When off, MEHO only stores runner results.
+        Env ``RUNNER_CHECKS_ENABLED``.
+    runner_check_results_retention_days:
+        Days the clean-up job keeps raw runner result rows while
+        ``RUNNER_CHECKS_ENABLED`` is on (default 7; ``0`` keeps them). With
+        the switch off, the job deletes none. Env
+        ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
     audit_session_links:
         Off by default. When on, an upload of an agent session links its
         MCP calls and ``meho`` commands to their audit rows. Then
@@ -1712,6 +1765,12 @@ class Settings(BaseModel):
         nothing is stored or checked, MEHO reads no binding, and today's
         rule decides who may approve. Env ``POLICY_APPROVER_ROUTING``; Helm
         ``config.policy.approverRouting``.
+    custom_policy:
+        Off by default. The one switch of the custom policy model. When
+        on, the three switches above count as on
+        (:mod:`meho_backplane.policy.switches`); each of them still works
+        alone. When off, the three parts follow their own switches.
+        Env ``CUSTOM_POLICY``; Helm ``config.policy.customPolicy``.
     """
 
     keycloak_issuer_url: HttpUrl
@@ -1923,6 +1982,10 @@ class Settings(BaseModel):
         default=BAKED_MODEL_CACHE_DIR,
         min_length=1,
     )
+    # #6785 -- how many index groups the meaning half of the search looks
+    # into. 0 sets nothing and keeps the server default (1). Above 0, the
+    # vector query sets ``ivfflat.probes`` for its own transaction.
+    retrieval_ivfflat_probes: int = Field(default=0, ge=0, le=100, json_schema_extra=AGENT_FACING)
     # L8 + L14 (#101) — root the server-side kb bulk-ingest is confined
     # to. The ingest ``directory`` argument is resolved (symlinks
     # followed) and rejected unless it lands within this root, so a
@@ -1955,6 +2018,11 @@ class Settings(BaseModel):
     #: a source may override the cap per-source via
     #: ``event_source.extras["rate_per_minute"]``.
     events_ingest_rate_per_minute: int = Field(default=60, ge=0)
+    #: Requests per minute that one source address may send to the open
+    #: runner enrollment route (``POST /api/v1/runner-principals/enroll``).
+    #: The counter is on the same Valkey as the limits above. Over the limit
+    #: the route answers 429. ``0`` disables the limit.
+    runner_enroll_rate_per_minute: int = Field(default=60, ge=0)
     #: #3500 -- per-principal dispatch rate limit (requests per minute).
     #: Applied on the shared dispatch path (``call_operation`` /
     #: ``search_operations`` / ``preview_operation`` / ``result_query``,
@@ -2065,6 +2133,11 @@ class Settings(BaseModel):
     operation_search_store_query_text: bool = False
     # Off by default; with it off the audit rows stay as before.
     audit_client_identity: bool = False
+    # Off by default; with it off no audit read shows ``secret_read_as``.
+    # Measured in the issue "Task: Measure the AUDIT_SECRET_READ_AS switch
+    # (audit answers name whose login read the secret) before it is on by
+    # default".
+    audit_secret_read_as: bool = False
     # Off by default; with it off auth-config lists no per-tool login client.
     mcp_client_per_tool_kind: bool = False
     result_handle_max_spill_rows: int = Field(default=10000, gt=0)
@@ -2534,6 +2607,15 @@ class Settings(BaseModel):
     # triggers can match them. Off by default: nothing is written and nothing
     # else changes. Set via ``CHECKS_AGENT_EVENTS``.
     checks_agent_events: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    # With this switch on, the results of a runner count like the results of a
+    # central check: they set the state of the check, show on the dashboard,
+    # send mails and can start the investigator. Off by default: results are
+    # only stored. Set via ``RUNNER_CHECKS_ENABLED``.
+    runner_checks_enabled: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    # Days the clean-up job keeps raw ``runner_check_results`` rows while
+    # ``RUNNER_CHECKS_ENABLED`` is on. ``0``, or the switch off, keeps them for
+    # ever. Set via ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
+    runner_check_results_retention_days: int = Field(default=7, ge=0, le=3650)
     # #2717 (Initiative #2716) — mail.* typed connector: one deployment-level
     # SMTP block shared by the agent-callable ``mail.send`` op and the checks
     # notifier's ``send_email()`` transport. ``mail_smtp_host`` empty (the
@@ -2661,10 +2743,13 @@ class Settings(BaseModel):
     mcp_own_request_status: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_approval_exit_code: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     approval_same_call_reuse: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    approval_retry_own_audit_row: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    redirect_on_change_result: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     policy_classification: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     audit_session_links: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     policy_engine_shadow: bool = False
     policy_approver_routing: bool = False
+    custom_policy: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Absolute URL of the external vendor-document corpus search
     #: endpoint the ``search_docs`` add-on (G4.5 #1518) federates to via a
     #: forwarded operator JWT. Empty ("") means the add-on is not
@@ -2780,6 +2865,53 @@ class Settings(BaseModel):
     #: The node list then also reads the pods of all namespaces. Off: the op
     #: is as before. Set via ``K8S_NODE_LIST_RESOURCES``.
     k8s_node_list_resources: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: The agent texts of ``k8s.apply``, behind a switch that is off by
+    #: default. When on, the summary line "Server-side apply one or more
+    #: manifests in order, in one call; one approval covers the whole call."
+    #: shows in every ``search_operations`` answer. The ``when_to_use`` text
+    #: and the ``dry_run`` hint reach the agent only in the ``guidance`` block
+    #: of an exact-op ``search_operations`` call, while
+    #: ``OPERATION_CONTRACT_GUIDANCE`` is on too (off by default). They say to
+    #: send all manifests of one deploy in one call, and that
+    #: ``preview_operation`` needs no approval. With
+    #: ``K8S_APPLY_PREVIEW_DRY_RUN`` off, they say that the preview does not
+    #: contact the cluster and shows the manifest text that was sent. With it
+    #: on, they say that the preview sends a dry run to the cluster and shows
+    #: for each document whether the apply creates it, changes it or is
+    #: refused, and that a document with no decision of the cluster is
+    #: ``not_checked``. A measurement turns on three switches:
+    #: ``K8S_APPLY_ONE_APPROVAL_HINT``, ``OPERATION_CONTRACT_GUIDANCE`` and
+    #: ``K8S_APPLY_PREVIEW_DRY_RUN``
+    #: (:mod:`meho_backplane.connectors.kubernetes._apply_hint`). Off:
+    #: ``k8s.apply`` keeps the texts written in ``ops_write_meta.py``. Set via
+    #: ``K8S_APPLY_ONE_APPROVAL_HINT``.
+    k8s_apply_one_approval_hint: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: The realm in every Keycloak answer, behind a switch that is off by
+    #: default. When on, each dict answer of a Keycloak operation starts with
+    #: ``managed_realm``: the realm the call acted on
+    #: (:mod:`meho_backplane.connectors.keycloak.answer_realm`). Off: no
+    #: answer has the ``managed_realm`` field. Set via ``KEYCLOAK_ANSWER_REALM``.
+    keycloak_answer_realm: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: The high risk mark of a target in what an agent reads, behind a switch
+    #: that is off by default. When on, each row of ``list_targets`` and each
+    #: near-miss row of a ``no_target`` / ``ambiguous_target`` answer has
+    #: ``high_risk`` and ``high_risk_source``
+    #: (:mod:`meho_backplane.targets.high_risk`). Off: these answers are as
+    #: before. Set via ``AGENT_TARGET_HIGH_RISK``.
+    agent_target_high_risk: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: A dry run on the cluster in ``preview_operation`` for ``k8s.apply``,
+    #: behind a switch that is off by default. When on, the preview sends a
+    #: server-side apply with ``dryRun=All`` for every document of the
+    #: manifest, with the target's own cluster account, and shows for each
+    #: one whether the apply creates it, changes it or is refused
+    #: (:mod:`meho_backplane.connectors.kubernetes.ops_write_apply_dry_run`).
+    #: Every request that can change something carries ``dryRun=All``; the
+    #: other requests read the cluster's API list. Only a caller with the
+    #: role Operator or higher, whom the policy does not refuse the apply,
+    #: gets the dry run, and MEHO records it in one audit row of the class
+    #: read. Off: the preview never contacts the cluster. Set via
+    #: ``K8S_APPLY_PREVIEW_DRY_RUN``.
+    k8s_apply_preview_dry_run: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Wider ``preview_operation`` for typed writes (#5074), behind a switch
     #: that is off by default. When on, a typed write previews also when it
     #: does not carry ``requires_approval``, and a credential write with its
@@ -3262,6 +3394,9 @@ def get_settings() -> Settings:
     in code review. When the surface grows, switching to
     ``BaseSettings`` is a one-commit refactor.
     """
+    # Imported here: ``policy.switches`` imports this module.
+    from meho_backplane.policy.switches import custom_policy_on_in_environment
+
     vault_namespace_env = os.environ.get("VAULT_NAMESPACE")
     broadcast_redis_url = os.environ.get("BROADCAST_REDIS_URL", "redis://localhost:6379")
     # ``or None`` collapses an empty-string env to no-auth, so an
@@ -3428,6 +3563,7 @@ def get_settings() -> Settings:
             "RETRIEVAL_MODEL_CACHE_DIR",
             BAKED_MODEL_CACHE_DIR,
         ),
+        retrieval_ivfflat_probes=int(os.environ.get("RETRIEVAL_IVFFLAT_PROBES", "0")),
         kb_ingest_root=os.environ.get(
             "KB_INGEST_ROOT",
             "/opt/meho/kb-ingest",
@@ -3442,6 +3578,9 @@ def get_settings() -> Settings:
         ),
         events_ingest_rate_per_minute=int(
             os.environ.get("EVENTS_INGEST_RATE_PER_MINUTE", "60"),
+        ),
+        runner_enroll_rate_per_minute=int(
+            os.environ.get("RUNNER_ENROLL_RATE_PER_MINUTE", "60"),
         ),
         dispatch_rate_limit_per_minute=int(
             os.environ.get("DISPATCH_RATE_LIMIT_PER_MINUTE", "0"),
@@ -3510,6 +3649,9 @@ def get_settings() -> Settings:
         ),
         audit_client_identity=parse_bool_env(
             os.environ.get("AUDIT_CLIENT_IDENTITY", "false"),
+        ),
+        audit_secret_read_as=parse_bool_env(
+            os.environ.get("AUDIT_SECRET_READ_AS", "false"),
         ),
         mcp_client_per_tool_kind=parse_bool_env(
             os.environ.get("MCP_CLIENT_PER_TOOL_KIND", "false"),
@@ -3653,8 +3795,10 @@ def get_settings() -> Settings:
         ),
         # #3151 — delete-shaped op-id patterns never grantable to a service
         # principal. Comma-separated override; empty keeps the default set.
+        # With CUSTOM_POLICY on, the override only adds to the default set.
         service_grant_delete_shaped_patterns=_parse_service_grant_delete_shaped_patterns(
             os.environ.get("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", ""),
+            only_add=custom_policy_on_in_environment(),
         ),
         agent_run_reaper_enabled=parse_bool_env(
             os.environ.get("AGENT_RUN_REAPER_ENABLED", "true"),
@@ -3837,6 +3981,10 @@ def get_settings() -> Settings:
             os.environ.get("CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS", "600"),
         ),
         checks_agent_events=parse_bool_env(os.environ.get("CHECKS_AGENT_EVENTS", "false")),
+        runner_checks_enabled=parse_bool_env(os.environ.get("RUNNER_CHECKS_ENABLED", "false")),
+        runner_check_results_retention_days=int(
+            os.environ.get("RUNNER_CHECK_RESULTS_RETENTION_DAYS", "7"),
+        ),
         mail_smtp_host=os.environ.get("MAIL_SMTP_HOST", "").strip(),
         mail_smtp_port=int(os.environ.get("MAIL_SMTP_PORT", "587")),
         mail_smtp_starttls=parse_bool_env(
@@ -3907,6 +4055,12 @@ def get_settings() -> Settings:
         approval_same_call_reuse=parse_bool_env(
             os.environ.get("APPROVAL_SAME_CALL_REUSE"),
         ),
+        approval_retry_own_audit_row=parse_bool_env(
+            os.environ.get("APPROVAL_RETRY_OWN_AUDIT_ROW"),
+        ),
+        redirect_on_change_result=parse_bool_env(
+            os.environ.get("REDIRECT_ON_CHANGE_RESULT"),
+        ),
         policy_classification=parse_bool_env(
             os.environ.get("POLICY_CLASSIFICATION"),
         ),
@@ -3918,6 +4072,9 @@ def get_settings() -> Settings:
         ),
         policy_approver_routing=parse_bool_env(
             os.environ.get("POLICY_APPROVER_ROUTING"),
+        ),
+        custom_policy=parse_bool_env(
+            os.environ.get("CUSTOM_POLICY"),
         ),
         corpus_url=os.environ.get("CORPUS_URL", "").strip(),
         corpus_audience=os.environ.get("CORPUS_AUDIENCE", "").strip(),
@@ -3955,6 +4112,18 @@ def get_settings() -> Settings:
         ),
         k8s_node_list_resources=parse_bool_env(
             os.environ.get("K8S_NODE_LIST_RESOURCES"),
+        ),
+        k8s_apply_one_approval_hint=parse_bool_env(
+            os.environ.get("K8S_APPLY_ONE_APPROVAL_HINT"),
+        ),
+        keycloak_answer_realm=parse_bool_env(
+            os.environ.get("KEYCLOAK_ANSWER_REALM"),
+        ),
+        agent_target_high_risk=parse_bool_env(
+            os.environ.get("AGENT_TARGET_HIGH_RISK"),
+        ),
+        k8s_apply_preview_dry_run=parse_bool_env(
+            os.environ.get("K8S_APPLY_PREVIEW_DRY_RUN"),
         ),
         preview_typed_writes=parse_bool_env(
             os.environ.get("PREVIEW_TYPED_WRITES"),

@@ -14,17 +14,25 @@ With the ``POLICY_ENGINE_SHADOW`` switch on:
 * :func:`shadow_approval` runs after today's "may this person approve
   this request?" check and compares the two answers.
 
-On a difference it writes one ``policy_shadow_mismatch`` log line with
-both answers and adds one to the ``policy_shadow_mismatch_total`` metric.
-Today's answer is always the one that counts. A failure inside the shadow
-is logged as ``policy_shadow_failed`` and never reaches the caller.
+Each compare adds one to ``policy_shadow_compared_total``. On a difference
+it writes one ``policy_shadow_mismatch`` log line with both answers and adds
+one to the ``policy_shadow_mismatch_total`` metric. Today's answer is always
+the one that counts. A failure inside the shadow is logged as
+``policy_shadow_failed``, adds one to ``policy_shadow_failed_total`` and
+never reaches the caller. Each metric has the label ``kind`` (``call`` or
+``approval``).
+
+The counts and every difference are also kept in the database
+(:mod:`meho_backplane.policy.shadow_results`), so they outlive the log and
+a restart. A difference row holds no parameter value and no secret.
 
 With the switch off, nothing here runs.
 
 :func:`shadow_call` also keeps the rule the evaluator matched
 (:func:`~meho_backplane.policy.stamp.take_rule`). The dispatcher takes it right after the gate
 and writes it on the audit row and the approval request, marked as a rule
-that did not decide (#6044).
+that did not decide (#6044). With ``CUSTOM_POLICY`` on, the dispatcher
+names the deciding rule instead (:func:`~meho_backplane.policy.stamp.row_rule`).
 """
 
 from __future__ import annotations
@@ -33,6 +41,7 @@ from typing import Any
 
 import structlog
 from prometheus_client import Counter
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import Operator, PrincipalKind, is_human_principal
@@ -45,14 +54,19 @@ from meho_backplane.policy.evaluate import (
     AskerKind,
     Decision,
     Lookups,
+    RuleRef,
     Verdict,
     admin_console_rights_change,
     evaluate,
 )
+from meho_backplane.policy.shadow_results import Difference, Outcome, record, record_soon
 from meho_backplane.policy.stamp import RuleStamp, forget_rule, keep_rule
+from meho_backplane.policy.switches import engine_shadow_on
 from meho_backplane.settings import get_settings
 
 __all__ = [
+    "POLICY_SHADOW_COMPARED_TOTAL",
+    "POLICY_SHADOW_FAILED_TOTAL",
     "POLICY_SHADOW_MISMATCH_TOTAL",
     "approval_ask_of",
     "asked_of",
@@ -73,6 +87,21 @@ POLICY_SHADOW_MISMATCH_TOTAL: Counter = Counter(
     ["kind"],
 )
 
+#: Answers the evaluator compared with today's checks, by kind. With no
+#: compares, "no difference" says nothing.
+POLICY_SHADOW_COMPARED_TOTAL: Counter = Counter(
+    "policy_shadow_compared_total",
+    "Answers the policy evaluator in shadow mode compared with today's checks.",
+    ["kind"],
+)
+
+#: Compares that failed inside the shadow, by kind.
+POLICY_SHADOW_FAILED_TOTAL: Counter = Counter(
+    "policy_shadow_failed_total",
+    "Compares of the policy evaluator in shadow mode that failed.",
+    ["kind"],
+)
+
 _KIND: dict[PrincipalKind, AskerKind] = {
     PrincipalKind.USER: "person",
     PrincipalKind.AGENT: "agent",
@@ -88,8 +117,8 @@ _FROM_TODAY: dict[PermissionVerdict, Verdict] = {
 
 
 def shadow_enabled() -> bool:
-    """True when the ``POLICY_ENGINE_SHADOW`` switch is on."""
-    return get_settings().policy_engine_shadow
+    """True when ``POLICY_ENGINE_SHADOW`` or ``CUSTOM_POLICY`` is on."""
+    return engine_shadow_on(get_settings())
 
 
 def asker_of(operator: Operator, *, acting_agent: str | None = None) -> Asker:
@@ -117,12 +146,14 @@ def _op_class(descriptor: EndpointDescriptor, params: dict[str, Any] | None) -> 
     from meho_backplane.op_classes import is_root_shell, needs_per_call_approval
     from meho_backplane.operations.grant_approval import is_rights_change_op
     from meho_backplane.operations.rights_change_console import params_write_credential
+    from meho_backplane.operations.role_floors import asks_for_change
     from meho_backplane.operations.service_grants import (
         _sandbox_delete_exception,
         delete_grant_reason,
         descriptor_credential_reason,
         descriptor_credential_waits,
     )
+    from meho_backplane.policy.floors import ASKS_FOR_CHANGE
 
     op_id = descriptor.op_id
     patterns = get_settings().service_grant_delete_shaped_patterns
@@ -139,6 +170,7 @@ def _op_class(descriptor: EndpointDescriptor, params: dict[str, Any] | None) -> 
             op_id, getattr(descriptor, "op_class", None), descriptor
         ),
         "rights_change": is_rights_change_op(op_id),
+        ASKS_FOR_CHANGE: asks_for_change(descriptor, params),
     }
     return frozenset(name for name, on in marks.items() if on)
 
@@ -298,6 +330,7 @@ def _shadow_stamp(decision: Decision) -> RuleStamp:
         text=rule.text,
         policy_version=rule.policy_version,
         decided=False,
+        verdict=decision.verdict.value,
     )
 
 
@@ -332,30 +365,67 @@ async def shadow_call(
             params=params,
         )
         keep_rule(_shadow_stamp(decision))
-        today_verdict, today_reason = today
-        if decision.verdict is _FROM_TODAY[today_verdict]:
-            return
-        POLICY_SHADOW_MISMATCH_TOTAL.labels(kind="call").inc()
-        _log.warning(
-            "policy_shadow_mismatch",
-            kind="call",
-            tenant_id=str(operator.tenant_id),
-            operator_sub=operator.sub,
-            principal_kind=operator.principal_kind.value,
+        difference = _call_difference(
+            operator=operator,
+            descriptor=descriptor,
             connector_id=connector_id,
-            op_id=descriptor.op_id,
-            safety_level=descriptor.safety_level,
+            today=today,
+            decision=decision,
             decide_only=decide_only,
-            today_verdict=today_verdict.value,
-            today_reason=today_reason,
-            shadow_verdict=decision.verdict.value,
-            shadow_rule_source=decision.rule.source,
-            shadow_rule_id=decision.rule.rule_id,
-            shadow_rule_text=decision.rule.text,
-            shadow_trace=list(decision.trace),
         )
     except Exception:
         _log.exception("policy_shadow_failed", kind="call", op_id=descriptor.op_id)
+        POLICY_SHADOW_FAILED_TOTAL.labels(kind="call").inc()
+        await record(operator, kind="call", outcome="failed")
+        return
+    POLICY_SHADOW_COMPARED_TOTAL.labels(kind="call").inc()
+    outcome: Outcome = "same" if difference is None else "differed"
+    await record(operator, kind="call", outcome=outcome, difference=difference)
+
+
+def _rule_label(rule: RuleRef) -> str:
+    return f"{rule.source}:{rule.rule_id}"
+
+
+def _call_difference(
+    *,
+    operator: Operator,
+    descriptor: EndpointDescriptor,
+    connector_id: str | None,
+    today: tuple[PermissionVerdict, str | None],
+    decision: Decision,
+    decide_only: bool,
+) -> Difference | None:
+    """``None`` when the two verdicts agree; else log and count the difference."""
+    today_verdict, today_reason = today
+    if decision.verdict is _FROM_TODAY[today_verdict]:
+        return None
+    POLICY_SHADOW_MISMATCH_TOTAL.labels(kind="call").inc()
+    _log.warning(
+        "policy_shadow_mismatch",
+        kind="call",
+        tenant_id=str(operator.tenant_id),
+        operator_sub=operator.sub,
+        principal_kind=operator.principal_kind.value,
+        connector_id=connector_id,
+        op_id=descriptor.op_id,
+        safety_level=descriptor.safety_level,
+        decide_only=decide_only,
+        today_verdict=today_verdict.value,
+        today_reason=today_reason,
+        shadow_verdict=decision.verdict.value,
+        shadow_rule_source=decision.rule.source,
+        shadow_rule_id=decision.rule.rule_id,
+        shadow_rule_text=decision.rule.text,
+        shadow_trace=list(decision.trace),
+    )
+    return Difference(
+        op_id=descriptor.op_id,
+        connector_id=connector_id,
+        today_answer=_FROM_TODAY[today_verdict].value,
+        shadow_answer=decision.verdict.value,
+        shadow_rule=_rule_label(decision.rule),
+    )
 
 
 def approval_ask_of(operator: Operator, request: ApprovalRequest) -> ApprovalAsk:
@@ -389,31 +459,61 @@ def approval_ask_of(operator: Operator, request: ApprovalRequest) -> ApprovalAsk
     )
 
 
-def shadow_approval(operator: Operator, request: ApprovalRequest, *, today: bool) -> None:
+def shadow_approval(
+    operator: Operator,
+    request: ApprovalRequest,
+    *,
+    today: bool,
+    after: AsyncSession | None = None,
+) -> None:
     """Compare the evaluator with today's answer *today* to "may approve?". Never raises.
 
+    With *after*, the result is stored only when the session *after* is
+    closed (:func:`~meho_backplane.policy.shadow_results.record_soon`).
     Does nothing while the ``POLICY_ENGINE_SHADOW`` switch is off.
     """
     if not shadow_enabled():
         return
     try:
         allowed, rule = may_approve(asker_of(operator), approval_ask_of(operator, request))
-        if allowed == today:
-            return
-        POLICY_SHADOW_MISMATCH_TOTAL.labels(kind="approval").inc()
-        _log.warning(
-            "policy_shadow_mismatch",
-            kind="approval",
-            tenant_id=str(operator.tenant_id),
-            operator_sub=operator.sub,
-            principal_kind=operator.principal_kind.value,
-            approval_request_id=str(request.id),
-            op_id=request.op_id,
-            today_may_approve=today,
-            shadow_may_approve=allowed,
-            shadow_rule_source=rule.source,
-            shadow_rule_id=rule.rule_id,
-            shadow_rule_text=rule.text,
-        )
     except Exception:
         _log.exception("policy_shadow_failed", kind="approval", op_id=request.op_id)
+        POLICY_SHADOW_FAILED_TOTAL.labels(kind="approval").inc()
+        record_soon(operator, kind="approval", outcome="failed", after=after)
+        return
+    POLICY_SHADOW_COMPARED_TOTAL.labels(kind="approval").inc()
+    if allowed == today:
+        record_soon(operator, kind="approval", outcome="same", after=after)
+        return
+    POLICY_SHADOW_MISMATCH_TOTAL.labels(kind="approval").inc()
+    _log.warning(
+        "policy_shadow_mismatch",
+        kind="approval",
+        tenant_id=str(operator.tenant_id),
+        operator_sub=operator.sub,
+        principal_kind=operator.principal_kind.value,
+        approval_request_id=str(request.id),
+        op_id=request.op_id,
+        today_may_approve=today,
+        shadow_may_approve=allowed,
+        shadow_rule_source=rule.source,
+        shadow_rule_id=rule.rule_id,
+        shadow_rule_text=rule.text,
+    )
+    record_soon(
+        operator,
+        kind="approval",
+        outcome="differed",
+        difference=Difference(
+            op_id=request.op_id,
+            connector_id=request.connector_id,
+            today_answer=_approval_answer(today),
+            shadow_answer=_approval_answer(allowed),
+            shadow_rule=_rule_label(rule),
+        ),
+        after=after,
+    )
+
+
+def _approval_answer(allowed: bool) -> str:
+    return "may_approve" if allowed else "may_not_approve"

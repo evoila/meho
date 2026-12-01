@@ -41,7 +41,6 @@ vendor body for it and the broadcast feed shows only the outcome.
 
 from __future__ import annotations
 
-import asyncio
 import hmac
 import json
 from dataclasses import dataclass
@@ -50,6 +49,8 @@ from typing import Any, Literal
 import hvac.exceptions
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.secret_read_as import record_caller_kv_read
+from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.connectors.vault.ops import (
     _MOUNT_PROPERTY,
     _PATH_PROPERTY,
@@ -259,7 +260,7 @@ async def read_kv_copy(
     }
     try:
         enforce_tenant_scope(operator, mount=mount, path=path, read_only=True)
-        payload = await asyncio.to_thread(
+        payload = await to_thread_checked(
             client.secrets.kv.v2.read_secret_version,
             path=path,
             mount_point=mount,
@@ -269,6 +270,7 @@ async def read_kv_copy(
         return {**report, "reason": "forbidden"}, None
     except hvac.exceptions.InvalidPath:
         return {**report, "reason": "not_found"}, None
+    record_caller_kv_read(operator, payload)
 
     data = payload["data"]
     report["version"] = (data.get("metadata") or {}).get("version")
@@ -296,6 +298,12 @@ async def vault_kv_compare(
 #: next to the other KV-v2 ops.
 KV_COMPARE_OP_SPEC: dict[str, Any] = {
     "op_id": _OP_ID,
+    "effect": "read",
+    "deletes": False,
+    "cannot_be_undone": False,
+    "runs_caller_code": False,
+    "turns_off_safeguard": False,
+    "interrupts_service": False,
     "handler": vault_kv_compare,
     "summary": "Check that 2 to 10 Vault copies of one secret hold the same value.",
     "description": (

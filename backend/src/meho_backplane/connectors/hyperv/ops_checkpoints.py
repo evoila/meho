@@ -40,7 +40,7 @@ References
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.hyperv.ops import (
@@ -230,6 +230,13 @@ def _checkpoint_write_op(
     *,
     safety_level: str,
     requires_approval: bool,
+    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None,
+    effect: Literal["read", "change"],
+    deletes: bool,
+    cannot_be_undone: bool,
+    runs_caller_code: bool,
+    turns_off_safeguard: bool,
+    interrupts_service: bool,
 ) -> HypervOp:
     """Build one identity-based checkpoint write op (revert / delete)."""
     note = (
@@ -256,6 +263,13 @@ def _checkpoint_write_op(
         tags=("write", "checkpoint", verb),
         safety_level=safety_level,  # type: ignore[arg-type]
         requires_approval=requires_approval,
+        effect=effect,
+        deletes=deletes,
+        cannot_be_undone=cannot_be_undone,
+        runs_caller_code=runs_caller_code,
+        turns_off_safeguard=turns_off_safeguard,
+        interrupts_service=interrupts_service,
+        hard_to_undo=hard_to_undo,
         llm_instructions={
             "when_to_use": (
                 f"{verb.capitalize()} a named VM checkpoint. {note} " + SSH_TRANSPORT_NOTE
@@ -294,6 +308,12 @@ CHECKPOINT_OPS: tuple[HypervOp, ...] = (
         tags=("read-only", "checkpoint", "inventory"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate a VM's checkpoints (snapshots). Read-only. " + SSH_TRANSPORT_NOTE
@@ -335,6 +355,12 @@ CHECKPOINT_OPS: tuple[HypervOp, ...] = (
         tags=("write", "checkpoint", "create"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Create a checkpoint of a VM (e.g. before a cutover step). "
@@ -357,6 +383,13 @@ CHECKPOINT_OPS: tuple[HypervOp, ...] = (
         "Restore-VMSnapshot",
         safety_level="dangerous",
         requires_approval=True,
+        hard_to_undo="overwrites",
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
     ),
     _checkpoint_write_op(
         "hyperv.checkpoints.delete",
@@ -365,5 +398,12 @@ CHECKPOINT_OPS: tuple[HypervOp, ...] = (
         "Remove-VMSnapshot",
         safety_level="dangerous",
         requires_approval=True,
+        hard_to_undo="deletes",
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

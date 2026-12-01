@@ -1,0 +1,213 @@
+# The tables of the policy plan for release 0.50. Data only.
+#
+# The docs and the tests read this file:
+# - backend/scripts/write_policy_plan_tables.py writes the tables of
+#   docs/codebase/policy.md, "The default policy (the plan for release 0.50)";
+# - backend/tests/test_policy_plan_tables.py fails when a docs table differs
+#   from this file, and checks the shape of this file.
+#
+# After a change here, write the docs again. From backend/:
+#   uv run python -m scripts.write_policy_plan_tables
+#
+# Keep "yes" and "no" in quotes: plain yes and no are true and false in YAML.
+
+levels: [safe, caution, dangerous, destructive]
+
+callers:
+  - id: person
+    text: a person in the web console
+  - id: personal_agent
+    text: a personal agent
+  - id: service_agent
+    text: a service agent
+
+# 1. The default policy: the answer by risk level and kind of caller.
+# "admin_may_change: true" marks a cell that an admin may change.
+default_policy:
+  - level: safe
+    person: {answer: run}
+    personal_agent: {answer: run}
+    service_agent: {answer: run}
+  - level: caution
+    person: {answer: run}
+    personal_agent: {answer: wait, admin_may_change: true}
+    service_agent: {answer: wait, admin_may_change: true}
+  - level: dangerous
+    person: {answer: wait}
+    personal_agent: {answer: wait, admin_may_change: true}
+    service_agent: {answer: wait, admin_may_change: true}
+  - level: destructive
+    person: {answer: wait}
+    personal_agent: {answer: wait}
+    service_agent: {answer: wait}
+
+# 2. The hard limit. No setting changes it.
+hard_limit:
+  level: destructive
+  answer: wait
+  callers: [person, personal_agent, service_agent]
+  text: "`destructive` always waits for a person, for every caller."
+
+# 3. Who approves: role by risk level, for each relation between the
+# approver and the request. An admin may make it stricter, never looser.
+roles: [Reader, Operator, Admin, Platform Admin]
+
+relations:
+  - id: own
+    text: own request
+  - id: own_agent
+    text: own agent's request
+  - id: any_agent
+    text: any agent's request
+  - id: other_person
+    text: another person's request
+  - id: unknown_requester
+    text: nobody known behind the request
+
+approve:
+  - {role: Reader, level: safe, own: "no", own_agent: "no", any_agent: "no", other_person: "no", unknown_requester: "no"}
+  - {role: Reader, level: caution, own: "no", own_agent: "no", any_agent: "no", other_person: "no", unknown_requester: "no"}
+  - {role: Reader, level: dangerous, own: "no", own_agent: "no", any_agent: "no", other_person: "no", unknown_requester: "no"}
+  - {role: Reader, level: destructive, own: "no", own_agent: "no", any_agent: "no", other_person: "no", unknown_requester: "no"}
+  - {role: Operator, level: safe, own: "yes", own_agent: "yes", any_agent: "yes", other_person: "yes", unknown_requester: "no"}
+  - {role: Operator, level: caution, own: "yes", own_agent: "yes", any_agent: "yes", other_person: "yes", unknown_requester: "no"}
+  - {role: Operator, level: dangerous, own: "yes", own_agent: "yes", any_agent: "yes", other_person: "yes", unknown_requester: "no"}
+  - {role: Operator, level: destructive, own: "no", own_agent: "no", any_agent: "no", other_person: "no", unknown_requester: "no"}
+  - {role: Admin, level: safe, own: "yes", own_agent: "yes", any_agent: "yes", other_person: "yes", unknown_requester: "yes"}
+  - {role: Admin, level: caution, own: "yes", own_agent: "yes", any_agent: "yes", other_person: "yes", unknown_requester: "yes"}
+  - {role: Admin, level: dangerous, own: "yes", own_agent: "yes", any_agent: "yes", other_person: "yes", unknown_requester: "yes"}
+  - {role: Admin, level: destructive, own: "yes", own_agent: "yes", any_agent: "yes", other_person: "yes", unknown_requester: "yes"}
+  - {role: Platform Admin, level: safe, own: "yes", own_agent: "yes", any_agent: "yes", other_person: "yes", unknown_requester: "yes"}
+  - {role: Platform Admin, level: caution, own: "yes", own_agent: "yes", any_agent: "yes", other_person: "yes", unknown_requester: "yes"}
+  - {role: Platform Admin, level: dangerous, own: "yes", own_agent: "yes", any_agent: "yes", other_person: "yes", unknown_requester: "yes"}
+  - {role: Platform Admin, level: destructive, own: "yes", own_agent: "yes", any_agent: "yes", other_person: "yes", unknown_requester: "yes"}
+
+# Role rules of "who approves": they name who may decide, next to the
+# approve table. Not exceptions to it.
+role_rules:
+  - id: change_of_rights_in_meho
+    applies_to: a change of rights inside MEHO (a role, a grant for an agent)
+    approved_by: [Admin, Platform Admin]
+    never: [Operator]
+    text: "**A change of rights inside MEHO** (a role, a grant for an agent): only an Admin or a Platform Admin approves it, never an Operator."
+  - id: keycloak_write_in_login_realm
+    applies_to: a Keycloak write in MEHO's own login realm, in `master` or in the target's admin realm
+    approved_by: [Platform Admin]
+    grant_covers: false
+    run_step_approved_by: [Platform Admin]
+    text: "A Keycloak write in MEHO's own login realm, in `master` or in the target's admin realm is approved only by a platform admin. A standing grant or a run approval never covers it. As a step of a multi-step run, it runs under the run's approval only when a platform admin approved the run."
+
+# Knowledge writes: who approves them. They come before the default policy
+# (decision record, decisions 2 and 10).
+knowledge_rules:
+  - id: knowledge_write
+    applies_to: every write or change of a knowledge entry
+    answer: wait
+    approved_by: [Admin, Platform Admin]
+    preview: true
+    text: "Every write or change of a knowledge entry waits for an Admin. The Admin first sees a preview of the article. This is a default rule in the platform policy. A platform admin can change who approves. The risk level stays what the attributes give. The secret check runs first. A known secret shape is refused at once, so it never lands in the stored approval request."
+  - id: memory_and_broadcast
+    applies_to: memory writes and broadcast texts
+    answer: run
+    secret_check: true
+    text: "Memory writes and broadcast texts get the secret check only. They do not wait for approval."
+
+# High-risk targets (the owner's decisions of 30 November 2026). One mark on a
+# target: "high risk". MEHO's own components get it by default; an admin may set
+# it on any other target. MEHO itself counts too, but it is not a target. The
+# rule ids are the reasons that policy/level.py gives.
+high_risk:
+  rules:
+    - id: high_risk_target
+      applies_to: a call on a target with the mark "high risk"
+      moves: a change of rights, or a credential `write` or `mint`
+      raises_to: destructive
+      set_by: [Admin, Platform Admin]
+      removed_by: [Platform Admin]
+    - id: inside_meho
+      applies_to: an operation of MEHO itself (its own connectors), with or without a target
+      moves: a change of rights, or a credential `write` or `mint`
+      raises_to: destructive
+      set_by: [MEHO]
+      removed_by: []
+  text: "Every other operation keeps its level: a read, a credential `read` or `use`, a power-off. A change of rights that is not declared counts as yes. The raise never lowers a level. Taking the mark off a target waits for a person, and no agent can do it."
+
+# 4. The rule table: the attributes of an operation give its lowest risk
+# level. Every rule that fits counts, and the highest level wins. On a tie,
+# the first rule in this order names the result. An attribute that is not
+# declared gives `destructive`: its `_not_declared` rule, see `missing_attribute`.
+rule_table:
+  - {rule: read, level: safe, fits: "`effect` is `read`"}
+  - {rule: change, level: caution, fits: "`effect` is `change`"}
+  - {rule: effect_not_declared, level: destructive, fits: "`effect` is not declared"}
+  - {rule: credential, level: dangerous, fits: "any credential: `read`, `mint`, `write`, `use`"}
+  - {rule: changes_rights, level: dangerous, fits: changes rights}
+  - {rule: caller_address, level: dangerous, fits: address from the caller}
+  - {rule: runs_caller_code, level: dangerous, fits: runs code the caller gives}
+  - {rule: runs_caller_code_not_declared, level: destructive, fits: "`runs_caller_code` is not declared"}
+  - {rule: turns_off_safeguard, level: dangerous, fits: turns off a safeguard}
+  - {rule: turns_off_safeguard_not_declared, level: destructive, fits: "`turns_off_safeguard` is not declared"}
+  - {rule: interrupts_service, level: dangerous, fits: interrupts service}
+  - {rule: interrupts_service_not_declared, level: destructive, fits: "`interrupts_service` is not declared"}
+  - {rule: deletes, level: dangerous, fits: deletes}
+  - {rule: deletes_not_declared, level: destructive, fits: "`deletes` is not declared"}
+  - {rule: cannot_be_undone, level: destructive, fits: cannot be undone}
+  - {rule: cannot_be_undone_not_declared, level: destructive, fits: "`cannot_be_undone` is not declared"}
+
+# What a missing attribute gives (decision record, decision 1).
+missing_attribute:
+  own_code: refused
+  package_or_import: destructive
+  text: "A missing attribute counts as the strictest case. For an operation in MEHO's own code, a missing attribute fails CI and stops the registration. For an operation from a connector package or an import, the operation is `destructive` and waits for a person. A Reader cannot run it."
+
+# 5. The nine attributes, each with the question the coder answers.
+attributes:
+  - name: effect
+    values: "`read`, `change`, or not declared"
+    coder_test: "With any parameters, does the call change nothing in the target system and nothing in MEHO's stores? Then `read`. Anything else is `change`. MEHO's own record of the call does not count."
+  - name: credential
+    values: "`read`, `mint`, `write`, `use`, or none"
+    coder_test: "Is a credential a parameter or the subject of the call (read it, make it, store it, or use one that the caller names)? The login that MEHO always uses for the target does not count."
+  - name: changes_rights
+    values: yes or no
+    coder_test: "Does the call change who or what may reach or use something in the target system: a login, a group or role, an access list, a firewall rule?"
+  - name: caller_address
+    values: yes or no
+    coder_test: "Is a parameter a host or web address that MEHO or the target then connects to?"
+  - name: cannot_be_undone
+    values: yes, no, or not declared
+    coder_test: "Can the call make something that existed lost for good (data, a key, a state), so that no operation brings it back?"
+  - name: runs_caller_code
+    values: yes, no, or not declared
+    coder_test: "Is a parameter code, a command or a query that the target runs as given, and that can change something or start a program?"
+  - name: turns_off_safeguard
+    values: yes, no, or not declared
+    coder_test: "Can the call turn off a protection: logging, audit, a backup, a lock, a password rule?"
+  - name: interrupts_service
+    values: yes, no, or not declared
+    coder_test: "Does the call stop, restart or move running work that a later call of the same connector brings back?"
+  - name: deletes
+    values: yes, no, or not declared
+    coder_test: "Does the call remove an object, an entry or a membership, in the target system or in a MEHO store?"
+
+# 6. The nine attribute rules, word for word from the owner's decisions of
+# 29 November 2026 ("five rules for the attributes" and "four more rules").
+attribute_rules:
+  - number: 1
+    text: "**\"Cannot be undone\" means that something which existed is lost for good:** data, a key, a state. A call that only adds something new (a record, a file, a comment, a check run, a short search) is a normal change, also when no operation removes it again. A power-off is \"interrupts service\", not \"cannot be undone\"."
+  - number: 2
+    text: "**The login that MEHO always uses for a target does not count as \"uses a credential\".** That is the stored SSH login, the sudo password MEHO sends, a session token MEHO gets for the target. \"Uses a credential\" means a credential that is a parameter or the subject of the call: set a password, store a key, use a token that the caller names."
+  - number: 3
+    text: "**A read is \"a read that can hold a secret\" when a returned field carries a secret by its meaning.** Examples: a subscription address that holds a token, a backup setting with a key file, free settings text of a system that stores secrets there. Hiding secret fields by a list of field names counts as safe only when the handler returns a fixed set of fields; on free data the read stays in this class. Plain log text or comment text does not count; the redaction engine scans it anyway."
+  - number: 4
+    text: "**A pure read query stays a read.** A metrics query, a log search, or a SQL read that the connector checks to be read-only is not \"runs code the caller gives\". Only text that can change something or start a program counts."
+  - number: 5
+    text: "**Overwriting a password or a key that cannot be read back is \"cannot be undone\".** The old value is lost, so the level is `destructive`."
+  - number: 6
+    text: "**A way back that needs several calls still counts as \"can be undone\"**, when MEHO has an operation for every step of the way back, and the state the call itself made does not block any of them. Example: a call makes a rule and two groups; the way back is to delete the rule, then each group."
+  - number: 7
+    text: "**A way back that is refused only in a special case still counts as \"can be undone\".** Special cases are: only for a time (the first job still runs), or only above a size limit (a group above a member limit, a list past a row limit). It is \"cannot be undone\" only when the call itself can make a state from which no operation leads back. Example of that: removing a service account that the add operation cannot bring back."
+  - number: 8
+    text: "**An operation that can cut MEHO's own way into the target is \"cannot be undone\".** Examples: stopping the SSH service on a host MEHO reaches by SSH; a firewall rule that MEHO cannot remove afterwards because it no longer reaches the system. MEHO cannot take it back by itself, so the level is `destructive`."
+  - number: 9
+    text: "**A level that an operation has today only as the default of all multi-step operations needs no doubt mark when the facts give a lower level.** The default was never a decision about that operation. A level that the code sets on purpose for one operation still needs the doubt mark before it goes down."

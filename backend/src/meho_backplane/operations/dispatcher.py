@@ -214,7 +214,9 @@ Detail payloads land in ``extras``. Codes:
     that path (``refused_path``, never the Vault address) and says "read"
     or "write" by the request method hvac keeps on the error;
   * no target (a typed ``vault.*`` op denied by the Vault ACL itself): the
-    target-less generic shape, with the Vault text in ``exception_message``.
+    target-less generic shape. It names only the requested path. The Vault text
+    and address are in no field; the server log has the text, with the
+    address and secrets cut.
 
   The advice never says to widen the deploy-owned Vault policy.
   ``extras`` carries ``secret_ref`` / ``secret_ref_derived`` /
@@ -299,21 +301,26 @@ import ssl
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 import httpx
 import hvac.exceptions
 import structlog
 from sqlalchemy.exc import SQLAlchemyError
 
+from meho_backplane.auth.caller_record import apply_caller_block, caller_columns
 from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.auth.permissions import agent_no_grant_log_scope
-from meho_backplane.broadcast.announce_gate import announce_gate_blocks
-from meho_backplane.broadcast.events import (
-    classify_op,
-    resolve_op_class,
-    scrub_secret_named_values,
+from meho_backplane.auth.principal_block import PrincipalBlockedStepError, raise_if_send_refused
+from meho_backplane.auth.principal_block_agents import agent_name_of_token
+from meho_backplane.auth.principal_block_run import (
+    mark_request_sent,
+    raise_if_step_was_refused,
+    tracking_run,
 )
+from meho_backplane.auth.secret_read_as import track_secret_read_as
+from meho_backplane.broadcast.announce_gate import announce_gate_blocks
+from meho_backplane.broadcast.events import scrub_secret_named_values
 from meho_backplane.broadcast.reflex import build_reflex_advisory
 from meho_backplane.broadcast.target_advisory import build_target_activity_advisory
 from meho_backplane.checks.advisory import build_checks_alert_advisory
@@ -330,6 +337,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretNotFoundError,
 )
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
+from meho_backplane.connectors.adapters.http import change_sent_once_before
 from meho_backplane.connectors.base import Connector, ConnectorResourceNotFoundError, shim_kind
 from meho_backplane.connectors.resolver import stale_openbao_probe_hint
 from meho_backplane.db.models import (
@@ -346,7 +354,6 @@ from meho_backplane.operations._audit import (
     AuditCommitError,
     audit_rejection_safe,
     audit_safe,
-    descriptor_op_class,
     parent_audit_id_var,
     policy_decision_var,
     policy_rule_var,
@@ -371,6 +378,8 @@ from meho_backplane.operations._errors import (
     is_auth_failed_status,
     is_probe_pool_busy,
     is_probe_refused,
+    is_redirect_on_change,
+    redirect_change_may_have_run,
     result_ambiguous_connector,
     result_announce_required,
     result_audit_commit_failed,
@@ -385,6 +394,7 @@ from meho_backplane.operations._errors import (
     result_connector_http_422,
     result_connector_not_found,
     result_connector_probe_refused,
+    result_connector_redirect_on_change,
     result_connector_timeout,
     result_connector_tls_verify_failed,
     result_connector_unsupported,
@@ -440,9 +450,15 @@ from meho_backplane.operations._preview import (
     build_permission_preflight,
     build_proposed_effect,
     describe_preview_provenance,
+    grant_preview_var,
 )
 from meho_backplane.operations._preview_steps import agent_acts as _agent_acts
 from meho_backplane.operations._preview_steps import agent_step_refusal
+from meho_backplane.operations._principal_block_gate import (
+    refusal_for_blocked_step,
+    refuse_if_principal_blocked,
+    refuse_step_if_blocked,
+)
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations._secret_values import (
     fingerprint_hidden_values,
@@ -481,8 +497,10 @@ from meho_backplane.operations._validate import (
 from meho_backplane.operations._vendor_text import (
     redact_error_payload,
     redact_error_result,
+    sends_secret,
     withhold_vendor_text,
 )
+from meho_backplane.operations.approved_run_rights import approved_run_refusal
 from meho_backplane.operations.approved_step_check import approved_step_refusal
 from meho_backplane.operations.audit_row_precheck import audit_row_problem
 from meho_backplane.operations.composite import (
@@ -496,11 +514,14 @@ from meho_backplane.operations.composite import (
 )
 from meho_backplane.operations.composite_steps import (
     child_read_sent_again,
+    earlier_run_sent_a_request,
     mark_child_cleared_by_person,
+    note_child_op_class,
 )
 from meho_backplane.operations.credential_read import raise_descriptor_for_reveal
 from meho_backplane.operations.deny_reasons import (
     AGENT_REVEAL_REFUSED,
+    INSUFFICIENT_ROLE,
     POLICY_DENIED,
     ROLE_INSUFFICIENT,
 )
@@ -512,6 +533,11 @@ from meho_backplane.operations.dispatch_limits import (
     resolve_dispatch_rate_limit,
 )
 from meho_backplane.operations.license_reads import is_license_read
+from meho_backplane.operations.op_class_of import (
+    descriptor_op_class,
+    note_ran_op_class,
+    write_note_op_class,
+)
 from meho_backplane.operations.op_policy import approval_classification
 from meho_backplane.operations.reducer import (
     SECRET_REVEAL_CONTEXT_KEY,
@@ -520,6 +546,10 @@ from meho_backplane.operations.reducer import (
     full_result_capture_var,
     handle_owner_sub_var,
 )
+from meho_backplane.operations.required_fields import (
+    REQUIRED_FIELDS_CONTEXT_KEY,
+    required_fields,
+)
 from meho_backplane.operations.result_document import json_text_bytes
 from meho_backplane.operations.rights_change_console import (
     CONSOLE_RUN_AUDIT_VALUE,
@@ -527,10 +557,14 @@ from meho_backplane.operations.rights_change_console import (
     CONSOLE_RUN_REASON,
     take_console_run_sign_in,
 )
-from meho_backplane.operations.role_floors import role_floor_denial
+from meho_backplane.operations.role_floors import reader_change_denial, role_floor_denial
+from meho_backplane.operations.run_step_rules import (
+    step_keeps_own_approval,
+    step_wait_reason_after_approval,
+)
 from meho_backplane.operations.secondary_target_policy import approved_requester_sub
 from meho_backplane.operations.service_grants import (
-    CREDENTIAL_CARD_LINE,
+    descriptor_credential_card_line,
     descriptor_credential_waits,
 )
 from meho_backplane.operations.shutdown_drain import (
@@ -540,23 +574,25 @@ from meho_backplane.operations.shutdown_drain import (
 )
 from meho_backplane.operations.switch_params import schema_for_checks
 from meho_backplane.operations.uncertain_outcome import (
+    UNCERTAIN_OUTCOME,
     changes_target,
     connection_lost_after_send,
     with_uncertain_outcome,
 )
 from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
-from meho_backplane.policy.stamp import take_rule
+from meho_backplane.policy.stamp import row_rule, take_rule
 from meho_backplane.redaction import (
     RedactionMiddlewareResult,
     apply_connector_boundary_redaction,
     manifest_to_audit_payload,
 )
 from meho_backplane.settings import get_settings
-from meho_backplane.targets.keycloak_realm_warnings import target_warnings
+from meho_backplane.targets.keycloak_realm_warnings import target_managed_realm, target_warnings
 
 _log = structlog.get_logger(__name__)
 
 __all__ = [
+    "HANDOFF_KEY_MISSING_REASON",
     "CompositeRecursionLimitExceeded",
     "DispatchChild",
     "Dispatcher",
@@ -569,6 +605,14 @@ __all__ = [
     "set_default_reducer",
 ]
 
+
+#: Why a call that keeps its params only in the encrypted one-time store is
+#: refused when that store has no valid key. A connector's own refusal text
+#: (``hidden_stored_param_refusal``) wins over it.
+HANDOFF_KEY_MISSING_REASON = (
+    "MEHO cannot keep this call while it waits: the encrypted one-time store "
+    "has no valid key (APPROVAL_HANDOFF_ENCRYPTION_KEY)."
+)
 
 # Module-level default reducer instance. T6 (#397) will swap in the
 # real reducer via :func:`set_default_reducer` (or replace the module
@@ -850,6 +894,43 @@ async def _run_source_kind_branch(
     params: dict[str, Any],
     audit_id: uuid.UUID,
 ) -> Any:
+    """Run the operation's branch; a step the block list refused stops it.
+
+    Raises that refusal (:exc:`PrincipalBlockedStepError`) also when the
+    handler caught the error of the step and went on or failed another way.
+    """
+    try:
+        raw = await _run_source_kind_handler(
+            descriptor=descriptor,
+            connector_instance=connector_instance,
+            operator=operator,
+            target=target,
+            params=params,
+            audit_id=audit_id,
+        )
+    except Exception:
+        raise_if_step_was_refused()
+        raise
+    raise_if_step_was_refused()
+    return raw
+
+
+#: The handlers of the Vault connector note each request they send: every
+#: Vault request passes the block check and is noted on its own
+#: (:mod:`meho_backplane.auth.send_check`). So the dispatcher does not count
+#: such an operation as sent from its start.
+_HANDLERS_THAT_NOTE_EACH_SEND: Final[str] = "meho_backplane.connectors.vault."
+
+
+async def _run_source_kind_handler(
+    *,
+    descriptor: EndpointDescriptor,
+    connector_instance: Connector | None,
+    operator: Operator,
+    target: Any,
+    params: dict[str, Any],
+    audit_id: uuid.UUID,
+) -> Any:
     """Execute the descriptor's source_kind branch and return the raw response.
 
     Composite branches additionally bind the
@@ -863,6 +944,19 @@ async def _run_source_kind_branch(
     extended the bind to the direct seam so its parked children are no
     longer orphaned).
     """
+    # The check right before the handler starts, for every kind of handler:
+    # a login blocked while the call waited for its policy gate or its
+    # credentials gets no handler run (``auth.principal_block``).
+    await raise_if_send_refused()
+    if (
+        descriptor.source_kind != "composite"
+        and not hasattr(connector_instance, "_request_json")
+        and not (descriptor.handler_ref or "").startswith(_HANDLERS_THAT_NOTE_EACH_SEND)
+    ):
+        # The HTTP connector base and the Vault operations note each request
+        # they send. Any other client (SSH, another vendor library) counts as
+        # sent from its start.
+        mark_request_sent()
     if descriptor.source_kind == "ingested":
         assert connector_instance is not None  # resolver miss handled by caller
         return await dispatch_ingested(
@@ -1013,11 +1107,20 @@ async def _execute_and_audit(
         # An approved call runs under the approver, but the trace belongs to
         # the requester, the same owner as its result handle.
         owner_sub=handle_owner_sub_var.get(),
+        params=params,
     )
     try:
         # A multi-step run keeps a log of its steps, so its error result is
         # stored as uncertain when a step ended uncertain (_composite_steps).
-        with track_composite_steps(audit_id, enabled=descriptor.source_kind == "composite"):
+        with (
+            track_composite_steps(audit_id, enabled=descriptor.source_kind == "composite"),
+            # What this operation sent, and the step the block list refused.
+            tracking_run(
+                is_step=composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL,
+                login=(operator.sub, operator.tenant_id),
+                op_id=op_id,
+            ),
+        ):
             result = await _execute_and_audit_inner(
                 op_id=op_id,
                 connector_id=connector_id,
@@ -1099,6 +1202,7 @@ async def _execute_and_audit_inner(
         connector_id=connector_id,
         operator=operator,
         op_id=op_id,
+        op_class=descriptor_op_class(descriptor),
     )
     if isinstance(redaction, OperationResult):
         return await _audit_error_and_return(
@@ -1666,8 +1770,10 @@ async def _reduce_and_audit_success(
         # a successful return for every op, read or write (postulate 7 /
         # v0.1-spec §6). The outcome is uncertain and must not be retried.
         return result_audit_commit_failed(op_id, duration_ms)
-    # The two write checks below use the class the audit row above stores.
-    op_class = descriptor_op_class(descriptor)
+    # The two write checks below use the class the audit row above stores,
+    # except for a stored ``credential_read`` on an op that also changes
+    # something: it keeps the write notes (``write_note_op_class``).
+    op_class = write_note_op_class(descriptor)
     activity_advisory = await build_target_activity_advisory(
         operator,
         op_class=op_class,
@@ -1779,6 +1885,20 @@ async def _run_branch_with_error_handling(
             target=target,
             params=params,
             audit_id=audit_id,
+        )
+    except PrincipalBlockedStepError as blocked_exc:
+        # A step or a request was not sent: a login of the step is blocked,
+        # or the list cannot be read.
+        return await _audit_blocked_step_and_return(
+            blocked_exc,
+            op_id=op_id,
+            audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            started=started,
         )
     except (ImportError, TypeError) as exc:
         duration_ms = _elapsed_ms(started)
@@ -2288,6 +2408,38 @@ async def _audit_returned_result(
     return raw.model_copy(update={"audit_id": receipt})
 
 
+async def _audit_blocked_step_and_return(
+    blocked_exc: PrincipalBlockedStepError,
+    *,
+    op_id: str,
+    audit_id: uuid.UUID,
+    operator: Operator,
+    descriptor: EndpointDescriptor,
+    target: Any,
+    params: dict[str, Any],
+    params_hash: str,
+    started: float,
+) -> OperationResult:
+    """Write the audit row of an operation the block list stopped, and return its answer.
+
+    The row has the status the caller gets: ``denied`` (403) with the code
+    ``principal_blocked`` for a blocked login, ``error`` when the list cannot
+    be read.
+    """
+    refusal = refusal_for_blocked_step(op_id, blocked_exc)
+    audited: OperationResult = await _audit_returned_result(
+        refusal.model_copy(update={"duration_ms": _elapsed_ms(started)}),
+        audit_id=audit_id,
+        operator=operator,
+        descriptor=descriptor,
+        target=target,
+        params=params,
+        params_hash=params_hash,
+        started=started,
+    )
+    return audited
+
+
 async def _audit_error_and_return(
     result: OperationResult,
     *,
@@ -2302,6 +2454,7 @@ async def _audit_error_and_return(
     redaction_manifest: list[dict[str, Any]] | None = None,
     redaction_policy_id: str | None = None,
     handle_metadata: dict[str, Any] | None = None,
+    change_may_have_run: bool = False,
 ) -> OperationResult:
     """Write the ``result_status='error'`` audit row for a built result, then return it.
 
@@ -2342,8 +2495,18 @@ async def _audit_error_and_return(
     ``extras`` and ``result``.
     """
     result = mark_when_a_step_is_unknown(result, audit_id)
-    result = withhold_vendor_text(result, op_id=descriptor.op_id, tags=descriptor.tags)
+    result = withhold_vendor_text(
+        result,
+        op_id=descriptor.op_id,
+        tags=descriptor.tags,
+        op_class=descriptor_op_class(descriptor),
+    )
     result = redact_error_result(result)
+    error_extras = _error_extras_for_audit(result)
+    if change_may_have_run:
+        # The target may have run the change: the audit row says so, with the
+        # switch ``redirect_on_change_result`` off and on.
+        error_extras = {**(error_extras or {}), "execution_outcome": UNCERTAIN_OUTCOME}
     receipt = await audit_safe(
         audit_id=audit_id,
         event_class=AuditEventClass.OPERATION_EXECUTION,
@@ -2357,9 +2520,33 @@ async def _audit_error_and_return(
         redaction_manifest=redaction_manifest,
         redaction_policy_id=redaction_policy_id,
         handle_metadata=handle_metadata,
-        error_extras=_error_extras_for_audit(result),
+        error_extras=error_extras,
     )
     return with_audit_receipt(result, receipt)
+
+
+def _uses_change_rule(connector_instance: Any) -> bool:
+    """Whether the requests of *connector_instance* get the change rule of its client.
+
+    A connector package that does not name its logins keeps the rule of a
+    read for every request (``HttpConnector.uses_change_rule``), and so the
+    resend rule that goes with it.
+    """
+    uses_change_rule = getattr(type(connector_instance), "uses_change_rule", None)
+    return bool(uses_change_rule()) if callable(uses_change_rule) else True
+
+
+def _change_may_have_run(http_exc: httpx.HTTPStatusError, descriptor: EndpointDescriptor) -> bool:
+    """Whether an operation that may change the target ended on a redirect after it may have run.
+
+    A 301, 302 or 303 after a change: the target may have run it. A 307 or
+    308 asks for the same request at another address, so it gets no mark.
+    """
+    return (
+        changes_target(descriptor.safety_level)
+        and is_redirect_on_change(http_exc)
+        and redirect_change_may_have_run(http_exc)
+    )
 
 
 async def _evict_connector_credentials(connector_instance: Connector | None, target: Any) -> None:
@@ -2402,6 +2589,7 @@ def _classify_http_status_error(
     duration_ms: float,
     relogin: Literal["not_available", "reestablished"] = "not_available",
     changes_target: bool = False,
+    op_sends_secret: bool = False,
 ) -> OperationResult:
     """Map an upstream ``HTTPStatusError`` to its structured ``OperationResult``.
 
@@ -2411,6 +2599,13 @@ def _classify_http_status_error(
 
     * ``403`` -> :func:`result_connector_http_403` (#1649) -- the credential
       authenticated but lacks the op's required scope.
+    * a redirect after a change (301, 302, 303, 307, 308), only with the
+      switch ``redirect_on_change_result`` on ->
+      :func:`result_connector_redirect_on_change`, worded by what the code
+      means, and marked uncertain after a 301, 302 or 303 when the operation
+      may change the target. The redirect address is left out when the
+      operation sends a secret (*op_sends_secret*). With the switch off, the
+      redirect gets the generic ``connector_error`` answer below.
     * ``410`` -> :func:`result_connector_http_410` -- the product version
       removed the API.
     * ``422`` -> :func:`result_connector_http_422` (#1649) -- the upstream
@@ -2429,6 +2624,16 @@ def _classify_http_status_error(
     rejected (``reestablished``). Only the auth-class branch consumes it.
     """
     status_code = http_exc.response.status_code
+    if is_redirect_on_change(http_exc) and get_settings().redirect_on_change_result:
+        # MEHO did not follow a redirect after a change. With the switch on,
+        # the answer says what the code means. With it off, the answer is the
+        # generic one below for that status.
+        redirected = result_connector_redirect_on_change(
+            op_id, http_exc, duration_ms, withhold_address=op_sends_secret
+        )
+        if changes_target and redirect_change_may_have_run(http_exc):
+            return with_uncertain_outcome(redirected)
+        return redirected
     if status_code == 403:
         return result_connector_http_403(op_id, http_exc, duration_ms)
     if status_code == 410:
@@ -2519,11 +2724,31 @@ async def _handle_http_status_error(
         status_code, _profile_expiry_statuses(connector_instance)
     )
     invalidate_session = getattr(connector_instance, "invalidate_session", None)
-    if callable(invalidate_session) and (
-        is_auth_failure or session_expired_by_hook(connector_instance, http_exc.response)
+    # A connector package that does not name its logins keeps the resend
+    # rule of a read for every request (``HttpConnector.uses_change_rule``).
+    change_rule = _uses_change_rule(connector_instance)
+    redirect_on_change = change_rule and is_redirect_on_change(http_exc)
+    if (
+        redirect_on_change
+        and callable(invalidate_session)
+        and (is_auth_failure or session_expired_by_hook(connector_instance, http_exc.response))
+    ):
+        # The login ended, so the kept session is dropped. The change is not
+        # sent again; the redirect result below tells the caller what happened.
+        await invalidate_session(target, rejected=http_exc.request)
+        mark_session_relogin(status_code, resent=False)
+    if (
+        callable(invalidate_session)
+        and not redirect_on_change
+        and (is_auth_failure or session_expired_by_hook(connector_instance, http_exc.response))
     ):
         # One rule for both paths: repeat only when it cannot send a change twice.
-        if not may_resend_after_session_end(descriptor, connector_instance, http_exc.request):
+        if not may_resend_after_session_end(
+            descriptor,
+            connector_instance,
+            http_exc.request,
+            after_redirect=change_rule and bool(http_exc.response.history),
+        ):
             return await _session_ended_not_resent(
                 invalidate_session=invalidate_session,
                 rejected_exc=http_exc,
@@ -2574,6 +2799,7 @@ async def _handle_http_status_error(
             target=target,
             duration_ms=duration_ms,
             changes_target=changes_target(descriptor.safety_level),
+            op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
         ),
         audit_id=audit_id,
         operator=operator,
@@ -2582,6 +2808,7 @@ async def _handle_http_status_error(
         params=params,
         params_hash=params_hash,
         duration_ms=duration_ms,
+        change_may_have_run=_change_may_have_run(http_exc, descriptor),
     )
 
 
@@ -2666,14 +2893,31 @@ async def _retry_after_expired_session_answer(
     """
     await invalidate_session(target, rejected=rejected_exc.request)
     mark_session_relogin(rejected_exc.response.status_code, resent=True)
+    may_have_run = False
     try:
-        raw = await _run_source_kind_branch(
-            descriptor=descriptor,
-            connector_instance=connector_instance,
+        # The change was sent once already, so the repeat follows no redirect.
+        with change_sent_once_before():
+            raw = await _run_source_kind_branch(
+                descriptor=descriptor,
+                connector_instance=connector_instance,
+                operator=operator,
+                target=target,
+                params=params,
+                audit_id=audit_id,
+            )
+    except PrincipalBlockedStepError as blocked_exc:
+        # The person was blocked before the repeat: the same answer as on the
+        # first try.
+        return await _audit_blocked_step_and_return(
+            blocked_exc,
+            op_id=op_id,
+            audit_id=audit_id,
             operator=operator,
+            descriptor=descriptor,
             target=target,
             params=params,
-            audit_id=audit_id,
+            params_hash=params_hash,
+            started=started,
         )
     except httpx.HTTPStatusError as retry_exc:
         duration_ms = _elapsed_ms(started)
@@ -2686,6 +2930,7 @@ async def _retry_after_expired_session_answer(
                 relogin="reestablished",
             )
         else:
+            may_have_run = _change_may_have_run(retry_exc, descriptor)
             result = _classify_http_status_error(
                 http_exc=retry_exc,
                 op_id=op_id,
@@ -2694,6 +2939,7 @@ async def _retry_after_expired_session_answer(
                 duration_ms=duration_ms,
                 relogin="reestablished",
                 changes_target=changes_target(descriptor.safety_level),
+                op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
             )
     except ConnectorAuthError as retry_exc:
         # The fresh sign-in was refused. Drop the kept credential too, so a
@@ -2728,6 +2974,7 @@ async def _retry_after_expired_session_answer(
         params=params,
         params_hash=params_hash,
         duration_ms=_elapsed_ms(started),
+        change_may_have_run=may_have_run,
     )
 
 
@@ -2772,13 +3019,29 @@ async def _retry_after_session_invalidation(
     """
     await invalidate_session(target, rejected=rejected)
     try:
-        raw = await _run_source_kind_branch(
-            descriptor=descriptor,
-            connector_instance=connector_instance,
+        # The change was sent once already, so the repeat follows no redirect.
+        with change_sent_once_before():
+            raw = await _run_source_kind_branch(
+                descriptor=descriptor,
+                connector_instance=connector_instance,
+                operator=operator,
+                target=target,
+                params=params,
+                audit_id=audit_id,
+            )
+    except PrincipalBlockedStepError as blocked_exc:
+        # The person was blocked before the repeat: the same answer as on the
+        # first try.
+        return await _audit_blocked_step_and_return(
+            blocked_exc,
+            op_id=op_id,
+            audit_id=audit_id,
             operator=operator,
+            descriptor=descriptor,
             target=target,
             params=params,
-            audit_id=audit_id,
+            params_hash=params_hash,
+            started=started,
         )
     except httpx.HTTPStatusError as retry_exc:
         duration_ms = _elapsed_ms(started)
@@ -2794,6 +3057,7 @@ async def _retry_after_session_invalidation(
                 duration_ms=duration_ms,
                 relogin="reestablished",
                 changes_target=changes_target(descriptor.safety_level),
+                op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
             ),
             audit_id=audit_id,
             operator=operator,
@@ -2802,6 +3066,7 @@ async def _retry_after_session_invalidation(
             params=params,
             params_hash=params_hash,
             duration_ms=duration_ms,
+            change_may_have_run=_change_may_have_run(retry_exc, descriptor),
         )
     except ConnectorAuthError as retry_exc:
         # #2329 convergence with #2067: the one-shot re-dispatch forces a
@@ -2864,6 +3129,7 @@ def _apply_redaction_middleware(
     connector_id: str,
     operator: Operator,
     op_id: str,
+    op_class: str,
 ) -> RedactionMiddlewareResult | OperationResult:
     """Wrap :func:`apply_connector_boundary_redaction` with error capture.
 
@@ -2901,7 +3167,7 @@ def _apply_redaction_middleware(
         )
     except Exception as exc:
         return result_connector_error(op_id, exc, 0.0)
-    if classify_op(op_id) != "credential_mint":
+    if op_class != "credential_mint":
         return redaction
     # An op that makes a new credential returns it to the caller, but the
     # audit row's raw copy keeps only the other fields.
@@ -3249,9 +3515,17 @@ def _build_reducer_context(
         "operator_sub": handle_owner_sub_var.get() or operator.sub,
         "audit_id": str(audit_id),
         "source_kind": descriptor.source_kind,
+        # The class of the row that runs. The reducer reads it to decide whether
+        # the answer may hold a secret (``jsonflux_reducer._is_credential_class``).
+        "op_class": descriptor_op_class(descriptor),
     }
-    # A reveal's answer holds secret values: the reducer keeps no copy of it.
-    if reveal_secret_var.get() is True:
+    # A reveal's answer holds secret values: the reducer keeps no copy of it. So
+    # does the answer of an ingested operation whose row stores
+    # ``credential_mint`` (a connector floor set it): it holds a new credential.
+    if (
+        reveal_secret_var.get() is True
+        or getattr(descriptor, "op_class", None) == "credential_mint"
+    ):
         reducer_context[SECRET_REVEAL_CONTEXT_KEY] = True
     # G0.20-T7 (#1507): carry the operator's tenant id so the reducer can
     # spill the full materialized set into the tenant-scoped
@@ -3315,6 +3589,12 @@ def _build_reducer_context(
     result_handle = _result_handle_from_descriptor(descriptor)
     if result_handle is not None:
         reducer_context["result_handle"] = result_handle
+    # The fields a connector keeps in every shortened answer. They do not come
+    # from ``llm_instructions``: an admin can edit those, and the operation
+    # detail shows them.
+    kept = required_fields(descriptor.product)
+    if kept:
+        reducer_context[REQUIRED_FIELDS_CONTEXT_KEY] = kept
     return reducer_context
 
 
@@ -3431,6 +3711,11 @@ async def _build_proposed_effect(
             # so the warning only shows on rows parked before that change.
             if preflight.get("will_be_denied") is True:
                 base["write_capability_warning"] = "connector_identity_may_lack_write"
+        # The realm a Keycloak target works on, so the reviewer sees it
+        # in the first lines of the card.
+        realm_of_target = target_managed_realm(target)
+        if realm_of_target is not None:
+            base["target_realm"] = realm_of_target
         # A setting of the target that is allowed but risky, for example a
         # Keycloak target that manages MEHO's own sign-in realm. A write that
         # creates or changes a target gives its own lines, from the target as
@@ -3450,7 +3735,7 @@ async def _build_proposed_effect(
         # (declined) envelope is classified not-populated rather than
         # mislabelled by the merged ``op_id``.
         preview_populated, preview_reason = describe_preview_provenance(
-            preview, op_id=op_id, stored_op_class=getattr(descriptor, "op_class", None)
+            preview, op_id=op_id, stored_op_class=descriptor_op_class(descriptor)
         )
         base["preview_populated"] = preview_populated
         if preview_reason is not None:
@@ -3471,7 +3756,7 @@ async def _build_proposed_effect(
             op_id=op_id, connector_id=connector_id, target=target
         ).items():
             base.setdefault(_key, _value)
-        base.setdefault("op_class", resolve_op_class(op_id, getattr(descriptor, "op_class", None)))
+        base.setdefault("op_class", descriptor_op_class(descriptor))
         # Promote the catalog severity onto every parked op's envelope
         # (#1855). ``safety_level`` is op-identity metadata read straight
         # off the descriptor -- not recomputed -- so a parked ``dangerous``
@@ -3489,12 +3774,20 @@ async def _build_proposed_effect(
         base.update(approval_classification(descriptor))
         # #3980: a person's ``caution`` call that waits only because it came
         # with a token says so on the request. The same person may then
-        # approve it with a click in the web interface.
-        if waits_only_for_token_call(operator, descriptor):
+        # approve it with a click in the web interface. Not in the re-run of
+        # an approved call: *operator* then runs the re-run, and the request
+        # belongs to the caller who started the run.
+        from meho_backplane.operations.approval_queue import resume_requester_var
+
+        if resume_requester_var.get() is None and waits_only_for_token_call(operator, descriptor):
             base["waits_because"] = TOKEN_CALL_WAIT
         # The approval card says in one line why a credential call waits.
         if descriptor_credential_waits(descriptor):
-            base["credential_wait"] = CREDENTIAL_CARD_LINE
+            base["credential_wait"] = descriptor_credential_card_line(descriptor)
+        # With CUSTOM_POLICY on: why a call whose params delete something waits.
+        delete_reason = getattr(descriptor, "delete_call_reason", None)
+        if delete_reason is not None:
+            base["delete_wait"] = delete_reason
         # #3197: promote a destructive op's blast-radius block (object
         # identity, enumerated child objects, irreversibility class) from the
         # builder's ``preview`` sub-dict to the top level of the envelope, so
@@ -3534,7 +3827,7 @@ def _preview_failed_effect(
     build the preview.
     """
     effect = _identifier_default_effect(op_id=op_id, connector_id=connector_id, target=target)
-    effect["op_class"] = resolve_op_class(op_id, getattr(descriptor, "op_class", None))
+    effect["op_class"] = descriptor_op_class(descriptor)
     effect["safety_level"] = descriptor.safety_level
     effect["preview_populated"] = False
     effect["preview_failed"] = True
@@ -3678,7 +3971,10 @@ async def destructive_binding_evidence(
     )
     if refusal is not None or proposed_effect is None:
         return None
-    return {"preview_hash": preview_hash, BLAST_RADIUS_KEY: proposed_effect[BLAST_RADIUS_KEY]}
+    blast_radius = proposed_effect[BLAST_RADIUS_KEY]
+    # The handler compares the object it reads right before the delete with this preview.
+    grant_preview_var.set((op_id, {BLAST_RADIUS_KEY: blast_radius}))
+    return {"preview_hash": preview_hash, BLAST_RADIUS_KEY: blast_radius}
 
 
 def _preflight_denied_refusal(
@@ -3708,13 +4004,17 @@ async def _audit_denied_and_return(
     params: dict[str, Any],
     params_hash: str,
     duration_ms: float,
+    result_status: str = "denied",
 ) -> OperationResult:
     """Write the ``denied`` audit row for a refused park, then return the result.
 
+    *result_status* is the status of the row. A refusal because MEHO cannot
+    read the block list passes ``error``, like a call that runs.
+
     The one audit path for every refusal that stops a park before an approval
     row exists: the destructive-tier binding checks (#3197, #4647), a
-    ``write_capability_denied`` preflight (#3542) and an idempotency-key
-    conflict (#3486). Shared by the dispatcher park
+    ``write_capability_denied`` preflight, an idempotency-key conflict, and
+    a missing or malformed key of the encrypted one-time store. Shared by the dispatcher park
     (:func:`_handle_needs_approval`) and the composite sub-op gate
     (``composite.enforce_subop_policy``). The row lands
     on the refused op's own path with the refusal details under
@@ -3741,11 +4041,25 @@ async def _audit_denied_and_return(
         descriptor=descriptor,
         target=target,
         params_hash=params_hash,
-        result_status="denied",
+        result_status=result_status,
         duration_ms=duration_ms,
         error_extras=_error_extras_for_audit(result),
     )
     return with_audit_receipt(result, receipt)
+
+
+async def _block_refusal_while_preparing(op_id: str, duration_ms: float) -> OperationResult | None:
+    """The block refusal while MEHO prepares an approval request, else ``None``.
+
+    Call it inside the record of the preparation (:func:`tracking_run`), so
+    the answer says ``uncertain`` when a request of the preparation was sent
+    and ``not_started`` when none was sent.
+    """
+    try:
+        await raise_if_send_refused()
+    except PrincipalBlockedStepError as exc:
+        return refusal_for_blocked_step(op_id, exc).model_copy(update={"duration_ms": duration_ms})
+    return None
 
 
 async def _handle_needs_approval(
@@ -3792,19 +4106,20 @@ async def _handle_needs_approval(
     preflight refusal above (#4647). The verified ``preview_hash`` is then
     persisted on the row for approve-time re-verification.
 
-    Two refusals write no audit row on purpose. Neither is a decision about
-    the call; both are a MEHO-side fault, and no audit event class describes
-    them. A missing or malformed approval encryption key
-    (``ApprovalHandoffKeyError``) only returns a ``denied`` result whose
-    message names the key setting; nothing is logged. A failure while saving
-    the approval request is logged as ``approval_queue_create_failed`` and
-    returns a ``denied`` result.
+    A missing or malformed approval encryption key
+    (``ApprovalHandoffKeyError``) returns a ``denied`` result whose message
+    names the key setting, and writes the same ``denied`` audit row as the
+    refusals above (keyed audit hash only, no param values). A failure
+    while saving the approval request writes no audit row: it is logged as
+    ``approval_queue_create_failed`` and returns a ``denied`` result.
 
     On success returns :func:`~meho_backplane.operations._errors.result_awaiting_approval`
     with the pending row's id in ``extras["approval_request_id"]``.
 
     With an ``idempotency_key`` (#3486), a retry of the same call by the
-    same principal returns the existing live row's id (and
+    same caller, asked the same way (``_Asker`` in ``approval_queue``: the
+    kind of login, the people behind it, the ``reveal_secret`` choice, the
+    acting agent and the agent run), returns the existing live row's id (and
     ``extras["approval_request_reused"] = True``) instead of a new row; no
     second ``approval.pending`` event is published. The gates above still
     run first, unchanged. A key held by a different call is refused with
@@ -3821,34 +4136,109 @@ async def _handle_needs_approval(
     # approval request links back to the paused run.
     from meho_backplane.agent.invoke import current_agent_run_id_var
     from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.op_classes import hidden_stored_param_refusal
     from meho_backplane.operations.approval_handoff import ApprovalHandoffKeyError
     from meho_backplane.operations.approval_queue import (
         IdempotencyKeyConflictError,
         create_pending_request,
         record_approval_step_event,
+        resume_requester_var,
         rights_change_note,
     )
 
     run_id = current_agent_run_id_var.get()
 
-    # An op can turn on a check that runs before its call waits for
-    # approval (``_park_check.register_park_check``). It refuses a param
-    # that must not be stored in an approval request, for example a secret
-    # given as a plain value. It runs first, so nothing of the call is
-    # stored when it says no. The refusal is audited like the ones below.
-    refusal = await park_check_refusal(
+    # The op's own check, the preview and the permission check may send
+    # requests (for example a Vault login and a capabilities request), and so
+    # may the preview that a destructive call binds to. They run with the
+    # caller's block check, like the call itself. The block is checked once
+    # more right before the request is saved. A caller who is blocked
+    # gets the block refusal, and no approval request is made.
+    with tracking_run(
+        is_step=composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL,
+        login=(operator.sub, operator.tenant_id),
         op_id=op_id,
-        connector_id=connector_id,
-        descriptor=descriptor,
-        operator=operator,
-        target=target,
-        params=params,
-        duration_ms=duration_ms,
-    )
-    if refusal is None and AfterGateCheck.INGESTED_OPS in checks_after_gate(
-        PermissionVerdict.NEEDS_APPROVAL
     ):
-        refusal = await _ingested_ops_refusal(descriptor, target, op_id, duration_ms)
+        # An op can turn on a check that runs before its call waits for
+        # approval (``_park_check.register_park_check``). It refuses a param
+        # that must not be stored in an approval request, for example a secret
+        # given as a plain value. It runs first, so nothing of the call is
+        # stored when it says no. The refusal is audited like the ones below.
+        refusal = await park_check_refusal(
+            op_id=op_id,
+            connector_id=connector_id,
+            descriptor=descriptor,
+            operator=operator,
+            target=target,
+            params=params,
+            duration_ms=duration_ms,
+        )
+        if refusal is None and AfterGateCheck.INGESTED_OPS in checks_after_gate(
+            PermissionVerdict.NEEDS_APPROVAL
+        ):
+            refusal = await _ingested_ops_refusal(descriptor, target, op_id, duration_ms)
+        blocked = await _block_refusal_while_preparing(op_id, duration_ms)
+        proposed_effect: dict[str, Any] = {}
+        if blocked is None and refusal is None:
+            # G11.7 follow-up (#1437): give an op that can compute a
+            # side-effect-free preview (notably ``k8s.apply``'s server-dry-run) a
+            # chance to populate ``proposed_effect`` so the reviewer sees the diff
+            # in the approval queue. Opt-in per op + fail-soft: ops without a
+            # registered builder (or whose builder declines) yield ``None`` and
+            # the queue stores the identifier-only default exactly as before. A
+            # builder that *raises* parks with the identifier fields plus an
+            # explicit ``preview_unavailable`` marker + reason (#1628), so the
+            # reviewer can tell "blast-radius unknown" from a small action.
+            #
+            # G0.20-T4 (#1504): the same hook also runs the op's park-time
+            # permission preflight (the Vault KV-write ops probe
+            # ``sys/capabilities-self``) and merges its capability-only,
+            # secret-free result under ``proposed_effect["permission_preflight"]``
+            # so a write Vault would deny surfaces a "this write will be denied"
+            # banner at park time instead of failing only after a four-eyes
+            # approval. Fail-soft too: a probe fault degrades to no banner. When the
+            # build raises, the request still stores the catalog risk level.
+            proposed_effect = await _build_park_effect(
+                op_id=op_id,
+                connector_id=connector_id,
+                descriptor=descriptor,
+                operator=operator,
+                target=target,
+                params=params,
+            )
+            blocked = await _block_refusal_while_preparing(op_id, duration_ms)
+        if blocked is None and refusal is None and descriptor.safety_level == "destructive":
+            # #3197: the destructive tier refuses to park (fail-closed, no
+            # approval row) unless the caller presented a matching
+            # preview_hash and the blast-radius statement is present.
+            # Non-destructive ops skip this entirely. #4647: the refused
+            # attempt is still audited as a denial, like a policy denial.
+            # Its preview belongs to the preparation, so the block is
+            # checked once more after it, right before the request is saved.
+            refusal = await _destructive_binding_refusal(
+                op_id=op_id,
+                connector_id=connector_id,
+                operator=operator,
+                target=target,
+                params=params,
+                preview_hash=preview_hash,
+                proposed_effect=proposed_effect,
+                duration_ms=duration_ms,
+            )
+            blocked = await _block_refusal_while_preparing(op_id, duration_ms)
+    if blocked is not None:
+        # ``denied`` for a blocked caller, ``error`` when MEHO cannot read
+        # the block list: the same row as for a call that runs.
+        return await _audit_denied_and_return(
+            blocked,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+            result_status=blocked.status,
+        )
     if refusal is not None:
         return await _audit_denied_and_return(
             refusal,
@@ -3859,60 +4249,6 @@ async def _handle_needs_approval(
             params_hash=params_hash,
             duration_ms=duration_ms,
         )
-
-    # G11.7 follow-up (#1437): give an op that can compute a
-    # side-effect-free preview (notably ``k8s.apply``'s server-dry-run) a
-    # chance to populate ``proposed_effect`` so the reviewer sees the diff
-    # in the approval queue. Opt-in per op + fail-soft: ops without a
-    # registered builder (or whose builder declines) yield ``None`` and
-    # the queue stores the identifier-only default exactly as before. A
-    # builder that *raises* parks with the identifier fields plus an
-    # explicit ``preview_unavailable`` marker + reason (#1628), so the
-    # reviewer can tell "blast-radius unknown" from a small action.
-    #
-    # G0.20-T4 (#1504): the same hook also runs the op's park-time
-    # permission preflight (the Vault KV-write ops probe
-    # ``sys/capabilities-self``) and merges its capability-only,
-    # secret-free result under ``proposed_effect["permission_preflight"]``
-    # so a write Vault would deny surfaces a "this write will be denied"
-    # banner at park time instead of failing only after a four-eyes
-    # approval. Fail-soft too: a probe fault degrades to no banner. When the
-    # build raises, the request still stores the catalog risk level.
-    proposed_effect = await _build_park_effect(
-        op_id=op_id,
-        connector_id=connector_id,
-        descriptor=descriptor,
-        operator=operator,
-        target=target,
-        params=params,
-    )
-
-    # #3197: the destructive tier refuses to park (fail-closed, no approval
-    # row) unless the caller presented a matching preview_hash and the
-    # blast-radius statement is present. Non-destructive ops skip this
-    # entirely and park exactly as before. #4647: the refused attempt is
-    # still audited as a denial, like a policy denial.
-    if descriptor.safety_level == "destructive":
-        refusal = await _destructive_binding_refusal(
-            op_id=op_id,
-            connector_id=connector_id,
-            operator=operator,
-            target=target,
-            params=params,
-            preview_hash=preview_hash,
-            proposed_effect=proposed_effect,
-            duration_ms=duration_ms,
-        )
-        if refusal is not None:
-            return await _audit_denied_and_return(
-                refusal,
-                operator=operator,
-                descriptor=descriptor,
-                target=target,
-                params=params,
-                params_hash=params_hash,
-                duration_ms=duration_ms,
-            )
 
     # #3542: a preflight that says the write will be denied refuses the
     # park (no approval row written) instead of asking a person to approve
@@ -3950,9 +4286,14 @@ async def _handle_needs_approval(
                 preview_hash=preview_hash,
                 idempotency_key=idempotency_key,
                 reveal_secret=reveal_secret,
+                # A child call that waits while an approved run goes on belongs
+                # to the caller who started the run, like a step of the step
+                # gate. ``None`` outside such a run.
+                requester=resume_requester_var.get(),
                 category=descriptor.policy_category,
                 wait_reason=wait_reason,
                 install_category=descriptor.policy_install_category,
+                op_class=descriptor_op_class(descriptor),
             )
             await session.commit()
         reused = bool(getattr(request, "_reused", False))
@@ -3986,11 +4327,18 @@ async def _handle_needs_approval(
             duration_ms=duration_ms,
         )
     except ApprovalHandoffKeyError:
-        return result_denied(
-            op_id,
-            "credential-write approval custody is unavailable; configure a valid "
-            "APPROVAL_HANDOFF_ENCRYPTION_KEY before parking this operation",
-            duration_ms,
+        return await _audit_denied_and_return(
+            result_denied(
+                op_id,
+                hidden_stored_param_refusal(op_id, params) or HANDOFF_KEY_MISSING_REASON,
+                duration_ms,
+            ),
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
         )
     except Exception:
         import structlog as _structlog
@@ -4015,8 +4363,9 @@ async def _handle_needs_approval(
         request.id,
         duration_ms,
         reused=reused,
-        # A call that got the waiting request of the same call has its own
-        # ``approval.reuse`` audit row (APPROVAL_SAME_CALL_REUSE).
+        # The ``approval.reuse`` audit row is written by a call that got the
+        # waiting request of the same call (APPROVAL_SAME_CALL_REUSE) and by a
+        # retry with the same key (APPROVAL_RETRY_OWN_AUDIT_ROW).
         audit_id=getattr(request, "_reuse_audit_id", None) or request.request_audit_id,
         note=await rights_change_note(request),
         already_approved=reused and request.status == ApprovalRequestStatus.APPROVED,
@@ -4097,13 +4446,15 @@ async def dispatch(
     ``_approved`` is an **internal** flag set only by the approval-queue
     resume path (:mod:`meho_backplane.api.v1.approvals`) after a human
     operator has explicitly approved a parked ``needs-approval`` request.
-    It skips the policy gate (Step 4) because the approval decision *is*
-    the authorization — re-running the gate would re-queue the call (a
+    The policy gate (Step 4) does not ask for the approval again — running
+    the full gate would re-queue the call (a
     human/service principal now routes ``requires_approval`` to
     ``needs-approval`` per G11.7-T1 #1401; an agent re-hits the same
     floor), so the approved op would loop back into the queue and never
-    execute. It is not part of the public agent/MCP/CLI surface; the
-    gate is the only authorization path for an ordinary dispatch.
+    execute. The run still checks again what can change while the call
+    waits (:mod:`.approved_run_rights`). It is not part of the public
+    agent/MCP/CLI surface; the gate is the only authorization path for an
+    ordinary dispatch.
 
     While the pod stops (#5024, :mod:`.shutdown_drain`), a new top-level
     call is refused with ``meho_shutting_down`` before anything is sent.
@@ -4111,6 +4462,11 @@ async def dispatch(
     claim was already taken are not new work and go on. Every top-level
     call is kept in the list of running calls, so the stopping pod can wait
     for it and record it when it does not finish.
+
+    A call of a person an admin blocked is refused before anything is sent
+    (:mod:`._principal_block_gate`). Each step of a multi-step operation
+    checks the block list again, so a block made while the operation runs
+    stops its next step.
     """
     # #6044: no policy rule until this call's own policy gate runs. A step
     # of a multi-step operation that is refused before its gate (wrong
@@ -4118,39 +4474,70 @@ async def dispatch(
     # its audit row. The reset puts the parent's rule back.
     rule_token = policy_rule_var.set(None)
     try:
-        if composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL:
-            with agent_no_grant_log_scope():
-                return await _dispatch_now(
-                    operator=operator,
-                    connector_id=connector_id,
-                    op_id=op_id,
-                    target=target,
-                    params=params,
-                    _approved=_approved,
-                    preview_hash=preview_hash,
-                    idempotency_key=idempotency_key,
+        # Each call notes only the secret reads it made itself, from its first
+        # check on, so a refusal row of a step never takes the parent's value.
+        with track_secret_read_as():
+            if composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL:
+                # A step of a multi-step operation: the person may be blocked
+                # since the operation started, so each step checks again, with
+                # the person who asked when an approver runs it.
+                blocked_step = await refuse_step_if_blocked(op_id, operator)
+                if blocked_step is not None:
+                    _log.info(
+                        "dispatch_step_refused_principal_blocked",
+                        op_id=op_id,
+                        operator_sub=operator.sub,
+                    )
+                    return blocked_step
+                with agent_no_grant_log_scope():
+                    return await _dispatch_now(
+                        operator=operator,
+                        connector_id=connector_id,
+                        op_id=op_id,
+                        target=target,
+                        params=params,
+                        _approved=_approved,
+                        preview_hash=preview_hash,
+                        idempotency_key=idempotency_key,
+                    )
+            blocked_result = await refuse_if_principal_blocked(
+                op_id,
+                operator.sub,
+                operator.tenant_id,
+                # After an approval: what the run that waited had sent.
+                earlier_sent=earlier_run_sent_a_request(op_id),
+                agent_name=agent_name_of_token(operator),
+            )
+            if blocked_result is not None:
+                _log.info(
+                    "dispatch_refused_principal_blocked", op_id=op_id, operator_sub=operator.sub
                 )
-        if is_draining() and not _approved:
-            _log.info("dispatch_refused_shutting_down", op_id=op_id, operator_sub=operator.sub)
-            return shutting_down_result(op_id)
-        with agent_no_grant_log_scope(new=True):
-            async with track_operation(
-                op_id=op_id,
-                connector_id=connector_id,
-                operator_sub=operator.sub,
-                tenant_id=operator.tenant_id,
-                approved_run=_approved,
-            ):
-                return await _dispatch_now(
-                    operator=operator,
-                    connector_id=connector_id,
+                return blocked_result
+            if is_draining() and not _approved:
+                _log.info("dispatch_refused_shutting_down", op_id=op_id, operator_sub=operator.sub)
+                return shutting_down_result(op_id)
+            caller_payload: dict[str, Any] = {}
+            apply_caller_block(caller_payload, operator)
+            with agent_no_grant_log_scope(new=True):
+                async with track_operation(
                     op_id=op_id,
-                    target=target,
-                    params=params,
-                    _approved=_approved,
-                    preview_hash=preview_hash,
-                    idempotency_key=idempotency_key,
-                )
+                    connector_id=connector_id,
+                    operator_sub=operator.sub,
+                    tenant_id=operator.tenant_id,
+                    approved_run=_approved,
+                    caller=caller_columns(operator),
+                    caller_payload=caller_payload,
+                ):
+                    return await _dispatch_now(
+                        operator=operator,
+                        connector_id=connector_id,
+                        op_id=op_id,
+                        target=target,
+                        params=params,
+                        _approved=_approved,
+                        preview_hash=preview_hash,
+                        idempotency_key=idempotency_key,
+                    )
     finally:
         policy_rule_var.reset(rule_token)
 
@@ -4181,9 +4568,6 @@ async def _dispatch_now(
     # one hash (the reveal choice is recorded separately on the audit row,
     # and a call that waits for approval keeps it on the approval request).
     params, reveal_secret = split_reveal_secret(params)
-    op_class = classify_op(op_id)
-    secret_read = op_class == "credential_read" or hides_secret_values(op_id)
-    makes_new_secret = op_class == "credential_mint"
     # The hash every audit row of this dispatch carries: keyed, with
     # secret-named values left out. A parked approval stores the full
     # approval hash instead (``_handle_needs_approval``).
@@ -4306,16 +4690,37 @@ async def _dispatch_now(
         descriptor = selection.descriptor
         connector_id = selection.connector_id
         product, version = descriptor.product, descriptor.version
-    # An ingested op whose row stores a class (a connector's safety floor set
-    # it at ingest) is a secret read like any other. Read from the row that
-    # runs, after any switch to a sibling catalog, so the audit row, the
-    # policy and this flag all use the same row.
-    stored_op_class = getattr(descriptor, "op_class", None)
-    if stored_op_class is not None:
-        op_class = resolve_op_class(op_id, stored_op_class)
-        secret_read = secret_read or op_class == "credential_read"
-        makes_new_secret = op_class == "credential_mint"
+    # The class comes from the row that runs, after any switch to a sibling
+    # catalog, so the audit row, the policy and these flags all use the same
+    # row. A stored class of an ingested op (a connector's safety floor set it
+    # at ingest) counts like any other.
+    op_class = descriptor_op_class(descriptor)
+    # The outer MCP row of ``call_operation`` hides the detail by this class.
+    note_ran_op_class(op_class)
+    # A step of a multi-step operation keeps the class of this row on its
+    # journal entry: it decides whether the entry may keep the result.
+    note_child_op_class(op_id, op_class)
+    secret_read = op_class == "credential_read" or hides_secret_values(op_id)
+    makes_new_secret = op_class == "credential_mint"
     params_error = _params_error(descriptor, op_id, params, started)
+    if params_error is not None and _approved:
+        # A run that a person approved has an audit row, also when its
+        # params are refused now. A new call is refused with no row and
+        # nothing stored. The row records the approval as its decision.
+        decision_token = policy_decision_var.set(PermissionVerdict.NEEDS_APPROVAL.value)
+        try:
+            return await _audit_error_and_return(
+                params_error,
+                audit_id=uuid.uuid4(),
+                operator=operator,
+                descriptor=descriptor,
+                target=target,
+                params=params,
+                params_hash=params_hash,
+                duration_ms=params_error.duration_ms,
+            )
+        finally:
+            policy_decision_var.reset(decision_token)
     if params_error is not None:
         return params_error
 
@@ -4406,15 +4811,15 @@ async def _dispatch_now(
             )
 
     # --- Step 4: policy gate ---------------------------------------------
-    # Skipped on the approval-queue resume path (``_approved``): a human
-    # operator already approved this exact call, so re-running the gate
-    # would only re-deny or re-queue it. The approval is the authorization.
+    # On the approval-queue resume path (``_approved``) a person already
+    # approved this exact call, so the gate does not ask for it again. The
+    # rights of who asked are checked again in the ``else`` branch below.
     # #130: scope the policy-gate verdict to this dispatch so both audit
     # writers (the dispatch-row writer and the approval-queue writer) can
     # stamp ``audit_log.policy_decision`` off ``policy_decision_var`` without
     # threading it through every write call site. Bound to the decided
     # verdict below (or to ``needs-approval`` on the approval resume path,
-    # where the approval *was* the authorization). The token reset in the
+    # where a person approved the call). The token reset in the
     # ``finally`` restores a composite parent dispatch's verdict after a
     # child ``dispatch`` rebinds the var, and clears it for the next dispatch
     # reusing this task.
@@ -4431,6 +4836,8 @@ async def _dispatch_now(
     # (``composite.enforce_subop_policy``). A child dispatch inherits it and
     # reads it after its policy gate below.
     _approved_run_token = approved_run_var.set(True) if _approved else None
+    # The fresh preview that clears a delete grant belongs to this dispatch only.
+    _grant_preview_token = grant_preview_var.set(None)
     # #5211: ``audit_*`` keys the handler binds belong to this dispatch's
     # row only; the ``finally`` puts the caller's keys back.
     _audit_extras = snapshot_audit_extras()
@@ -4465,14 +4872,17 @@ async def _dispatch_now(
                 params=params,
             )
             # Only while POLICY_ENGINE_SHADOW is on; marked as not deciding.
-            policy_rule_var.set(take_rule())
+            kept_rule = take_rule()
+            policy_rule_var.set(kept_rule)
             console_run_sign_in = take_console_run_sign_in()
             # #3980: a child step of an approved multi-step run goes ahead
             # under that approval, the same as a step checked by
             # ``composite.enforce_subop_policy``. Only a step that would wait:
-            # a ``deny`` stays a deny, and a ``destructive`` or
-            # ``requires_approval`` step, or one that reads, writes or makes
-            # a credential, keeps its own approval. A credential read that a
+            # a ``deny`` stays a deny, and a ``destructive`` step, a step
+            # that keeps its own approval (``step_keeps_own_approval``: with
+            # CUSTOM_POLICY off ``requires_approval``, with it on the rules of
+            # ``run_step_rules``), or one that reads, writes or makes a
+            # credential, keeps its own approval. A credential read that a
             # resume sends again is refused whenever it would wait, also when
             # it is destructive or needs its own approval: an approval request
             # for it alone cannot finish the waiting run.
@@ -4490,7 +4900,13 @@ async def _dispatch_now(
                     )
                 elif (
                     descriptor.safety_level != "destructive"
-                    and not descriptor.requires_approval
+                    and not await step_keeps_own_approval(
+                        descriptor,
+                        operator,
+                        target=target,
+                        connector_id=connector_id,
+                        params=params,
+                    )
                     and not descriptor_credential_waits(descriptor)
                 ):
                     _log.info("composite_child_covered_by_approved_run", op_id=op_id)
@@ -4508,6 +4924,30 @@ async def _dispatch_now(
             ):
                 _log.info("composite_credential_child_waits_after_approval", op_id=op_id)
                 verdict = PermissionVerdict.NEEDS_APPROVAL
+            # With CUSTOM_POLICY on, a child call that keeps its own approval
+            # (``step_keeps_own_approval``) waits for it in a run that goes on
+            # after an approval, also when its policy answer lets it run at
+            # once (for example an Admin's change of rights in the web
+            # console). The stored reason of the wait names the rule. A read
+            # that this run sent at once before the wait is sent again with
+            # no new wait: an approval request for it alone cannot finish
+            # the run. With the switch off nothing more is asked.
+            if (
+                verdict is PermissionVerdict.AUTO_EXECUTE
+                and composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL
+                and not child_read_sent_again(op_id)
+                and (
+                    step_wait := await step_wait_reason_after_approval(
+                        [descriptor],
+                        operator,
+                        target=target,
+                        connector_id=connector_id,
+                        params=params,
+                    )
+                )
+            ):
+                _log.info("composite_child_keeps_own_approval_after_approval", op_id=op_id)
+                verdict, gate_reason = PermissionVerdict.NEEDS_APPROVAL, step_wait
             if verdict is PermissionVerdict.AUTO_EXECUTE and _reveal_waits_for_approval(
                 operator, reveal_secret
             ):
@@ -4522,7 +4962,14 @@ async def _dispatch_now(
                 )
                 if step_refusal is not None:
                     verdict, gate_reason = PermissionVerdict.DENY, step_refusal
-            policy_decision_var.set(verdict.value)
+            # The audit table takes only the three known verdicts. An unknown
+            # one is refused below, so its row says ``deny``.
+            known_verdict = isinstance(verdict, PermissionVerdict)
+            policy_decision_var.set(
+                verdict.value if known_verdict else PermissionVerdict.DENY.value
+            )
+            # With CUSTOM_POLICY on, the rule that decided this verdict.
+            policy_rule_var.set(row_rule(kept_rule, verdict))
             if verdict is PermissionVerdict.AUTO_EXECUTE and gate_reason == CONSOLE_RUN_REASON:
                 policy_rule_var.set(CONSOLE_RUN_POLICY_RULE)
                 structlog.contextvars.bind_contextvars(
@@ -4611,7 +5058,7 @@ async def _dispatch_now(
             if AfterGateCheck.ANNOUNCE_RULE in checks_after_gate(verdict):
                 announce_block = await announce_gate_blocks(
                     operator,
-                    op_class=descriptor_op_class(descriptor),
+                    op_class=write_note_op_class(descriptor),
                     safety_level=descriptor.safety_level,
                     target_name=getattr(target, "name", None),
                 )
@@ -4631,8 +5078,9 @@ async def _dispatch_now(
                     result_announce_required(op_id, announce_block, duration_ms), receipt
                 )
         else:
-            # Approval-queue resume path: the gate is skipped because an
-            # operator already approved this exact call. Stamp the row with
+            # Approval-queue resume path: the gate does not ask for the
+            # approval again, because a person approved this exact call.
+            # The rights checks of the approved run follow. Stamp the row with
             # the verdict that governed it — ``needs-approval`` — so the
             # executed row honestly records it was four-eyes-gated, not
             # auto-executed.
@@ -4642,18 +5090,22 @@ async def _dispatch_now(
             # person with the role. From an approvals surface the call runs
             # under that reviewer; check the role again here as a backstop.
             # The requester's own run (an agent's resume, a hosted agent
-            # run, or a re-run of a failed call by the requester, also a
-            # service login) keeps the approval as the authorization.
-            role_denial = (
-                None
-                if _requester_runs_approved_call(operator)
-                else role_floor_denial(op_id, operator.tenant_role)
+            # run, or a re-run of a failed call by the requester) gets the
+            # checks of a new call of its own login in
+            # ``approved_run_refusal`` below.
+            # A requester whose role is now Reader may not ask for the
+            # change again: its own run is refused with the Reader sentence.
+            requester_runs = _requester_runs_approved_call(operator)
+            role_denial, role_code = (
+                (reader_change_denial(operator, descriptor, params), INSUFFICIENT_ROLE)
+                if requester_runs
+                else (role_floor_denial(op_id, operator.tenant_role), ROLE_INSUFFICIENT)
             )
             if role_denial is not None:
+                if requester_runs:
+                    policy_decision_var.set(PermissionVerdict.DENY.value)
                 duration_ms = _elapsed_ms(started)
-                denied = result_denied(
-                    op_id, role_denial, duration_ms, reason_code=ROLE_INSUFFICIENT
-                )
+                denied = result_denied(op_id, role_denial, duration_ms, reason_code=role_code)
                 receipt = await audit_safe(
                     audit_id=uuid.uuid4(),
                     event_class=AuditEventClass.POLICY_DECISION,
@@ -4666,6 +5118,29 @@ async def _dispatch_now(
                     error_extras=_error_extras_for_audit(denied),
                 )
                 return with_audit_receipt(denied, receipt)
+            # The rights of who asked are checked again, as for a new call
+            # of the same login made now (:mod:`.approved_run_rights`).
+            rights_refusal = await approved_run_refusal(
+                operator=operator,
+                requester_runs=requester_runs,
+                descriptor=descriptor,
+                connector_id=connector_id,
+                target=target,
+                params=params,
+                preview_hash=preview_hash,
+            )
+            if rights_refusal is not None:
+                policy_decision_var.set(PermissionVerdict.DENY.value)
+                duration_ms = _elapsed_ms(started)
+                return await _audit_denied_and_return(
+                    result_denied(op_id, rights_refusal.text, duration_ms),
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params=params,
+                    params_hash=params_hash,
+                    duration_ms=duration_ms,
+                )
             # #6298, #6314: an agent's grants may have changed while the
             # call waited. Check its steps again before the first one runs,
             # also when a person runs the call from an approvals surface,
@@ -4812,6 +5287,7 @@ async def _dispatch_now(
     finally:
         policy_decision_var.reset(_verdict_token)
         reveal_secret_var.reset(_reveal_token)
+        grant_preview_var.reset(_grant_preview_token)
         if _approved_run_token is not None:
             approved_run_var.reset(_approved_run_token)
         restore_audit_extras(_audit_extras)

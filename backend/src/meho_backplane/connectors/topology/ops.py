@@ -48,6 +48,10 @@ Approval posture — the load-bearing dial (#2537):
   rather than park them, defeating the propose-then-approve loop. Graph
   writes are reversible (unannotate + §6 arbitration + append-only
   history), unlike credential moves.
+* ``topology.delete_node`` sets ``hard_to_undo="deletes"``: a node made
+  again later gets a new id, and the edges of the old node do not come
+  back. With the switch ``CUSTOM_POLICY`` on, a service login's call of it
+  under a standing grant waits for a person.
 
 The handlers are module-level functions (no connector instance to bind),
 so the dispatcher resolves them with ``connector_instance=None`` and
@@ -379,6 +383,12 @@ async def topology_bulk_import(
 _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": TOPOLOGY_ANNOTATE_OP_ID,
+        "effect": "change",
+        "deletes": False,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": topology_annotate,
         "summary": "Assert a curated graph_edge between two existing graph nodes.",
         "description": (
@@ -413,6 +423,12 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": TOPOLOGY_CREATE_NODE_OP_ID,
+        "effect": "change",
+        "deletes": False,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": topology_create_node,
         "summary": "Manually seed a graph_node row (bootstrap / inner-graph kinds).",
         "description": (
@@ -444,6 +460,12 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": TOPOLOGY_DELETE_NODE_OP_ID,
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": topology_delete_node,
         "summary": "Hard-delete a manually-seeded graph_node row by id.",
         "description": (
@@ -459,6 +481,9 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
         "parameter_schema": DELETE_NODE_PARAMETER_SCHEMA,
         "response_schema": DELETE_NODE_RESPONSE_SCHEMA,
         "tags": ["topology", "write", "node-seed"],
+        # A node made again later gets a new id; the old node's edges do
+        # not come back, and no call of this connector restores them.
+        "hard_to_undo": "deletes",
         "llm_instructions": {
             "when_to_use": (
                 "Remove a mis-seeded or stale manual node (e.g. a probe-"
@@ -477,6 +502,12 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": TOPOLOGY_UNANNOTATE_OP_ID,
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": topology_unannotate,
         "summary": "Remove a curated graph_edge and clear its reciprocal §6 markers.",
         "description": (
@@ -506,6 +537,12 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": TOPOLOGY_BULK_IMPORT_OP_ID,
+        "effect": "change",
+        "deletes": False,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": topology_bulk_import,
         "summary": "Apply a batch of curated graph_edge assertions atomically.",
         "description": (

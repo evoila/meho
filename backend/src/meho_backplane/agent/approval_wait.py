@@ -507,11 +507,14 @@ async def _resume_approved_or_already_resumed(
         claim_resume,
         get_request,
         persist_resume_result,
+        refuse_resume_if_asker_blocked,
+        refuse_resume_if_parent_changed,
         refuse_resume_if_preview_changed,
         refuse_resume_if_release_changed,
         refuse_resume_if_target_changed,
     )
     from meho_backplane.operations.meta_tools import apply_target_fqdn_override
+    from meho_backplane.operations.op_class_of import request_op_class
     from meho_backplane.operations.shutdown_drain import is_draining, shutting_down_result
 
     # #5024: a stopping pod starts no new run. Refuse before the claim and
@@ -545,6 +548,17 @@ async def _resume_approved_or_already_resumed(
                 approval_request_id=approval_request_id,
             )
         return release_refusal.model_dump(mode="json")
+
+    # The login that asked must not be blocked when the approved call runs.
+    blocked_refusal = await refuse_resume_if_asker_blocked(operator, request)
+    if blocked_refusal is not None:
+        if blocked_refusal.status == "already_resumed":
+            return await _lost_claim_envelope(
+                operator=operator,
+                original_envelope=awaiting_envelope,
+                approval_request_id=approval_request_id,
+            )
+        return blocked_refusal.model_dump(mode="json")
 
     # The re-dispatch runs against the target the row saved by id, the same
     # check the operator surface runs, not the name the agent used when it
@@ -590,7 +604,9 @@ async def _resume_approved_or_already_resumed(
     # decrypted parent stays in a local and is never written to the ORM row.
     async with get_sessionmaker()() as session:
         resume_parent = request.resume_parent
+        parent_from_store = False
         if resume_parent is not None and request.execution_handle is not None:
+            parent_from_store = True
             handoff = await consume_handoff(
                 session, request.execution_handle, request.id, request.tenant_id
             )
@@ -599,14 +615,21 @@ async def _resume_approved_or_already_resumed(
             await discard_handoff(session, approval_request_id, operator.tenant_id)
         await session.commit()
 
+    # The parent of a step must be the one stored with the request.
+    parent_refusal = await refuse_resume_if_parent_changed(
+        operator, request, resume_parent, from_store=parent_from_store
+    )
+    if parent_refusal is not None:
+        return parent_refusal.model_dump(mode="json")
+
     preview_refusal = await refuse_resume_if_preview_changed(
         operator, request, resolved_target, call_arguments.get("params") or {}
     )
     if preview_refusal is not None:
         return preview_refusal.model_dump(mode="json")
 
-    # The re-dispatch threads ``_approved=True`` through the policy gate, so
-    # the durable approval-decision row is the authorization.
+    # The re-dispatch threads ``_approved=True``: the approval is not asked
+    # for again, and the agent's rights are checked again for the run.
     envelope = await _redispatch_approved(
         operator=operator,
         request=request,
@@ -617,7 +640,12 @@ async def _resume_approved_or_already_resumed(
     # #3486: store the outcome, as the operator resume does, so the list and
     # show views move the request from ``started`` to ``executed`` or
     # ``failed``. Fail-soft: the dispatch's own audit row already committed.
-    await persist_resume_result(approval_request_id, envelope, parked_op_id=request.op_id)
+    await persist_resume_result(
+        approval_request_id,
+        envelope,
+        parked_op_id=request.op_id,
+        parked_op_class=request_op_class(request.op_id, request.proposed_effect),
+    )
     return envelope
 
 
@@ -645,19 +673,27 @@ async def _redispatch_approved(
     either runs on that catalog or is refused when the target's detected
     version no longer fits it.
     """
+    from meho_backplane.auth.principal_block import checking_logins_for_steps
     from meho_backplane.operations._audit import parent_audit_id_var
     from meho_backplane.operations.approval_queue import composite_resume_binding, requester_of
+    from meho_backplane.operations.approved_run_rights import bind_approved_run
     from meho_backplane.operations.meta_tools import call_operation_with_approval
 
     parent_token = parent_audit_id_var.set(request.request_audit_id)
     try:
-        with composite_resume_binding(
-            subop_op_id=request.op_id,
-            subop_params_hash=request.params_hash,
-            resume_parent=resume_parent,
-            requester=requester_of(request),
-            proposed_effect=request.proposed_effect,
-        ) as parent_call:
+        with (
+            # Each step of the run also checks the person who asked.
+            checking_logins_for_steps(request.principal_sub, request.tenant_id),
+            # The rights of who asked are checked again for the run.
+            bind_approved_run(request),
+            composite_resume_binding(
+                subop_op_id=request.op_id,
+                subop_params_hash=request.params_hash,
+                resume_parent=resume_parent,
+                requester=requester_of(request),
+                proposed_effect=request.proposed_effect,
+            ) as parent_call,
+        ):
             if parent_call is None:
                 # ``target`` is cleared so the name is never looked up again;
                 # the target the row saved by id (or ``None`` for a

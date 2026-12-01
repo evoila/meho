@@ -96,28 +96,41 @@ from __future__ import annotations
 import enum
 import time
 import uuid
+from contextlib import nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 import structlog
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.principal_block import raise_if_send_refused
+from meho_backplane.auth.principal_block_run import (
+    mark_step_sent,
+    raise_if_step_was_refused,
+    request_was_sent,
+)
+from meho_backplane.auth.secret_read_as import track_secret_read_as
 from meho_backplane.connectors import OperationResult
+from meho_backplane.operations._principal_block_gate import refuse_step_if_blocked
 from meho_backplane.operations.composite_steps import (
     STEP_DONE,
     STEP_DONE_NO_RESULT,
     STEP_RUN_AGAIN,
     StepJournal,
+    child_step_entry,
     current_step_journal,
     is_credential_read,
 )
 from meho_backplane.operations.governed_subops import governed_subops_for
+from meho_backplane.operations.op_class_of import descriptor_op_class
 from meho_backplane.settings import get_settings
 
 _log = structlog.get_logger(__name__)
 
 if TYPE_CHECKING:  # pragma: no cover - imports for type checking only
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
+
+    from meho_backplane.db.models import EndpointDescriptor
 
 __all__ = [
     "COMPOSITE_DEPTH_TOP_LEVEL",
@@ -136,6 +149,7 @@ __all__ = [
     "enforce_subop_policy",
     "get_dispatch_child",
     "run_governed_subop",
+    "runs_after_approval",
 ]
 
 
@@ -239,11 +253,14 @@ composite_dispatch_var: ContextVar[tuple[str, dict[str, Any]] | None] = ContextV
 #: ``None`` for every ordinary dispatch.
 #:
 #: Correctness contract (#3351 review B1, #3980): this var clears exactly one
-#: sub-op. Every other governed sub-op that is not ``destructive`` and not
-#: marked ``requires_approval`` goes ahead because a person approved the run
-#: (:func:`_covered_by_approved_run`), whoever runs the resume and however
-#: the approval was given (web click or command line). A later sub-op that is
-#: ``destructive`` or ``requires_approval=True`` waits for its own approval.
+#: sub-op. Every other governed sub-op goes ahead because a person approved
+#: the run (:func:`_covered_by_approved_run`), whoever runs the resume and
+#: however the approval was given (web click or command line), unless it
+#: keeps its own approval: a ``destructive`` step, an "always wait" step, a
+#: credential call, and the steps of
+#: :func:`~meho_backplane.operations.run_step_rules.step_keeps_own_approval`
+#: (with ``CUSTOM_POLICY`` off a ``requires_approval`` step; with it on the
+#: rules of that module). Such a later sub-op waits for its own approval.
 #: The steps the earlier runs did are stored on the request
 #: (:mod:`~meho_backplane.operations.composite_steps`), so no resume sends
 #: one of them again. While this var is still set the run has not reached
@@ -273,8 +290,8 @@ composite_resume_scope_var: ContextVar[tuple[str, str] | None] = ContextVar(
 #: ContextVar set to ``True`` while the dispatcher runs an approved call
 #: (``dispatch(..., _approved=True)``) (#3980). A person approved this run,
 #: so :func:`enforce_subop_policy` lets its internal steps go ahead without a
-#: second approval, unless a step is ``destructive`` or marked
-#: ``requires_approval`` (:func:`_covered_by_approved_run`). One approval
+#: second approval, unless a step keeps its own approval
+#: (:func:`_covered_by_approved_run`). One approval
 #: still completes one run, now that a call made with a token (and a
 #: ``dangerous`` step in the web interface) waits for approval. ``False`` for
 #: every ordinary dispatch.
@@ -498,6 +515,8 @@ def get_dispatch_child(
         params: dict[str, Any],
         target: Any = None,
     ) -> OperationResult:
+        # After a step was refused by the block list, no further step starts.
+        raise_if_step_was_refused()
         attempted_depth = _check_composite_depth(
             parent_op_id=parent_op_id,
             child_op_id=op_id,
@@ -529,17 +548,25 @@ def get_dispatch_child(
             (*_composite_op_id_chain_var.get(), parent_op_id),
         )
         try:
-            result = await dispatch(
-                operator=parent_operator,
-                connector_id=connector_id,
-                op_id=op_id,
-                target=effective_target,
-                params=params,
-            )
+            # The dispatcher notes the class of the row on this step's own entry.
+            with (
+                child_step_entry(journal, entry)
+                if journal is not None and entry is not None
+                else nullcontext()
+            ):
+                result = await dispatch(
+                    operator=parent_operator,
+                    connector_id=connector_id,
+                    op_id=op_id,
+                    target=effective_target,
+                    params=params,
+                )
             if journal is not None and entry is not None:
                 journal.finish(
                     entry, result.model_dump(mode="json"), ended_well=_child_ended_well(result)
                 )
+            # A step the block list refused stops the whole operation.
+            raise_if_step_was_refused()
             return result
         finally:
             if journal is not None:
@@ -567,7 +594,7 @@ def _replayed_child(
     """What a ``dispatch_child`` step returns without running, during a resume.
 
     A step the earlier run finished returns its stored result. A credential
-    write or make that ended well returns ``ok`` with no result
+    write, make or use that ended well returns ``ok`` with no result
     (``extras["result_kept"]`` is ``False``). A ``run_again`` credential read
     runs again, through the dispatcher and its policy check; the approval of
     the run does not cover it
@@ -633,8 +660,8 @@ def _subop_resume_cleared(*, op_id: str, params: dict[str, Any]) -> bool:
     sub-op cannot clear twice in one re-entry. Matching on
     the params-hash (not op_id alone) pins the clear to the exact entity
     approved. This clears **exactly one** sub-op. Every other governed sub-op
-    that is not ``destructive`` and not ``requires_approval`` goes ahead under
-    the approval of the run (:func:`_covered_by_approved_run`). A
+    goes ahead under the approval of the run, unless it keeps its own
+    approval (:func:`_covered_by_approved_run`). A
     governed sub-op that needs its own approval waits for it; the steps this
     run did are stored with that request, so its resume does not send them
     again (:mod:`~meho_backplane.operations.composite_steps`).
@@ -649,35 +676,51 @@ def _subop_resume_cleared(*, op_id: str, params: dict[str, Any]) -> bool:
     return False
 
 
-def _covered_by_approved_run(
+async def _covered_by_approved_run(
+    rows: Sequence[EndpointDescriptor],
+    caller: Operator,
     *,
-    op_id: str,
-    safety_level: str,
-    requires_approval: bool,
-    always_wait: bool = False,
-    stored_op_class: str | None = None,
+    target: Any,
+    connector_id: str,
+    params: dict[str, Any],
 ) -> bool:
     """True when a person's approval of this run covers this waiting step (#3980).
 
     The run is approved when the dispatcher runs it with ``_approved=True``
     (:data:`approved_run_var`) or when it is the re-entry of an approved step
     (:data:`composite_resume_scope_var`). Such an approval covers every other
-    internal step, except a ``destructive`` step, a step marked
-    ``requires_approval``, a step a classification entry makes always
-    wait and a step that reads, writes or makes a credential
-    (:func:`~meho_backplane.operations.service_grants.credential_call_waits`):
-    those keep their own approval.
+    internal step, except a ``destructive`` step, a step a classification
+    entry makes always wait, a step that reads, writes or makes a credential
+    (:func:`~meho_backplane.operations.service_grants.credential_call_waits`)
+    and a step that keeps its own approval
+    (:func:`~meho_backplane.operations.run_step_rules.step_keeps_own_approval`:
+    with ``CUSTOM_POLICY`` off a ``requires_approval`` step, with it on the
+    rules of that module). Those keep their own approval.
+
+    It takes the step's rows and the caller, not single values, because the
+    fixed rules (:func:`~meho_backplane.policy.fixed_rules.fixed_rule_for`)
+    read the whole row and who calls. The step's target, connector and params
+    decide whether it changes MEHO's own login realm. The step gate passes the rows of
+    :func:`~meho_backplane.operations.run_step_rules.step_rule_rows`: one row
+    with the switch off, and with it on one row for each stored row of the
+    step's operation. The approval covers the step only when it covers each row.
     """
+    from meho_backplane.operations.run_step_rules import step_keeps_own_approval
     from meho_backplane.operations.service_grants import credential_call_waits
 
-    if safety_level == "destructive" or requires_approval or always_wait:
-        return False
-    if credential_call_waits(op_id, stored_op_class):
-        return False
-    return _runs_after_approval()
+    for row in rows:
+        if row.safety_level == "destructive" or row.policy_always_wait:
+            return False
+        if credential_call_waits(row.op_id, row.op_class):
+            return False
+        if await step_keeps_own_approval(
+            row, caller, target=target, connector_id=connector_id, params=params
+        ):
+            return False
+    return runs_after_approval()
 
 
-def _runs_after_approval() -> bool:
+def runs_after_approval() -> bool:
     """True while a run goes on after a person's approval (:data:`approved_run_var`, a resume)."""
     return approved_run_var.get() or composite_resume_scope_var.get() is not None
 
@@ -694,7 +737,7 @@ def credential_step_waits_after_approval(op_id: str, stored_op_class: str | None
     """
     from meho_backplane.operations.service_grants import credential_call_waits
 
-    return _runs_after_approval() and credential_call_waits(op_id, stored_op_class)
+    return runs_after_approval() and credential_call_waits(op_id, stored_op_class)
 
 
 def _resume_parent_for_current_composite(
@@ -717,7 +760,8 @@ def _resume_parent_for_current_composite(
     the steps this run of the composite went through, with their results
     (:class:`~meho_backplane.operations.composite_steps.StepJournal`), so the
     re-entry does not send them again; the key is left out when there are
-    none. ``None`` when no composite is on the stack, so the park keeps the
+    none. ``request_sent: true`` says that this run sent a step or a request
+    before the wait. ``None`` when no composite is on the stack, so the park keeps the
     unchanged generic re-dispatch of its ``op_id``.
     """
     ctx = composite_dispatch_var.get()
@@ -734,6 +778,8 @@ def _resume_parent_for_current_composite(
         steps = journal.stored()
         if steps:
             resume_parent["steps"] = steps
+    if request_was_sent():
+        resume_parent["request_sent"] = True
     return resume_parent
 
 
@@ -776,7 +822,7 @@ def _stopped_at_unfinished(
         result_composite_resume_step_outcome_unknown,
     )
 
-    if is_credential_read(step_op_id):
+    if is_credential_read(step_op_id, journal.op_class_of(step_op_id)):
         _log.error(
             "composite_resume_read_not_sent",
             composite_op_id=journal.composite_op_id,
@@ -912,7 +958,15 @@ async def enforce_subop_policy(
     no person; otherwise the run stops with ``composite_resume_read_not_sent``.
     A read that a person approved is not sent again: the run stops with that
     error.
+
+    **A blocked person.** Before anything else, the seam reads the admin
+    block list (:mod:`._principal_block_gate`). When the operator is blocked,
+    or on an approved run the person who asked, or the list cannot be read,
+    it returns the refusal and the step is not sent, also on a resume.
     """
+    blocked = await refuse_step_if_blocked(op_id, operator)
+    if blocked is not None:
+        return blocked
     journal = current_step_journal()
     replayed = journal.take(connector_id, op_id, target, params) if journal is not None else None
     if journal is not None and replayed is not None:
@@ -929,25 +983,34 @@ async def enforce_subop_policy(
             params=params,
         )
         if refused is None:
+            await raise_if_send_refused()
             journal.start(connector_id, op_id, target, params, may_send_again=True)
+            mark_step_sent(op_id)
         return refused
-    gated = await _gate_subop(
-        operator=operator,
-        connector_id=connector_id,
-        op_id=op_id,
-        safety_level=safety_level,
-        requires_approval=requires_approval,
-        target=target,
-        params=params,
-        resume_state=resume_state,
-        after_main_effect=after_main_effect,
-    )
+    # The rows the gate writes for this step hold only what the step read.
+    with track_secret_read_as():
+        gated = await _gate_subop(
+            operator=operator,
+            connector_id=connector_id,
+            op_id=op_id,
+            safety_level=safety_level,
+            requires_approval=requires_approval,
+            target=target,
+            params=params,
+            resume_state=resume_state,
+            after_main_effect=after_main_effect,
+        )
     if isinstance(gated, OperationResult):
         return gated
+    # The check right before the step goes out, after its policy gate: a step
+    # that waited there while another step was refused is not sent, and its
+    # journal entry is not started.
+    await raise_if_send_refused()
     if journal is not None:
         journal.start(
             connector_id, op_id, target, params, may_send_again=gated is _GoAhead.NO_PERSON
         )
+    mark_step_sent(op_id)
     return None
 
 
@@ -988,10 +1051,10 @@ async def run_governed_subop(
 
     During the run after an approval, a step the earlier run finished is
     not checked and not sent again: ``value`` is the stored result and
-    ``replayed`` is ``True``. A step that writes or makes a credential and
-    ended well gives ``value=None`` with ``replayed=True``: its result is
-    never kept, so a handler that needs the made or written value in a later
-    step gets ``None`` on a resume and must not depend on it. A credential
+    ``replayed`` is ``True``. A step that writes, makes or uses a credential
+    and ended well gives ``value=None`` with ``replayed=True``: its result is
+    never kept, so a handler that needs its value in a later step gets
+    ``None`` on a resume and must not depend on it. A credential
     read on the list of reads that change nothing
     (:mod:`~meho_backplane.operations.composite_steps`), whose policy let it
     go ahead with no person, is sent again when its policy, checked again,
@@ -1003,7 +1066,14 @@ async def run_governed_subop(
     kept, stops the run with ``composite_resume_step_outcome_unknown``. An
     exception from *call* passes to the handler, and the step stays
     "started".
+
+    When the operator is blocked, or on an approved run the person who
+    asked, or the block list cannot be read, the step stops with the refusal
+    and *call* is not awaited, also on a resume.
     """
+    blocked = await refuse_step_if_blocked(op_id, operator)
+    if blocked is not None:
+        return SubopStep(stopped=blocked)
     journal = current_step_journal()
     replayed = journal.take(connector_id, op_id, target, params) if journal is not None else None
     if journal is not None and replayed is not None:
@@ -1023,25 +1093,31 @@ async def run_governed_subop(
             return SubopStep(stopped=refused)
         may_send_again = True
     else:
-        gated = await _gate_subop(
-            operator=operator,
-            connector_id=connector_id,
-            op_id=op_id,
-            safety_level=safety_level,
-            requires_approval=requires_approval,
-            target=target,
-            params=params,
-            resume_state=resume_state,
-            after_main_effect=after_main_effect,
-        )
+        with track_secret_read_as():
+            gated = await _gate_subop(
+                operator=operator,
+                connector_id=connector_id,
+                op_id=op_id,
+                safety_level=safety_level,
+                requires_approval=requires_approval,
+                target=target,
+                params=params,
+                resume_state=resume_state,
+                after_main_effect=after_main_effect,
+            )
         if isinstance(gated, OperationResult):
             return SubopStep(stopped=gated)
         may_send_again = gated is _GoAhead.NO_PERSON
+    # The check right before the step goes out, after its policy gate: a step
+    # that waited there while another step was refused is not sent, and its
+    # journal entry is not started.
+    await raise_if_send_refused()
     entry = (
         journal.start(connector_id, op_id, target, params, may_send_again=may_send_again)
         if journal is not None
         else None
     )
+    mark_step_sent(op_id)
     value = await call()
     if journal is not None and entry is not None:
         journal.finish(entry, value)
@@ -1051,8 +1127,8 @@ async def run_governed_subop(
 def _replayed_subop(journal: StepJournal, op_id: str, replayed: dict[str, Any]) -> SubopStep:
     """What a :func:`run_governed_subop` step with an entry of the earlier run gives back.
 
-    A finished step gives its stored result (``None`` for a credential write
-    or make). A step with no stored end, or a credential read a person
+    A finished step gives its stored result (``None`` for a step that writes,
+    makes or uses a credential). A step with no stored end, or a credential read a person
     approved, stops the run.
     """
     if replayed.get("status") in (STEP_DONE, STEP_DONE_NO_RESULT):
@@ -1149,6 +1225,7 @@ async def _gate_subop(
     from meho_backplane.agent.invoke import current_agent_run_id_var
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
+    from meho_backplane.op_classes import hidden_stored_param_refusal
     from meho_backplane.operations._audit import policy_decision_var, policy_rule_var
     from meho_backplane.operations._errors import (
         result_awaiting_approval,
@@ -1163,19 +1240,27 @@ async def _gate_subop(
         compute_params_hash,
         policy_gate,
     )
+    from meho_backplane.operations.approval_handoff import ApprovalHandoffKeyError
     from meho_backplane.operations.approval_queue import (
         create_pending_request,
         record_approval_step_event,
         resume_requester_var,
         rights_change_note,
     )
+    from meho_backplane.operations.approved_run_rights import approved_step_refusal_now
     from meho_backplane.operations.dispatcher import (
+        HANDOFF_KEY_MISSING_REASON,
         _audit_denied_and_return,
         _build_park_effect,
         _destructive_binding_refusal,
         _preflight_denied_refusal,
     )
     from meho_backplane.operations.op_policy import apply_step_policy
+    from meho_backplane.operations.run_step_rules import (
+        highest_level,
+        step_rule_rows,
+        step_wait_reason_after_approval,
+    )
     from meho_backplane.operations.service_grants import _sandbox_delete_exception
     from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
     from meho_backplane.policy.stamp import take_rule
@@ -1201,14 +1286,15 @@ async def _gate_subop(
     # here — reproducing the approved step through the governed path — instead
     # of re-parking forever. Checked before ``policy_gate`` so a service /
     # agent principal whose sub-op parked resumes without a standing grant.
-    if _subop_resume_cleared(op_id=op_id, params=params):
-        return _GoAhead.PERSON
+    # Its risk level and the grants of the agent that asked are read below,
+    # before it clears.
+    cleared = _subop_resume_cleared(op_id=op_id, params=params)
 
     # Before the approved step, every step is one the first run did,
     # and the stored ones were replayed above. A governed step before it that
     # is not itself ``after_main_effect`` is refused before it runs, whatever
     # the policy verdict would be.
-    if not after_main_effect and _resume_has_not_reached_approved_step():
+    if not cleared and not after_main_effect and _resume_has_not_reached_approved_step():
         composite_ctx = composite_dispatch_var.get()
         composite_op_id = composite_ctx[0] if composite_ctx is not None else "<unknown>"
         approved = composite_resume_var.get()
@@ -1248,6 +1334,36 @@ async def _gate_subop(
     # Some params make a step wait for a person, as for a called operation.
     raise_descriptor_for_params(descriptor, params)
 
+    if cleared:
+        # The approved step is checked again, as a single call is: its risk
+        # level now against its card, and the agent that asked
+        # (:mod:`.approved_run_rights`). With CUSTOM_POLICY on, the stored
+        # level of the step's operation counts too (``step_rule_rows``), as
+        # for a child call; with it off nothing more is read.
+        step_refusal = await approved_step_refusal_now(
+            operator=operator,
+            descriptor=descriptor,
+            connector_id=connector_id,
+            target=target,
+            level_rows=await step_rule_rows(descriptor, operator.tenant_id),
+        )
+        if step_refusal is None:
+            return _GoAhead.PERSON
+        policy_token = policy_decision_var.set(PermissionVerdict.DENY.value)
+        try:
+            duration_ms = (time.monotonic() - started) * 1000.0
+            return await _audit_denied_and_return(
+                result_denied(op_id, step_refusal, duration_ms),
+                operator=operator,
+                descriptor=descriptor,
+                target=target,
+                params=params,
+                params_hash=params_hash,
+                duration_ms=duration_ms,
+            )
+        finally:
+            policy_decision_var.reset(policy_token)
+
     # #4622: the step's params reach the gate so a delete grant (sandbox
     # mode) can store the step's proposed effect on its grant-use row. No
     # preview hash: a ``destructive`` step stays refused under any grant.
@@ -1259,23 +1375,32 @@ async def _gate_subop(
         params=params,
     )
     step_rule = take_rule()
+    # The rows the step rule reads: with CUSTOM_POLICY on, a copy for each
+    # stored row of the step's operation; with it off, the step's row.
+    rule_rows = await step_rule_rows(descriptor, operator.tenant_id)
+    # With CUSTOM_POLICY on, the reason MEHO stores when the step rule makes
+    # the step wait; ``None`` for every other wait, as with the switch off.
+    wait_reason: str | None = None
     if verdict is PermissionVerdict.AUTO_EXECUTE:
         # A step marked for a sandbox delete grant is cleared here only by
         # that grant: no other grant covers it.
-        if not credential_step_waits_after_approval(op_id) and (
-            not descriptor.credential_call
-            or _sandbox_delete_exception(op_id, None, descriptor, params)
+        if credential_step_waits_after_approval(op_id) or (
+            descriptor.credential_call
+            and not _sandbox_delete_exception(op_id, None, descriptor, params)
         ):
+            _log.info("composite_credential_step_waits_after_approval", op_id=op_id)
+            verdict = PermissionVerdict.NEEDS_APPROVAL
+        elif wait_reason := await step_wait_reason_after_approval(
+            rule_rows, operator, target=target, connector_id=connector_id, params=params
+        ):
+            _log.info("composite_step_keeps_own_approval_after_approval", op_id=op_id)
+            verdict = PermissionVerdict.NEEDS_APPROVAL
+        else:
             return _GoAhead.NO_PERSON
-        _log.info("composite_credential_step_waits_after_approval", op_id=op_id)
-        verdict = PermissionVerdict.NEEDS_APPROVAL
     # #3980: a person approved this run, so a step that would only wait goes
     # ahead. A ``deny`` stays a deny.
-    if verdict is PermissionVerdict.NEEDS_APPROVAL and _covered_by_approved_run(
-        op_id=op_id,
-        safety_level=descriptor.safety_level,
-        requires_approval=descriptor.requires_approval,
-        always_wait=descriptor.policy_always_wait,
+    if verdict is PermissionVerdict.NEEDS_APPROVAL and await _covered_by_approved_run(
+        rule_rows, operator, target=target, connector_id=connector_id, params=params
     ):
         _log.info("composite_subop_covered_by_approved_run", op_id=op_id)
         return _GoAhead.PERSON
@@ -1335,6 +1460,9 @@ async def _gate_subop(
                 target=target,
                 params=params,
             )
+            # The request carries the level the step rule checked: with
+            # CUSTOM_POLICY on, a stored level above the declared one.
+            proposed_effect["safety_level"] = highest_level((descriptor, *rule_rows))
 
             # #294: a ``destructive``-tier sub-op must fail closed rather than park
             # with only the identifier-only envelope -- the same binding the
@@ -1344,8 +1472,10 @@ async def _gate_subop(
             # caller passes ``destructive`` today, but the seam must never write a
             # weaker row than the dispatcher would for the same tier. #4647: the
             # refusal is audited as a ``denied`` row on the sub-op's path, linked
-            # to the parent's audit id, like the preflight refusal below.
-            if descriptor.safety_level == "destructive":
+            # to the parent's audit id, like the preflight refusal below. With
+            # CUSTOM_POLICY on, a stored ``destructive`` level of the step's
+            # operation counts too (``step_rule_rows``), as for a child call.
+            if any(row.safety_level == "destructive" for row in (descriptor, *rule_rows)):
                 refusal = await _destructive_binding_refusal(
                     op_id=op_id,
                     connector_id=connector_id,
@@ -1395,48 +1525,73 @@ async def _gate_subop(
 
             run_id = current_agent_run_id_var.get()
             sessionmaker = get_sessionmaker()
-            async with sessionmaker() as session:
-                request = await create_pending_request(
-                    session,
+            try:
+                async with sessionmaker() as session:
+                    request = await create_pending_request(
+                        session,
+                        operator=operator,
+                        connector_id=connector_id,
+                        op_id=op_id,
+                        target=target,
+                        params=params,
+                        params_hash=compute_params_hash(params),
+                        run_id=run_id,
+                        # #294: stamp the resolved effect so the row carries its
+                        # severity + blast-radius/preview instead of the identifier-only
+                        # default the tier-keyed guards silently misread.
+                        proposed_effect=proposed_effect,
+                        # #3351: record the parent composite so the approval-resume
+                        # re-enters it (this sub-op's key + gate params are not a
+                        # dispatchable descriptor call), with the state its re-entry
+                        # continues from (#4217). ``None`` outside a composite.
+                        resume_parent=_resume_parent_for_current_composite(
+                            resume_state, after_main_effect=after_main_effect
+                        ),
+                        # #4217: a step that waits again while an approved request is
+                        # re-run belongs to the requester of that request, not to the
+                        # reviewer who runs the re-run. ``None`` outside a re-run.
+                        requester=resume_requester_var.get(),
+                        category=descriptor.policy_category,
+                        install_category=descriptor.policy_install_category,
+                        # A step always gets its own request.
+                        allow_same_call_reuse=False,
+                        wait_reason=wait_reason,
+                        op_class=descriptor_op_class(descriptor),
+                    )
+                    await session.commit()
+            except ApprovalHandoffKeyError:
+                # The step gets its own ``denied`` decision row, like the
+                # other refusals of a step that cannot wait.
+                return await _audit_denied_and_return(
+                    result_denied(
+                        op_id,
+                        hidden_stored_param_refusal(op_id, params) or HANDOFF_KEY_MISSING_REASON,
+                        duration_ms,
+                    ),
                     operator=operator,
-                    connector_id=connector_id,
-                    op_id=op_id,
+                    descriptor=descriptor,
                     target=target,
                     params=params,
-                    params_hash=compute_params_hash(params),
-                    run_id=run_id,
-                    # #294: stamp the resolved effect so the row carries its
-                    # severity + blast-radius/preview instead of the identifier-only
-                    # default the tier-keyed guards silently misread.
-                    proposed_effect=proposed_effect,
-                    # #3351: record the parent composite so the approval-resume
-                    # re-enters it (this sub-op's key + gate params are not a
-                    # dispatchable descriptor call), with the state its re-entry
-                    # continues from (#4217). ``None`` outside a composite.
-                    resume_parent=_resume_parent_for_current_composite(
-                        resume_state, after_main_effect=after_main_effect
-                    ),
-                    # #4217: a step that waits again while an approved request is
-                    # re-run belongs to the requester of that request, not to the
-                    # reviewer who runs the re-run. ``None`` outside a re-run.
-                    requester=resume_requester_var.get(),
-                    category=descriptor.policy_category,
-                    install_category=descriptor.policy_install_category,
+                    params_hash=params_hash,
+                    duration_ms=duration_ms,
                 )
-                await session.commit()
             # Record AFTER commit so a step event can never outlive a failed
-            # transaction; the helper is fail-open.
-            await record_approval_step_event(
-                tenant_id=operator.tenant_id,
-                request=request,
-                decision="pending",
-                audit_id=request._audit_id,  # type: ignore[attr-defined]
-            )
+            # transaction; the helper is fail-open. A request that was
+            # reused (not made here) already had its step event.
+            reused = bool(getattr(request, "_reused", False))
+            if not reused:
+                await record_approval_step_event(
+                    tenant_id=operator.tenant_id,
+                    request=request,
+                    decision="pending",
+                    audit_id=request._audit_id,  # type: ignore[attr-defined]
+                )
             return result_awaiting_approval(
                 op_id,
                 request.id,
                 duration_ms,
-                audit_id=request.request_audit_id,
+                reused=reused,
+                audit_id=getattr(request, "_reuse_audit_id", None) or request.request_audit_id,
                 note=await rights_change_note(request),
             )
 

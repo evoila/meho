@@ -35,13 +35,13 @@ the target's role. When it does not, the call is refused with
 
 from __future__ import annotations
 
-import asyncio
 import re
 from typing import Any
 
 import hvac.exceptions
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.connectors.base import ConnectorUpstreamError
 from meho_backplane.connectors.vault.ops import vault_capability_preflight
 from meho_backplane.connectors.vault.ops_auth import _extract_data, _extract_keys
@@ -65,6 +65,7 @@ from meho_backplane.connectors.vault.ops_identity_oidc_schemas import (
     VAULT_IDENTITY_OIDC_ROLE_READ_PARAMETER_SCHEMA,
     VAULT_IDENTITY_OIDC_ROLE_READ_RESPONSE_SCHEMA,
 )
+from meho_backplane.connectors.vault.path_params import NAME, path_param
 from meho_backplane.connectors.vault.target_auth import vault_client_for_target
 from meho_backplane.operations._preview import PreviewContext, register_permission_preflight
 
@@ -114,13 +115,11 @@ class VaultOidcKeyInUseError(ConnectorUpstreamError):
     first; the dispatcher copies it into the ``connector_error`` extras.
     """
 
-    def __init__(self, key: str, users_kind: str, users: list[str], upstream: str) -> None:
+    def __init__(self, key: str, users_kind: str, users: list[str]) -> None:
         names = ", ".join(users)
-        super().__init__(
-            f"key {key!r} is still used by these {users_kind}: {names}",
-            http_status=400,
-            upstream_message=upstream,
-        )
+        sentence = f"key {key!r} is still used by these {users_kind}: {names}"
+        # The answer shows this sentence in both fields, never the store's words.
+        super().__init__(sentence, http_status=400, upstream_message=sentence)
         self.users_kind = users_kind
         self.users = users
         if users_kind == "roles":
@@ -158,7 +157,7 @@ def _key_in_use_error(
         match = _KEY_IN_USE.search(message.strip())
         if match:
             users = [part.strip() for part in match.group(2).split(",") if part.strip()]
-            return VaultOidcKeyInUseError(name, match.group(1), users, message)
+            return VaultOidcKeyInUseError(name, match.group(1), users)
     return None
 
 
@@ -176,7 +175,7 @@ async def vault_identity_oidc_role_list(
     """
     async with vault_client_for_target(operator, target) as client:
         try:
-            payload = await asyncio.to_thread(client.secrets.identity.list_roles)
+            payload = await to_thread_checked(client.secrets.identity.list_roles)
         except hvac.exceptions.InvalidPath:
             return {"keys": []}
     return {"keys": _extract_keys(payload)}
@@ -191,9 +190,9 @@ async def vault_identity_oidc_role_read(
     ``client.secrets.identity.read_role(name=...)`` and returns the
     unwrapped ``data`` dict (``key``, ``client_id``, ``ttl``, ``template``).
     """
-    name: str = str(params["name"]).strip()
+    name: str = path_param(params, "name", NAME)
     async with vault_client_for_target(operator, target) as client:
-        payload = await asyncio.to_thread(client.secrets.identity.read_role, name=name)
+        payload = await to_thread_checked(client.secrets.identity.read_role, name=name)
     return _extract_data(payload)
 
 
@@ -206,9 +205,9 @@ async def vault_identity_oidc_role_delete(
     ``client.secrets.identity.delete_role(name=...)``. Deleting a missing
     role succeeds in Vault.
     """
-    name: str = str(params["name"]).strip()
+    name: str = path_param(params, "name", NAME)
     async with vault_client_for_target(operator, target) as client:
-        await asyncio.to_thread(client.secrets.identity.delete_role, name=name)
+        await to_thread_checked(client.secrets.identity.delete_role, name=name)
     return {"name": name, "deleted": True}
 
 
@@ -223,7 +222,7 @@ async def vault_identity_oidc_key_list(
     """
     async with vault_client_for_target(operator, target) as client:
         try:
-            payload = await asyncio.to_thread(client.secrets.identity.list_named_keys)
+            payload = await to_thread_checked(client.secrets.identity.list_named_keys)
         except hvac.exceptions.InvalidPath:
             return {"keys": []}
     return {"keys": _extract_keys(payload)}
@@ -238,9 +237,9 @@ async def vault_identity_oidc_key_read(
     ``client.secrets.identity.read_named_key(name=...)`` and returns the
     unwrapped ``data`` dict. Vault never returns the private key.
     """
-    name: str = str(params["name"]).strip()
+    name: str = path_param(params, "name", NAME)
     async with vault_client_for_target(operator, target) as client:
-        payload = await asyncio.to_thread(client.secrets.identity.read_named_key, name=name)
+        payload = await to_thread_checked(client.secrets.identity.read_named_key, name=name)
     return _extract_data(payload)
 
 
@@ -254,10 +253,10 @@ async def vault_identity_oidc_key_delete(
     refuses because the key is still in use, raises
     :class:`VaultOidcKeyInUseError` naming what uses it.
     """
-    name: str = str(params["name"]).strip()
+    name: str = path_param(params, "name", NAME)
     async with vault_client_for_target(operator, target) as client:
         try:
-            await asyncio.to_thread(client.secrets.identity.delete_named_key, name=name)
+            await to_thread_checked(client.secrets.identity.delete_named_key, name=name)
         except hvac.exceptions.InvalidRequest as exc:
             in_use = _key_in_use_error(name, exc)
             if in_use is None:
@@ -324,6 +323,12 @@ def _read_spec(op_id: str, handler: Any, summary: str, description: str) -> dict
         "summary": summary,
         "description": description,
         "tags": ["read-only", "identity", "oidc"],
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "safety_level": "safe",
         "requires_approval": False,
     }
@@ -337,6 +342,13 @@ def _delete_spec(op_id: str, handler: Any, summary: str, description: str) -> di
         "summary": summary,
         "description": description,
         "tags": ["write", "destructive", "identity", "oidc"],
+        "hard_to_undo": "deletes",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "safety_level": "dangerous",
         "requires_approval": True,
     }
@@ -383,6 +395,7 @@ IDENTITY_OIDC_OP_SPECS: tuple[dict[str, Any], ...] = (
         ),
         "parameter_schema": VAULT_IDENTITY_OIDC_ROLE_DELETE_PARAMETER_SCHEMA,
         "response_schema": VAULT_IDENTITY_OIDC_ROLE_DELETE_RESPONSE_SCHEMA,
+        "changes_rights": True,
         "llm_instructions": VAULT_IDENTITY_OIDC_ROLE_DELETE_LLM_INSTRUCTIONS,
     },
     {

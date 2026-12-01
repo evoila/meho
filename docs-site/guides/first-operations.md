@@ -153,14 +153,18 @@ Two honest limits:
   (`proposed_effect`) only when the plan does not need the target. When
   the plan needs the target, `plan_shown` is `false` and `plan_note`
   says the plan is shown on the approval request. An approval-gated
-  operation that writes a credential (for example `vault.kv.put`) is
-  not previewable. It stays `status: "unavailable"`, so its secret
-  params never surface.
+  typed or composite operation that writes a credential and is not
+  destructive (for example `vault.kv.put`) is not previewable. It stays
+  `status: "unavailable"`, so its secret params never surface.
   With the backplane switch `PREVIEW_TYPED_WRITES` on (off by default),
   every typed or composite write previews, also one that waits for
-  approval only for some callers. A credential write with its own safe
-  preview (for example `keycloak.user.reset_password`) then shows only
-  that plan and never copies the params.
+  approval only for some callers. The exception is a typed or composite
+  credential write that is not destructive and has no safe preview of its
+  own: it stays `status: "unavailable"` and gives no `preview_hash`. A
+  typed or composite credential write with its own safe preview (for
+  example `keycloak.user.reset_password`) gives a `preview_hash` and never
+  copies the params. It shows the plan only when that preview builds one;
+  otherwise `plan_shown` is `false`.
 - It is available over MCP, REST (`POST /api/v1/operations/preview`),
   and the CLI (`meho operation preview <connector_id> <op_id>`).
 
@@ -358,7 +362,7 @@ a one-VM drill becomes a cluster-wide incident.
 |---|---|---|
 | `-32602` with `data.reason: unknown_connector` | The `connector_id` names nothing registered — usually a bare product name (`k8s`) where `<impl_id>-<version>` (`k8s-1.x`) belongs. | Use an id from `data.did_you_mean` (close ids). If it is empty, run `meho connector list` and copy the id verbatim. |
 | `-32602` with `data.reason: connector_not_ingested` | The connector is registered but its spec has not been ingested, so it has no operations yet. Recoverable: the error's `data.next_step.verb` carries the exact `meho connector ingest …` command to run. | Run the named command, then retry. |
-| `meho operation groups` returns an empty list | The connector exists but nothing is enabled yet — operations ship default-deny until reviewed/enabled. | `meho connector review <id>`, then enable groups or single ops (`meho connector enable-reads <id>` bulk-enables the read class). |
+| `meho operation groups` returns an empty list | The connector exists but nothing is enabled yet — operations ship default-deny until reviewed/enabled. | `meho connector review <id>`, confirm the attributes of each group (`meho connector confirm-group <id> <group> --as-suggested`), then enable the connector or single ops. |
 | Search cannot find an operation you know exists | Search only indexes **enabled** operations; a disabled op is invisible by design. An unknown `--group` is not an error: the answer has `outcome: unknown_group`, and `narrowing` lists the valid group keys. | Check enablement via `meho connector review`; drop the group filter. |
 | An operation works for another tenant but not for yours | Your tenant turned this built-in operation off for itself. A tenant setting changes only that tenant; the `en` column of `meho connector review` is the install default, the `ten` column is your tenant's own setting. | `meho connector tenant-setting show <id>`; a tenant admin turns it back with `meho connector tenant-setting set <id> <op_id> --on` (or `--default`). |
 | `status: "error"` with `invalid_params` | The params failed the operation's schema. **Do not retry the same arguments verbatim.** | Read `extras.validation_errors`, fix the shape (e.g. `k8s.pod.list` requires exactly one of `namespace` / `all_namespaces: true`), re-call. |

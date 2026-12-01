@@ -112,6 +112,7 @@ from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations.approval_object_check import live_card
 from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.reducer import PassThroughReducer
+from tests._container_ready import start_test_container
 from tests.test_operations_dispatcher import _make_operator
 
 # ---------------------------------------------------------------------------
@@ -221,34 +222,31 @@ def vault_dev_addr(request: pytest.FixtureRequest) -> Iterator[str]:
 
     _server_id, image_var, default_image, expected_product = request.param
     image = os.environ.get(image_var, default_image)
-    container = DockerContainer(image).with_exposed_ports(8200)
-    if expected_product == "openbao":
-        # Same flags as Vault; given on the command line so the test does
-        # not depend on which environment variable names the image reads.
-        container = container.with_command(
-            f"server -dev -dev-root-token-id={_DEV_ROOT_TOKEN} -dev-listen-address=0.0.0.0:8200"
-        )
-    else:
-        container = container.with_env("VAULT_DEV_ROOT_TOKEN_ID", _DEV_ROOT_TOKEN).with_env(
-            "VAULT_DEV_LISTEN_ADDRESS", "0.0.0.0:8200"
-        )
-    container = container.with_kwargs(cap_add=["IPC_LOCK"])
-    try:
-        container.start()
-    except Exception as exc:
-        # Any boot failure (privileged denied, image pull rate-limit,
-        # cgroup refusal) → clean skip, not a red suite — same stance
-        # the k3d / pgvector container fixtures take. Under CI the OpenBao
-        # case fails instead, so a broken image or proxy cannot hide it.
-        if expected_product == "openbao" and os.environ.get("GITHUB_ACTIONS"):
-            pytest.fail(f"openbao dev container failed to start ({type(exc).__name__}): {exc}")
-        pytest.skip(f"vault dev container failed to start ({type(exc).__name__}): {exc}")
 
+    def make() -> DockerContainer:
+        container = DockerContainer(image).with_exposed_ports(8200)
+        if expected_product == "openbao":
+            # Same flags as Vault; given on the command line so the test does
+            # not depend on which environment variable names the image reads.
+            container = container.with_command(
+                f"server -dev -dev-root-token-id={_DEV_ROOT_TOKEN} -dev-listen-address=0.0.0.0:8200"
+            )
+        else:
+            container = container.with_env("VAULT_DEV_ROOT_TOKEN_ID", _DEV_ROOT_TOKEN).with_env(
+                "VAULT_DEV_LISTEN_ADDRESS", "0.0.0.0:8200"
+            )
+        container = container.with_kwargs(cap_add=["IPC_LOCK"])
+        return container
+
+    # Vault logs this line once the dev server is unsealed and serving;
+    # testcontainers polls the log stream until it appears or the timeout trips.
+    container = start_test_container(
+        make,
+        image=image,
+        what=expected_product,
+        probe=lambda c: wait_for_log_message(c, "server started!", timeout=60),
+    )
     try:
-        # Vault logs this line once the dev server is unsealed and
-        # serving; testcontainers polls the log stream until it appears
-        # or the timeout trips.
-        wait_for_log_message(container, "server started!", timeout=60)
         host = container.get_container_host_ip()
         port = container.get_exposed_port(8200)
         addr = f"http://{host}:{port}"
@@ -2215,6 +2213,107 @@ async def test_userpass_generated_password_is_only_in_kv_and_works_once(
     again = root.secrets.kv.v2.read_secret_version(path="labs/gen-user", mount_point="secret")
     assert again["data"]["metadata"]["version"] == 1
     assert again["data"]["data"]["password"] == stored
+
+
+def _token_policies(addr: str, username: str) -> list[str]:
+    data = _root_client(addr).auth.userpass.read_user(username=username, mount_point="userpass")
+    return sorted(data["data"]["token_policies"])
+
+
+@pytest.mark.asyncio
+async def test_userpass_rotated_password_keeps_the_login_policies(
+    vault_e2e: tuple[_VaultTarget, str],
+) -> None:
+    """A rotation sets only the new password: Vault keeps the login's policies."""
+    target, addr = vault_e2e
+    root = _root_client(addr)
+    root.auth.userpass.create_or_update_user(
+        username="rot-keep",
+        password="made-up-start",
+        token_policies=["default", "e2e-rot-a", "e2e-rot-b"],
+        mount_point="userpass",
+    )
+    before = _token_policies(addr, "rot-keep")
+    assert before == ["default", "e2e-rot-a", "e2e-rot-b"]
+
+    result = await _dispatch_approved(
+        target,
+        "vault.auth.userpass.write",
+        {"username": "rot-keep", "generate_password": {"path": "labs/rot-keep"}, "rotate": True},
+        "op-rot-keep",
+    )
+
+    assert result.status == "ok", result.error
+    assert result.result["credential_generated"] is True
+    assert _token_policies(addr, "rot-keep") == before
+    stored = root.secrets.kv.v2.read_secret_version(
+        path="labs/rot-keep", mount_point=_KV_MOUNT, raise_on_deleted_version=True
+    )["data"]["data"]["password"]
+    login = _root_client(addr).auth.userpass.login(
+        username="rot-keep", password=stored, mount_point="userpass"
+    )
+    assert sorted(login["auth"]["token_policies"]) == before
+
+
+@pytest.mark.asyncio
+async def test_userpass_rotation_needs_only_the_login_path_and_the_kv_path(
+    vault_e2e: tuple[_VaultTarget, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A role with create, update and read on the login path and the KV path can rotate."""
+    target, addr = vault_e2e
+    root = _root_client(addr)
+    root.auth.userpass.create_or_update_user(
+        username="rot-narrow",
+        password="made-up-start",
+        token_policies=["default"],
+        mount_point="userpass",
+    )
+    root.sys.create_or_update_policy(
+        name="e2e-rotate-narrow",
+        policy=(
+            'path "auth/userpass/users/rot-narrow" '
+            '{ capabilities = ["create", "update", "read"] }\n'
+            f'path "{_KV_MOUNT}/data/labs/rot-narrow" '
+            '{ capabilities = ["create", "update", "read"] }\n'
+        ),
+    )
+
+    @asynccontextmanager
+    async def _narrow_login(
+        _operator: Any, *, role: str | None = None, mount_path: str | None = None
+    ) -> AsyncIterator[hvac.Client]:
+        login = _root_client(addr).auth.token.create(
+            policies=["e2e-rotate-narrow"], no_default_policy=True, ttl="10m"
+        )
+        token = login["auth"]["client_token"]
+        try:
+            yield hvac.Client(url=addr, token=token)
+        finally:
+            _root_client(addr).auth.token.revoke(token)
+
+    monkeypatch.setattr(_auth_vault, "vault_client_for_operator", _narrow_login)
+
+    result = await _dispatch_approved(
+        target,
+        "vault.auth.userpass.write",
+        {
+            "username": "rot-narrow",
+            "generate_password": {"path": "labs/rot-narrow"},
+            "rotate": True,
+        },
+        "op-rot-narrow",
+    )
+
+    assert result.status == "ok", result.error
+    stored = root.secrets.kv.v2.read_secret_version(
+        path="labs/rot-narrow", mount_point=_KV_MOUNT, raise_on_deleted_version=True
+    )["data"]["data"]["password"]
+    login = _root_client(addr).auth.userpass.login(
+        username="rot-narrow", password=stored, mount_point="userpass"
+    )
+    assert login["auth"]["client_token"]
+    assert _token_policies(addr, "rot-narrow") == ["default"]
 
 
 @pytest.mark.asyncio

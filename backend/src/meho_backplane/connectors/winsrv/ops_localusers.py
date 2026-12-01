@@ -253,6 +253,12 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
         tags=("read-only", "localuser", "inventory"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate local user accounts, their enabled state, and "
@@ -305,6 +311,13 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
         tags=("write", "localuser", "create"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+        changes_rights=True,
         llm_instructions={
             "when_to_use": (
                 "Create a local user account (no password — set it out of "
@@ -354,6 +367,13 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
         tags=("write", "localuser", "set"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
+        changes_rights=True,
         llm_instructions={
             "when_to_use": (
                 "Update a local account's display name, description, "
@@ -399,6 +419,14 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
         tags=("write", "localuser", "delete"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+        hard_to_undo="deletes",
+        changes_rights=True,
         llm_instructions={
             "when_to_use": (
                 "Delete a local user account. Irreversible; approval-gated — "

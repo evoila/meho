@@ -19,6 +19,14 @@ Design:
 * **Atomic writes** — content is written to a ``.tmp`` sibling then
   :func:`os.replace`\\d into place, so a crash mid-write never leaves a
   half-written batch a later drain would choke on.
+* **Set-aside folder** — a batch that MEHO refuses every time is moved to the
+  ``set-aside`` folder inside the spool folder, together with the status and
+  the code MEHO answered with (no free text), and a mark that says whether
+  MEHO has saved the notice of that batch. The runner reads the folder only
+  to send the notices that MEHO has not saved, and the count; it never sends
+  a set-aside batch again. It keeps at most ``max_files`` batches: before one more
+  is set aside past the limit, the oldest set-aside batch is removed and a
+  warning names its file, its status and its code.
 * **Bounded** — before each write, oldest files are dropped until adding
   one more stays within ``max_files``; each drop logs a warning. A runner
   partitioned for a long time sheds the oldest results rather than filling
@@ -29,15 +37,17 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import json
 import os
 import time
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
 import structlog
 
-from meho_backplane.runner.wire import RunnerResult, RunnerResultBatch
+from meho_backplane.runner.wire import RunnerResult, RunnerResultBatch, SetAsideNotice
 
 __all__ = ["ExecutedCommandStore", "ResultSpool"]
 
@@ -53,6 +63,15 @@ def _log() -> structlog.typing.FilteringBoundLogger:
 
 
 _TMP_SUFFIX = ".tmp"
+_SET_ASIDE_DIR = "set-aside"
+#: The mark in a set-aside file: true once MEHO saved its notice, or once the
+#: runner dropped it.
+_NOTICE_DONE = "notice_done"
+
+
+def _batch_files(folder: Path) -> list[Path]:
+    """Return the batch files of *folder*, oldest-first. Excludes ``.tmp``."""
+    return sorted(p for p in folder.glob("*.json") if not p.name.endswith(_TMP_SUFFIX))
 
 
 class ResultSpool:
@@ -67,7 +86,7 @@ class ResultSpool:
         """Return spooled batch files, oldest-first. Excludes ``.tmp``."""
         if not self._dir.exists():
             return []
-        return sorted(p for p in self._dir.glob("*.json") if not p.name.endswith(_TMP_SUFFIX))
+        return _batch_files(self._dir)
 
     def write_batch(self, batch: RunnerResultBatch) -> Path:
         """Persist *batch* atomically and return its file path."""
@@ -102,6 +121,136 @@ class ResultSpool:
         """Delete a spooled file after it has been re-posted."""
         with contextlib.suppress(FileNotFoundError):
             path.unlink()
+
+    def set_aside(
+        self, path: Path, batch: RunnerResultBatch, *, status: int, code: str | None
+    ) -> None:
+        """Move the spooled batch at *path* to the set-aside folder, with its reason.
+
+        The new file holds the status, the code, the time and the batch. The
+        spool file is removed after the new file is in place.
+        """
+        target_dir = self._dir / _SET_ASIDE_DIR
+        target_dir.mkdir(parents=True, exist_ok=True)
+        self._enforce_set_aside_cap(target_dir)
+        final = target_dir / path.name
+        tmp = target_dir / (path.name + _TMP_SUFFIX)
+        record = {
+            "status": status,
+            "code": code,
+            "set_aside_at": datetime.now(UTC).isoformat(),
+            _NOTICE_DONE: False,
+            "batch": json.loads(batch.model_dump_json()),
+        }
+        tmp.write_text(json.dumps(record), encoding="utf-8")
+        os.replace(tmp, final)
+        self.remove(path)
+        _log().warning(
+            "runner_batch_set_aside",
+            path=str(final),
+            results=len(batch.results),
+            status=status,
+            code=code,
+        )
+
+    @staticmethod
+    def notices_of(
+        batch: RunnerResultBatch, *, status: int, code: str | None
+    ) -> list[SetAsideNotice]:
+        """The notices for the results of a set-aside *batch*."""
+        return [
+            SetAsideNotice(
+                check_ref=result.check_ref,
+                result_uid=result.result_uid,
+                status=status,
+                code=code,
+                produced_at=result.produced_at,
+            )
+            for result in batch.results
+        ]
+
+    def waiting_notices(self) -> list[tuple[str, list[SetAsideNotice]]]:
+        """The notices of each set-aside file whose notice MEHO has not saved, oldest-first.
+
+        A file that cannot be read is left out; the count still names it.
+        """
+        target_dir = self._dir / _SET_ASIDE_DIR
+        if not target_dir.exists():
+            return []
+        out: list[tuple[str, list[SetAsideNotice]]] = []
+        for path in _batch_files(target_dir):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                if record.get(_NOTICE_DONE) is True:
+                    continue
+                batch = RunnerResultBatch.model_validate(record["batch"])
+                notices = self.notices_of(batch, status=record["status"], code=record.get("code"))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+            out.append((path.name, notices))
+        return out
+
+    def mark_notices_done(self, names: list[str]) -> None:
+        """Mark the set-aside files *names*: their notices are not sent again.
+
+        A mark that cannot be written (a full disk, a folder that cannot be
+        written) is logged once for its file, and the runner goes on with its
+        tick. The notice of that file may then go out again on a later tick;
+        MEHO saves a notice it already has only once.
+        """
+        target_dir = self._dir / _SET_ASIDE_DIR
+        for name in names:
+            path = target_dir / name
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                record[_NOTICE_DONE] = True
+            except (OSError, ValueError, TypeError):
+                # Removed by the folder limit, or unreadable: nothing to mark.
+                continue
+            tmp = target_dir / (name + _TMP_SUFFIX)
+            try:
+                tmp.write_text(json.dumps(record), encoding="utf-8")
+                os.replace(tmp, path)
+            except OSError as exc:
+                with contextlib.suppress(OSError):
+                    tmp.unlink(missing_ok=True)
+                _log().warning("runner_set_aside_mark_failed", path=name, error=str(exc))
+
+    def _enforce_set_aside_cap(self, target_dir: Path) -> None:
+        """Remove the oldest set-aside batches until one more stays within ``max_files``."""
+        files = _batch_files(target_dir)
+        while files and len(files) >= self._max_files:
+            oldest = files.pop(0)
+            status: object = None
+            code: object = None
+            with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+                record = json.loads(oldest.read_text(encoding="utf-8"))
+                status, code = record.get("status"), record.get("code")
+            with contextlib.suppress(FileNotFoundError):
+                oldest.unlink()
+            _log().warning(
+                "runner_set_aside_overflow_drop",
+                path=oldest.name,
+                status=status,
+                code=code,
+                max_files=self._max_files,
+            )
+
+    def set_aside_summary(self) -> tuple[int, datetime | None]:
+        """Return how many batches are set aside and when the newest was set aside."""
+        target_dir = self._dir / _SET_ASIDE_DIR
+        if not target_dir.exists():
+            return 0, None
+        files = _batch_files(target_dir)
+        newest: datetime | None = None
+        for path in files:
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))["set_aside_at"]
+                at = datetime.fromisoformat(raw)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            newest = at if newest is None or at > newest else newest
+        return len(files), newest
 
     def _enforce_cap(self) -> None:
         """Drop oldest files until one more write stays within the cap."""

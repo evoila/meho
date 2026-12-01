@@ -146,6 +146,7 @@ func printTargetSummary(w io.Writer, t *api.Target) {
 	}
 	fmt.Fprintf(w, "%-18s %s\n", "auth_model:", string(t.AuthModel))
 	fmt.Fprintf(w, "%-18s %t\n", "vpn_required:", t.VpnRequired)
+	fmt.Fprintf(w, "%-18s %s\n", "high_risk:", highRiskText(t.HighRisk, (*string)(t.HighRiskSource)))
 	if t.SecretRef != nil && *t.SecretRef != "" {
 		if t.SecretRefDerived != nil && *t.SecretRefDerived {
 			fmt.Fprintf(w, "%-18s %s (built from the target name; store the credential there or set --secret-ref)\n", "secret_ref:", output.SafeText(*t.SecretRef))
@@ -168,11 +169,33 @@ func printTargetSummary(w io.Writer, t *api.Target) {
 	if len(t.Extras) > 0 {
 		fmt.Fprintf(w, "%-18s %s\n", "extras:", output.SafeText(formatExtras(t.Extras)))
 	}
+	if line := keycloakRealmsLine(t); line != "" {
+		fmt.Fprintf(w, "%-18s %s\n", "realms:", output.SafeText(line))
+	}
 	// Render timestamps in the same RFC3339Z shape the backend's
 	// model_dump(mode="json") emits, so --json output and the human
 	// view show byte-identical strings.
 	fmt.Fprintf(w, "%-18s %s\n", "created_at:", t.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"))
 	fmt.Fprintf(w, "%-18s %s\n", "updated_at:", t.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z"))
+}
+
+// keycloakRealmsLine shows the admin realm and the managed realm of a
+// Keycloak target side by side. The target works on the managed realm only
+// and signs in to the admin realm (`master` when none is set). It is empty
+// for any other product.
+func keycloakRealmsLine(t *api.Target) string {
+	if !strings.EqualFold(strings.TrimSpace(t.Product), "keycloak") {
+		return ""
+	}
+	admin, _ := t.Extras["admin_realm"].(string)
+	if admin == "" {
+		admin = "master"
+	}
+	managed, _ := t.Extras["managed_realm"].(string)
+	if managed == "" {
+		managed = "(not set)"
+	}
+	return fmt.Sprintf("admin=%s, managed=%s", admin, managed)
 }
 
 // formatSecretFieldMap renders the secret field map as a sorted
@@ -257,4 +280,20 @@ func formatScalar(v any) string {
 		}
 		return string(blob)
 	}
+}
+
+// highRiskText says whether a target is high risk, and who set the mark:
+// "yes (set by meho)", "yes (set by admin)" or "no". It says "unknown"
+// when the server's answer has no high_risk field.
+func highRiskText(highRisk *bool, source *string) string {
+	if highRisk == nil {
+		return "unknown"
+	}
+	if !*highRisk {
+		return "no"
+	}
+	if source == nil || *source == "" {
+		return "yes"
+	}
+	return "yes (set by " + *source + ")"
 }

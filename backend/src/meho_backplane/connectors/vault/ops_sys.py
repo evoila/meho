@@ -93,11 +93,11 @@ based) and FastAPI does not auto-offload blocking I/O inside an
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import meho_backplane.auth.vault as _auth_vault
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.connectors.vault.ops_sys_bootstrap import (
     VAULT_SYS_AUTH_ENABLE_LLM_INSTRUCTIONS,
     VAULT_SYS_AUTH_ENABLE_PARAMETER_SCHEMA,
@@ -460,7 +460,7 @@ async def vault_sys_seal_status(
     """
     _ = params  # schema-validated empty object; no inputs to extract.
     async with _auth_vault.vault_client_for_operator(operator) as client:
-        return await asyncio.to_thread(client.sys.read_seal_status)
+        return await to_thread_checked(client.sys.read_seal_status)
 
 
 async def vault_sys_mounts_list(
@@ -491,7 +491,7 @@ async def vault_sys_mounts_list(
     """
     _ = params
     async with _auth_vault.vault_client_for_operator(operator) as client:
-        response = await asyncio.to_thread(client.sys.list_mounted_secrets_engines)
+        response = await to_thread_checked(client.sys.list_mounted_secrets_engines)
         # hvac returns the full Vault envelope ({request_id, data, ...}).
         # The mount map lives under ``data``; fall back to the whole
         # response on the (older-hvac) chance the envelope is unwrapped.
@@ -519,7 +519,7 @@ async def vault_sys_auth_list(
     """
     _ = params
     async with _auth_vault.vault_client_for_operator(operator) as client:
-        response = await asyncio.to_thread(client.sys.list_auth_methods)
+        response = await to_thread_checked(client.sys.list_auth_methods)
         auth_methods = response.get("data", response) if isinstance(response, dict) else response
         return {"auth_methods": auth_methods}
 
@@ -583,6 +583,12 @@ async def register_vault_sys_typed_operations(
         version="1.x",
         impl_id="vault",
         op_id="vault.sys.health",
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=vault_sys_health,
         summary="Check HashiCorp Vault cluster health (reachable / sealed / serving).",
         description=(
@@ -611,6 +617,12 @@ async def register_vault_sys_typed_operations(
         version="1.x",
         impl_id="vault",
         op_id="vault.sys.seal_status",
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=vault_sys_seal_status,
         summary="Read HashiCorp Vault seal status and unseal progress.",
         description=(
@@ -635,6 +647,12 @@ async def register_vault_sys_typed_operations(
         version="1.x",
         impl_id="vault",
         op_id="vault.sys.mounts.list",
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=vault_sys_mounts_list,
         summary="List the secret backends enabled on a HashiCorp Vault target.",
         description=(
@@ -658,6 +676,12 @@ async def register_vault_sys_typed_operations(
         version="1.x",
         impl_id="vault",
         op_id="vault.sys.auth.list",
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=vault_sys_auth_list,
         summary="List the auth methods enabled on a HashiCorp Vault target.",
         description=(
@@ -684,6 +708,12 @@ async def register_vault_sys_typed_operations(
         version="1.x",
         impl_id="vault",
         op_id="vault.sys.ha_status",
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=vault_sys_ha_status,
         summary="List every node of a HashiCorp Vault cluster and which one is active.",
         description=(
@@ -708,6 +738,12 @@ async def register_vault_sys_typed_operations(
         version="1.x",
         impl_id="vault",
         op_id="vault.sys.raft.autopilot_state",
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=vault_sys_raft_autopilot_state,
         summary="Show the health of every raft server in a HashiCorp Vault cluster.",
         description=(
@@ -734,6 +770,12 @@ async def register_vault_sys_typed_operations(
         version="1.x",
         impl_id="vault",
         op_id="vault.sys.policy.read",
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=vault_sys_policy_read,
         summary="Read one HashiCorp Vault ACL policy body by name.",
         description=(
@@ -757,6 +799,12 @@ async def register_vault_sys_typed_operations(
         version="1.x",
         impl_id="vault",
         op_id="vault.sys.policy.list",
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=vault_sys_policy_list,
         summary="List the configured ACL policy names on a HashiCorp Vault target.",
         description=(
@@ -780,6 +828,12 @@ async def register_vault_sys_typed_operations(
         version="1.x",
         impl_id="vault",
         op_id="vault.sys.policy.write",
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=vault_sys_policy_write,
         summary="Create or replace a HashiCorp Vault ACL policy (dangerous, approval-gated).",
         description=(
@@ -796,6 +850,8 @@ async def register_vault_sys_typed_operations(
         tags=["write", "policy", "acl", "dangerous"],
         safety_level="dangerous",
         requires_approval=True,
+        hard_to_undo="overwrites",
+        changes_rights=True,
         llm_instructions=VAULT_SYS_POLICY_WRITE_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )
@@ -804,6 +860,12 @@ async def register_vault_sys_typed_operations(
         version="1.x",
         impl_id="vault",
         op_id="vault.sys.policy.delete",
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=vault_sys_policy_delete,
         summary="Delete a HashiCorp Vault ACL policy by name (dangerous, approval-gated).",
         description=(
@@ -820,6 +882,8 @@ async def register_vault_sys_typed_operations(
         tags=["write", "policy", "acl", "dangerous"],
         safety_level="dangerous",
         requires_approval=True,
+        hard_to_undo="deletes",
+        changes_rights=True,
         llm_instructions=VAULT_SYS_POLICY_DELETE_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )
@@ -834,6 +898,12 @@ async def register_vault_sys_typed_operations(
         version="1.x",
         impl_id="vault",
         op_id="vault.sys.auth.enable",
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=vault_sys_auth_enable,
         summary="Enable a HashiCorp Vault auth method (dangerous, approval-gated).",
         description=(
@@ -851,6 +921,7 @@ async def register_vault_sys_typed_operations(
         tags=["write", "auth-methods", "bootstrap", "dangerous"],
         safety_level="dangerous",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions=VAULT_SYS_AUTH_ENABLE_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )
@@ -859,6 +930,12 @@ async def register_vault_sys_typed_operations(
         version="1.x",
         impl_id="vault",
         op_id="vault.sys.auth.tune",
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=vault_sys_auth_tune,
         summary="Tune an enabled HashiCorp Vault auth method (caution, approval-gated).",
         description=(
@@ -883,6 +960,12 @@ async def register_vault_sys_typed_operations(
         version="1.x",
         impl_id="vault",
         op_id="vault.sys.mounts.enable",
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=vault_sys_mounts_enable,
         summary="Enable a HashiCorp Vault secret engine (dangerous, approval-gated).",
         description=(
@@ -908,6 +991,12 @@ async def register_vault_sys_typed_operations(
         version="1.x",
         impl_id="vault",
         op_id="vault.sys.mounts.tune",
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=vault_sys_mounts_tune,
         summary="Tune an enabled HashiCorp Vault secret engine (caution, approval-gated).",
         description=(

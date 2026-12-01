@@ -6,7 +6,7 @@
 The operation table in :mod:`meho_backplane.connectors.entra.typed_ops` reads
 them. Every parameter field has a description and every schema has at least
 one example, as the operation contract check asks
-(``backend/tests/test_operation_contracts.py``).
+(``backend/tests/cross/test_operation_contracts.py``).
 """
 
 from __future__ import annotations

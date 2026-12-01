@@ -128,6 +128,13 @@ grant of a service login and no run approval of an automation run covers them.
 MEHO refuses to create such a grant or run approval, and at call time a stored
 one does not clear the wait.
 
+A platform admin can turn approval off for such an operation, for the whole
+install or for one tenant's own copy. Both the console and the REST API or CLI
+need a written reason; the REST API and the CLI also need a fresh sign-in. The
+edit is written to the audit log. After it, a person in the web console runs
+these two at once, because they are `caution`. A standing grant or a run
+approval still does not cover them.
+
 The three `dangerous` ops (`user.delete`, `group.delete`, `computer.delete`) are
 `requires_approval=True` — a dispatch parks at `needs-approval` for a human
 decision (the rke2 write mold; the generic params-echo default (#1856) surfaces
@@ -501,6 +508,17 @@ generated Go client knows the token).
   turn the check off for that one target. A secret with neither stops the
   connection before any credential is sent (`SshHostKeyUnpinnedError` in
   `connectors/adapters/ssh.py`).
+
+## What a target needs
+
+`MsadConnector` declares what a target of this product needs. The core only reads it; no login code changed.
+
+- Default port: 22.
+- Extra settings: none. The code reads no key of the target's `extras`.
+- Login: Two ways. `key`: `username` (optional), `ssh_private_key` (several lines), `known_hosts` (several lines). `password`: `username` (optional), `password`, `known_hosts` (several lines). `SshConnector._auth_config` also accepts `private_key` in place of `ssh_private_key`; the form shows the main name. `known_hosts` is required because the adapter refuses a host whose key it cannot check. On a Windows host set `username`: without it the adapter logs in as `root`.
+- Test read: `msad.domain.info` (a `safe` read that needs no input).
+
+The declaration is on this class only. See [connector-target-form.md](connector-target-form.md).
 
 ## References
 

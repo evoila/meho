@@ -169,7 +169,10 @@ Each connector that holds Vault-sourced credentials or session tokens caches
 them per target, with no operator dimension. The key is the target's
 `(tenant_id, id)` (`target_cache_key` in
 `backend/src/meho_backplane/connectors/_shared/cache_key.py`), so two
-same-named targets in two tenants never share an entry. Login tokens use
+same-named targets in two tenants never share an entry. A cache of a
+credential, token or client made from the target's secret also keys on the
+secret reference (`target_secret_cache_key`), so a call uses only an entry
+made from the secret reference its own target names. Login tokens use
 `credential_cache_key` instead: two targets in one tenant with the same
 secret and the same login address share one token and one login.
 This is intentional under the only auth model State 2 supports
@@ -207,7 +210,7 @@ For a target tagged `shared_service_account`:
 | --- | --- | --- | --- |
 | Shared VCF helper (used by the VMware connectors of the enterprise pack) | `backend/src/meho_backplane/connectors/_shared/vcf_auth.py` | `CredentialsCache` | Credential dict cache; per-target `{username, password}`. |
 | harbor | `backend/src/meho_backplane/connectors/harbor/connector.py` | `_creds_cache` (in `_load_credentials`) | Credential dict cache; per-target `{username, password}` consumed via HTTP Basic. |
-| SSH adapter (every connector built on `SshConnector`) | `backend/src/meho_backplane/connectors/adapters/ssh.py` | `_connections` (in `_connect`) | Open SSH connection pool, keyed on `(tenant_id, id, caller kind, caller sub)`. Not a credential cache: an entry is a logged-in session, so it is handed back only to the caller whose own Vault read opened it. The caller kind keeps the check runner, a call without a token (a runbook verification) and an operator-less probe in their own slots, also when they run under a person's `sub`. `invalidate_credentials` drops every caller's connection to the target. |
+| SSH adapter (every connector built on `SshConnector`) | `backend/src/meho_backplane/connectors/adapters/ssh.py` | `_connections` (in `_connect`) | Open SSH connection pool, keyed on `(tenant_id, id, secret_ref, caller kind, caller sub, change time)`. The change time is the target's `connection_changed_at` (else `updated_at`), so after a change of host, port, secret reference, secret field map or any other connection setting, a call uses only a connection opened with the values it was given. When the pool keeps a connection with a newer change time, it closes every connection of the same target with an older one, and a call with older values does not log in (`SshTargetChangedError`). Not a credential cache: an entry is a logged-in session, so it is handed back only to the caller whose own Vault read opened it. The caller kind keeps the check runner, a call without a token (a runbook verification) and an operator-less probe in their own slots, also when they run under a person's `sub`. `invalidate_credentials` drops every caller's connection to the target. |
 
 The other public connectors follow the same pattern: a `SecretReaders` list
 and an `invalidate_credentials` hook. They are `argocd`, `azure`, `entra`,
@@ -238,7 +241,8 @@ The guard has two parts:
   (`check_runner_dispatch`) is part of the key and it never counts as
   that person. The vendor login stays shared: a new
   caller gets the cached token after their read, without a second login
-  (some vendors allow only one active session per user). A target change
+  (some vendors allow only one active session per user). A read counts for
+  the exact `secret_ref` the target held at the read. A target change
   (`invalidate_credentials`) forgets the readers of that target together
   with its entries. The synthesised system operator is never recorded, so
  it runs the loader every time; on a live Vault that read fails

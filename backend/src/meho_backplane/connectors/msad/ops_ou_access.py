@@ -283,6 +283,13 @@ OU_ACCESS_OPS: tuple[MsadOp, ...] = (
         tags=("write", "ou", "access-rule"),
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+        changes_rights=True,
         llm_instructions={
             "when_to_call": (
                 "Call while building a domain to let a group create computer accounts "
@@ -317,6 +324,13 @@ OU_ACCESS_OPS: tuple[MsadOp, ...] = (
         tags=("write", "ou", "access-rule"),
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+        changes_rights=True,
         llm_instructions={
             "when_to_call": (
                 "Call to undo msad.ou.grant-create-child, for example when a group no "

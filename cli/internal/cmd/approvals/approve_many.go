@@ -39,15 +39,29 @@ type manyResult struct {
 // runApproveMany approves several requests in one run, with one approval
 // sign-in (#5515). It shows each request and asks for a yes for each
 // one: each approval is a separate decision about one request. A request
-// that is not pending, or that the person does not say yes to, is
-// skipped. The run stops at the first request MEHO refuses.
+// that the person does not say yes to is skipped. A request that runs a
+// script is never asked about here: the line says to approve it with its
+// own id. From a terminal, such a request and a request that is not
+// pending are skipped and the run goes on. When the answers do not come
+// from a terminal (a pipe or a file), the run stops at the first request
+// it cannot ask, so that no answer reaches another request. The run
+// stops at a request whose read fails or does not give that request: it
+// prints every result so far, says that no decision was sent for that
+// request and the ones after it, and ends with the error of the read. The
+// run also stops at the first request MEHO refuses.
 func runApproveMany(cmd *cobra.Command, idArgs []string, reason string, jsonOut bool, backplaneOverride string) error {
 	ids := make([]uuid.UUID, 0, len(idArgs))
+	seen := make(map[uuid.UUID]bool, len(idArgs))
 	for _, a := range idArgs {
 		id, err := parseRequestID(a)
 		if err != nil {
 			return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(err.Error()), jsonOut)
 		}
+		if seen[id] {
+			return output.RenderError(cmd.ErrOrStderr(), output.Usage(fmt.Sprintf(
+				"the id %s is given twice. Give each id once. Nothing was approved.", id)), jsonOut)
+		}
+		seen[id] = true
 		ids = append(ids, id)
 	}
 	backplaneURL, err := backplane.Resolve(backplaneOverride)
@@ -67,25 +81,51 @@ func runApproveMany(cmd *cobra.Command, idArgs []string, reason string, jsonOut 
 		r := reason
 		body.Reason = &r
 	}
+	piped := !inputIsTerminal(cmd.InOrStdin())
 	results := make([]manyResult, 0, len(ids))
 	for i, id := range ids {
 		res := manyResult{ID: id.String()}
 		detail, err := fetchDetail(ctx, client, id)
-		if err != nil {
-			return routeRequestError(cmd, backplaneURL, err, jsonOut)
+		if err != nil || detail == nil || detail.Id != id || !knownStatus(detail.Status) {
+			res.Outcome, res.Detail = manySkipped, manyNotRead(len(ids)-i-1)
+			results = append(results, res)
+			if !jsonOut {
+				printManyResult(cmd.OutOrStdout(), res)
+			}
+			printManySummary(cmd, results, jsonOut)
+			if err != nil {
+				return routeRequestError(cmd, backplaneURL, err, jsonOut)
+			}
+			return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(fmt.Sprintf(
+				"MEHO did not answer with request %s, so the run stopped there.", id)), jsonOut)
 		}
-		if detail == nil {
-			return output.RenderError(cmd.ErrOrStderr(),
-				output.Unexpected("backplane returned 200 OK but no JSON body decoded against ApprovalRequestView"),
-				jsonOut)
-		}
+		_, isScript := scriptRequest(detail)
+		skip := ""
 		switch {
 		case detail.Status != api.ApprovalRequestStatusPending:
-			res.Outcome, res.Detail = manySkipped, fmt.Sprintf("it is %s, not pending", detail.Status)
+			skip = fmt.Sprintf("it is %s, not pending", detail.Status)
+		case isScript:
+			skip = onItsOwn(id.String())
+		}
+		if skip != "" && piped {
+			// Answers from a pipe come in a fixed order: going on would
+			// give the line meant for this request to the next one.
+			res.Outcome, res.Detail = manySkipped, manyPipeStop(skip, len(ids)-i-1)
+			results = append(results, res)
+			if !jsonOut {
+				printManyResult(cmd.OutOrStdout(), res)
+			}
+			printManySummary(cmd, results, jsonOut)
+			return output.RenderError(cmd.ErrOrStderr(), output.Usage(fmt.Sprintf(
+				"request %s was not asked about (%s), so the run stopped there. "+
+					"With answers from a pipe, a run with several ids stops at the first request it cannot ask.", id, skip)), jsonOut)
+		}
+		switch {
+		case skip != "":
+			res.Outcome, res.Detail = manySkipped, skip
 		default:
 			showRequest(cmd.ErrOrStderr(), fmt.Sprintf("Request %d of %d:", i+1, len(ids)), detail)
-			prompt := fmt.Sprintf("Type yes to approve request %d of %d. Anything else skips it: ", i+1, len(ids))
-			if !askYes(in, cmd.ErrOrStderr(), prompt) {
+			if !askYes(in, cmd.ErrOrStderr(), fmt.Sprintf("Type yes to approve request %d of %d. Anything else skips it: ", i+1, len(ids))) {
 				res.Outcome, res.Detail = manySkipped, "you did not type yes"
 				break
 			}
@@ -102,6 +142,11 @@ func runApproveMany(cmd *cobra.Command, idArgs []string, reason string, jsonOut 
 			res.decided = resp.JSON200
 			res.Request, err = fetchDetail(ctx, client, id)
 			if err != nil {
+				results = append(results, res)
+				if !jsonOut {
+					printManyResult(cmd.OutOrStdout(), res)
+				}
+				printManySummary(cmd, results, jsonOut)
 				return routeRequestError(cmd, backplaneURL, err, jsonOut)
 			}
 		}
@@ -114,9 +159,29 @@ func runApproveMany(cmd *cobra.Command, idArgs []string, reason string, jsonOut 
 	return nil
 }
 
+// manyPipeStop is the result of a request that is not asked about (skip
+// says why) when the answers do not come from a terminal. The run stops
+// there; left is the number of ids after it.
+func manyPipeStop(skip string, left int) string {
+	return skip + fmt.Sprintf(". The answers do not come from a terminal, so the run stopped here: "+
+		"no decision was sent for this request or for the %d request(s) after it", left)
+}
+
+// manyNotRead is the result of a request whose read failed or did not
+// give that request. The run stops there; left is the number of ids after
+// it.
+func manyNotRead(left int) string {
+	return fmt.Sprintf("MEHO did not answer with this request, so it was not shown. The run stopped here: "+
+		"no decision was sent for this request or for the %d request(s) after it", left)
+}
+
 func printManyResult(w io.Writer, res manyResult) {
 	if res.Outcome == manyApproved && res.Request != nil {
 		printDecision(w, res.ID, res.Request, res.decided)
+		return
+	}
+	if res.Outcome == manyApproved {
+		fmt.Fprintf(w, "approval_request %s approved\n", res.ID)
 		return
 	}
 	fmt.Fprintf(w, "approval_request %s skipped: %s\n", res.ID, res.Detail)

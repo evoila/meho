@@ -15,10 +15,16 @@ store.
 The categories and classifications of operations are in a separate file:
 see [The policy file](policy-file.md).
 
-!!! note "REST only"
+!!! note "Command line, web console and REST"
 
-    The command line and the web console do not have it yet. Today you
-    use the settings file through the REST API, as shown on this page.
+    You can use the file in three ways. They give the same results:
+
+    - the command line: `meho settings export`, `meho settings import`
+      and `meho settings history` (see the
+      [CLI reference](../reference/cli.md)),
+    - the **Settings file** page of the web console (see
+      [Apply a file in the web console](#apply-a-file-in-the-web-console)),
+    - the REST API, as shown on this page.
 
 ## Who may use it
 
@@ -42,7 +48,7 @@ with a token waits for approval. When you send such a file with a token
 (the CLI, a script or an AI tool), MEHO saves nothing and answers `403`:
 
 ```json
-{"detail": "A settings file that adds or changes targets is applied in the web console. A call with a token cannot write targets at once."}
+{"detail": "A settings file that adds or changes targets is applied on the settings file page of the web console (/ui/settings). A call with a token cannot write targets at once."}
 ```
 
 - The preview still works with a token. It shows the target changes.
@@ -50,14 +56,13 @@ with a token waits for approval. When you send such a file with a token
   the file that is the same as the stored one is no change.
 - Two policies change only in the web console:
   `run_approval_target_kinds` turned on and `announce_gate_enabled`
-  turned off. The web console cannot apply a settings file yet, so these
-  two changes cannot be made at all today. See
+  turned off. See
   [Approval policies change only in the web console](#approval-policies-change-only-in-the-web-console).
   The other policies and the conventions apply with a token.
 
-The web console does not have the settings file yet. Until it does, add
-or change each target with `meho targets` or the target API (with a
-token it waits for approval), then import the file.
+Apply such a file on the **Settings file** page of the web console
+(`/ui/settings`). See
+[Apply a file in the web console](#apply-a-file-in-the-web-console).
 
 To call the API from a shell, get a token with the CLI. The value is a
 live login: do not log it or share it.
@@ -128,21 +133,18 @@ Two policies decide how far an approval reaches or whether a gate runs:
   target kind, not only one target.
 - `announce_gate_enabled: false` turns the announce gate off.
 
-These two changes apply only for a person in the web console. The web
-console cannot apply a settings file yet, so today these two changes
-cannot be made at all. When you send such a file with a token (the CLI, a
-script or an AI tool), MEHO answers `403`, names each policy, and saves
+These two changes apply only for a person in the web console: apply the
+file on the **Settings file** page (`/ui/settings`) and give a reason.
+When you send such a
+file with a token (the CLI, a script or an AI tool), MEHO answers `403`,
+names each policy, and saves
 nothing from the file, also not its other parts. This includes
 `policies: null` when the gate is on, because it turns the gate off.
-
-!!! warning "Turn the announce gate on only if you want to keep it on"
-    Turning the gate on applies with a token. Turning it off again
-    cannot be done until the web console can apply a settings file.
 
 - The preview works with a token. It shows the change in `diff` and
   names it in `warnings`.
 - The other direction (`run_approval_target_kinds: false`,
-  `announce_gate_enabled: true`) applies with a token.
+  `announce_gate_enabled: true`) applies with a token. It needs no reason.
 - A value that is the same as the stored one is no change.
 - The other policies apply with a token.
 
@@ -162,6 +164,14 @@ need the database backup, the backup of your secret store and the
 Kubernetes Secrets the install made.
 
 ## Export
+
+```bash
+meho settings export --out meho-settings.yaml
+```
+
+The file at `--out` can be read only by you. Without `--out`, the
+command prints the file. In the web console, click **Export** on the
+**Settings file** page. With the REST API:
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \
@@ -186,6 +196,16 @@ into your secret store, then export again.
 
 Always run the preview first. It checks the file and shows every
 change. It saves nothing.
+
+```bash
+meho settings import meho-settings.yaml --preview
+```
+
+Without `--preview`, the command shows the preview, asks for a yes, and
+then applies the file. `--yes` skips the question. `--json` prints the
+answer of the API as it is. The CLI calls with a token, so the rules of
+[Targets are changed in the web console](#targets-are-changed-in-the-web-console)
+hold for it. With the REST API:
 
 ```bash
 curl -X POST -H "Authorization: Bearer $TOKEN" \
@@ -250,6 +270,45 @@ What the import does:
 - A file that changes nothing gives an empty `diff` and no new history
   entry.
 - One audit row covers the whole import.
+
+### Apply a file in the web console
+
+The **Settings file** page of the web console (`/ui/settings`) runs the
+same preview and import as the REST API. A person in the web console may
+make every change of the file, also the ones that MEHO refuses with a
+token: targets, `run_approval_target_kinds: true` and
+`announce_gate_enabled: false`.
+
+1. Open **Settings file** in the side menu.
+2. Choose your `meho-settings.yaml` and click **Show preview**. MEHO
+   shows every change of the file. When the file has mistakes, MEHO
+   lists each one with its reason and offers no **Apply** button.
+3. Read the preview. A change that MEHO accepts only from a person in
+   the web console has its own note: the two policies, and each target
+   that the file adds or changes. Warnings show also next to mistakes.
+4. When the file turns the announce gate off (also with `policies: null`)
+   or turns `run_approval_target_kinds` on, fill in the **Reason** field
+   (at most 1024 characters). MEHO keeps the reason in the audit row.
+   Without a reason, or with only blanks, MEHO refuses the file and saves
+   nothing from it. Other changes need no reason.
+5. Click **Apply**. MEHO checks the file again and saves it. The answer
+   shows what really changed, and the id of the new entry in the
+   history.
+
+Who may use the page:
+
+- A person with `tenant_admin`, for a file with only their own tenant.
+- A [platform admin](several-tenants.md#the-platform-admin-role) who
+  is a person, for any file.
+- Everyone else gets `403`. An agent, a service or a runner login gets
+  `human_principal_required`, and any other role gets
+  `insufficient_role`.
+
+MEHO saves the changes of an apply and its audit row together. When any
+step of the apply fails, MEHO saves nothing, and the page shows an error,
+not the result. The audit log then names only the attempt. When MEHO refuses the file (for example a file
+for another tenant), the page shows the reason, and the audit log keeps
+the refusal.
 
 ### What the checks refuse
 
@@ -329,6 +388,13 @@ curl -sf -X POST -H "Authorization: Bearer $TOKEN" \
 ```
 
 ## History
+
+```bash
+meho settings history
+```
+
+The **Settings file** page of the web console lists the newest 50
+imports too. With the REST API:
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \

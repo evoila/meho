@@ -29,7 +29,7 @@ import yaml
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CI_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
-_SKIPPED_ON_NO_BACKEND = ("python-lint", "python-unit-shard", "python-integration-shard")
+_SKIPPED_ON_NO_BACKEND = ("python-lint", "python-unit-shard")
 
 
 def _jobs() -> dict[str, Any]:
@@ -165,6 +165,7 @@ def test_docs_only_pull_request_is_also_no_backend(tmp_path: Path) -> None:
         "migrations": "false",
         "docs_only": "true",
         "backend_python": "false",
+        "redaction_compare": "false",
         "single_connector": "",
     }
 
@@ -200,6 +201,7 @@ _FULL_RUN = {
     "migrations": "true",
     "docs_only": "false",
     "backend_python": "true",
+    "redaction_compare": "true",
     "single_connector": "",
 }
 
@@ -243,18 +245,19 @@ def test_connector_only_change_selects_the_connector(tmp_path: Path) -> None:
     # change to one connector folder gives the short connector-only run.
     outputs = _detect(tmp_path, "pull_request", _LOKI_CHANGE)
     assert outputs == {
-        "migrations": "false",
+        "migrations": "true",
         "docs_only": "false",
         "backend_python": "true",
+        "redaction_compare": "false",
         "single_connector": "loki",
     }
 
 
 def test_failing_classifier_with_a_connector_change_runs_everything(tmp_path: Path) -> None:
     # The connector selection runs only after every classifier gave an
-    # answer. Here the migration check answers and the docs-only check
-    # (the one `grep -qvE`) fails: the shorter connector-only run must
-    # not be selected.
+    # answer. Here each `grep -qvE` fails (the backend source part of the
+    # migration check and the docs-only check): the shorter connector-only
+    # run must not be selected.
     tool_dir = _fake_tool(tmp_path, "grep", 2, only_with="-qvE")
     outputs = _detect(tmp_path, "pull_request", _LOKI_CHANGE, tool_dir=tool_dir)
     assert outputs == _FULL_RUN
@@ -309,11 +312,150 @@ def test_quoted_path_runs_everything(tmp_path: Path) -> None:
         "migrations": "true",
         "docs_only": "false",
         "backend_python": "true",
+        "redaction_compare": "true",
         "single_connector": "",
     }
 
 
+# --- The migration test gate (#7299) ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        ["backend/src/meho_backplane/auth/principal.py"],
+        ["backend/src/meho_backplane/audit/models.py", "docs/codebase/devops.md"],
+        ["backend/src/meho_backplane/ui/static/src/app/main.js"],
+        ["backend/alembic/versions/0001_x.py"],
+        ["backend/tests/migrations/test_x.py"],
+        [".github/workflows/migration-heads.yml"],
+        ["scripts/ci/check_migration_compat.py"],
+    ],
+)
+def test_pull_request_with_backend_source_or_migration_change_runs_migration_tests(
+    tmp_path: Path, changed: list[str]
+) -> None:
+    assert _detect(tmp_path, "pull_request", changed)["migrations"] == "true"
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        ["docs/codebase/devops.md"],
+        ["cli/main.go"],
+        ["backend/src/meho_backplane/ui/templates/audit/list.html"],
+        ["backend/src/meho_backplane/connectors/loki/README.md"],
+        ["backend/tests/test_x.py", "backend/tests/unit/test_y.py"],
+        ["backend/pyproject.toml"],
+    ],
+)
+def test_pull_request_without_backend_source_or_migration_change_skips_migration_tests(
+    tmp_path: Path, changed: list[str]
+) -> None:
+    assert _detect(tmp_path, "pull_request", changed)["migrations"] == "false"
+
+
+# The shared test files the migration suite uses from outside its own folder
+# (#7312): the parent conftest runs `alembic upgrade head` for it, and the
+# rest are package files and helper modules it imports.
+@pytest.mark.parametrize(
+    "path",
+    [
+        "backend/tests/conftest.py",
+        "backend/tests/__init__.py",
+        "backend/tests/_hashed_tokens.py",
+        "backend/tests/_oidc_jwt_helpers.py",
+        "backend/tests/_pgvector_image.py",
+        "backend/tests/fixtures/__init__.py",
+        "backend/tests/fixtures/synthetic_n_plus_1.py",
+    ],
+)
+def test_pull_request_with_a_shared_migration_test_helper_runs_migration_tests(
+    tmp_path: Path, path: str
+) -> None:
+    assert _detect(tmp_path, "pull_request", [path])["migrations"] == "true"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "backend/tests/test_audit_caller_kind.py",
+        "backend/tests/integration/conftest.py",
+        "backend/tests/fixtures/audit_rows_seed.py",
+        "backend/tests/_unit_shard_split.py",
+    ],
+)
+def test_pull_request_with_another_test_file_skips_migration_tests(
+    tmp_path: Path, path: str
+) -> None:
+    assert _detect(tmp_path, "pull_request", [path])["migrations"] == "false"
+
+
+def test_merge_group_always_runs_migration_tests(tmp_path: Path) -> None:
+    assert _detect(tmp_path, "merge_group", ["docs/x.md"])["migrations"] == "true"
+
+
+def test_failing_backend_source_filter_runs_everything(tmp_path: Path) -> None:
+    # The source filter is the one `grep -E` without `-q`. When it fails,
+    # the detector keeps every fail-safe default.
+    tool_dir = _fake_tool(tmp_path, "grep", 2, only_with="-E")
+    outputs = _detect(tmp_path, "pull_request", ["cli/main.go"], tool_dir=tool_dir)
+    assert outputs == _FULL_RUN
+
+
+def test_migration_job_runs_on_the_migrations_output() -> None:
+    gate = _jobs()["python-migration-tests"]["if"]
+    assert "needs.changes.outputs.migrations == 'true'" in gate
+    assert "github.event_name != 'pull_request'" in gate
+    assert _jobs()["python-migration-tests"]["name"] == "Python (database migrations)"
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        ["backend/tests/redaction_compare/README.md"],
+        ["backend/tests/redaction_compare/answers.py"],
+        ["docs/x.md", "backend/tests/redaction_compare/notes.md"],
+    ],
+)
+def test_any_change_in_the_compare_package_runs_the_compare(
+    tmp_path: Path, changed: list[str]
+) -> None:
+    assert _detect(tmp_path, "pull_request", changed)["redaction_compare"] == "true"
+
+
+def test_markdown_only_change_in_the_compare_package_runs_only_the_compare(
+    tmp_path: Path,
+) -> None:
+    outputs = _detect(tmp_path, "pull_request", ["backend/tests/redaction_compare/README.md"])
+    assert outputs["backend_python"] == "false"
+    assert outputs["redaction_compare"] == "true"
+
+
+def test_change_outside_the_compare_package_does_not_run_the_compare(tmp_path: Path) -> None:
+    outputs = _detect(tmp_path, "pull_request", ["backend/README.md", "cli/main.go"])
+    assert outputs["redaction_compare"] == "false"
+
+
+def test_failing_compare_package_check_runs_everything(tmp_path: Path) -> None:
+    tool_dir = _fake_tool(tmp_path, "grep", 2, only_with="^backend/tests/redaction_compare/")
+    outputs = _detect(
+        tmp_path, "pull_request", ["backend/tests/redaction_compare/README.md"], tool_dir=tool_dir
+    )
+    assert outputs == _FULL_RUN
+
+
 # --- Job gates ----------------------------------------------------------------
+
+
+def test_compare_job_runs_for_a_backend_or_a_compare_package_change() -> None:
+    job = _jobs()["redaction-compare"]
+    assert job["needs"] == "changes"
+    condition = " ".join(job["if"].split())
+    assert "needs.changes.outputs.backend_python == 'true' ||" in condition
+    assert "needs.changes.outputs.redaction_compare == 'true'" in condition
+    outputs = cast("dict[str, Any]", _jobs()["changes"]["outputs"])
+    assert outputs["redaction_compare"] == "${{ steps.detect.outputs.redaction_compare }}"
 
 
 @pytest.mark.parametrize("job", _SKIPPED_ON_NO_BACKEND)
@@ -355,6 +497,7 @@ def _fan_in(
     shards: str,
     outside: str,
     detect: str = "success",
+    light: str | None = None,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     script = _step_script(
@@ -362,6 +505,9 @@ def _fan_in(
     )
     # The job results reach the script as env values, as on the runner.
     assert "${{" not in script
+    if light is None:
+        # python-light-tests runs and passes whenever the unit shards run.
+        light = "success" if docs_only != "true" and backend_python != "false" else "skipped"
     values = {
         "CHANGES_RESULT": detect,
         "CHANGES_DOCS_ONLY": docs_only,
@@ -370,6 +516,16 @@ def _fan_in(
         "LINT_RESULT": lint,
         "SHARDS_RESULT": shards,
         "OUTSIDE_RESULT": outside,
+        "LIGHT_RESULT": light,
+        "INTEGRATION_PR_RESULT": "skipped",
+        # The second runner site is off (#7085), so its shard job skips.
+        "CHANGES_SECOND_SITE": "",
+        "SECOND_SITE_RESULT": "skipped",
+        "CHANGES_THIRD_SITE": "",
+        "THIRD_SITE_RESULT": "skipped",
+        # The GitHub-hosted unit shards are off, so their shard job skips.
+        "CHANGES_PR_HOSTED": "",
+        "HOSTED_RESULT": "skipped",
     }
     return _bash(script, tmp_path, {"PATH": "/usr/bin:/bin", **values, **(env or {})})
 
@@ -513,42 +669,61 @@ def test_fork_fan_in_fails_when_the_detector_did_not_pass(tmp_path: Path) -> Non
     assert summary == ""
 
 
-# --- The `python-integration` fan-in -----------------------------------------
-
-
-def _integration_fan_in(
-    tmp_path: Path, *, docs_only: str, backend_python: str, shards: str
-) -> subprocess.CompletedProcess[str]:
-    script = _step_script("python-integration", name="Assert every integration shard passed")
-    assert "${{" not in script
-    values = {
-        "CHANGES_RESULT": "success",
-        "CHANGES_DOCS_ONLY": docs_only,
-        "CHANGES_BACKEND_PYTHON": backend_python,
-        "SHARDS_RESULT": shards,
-    }
-    return _bash(script, tmp_path, {"PATH": "/usr/bin:/bin", **values})
+# --- The light tests in the fan-in -------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("docs_only", "backend_python", "shards", "passes"),
+    ("docs_only", "backend_python", "lint", "shards", "outside", "light", "passes"),
     [
-        # No-backend path: the shards skip; the merge queue runs them.
-        ("false", "false", "skipped", True),
-        ("false", "false", "failure", False),
-        ("false", "false", "cancelled", False),
-        # Full run: the shards must pass.
-        ("false", "true", "success", True),
-        ("false", "true", "skipped", False),
-        ("false", "", "skipped", False),
-        # Docs-only: the shards skip.
-        ("true", "false", "skipped", True),
+        # Backend change: the light job must succeed.
+        ("false", "true", "success", "success", "skipped", "success", True),
+        ("false", "true", "success", "success", "skipped", "failure", False),
+        ("false", "true", "success", "success", "skipped", "cancelled", False),
+        ("false", "true", "success", "success", "skipped", "skipped", False),
+        # Not set (a job that never reported) is not a pass either.
+        ("false", "true", "success", "success", "skipped", "", False),
+        # No backend change and docs-only: the light job skips by its own `if:`.
+        ("false", "false", "skipped", "skipped", "success", "skipped", True),
+        ("false", "false", "skipped", "skipped", "success", "failure", False),
+        ("true", "false", "skipped", "skipped", "skipped", "skipped", True),
+        ("true", "false", "skipped", "skipped", "skipped", "cancelled", False),
     ],
 )
-def test_integration_fan_in_result(
-    tmp_path: Path, docs_only: str, backend_python: str, shards: str, passes: bool
+def test_fan_in_light_tests_result(
+    tmp_path: Path,
+    docs_only: str,
+    backend_python: str,
+    lint: str,
+    shards: str,
+    outside: str,
+    light: str,
+    passes: bool,
 ) -> None:
-    result = _integration_fan_in(
-        tmp_path, docs_only=docs_only, backend_python=backend_python, shards=shards
+    result = _fan_in(
+        tmp_path,
+        docs_only=docs_only,
+        backend_python=backend_python,
+        lint=lint,
+        shards=shards,
+        outside=outside,
+        light=light,
+    )
+    assert (result.returncode == 0) is passes, result.stdout + result.stderr
+    if not passes and backend_python == "true":
+        assert "python-light-tests reports" in result.stdout
+
+
+@pytest.mark.parametrize(("light", "passes"), [("skipped", True), ("failure", False)])
+def test_fork_fan_in_light_tests_result(tmp_path: Path, light: str, passes: bool) -> None:
+    # The light job skips on a fork pull request, like the shards. A red
+    # light job still fails the lane.
+    result, _ = _fork_fan_in(
+        tmp_path,
+        docs_only="false",
+        backend_python="true",
+        lint="success",
+        shards="skipped",
+        outside="skipped",
+        light=light,
     )
     assert (result.returncode == 0) is passes, result.stdout + result.stderr

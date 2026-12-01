@@ -54,7 +54,9 @@ from meho_backplane.db.engine import (
 )
 from meho_backplane.db.migrations import alembic_config, find_alembic_ini
 from meho_backplane.settings import get_settings
+from tests._container_ready import start_test_container
 from tests._pgvector_image import pgvector_test_image
+from tests._stand_in_docker_daemon import stand_in_docker_daemon  # noqa: F401 -- pytest fixture
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -179,6 +181,61 @@ async def test_dispose_engine_is_awaitable_and_resets_cache(
     assert engine_module._engine is None
     eng_second = get_engine()
     assert eng_first is not eng_second
+
+
+# ---------------------------------------------------------------------------
+# SQLite: a savepoint sits inside a real transaction
+# ---------------------------------------------------------------------------
+
+
+async def _sqlite_table(tmp_path: Path) -> AsyncEngine:
+    engine = create_engine_for_url(
+        f"sqlite+aiosqlite:///{tmp_path / 'savepoint.db'}", pool_size=1, pool_timeout=1.0
+    )
+    async with engine.begin() as conn:
+        await conn.execute(text("CREATE TABLE item (n INTEGER)"))
+    return engine
+
+
+async def _stored(engine: AsyncEngine) -> list[int]:
+    async with engine.connect() as conn:
+        return list((await conn.execute(text("SELECT n FROM item ORDER BY n"))).scalars())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write_first", [False, True], ids=["savepoint-first", "write-first"])
+async def test_sqlite_rollback_undoes_released_savepoints(
+    tmp_path: Path, write_first: bool
+) -> None:
+    engine = await _sqlite_table(tmp_path)
+    try:
+        with pytest.raises(RuntimeError):
+            async with async_sessionmaker(engine)() as session, session.begin():
+                if write_first:
+                    await session.execute(text("INSERT INTO item VALUES (1)"))
+                async with session.begin_nested():
+                    await session.execute(text("INSERT INTO item VALUES (2)"))
+                async with session.begin_nested():
+                    await session.execute(text("INSERT INTO item VALUES (3)"))
+                raise RuntimeError("later step failed")
+        assert await _stored(engine) == []
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_pragma_before_a_savepoint_still_applies(tmp_path: Path) -> None:
+    engine = await _sqlite_table(tmp_path)
+    try:
+        async with async_sessionmaker(engine)() as session, session.begin():
+            await session.execute(text("PRAGMA foreign_keys = ON"))
+            async with session.begin_nested():
+                await session.execute(text("INSERT INTO item VALUES (4)"))
+            pragma = await session.execute(text("PRAGMA foreign_keys"))
+            assert pragma.scalar_one() == 1
+        assert await _stored(engine) == [4]
+    finally:
+        await engine.dispose()
 
 
 # ---------------------------------------------------------------------------
@@ -420,7 +477,8 @@ class TestPostgresIntegration:
         # rate limits. Same env knob the integration conftest and
         # ``test_migration_rollback`` honour.
         image = pgvector_test_image()
-        with PostgresContainer(image) as pg:
+        pg = start_test_container(lambda: PostgresContainer(image), image=image, what="pgvector")
+        try:
             sync_url = pg.get_connection_url()  # postgresql+psycopg2://...
             async_url = sync_url.replace(
                 "postgresql+psycopg2://",
@@ -436,6 +494,8 @@ class TestPostgresIntegration:
             # Should complete without raising; migrations 0001-0003 all
             # apply, the ``vector`` extension is enabled by 0003.
             command.upgrade(cfg, "head")
+        finally:
+            pg.stop()
 
     def test_documents_table_uses_vector_column_on_postgres(
         self,
@@ -467,7 +527,8 @@ class TestPostgresIntegration:
         from testcontainers.postgres import PostgresContainer
 
         image = pgvector_test_image()
-        with PostgresContainer(image) as pg:
+        pg = start_test_container(lambda: PostgresContainer(image), image=image, what="pgvector")
+        try:
             sync_url = pg.get_connection_url()
             async_url = sync_url.replace(
                 "postgresql+psycopg2://",
@@ -580,3 +641,24 @@ class TestPostgresIntegration:
                 "IVFFlat index must carry WITH (lists = 100) per migration 0003; "
                 f"got: {indexdefs.get('documents_embedding_idx')!r}"
             )
+        finally:
+            pg.stop()
+
+
+@pytest.mark.usefixtures("stand_in_docker_daemon")
+def test_a_failed_postgres_start_gives_the_helper_message(
+    isolated_engine_cache: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real-Postgres test ends with the helper's fixed message when its container fails."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv(
+        "MEHO_TEST_PGVECTOR_IMAGE", "registry.example.invalid/pgvector/pgvector:pg17"
+    )
+
+    with pytest.raises(pytest.fail.Exception) as excinfo:
+        TestPostgresIntegration().test_alembic_upgrade_head_against_real_pg(None, monkeypatch)
+
+    assert str(excinfo.value) == (
+        "container did not start: pgvector (image pgvector:pg17): start failed (APIError)"
+    )

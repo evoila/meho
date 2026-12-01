@@ -67,7 +67,10 @@ import httpx
 import structlog
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.connectors._shared.cache_key import target_cache_key
+from meho_backplane.connectors._shared.cache_key import (
+    target_entry_keys,
+    target_secret_cache_key,
+)
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
     synthesise_system_operator,
@@ -96,6 +99,7 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay
 
 __all__ = ["HarborConnector", "robot_access_actions"]
 
@@ -234,6 +238,26 @@ class HarborConnector(HttpConnector):
     priority = 1
     # This class serves the operations of its ingested catalog.
     accepts_ingested_operations = True
+    credential_ways = (
+        CredentialWay(
+            key="basic",
+            label="User name and password",
+            fields=(
+                CredentialField(
+                    name="username",
+                    label="User name",
+                    help="A Harbor user or a robot account name.",
+                    hidden=False,
+                ),
+                CredentialField(
+                    name="password",
+                    label="Password",
+                    help="The password of the user, or the secret of the robot account.",
+                ),
+            ),
+        ),
+    )
+    test_operation = "harbor.project.list"
 
     def __init__(
         self,
@@ -241,7 +265,7 @@ class HarborConnector(HttpConnector):
         credentials_loader: HarborCredentialsLoader | None = None,
     ) -> None:
         super().__init__()
-        self._creds_cache: dict[tuple[str, str], dict[str, str]] = {}
+        self._creds_cache: dict[tuple[str, str, str], dict[str, str]] = {}
         # The callers whose own Vault read of a target's secret passed.
         self._readers = SecretReaders()
         self._creds_lock = asyncio.Lock()
@@ -324,7 +348,7 @@ class HarborConnector(HttpConnector):
         the loader. A caller who has read keeps cold load → cache →
         reuse.
         """
-        cache_key = target_cache_key(target)
+        cache_key = target_secret_cache_key(target)
         async with self._creds_lock:
             cached = self._creds_cache.get(cache_key)
             if cached is not None and self._readers.has_read(target, operator):
@@ -469,6 +493,7 @@ class HarborConnector(HttpConnector):
             raw_jwt="",
             tenant_id=UUID(int=0),
             tenant_role=TenantRole.OPERATOR,
+            in_code_kind="system",
         )
         connector_id = f"{self.impl_id}-{self.version}"
         return await dispatch(
@@ -669,7 +694,7 @@ class HarborConnector(HttpConnector):
         check_robot_in_project(robot, robot_id=robot_id, project=project)
         client = await self._http_client(target)
         headers = await self.auth_headers(target, operator)
-        resp = await client.request("DELETE", path, headers=headers)
+        resp = await self._send_traced(client, "DELETE", path, headers=headers)
         resp.raise_for_status()
         return {"id": robot_id, "deleted": True}
 
@@ -1017,7 +1042,8 @@ class HarborConnector(HttpConnector):
         serialised against an in-flight load.
         """
         async with self._creds_lock:
-            self._creds_cache.pop(target_cache_key(target), None)
+            for key in target_entry_keys(self._creds_cache, target):
+                del self._creds_cache[key]
             self._readers.forget(target)
 
     async def aclose(self) -> None:

@@ -78,6 +78,8 @@ import structlog
 
 import meho_backplane.auth.vault as _auth_vault
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.principal_block_run import cleanup_without_block_check, note_not_removed
+from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.connectors.vault import ops as _kv_ops
 from meho_backplane.connectors.vault.ops_token_store_preview import (
     TOKEN_STORE_OP,
@@ -88,6 +90,7 @@ from meho_backplane.connectors.vault.ops_token_store_schemas import (
     VAULT_TOKEN_CREATE_AND_STORE_PARAMETER_SCHEMA,
     VAULT_TOKEN_CREATE_AND_STORE_RESPONSE_SCHEMA,
 )
+from meho_backplane.connectors.vault.path_params import NAME, path_param
 from meho_backplane.connectors.vault.target_auth import vault_client_for_target
 from meho_backplane.connectors.vault.tenant_scope import (
     VaultTenantScopeError,
@@ -295,7 +298,13 @@ def _minted_from(payload: Any) -> _Minted:
 
 
 async def _revoke(minted: _Minted) -> bool:
-    """Revoke the new token with the token itself (``revoke-self``); never raises."""
+    """Revoke the new token with the token itself (``revoke-self``); never raises.
+
+    A clean-up: it runs with no block check, so the token is revoked also
+    when the caller was blocked while the operation ran. When the revoke
+    fails, the answer names the accessor of the token that stays, also when
+    the answer is the block refusal.
+    """
     from meho_backplane.settings import get_settings
 
     def _do() -> None:
@@ -303,13 +312,15 @@ async def _revoke(minted: _Minted) -> bool:
         client.auth.token.revoke_self()
 
     try:
-        await asyncio.to_thread(_do)
+        with cleanup_without_block_check():
+            await to_thread_checked(_do)
     except Exception as exc:
         _log.warning(
             "vault_token_store_revoke_failed",
             accessor=minted.accessor,
             error=type(exc).__name__,
         )
+        note_not_removed(f"the new Vault token with accessor {minted.accessor} was not revoked")
         return False
     return True
 
@@ -334,9 +345,9 @@ async def _create_token(client: Any, role_name: Any, kwargs: dict[str, Any]) -> 
     raised here.
     """
     if role_name:
-        work = asyncio.to_thread(client.auth.token.create, role_name=role_name, **kwargs)
+        work = to_thread_checked(client.auth.token.create, role_name=role_name, **kwargs)
     else:
-        work = asyncio.to_thread(client.auth.token.create_orphan, **kwargs)
+        work = to_thread_checked(client.auth.token.create_orphan, **kwargs)
     task = asyncio.ensure_future(work)
     cancelled = False
     while not task.done():
@@ -367,7 +378,7 @@ async def _mint(operator: Operator, target: Any, params: Mapping[str, Any]) -> _
     (shielded from cancellation), because the caller's clean-up only starts
     after this function returns.
     """
-    role_name = params.get("role_name")
+    role_name = path_param(params, "role_name", NAME) if params.get("role_name") else None
     kwargs = _create_kwargs(params)
     minted: _Minted | None = None
     try:
@@ -514,6 +525,12 @@ async def vault_token_create_and_store(
 TOKEN_STORE_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": TOKEN_STORE_OP,
+        "effect": "change",
+        "deletes": False,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_token_create_and_store,
         "group_key": "token",
         "summary": "Make a Vault token from a token role and store it in Vault or a Secret.",
@@ -525,6 +542,8 @@ TOKEN_STORE_OP_SPECS: tuple[dict[str, Any], ...] = (
         ),
         "parameter_schema": VAULT_TOKEN_CREATE_AND_STORE_PARAMETER_SCHEMA,
         "response_schema": VAULT_TOKEN_CREATE_AND_STORE_RESPONSE_SCHEMA,
+        "hard_to_undo": "overwrites",
+        "changes_rights": True,
         "tags": ["write", "credential-mint", "token", "identity"],
         "safety_level": "dangerous",
         "requires_approval": True,

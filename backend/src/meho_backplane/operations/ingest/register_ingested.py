@@ -127,6 +127,8 @@ import structlog
 from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors._shared.log_host import spec_source_for_log
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Sensor
 from meho_backplane.operations.ingest._llm_grouping_internals import build_connector_id
@@ -141,6 +143,13 @@ from meho_backplane.operations.ingest.connector_registration import (
     ensure_connector_class_registered,
 )
 from meho_backplane.operations.ingest.exceptions import OpIdCollision
+from meho_backplane.operations.ingest.group_attributes import (
+    AnswerChange,
+    clear_marks_of_changed_answers,
+    lock_connector_groups,
+    pack_confirmer,
+    person_marks,
+)
 from meho_backplane.operations.ingest.op_allowlist import DroppedOp, apply_op_allowlist
 from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
@@ -153,6 +162,7 @@ __all__ = [
     "AffectedSensor",
     "DroppedOp",
     "IngestionResult",
+    "RefusedOp",
     "SafetyChange",
     "register_ingested_operations",
 ]
@@ -191,6 +201,26 @@ class SafetyChange:
     old_safety_level: str
     new_safety_level: str
     affected_sensors: tuple[AffectedSensor, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RefusedOp:
+    """An imported operation that was not written, because a typed row has its id.
+
+    The natural key ``(product, version, impl_id, op_id)`` already belongs
+    to a row that no import made (a typed or composite operation). The
+    import writes nothing for this operation and leaves that row as it is.
+    """
+
+    op_id: str
+    reason: str
+
+
+def _refusal_reason(op_id: str) -> str:
+    return (
+        f"The operation {op_id} was not imported: a typed operation of this "
+        "connector already has this id."
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,6 +269,11 @@ class IngestionResult:
         What happened to the login setup of an ingest with a login type
         (a :data:`~meho_backplane.operations.ingest.login_setup.LoginSetupOutcome`
         value). ``None`` for an ingest without a login type.
+    refused_ops:
+        The operations that were not written because a typed row already
+        has their id, each with a sentence that names the id. The other
+        operations of the spec are imported as usual. Empty in the common
+        case.
     """
 
     inserted_count: int
@@ -250,6 +285,7 @@ class IngestionResult:
     dropped_count: int = 0
     dropped_ops: tuple[DroppedOp, ...] = ()
     login_setup: LoginSetupOutcome | None = None
+    refused_ops: tuple[RefusedOp, ...] = ()
 
 
 def _detect_op_id_collisions(
@@ -315,6 +351,7 @@ def _build_ingestion_result(
     connector_registered: bool,
     safety_changes: tuple[SafetyChange, ...],
     dropped: tuple[DroppedOp, ...] = (),
+    refused: tuple[RefusedOp, ...] = (),
 ) -> IngestionResult:
     """Project batch counters into the public registration result."""
     return IngestionResult(
@@ -326,6 +363,7 @@ def _build_ingestion_result(
         safety_changes=safety_changes,
         dropped_count=len(dropped),
         dropped_ops=dropped,
+        refused_ops=refused,
     )
 
 
@@ -351,7 +389,8 @@ async def _run_upsert_loop(
     coords: _BatchCoordinates,
     operations: Sequence[EndpointDescriptorProto],
     embedding_service: EmbeddingService | None,
-) -> tuple[dict[str, int], tuple[SafetyChange, ...]]:
+    operator: Operator | None,
+) -> tuple[dict[str, int], tuple[SafetyChange, ...], tuple[RefusedOp, ...]]:
     """Dispatch to :func:`_register_in_session` with the right session ownership.
 
     When *session* is provided, run the loop against it and defer
@@ -366,6 +405,7 @@ async def _run_upsert_loop(
             coords=coords,
             operations=operations,
             embedding_service=embedding_service,
+            operator=operator,
             commit=False,
         )
 
@@ -376,6 +416,7 @@ async def _run_upsert_loop(
             coords=coords,
             operations=operations,
             embedding_service=embedding_service,
+            operator=operator,
             commit=True,
         )
 
@@ -392,6 +433,7 @@ async def register_ingested_operations(
     session: AsyncSession | None = None,
     embedding_service: EmbeddingService | None = None,
     register_shim: bool = True,
+    operator: Operator | None = None,
 ) -> IngestionResult:
     """Bulk-upsert parsed operations into ``endpoint_descriptor``.
 
@@ -430,6 +472,12 @@ async def register_ingested_operations(
             stamp a dispatchable ``ProfiledRestConnector`` under the same
             triple from an operator-selected ``auth_scheme``; a bare shim
             would occupy the triple and make that stamp a no-op.
+        operator: The person or login that runs the import. When the
+            import changes a stored answer or an operation of a group a
+            person confirmed, the group loses its mark, and the audit row
+            of that change names this operator. Without an operator such
+            an import stops with an error and writes nothing. The ingest
+            pipeline always passes it.
 
     Returns:
         :class:`IngestionResult` with per-action counts +
@@ -446,6 +494,10 @@ async def register_ingested_operations(
             this ``op_id`` from a different ``spec_source`` (raised
             per-row in :func:`_upsert.upsert_one_operation`); the
             exception names both colliding specs.
+        ImportNeedsOperatorError: The import would clear the mark of a
+            group a person confirmed, and *operator* is ``None``. A
+            helper-owned session is rolled back; a caller-owned session
+            must be rolled back by the caller.
     """
     # Security floor (T3-F01): drop any parsed op outside the product's
     # declared ingest allowlist BEFORE persistence, so it is never staged and
@@ -459,7 +511,7 @@ async def register_ingested_operations(
             product=product,
             version=version,
             impl_id=impl_id,
-            spec_source=spec_source,
+            spec_source=spec_source_for_log(spec_source),
             dropped_count=len(allowlist_result.dropped),
             dropped_ops=[f"{op.method} {op.path}" for op in allowlist_result.dropped],
         )
@@ -483,17 +535,19 @@ async def register_ingested_operations(
         impl_id=impl_id,
         spec_source=spec_source,
     )
-    counts, safety_changes = await _run_upsert_loop(
+    counts, safety_changes, refused = await _run_upsert_loop(
         session=session,
         coords=coords,
         operations=floored_operations,
         embedding_service=embedding_service,
+        operator=operator,
     )
     return _build_ingestion_result(
         counts,
         connector_registered=connector_registered,
         safety_changes=safety_changes,
         dropped=allowlist_result.dropped,
+        refused=refused,
     )
 
 
@@ -626,13 +680,15 @@ async def _register_in_session(
     coords: _BatchCoordinates,
     operations: Sequence[EndpointDescriptorProto],
     embedding_service: EmbeddingService | None,
+    operator: Operator | None,
     commit: bool,
-) -> tuple[dict[str, int], tuple[SafetyChange, ...]]:
+) -> tuple[dict[str, int], tuple[SafetyChange, ...], tuple[RefusedOp, ...]]:
     """Upsert every op in *operations* against *session*.
 
-    Returns ``(action_counts, safety_changes)``: the per-action tally
-    plus the sensor-enriched ``safety_level`` diffs the batch produced
-    (#2702). Split out from :func:`register_ingested_operations` so the
+    Returns ``(action_counts, safety_changes, refused)``: the per-action
+    tally, the sensor-enriched ``safety_level`` diffs the batch produced
+    (#2702), and the operations not written because a typed row has
+    their id. Split out from :func:`register_ingested_operations` so the
     public function can branch on caller-owned-vs-helper-owned session
     without duplicating the loop body. ``commit=True`` commits **once
     after the whole batch**, so a mid-batch crash rolls the session
@@ -643,6 +699,23 @@ async def _register_in_session(
     now = datetime.now(UTC)
     counts: dict[str, int] = {"inserted": 0, "updated": 0, "skipped": 0}
     shifts: list[SafetyLevelChange] = []
+    refused: list[RefusedOp] = []
+    answer_changes: list[AnswerChange] = []
+    marks_cleared: dict[UUID, str] = {}
+    await lock_connector_groups(
+        session,
+        product=coords.product,
+        version=coords.version,
+        impl_id=coords.impl_id,
+        tenant_id=coords.tenant_id,
+    )
+    marks_before = await person_marks(
+        session,
+        product=coords.product,
+        version=coords.version,
+        impl_id=coords.impl_id,
+        tenant_id=coords.tenant_id,
+    )
 
     for proto in operations:
         ctx = build_upsert_context(
@@ -654,11 +727,25 @@ async def _register_in_session(
             proto=proto,
             now=now,
         )
-        action, safety_shift = await upsert_one_operation(
+        action, safety_shift, changed, cleared_mark = await upsert_one_operation(
             session,
             ctx,
             embedding_service=embedding_service,
         )
+        answer_changes.extend(changed)
+        if cleared_mark is not None:
+            marks_cleared.setdefault(*cleared_mark)
+        if action == "refused":
+            refused.append(RefusedOp(op_id=proto.op_id, reason=_refusal_reason(proto.op_id)))
+            log.warning(
+                "ingested_operation_refused_typed_row",
+                product=coords.product,
+                version=coords.version,
+                impl_id=coords.impl_id,
+                op_id=proto.op_id,
+                spec_source=spec_source_for_log(coords.spec_source),
+            )
+            continue
         counts[action] += 1
         if safety_shift is not None:
             shifts.append(safety_shift)
@@ -669,7 +756,7 @@ async def _register_in_session(
             version=coords.version,
             impl_id=coords.impl_id,
             op_id=proto.op_id,
-            spec_source=coords.spec_source,
+            spec_source=spec_source_for_log(coords.spec_source),
         )
 
     safety_changes = await _collect_safety_changes(
@@ -678,6 +765,17 @@ async def _register_in_session(
         shifts=shifts,
         log=log,
     )
+    await clear_marks_of_changed_answers(
+        session,
+        answer_changes,
+        marks_before=marks_before,
+        marks_cleared=marks_cleared,
+        pack_confirmer_id=pack_confirmer(coords.product, coords.version),
+        connector_id=build_connector_id(coords.product, coords.version, coords.impl_id),
+        operator_sub=None if operator is None else operator.sub,
+        operator_tenant_id=None if operator is None else operator.tenant_id,
+    )
+    await session.flush()
 
     if commit:
         # One commit per register call (= per spec): the batch is a single
@@ -692,11 +790,12 @@ async def _register_in_session(
         product=coords.product,
         version=coords.version,
         impl_id=coords.impl_id,
-        spec_source=coords.spec_source,
+        spec_source=spec_source_for_log(coords.spec_source),
         safety_change_count=len(safety_changes),
+        refused_count=len(refused),
         **counts,
     )
-    return counts, safety_changes
+    return counts, safety_changes, tuple(refused)
 
 
 # Public surface intentionally limited to register_ingested_operations

@@ -48,6 +48,7 @@ from meho_backplane.operations import operation_run as run_lifecycle
 from meho_backplane.operations.operation_run import OperationRunNotFoundError
 from meho_backplane.operations.operation_run_service import OperationRunService, _RunState
 from meho_backplane.settings import get_settings
+from tests._time_limits import coverage_time_limit
 
 
 @pytest.fixture(autouse=True)
@@ -592,7 +593,7 @@ async def test_pause_wakes_when_the_local_task_ends() -> None:
     started = loop.time()
     await service._pause(run_id, 30)
     assert task.done()
-    assert loop.time() - started < 5
+    assert loop.time() - started < coverage_time_limit(5)
 
 
 @pytest.mark.asyncio

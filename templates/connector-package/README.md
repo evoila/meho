@@ -18,7 +18,7 @@ any MEHO release.
    | Made-up name | Where |
    |---|---|
    | `example-connectors` (the wheel's name) | `pyproject.toml` |
-   | `example_widget` (the folder) | the folder name, `pyproject.toml`, `PACKAGE` in `tests/test_kit_imports.py` and `tests/test_version_range.py`, the imports in `tests/test_example_widget.py` |
+   | `example_widget` (the folder) | the folder name, `pyproject.toml`, `PACKAGE` in `tests/test_kit_imports.py`, `tests/test_version_range.py` and `tests/test_httpx_clients_have_the_check.py`, the imports in `tests/test_example_widget.py` |
    | `example`, `example-widget`, `1.x` (product, implementation id, version) | `connector.py`. The product must be the first part of the implementation id. The connector id is `<implementation id>-<version>`, here `example-widget-1.x`. |
    | `ExampleWidgetConnector` | `connector.py`, `operations.py`, `__init__.py`, the tests |
    | `example.widget.list`, `example.widget.rename` (operation ids) | `operations.py` |
@@ -38,6 +38,8 @@ tests/
   test_example_widget.py   both operations through MEHO, against a fake widget API
   test_kit_imports.py      the package imports MEHO only through the kit
   test_version_range.py    each connector has a version range, or says why not
+  test_httpx_clients_have_the_check.py
+                           every httpx client of the package comes from kit.build_http_client
 ```
 
 The two operations:
@@ -57,14 +59,42 @@ caller. It never puts the token into an answer or an error.
 
 `pyproject.toml` says which kit versions the package fits:
 `dependencies = ["meho-connector-kit>=1.0,<2"]`. The kit has its own
-version. It is not the MEHO release number.
+version. It is not the MEHO release number. A package that uses
+`effect` or `deletes` needs kit 1.9 or higher: set
+`meho-connector-kit>=1.9,<2` in `pyproject.toml`. A package that uses
+`cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard` or
+`interrupts_service` needs kit 1.10 or higher: set
+`meho-connector-kit>=1.10,<2`. A package that uses
+`AUTH_REASON_MISSING_RIGHT` needs kit 1.11 or higher: set
+`meho-connector-kit>=1.11,<2`. A package that uses `build_http_client` needs
+kit 1.12 or higher: set `meho-connector-kit>=1.12,<2`.
 
-- The first number goes up when a change can break a package.
-- The second number goes up when names are only added.
+- The first number goes up when a change can break a package: a name
+  is removed, a function gets a new input that can be given by its place
+  or has no default, an input that exists changes (its default, type or
+  meaning), a function with a `**` input gets a new input, or the name
+  changes in another way (for example its answer type).
+- The second number goes up when names are only added, a name is marked
+  as old, or a function only gets new inputs that are given only by name
+  (after the `*` or after a `*args` input) and have a default. A function
+  with no such input before may get the `*` together with the new inputs.
 
 The kit names and the kit version of a MEHO release are in
 `backend/connector-kit/` of that release. The kit is not on a public
 package index: it ships only with MEHO.
+
+## Logins and redirects
+
+MEHO's client follows a redirect only on the same scheme, host and port.
+A read and a login follow it. Set `names_its_logins = True` on your
+connector class, and MEHO gives every other request the change rule: it
+sends a change at most twice, and a second time only after a `307` or
+`308` to the same path. Set it only when MEHO can tell each of your
+logins: a login inside `auth_headers` is named already, and every other
+login is sent with `kit.send_login_request`. This needs kit 1.13 or
+higher: `meho-connector-kit>=1.13,<2`. The steps are in
+[Write a connector package](../../docs-site/extend/connector-kit.md),
+"Logins and redirects".
 
 ## Tier 1 and tier 2
 
@@ -86,7 +116,7 @@ cd backend
 uv sync --locked --all-groups
 cp -r <your-repo>/meho_backplane/connectors/example_widget src/meho_backplane/connectors/
 cp -r <your-repo>/tests tests/example_widget
-uv run pytest tests/example_widget tests/test_operation_contracts.py
+uv run pytest tests/example_widget tests/cross/test_operation_contracts.py
 ```
 
 - `tests/test_example_widget.py` runs both operations through MEHO. It may
@@ -97,7 +127,12 @@ uv run pytest tests/example_widget tests/test_operation_contracts.py
 - `tests/test_version_range.py` fails when a connector class of the package
   has no `supported_version_range` and no `version_range_reason`. Without a
   range, MEHO picks the connector for every version of the product.
-- `tests/test_operation_contracts.py` is MEHO's check of the operation
+- `tests/test_httpx_clients_have_the_check.py` fails when a file of the
+  package builds an `httpx` client another way than
+  `kit.build_http_client`. It follows each name through the imports, the
+  other files of the package, a second name, `getattr` and
+  `importlib.import_module`.
+- `tests/cross/test_operation_contracts.py` is MEHO's check of the operation
   texts and schemas. Run it with the package's folder in the checkout.
 
 Then build the wheel and run the wheel checks of the overlay build:

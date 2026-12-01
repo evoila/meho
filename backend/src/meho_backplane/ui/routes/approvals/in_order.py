@@ -107,6 +107,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.operations.approval_context import resolve_reviewer_context
+from meho_backplane.operations.approval_outcome import AWAITING_APPROVAL, _uuid_or_none
 from meho_backplane.operations.approval_queue import (
     MAX_REASON_LENGTH,
     ApprovalResultState,
@@ -200,6 +201,8 @@ class _Step:
     right: ApproveRight | None = None
     #: The confirmation line when this run approved the step as a self-approval.
     self_approval: str | None = None
+    #: The id of the request a step of this step's run made, when MEHO knows it.
+    step_request_id: uuid.UUID | None = None
 
     @property
     def safety_level(self) -> str | None:
@@ -453,6 +456,11 @@ def _settle_approved_step(step: _Step) -> None:
             "Approved earlier. It did not run yet: it runs when the person who "
             "asked gets the value. The steps after it wait until then.",
         )
+    elif (step.row.resume_result or {}).get("status") == AWAITING_APPROVAL:
+        stored = step.row.resume_result or {}
+        step.step_request_id = _step_request_id(stored.get("extras"))
+        step.outcome = "stopped"
+        step.detail = f"Approved earlier. {_waits_for_step_detail(step.step_request_id)}"
     else:
         step.outcome = "stopped"
         step.detail = f"Approved earlier, but its run did not end OK. {_ONE_USE}"
@@ -520,7 +528,9 @@ async def _run_step(
             f"Approved, but the outcome is unknown. {UNCERTAIN_ADVICE}",
         )
     else:
-        _stop_on_run_status(step, status, getattr(result, "error", None))
+        _stop_on_run_status(
+            step, status, getattr(result, "error", None), getattr(result, "extras", None)
+        )
 
 
 async def _approve_step(
@@ -545,7 +555,36 @@ async def _approve_step(
         return None
 
 
-def _stop_on_run_status(step: _Step, status: object, error: object) -> None:
+def _step_request_id(extras: object) -> uuid.UUID | None:
+    """The id of the request a step of the run made, from the run's *extras*.
+
+    ``None`` when ``approval_request_id`` is missing or is not a UUID.
+    """
+    raw = extras.get("approval_request_id") if isinstance(extras, dict) else None
+    return _uuid_or_none(raw)
+
+
+def _waits_for_step_detail(request_id: uuid.UUID | None) -> str:
+    """What a step says when a step of its run asked for its own approval.
+
+    Nothing failed, so the sentence does not say so. It says what happened,
+    so it stays true after that request is decided. *request_id* names the
+    new request, when MEHO knows it (:func:`_step_request_id`).
+    """
+    where = (
+        f"Its request is {request_id}."
+        if request_id is not None
+        else "Find that request in the list of all requests."
+    )
+    return f"A step of this operation asked for its own approval. {where}"
+
+
+def _stop_on_run_status(step: _Step, status: object, error: object, extras: object = None) -> None:
+    if status == AWAITING_APPROVAL:
+        step.step_request_id = _step_request_id(extras)
+        step.outcome = "stopped"
+        step.detail = f"Approved. {_waits_for_step_detail(step.step_request_id)}"
+        return
     ended = f"Approved, but the run ended with '{status}'"
     if error:
         ended += f": {error}"
@@ -577,7 +616,9 @@ async def _wait_for_stored_result(step: _Step) -> None:
             return
         if state == ApprovalResultState.FAILED:
             stored = fresh.resume_result or {}
-            _stop_on_run_status(step, stored.get("status"), stored.get("error"))
+            _stop_on_run_status(
+                step, stored.get("status"), stored.get("error"), stored.get("extras")
+            )
             step.detail = f"The waiting requester ran it. {step.detail}"
             return
         if asyncio.get_running_loop().time() >= deadline:
@@ -645,4 +686,5 @@ def _project_step(step: _Step) -> dict[str, Any]:
         "detail": step.detail,
         "right": step.right,
         "self_approval": step.self_approval,
+        "step_request_id": str(step.step_request_id) if step.step_request_id else None,
     }

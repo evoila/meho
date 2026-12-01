@@ -46,6 +46,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from meho_backplane.connectors.gcloud.workload_identity import (
+    LOCATION_PATTERN,
+    SERVICE_ACCOUNT_PATTERN,
+)
+
 __all__ = ["GCLOUD_OPS", "GcloudOp"]
 
 
@@ -78,6 +83,18 @@ class GcloudOp:
     safety_level: Literal["safe", "caution", "dangerous", "destructive"]
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
+    #: What a call can do for good (``register_typed_operation``): delete,
+    #: stop or overwrite something, and whether it gives or takes rights.
+    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
+    changes_rights: bool = False
+    #: The six facts of what a call does (``register_typed_operation``). None means
+    #: "not declared"; every operation here declares all six.
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -118,6 +135,12 @@ _GCLOUD_ABOUT_OP = GcloudOp(
     tags=("read-only", "identity", "gcloud", "cloudresourcemanager"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call first when connecting to a new gcloud target or when the agent "
@@ -183,6 +206,12 @@ _GCLOUD_PROJECT_DESCRIBE_OP = GcloudOp(
     tags=("read-only", "project", "gcloud", "cloudresourcemanager"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator needs the full CRM project resource — e.g. to "
@@ -255,6 +284,12 @@ _GCLOUD_SERVICES_LIST_OP = GcloudOp(
     tags=("read-only", "services", "gcloud", "serviceusage"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to discover which GCP APIs are enabled on the project. Use "
@@ -320,6 +355,12 @@ _GCLOUD_IAM_SERVICE_ACCOUNTS_LIST_OP = GcloudOp(
     tags=("read-only", "iam", "gcloud", "service-accounts"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to list all service accounts in the project. Use before role "
@@ -358,10 +399,12 @@ _GCLOUD_COMPUTE_INSTANCES_LIST_OP = GcloudOp(
         "properties": {
             "zone": {
                 "type": "string",
+                "pattern": LOCATION_PATTERN,
                 "description": (
                     "Optional zone filter (e.g. 'europe-west3-a'). When set, only "
                     "instances in that zone are returned via the per-zone list API "
-                    "instead of aggregatedList. Omit to return all zones."
+                    "instead of aggregatedList. Omit to return all zones. Only "
+                    "lower-case letters, digits and '-', starting with a letter."
                 ),
             },
         },
@@ -402,6 +445,12 @@ _GCLOUD_COMPUTE_INSTANCES_LIST_OP = GcloudOp(
     tags=("read-only", "compute", "gcloud", "instances"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call for a project-wide VM inventory. Omit ``zone`` to get all instances "
@@ -469,6 +518,12 @@ _GCLOUD_COMPUTE_NETWORKS_LIST_OP = GcloudOp(
     tags=("read-only", "compute", "gcloud", "networking"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to enumerate VPC networks in the project. Use as the first step "
@@ -505,10 +560,12 @@ _GCLOUD_COMPUTE_SUBNETWORKS_LIST_OP = GcloudOp(
         "properties": {
             "region": {
                 "type": "string",
+                "pattern": LOCATION_PATTERN,
                 "description": (
                     "Optional region filter (e.g. 'europe-west3'). When set, only "
                     "subnets in that region are returned via the per-region API "
-                    "instead of aggregatedList."
+                    "instead of aggregatedList. Only lower-case letters, digits and "
+                    "'-', starting with a letter."
                 ),
             },
         },
@@ -543,6 +600,12 @@ _GCLOUD_COMPUTE_SUBNETWORKS_LIST_OP = GcloudOp(
     tags=("read-only", "compute", "gcloud", "networking"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to enumerate all subnets across all regions. Omit ``region`` for "
@@ -609,6 +672,12 @@ _GCLOUD_IAM_POLICY_READ_OP = GcloudOp(
     tags=("read-only", "iam", "gcloud", "policy"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to audit the project-level IAM policy — i.e. who has which roles "
@@ -655,7 +724,7 @@ _GCLOUD_IAM_SERVICE_ACCOUNT_KEYS_LIST_OP = GcloudOp(
         "properties": {
             "service_account_email": {
                 "type": "string",
-                "minLength": 1,
+                "pattern": SERVICE_ACCOUNT_PATTERN,
                 "description": (
                     "Email (or unique numeric ID) of the service account whose "
                     "keys to list, e.g. 'svc@<project>.iam.gserviceaccount.com'. "
@@ -706,6 +775,12 @@ _GCLOUD_IAM_SERVICE_ACCOUNT_KEYS_LIST_OP = GcloudOp(
     tags=("read-only", "iam", "gcloud", "service-accounts", "keys"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to inventory the keys on ONE service account — the compliance "

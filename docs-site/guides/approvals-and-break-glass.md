@@ -23,6 +23,19 @@ call arrives:
   needs the **tenant_admin** role (registering a target, changing the
   topology), that person needs the **tenant_admin** role too.
 
+**With the switch `CUSTOM_POLICY` on**, the risk level decides, not the
+plain mark. A `safe` or `caution` operation marked `requires_approval`,
+with no other reason to wait, counts as `dangerous`. So it still waits for
+every caller as before, and search, the call contract and the preview show
+`dangerous`. Only an Admin approves another person's request for it. When
+a platform admin turned approval off for the operation, it keeps its
+level. An operation that waits for a reason (it reads or writes a
+credential, changes rights, connects to an address you give, or deletes)
+keeps its level and its wait.
+
+Which kind of caller you are, and its name, is on
+[Who is calling](who-is-calling.md).
+
 Who may approve depends on the person's login group (see
 [Who may approve](#who-may-approve)). The web interface is the normal
 place to approve. On the command line you can approve too, after a fresh
@@ -122,19 +135,27 @@ meho approvals approve --filter-work-ref <ticket> --in-order
 Each step is an ordinary approval and runs at once. MEHO goes on to the
 next step only when the run was OK. It stops at the first step that fails
 or is refused, and names that step and the steps it did not run. At each
-step it shows what the step does and asks you to type `yes` first. In
-the console, filter the Pending tab to the change ticket and use
-**Approve group in order**. The sign-in rules hold for every step: when
-a step needs a new sign-in (your sign-in is too old, or the step is
-`destructive` and your sign-in already approved something), the run
-stops there and shows **Sign in again**. Sign in, then start the run
-again; the steps that ran OK are skipped.
+step it shows what the step does and asks you to type `yes` first. On the
+command line, a step that runs a script gets no question: the run stops
+at it and says to approve that request on its own, with
+`meho approvals approve <id>`. In the console, filter the Pending tab to
+the change ticket and use **Approve group in order**. The sign-in rules
+hold for every step: when a step needs a new sign-in (your sign-in is too
+old, or the step is `destructive` and your sign-in already approved
+something), the run stops there and shows **Sign in again**. Sign in, then
+start the run again; the steps that ran OK are skipped.
 
 You can also approve several requests by id in one run:
 `meho approvals approve <id> <id> ...`. The command shows each request
 (what it does, the operation, the connector and its version, the target,
 the risk level and the parameters) and asks you to type `yes` for each
-one. Anything else skips that request.
+one. Anything else skips that request. A request that runs a script gets
+no question here: the command says to approve it on its own, with
+`meho approvals approve <id>`. When you type the answers, the command
+skips that request, and a request that is not pending, and goes on.
+With answers from a pipe or a file, a run with several ids stops at the
+first request it cannot ask: it prints every result so far and sends no
+decision for that request or for the requests after it.
 
 ## Approve on the command line
 

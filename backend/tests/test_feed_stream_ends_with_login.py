@@ -21,7 +21,7 @@ import contextlib
 import time
 import uuid
 import warnings
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock
@@ -69,6 +69,7 @@ from tests._oidc_jwt_helpers import (
     mock_discovery_and_jwks,
     public_jwks,
 )
+from tests._time_limits import coverage_time_limit
 from tests.broadcast_admission_helpers import seed_announcement
 
 _TENANT = uuid.UUID("55555555-5555-5555-5555-555555555555")
@@ -209,7 +210,7 @@ async def test_feed_stream_with_a_long_token_ends_after_the_longest_time(
         took = time.monotonic() - started
 
     assert response.status_code == 200
-    assert 0.9 <= took <= 5.0
+    assert 0.9 <= took <= coverage_time_limit(5.0)
 
 
 # ---------------------------------------------------------------------------
@@ -243,8 +244,21 @@ async def _seed_session(key: Any) -> uuid.UUID:
     return decrypted.id
 
 
+async def _wait_for_first_frame(
+    first_frame_sent: asyncio.Event, request: asyncio.Future[httpx.Response]
+) -> None:
+    """Wait until the stream has sent its first frame; stop the request if it never does."""
+    try:
+        await asyncio.wait_for(first_frame_sent.wait(), timeout=_END_TIMEOUT_S)
+    except TimeoutError:
+        request.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await request
+        pytest.fail("the stream never sent the announcement that was stored before the sign-out")
+
+
 async def _revoke_then_announce(session_id: uuid.UUID) -> None:
-    await asyncio.sleep(0.5)
+    """Sign out, then store an announcement the stream must not send."""
     async with get_sessionmaker()() as session, session.begin():
         await revoke_session(session, session_id)
     await seed_announcement(_TENANT, activity="sent after the sign-out")
@@ -259,14 +273,26 @@ async def test_console_stream_ends_after_the_session_is_revoked(
     key = _keypair()
     session_id = await _seed_session(key)
     await seed_announcement(_TENANT, activity="sent before the sign-out")
+    first_frame_sent = asyncio.Event()
+    real_frames = stream_module.announcement_feed_frames
+
+    async def _frames_that_report_the_first(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        async for frame in real_frames(*args, **kwargs):
+            if "sent before the sign-out" in frame:
+                first_frame_sent.set()
+            yield frame
+
+    monkeypatch.setattr(stream_module, "announcement_feed_frames", _frames_that_report_the_first)
 
     with respx.mock(assert_all_called=False) as router:
         mock_discovery_and_jwks(router, public_jwks(key))
-        revoke = asyncio.ensure_future(_revoke_then_announce(session_id))
-        async with _client(_ui_app()) as client, asyncio.timeout(_END_TIMEOUT_S):
+        async with _client(_ui_app()) as client:
             client.cookies.set(SESSION_COOKIE_NAME, str(session_id))
-            response = await client.get("/ui/broadcast/stream")
-        await revoke
+            request = asyncio.ensure_future(client.get("/ui/broadcast/stream"))
+            await _wait_for_first_frame(first_frame_sent, request)
+            await _revoke_then_announce(session_id)
+            async with asyncio.timeout(_END_TIMEOUT_S):
+                response = await request
 
     assert response.status_code == 200
     assert "sent before the sign-out" in response.text
@@ -411,7 +437,7 @@ async def test_stalled_first_read_ends_the_stream_at_the_deadline(
         )
     )
     assert frames == []
-    assert time.monotonic() - started < 2.0
+    assert time.monotonic() - started < coverage_time_limit(2.0)
 
 
 async def test_stalled_live_read_ends_the_stream_at_the_deadline(
@@ -432,7 +458,7 @@ async def test_stalled_live_read_ends_the_stream_at_the_deadline(
         )
     )
     assert frames == []
-    assert time.monotonic() - started < 2.0
+    assert time.monotonic() - started < coverage_time_limit(2.0)
 
 
 async def test_database_read_cut_off_at_the_deadline_ends_and_a_write_follows(
@@ -469,7 +495,7 @@ async def test_database_read_cut_off_at_the_deadline_ends_and_a_write_follows(
         )
     )
     assert frames == []
-    assert time.monotonic() - started < 2.0
+    assert time.monotonic() - started < coverage_time_limit(2.0)
     assert entered.is_set()
     assert not finished.is_set()
 
@@ -518,7 +544,7 @@ async def test_left_read_that_never_ends_is_stopped_at_the_limit(
             )
         )
         assert frames == []
-        assert time.monotonic() - started < 2.0
+        assert time.monotonic() - started < coverage_time_limit(2.0)
         assert entered.is_set()
         assert read_to_end._LEFT_READS
 

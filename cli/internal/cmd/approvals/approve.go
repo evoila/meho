@@ -57,12 +57,52 @@ const approveSignInHelp = "An approval needs proof that you are present: a fresh
 	"Without a browser it prints the sign-in link and stops; approve in " +
 	"the web interface instead. Reject needs no new sign-in."
 
+// noRequestRead says why approve stops when the read of a request does not
+// give that request.
+const noRequestRead = "MEHO did not answer with the request, so it was not shown and nothing was approved."
+
 // severalIDsHelp explains `meho approvals approve <id> <id> ...`.
 const severalIDsHelp = "With several ids, approve shows each request (what it " +
 	"does, the operation, the connector and its version, the target, the " +
 	"risk level and the parameters) and asks you about each one on its " +
 	"own. Type yes to approve that request; anything else skips it. Each " +
-	"approval is a separate decision about one request."
+	"approval is a separate decision about one request. A request that " +
+	"runs a script gets no question (see below). With answers from a " +
+	"pipe, a run with several ids stops at the first request it cannot " +
+	"ask (a script request, or a request that is not pending), prints " +
+	"every result so far and sends no decision for it or the ones after " +
+	"it. When MEHO " +
+	"does not send a request back when asked, approve stops there: it " +
+	"prints every result so far (also with --json), says that no " +
+	"decision was sent for that request and the ones after it, and exits " +
+	"with the error of the read. Give each id once: an id given twice " +
+	"stops the command before anything is approved."
+
+// scriptStepHelp explains the question before an approve of a script.
+const scriptStepHelp = "A request that runs a script (its operation is " +
+	"linux.script.run, or its preview holds a script) is approved on its " +
+	"own, with one id. With several ids and with --in-order, approve " +
+	"never asks about such a request and never approves it: it prints a " +
+	"line that says to approve it with `meho approvals approve <id>`. " +
+	"With several ids from a terminal, approve then goes on with the " +
+	"other ids. When the answers do not come from a terminal (a pipe or " +
+	"a file), several ids stop there, the same as --in-order: approve " +
+	"prints every result so far and sends no decision for that request " +
+	"or the ones after it. " +
+	"With one id, approve shows the script's size and SHA-256 and where " +
+	"to read the whole script (`meho approvals show <id>` and the " +
+	"approvals page of the console). Then it asks: Type yes, or the " +
+	"script's SHA-256, to approve. Anything else stops, and nothing is " +
+	"approved. From a terminal, yes approves. When input is not a " +
+	"terminal (a pipe), only the matching SHA-256 approves. When MEHO " +
+	"shows no SHA-256 (values that look like secrets were hidden, or " +
+	"MEHO could not check the script), only yes from a terminal " +
+	"approves. There is no flag that skips the question. Your own " +
+	"wrapper script can pass the SHA-256 of the copy you reviewed on " +
+	"standard input:\n\n" +
+	"  printf '%s\\n' \"$REVIEWED_SHA256\" | meho approvals approve <id>\n\n" +
+	"MEHO approves only when the script matches that copy. The browser " +
+	"sign-in still asks you, so the step stays a person's step."
 
 // newApproveCmd returns the `meho approvals approve` command.
 //
@@ -95,7 +135,7 @@ func newApproveCmd() *cobra.Command {
 			"paused agent run resumes off the broadcast (T9 #1117). " +
 			"Only pending requests can be approved; any other status " +
 			"returns 409. --reason attaches a human-readable " +
-			"rationale to the decision row.\n\n" + approveWaitHelp + "\n\n" + severalIDsHelp +
+			"rationale to the decision row.\n\n" + approveWaitHelp + "\n\n" + severalIDsHelp + "\n\n" + scriptStepHelp +
 			"\n\n" + approveRightsHelp + "\n\n" + inOrderHelp + "\n\n" + approveSignInHelp +
 			"\n\n" + delegatedReasonHelp("approve"),
 		Args:          approveArgs(&workRef, &inOrder),
@@ -197,6 +237,25 @@ func runDecision(
 	client, cerr := newAuthedClient(cmd.Context(), cmd, backplaneURL, jsonOut)
 	if cerr != nil {
 		return cerr
+	}
+	if verb == "approve" {
+		// A request that runs a script is shown, and the person is asked,
+		// before the decision goes out (#6630).
+		before, ferr := fetchDetail(cmd.Context(), client, requestID)
+		if ferr != nil {
+			return routeRequestError(cmd, backplaneURL, ferr, jsonOut)
+		}
+		if before == nil || before.Id != requestID || !knownStatus(before.Status) {
+			return output.RenderError(cmd.ErrOrStderr(),
+				output.Unexpected(noRequestRead),
+				jsonOut,
+			)
+		}
+		if before.Status == api.ApprovalRequestStatusPending {
+			if why := confirmScript(cmd, idArg, before); why != "" {
+				return output.RenderError(cmd.ErrOrStderr(), output.Usage(why), jsonOut)
+			}
+		}
 	}
 	detail, answer, err := postDecision(cmd.Context(), client, requestID, verb, reason)
 	var noBrowser *auth.NoBrowserError
@@ -432,4 +491,15 @@ func noBrowserError(signInURL string) *output.StructuredError {
 			"Approve in the web interface: that is the normal place to approve. " +
 			"Or run this command on a computer where a browser can open. " +
 			"Sign-in link: " + signInURL)
+}
+
+// knownStatus reports whether s is one of the statuses MEHO gives a request.
+func knownStatus(s api.ApprovalRequestStatus) bool {
+	switch s {
+	case api.ApprovalRequestStatusPending, api.ApprovalRequestStatusApproved,
+		api.ApprovalRequestStatusRejected, api.ApprovalRequestStatusExpired,
+		api.ApprovalRequestStatusWithdrawn:
+		return true
+	}
+	return false
 }

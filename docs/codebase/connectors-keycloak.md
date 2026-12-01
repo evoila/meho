@@ -211,6 +211,11 @@ trailing newline would otherwise be sent verbatim and rejected as
 password the user-write op sets (`_read_password_from_vault`), which also
 rejects a whitespace-only secret rather than setting an empty password.
 
+## What a target needs
+
+Extra settings: `managed_realm` (required, MEHO has no default; the check in `targets/required_extras.py` is unchanged) and `admin_realm` (optional, default `master`). Two ways to log in: `client` (`client_id`, `client_secret`) and `password` (`username`, `password`, and an optional `client_id` that defaults to `admin-cli`). Test read: `keycloak.realm.get`.
+See [connector-target-form.md](connector-target-form.md).
+
 ## Control flow
 
 - `auth_headers(target, operator)` — rejects any `auth_model` other than
@@ -237,7 +242,14 @@ rejects a whitespace-only secret rather than setting an empty password.
   (`systemInfo.version`); a 404 there leaves `version=None` but keeps
   `reachable=True`. A `None` operator falls back to the synthesised
   system operator, which fails closed at the live Vault read (surfaced as
-  `reachable=False`).
+  `reachable=False`). With `KEYCLOAK_ANSWER_REALM` on and a nonempty
+  answered `realm` that is not the managed realm, `extras` also has
+  `realm_name_differs`. A target read (`meho targets describe`, the target
+  list) leaves that line out of a saved Keycloak probe while the switch is
+  off (`shown_fingerprint` in `targets/keycloak_realm_warnings.py`). The
+  saved probe's own `product` decides this, not the target's current
+  product. A probe of another product keeps its `extras` as they are. The
+  measurement of this probe field and its switch is tracked in #6639.
 - `probe(target)` — delegates to `fingerprint`; one admin round-trip
   covers reachability + admin-auth validity.
 - `register_operations()` — walks `READ_OPS`, `WRITE_OPS`,
@@ -339,7 +351,12 @@ for these fields. This covers every admin read
 that goes through the recorded `_get_admin_json` path: the curated read
 ops, and the client reads inside `keycloak.client.update`, the client
 delete lookup and the realm delete. An empty answer is recorded as it is; an
-answer that is not JSON is replaced by a fixed marker. The shared trace
+answer that is not JSON is replaced by a fixed marker. A realm answer whose
+name MEHO has not checked yet is replaced by the same marker: the realm name
+check (the read of the realm before the name is compared), and the three
+realm reads of `keycloak.authflow.ensure_passkey_code_skip`. A read is marked
+this way with `managed_realm_check.unchecked_realm_answer()`; the hook asks
+`realm_answer_unchecked()`. The shared trace
 engine (`docs/codebase/redaction.md`) still runs on what the hook returns
 and masks secret-named fields by name as well.
 `tests/test_connectors_keycloak_trace_mask.py` dispatches
@@ -1054,7 +1071,13 @@ your account" mails. Set it with `keycloak.realm.update`:
   generic params echo (`_redact_echoed_params`):
   - Secret-named keys are hidden. A key matches the name rule
     `is_secret_param_name`, so `clientSecret`, `authTokenClientSecret` or
-    `someApiKey` show as hidden at any depth.
+    `someApiKey` show as hidden at any depth. A bare `community` next to
+    an SNMP field (`snmp_version`) or under a key with an SNMP word is
+    hidden too, as a text and as a number. A number is hidden when the
+    name names the secret (`token_1`). `true` and `false` stay
+    readable, except under a field of the Keycloak field list
+    (`_SECRET_FIELDS` in `connectors/keycloak/redaction.py`), which hides
+    the whole value of every type.
   - Secret-shaped text in a value is hidden too, also under a plain key
     name. Examples: a token, a `Bearer ...` header value, or a
     `token=...` pair.
@@ -1264,7 +1287,8 @@ the existing mapper is changed.
   names stored in Keycloak (also when the caller sent only one of them). It
   shows the mapper as it is now (`current`): its type (`protocolMapper`),
   `protocol`, the claim name, and the old value of each field sent. The new
-  values are in `representation`. Secrets are hidden in both.
+  values are in `representation`. Secrets are hidden in both, with the
+  rule of every other Keycloak approval card (`redact_preview_fields`).
 - After approval the run acts on the ids on the card and does not look a
   name up again. It reads the mapper again before the write. The run is
   refused and nothing is written when a stored name is no longer the one
@@ -1725,16 +1749,45 @@ use `keycloak.realm.update` with `enabled: false`; that can be undone.
 
 - **`realm` is required.** The op never falls back to the target's
   `managed_realm`.
+- **Only the managed realm.** A target works on one realm only, so `realm`
+  must be the target's `managed_realm`. Another realm is refused before the
+  request waits for approval and again when the approved call runs; nothing
+  is sent to Keycloak. To delete a realm, use a target that names it.
 - **Protected realms** are refused with the `protected_realm` code, before
   the request waits for approval and again when the approved call runs:
-  - the target's `admin_realm` (default `master`);
-  - the target's `managed_realm`;
+  - `master`, and the target's `admin_realm`, so a target that logs in to
+    the realm it manages can never delete it;
   - the realm MEHO's own login uses: the realm in `KEYCLOAK_ISSUER_URL`, and
     the realm in `KEYCLOAK_ADMIN_URL` when that is set. This realm is
     refused on every Keycloak target, because MEHO cannot tell for sure that
     a target is a different Keycloak. A realm with the same name on another
     Keycloak cannot be deleted through MEHO.
   - Names are compared without case.
+- **The answered name.** MEHO reads the realm first. The `realm` in
+  Keycloak's answer must be exactly the managed realm; another name, or no
+  name, is refused with the `realm_name_mismatch` code. That runs before
+  the request waits for approval and again when the approved call runs.
+- **The realm id.** The answer must also have Keycloak's `id` of the realm,
+  as a string that is not empty. Without it MEHO cannot compare the realm
+  with the one on the card, so the delete is refused with the
+  `realm_id_missing` code, before approval and again when the approved call
+  runs. Keycloak leaves the id out when the target's login may not view the
+  realm (`view-realm` or `manage-realm`).
+- **The approved realm id.** In the approved run, the handler's own read
+  right before the DELETE must answer with the realm id on the approval
+  card. Another id is refused with the `realm_id_changed` code, and no
+  DELETE is sent. A call that a delete grant clears in sandbox mode has no
+  approval card. There the handler compares with the realm id of the fresh
+  preview that MEHO built for that call
+  (`destructive_binding_evidence` in `operations/dispatcher.py` keeps it in
+  `grant_preview_var` for that one call). So every run compares the id. When
+  neither a card nor a preview is bound to the call, the handler refuses with
+  the `no_approved_id` code and sends no DELETE.
+- **Time between read and DELETE.** Keycloak deletes a realm by name. So
+  between MEHO's last read of the realm and the DELETE there is one request
+  of time in which a person with Keycloak admin rights could replace the
+  realm.
+- **Approval** cannot be turned off for this operation.
 - **Safe to run twice.** If `GET /admin/realms/{realm}` answers 404, no
   DELETE is sent and the result is `{realm, deleted: false, already_absent:
   true}`.
@@ -1743,7 +1796,16 @@ use `keycloak.realm.update` with `enabled: false`; that can be undone.
   than a realm object is an error (`KeycloakUnexpectedResponseError`), not
   proof that the realm is gone.
 - **Approval card.** `blast_radius.object` carries `{kind, resource, realm,
-  present, enabled, users, clients, groups}`. The counts come from
+  present, id, enabled, users, clients, groups}`. `id` is Keycloak's id of
+  the realm. Before an approved call runs, MEHO builds the card again and
+  compares the id (`approval_object_check.py`). A realm that was deleted and
+  made again under the same name has a new id, so the run is refused with
+  `object_changed_since_approval` and nothing is deleted. The stored card and
+  the card a person reads always have the id. `meho_approvals_get`,
+  `meho_approvals_list` and the REST reads of an agent login return it only
+  while `KEYCLOAK_ANSWER_REALM` is on (`SWITCHED_OBJECT_FIELDS` in
+  `operations/_preview.py`). `preview_operation` never contacts Keycloak, so
+  it has no id. The counts come from
   `GET .../users/count`, `GET .../groups/count` (all groups, not only the
   top level) and the length of `GET .../clients`. The client read must
   answer with a JSON array. Any other body is an error
@@ -2014,6 +2076,16 @@ managed realm:
    and read it again. A `browserFlow` that does not read back is
    `check_failed`.
 
+Each of the three realm reads (step 1, before the bind, after the bind) must
+answer with exactly the managed realm (`check_answered_realm`). The trace
+stores none of their answers (see the trace mask above). When another realm
+answers before the bind, the error is `realm_changed`; after the bind, it is
+`check_failed`. Both texts say what this call did to the flow:
+"MEHO has written flow 'browser with passkeys' with the step" when the call
+copied the flow or wrote one of its steps, and "Flow 'browser with passkeys'
+with the step was in place; MEHO did not change it" when it wrote nothing to
+the flow. The rest of the text says whether the bind was sent.
+
 The result is `{realm, previous_browser_flow, browser_flow, changed,
 flow_copied, step_added, binding_changed, unrequested_changes, flow_steps}`.
 `unrequested_changes` names realm fields that changed besides
@@ -2220,6 +2292,98 @@ call waits for approval. The `<realm>` segment of a secret broker ref
 (`<target>/<realm>/<username>#password`, `<target>/<realm>/clients/<id>#secret`)
 must be plain too.
 
+**A target works on one realm only.** The managed realm is a fence, not a
+default. `realm_params.py` (`FENCED_OPS`) refuses a realm value that is not
+the managed realm for four ops: `keycloak.realm.update` (`realm` and
+`representation.realm`), `keycloak.realm.create` (`realm` and
+`representation.realm`), `keycloak.realm.delete` (`realm`) and
+`keycloak.user.check_login` (`realm`). The
+refusal runs twice. `realm_fence_park_check` refuses before the call waits
+for approval (and in `preview_operation`), so nothing is stored and nothing
+is sent to Keycloak. `realm_param`, with the target, refuses again in the
+handler, for a call that does not wait for approval. The text says: use a
+target that names that realm as its managed realm. It never repeats the
+value the caller gave. The `realm` parameter stays so that a call that names
+the managed realm still works; it will be removed. `keycloak.realm.create`
+always sends the managed realm as the name of the new realm, also when the
+call names none; that name must be plain ASCII. So `keycloak.realm.delete`
+deletes only the managed realm of its target. `check_realm_guards` still
+refuses `master`, the target's admin realm and MEHO's own login realm. Its
+approval card names the realm, with the user, client and group counts.
+Every other op takes no realm value and always acts on the managed realm.
+`keycloak.realm.get` and `keycloak.realm.update` also check the realm that
+Keycloak answers with (`check_answered_realm` in `realm_params.py`): its
+`realm` must be exactly the managed realm, with the same case and accents.
+Another name, no name, or an answer that is not an object is an error, so
+`realm.get` returns no realm data and `realm.update` sends no write.
+Every other operation has the same check (`ManagedRealmChecks` in
+`managed_realm_check.py`). The request helpers of the connector read the
+realm before a request inside it (users, clients, groups, roles, flows) and
+before a write of the realm settings, so a wrong answer returns nothing and
+sends nothing. This covers approval cards and the `keycloak:` sides of
+`secret.move` too. `keycloak.user.check_login` runs it before it sends the
+password. An operation that reads the realm settings also checks that
+answer; `keycloak.authflow.ensure_passkey_code_skip` checks both realm reads
+around its write (a wrong answer before the write sends no PUT). A passed check counts only inside one run of an operation, and
+there for at most 5 seconds; each run starts with a new one. A request
+outside a run (a `keycloak:` side of `secret.move`, an approval card, the
+check before an approved run) reads the realm first every time, so a call
+never uses a check of an earlier call. An operation that sends another one
+through the connector's `execute` shim starts a run for the inner call, so the
+inner approval card and the check before its approved run read the realm
+themselves. Every admin login with at least one
+`realm-management` role in the realm can read the name. When Keycloak
+refuses this read with 403, also the read that `realm.update` makes before
+its write and the read that `events.list`, `admin_events.list` and
+`auth_flow.step.list` make before they ask for events or flow steps,
+nothing more is sent and the result is the usual
+`connector_http_403` result (`http_status` 403, `upstream_message`,
+`permission_headers`). Its `error` text starts with a fixed sentence: MEHO's
+read of the managed realm was refused, and the login needs at least one
+`realm-management` role in that realm, for example `view-realm`
+(`ManagedRealmReadRefusedError`). The sentence holds no vendor text, so an
+operation that sends a secret (`check_login`, `realm.update`) keeps it. A
+`keycloak.realm.create` that names no realm (no `realm` value, an empty
+name or a null name, also in `representation`) counts as a write in the
+login realm on every target, so a platform admin must approve it
+(`ops_write_login_realm_rule.py`). A create that names the managed realm is
+judged by that name.
+The secret broker refs follow the same fence: `managed_realm_problem`
+(`secret_endpoint.py`) refuses a `keycloak:` ref whose `<realm>` is not the
+managed realm of its target. `check_secret_move_realms`
+(`connectors/secret/move_preview.py`) runs in the check of `secret.move`
+before it waits for approval, and it is that check for the source of
+`secret.handoff.export`. It also refuses a target name that fits more than
+one target. When an approved move runs, the sink's `check_target` compares
+the realm again before the source is read, and the sink and the source
+refuse it again before any call to Keycloak.
+
+**Every answer names the realm.** `answer_realm.py` (`name_the_realm`,
+applied to `KeycloakConnector`) wraps each op handler. With the switch
+`KEYCLOAK_ANSWER_REALM` on (`Settings.keycloak_answer_realm`, off by
+default), a dict answer gets the field `managed_realm` first, set to the
+realm the call acted on. A read answer and a write answer show the same
+field. With the switch off, no answer has the field. The summary of a long
+answer (a list or one large object) keeps the field whole, also when a long
+realm name is over the size limit of the other plain values. The dispatcher
+passes the field name to the reducer directly
+(`operations/required_fields.py`). It is not part of an operation's
+instructions: the operation detail does not show it, and an admin's edit of
+the instructions does not remove it. With the switch off nothing is passed.
+The field changes what
+an AI agent reads, so it stays off until it is measured. The `meho keycloak`
+commands print it as `managed realm:` when the answer has it.
+The approval card of a Keycloak write shows the realm in its opening
+summary: the dispatcher stamps `target_realm` on `proposed_effect`
+(`target_managed_realm` in `targets/keycloak_realm_warnings.py`) and the
+console renders it in the "What this request does" box. A person always sees
+it. `meho_approvals_get`, `meho_approvals_list` and the REST reads of an
+agent login return it only while the switch is on (`SWITCHED_EFFECT_KEYS` in
+`operations/_preview.py`). `meho targets describe` shows a `realms:` line
+with the admin realm and the managed realm of a Keycloak target; `meho
+targets probe` shows both in its `extras` line, also next to the error when
+the probe fails. The `targets.probe` operation returns no extras.
+
 A Keycloak target with no managed realm, or a realm that is not a plain
 name, is refused like this:
 
@@ -2277,11 +2441,11 @@ admin realm (`master` by default), or the realm MEHO itself signs in with
   card of every write on such a target; the console shows them as a
   "Check the target" box.
 
-To set the realm on an existing target (`--extra` replaces the whole
-`extras` map, so repeat the keys you keep):
+To set or correct the realm of an existing target, change that one key.
+Every other extra keeps its value:
 
 ```console
-$ meho targets update <name> --extra admin_realm=master --extra managed_realm=<realm>
+$ meho targets update <name> --set-extra managed_realm=<realm>
 ```
 
 ## Dependencies

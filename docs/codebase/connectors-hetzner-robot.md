@@ -193,6 +193,11 @@ distinct from the Robot portal login user. Operators must create the Webservice
 user in the Robot portal and store its credentials at the target's `secret_ref`
 Vault path as `{"username": ..., "password": ...}`.
 
+## What a target needs
+
+Default port 443. Extra settings: none. Login (one way, `basic`): `username` and `password` of the Robot web service user. No test read is declared: the connector has no built-in read; its operations come from an imported API file, which cannot be declared.
+See [connector-target-form.md](connector-target-form.md).
+
 ## Control flow
 
 ### Registration
@@ -216,7 +221,7 @@ Vault path as `{"username": ..., "password": ...}`.
    Vault read runs under the operator's login. The Robot request itself
    uses the Webservice-user credential, not the operator's OIDC token.
 2. `_load_credentials(target, operator)` checks `_creds_cache` (keyed by
-   tenant and target id). It hands out a cached entry only to a caller
+   tenant, target id and secret reference). It hands out a cached entry only to a caller
    whose own Vault read of the target's secret passed once in this
    process (`SecretReaders`). Any other caller, and the system caller
    always, runs the loader first.

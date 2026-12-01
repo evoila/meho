@@ -103,19 +103,23 @@ once, however many rules the policy has. The engine returns:
   answer, the audit replay and the trace of the call (the flight
   recorder passes the op id to `scrub_content`) all read the entries
   in the same order.
-  When the walk reads a list by column or in time order, the engine
-  also reads the whole payload the plain way: every list in list
-  order, with no time and no column read, each inner list on its own.
-  A text that either read changes is hidden. A text that the two reads
-  change in two ways is hidden whole, with the `pem_private_key` mark.
-  The audit record keeps the entries of the plain read unchanged, in
-  their order. The other read adds an entry after all of them only for
+  The engine first reads the whole payload the plain way, as on
+  `main`: every list in list order, with no time and no column read,
+  each inner list on its own, and the `mask` of a key rule keeps the
+  last 4 characters. When the payload has a list that is read by
+  column or in time order, or a key rule has the `mask` action, the
+  engine reads the payload a second time, on its own, with the column
+  and time read. A text that either read changes is hidden. A text
+  that the two reads change in two ways is hidden whole, with the
+  `pem_private_key` mark.
+  The audit record is the list of entries of the plain read, as it
+  comes out. The other read adds an entry after all of them only for
   a rule and text with no plain-read entry; where both count a text, the
   plain read's count stands, also when the other read finds more there.
-  So the column read and the time order can only hide more. A time
-  that the plain read hides (the time of an `END` line) is hidden
-  too. The plain read is a second walk, only for a payload with such
-  a list.
+  Texts are told apart by their keys, also a key with a dot and an
+  empty key. So the column read and the time order can only hide more.
+  A time that the plain read hides (the time of an `END` line) is
+  hidden too.
 - `manifest` — a tuple of `RedactionManifestEntry` records, one per
   rule firing per leaf, carrying `rule`, `pattern`, `action`,
   `count`, `span`, `reason`, and `path`. The entries of the first
@@ -641,7 +645,7 @@ capture.
 | Action | Replacement |
 | --- | --- |
 | `redact` | `[REDACTED:<pattern>]` (fixed marker; default) |
-| `mask` | `*…*<last-4-chars>` (length-preserving; shape-correlatable). For the two private key rules (`pem_private_key`, `pem_private_key_tail`) every character of the match becomes `*`, so a key printed one entry per line shows no character of any line |
+| `mask` | `*…*<last-4-chars>` (length-preserving; shape-correlatable). For the two private key rules (`pem_private_key`, `pem_private_key_tail`) a text that the second read hides (see the engine above) shows no character of the match, so a key printed one entry per line shows no character of any line that read hides. A text that only the plain read hides keeps the last 4 characters, as on `main` |
 | `hash` | `hmac-sha256:<first-12-hex-of-keyed-fingerprint(match)>` (stable inside one install; replay-correlatable) |
 
 Choose `redact` for raw secrets, `mask` when downstream consumers

@@ -457,8 +457,7 @@ def _password_first_policy() -> RedactionPolicy:
 
 def test_a_policy_with_a_password_rule_first_hides_every_letter_of_the_value() -> None:
     middle = redact(_password_inside_a_key(), _password_first_policy()).redacted[1]["message"]  # type: ignore[index]
-    mark = "[REDACTED:api_key]"
-    assert middle == "*" * len(mark)
+    assert middle == "*" * len("password=madeupvalue")
 
 
 def test_report_only_names_the_enforce_rows_with_a_password_rule_first() -> None:

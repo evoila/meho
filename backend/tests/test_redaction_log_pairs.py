@@ -358,6 +358,11 @@ _MAIN_FIRST: Final[
         ],
         [(_PEM, 1, "log.rows.1.0"), (_PEM, 1, "log.rows.2.0")],
     ),
+    "an empty key and the same path under the root": (
+        {"rows": [[_BEGIN], ["madeupbody"]], "": {"rows": [["plain"], [_BEGIN]]}},
+        [(_PEM, 1, "rows.0.0"), (_PEM, 1, "rows.1.0")],
+        [(_PEM, 1, "rows.1.0")],
+    ),
 }
 
 
@@ -371,6 +376,33 @@ def test_the_entries_of_main_come_first_unchanged_and_new_entries_after(
     manifest = [(e.pattern, e.count, e.path) for e in redact(payload, policy, op=op).manifest]
     assert manifest[: len(main)] == main
     assert manifest[len(main) :] == added
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [["private_key=" + "\n".join(_key_lines()[1:5]), "a"], ["b", "c"]],
+        {"a": "private_key=" + "\n".join(_key_lines()[1:5])},
+    ],
+    ids=["rows", "one text"],
+)
+def test_a_masked_key_keeps_the_entries_of_main_and_hides_every_character(
+    payload: object,
+) -> None:
+    policy = RedactionPolicy.model_validate(
+        {
+            "id": "tenant-mask-first",
+            "version": 1,
+            "rules": [
+                {"name": "block", "pattern": "pem_private_key", "action": "mask", "reason": "x"},
+                {"name": "password", "pattern": "api_key", "action": "redact", "reason": "x"},
+            ],
+        }
+    )
+    result = redact(payload, policy)
+    assert [entry.pattern for entry in result.manifest] == [_PEM, "api_key"]
+    assert "madeupbody" not in json.dumps(result.redacted)
+    assert "private_key" not in json.dumps(result.redacted)
 
 
 def test_trace_of_a_newest_first_answer_hides_every_body_line() -> None:

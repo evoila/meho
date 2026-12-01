@@ -67,7 +67,7 @@ const severalIDsHelp = "With several ids, approve shows each request (what it " 
 	"risk level and the parameters) and asks you about each one on its " +
 	"own. Type yes to approve that request; anything else skips it. Each " +
 	"approval is a separate decision about one request. A request that " +
-	"runs a script is skipped without a question (see below). When MEHO " +
+	"runs a script gets no question (see below). When MEHO " +
 	"does not send a request back when asked, approve stops there: it " +
 	"prints every result so far (also with --json), says that no " +
 	"decision was sent for that request and the ones after it, and exits " +
@@ -80,7 +80,11 @@ const scriptStepHelp = "A request that runs a script (its operation is " +
 	"own, with one id. With several ids and with --in-order, approve " +
 	"never asks about such a request and never approves it: it prints a " +
 	"line that says to approve it with `meho approvals approve <id>`. " +
-	"Several ids then go on with the other ids; --in-order stops there. " +
+	"With several ids from a terminal, approve then goes on with the " +
+	"other ids. When the answers do not come from a terminal (a pipe or " +
+	"a file), several ids stop there, the same as --in-order: approve " +
+	"prints every result so far and sends no decision for that request " +
+	"or the ones after it. " +
 	"With one id, approve shows the script's size and SHA-256 and where " +
 	"to read the whole script (`meho approvals show <id>` and the " +
 	"approvals page of the console). Then it asks: Type yes, or the " +

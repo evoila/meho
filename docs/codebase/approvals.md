@@ -5202,10 +5202,14 @@ its operation is `linux.script.run`, or its preview holds a script. With
 one-id path asks about a script request. With several ids and with
 `--in-order`, the CLI never asks about it and never sends a decision for
 it. It prints "request <id> runs a script. Approve this request on its
-own, with `meho approvals approve <id>`" (`onItsOwn`). Several ids then
-go on with the other ids; `--in-order` stops at that step, as at a
-refusal. These two paths read no answer line for a request they do not
-ask about, so a piped answer reaches only the request it was asked for.
+own, with `meho approvals approve <id>`" (`onItsOwn`). `--in-order`
+stops at that step, as at a refusal. With several ids from a terminal the
+CLI goes on with the other ids. When the input is not a terminal (a pipe
+or a file), several ids stop at that request (`manyScriptStop`): the CLI
+prints every result so far (also with `--json`) and sends no decision for
+that request or the ids after it. Answers on a pipe come in a fixed
+order, so going on would give the line meant for the script request to
+the next request.
 A request that is not a script still takes a plain `yes`, also from a
 pipe.
 

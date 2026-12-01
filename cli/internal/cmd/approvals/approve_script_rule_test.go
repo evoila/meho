@@ -83,55 +83,75 @@ func TestScriptRequestIsDecidedByTheOperationOrTheScriptPreview(t *testing.T) {
 	}
 }
 
-func TestSeveralIDsApproveNeverAsksAboutAScriptAndGoesOn(t *testing.T) {
+// At a terminal a script request gets no question: it is skipped and the
+// run goes on with the other ids.
+func TestSeveralIDsApproveFromATerminalSkipsAScriptAndGoesOn(t *testing.T) {
 	for name, script := range map[string]func(*testing.T, string) api.ApprovalRequestView{
 		"by operation": opScriptView,
 		"by preview":   previewScriptView,
 	} {
-		for _, terminal := range []bool{true, false} {
-			t.Run(name, func(t *testing.T) {
-				views := []api.ApprovalRequestView{script(t, stubID), plainView(t, secondID)}
-				run := runMany(t, views, []string{stubID, secondID}, testScriptSHA+"\nyes\n", terminal)
-				if run.err != nil {
-					t.Fatalf("err = %v\nstderr:\n%s", run.err, run.stderr)
-				}
-				// The first answer line goes to the first question, which is
-				// about request 2: a hash is not yes, so it is skipped too.
-				if len(run.decided) != 0 {
-					t.Fatalf("decided = %v; want no decision", run.decided)
-				}
-				if !strings.Contains(run.stdout, onItsOwn(stubID)) {
-					t.Errorf("stdout misses the sentence:\n%s", run.stdout)
-				}
-				if strings.Contains(run.stderr, "SHA-256, to approve") || strings.Contains(run.stderr, "Request 1 of 2") {
-					t.Errorf("asked about the script request:\n%s", run.stderr)
-				}
-				if !strings.Contains(run.stderr, "Type yes to approve request 2 of 2") {
-					t.Errorf("did not go on to request 2:\n%s", run.stderr)
-				}
-			})
-		}
+		t.Run(name, func(t *testing.T) {
+			views := []api.ApprovalRequestView{script(t, stubID), plainView(t, secondID)}
+			run := runMany(t, views, []string{stubID, secondID}, "yes\n", true)
+			if run.err != nil {
+				t.Fatalf("err = %v\nstderr:\n%s", run.err, run.stderr)
+			}
+			if len(run.decided) != 1 || run.decided[0] != secondID {
+				t.Fatalf("decided = %v; want only request 2", run.decided)
+			}
+			if !strings.Contains(run.stdout, onItsOwn(stubID)) {
+				t.Errorf("stdout misses the sentence:\n%s", run.stdout)
+			}
+			if strings.Contains(run.stderr, "SHA-256, to approve") || strings.Contains(run.stderr, "Request 1 of 2") {
+				t.Errorf("asked about the script request:\n%s", run.stderr)
+			}
+			if !strings.Contains(run.stdout, "Approved 1 of 2 request(s).") {
+				t.Errorf("stdout:\n%s", run.stdout)
+			}
+		})
 	}
 }
 
-// Answers on a pipe reach only the request they were asked for: a script
-// request takes no line.
-func TestSeveralIDsApprovePipedAnswersReachOnlyTheAskedRequest(t *testing.T) {
-	t.Run("two requests", func(t *testing.T) {
-		views := []api.ApprovalRequestView{opScriptView(t, stubID), plainView(t, secondID)}
-		run := runMany(t, views, []string{stubID, secondID}, "yes\n", false)
-		if run.err != nil || len(run.decided) != 1 || run.decided[0] != secondID {
-			t.Fatalf("err = %v, decided = %v; want only request 2", run.err, run.decided)
-		}
-	})
-	t.Run("three requests", func(t *testing.T) {
+// When the answers do not come from a terminal, a script request stops
+// the run: no answer meant for one request reaches another.
+func TestSeveralIDsApproveFromAPipeStopsAtAScript(t *testing.T) {
+	for name, script := range map[string]func(*testing.T, string) api.ApprovalRequestView{
+		"by operation": opScriptView,
+		"by preview":   previewScriptView,
+	} {
+		t.Run(name, func(t *testing.T) {
+			views := []api.ApprovalRequestView{script(t, stubID), plainView(t, secondID), plainView(t, thirdID)}
+			run := runMany(t, views, []string{stubID, secondID, thirdID}, "yes\nyes\nno\n", false)
+			if run.err == nil {
+				t.Error("want an error")
+			}
+			if len(run.decided) != 0 {
+				t.Fatalf("decided = %v; want no decision", run.decided)
+			}
+			if !strings.Contains(run.stdout, manyScriptStop(stubID, 2)) {
+				t.Errorf("stdout misses the stop sentence:\n%s", run.stdout)
+			}
+			if strings.Contains(run.stderr, "Type yes") {
+				t.Errorf("asked after the script request:\n%s", run.stderr)
+			}
+			if !strings.Contains(run.stdout, "Approved 0 of 1 request(s).") {
+				t.Errorf("stdout:\n%s", run.stdout)
+			}
+		})
+	}
+	t.Run("after an approved request, with --json", func(t *testing.T) {
 		views := []api.ApprovalRequestView{plainView(t, stubID), previewScriptView(t, secondID), plainView(t, thirdID)}
-		run := runMany(t, views, []string{stubID, secondID, thirdID}, "no\nyes\n", false)
-		if run.err != nil || len(run.decided) != 1 || run.decided[0] != thirdID {
-			t.Fatalf("err = %v, decided = %v; want only request 3", run.err, run.decided)
+		run := runManyFrom(t, views, nil, []string{stubID, secondID, thirdID}, strings.NewReader("yes\nyes\n"), false, true)
+		if run.err == nil {
+			t.Error("want an error")
 		}
-		if !strings.Contains(run.stdout, "Approved 1 of 3 request(s).") {
-			t.Errorf("stdout:\n%s", run.stdout)
+		if len(run.decided) != 1 || run.decided[0] != stubID {
+			t.Fatalf("decided = %v; want only request 1", run.decided)
+		}
+		results := manyJSON(t, run.stdout)
+		if len(results) != 2 || results[0].Outcome != manyApproved || results[1].ID != secondID ||
+			results[1].Outcome != manySkipped || results[1].Detail != manyScriptStop(secondID, 1) {
+			t.Errorf("results = %+v; want request 1 approved and request 2 stopped", results)
 		}
 	})
 }

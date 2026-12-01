@@ -41,7 +41,9 @@ type manyResult struct {
 // one: each approval is a separate decision about one request. A request
 // that is not pending, or that the person does not say yes to, is
 // skipped. A request that runs a script is never asked about here: it is
-// skipped with a line that says to approve it with its own id. The run
+// skipped with a line that says to approve it with its own id. When the
+// answers do not come from a terminal (a pipe or a file), the run stops at
+// such a request instead, so that no answer reaches another request. The run
 // stops at a request whose read fails or does not give that request: it
 // prints every result so far, says that no decision was sent for that
 // request and the ones after it, and ends with the error of the read. The
@@ -96,6 +98,18 @@ func runApproveMany(cmd *cobra.Command, idArgs []string, reason string, jsonOut 
 				"MEHO did not answer with request %s, so the run stopped there.", id)), jsonOut)
 		}
 		_, isScript := scriptRequest(detail)
+		if isScript && detail.Status == api.ApprovalRequestStatusPending && !inputIsTerminal(cmd.InOrStdin()) {
+			// Answers from a pipe come in a fixed order: going on would
+			// give the line meant for this request to the next one.
+			res.Outcome, res.Detail = manySkipped, manyScriptStop(id.String(), len(ids)-i-1)
+			results = append(results, res)
+			if !jsonOut {
+				printManyResult(cmd.OutOrStdout(), res)
+			}
+			printManySummary(cmd, results, jsonOut)
+			return output.RenderError(cmd.ErrOrStderr(), output.Usage(fmt.Sprintf(
+				"request %s runs a script, so the run stopped there. Approve it on its own, with `meho approvals approve %s`.", id, id)), jsonOut)
+		}
 		switch {
 		case detail.Status != api.ApprovalRequestStatusPending:
 			res.Outcome, res.Detail = manySkipped, fmt.Sprintf("it is %s, not pending", detail.Status)
@@ -135,6 +149,14 @@ func runApproveMany(cmd *cobra.Command, idArgs []string, reason string, jsonOut 
 	}
 	printManySummary(cmd, results, jsonOut)
 	return nil
+}
+
+// manyScriptStop is the result of a script request when the answers do
+// not come from a terminal. The run stops there; left is the number of ids
+// after it.
+func manyScriptStop(id string, left int) string {
+	return onItsOwn(id) + fmt.Sprintf(". The answers do not come from a terminal, so the run stopped here: "+
+		"no decision was sent for this request or for the %d request(s) after it", left)
 }
 
 // manyNotRead is the result of a request whose read failed or did not

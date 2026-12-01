@@ -39,6 +39,9 @@ set -uo pipefail
 connect_seconds=5
 deny_max_seconds=10
 reach_max_seconds=30
+# A pull that hangs is stopped here and counts as a failed try. With the URL
+# tries this keeps the whole check inside the job's limit of 15 minutes.
+pull_max_seconds=40
 tries=3
 pause_seconds=10
 
@@ -153,7 +156,7 @@ for url in "$@"; do
 done
 
 for (( try = 1; try <= tries; try++ )); do
-  docker pull --quiet "${image}" >/dev/null 2>&1
+  timeout --kill-after=5 "${pull_max_seconds}" docker pull --quiet "${image}" >/dev/null 2>&1
   code=$?
   if [[ "${code}" -eq 0 ]]; then
     break

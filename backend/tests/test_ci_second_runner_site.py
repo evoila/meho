@@ -2422,6 +2422,7 @@ def _smoke(
     statuses: dict[str, str] | None = None,
     try_exits: dict[str, list[int]] | None = None,
     pull_exits: list[int] | None = None,
+    pull_hangs: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run the smoke check with a fake curl, docker and sleep.
 
@@ -2430,6 +2431,8 @@ def _smoke(
     out. ``try_exits`` gives the exit code of each call to a URL in turn, and
     ``pull_exits`` that of each pull; the last code then stays. The fake
     sleep writes its argument to ``sleep.log`` and returns at once.
+    ``pull_hangs`` makes each pull hang. A fake ``timeout`` then writes its
+    options to ``timeout.log`` and runs the real one with a limit of 1 second.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -2470,11 +2473,21 @@ exit "$code"
 """,
     )
     pull_codes = " ".join(map(str, pull_exits or [pull_exit]))
+    hang = ""
+    if pull_hangs:
+        hang = f"exec {shutil.which('sleep')} 600"
+        _fake(
+            bin_dir,
+            "timeout",
+            f'echo "$1 $2" >> "{tmp_path / "timeout.log"}"\n'
+            f'shift 2\nexec {shutil.which("timeout")} --kill-after=1 1 "$@"',
+        )
     _fake(
         bin_dir,
         "docker",
         f"""echo "docker $*" >> "{calls}"
 echo "error from cache.{_ADDRESS}" >&2
+{hang}
 codes=({pull_codes})
 n=$(grep -c '^docker ' "{calls}")
 (( n > ${{#codes[@]}} )) && n=${{#codes[@]}}
@@ -2743,6 +2756,39 @@ def test_smoke_pulls_the_image_again_after_a_failed_pull(tmp_path: Path) -> None
     assert f"pulled {_IMAGE} on try 2 of 3, after a retry" in result.stdout
     assert calls.count(f"docker pull --quiet {_IMAGE}") == 2
     assert (tmp_path / "sleep.log").read_text().split() == ["10"]
+
+
+def _smoke_setting(name: str) -> int:
+    match = re.search(rf"^{name}=(\d+)$", _SMOKE.read_text(), re.MULTILINE)
+    assert match, name
+    return int(match.group(1))
+
+
+def test_smoke_stops_a_pull_that_hangs_at_the_limit(tmp_path: Path) -> None:
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, pull_hangs=True)
+    assert result.returncode == 1
+    assert f"docker pull {_IMAGE} failed (exit code 124)" in result.stdout
+    assert calls.count(f"docker pull --quiet {_IMAGE}") == 3
+    limit = f"--kill-after=5 {_smoke_setting('pull_max_seconds')}"
+    assert (tmp_path / "timeout.log").read_text().splitlines() == [limit] * 3
+    _assert_private(result, _ADDRESS)
+
+
+@pytest.mark.parametrize("workflow", ["second-site-smoke.yml", "third-site-smoke.yml"])
+def test_smoke_worst_case_fits_the_job_time_limit(workflow: str) -> None:
+    """All tries and pauses of the URLs and the pull, at their limits, end in time.
+
+    At least one minute is left for the checkout and for the one try of up to
+    ``deny_max_seconds`` of each address this runner must not reach.
+    """
+    job = _workflow(workflow)["jobs"]["smoke"]
+    step = next(s for s in job["steps"] if "second_site_smoke.sh" in s.get("run", ""))
+    urls = [word for word in step["run"].split() if word.startswith(("http://", "https://"))]
+    tries = _smoke_setting("tries")
+    pauses = (tries - 1) * _smoke_setting("pause_seconds")
+    reach = len(urls) * (tries * _smoke_setting("reach_max_seconds") + pauses)
+    pull = tries * (_smoke_setting("pull_max_seconds") + 5) + pauses
+    assert reach + pull + 60 <= job["timeout-minutes"] * 60, (reach, pull)
 
 
 @pytest.mark.parametrize(

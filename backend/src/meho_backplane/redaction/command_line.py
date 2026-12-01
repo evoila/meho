@@ -234,6 +234,8 @@ def hide_flag_value(pending: str, value: str) -> str:
     return HIDDEN if pending == "secret" else _hide_user_password(value)
 
 
+# code-quality-allow: one word loop with one state per rule (flag, -p, SNMP);
+# in one loop the rules read the words in the order the shell reads them.
 def hide_command_text(
     text: str,
     pending: str | None,
@@ -289,18 +291,24 @@ def hide_command_text(
     p_start = _P_FLAG if p_programs is None else _P_NONE
     p_rule = _P_GLUED if p_programs is not None and p_program_before else p_start
     snmp = False
+    # The SNMP rule counts only for the program of a command: its first word.
+    program = True
     for index, word in enumerate(words):
         if word.isspace() or (shell and _SHELL_SPACE_TOKEN.fullmatch(word)):
-            if p_programs is not None and "\n" in word.replace("\\\n", ""):
-                pending = None
-                p_rule = p_start
+            if (shell or p_programs is not None) and "\n" in word.replace("\\\n", ""):
                 snmp = False
+                if shell:
+                    program = True
+                if p_programs is not None:
+                    pending = None
+                    p_rule = p_start
             continue
         if shell and word[0] in OPERATOR_CHARS:
             pending = None
             previous = ""
             p_rule = p_start
             snmp = False
+            program = True
             continue
         if shell and not _QUOTED_STRING.fullmatch(word):
             # The shell removes a line continuation inside a word too: ``-u\\``
@@ -320,7 +328,8 @@ def hide_command_text(
                 p_rule=p_rule,
                 p_programs=p_programs,
             )
-        snmp = snmp or takes_community_after_c(word)
+        snmp = snmp or (program and takes_community_after_c(word))
+        program = False
         if p_programs is not None and p_programs.fullmatch(word.rsplit("/", 1)[-1]):
             p_rule = _P_GLUED
         if hidden is None:

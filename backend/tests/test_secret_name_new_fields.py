@@ -43,6 +43,7 @@ from meho_backplane.redaction.secret_fields import (
     scrub_secret_fields,
     scrub_secret_fields_in_text,
 )
+from meho_backplane.redaction.secret_text import hide_secret_text
 from meho_backplane.redaction.url_secret import is_secret_query_name
 from meho_backplane.session_store.secret_check import check_part
 
@@ -378,3 +379,27 @@ def test_uploaded_value_inside_a_list_or_object_goes_to_quarantine(node: Any) ->
 )
 def test_uploaded_list_or_object_without_a_value_stays_clear(node: Any) -> None:
     assert check_part(json.dumps(node).encode()).unclear is False
+
+
+#: A ``pin`` after a key pair that is a secret on its own (``private_key``,
+#: ``api_key``) is hidden by that pair. Only a certificate pin is plain.
+@pytest.mark.parametrize(
+    "name",
+    ["private_key_pin", "privateKeyPin", "PRIVATE_KEY_PIN", "api_key_pin", "license_key_pin"],
+)
+def test_pin_after_a_secret_key_pair_stays_hidden(name: str) -> None:
+    node = {name: _VALUE}
+    assert is_secret_param_name(name) is True
+    assert scrub_secret_named_values(node) == ({name: _MARK}, True)
+    assert _scrub_secret_param_keys(node) == {name: _PARAM_REDACTED}
+
+
+#: The new names in a text value (a config file, a note): as a YAML key, as
+#: the name of a name/value pair, and as an XML element.
+@pytest.mark.parametrize(
+    "name", ["pin", "cookie", "DB_PW", "adminPw", "otp", "preshared", "pre_shared", "REDISCLI_AUTH"]
+)
+def test_new_secret_name_in_a_text_value_is_hidden(name: str) -> None:
+    assert _VALUE not in hide_secret_text(f"{name}: {_VALUE}\n")
+    assert _VALUE not in hide_secret_text(f"env:\n- name: {name}\n  value: {_VALUE}\n")
+    assert _VALUE not in hide_secret_text(f"<config><{name}>{_VALUE}</{name}></config>")

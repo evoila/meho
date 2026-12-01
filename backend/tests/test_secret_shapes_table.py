@@ -515,7 +515,9 @@ def test_a_shape_in_a_sentence(shape: Shape, place: Place) -> None:
     value = shape.make()
     sentence = _sentence(value)
     left = place.run(sentence)
-    assert (value in left) is (place.name not in shape.caught)
+    # In a sentence the tool is no program, so the command preview keeps its options.
+    caught = shape.caught - ({"command"} if shape.pattern == "command_line_secret" else set())
+    assert (value in left) is (place.name not in caught)
     if place.name not in _REFUSING and place.name not in shape.from_the_start:
         assert left.startswith("the run on Monday used ")
 

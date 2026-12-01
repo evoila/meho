@@ -326,7 +326,8 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
             )
         if not reads_shell_script(previous) and takes_password_after_p(text):
             p_program = True
-        snmp = snmp or (not reads_shell_script(previous) and takes_community_after_c(text))
+        # The SNMP rule counts only when the tool is the program: the first item.
+        snmp = snmp or (not hidden and takes_community_after_c(text))
         hidden.append(part if shown == text else shown)
         previous = text
     return hidden

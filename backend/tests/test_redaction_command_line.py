@@ -157,6 +157,10 @@ def test_url_password_cases_keep_their_hidden_text(text: str, expected: str) -> 
         ("snmpd -c /etc/snmp/snmpd.conf", "snmpd -c /etc/snmp/snmpd.conf"),
         ("snmpwalk -v2c h; bash -c 'id'", "snmpwalk -v2c h; bash -c 'id'"),
         ("snmpwalk -v2c h\nbash -c 'id'", "snmpwalk -v2c h\nbash -c 'id'"),
+        # The tool must be the program: here it names a pod or a container.
+        ('kubectl exec snmpwalk -- sh -c "id"', 'kubectl exec snmpwalk -- sh -c "id"'),
+        ("docker exec snmpwalk sh -c whoami", "docker exec snmpwalk sh -c whoami"),
+        (f"echo start\nsnmpwalk -c {_FAKE} h", f"echo start\nsnmpwalk -c {HIDDEN} h"),
     ],
 )
 def test_shell_script_hides_the_snmp_community_after_dash_c(script: str, expected: str) -> None:
@@ -169,6 +173,14 @@ def test_shell_script_hides_the_snmp_community_after_dash_c(script: str, expecte
         (["snmpwalk", "-v2c", "-c", _FAKE, "h"], ["snmpwalk", "-v2c", "-c", HIDDEN, "h"]),
         (["snmpget", f"-c{_FAKE}", "h"], ["snmpget", f"-c{HIDDEN}", "h"]),
         (["bash", "-c", "id"], ["bash", "-c", "id"]),
+        (
+            ["kubectl", "exec", "snmpwalk", "--", "sh", "-c", "id"],
+            ["kubectl", "exec", "snmpwalk", "--", "sh", "-c", "id"],
+        ),
+        (
+            ["sh", "-c", 'kubectl exec snmpwalk -- sh -c "id"'],
+            ["sh", "-c", 'kubectl exec snmpwalk -- sh -c "id"'],
+        ),
     ],
 )
 @pytest.mark.parametrize("p_after_programs", [False, True])

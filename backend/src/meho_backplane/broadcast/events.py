@@ -1190,8 +1190,10 @@ def _tokens_are_secret(normalised: str) -> bool:
         return False
     if any(token in _SECRET_NAME_TOKENS_ANYWHERE for token in tokens):
         return True
-    if tokens[-1] in _SECRET_NAME_TOKENS_FINAL or tokens[-1].endswith(_SECRET_WORD_ENDINGS):
-        return not _is_certificate_pin(tokens)
+    if (
+        tokens[-1] in _SECRET_NAME_TOKENS_FINAL or tokens[-1].endswith(_SECRET_WORD_ENDINGS)
+    ) and not _is_certificate_pin(tokens):
+        return True
     if normalised in _SECRET_WHOLE_NAMES:
         return True
     if tuple(tokens[-2:]) in _SECRET_NAME_FINAL_TOKEN_PAIRS:
@@ -1469,8 +1471,8 @@ def _last_words_are_secret(normalised: str) -> bool:
         tokens.pop()
     if not tokens:
         return False
-    if _tokens_are_secret(tokens[-1]):
-        return not _is_certificate_pin(tokens)
+    if _tokens_are_secret(tokens[-1]) and not _is_certificate_pin(tokens):
+        return True
     return tuple(tokens[-2:]) in _SECRET_NAME_TOKEN_PAIRS_LOOSE
 
 

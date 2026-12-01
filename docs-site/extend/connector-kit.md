@@ -236,8 +236,8 @@ part of an operation, never a login, also inside a
 The TLS setting of a target holds only for the target's own host and port.
 A login request to a path on the target, or to a full address with the
 target's host and port, uses the target's `verify_tls`, CA pin and TLS
-server name. A request to any other host, for example a sign-in host, is
-always sent with the normal certificate check of MEHO's trust store, the
+server name. An `https` request to any other host, for example a sign-in
+host, is sent with the normal certificate check of MEHO's trust store, the
 same check as for a target with `verify_tls` on and no CA pin. A
 sub-domain or another port counts as another host. This holds for
 `kit.send_login_request` and for a full address that you pass to

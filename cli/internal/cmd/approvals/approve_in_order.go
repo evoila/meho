@@ -45,9 +45,9 @@ const inOrderHelp = "With --filter-work-ref REF --in-order, approve takes every 
 	"At each pending step it shows what the step does (the operation, " +
 	"the connector and its version, the target, the risk level and the " +
 	"parameters) and asks you about it. Type yes to approve that one " +
-	"step and go on; anything else stops the run. A step that runs a " +
-	"script takes yes only from a terminal, or the script's matching " +
-	"SHA-256 from a terminal or a pipe. One sign-in covers " +
+	"step and go on; anything else stops the run. The run stops at a " +
+	"step that runs a script, without asking: approve that request on " +
+	"its own, with its id. One sign-in covers " +
 	"the steps; a destructive step gets a sign-in of its own.\n\n" +
 	"Run it again after a stop: steps that were approved and ran OK " +
 	"are skipped. A step that was approved but whose run failed " +
@@ -168,8 +168,7 @@ func runInOrder(cmd *cobra.Command, opts inOrderOpts) error {
 	}
 	r := &inOrderRunner{
 		cmd: cmd, client: client, opts: opts, in: bufio.NewReader(cmd.InOrStdin()),
-		terminal: inputIsTerminal(cmd.InOrStdin()),
-		total:    len(items), signIn: newApprovalSignIn(client, cmd.ErrOrStderr()),
+		total: len(items), signIn: newApprovalSignIn(client, cmd.ErrOrStderr()),
 	}
 	var stop *stepStop
 	for i := range items {
@@ -217,10 +216,7 @@ type inOrderRunner struct {
 	client *api.AuthedClient
 	opts   inOrderOpts
 	in     *bufio.Reader
-	// terminal says whether a person types the answers (a plain yes for
-	// a script counts only then).
-	terminal bool
-	total    int
+	total  int
 	// signIn is the one approval sign-in of the run (#5515).
 	signIn *approvalSignIn
 }
@@ -286,10 +282,6 @@ func (r *inOrderRunner) runStep(ctx context.Context, item *api.ApprovalRequestVi
 	}
 	return stop
 }
-
-// stepNotRead is the stop text of a step whose read gave a request with
-// another id or an unknown status.
-const stepNotRead = "MEHO did not answer with this request, so it was not shown and no decision was sent for it."
 
 // stepWaitsStop is the stop text of a step whose run had a step that
 // asked for its own approval. Nothing failed. It says what happened, so
@@ -392,25 +384,22 @@ func (r *inOrderRunner) waitForStoredResult(ctx context.Context, id uuid.UUID, s
 // confirm shows a pending step and asks for a yes on stdin. The text
 // goes to stderr so --json output on stdout stays clean. It returns ""
 // when the person may approve, or why the run stops. A step that runs a
-// script gets the same check as a one-id approve: yes only from a
-// terminal, or the script's matching SHA-256. When the read of the step
-// gives no request, the list row decides, and a listed script step stops.
-// When the read gives a request with another id or an unknown status, the
-// step stops. A step is a script when its list row or its read says so;
-// the script shown and checked comes only from the read.
+// script (by its list row or by its read) is never asked about: the run
+// stops there with a line that says to approve it with its own id. A read
+// that does not give the step's own request also stops the run.
 func (r *inOrderRunner) confirm(ctx context.Context, item *api.ApprovalRequestView, step *inOrderStep) (string, error) {
+	if _, isScript := scriptRequest(item); isScript {
+		return onItsOwn(step.ID), nil
+	}
 	detail, err := fetchDetail(ctx, r.client, item.Id)
 	if err != nil {
 		return "", err
 	}
-	_, listed := scriptRequest(item)
-	switch {
-	case detail == nil && listed:
-		return scriptNotShown, nil
-	case detail == nil:
-		detail = item
-	case detail.Id != item.Id || !knownStatus(detail.Status):
+	if detail == nil || detail.Id != item.Id || !knownStatus(detail.Status) {
 		return stepNotRead, nil
+	}
+	if _, isScript := scriptRequest(detail); isScript {
+		return onItsOwn(step.ID), nil
 	}
 	w := r.cmd.ErrOrStderr()
 	level := step.SafetyLevel
@@ -418,15 +407,15 @@ func (r *inOrderRunner) confirm(ctx context.Context, item *api.ApprovalRequestVi
 		level = "of unknown risk level"
 	}
 	showRequest(w, fmt.Sprintf("Step %d of %d is %s. Approving it runs it at once.", step.Step, r.total, output.SafeText(level)), detail)
-	if why, isScript := askListedScript(r.in, r.terminal, w, detail, listed, fmt.Sprintf(
-		"Type yes, or the script's SHA-256, to approve step %d and go on. Anything else stops here: ", step.Step)); isScript {
-		return why, nil
-	}
 	if !askYes(r.in, w, fmt.Sprintf("Type yes to approve step %d and go on. Anything else stops here: ", step.Step)) {
 		return "you did not type yes for this step", nil
 	}
 	return "", nil
 }
+
+// stepNotRead is the stop text of a step whose read did not give that
+// request (no request, another id or an unknown status).
+const stepNotRead = "MEHO did not answer with this request, so it was not shown and no decision was sent for it"
 
 func newInOrderStep(n int, item *api.ApprovalRequestView) inOrderStep {
 	step := inOrderStep{

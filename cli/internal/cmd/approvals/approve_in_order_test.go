@@ -49,6 +49,9 @@ type groupRow struct {
 	detailNoBody bool
 	// detailBody, when set, is the raw JSON the detail route answers.
 	detailBody string
+	// detailScriptOp makes only the detail (not the list row) name the
+	// operation linux.script.run.
+	detailScriptOp bool
 	// results the detail route answers as result_state after the decide,
 	// one per read; the last one repeats. Plays the waiting requester
 	// whose run ends later (dispatch "already_resumed").
@@ -154,6 +157,9 @@ func runInOrderWithMock(t *testing.T, rows []groupRow, stdin string, jsonOut boo
 			summary := "writes a file on the host"
 			detail := v
 			detail.ReviewerContext = &api.ReviewerContextView{Summary: &summary}
+			if row.detailScriptOp {
+				detail.OpId = scriptOpID
+			}
 			rec.mu.Lock()
 			decided := false
 			for _, d := range rec.decided {

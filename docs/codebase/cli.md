@@ -1051,10 +1051,11 @@ lines (indented JSON, an error message) and keeps the line breaks.
   yes, or the script's SHA-256, to approve." From a terminal `yes`
   approves; on a pipe only the matching SHA-256 approves. A wrapper script
   can run `printf '%s\n' "$REVIEWED_SHA256" | meho approvals approve <id>`.
-  There is no `--yes` flag. With several ids and with `--in-order`, a
-  request that runs a script (operation `linux.script.run`, or a preview
-  with a script) gets the same rule; there a refused answer, or a script
-  MEHO did not send, skips the request or stops the run. An id given twice is refused. A
+  There is no `--yes` flag. A request that runs a script (operation
+  `linux.script.run`, or a preview with a script) is approved on its own,
+  with one id: with several ids and with `--in-order`, approve never asks
+  about it and sends no decision for it, says to approve it with its id,
+  and skips it or stops the run. An id given twice is refused. A
   request without a script and `reject` are unchanged (#6630).
 - The audit commands (`meho audit show`, `query`, `recent`, `my-recent`,
   `who-touched`, `replay`, `trace show`) pass every server string of the

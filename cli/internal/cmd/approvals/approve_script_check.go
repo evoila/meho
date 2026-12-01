@@ -24,9 +24,11 @@ const scriptQuestion = "Type yes, or the script's SHA-256, to approve. Anything 
 // about also when MEHO could not build its preview.
 const scriptOpID = "linux.script.run"
 
-// scriptNotShown is the reason why several ids and --in-order do not
-// approve a script request whose script MEHO did not send.
-const scriptNotShown = "Nothing was approved: MEHO did not send the script of this request, so it could not be shown."
+// onItsOwn is the sentence several ids and --in-order print instead of
+// asking about a script request. They never send a decision for one.
+func onItsOwn(id string) string {
+	return fmt.Sprintf("request %s runs a script. Approve this request on its own, with `meho approvals approve %s`", id, id)
+}
 
 // noPreviewReason says why a script request without a preview shows no
 // SHA-256.
@@ -79,28 +81,6 @@ func printScriptBlock(w io.Writer, idArg string, preview map[string]interface{})
 func scriptRequest(d *api.ApprovalRequestView) (map[string]interface{}, bool) {
 	preview := scriptPreview(d.ProposedEffect)
 	return preview, preview != nil || d.OpId == scriptOpID
-}
-
-// askListedScript asks about a script request on the several-ids and the
-// --in-order path, after showRequest printed the request and its script.
-// listed is true when the list row already says the request runs a
-// script. isScript is false for a request that does not run a script; the
-// caller then asks its own question. A script request whose script text
-// MEHO did not send is never approved here; it is skipped. On a pipe it
-// reads its one answer line, so the next request gets its own. At a
-// terminal it reads nothing: the caller prints why it skips.
-func askListedScript(in *bufio.Reader, terminal bool, w io.Writer, d *api.ApprovalRequestView, listed bool, question string) (why string, isScript bool) {
-	preview, isScript := scriptRequest(d)
-	if !isScript && !listed {
-		return "", false
-	}
-	if _, ok := preview["script"].(string); !ok {
-		if !terminal {
-			_, _ = in.ReadString('\n')
-		}
-		return scriptNotShown, true
-	}
-	return askScript(in, terminal, w, preview, question), true
 }
 
 // confirmScript shows the script block of a one-id approve and asks. It

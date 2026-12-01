@@ -67,25 +67,24 @@ const severalIDsHelp = "With several ids, approve shows each request (what it " 
 	"risk level and the parameters) and asks you about each one on its " +
 	"own. Type yes to approve that request; anything else skips it. Each " +
 	"approval is a separate decision about one request. A request that " +
-	"runs a script gets the same check as with one id (see below), and " +
-	"a refused answer skips it. Give each id once: an id given twice " +
+	"runs a script is skipped without a question (see below). A request " +
+	"that MEHO does not send back when asked gets no decision; approve " +
+	"goes on with the other ids, prints every result (also with --json) " +
+	"and then exits with an error. Give each id once: an id given twice " +
 	"stops the command before anything is approved."
 
 // scriptStepHelp explains the question before an approve of a script.
-const scriptStepHelp = "On every approve path, a request runs a script when " +
-	"its operation is linux.script.run or its preview holds a script. " +
+const scriptStepHelp = "A request that runs a script (its operation is " +
+	"linux.script.run, or its preview holds a script) is approved on its " +
+	"own, with one id. With several ids and with --in-order, approve " +
+	"never asks about such a request and never approves it: it prints a " +
+	"line that says to approve it with `meho approvals approve <id>`. " +
+	"Several ids then go on with the other ids; --in-order stops there. " +
 	"With one id, approve shows the script's size and SHA-256 and where " +
 	"to read the whole script (`meho approvals show <id>` and the " +
-	"approvals page of the console), asks \"Type yes, or the script's " +
-	"SHA-256, to approve\", and approves the script request only on yes " +
-	"from a terminal or on the matching SHA-256; anything else stops, " +
-	"and nothing is approved. With several ids and with --in-order, " +
-	"approve shows each script request with the script text MEHO sends " +
-	"(for a script of more than one page, only the first page; read the " +
-	"other pages with `meho approvals show <id> --script-page N`) and " +
-	"asks about it on its own with the same rule, and it never approves a " +
-	"script request whose script MEHO did not send: several ids skip " +
-	"that request, and --in-order stops at it. When input is not a " +
+	"approvals page of the console). Then it asks: Type yes, or the " +
+	"script's SHA-256, to approve. Anything else stops, and nothing is " +
+	"approved. From a terminal, yes approves. When input is not a " +
 	"terminal (a pipe), only the matching SHA-256 approves. When MEHO " +
 	"shows no SHA-256 (values that look like secrets were hidden, or " +
 	"MEHO could not check the script), only yes from a terminal " +

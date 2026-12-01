@@ -5194,36 +5194,28 @@ an HTML page), the command stops with an error and sends no decision. The
 same holds when the answer does not carry the asked id or a known status
 (for example `{}`).
 
-**One rule on all approve paths.** One function, `scriptRequest` in
-`approve_script_check.go`, decides on every approve path (one id, several
-ids, `--in-order`) whether a request runs a script: its operation is
-`linux.script.run`, or its preview holds a script. With several ids, and
-at each step of `--in-order`, a script request is shown with its script
-text and SHA-256 and the question "Type yes, or the script's SHA-256, to
-approve request N of M" (or "step N"). `yes` counts only from a terminal;
-the matching SHA-256 counts from a terminal or a pipe; an empty answer
-approves nothing. On these two paths a script request whose script text
-MEHO did not send (no preview, a preview without the script, or a read of
-the step that gave no request) is never approved: the tool says "Nothing
-was approved: MEHO did not send the script of this request, so it could
-not be shown." and asks nothing (`askListedScript`). On a pipe it reads
-that request's answer line, so the next request gets its own; at a
-terminal it reads nothing. With several ids, a request that is not pending
-also takes its answer line on a pipe. A refused or not-shown script skips that
-request (several ids) or stops the run (`--in-order`), with the reason.
-A failed read of a request stops the command on both paths, before
-anything is sent for it. A read counts only when it gives the asked id
-and a known status. With several ids any other read stops the command,
-as with one id. With `--in-order` the rules are: when the read gives no
-request, the list row decides, and a step whose list row runs a script
-stops; when the read gives a request with another id or an unknown status,
-the step stops, nothing is asked and no decision is sent; when the read
-gives the step's own request, the step runs a script when its list row or
-its read says so, and the script text and SHA-256 that are shown and
-checked come only from the read. A typed answer matches
-`script_sha256` only when that field is a real SHA-256 (64 hex
-characters). A request without a script still takes a plain `yes`, also
-from a pipe.
+**A script request is approved on its own.** One function,
+`scriptRequest` in `approve_script_check.go`, decides on every approve
+path (one id, several ids, `--in-order`) whether a request runs a script:
+its operation is `linux.script.run`, or its preview holds a script. With
+`--in-order` the list row or the read of the step can say so. Only the
+one-id path asks about a script request. With several ids and with
+`--in-order`, the CLI never asks about it and never sends a decision for
+it. It prints "request <id> runs a script. Approve this request on its
+own, with `meho approvals approve <id>`" (`onItsOwn`). Several ids then
+go on with the other ids; `--in-order` stops at that step, as at a
+refusal. These two paths read no answer line for a request they do not
+ask about, so a piped answer reaches only the request it was asked for.
+A request that is not a script still takes a plain `yes`, also from a
+pipe.
+
+On these two paths a read of a request counts only when it gives the
+asked id and a known status. A read that fails, or that gives no request,
+another id or an unknown status (for example `{}`), sends no decision for
+that id. With several ids the CLI goes on with the other ids, prints every
+result at the end (also with `--json`) and then exits with an error. With
+`--in-order` the run stops at that step and prints the steps it already
+approved, also with `--json`.
 
 The Keycloak side — the public client `meho-cli-approve` with standard
 flow, PKCE and `http://127.0.0.1:*` only, no device flow, no

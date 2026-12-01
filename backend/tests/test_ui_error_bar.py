@@ -446,6 +446,48 @@ def test_a_page_that_opts_out_answers_every_kind_of_failure(name: str) -> None:
     )
 
 
+@pytest.mark.parametrize("name", sorted(_ANSWERS_FOR_ITSELF))
+def test_a_page_that_answers_for_itself_knows_who_asked(name: str) -> None:
+    """Not every request from inside a form is the form being submitted.
+
+    The memory body textarea posts a preview on every keystroke, from
+    inside the form, so its failures bubble to the form's handlers. A
+    handler that does not look at ``detail.elt`` reports a failed preview
+    as a failed save and tells the operator to retry a submit they have
+    not made.
+    """
+    markup = _markup(_TEMPLATES / name)
+    assert re.search(r"detail\s*\?\s*event\.detail\.elt|detail\.elt", markup), (
+        f"{name} answers every failure from inside itself the same way, so a "
+        "failed preview reads as a failed save"
+    )
+
+
+@pytest.mark.parametrize("name", sorted(_ANSWERS_FOR_ITSELF))
+def test_an_unconfirmed_write_is_not_reported_as_a_write_that_did_not_happen(
+    name: str,
+) -> None:
+    """A lost connection after a save is not the same as no save.
+
+    ``POST /ui/memory/create`` persists and *then* answers, so a send
+    error or a timeout leaves the outcome genuinely unknown from the
+    browser. Saying "No changes were saved" there is a claim the page
+    cannot make, and acting on it -- a second Create with the slug left
+    blank -- writes a second entry.
+    """
+    markup = _markup(_TEMPLATES / name)
+    branch = re.search(r"kind === 'htmx:timeout'.*?\} else if \(status === 403\)", markup, re.S)
+    assert branch, f"{name}: the send-error/timeout branch is gone"
+    text = branch.group(0)
+    assert "No changes were saved" not in text, (
+        f"{name} claims nothing was saved for a failure whose outcome it "
+        "cannot know; the save happens before the answer"
+    )
+    assert "may or may not" in text and "Check the memory list" in text, (
+        f"{name} should say the outcome is unknown and point at the list"
+    )
+
+
 def test_no_template_tries_to_silence_the_bar_by_cancelling() -> None:
     """A cancelled ``hx-on::`` error event never reaches the bar in time.
 

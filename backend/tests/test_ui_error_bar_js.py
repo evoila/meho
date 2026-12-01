@@ -68,6 +68,9 @@ const optedOut = process.argv[2] === "true";
 // The camelCase name htmx dispatches first, e.g. "htmx:sendError".
 const eventName = process.argv[3] || "htmx:responseError";
 const status = Number(process.argv[4] || "422");
+// "form" = the submit; "preview" = the body textarea, which posts a
+// preview from inside the form on every keystroke.
+const from = process.argv[5] || "form";
 
 let nextId = 0;
 function makeEl(tag) {
@@ -160,11 +163,22 @@ body.appendChild(form);
 
 // What the form's own hx-on::response-error handler does: show its banner
 // and cancel -- on the hyphenated event, which is all an attribute can name.
+// The body textarea, inside the form: its preview failures bubble here.
+const textarea = makeEl("textarea");
+form.appendChild(textarea);
+const sender = from === "preview" ? textarea : form;
+
 // What the form's own hx-on:: attributes do: it answers all three kinds
 // now, because the attribute silences the bar for all of them.
 let formMessages = 0;
+let lastMessage = "";
 for (const name of ["htmx:response-error", "htmx:send-error", "htmx:timeout"]) {
-  form.addEventListener(name, function () { formMessages += 1; });
+  form.addEventListener(name, function (event) {
+    formMessages += 1;
+    // Stand-in for memoryCreateShowError's branching: what it keys on.
+    const elt = event.detail ? event.detail.elt : null;
+    lastMessage = elt === form ? "submit" : "preview";
+  });
 }
 
 // htmx's triggerEvent, as vendored: camelCase first, hyphenated second,
@@ -174,8 +188,8 @@ for (const name of ["htmx:response-error", "htmx:send-error", "htmx:timeout"]) {
 function hyphenate(name) {
   return name.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
 }
-const detail = { elt: form, target: form, xhr: { status: status } };
-const notCancelled = dispatch(form, eventName, detail);
+const detail = { elt: sender, target: sender, xhr: { status: status } };
+const notCancelled = dispatch(sender, eventName, detail);
 const second = hyphenate(eventName);
 if (notCancelled && second !== eventName) { dispatch(form, second, detail); }
 
@@ -186,7 +200,11 @@ function countBars(node, found) {
 }
 
 process.stdout.write(
-  JSON.stringify({ bar: countBars(body, []).length, form: formMessages })
+  JSON.stringify({
+    bar: countBars(body, []).length,
+    form: formMessages,
+    said: lastMessage,
+  })
 );
 """
 
@@ -195,7 +213,8 @@ def _run(
     opted_out: bool,
     event: str = "htmx:responseError",
     status: int = 422,
-) -> dict[str, int]:
+    sent_by: str = "form",
+) -> dict[str, object]:
     node = shutil.which("node")
     assert node, "node is required here"
     done = subprocess.run(
@@ -208,6 +227,7 @@ def _run(
             str(opted_out).lower(),
             event,
             str(status),
+            sent_by,
         ],
         capture_output=True,
         text=True,
@@ -266,3 +286,27 @@ def test_a_timeout_still_says_something() -> None:
 
     assert counts["form"] == 1
     assert counts["bar"] == 0
+
+
+@requires_node
+def test_a_failed_preview_is_not_reported_as_a_failed_save() -> None:
+    """The body textarea posts a preview from inside the form, every keystroke.
+
+    Its failures bubble to the form's handlers. Telling someone to try
+    Create again, before they have clicked it, is both wrong and
+    alarming -- and it implies a save that was never attempted.
+    """
+    counts = _run(opted_out=True, event="htmx:sendError", status=0, sent_by="preview")
+
+    assert counts["form"] == 1, "a failed preview says nothing at all"
+    assert counts["bar"] == 0
+    assert counts["said"] == "preview", "a failed preview is being reported as a failed save"
+
+
+@requires_node
+def test_a_failed_submit_is_still_reported_as_one() -> None:
+    """The discrimination must not swallow the case it was added for."""
+    counts = _run(opted_out=True, event="htmx:sendError", status=0, sent_by="form")
+
+    assert counts["form"] == 1
+    assert counts["said"] == "submit"

@@ -724,6 +724,25 @@ server is simply slow wastes their time.
 (`swapError` and `onLoadError` are not on that list: these forms post with
 `hx-swap="none"`, so there is no swap to fail.)
 
+**Two things that page then owes the operator**, and both were wrong
+before they were right:
+
+*Say who asked.* Not every request from inside a form is the form being
+submitted — the memory body textarea posts a preview on every keystroke,
+from inside the form, so its failures bubble to the same handlers. A
+handler that does not read `detail.elt` reports a failed preview as a
+failed save and tells the operator to retry a Create they have not
+clicked.
+
+*Do not claim an outcome the page cannot know.* `POST /ui/memory/create`
+persists and **then** answers. So a send error or a timeout leaves the
+result genuinely unknown in the browser: the memory may well exist.
+"No changes were saved" is a claim the page cannot make there, and acting
+on it — a second Create with the slug left blank, which auto-generates a
+different one — writes a duplicate. Those two cases say the outcome is
+unknown and point at the list instead. An HTTP status is different: the
+server answered, so the 403 and 422 messages stay as they are.
+
 The eight forms that swap their own 4xx body in with `hx-on::before-swap`
 are fine for a different reason: each sets `event.detail.isError = false`,
 which stops htmx firing the error event at all.

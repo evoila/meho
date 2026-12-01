@@ -280,17 +280,30 @@ Markdown body. Bare URLs (https://example.com) are linkified."
     var kind = event && event.type ? event.type.replace(/-([a-z])/g, function (_m, c) {
       return c.toUpperCase();
     }) : '';
+    // Which element made the request. The body textarea posts a preview
+    // on every keystroke, from inside this form, so its failures bubble
+    // here too -- and telling someone to try Create again before they
+    // have clicked it is both wrong and alarming.
+    var from = event && event.detail ? event.detail.elt : null;
+    var isSubmit = !from || from === form;
     var text;
-    if (kind === 'htmx:timeout') {
-      // The server was reached and did not answer. Saying it could not be
-      // reached would send the operator to check the wrong thing.
+    if (!isSubmit) {
       text =
-        'The server did not answer in time. No changes were saved. Try ' +
-        'Create again, or reload the page if it keeps happening.';
-    } else if (kind === 'htmx:sendError') {
+        'The preview could not be updated. What you typed is still here, ' +
+        'and nothing has been saved yet.';
+    } else if (kind === 'htmx:timeout' || kind === 'htmx:sendError') {
+      // The submit is a write, and it saves before it answers. A request
+      // that never arrived and one that arrived and did not answer in
+      // time are both unknown outcomes from here, so neither may claim
+      // nothing was saved: it may well have been, and a second Create
+      // with the slug left blank auto-generates a different one and
+      // makes a duplicate.
       text =
-        'Could not reach the server. Check your connection and try Create ' +
-        'again. No changes were saved.';
+        (kind === 'htmx:timeout'
+          ? 'The server did not answer in time, so the memory may or may not have been created. '
+          : 'The server could not be reached, so the memory may or may not have been created. ') +
+        'Check the memory list before trying again -- creating it twice ' +
+        'makes two entries.';
     } else if (status === 403) {
       text =
         'Your session security token expired before the form was submitted. ' +

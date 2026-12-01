@@ -51,7 +51,7 @@ from meho_backplane.operations.ingest.jobs import (
 )
 from meho_backplane.operations.ingest.pipeline import GroupingPhaseFailedError
 from meho_backplane.operations.ingest.register_ingested import IngestionResult
-from tests._time_limits import wallclock_limit
+from tests._time_limits import coverage_time_limit
 
 
 @pytest.fixture(autouse=True)
@@ -375,7 +375,7 @@ async def test_wedged_pipeline_times_out_to_failed() -> None:
     assert stored.ended_at is not None
     assert stored.result is None
     # Terminated promptly on the shrunk budget -- nowhere near the 30-min default.
-    assert elapsed < wallclock_limit(5.0)
+    assert elapsed < coverage_time_limit(5.0)
 
 
 @pytest.mark.asyncio
@@ -415,7 +415,7 @@ async def test_wedged_dispatchability_probe_times_out_to_failed() -> None:
     # The pipeline returned, but the job is failed (not succeeded/degraded)
     # because the probe never produced a dispatchability verdict.
     assert stored.result is None
-    assert elapsed < wallclock_limit(5.0)
+    assert elapsed < coverage_time_limit(5.0)
 
 
 # --- Watchdog budget env loader (#2318) -----------------------------------
@@ -531,7 +531,7 @@ async def test_inf_env_sanitized_so_watchdog_still_fires(
     assert stored.error_class == "TimeoutError"
     assert stored.ended_at is not None
     # Fired on the finite fallback, nowhere near `inf`.
-    assert elapsed < wallclock_limit(5.0)
+    assert elapsed < coverage_time_limit(5.0)
 
 
 @pytest.mark.asyncio

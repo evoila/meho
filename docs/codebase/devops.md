@@ -2178,7 +2178,13 @@ to 3 at every run, because coverage makes the code slower. The unit
 shards of the same nightly run check the real limits without coverage.
 `check_time_limit` takes the factor too, so a marked test does not fail
 the coverage job on time either. The `python-timing-tests` job sets no
-factor, so it checks the real limits (#7570).
+factor, so it checks the real limits.
+
+A test whose limit must stay the real one on a pull request, in the merge
+queue and in the nightly unit shards takes it from `coverage_time_limit`.
+That helper reads only `MEHO_COVERAGE_TIME_FACTOR`, and only the coverage
+job sets it (to 3). Inside the coverage job such a test can pass on a slow
+case, because time is checked in the other jobs.
 
 The six `python-unit-shard` legs run on one of two heavy runner sets
 (ARC scale sets on the same machines; their sizes live outside this

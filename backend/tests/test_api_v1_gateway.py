@@ -53,7 +53,7 @@ from meho_backplane.gateway.queue import (
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.runner import wire
 from meho_backplane.settings import get_settings
-from tests._time_limits import wallclock_limit
+from tests._time_limits import coverage_time_limit
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import ISSUER as _ISSUER
@@ -268,7 +268,7 @@ async def test_next_long_poll_wakes_on_enqueue_before_deadline(
 
     assert resp.status_code == 200
     assert resp.json()["id"] == str(command_id)
-    assert elapsed < wallclock_limit(5.0), (
+    assert elapsed < coverage_time_limit(5.0), (
         f"poll should return on enqueue, not at the deadline (took {elapsed:.2f}s)"
     )
 

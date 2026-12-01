@@ -42,7 +42,7 @@ from tests._ci_image_check import (
     jobs_running_tests,
     sources_of,
 )
-from tests._time_limits import wallclock_limit
+from tests._time_limits import coverage_time_limit
 
 _SCRIPT = REPO / "scripts" / "ci" / "pull_test_images.sh"
 _STEP = "Pull the test images"
@@ -247,7 +247,7 @@ def test_images_on_the_runner_pass_fast_when_a_pull_never_answers(tmp_path: Path
     images = [f"example/image:{n}" for n in range(1, 6)]
     started = time.monotonic()
     result, calls = _run(tmp_path, {}, *images, on_runner=True, pull="exec /bin/sleep 600")
-    assert time.monotonic() - started < wallclock_limit(10)
+    assert time.monotonic() - started < coverage_time_limit(10)
     assert result.returncode == 0, result.stdout
     assert not [c for c in calls if c.startswith(("pull", "timeout"))]
 

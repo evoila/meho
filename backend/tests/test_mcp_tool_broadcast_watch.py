@@ -56,7 +56,7 @@ from meho_backplane.mcp.tools.broadcast import (
 )
 from meho_backplane.settings import get_settings
 from tests._container_ready import start_test_container
-from tests._time_limits import wallclock_limit
+from tests._time_limits import coverage_time_limit
 from tests.broadcast_admission_helpers import seed_announcement, trusted_event
 from tests.mcp_test_fixtures import (
     build_operator,
@@ -661,4 +661,4 @@ class TestBroadcastWatchIntegration:
         finally:
             await publish_task
         assert _ids(result) == [str(late.event_id)]
-        assert loop.time() - started < wallclock_limit(archive_reader.WATCH_POLL_SECONDS)
+        assert loop.time() - started < coverage_time_limit(archive_reader.WATCH_POLL_SECONDS)

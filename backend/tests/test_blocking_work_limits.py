@@ -36,7 +36,7 @@ from meho_backplane.ui.auth.verifier_store import MAX_PENDING_FLOWS, PKCEVerifie
 from meho_backplane.ui.routes.connectors.import_view import ImportParseError, _parse_targets_yaml
 from meho_backplane.ui.routes.topology.batch_parse import BulkParseError, parse_bulk_rows
 from meho_backplane.ui.safe_yaml import load_yaml_no_alias
-from tests._time_limits import check_time_limit, wallclock_limit
+from tests._time_limits import check_time_limit, coverage_time_limit
 
 _ALIAS_BOMB = """
 a: &a [x, x, x, x, x, x, x, x, x, x]
@@ -327,7 +327,7 @@ def test_tls_connect_shares_one_deadline_across_all_addresses(
     begin = time.monotonic()
     with pytest.raises(TimeoutError):
         net_tls._connect_before_deadline("host.example", 443, time.monotonic() + 0.3)
-    assert time.monotonic() - begin < wallclock_limit(0.6)
+    assert time.monotonic() - begin < coverage_time_limit(0.6)
     granted = [sock.timeout for sock in fake_socket.made if sock.timeout is not None]
     assert len(granted) < len(addresses)
     assert max(granted) <= 0.3

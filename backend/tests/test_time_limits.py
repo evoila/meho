@@ -13,20 +13,27 @@ from typing import Any, cast
 import pytest
 import yaml
 
-from tests._time_limits import check_time_limit, wallclock_limit
+from tests._time_limits import check_time_limit, coverage_time_limit, wallclock_limit
 
 _TESTS_DIR = Path(__file__).resolve().parent
 _WORKFLOW = _TESTS_DIR.parents[1] / ".github" / "workflows" / "ci.yml"
 
 
+def _clear_time_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The CI jobs that run this file set these, so the defaults need them unset.
+    variables = ("MEHO_SKIP_TIME_LIMITS", "MEHO_TIME_LIMIT_FACTOR", "MEHO_COVERAGE_TIME_FACTOR")
+    for variable in variables:
+        monkeypatch.delenv(variable, raising=False)
+
+
 def test_a_time_over_the_limit_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("MEHO_SKIP_TIME_LIMITS", raising=False)
+    _clear_time_variables(monkeypatch)
     with pytest.raises(AssertionError, match="too slow"):
         check_time_limit(2.0, 1.0, "too slow")
 
 
 def test_a_time_under_the_limit_passes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("MEHO_SKIP_TIME_LIMITS", raising=False)
+    _clear_time_variables(monkeypatch)
     check_time_limit(0.5, 1.0, "too slow")
 
 
@@ -71,6 +78,29 @@ def test_a_factor_below_one_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MEHO_TIME_LIMIT_FACTOR", "0.5")
     with pytest.raises(ValueError, match="MEHO_TIME_LIMIT_FACTOR"):
         wallclock_limit(2.0)
+
+
+def test_the_coverage_limit_ignores_the_runner_factor(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A pull request and the merge queue set MEHO_TIME_LIMIT_FACTOR to 3;
+    # a coverage_time_limit check keeps the real limit there.
+    _clear_time_variables(monkeypatch)
+    monkeypatch.setenv("MEHO_TIME_LIMIT_FACTOR", "3")
+    assert coverage_time_limit(2.0) == 2.0
+    monkeypatch.setenv("MEHO_COVERAGE_TIME_FACTOR", "")
+    assert coverage_time_limit(2.0) == 2.0
+
+
+def test_the_coverage_limit_takes_the_coverage_factor(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_time_variables(monkeypatch)
+    monkeypatch.setenv("MEHO_TIME_LIMIT_FACTOR", "3")
+    monkeypatch.setenv("MEHO_COVERAGE_TIME_FACTOR", "3")
+    assert coverage_time_limit(2.0) == 6.0
+
+
+def test_a_coverage_factor_below_one_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MEHO_COVERAGE_TIME_FACTOR", "0.5")
+    with pytest.raises(ValueError, match="MEHO_COVERAGE_TIME_FACTOR"):
+        coverage_time_limit(2.0)
 
 
 @pytest.mark.parametrize(("factor", "passes"), [("3", True), ("1", False)])
@@ -189,6 +219,18 @@ def test_the_coverage_job_scales_the_limits_at_every_run() -> None:
     env = _pytest_env("python-coverage")
     assert env.get("MEHO_TIME_LIMIT_FACTOR") == "3"
     assert "MEHO_SKIP_TIME_LIMITS" not in env
+
+
+def test_only_the_coverage_job_sets_the_coverage_factor() -> None:
+    doc = yaml.safe_load(_WORKFLOW.read_text())
+    setters = sorted(
+        name
+        for name, job in doc["jobs"].items()
+        if "MEHO_COVERAGE_TIME_FACTOR" in yaml.safe_dump(job)
+    )
+    assert setters == ["python-coverage"]
+    assert _pytest_env("python-coverage").get("MEHO_COVERAGE_TIME_FACTOR") == "3"
+    assert "MEHO_COVERAGE_TIME_FACTOR" not in (doc.get("env") or {})
 
 
 def test_the_timing_job_checks_the_real_limits() -> None:

@@ -3547,6 +3547,10 @@ jobs:
           # every run. The unit shards of the same nightly run check the
           # real limits without coverage (tests/_time_limits.py).
           MEHO_TIME_LIMIT_FACTOR: "3"
+          # The same for the limits through coverage_time_limit. Only this
+          # job sets it, so those limits stay the real ones on a pull
+          # request, in the merge queue and in the nightly unit shards.
+          MEHO_COVERAGE_TIME_FACTOR: "3"
         # Same unit sweep as the required lane (--ignore=tests/integration),
         # with -n 3 like the unit shards (#7103; see THREE WORKERS, 10 SHARDS
         # in this job's header). Each worker writes its own data file. --dist loadscope keeps a

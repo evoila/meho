@@ -82,7 +82,7 @@ from tests._oidc_jwt_helpers import ISSUER as _DEFAULT_ISSUER
 from tests._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
 from tests._oidc_jwt_helpers import public_jwks as _public_jwks
-from tests._time_limits import wallclock_limit
+from tests._time_limits import coverage_time_limit, wallclock_limit
 
 _BACKPLANE_URL = "https://meho.test"
 _TENANT_A = uuid.UUID("11111111-1111-1111-1111-111111111111")
@@ -290,7 +290,9 @@ async def test_snapshot_timeout_degrades_to_not_ready_without_hanging() -> None:
         {"name": "timeout", "ok": False, "detail": "readiness probe sweep exceeded 0.1s"}
     ]
     # Returned on the timeout, not after the probe's 5s sleep.
-    assert elapsed < wallclock_limit(2.0), f"sweep should bail at the bound, took {elapsed:.2f}s"
+    assert elapsed < coverage_time_limit(2.0), (
+        f"sweep should bail at the bound, took {elapsed:.2f}s"
+    )
 
 
 async def test_snapshot_timeout_bounds_a_blocking_sync_probe() -> None:
@@ -335,7 +337,7 @@ async def test_snapshot_timeout_bounds_a_blocking_sync_probe() -> None:
         ]
         # Returned on the timeout bound, not after the sync probe's 3s wait.
         # The whole point: a blocking sync probe must not stall the loop.
-        assert elapsed < wallclock_limit(1.0), (
+        assert elapsed < coverage_time_limit(1.0), (
             f"blocking sync probe should bail at the bound, took {elapsed:.2f}s"
         )
     finally:
@@ -777,7 +779,7 @@ async def test_sequential_ui_requests_do_not_serialise_on_a_blocking_probe(
     # catches a build where every page load waits out the bound, one after
     # another, even if the probe count stays low: 30 serialised waits would
     # take 15 s, above this limit.
-    assert elapsed < wallclock_limit(10.0), (
+    assert elapsed < coverage_time_limit(10.0), (
         f"{n_requests} page loads took {elapsed:.2f}s: a hang, or every page "
         f"load waited out the {bound} s probe bound"
     )

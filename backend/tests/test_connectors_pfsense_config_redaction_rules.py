@@ -52,7 +52,7 @@ from meho_backplane.connectors.pfsense.redaction import (
     redact_config_xml,
 )
 from meho_backplane.settings import get_settings
-from tests._time_limits import wallclock_limit
+from tests._time_limits import coverage_time_limit
 
 # ---------------------------------------------------------------------------
 # Synthetic values
@@ -844,7 +844,7 @@ def test_deep_input_fails_closed_fast() -> None:
     start = time.perf_counter()
     with pytest.raises(ConfigRedactionError) as excinfo:
         redact_config_xml(xml)
-    assert time.perf_counter() - start < wallclock_limit(1.0)
+    assert time.perf_counter() - start < coverage_time_limit(1.0)
     assert excinfo.value.reason == "elements nested too deep"
 
 
@@ -886,7 +886,7 @@ def test_large_input_stays_fast() -> None:
     xml = _large_config(600_000)
     start = time.perf_counter()
     redacted, count = redact_config_xml(xml)
-    assert time.perf_counter() - start < wallclock_limit(5.0)
+    assert time.perf_counter() - start < coverage_time_limit(5.0)
     assert FAKE_BCRYPT not in redacted
     assert count > 0
 

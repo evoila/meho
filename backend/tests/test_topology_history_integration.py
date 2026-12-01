@@ -91,7 +91,7 @@ from meho_backplane.topology.annotate import NodeRef, annotate_edge
 from meho_backplane.topology.query import query_diff, query_history, query_timeline
 from meho_backplane.topology.refresh import refresh_target_topology
 from meho_backplane.topology.resolvers import NodeNotFoundError
-from tests._time_limits import wallclock_limit
+from tests._time_limits import coverage_time_limit
 
 #: Name of the composite index the per-resource history walk rides --
 #: declared by migration ``0012`` on ``(tenant_id, node_id, valid_from
@@ -653,7 +653,7 @@ async def test_million_row_single_node_history_is_index_only_scan(session: Async
     result = await query_history(op, "hot-vm", kind="vm", limit=100)
     elapsed = time.perf_counter() - start
     assert len(result.rows) == 100
-    assert elapsed < wallclock_limit(2.0), (
+    assert elapsed < coverage_time_limit(2.0), (
         f"index-backed single-node walk took {elapsed:.3f}s (expected << 2s)"
     )
 

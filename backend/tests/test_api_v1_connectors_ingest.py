@@ -91,7 +91,7 @@ from meho_backplane.operations.ingest import (
     ensure_connector_class_registered,
 )
 from meho_backplane.settings import get_settings
-from tests._time_limits import wallclock_limit
+from tests._time_limits import coverage_time_limit
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import ISSUER as _ISSUER
@@ -5560,7 +5560,7 @@ async def test_ingest_async_default_returns_202_with_job_handle(
     # "Async ingest mode"). The budget gives us a clean
     # "the route did NOT serially-wait on the 30-second pipeline"
     # signal without false-positives on shared-CI machine load.
-    assert request_duration_seconds < wallclock_limit(3.0), (
+    assert request_duration_seconds < coverage_time_limit(3.0), (
         f"async ingest request blocked the event loop for "
         f"{request_duration_seconds:.2f} s; the route is supposed to "
         "fire the pipeline off the request thread and return 202 + "

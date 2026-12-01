@@ -521,6 +521,17 @@ def test_a_bind_key_is_hidden_whole(algorithm: str, padding: str, place: Place) 
 
 
 @pytest.mark.parametrize(
+    "command",
+    [
+        'kubectl delete secret "obsolete";',
+        "sh -c 'kubectl delete secret \"obsolete\";'",
+    ],
+)
+def test_the_command_preview_keeps_the_name_of_a_secret_object(command: str) -> None:
+    assert _command(command) == command
+
+
+@pytest.mark.parametrize(
     ("shape", "place"),
     [
         pytest.param(shape, place, id=f"{shape.name}-{place.name}")
